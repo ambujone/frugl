@@ -1,0 +1,325 @@
+//! Evaluation of each non-leaf op. Operand types have been validated, so only
+//! value-dependent conditions (index ranges) are checked here.
+
+use crate::{Float, Tensor, round_to};
+use frugl_ir::{BinaryOp, Op, ReduceOp, TensorType, UnaryOp, contiguous_strides};
+
+type R<F> = Result<Tensor<F>, String>;
+
+fn map<F: Float>(x: &Tensor<F>, f: impl Fn(F) -> F) -> Tensor<F> {
+    Tensor::new(x.shape.clone(), x.data.iter().map(|&v| f(v)).collect())
+}
+
+fn bool_of<F: Float>(b: bool) -> F {
+    if b { F::ONE } else { F::ZERO }
+}
+
+/// Multi-index of flat position `flat` in a row-major tensor with `strides`.
+fn unravel(mut flat: usize, strides: &[usize], out: &mut [usize]) {
+    for (o, &s) in out.iter_mut().zip(strides) {
+        *o = flat / s;
+        flat %= s;
+    }
+}
+
+fn ravel(idx: &[usize], strides: &[usize]) -> usize {
+    idx.iter().zip(strides).map(|(i, s)| i * s).sum()
+}
+
+/// Calls `f(out_flat, in_index)` for every element of `out`, where the input
+/// index is computed from the output multi-index by `index`.
+fn gather_by<F: Float>(
+    x: &Tensor<F>,
+    out: &[usize],
+    index: impl Fn(&[usize], &mut [usize]),
+) -> Tensor<F> {
+    let (os, xs) = (contiguous_strides(out), contiguous_strides(&x.shape));
+    let n: usize = out.iter().product();
+    let (mut oi, mut xi) = (vec![0; out.len()], vec![0; x.shape.len()]);
+    let data = (0..n)
+        .map(|f| {
+            unravel(f, &os, &mut oi);
+            index(&oi, &mut xi);
+            x.data[ravel(&xi, &xs)]
+        })
+        .collect();
+    Tensor::new(out.to_vec(), data)
+}
+
+/// Rows of the last axis: `(number of rows, row length)`.
+fn rows(shape: &[usize]) -> (usize, usize) {
+    let n = *shape.last().unwrap();
+    (shape.iter().product::<usize>() / n, n)
+}
+
+fn check_index(v: f64, n: usize, what: &str) -> Result<usize, String> {
+    if v >= 0.0 && (v as usize) < n {
+        Ok(v as usize)
+    } else {
+        Err(format!("{what} {v} out of range 0..{n}"))
+    }
+}
+
+pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
+    let shape = ty.shape.clone();
+    Ok(match op {
+        Op::Param(_) | Op::State(_) | Op::Input(_) | Op::Scalar(_) => {
+            unreachable!("leaves are bound by the caller")
+        }
+        Op::Const(v) => Tensor::full(shape, F::from_f64(*v)),
+        Op::Iota { axis } => {
+            let s = contiguous_strides(&shape);
+            let n = ty.elems();
+            Tensor::new(
+                shape.clone(),
+                (0..n)
+                    .map(|f| F::from_f64(((f / s[*axis]) % shape[*axis]) as f64))
+                    .collect(),
+            )
+        }
+        Op::Unary(u) => map(a[0], |x| match u {
+            UnaryOp::Neg => -x,
+            UnaryOp::Abs => x.abs(),
+            UnaryOp::Exp => x.exp(),
+            UnaryOp::Log => x.ln(),
+            UnaryOp::Sqrt => x.sqrt(),
+            UnaryOp::Rsqrt => F::ONE / x.sqrt(),
+            UnaryOp::Recip => F::ONE / x,
+            UnaryOp::Tanh => x.tanh(),
+            UnaryOp::Sin => x.sin(),
+            UnaryOp::Cos => x.cos(),
+        }),
+        Op::Binary(b) => {
+            let data = a[0]
+                .data
+                .iter()
+                .zip(&a[1].data)
+                .map(|(&x, &y)| match b {
+                    BinaryOp::Add => x + y,
+                    BinaryOp::Sub => x - y,
+                    BinaryOp::Mul => x * y,
+                    BinaryOp::Div => x / y,
+                    BinaryOp::Max => x.max(y),
+                    BinaryOp::Min => x.min(y),
+                    BinaryOp::Pow => x.powf(y),
+                    BinaryOp::Eq => bool_of(x == y),
+                    BinaryOp::Ne => bool_of(x != y),
+                    BinaryOp::Lt => bool_of(x < y),
+                    BinaryOp::Le => bool_of(x <= y),
+                    BinaryOp::Gt => bool_of(x > y),
+                    BinaryOp::Ge => bool_of(x >= y),
+                })
+                .collect();
+            Tensor::new(shape, data)
+        }
+        Op::Where => {
+            let data = (0..ty.elems())
+                .map(|i| {
+                    if a[0].data[i] != F::ZERO {
+                        a[1].data[i]
+                    } else {
+                        a[2].data[i]
+                    }
+                })
+                .collect();
+            Tensor::new(shape, data)
+        }
+        Op::Cast => map(a[0], |x| round_to(ty.dtype, x)),
+        Op::Reshape => Tensor::new(shape, a[0].data.clone()),
+        Op::Permute(perm) => gather_by(a[0], &shape, |o, x| {
+            for (k, &p) in perm.iter().enumerate() {
+                x[p] = o[k];
+            }
+        }),
+        Op::Broadcast => {
+            let (r, xr) = (shape.len(), a[0].shape.len());
+            let xshape = a[0].shape.clone();
+            gather_by(a[0], &shape, |o, x| {
+                for k in 0..xr {
+                    x[k] = if xshape[k] == 1 { 0 } else { o[r - xr + k] };
+                }
+            })
+        }
+        Op::Slice { start, .. } => gather_by(a[0], &shape, |o, x| {
+            for k in 0..o.len() {
+                x[k] = o[k] + start[k];
+            }
+        }),
+        Op::Pad { start } => {
+            let mut out = Tensor::full(shape.clone(), F::ZERO);
+            let (os, xs) = (contiguous_strides(&shape), contiguous_strides(&a[0].shape));
+            let mut xi = vec![0; xs.len()];
+            for (f, &v) in a[0].data.iter().enumerate() {
+                unravel(f, &xs, &mut xi);
+                let o: usize = xi
+                    .iter()
+                    .zip(start)
+                    .zip(&os)
+                    .map(|((i, s), st)| (i + s) * st)
+                    .sum();
+                out.data[o] = v;
+            }
+            out
+        }
+        Op::Reduce { op, axes, .. } => {
+            let x = a[0];
+            let init = match op {
+                ReduceOp::Sum => F::ZERO,
+                ReduceOp::Max => -F::INFINITY,
+            };
+            let mut out = Tensor::full(shape, init);
+            // Output strides indexed by input axis; reduced axes contribute 0.
+            let kept: Vec<usize> = (0..x.shape.len()).filter(|k| !axes.contains(k)).collect();
+            let ks = contiguous_strides(&kept.iter().map(|&k| x.shape[k]).collect::<Vec<_>>());
+            let mut ostride = vec![0; x.shape.len()];
+            for (j, &k) in kept.iter().enumerate() {
+                ostride[k] = ks[j];
+            }
+            let xs = contiguous_strides(&x.shape);
+            let mut xi = vec![0; xs.len()];
+            for (f, &v) in x.data.iter().enumerate() {
+                unravel(f, &xs, &mut xi);
+                let o = ravel(&xi, &ostride);
+                out.data[o] = match op {
+                    ReduceOp::Sum => out.data[o] + v,
+                    ReduceOp::Max => out.data[o].max(v),
+                };
+            }
+            out
+        }
+        Op::MatMul { ta, tb } => {
+            let (x, y) = (a[0], a[1]);
+            let (rx, ry, r) = (x.shape.len(), y.shape.len(), shape.len());
+            let (m, n) = (shape[r - 2], shape[r - 1]);
+            let k = if *ta {
+                x.shape[rx - 2]
+            } else {
+                x.shape[rx - 1]
+            };
+            let batch: usize = shape[..r - 2].iter().product();
+            let (xb, yb) = (
+                if rx == 2 { 0 } else { m * k },
+                if ry == 2 { 0 } else { k * n },
+            );
+            let mut out = Vec::with_capacity(batch * m * n);
+            for b in 0..batch {
+                let (xo, yo) = (b * xb, b * yb);
+                for i in 0..m {
+                    for j in 0..n {
+                        let mut acc = F::ZERO;
+                        for l in 0..k {
+                            let xv = x.data[xo + if *ta { l * m + i } else { i * k + l }];
+                            let yv = y.data[yo + if *tb { j * k + l } else { l * n + j }];
+                            acc = acc + xv * yv;
+                        }
+                        out.push(acc);
+                    }
+                }
+            }
+            Tensor::new(shape, out)
+        }
+        Op::Gather { axis } => {
+            let (t, idx) = (a[0], a[1]);
+            let outer: usize = t.shape[..*axis].iter().product();
+            let (r, inner) = (
+                t.shape[*axis],
+                t.shape[axis + 1..].iter().product::<usize>(),
+            );
+            let mut out = Vec::with_capacity(ty.elems());
+            for p in 0..outer {
+                for &iv in &idx.data {
+                    let row = check_index(iv.to_f64(), r, "gather index")?;
+                    let base = (p * r + row) * inner;
+                    out.extend_from_slice(&t.data[base..base + inner]);
+                }
+            }
+            Tensor::new(shape, out)
+        }
+        Op::ScatterAdd { axis } => {
+            let (src, idx) = (a[0], a[1]);
+            let outer: usize = shape[..*axis].iter().product();
+            let (r, inner) = (shape[*axis], shape[axis + 1..].iter().product::<usize>());
+            let mut out = Tensor::full(shape.clone(), F::ZERO);
+            let j = idx.data.len();
+            for p in 0..outer {
+                for (jj, &iv) in idx.data.iter().enumerate() {
+                    let row = check_index(iv.to_f64(), r, "scatter_add index")?;
+                    let (dst, s) = ((p * r + row) * inner, (p * j + jj) * inner);
+                    for c in 0..inner {
+                        out.data[dst + c] = out.data[dst + c] + src.data[s + c];
+                    }
+                }
+            }
+            out
+        }
+        Op::Softmax => {
+            let (nr, n) = rows(&shape);
+            let mut out = a[0].clone();
+            for row in out.data.chunks_mut(n).take(nr) {
+                softmax_row(row);
+            }
+            out
+        }
+        Op::SoftmaxBwd => {
+            let (y, dy) = (a[0], a[1]);
+            let (_, n) = rows(&shape);
+            let mut out = Vec::with_capacity(ty.elems());
+            for (yr, dr) in y.data.chunks(n).zip(dy.data.chunks(n)) {
+                let dot = yr.iter().zip(dr).fold(F::ZERO, |s, (&p, &d)| s + p * d);
+                out.extend(yr.iter().zip(dr).map(|(&p, &d)| p * (d - dot)));
+            }
+            Tensor::new(shape, out)
+        }
+        Op::CausalMask { fill } => {
+            let t = shape[shape.len() - 1];
+            let fill = F::from_f64(*fill);
+            let mut out = a[0].clone();
+            for (f, v) in out.data.iter_mut().enumerate() {
+                let (i, j) = ((f / t) % t, f % t);
+                if j > i {
+                    *v = fill;
+                }
+            }
+            out
+        }
+        Op::SoftmaxXent { classes } => {
+            let (lg, tg) = (a[0], a[1]);
+            let n = *lg.shape.last().unwrap();
+            let mut out = Vec::with_capacity(ty.elems());
+            for (row, &t) in lg.data.chunks(n).zip(&tg.data) {
+                let t = check_index(t.to_f64(), *classes, "target")?;
+                let row = &row[..*classes];
+                let m = row.iter().fold(-F::INFINITY, |m, &v| m.max(v));
+                let s = row.iter().fold(F::ZERO, |s, &v| s + (v - m).exp());
+                out.push(m + s.ln() - row[t]);
+            }
+            Tensor::new(shape, out)
+        }
+        Op::SoftmaxXentBwd { classes } => {
+            let (lg, tg, dl) = (a[0], a[1], a[2]);
+            let n = *lg.shape.last().unwrap();
+            let mut out = Vec::with_capacity(ty.elems());
+            for ((row, &t), &d) in lg.data.chunks(n).zip(&tg.data).zip(&dl.data) {
+                let t = check_index(t.to_f64(), *classes, "target")?;
+                let mut p = row[..*classes].to_vec();
+                softmax_row(&mut p);
+                p[t] = p[t] - F::ONE;
+                out.extend(p.into_iter().map(|v| v * d));
+                out.extend(std::iter::repeat_n(F::ZERO, n - classes));
+            }
+            Tensor::new(shape, out)
+        }
+    })
+}
+
+fn softmax_row<F: Float>(row: &mut [F]) {
+    let m = row.iter().fold(-F::INFINITY, |m, &v| m.max(v));
+    let mut s = F::ZERO;
+    for v in row.iter_mut() {
+        *v = (*v - m).exp();
+        s = s + *v;
+    }
+    for v in row.iter_mut() {
+        *v = *v / s;
+    }
+}

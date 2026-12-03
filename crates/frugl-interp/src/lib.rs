@@ -1,0 +1,242 @@
+//! Reference interpreter for frugl Graph IR.
+//!
+//! [`eval_nodes`] computes every node of a graph in f32 or f64. It is the
+//! numerical reference for later passes, and [`gradcheck`] uses it to check
+//! gradients by central differences.
+//!
+//! Every value is stored as the interpreter's float type `F`, whatever its
+//! dtype: integers as exact integral values, bool as 0 or 1. Nodes of dtype
+//! bf16 or f16 are rounded to that format after each op, so f32 and f64 runs
+//! agree on where rounding happens for lower-precision storage. f32 nodes are
+//! kept at the precision of `F`.
+
+mod float;
+pub mod gradcheck;
+mod ops;
+
+pub use float::{Float, round_to};
+use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType};
+use std::fmt;
+
+/// A dense row-major tensor.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tensor<F> {
+    pub shape: Vec<usize>,
+    pub data: Vec<F>,
+}
+
+impl<F: Float> Tensor<F> {
+    pub fn new(shape: impl Into<Vec<usize>>, data: Vec<F>) -> Tensor<F> {
+        let shape = shape.into();
+        assert_eq!(
+            shape.iter().product::<usize>(),
+            data.len(),
+            "shape {shape:?}"
+        );
+        Tensor { shape, data }
+    }
+
+    pub fn from_f64(shape: impl Into<Vec<usize>>, data: &[f64]) -> Tensor<F> {
+        Tensor::new(shape, data.iter().map(|&v| F::from_f64(v)).collect())
+    }
+
+    pub fn full(shape: impl Into<Vec<usize>>, v: F) -> Tensor<F> {
+        let shape = shape.into();
+        let n = shape.iter().product();
+        Tensor {
+            shape,
+            data: vec![v; n],
+        }
+    }
+
+    pub fn to_f64(&self) -> Vec<f64> {
+        self.data.iter().map(|v| v.to_f64()).collect()
+    }
+}
+
+/// An evaluation failure that depends on runtime values or on a missing
+/// binding. Type errors are not reported here: graphs must pass
+/// [`Graph::validate`] first.
+#[derive(Clone, PartialEq, Debug)]
+pub struct EvalError(pub String);
+
+impl fmt::Display for EvalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EvalError {}
+
+/// Values for a graph's leaves.
+///
+/// `params` holds one tensor per root parameter; entries for split
+/// parameters are unused, because a split parameter reads and writes its
+/// parent's slice. Inputs and scalars start unset and must be bound before
+/// evaluation.
+#[derive(Clone, Debug)]
+pub struct Env<F> {
+    pub params: Vec<Option<Tensor<F>>>,
+    pub states: Vec<Tensor<F>>,
+    pub inputs: Vec<Option<Tensor<F>>>,
+    pub scalars: Vec<Option<F>>,
+}
+
+impl<F: Float> Env<F> {
+    /// Initializes params and states from their [`Init`]. `Normal` draws from
+    /// a fixed generator seeded with `seed`.
+    pub fn new(g: &Graph, seed: u64) -> Env<F> {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut init = |ty: &TensorType, init: &Init| {
+            let data = match init {
+                Init::Zeros => vec![0.0; ty.elems()],
+                Init::Ones => vec![1.0; ty.elems()],
+                Init::Normal { std } => (0..ty.elems()).map(|_| rng.normal() * std).collect(),
+                Init::Values(v) => v.clone(),
+            };
+            let data = data
+                .into_iter()
+                .map(|v| round_to(ty.dtype, F::from_f64(v)))
+                .collect();
+            Tensor::new(ty.shape.clone(), data)
+        };
+        Env {
+            params: g
+                .params
+                .iter()
+                .map(|p| match &p.source {
+                    ParamSource::Init(i) => Some(init(&p.ty, i)),
+                    ParamSource::Slice { .. } => None,
+                })
+                .collect(),
+            states: g.states.iter().map(|s| init(&s.ty, &s.init)).collect(),
+            inputs: vec![None; g.inputs.len()],
+            scalars: vec![None; g.scalars.len()],
+        }
+    }
+
+    /// Binds a leaf by name. Values are rounded to the leaf's dtype.
+    pub fn set(&mut self, g: &Graph, name: &str, t: Tensor<F>) -> Result<(), EvalError> {
+        let leaf = g
+            .lookup(name)
+            .ok_or_else(|| EvalError(format!("no declaration named `{name}`")))?;
+        let ty = g.leaf_type(leaf).unwrap();
+        if t.shape != ty.shape {
+            return Err(EvalError(format!(
+                "`{name}` is {ty}, got shape {:?}",
+                t.shape
+            )));
+        }
+        let t = Tensor::new(
+            t.shape,
+            t.data.into_iter().map(|v| round_to(ty.dtype, v)).collect(),
+        );
+        if ty.dtype == DType::I32 && t.data.iter().any(|v| v.to_f64().fract() != 0.0) {
+            return Err(EvalError(format!(
+                "`{name}` is i32 but has non-integer values"
+            )));
+        }
+        match leaf {
+            Leaf::Param(i) => write_param(g, self, Persistent::Param(i), t),
+            Leaf::State(i) => self.states[i as usize] = t,
+            Leaf::Input(i) => self.inputs[i as usize] = Some(t),
+            Leaf::Scalar(i) => self.scalars[i as usize] = Some(t.data[0]),
+        }
+        Ok(())
+    }
+
+    /// The current value of a leaf.
+    pub fn get(&self, g: &Graph, leaf: Leaf) -> Result<Tensor<F>, EvalError> {
+        let name = || g.leaf_name(leaf).unwrap_or("?").to_string();
+        match leaf {
+            Leaf::Param(i) => match &g.params[i as usize].source {
+                ParamSource::Init(_) => Ok(self.params[i as usize].clone().unwrap()),
+                ParamSource::Slice { parent, index } => {
+                    let p = self.params[*parent as usize].as_ref().unwrap();
+                    let n = p.data.len() / p.shape[0];
+                    Ok(Tensor::new(
+                        &p.shape[1..],
+                        p.data[index * n..(index + 1) * n].to_vec(),
+                    ))
+                }
+            },
+            Leaf::State(i) => Ok(self.states[i as usize].clone()),
+            Leaf::Input(i) => self.inputs[i as usize]
+                .clone()
+                .ok_or_else(|| EvalError(format!("input `{}` is not bound", name()))),
+            Leaf::Scalar(i) => self.scalars[i as usize]
+                .map(|v| Tensor::new([], vec![v]))
+                .ok_or_else(|| EvalError(format!("scalar `{}` is not bound", name()))),
+        }
+    }
+}
+
+fn write_param<F: Float>(g: &Graph, env: &mut Env<F>, target: Persistent, t: Tensor<F>) {
+    match target {
+        Persistent::State(i) => env.states[i as usize] = t,
+        Persistent::Param(i) => match &g.params[i as usize].source {
+            ParamSource::Init(_) => env.params[i as usize] = Some(t),
+            ParamSource::Slice { parent, index } => {
+                let p = env.params[*parent as usize].as_mut().unwrap();
+                let n = t.data.len();
+                p.data[index * n..(index + 1) * n].copy_from_slice(&t.data);
+            }
+        },
+    }
+}
+
+/// Evaluates every node and returns the values indexed by node id. The
+/// environment is not changed.
+pub fn eval_nodes<F: Float>(g: &Graph, env: &Env<F>) -> Result<Vec<Tensor<F>>, EvalError> {
+    let mut vals: Vec<Tensor<F>> = Vec::with_capacity(g.nodes.len());
+    for (i, n) in g.nodes.iter().enumerate() {
+        let v = match n.op.leaf() {
+            Some(leaf) => env.get(g, leaf)?,
+            None => {
+                let args: Vec<&Tensor<F>> = n.args.iter().map(|a| &vals[a.index()]).collect();
+                let mut v = ops::eval_op(&n.op, &args, &n.ty)
+                    .map_err(|e| EvalError(format!("%{i} ({}): {e}", n.op.name())))?;
+                if matches!(n.ty.dtype, DType::BF16 | DType::F16) {
+                    v.data
+                        .iter_mut()
+                        .for_each(|x| *x = round_to(n.ty.dtype, *x));
+                }
+                v
+            }
+        };
+        vals.push(v);
+    }
+    Ok(vals)
+}
+
+/// Runs one step: evaluates the graph, applies its updates to `env`, and
+/// returns the outputs in declaration order.
+pub fn eval_graph<F: Float>(g: &Graph, env: &mut Env<F>) -> Result<Vec<Tensor<F>>, EvalError> {
+    let vals = eval_nodes(g, env)?;
+    for u in &g.updates {
+        write_param(g, env, u.target, vals[u.value.index()].clone());
+    }
+    Ok(g.outputs
+        .iter()
+        .map(|o| vals[o.node.index()].clone())
+        .collect())
+}
+
+/// SplitMix64 with Box-Muller, used only to initialize `Normal` tensors.
+struct Rng(u64);
+
+impl Rng {
+    fn next_f64(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        let (u, v) = (self.next_f64(), self.next_f64());
+        (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
+    }
+}
