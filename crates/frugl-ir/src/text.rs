@@ -1,6 +1,6 @@
 //! The `.fgir` text format for Graph IR.
 //!
-//! A file is a sequence of statements; whitespace and `//` comments are
+//! A file is a sequence of statements. Whitespace and `//` comments are
 //! ignored. Declarations must come before the nodes that read them.
 //!
 //! ```text
@@ -16,7 +16,7 @@
 //! update w = %12
 //! ```
 //!
-//! Node names after `%` may be any identifier; the printer numbers nodes from
+//! Node names after `%` may be any identifier, and the printer numbers nodes from
 //! 0. Each node states its result type, which the parser checks. Op
 //! attributes follow the operands: `axis=`, `perm=`, `start=`, `end=`,
 //! `axes=`, `classes=`, `fill=` and the flags `keep`, `ta` and `tb`.

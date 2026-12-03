@@ -70,7 +70,7 @@ impl std::error::Error for EvalError {}
 
 /// Values for a graph's leaves.
 ///
-/// `params` holds one tensor per root parameter; entries for split
+/// `params` holds one tensor per root parameter. Entries for split
 /// parameters are unused, because a split parameter reads and writes its
 /// parent's slice. Inputs and scalars start unset and must be bound before
 /// evaluation.

@@ -113,7 +113,7 @@ fn f16_round(x: f32) -> f32 {
         return x;
     }
     let a = x.abs();
-    // f16 has 10 fraction bits; below 2^-14 the spacing is fixed at 2^-24.
+    // f16 has 10 fraction bits. Below 2^-14 the spacing is fixed at 2^-24.
     let exp = (((a.to_bits() >> 23) & 0xFF) as i32 - 127).max(-14);
     let ulp = 2f32.powi(exp - 10);
     let r = (a / ulp).round_ties_even() * ulp;

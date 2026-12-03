@@ -5,12 +5,12 @@
 //! - Shapes are static. Every dimension is at least 1.
 //! - Axes are absolute, non-negative indices (`0..rank`). The front end
 //!   resolves negative axes before building the graph.
-//! - Elementwise ops do not broadcast. Operands have identical types; a
+//! - Elementwise ops do not broadcast. Operands have identical types, and a
 //!   broadcast is an explicit [`Op::Broadcast`] node.
 //! - There is no implicit dtype promotion. Float arithmetic is computed in f32
 //!   and the result is rounded to the node's dtype.
 //! - The result type of every node is stored in [`Node::ty`]. For most ops it
-//!   follows from the arguments; for ops marked "declared" below (const, iota,
+//!   follows from the arguments. For ops marked "declared" below (const, iota,
 //!   cast, reshape, broadcast, pad, scatter_add) the node type supplies the
 //!   information the op itself does not carry.
 
@@ -185,7 +185,7 @@ impl ReduceOp {
     }
 }
 
-/// A Graph IR operation. "args" lists the operands in order; `x[i, j]`
+/// A Graph IR operation. "args" lists the operands in order, and `x[i, j]`
 /// denotes element access with a multi-index.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Op {
@@ -210,12 +210,12 @@ pub enum Op {
     /// Elementwise, two operands of identical type.
     Binary(BinaryOp),
     /// Args `(cond, a, b)`: `out[i] = cond[i] ? a[i] : b[i]`. `cond` is bool
-    /// with the shape of `a`; `a` and `b` have identical types.
+    /// with the shape of `a`, and `a` and `b` have identical types.
     Where,
-    /// Declared. Converts to the node's dtype; shape unchanged. Float to
+    /// Declared. Converts to the node's dtype with the shape unchanged. Float to
     /// float rounds to nearest even. Float to integer truncates toward zero
     /// and saturates to the target range, with NaN becoming 0 (Rust `as`
-    /// semantics). Bool converts to 0 or 1; anything to bool is `x != 0`.
+    /// semantics). Bool converts to 0 or 1, and anything to bool is `x != 0`.
     Cast,
     /// Declared. Reinterprets the row-major element sequence with the node's
     /// shape. Element count and dtype are unchanged.
@@ -235,7 +235,7 @@ pub enum Op {
     /// false) elsewhere. Requires `start[k] + in.shape[k] <= out.shape[k]`.
     Pad { start: Vec<usize> },
     /// Reduces float input over `axes`, which are strictly increasing and in
-    /// range, and not empty. With `keep`, reduced dims become 1; otherwise
+    /// range, and not empty. With `keep`, reduced dims become 1, otherwise
     /// they are removed. Summation order is not specified, but is fixed for a
     /// given compiled program.
     Reduce {
@@ -249,14 +249,14 @@ pub enum Op {
     /// and `tb` means `b` is stored as `[..batch, N, K]`. Result is
     /// `[..batch, M, N]`. Both operands have the same batch dims, except that
     /// an operand of rank 2 is shared across the other operand's batch.
-    /// Accumulation is in f32; order as for `Reduce`.
+    /// Accumulation is in f32, in an order fixed as for `Reduce`.
     MatMul { ta: bool, tb: bool },
-    /// Args `(table, idx)`; `idx` is i32. NumPy `take`:
+    /// Args `(table, idx)` with i32 `idx`. NumPy `take`:
     /// `out.shape = table.shape[..axis] ++ idx.shape ++ table.shape[axis+1..]`
     /// and `out[p, j, s] = table[p, idx[j], s]`. Indices must lie in
     /// `0..table.shape[axis]`.
     Gather { axis: usize },
-    /// Declared. The adjoint of `Gather`. Args `(src, idx)`; the node type is
+    /// Declared. The adjoint of `Gather`. Args `(src, idx)`. The node type is
     /// the table type `T`, and `src.shape` must equal
     /// `T.shape[..axis] ++ idx.shape ++ T.shape[axis+1..]`.
     /// `out[p, r, s] = sum over j with idx[j] == r of src[p, j, s]`, summed in
@@ -408,7 +408,7 @@ pub enum Init {
     Zeros,
     Ones,
     /// Independent samples from N(0, std^2). The generator is chosen by the
-    /// runtime; only the distribution is part of the IR.
+    /// runtime. Only the distribution is part of the IR.
     Normal {
         std: f64,
     },

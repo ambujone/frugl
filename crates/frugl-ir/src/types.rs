@@ -68,7 +68,7 @@ impl fmt::Display for DType {
 }
 
 /// A statically shaped tensor type. Layout is row-major (the last axis is
-/// contiguous). Every dimension is at least 1; rank 0 is a scalar.
+/// contiguous). Every dimension is at least 1, and rank 0 is a scalar.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct TensorType {
     pub dtype: DType,

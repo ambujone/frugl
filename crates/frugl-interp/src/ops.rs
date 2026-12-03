@@ -168,7 +168,7 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
                 ReduceOp::Max => -F::INFINITY,
             };
             let mut out = Tensor::full(shape, init);
-            // Output strides indexed by input axis; reduced axes contribute 0.
+            // Output strides indexed by input axis. Reduced axes contribute 0.
             let kept: Vec<usize> = (0..x.shape.len()).filter(|k| !axes.contains(k)).collect();
             let ks = contiguous_strides(&kept.iter().map(|&k| x.shape[k]).collect::<Vec<_>>());
             let mut ostride = vec![0; x.shape.len()];
