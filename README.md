@@ -1,0 +1,87 @@
+# frugl
+
+frugl is meant to become a small language and compiler for training tiny
+transformer language models on CPUs and small boards. The goal is that you
+describe the model, the loss and the optimizer in about 80 lines, and the
+compiler derives the backward pass, fuses kernels, plans every byte of memory
+the training step needs and emits plain C99. The planned feature that sets it
+apart is a memory budget: you state how much memory the step may use, and the
+compiler either proves at compile time that it fits (using recomputation,
+in-place updates and, where you allow it, lower-precision storage) or rejects
+the program with an itemised report.
+
+## Status
+
+Pre-alpha. Only the intermediate representation and a reference interpreter
+exist today. There is no language front end, autodiff, fusion, memory planner
+or C backend yet, so frugl cannot train a model.
+
+What works:
+
+- `frugl-ir`: the Graph IR (static-shape SSA tensor ops with documented
+  semantics for every op), a validator for its invariants, and the `.fgir`
+  text format, which prints and parses back to an identical graph.
+- `frugl-interp`: an interpreter that runs any valid graph in f32 or f64, and
+  a central-difference gradient checker.
+- `frugl`: a command-line tool that checks, prints and runs `.fgir` files.
+
+## Quickstart
+
+Requires a Rust toolchain (edition 2024). There are no other dependencies.
+
+```
+cargo build --release
+./target/release/frugl check examples/mlp.fgir
+./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+cargo test
+```
+
+`examples/mlp.fgir` is a two-layer MLP with a hand-written backward pass and
+one SGD step. `run` prints the loss, the predictions, the gradients and the
+updated parameters:
+
+```
+loss : f32[] = 0.0390625
+pred : f32[2,2] = [7.25, 1.625, 1.25, 2.125]
+...
+b2 <- [-0.125, 0.9375]
+```
+
+## The IR in brief
+
+A graph declares parameters, optimizer state, batch inputs and runtime
+scalars, then lists nodes in topological order:
+
+```
+param w: f32[4,3] = normal(0.02)
+input x: f32[2,3]
+%x = input(x) : f32[2,3]
+%w = param(w) : f32[4,3]
+%y = matmul(%x, %w, tb) : f32[2,4] loc("fwd/fc1")
+output y = %y
+```
+
+The ops are leaves (`param`, `state`, `input`, `scalar`, `const`, `iota`), 10
+unary and 13 binary elementwise ops, `where`, `cast`, the views `reshape`,
+`permute`, `broadcast`, `slice` and `pad`, `reduce_sum` and `reduce_max`,
+batched `matmul` with transpose flags, `gather` and `scatter_add`, and the
+fused `softmax`, `causal_mask` and `softmax_xent` with their backward ops.
+Elementwise ops never broadcast implicitly and there is no dtype promotion.
+The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
+
+## Roadmap
+
+1. Baseline: time llm.c's `train_gpt2` (GPT-2 124M, CPU) on an idle Apple M4.
+   This is the speed reference for the generated C.
+2. Kernel IR: fused loop nests and GEMM calls over flat buffers.
+3. Front end for the `.frugl` language, producing Graph IR.
+4. Reverse-mode autodiff on Graph IR, checked with the gradient checker.
+5. Fusion and a first C backend, checked against llm.c's GPT-2 reference
+   numbers.
+6. The memory planner: liveness, buffer packing, in-place updates,
+   recomputation and lower-precision storage under a byte budget.
+
+## License
+
+Licensed under either the [MIT license](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option.
