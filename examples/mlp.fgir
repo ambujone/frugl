@@ -1,0 +1,73 @@
+// Two-layer MLP with a mean squared error loss, a hand-written backward
+// pass and one SGD update. The values are chosen so that every forward
+// result is exact in binary floating point.
+//
+// Run: frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+
+param w1: f32[4,3] = [1, 0, 0, 0, 1, 0, 1, 1, 1, -1, 0, 1]
+param b1: f32[4] = [0.25, -1, 0.5, 0]
+param w2: f32[2,4] = [1, -1, 2, 0, 0.5, 0, 0, 1]
+param b2: f32[2] = [0, 1]
+input x: f32[2,3]
+input y: f32[2,2]
+scalar lr
+
+// Forward: pred = relu(x @ w1.T + b1) @ w2.T + b2
+%x = input(x) : f32[2,3]
+%w1 = param(w1) : f32[4,3]
+%b1 = param(b1) : f32[4]
+%w2 = param(w2) : f32[2,4]
+%b2 = param(b2) : f32[2]
+%xw1 = matmul(%x, %w1, tb) : f32[2,4] loc("fwd/fc1")
+%b1b = broadcast(%b1) : f32[2,4] loc("fwd/fc1")
+%z1 = add(%xw1, %b1b) : f32[2,4] loc("fwd/fc1")
+%zero = const(0.0) : f32[2,4]
+%h = max(%z1, %zero) : f32[2,4] loc("fwd/relu")
+%hw2 = matmul(%h, %w2, tb) : f32[2,2] loc("fwd/fc2")
+%b2b = broadcast(%b2) : f32[2,2] loc("fwd/fc2")
+%pred = add(%hw2, %b2b) : f32[2,2] loc("fwd/fc2")
+
+// loss = mean((pred - y)^2)
+%y = input(y) : f32[2,2]
+%d = sub(%pred, %y) : f32[2,2] loc("fwd/loss")
+%sq = mul(%d, %d) : f32[2,2] loc("fwd/loss")
+%sum = reduce_sum(%sq, axes=[0,1]) : f32[] loc("fwd/loss")
+%inv_n = const(0.25) : f32[]
+%loss = mul(%sum, %inv_n) : f32[] loc("fwd/loss")
+
+// Backward
+%half = const(0.5) : f32[2,2]
+%dpred = mul(%d, %half) : f32[2,2] loc("bwd/loss", phase=bwd)
+%dw2 = matmul(%dpred, %h, ta) : f32[2,4] loc("bwd/fc2", phase=bwd)
+%db2 = reduce_sum(%dpred, axes=[0]) : f32[2] loc("bwd/fc2", phase=bwd)
+%dh = matmul(%dpred, %w2) : f32[2,4] loc("bwd/fc2", phase=bwd)
+%active = gt(%z1, %zero) : bool[2,4] loc("bwd/relu", phase=bwd)
+%dz1 = where(%active, %dh, %zero) : f32[2,4] loc("bwd/relu", phase=bwd)
+%dw1 = matmul(%dz1, %x, ta) : f32[4,3] loc("bwd/fc1", phase=bwd)
+%db1 = reduce_sum(%dz1, axes=[0]) : f32[4] loc("bwd/fc1", phase=bwd)
+
+// SGD: p = p - lr * g
+%lr = scalar(lr) : f32[]
+%lr43 = broadcast(%lr) : f32[4,3]
+%s1 = mul(%dw1, %lr43) : f32[4,3] loc("update/w1", phase=update)
+%w1n = sub(%w1, %s1) : f32[4,3] loc("update/w1", phase=update)
+%lr4 = broadcast(%lr) : f32[4]
+%s2 = mul(%db1, %lr4) : f32[4] loc("update/b1", phase=update)
+%b1n = sub(%b1, %s2) : f32[4] loc("update/b1", phase=update)
+%lr24 = broadcast(%lr) : f32[2,4]
+%s3 = mul(%dw2, %lr24) : f32[2,4] loc("update/w2", phase=update)
+%w2n = sub(%w2, %s3) : f32[2,4] loc("update/w2", phase=update)
+%lr2 = broadcast(%lr) : f32[2]
+%s4 = mul(%db2, %lr2) : f32[2] loc("update/b2", phase=update)
+%b2n = sub(%b2, %s4) : f32[2] loc("update/b2", phase=update)
+
+output loss = %loss
+output pred = %pred
+output dw1 = %dw1
+output db1 = %db1
+output dw2 = %dw2
+output db2 = %db2
+update w1 = %w1n
+update b1 = %b1n
+update w2 = %w2n
+update b2 = %b2n
