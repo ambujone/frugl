@@ -1,0 +1,67 @@
+// Uses every op, declaration form and origin field once.
+param table: f32[5,4] = normal(0.02)
+param stack: f32[2,4,4] = ones
+param stack.0: f32[4,4] = stack[0]
+param stack.1: f32[4,4] = stack[1]
+state m.table: f32[5,4] = zeros for table
+state count: f32[] = [3.0]
+input idx: i32[2,3]
+input tgt: i32[2,3]
+scalar lr
+
+%t = param(table) : f32[5,4]
+%s0 = param(stack.0) : f32[4,4]
+%m = state(m.table) : f32[5,4]
+%i = input(idx) : i32[2,3]
+%tg = input(tgt) : i32[2,3]
+%lr = scalar(lr) : f32[]
+%c = const(-inf) : f32[4,4] loc("fwd/consts", layer=1, phase=recompute, span=0:12..40)
+%io = iota(axis=1) : i32[2,3]
+%e = gather(%t, %i, axis=0) : f32[2,3,4]
+%n = neg(%e) : f32[2,3,4]
+%ab = abs(%n) : f32[2,3,4]
+%ex = exp(%ab) : f32[2,3,4]
+%lg = log(%ex) : f32[2,3,4]
+%sq = sqrt(%ex) : f32[2,3,4]
+%rs = rsqrt(%ex) : f32[2,3,4]
+%rc = recip(%ex) : f32[2,3,4]
+%th = tanh(%e) : f32[2,3,4]
+%sn = sin(%e) : f32[2,3,4]
+%cs = cos(%e) : f32[2,3,4]
+%a1 = add(%sn, %cs) : f32[2,3,4]
+%a2 = sub(%a1, %th) : f32[2,3,4]
+%a3 = mul(%a2, %rc) : f32[2,3,4]
+%a4 = div(%a3, %ex) : f32[2,3,4]
+%a5 = max(%a4, %lg) : f32[2,3,4]
+%a6 = min(%a5, %sq) : f32[2,3,4]
+%a7 = pow(%ex, %rs) : f32[2,3,4]
+%ceq = eq(%i, %tg) : bool[2,3]
+%cne = ne(%i, %io) : bool[2,3]
+%clt = lt(%a6, %a7) : bool[2,3,4]
+%cle = le(%a6, %a7) : bool[2,3,4]
+%cgt = gt(%a6, %a7) : bool[2,3,4]
+%cge = ge(%a6, %a7) : bool[2,3,4]
+%w = where(%clt, %a6, %a7) : f32[2,3,4]
+%cb = cast(%w) : bf16[2,3,4]
+%ci = cast(%ceq) : f32[2,3]
+%r = reshape(%w) : f32[6,4]
+%p = permute(%w, perm=[2,0,1]) : f32[4,2,3]
+%lrb = broadcast(%lr) : f32[2,3,4]
+%sl = slice(%w, start=[0,1,0], end=[2,3,4]) : f32[2,2,4]
+%pd = pad(%sl, start=[0,1,0]) : f32[2,3,4]
+%rsum = reduce_sum(%pd, axes=[0,2]) : f32[3]
+%rmax = reduce_max(%pd, axes=[2], keep) : f32[2,3,1]
+%mm = matmul(%r, %s0, tb) : f32[6,4]
+%mm3 = matmul(%w, %e, ta) : f32[2,4,4]
+%sa = scatter_add(%w, %i, axis=0) : f32[5,4]
+%sm = softmax(%w) : f32[2,3,4]
+%smb = softmax_bwd(%sm, %lrb) : f32[2,3,4]
+%att = matmul(%w, %w, tb) : f32[2,3,3]
+%cm = causal_mask(%att, fill=-inf) : f32[2,3,3]
+%xe = softmax_xent(%w, %tg, classes=3) : f32[2,3]
+%xeb = softmax_xent_bwd(%w, %tg, %ci, classes=3) : f32[2,3,4]
+
+output xe = %xe
+output grad = %xeb
+update m.table = %sa
+update table = %t

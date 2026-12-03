@@ -1,0 +1,19 @@
+//! The frugl intermediate representation.
+//!
+//! [`Graph`] is the Graph IR: SSA tensor operations in topological order,
+//! produced by the front end and transformed by autodiff, simplification and
+//! fusion. Each [`Op`] documents its exact semantics. [`text`] defines the
+//! `.fgir` text format, and [`Graph::validate`] checks all invariants.
+
+mod builder;
+mod graph;
+pub mod text;
+mod types;
+mod validate;
+
+pub use graph::{
+    BinaryOp, Graph, Init, InputInfo, Leaf, Node, NodeId, Op, Output, ParamInfo, ParamSource,
+    Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update,
+};
+pub use types::{DType, Origin, Phase, Span, TensorType, contiguous_strides};
+pub use validate::{IrError, infer_type, take_shape};

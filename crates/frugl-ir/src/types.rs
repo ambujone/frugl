@@ -1,0 +1,200 @@
+use std::fmt;
+
+/// Element type of a tensor or buffer.
+///
+/// All arithmetic is computed in f32. `BF16`, `F16` and `I8` are storage
+/// formats: a load converts to f32 (or to i32 for `I8`) and a store rounds to
+/// nearest, ties to even. `I32` is used for gather indices, cross-entropy
+/// targets, `iota` and comparisons. `Bool` is only produced by comparisons and
+/// consumed by `where` and `cast`.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum DType {
+    F32,
+    BF16,
+    F16,
+    I32,
+    I8,
+    Bool,
+}
+
+impl DType {
+    pub const ALL: [DType; 6] = [
+        DType::F32,
+        DType::BF16,
+        DType::F16,
+        DType::I32,
+        DType::I8,
+        DType::Bool,
+    ];
+
+    /// Name used in the text format and in diagnostics.
+    pub fn name(self) -> &'static str {
+        match self {
+            DType::F32 => "f32",
+            DType::BF16 => "bf16",
+            DType::F16 => "f16",
+            DType::I32 => "i32",
+            DType::I8 => "i8",
+            DType::Bool => "bool",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<DType> {
+        DType::ALL.into_iter().find(|d| d.name() == s)
+    }
+
+    /// Storage size of one element in bytes.
+    pub fn size(self) -> usize {
+        match self {
+            DType::F32 | DType::I32 => 4,
+            DType::BF16 | DType::F16 => 2,
+            DType::I8 | DType::Bool => 1,
+        }
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, DType::F32 | DType::BF16 | DType::F16)
+    }
+
+    pub fn is_int(self) -> bool {
+        matches!(self, DType::I32 | DType::I8)
+    }
+}
+
+impl fmt::Display for DType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A statically shaped tensor type. Layout is row-major (the last axis is
+/// contiguous). Every dimension is at least 1; rank 0 is a scalar.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct TensorType {
+    pub dtype: DType,
+    pub shape: Vec<usize>,
+}
+
+impl TensorType {
+    pub fn new(dtype: DType, shape: impl Into<Vec<usize>>) -> TensorType {
+        TensorType {
+            dtype,
+            shape: shape.into(),
+        }
+    }
+
+    pub fn scalar(dtype: DType) -> TensorType {
+        TensorType::new(dtype, [])
+    }
+
+    pub fn rank(&self) -> usize {
+        self.shape.len()
+    }
+
+    /// Number of elements (1 for a scalar).
+    pub fn elems(&self) -> usize {
+        self.shape.iter().product()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.elems() * self.dtype.size()
+    }
+
+    pub fn with_dtype(&self, dtype: DType) -> TensorType {
+        TensorType::new(dtype, self.shape.clone())
+    }
+
+    pub fn with_shape(&self, shape: impl Into<Vec<usize>>) -> TensorType {
+        TensorType::new(self.dtype, shape)
+    }
+}
+
+impl fmt::Display for TensorType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}[", self.dtype)?;
+        for (i, d) in self.shape.iter().enumerate() {
+            if i > 0 {
+                f.write_str(",")?;
+            }
+            write!(f, "{d}")?;
+        }
+        f.write_str("]")
+    }
+}
+
+/// Row-major strides, in elements, for `shape`.
+pub fn contiguous_strides(shape: &[usize]) -> Vec<usize> {
+    let mut strides = vec![1; shape.len()];
+    for i in (0..shape.len().saturating_sub(1)).rev() {
+        strides[i] = strides[i + 1] * shape[i + 1];
+    }
+    strides
+}
+
+/// A byte range `lo..hi` in source file `file`. File numbers are assigned by
+/// the front end's source map.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Span {
+    pub file: u32,
+    pub lo: u32,
+    pub hi: u32,
+}
+
+/// Which part of the training step a node or kernel belongs to.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Phase {
+    #[default]
+    Forward,
+    Backward,
+    /// Optimizer update of a persistent buffer.
+    Update,
+    /// A forward value recomputed during the backward pass.
+    Recompute,
+}
+
+impl Phase {
+    pub const ALL: [Phase; 4] = [
+        Phase::Forward,
+        Phase::Backward,
+        Phase::Update,
+        Phase::Recompute,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Forward => "fwd",
+            Phase::Backward => "bwd",
+            Phase::Update => "update",
+            Phase::Recompute => "recompute",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Phase> {
+        Phase::ALL.into_iter().find(|p| p.name() == s)
+    }
+}
+
+/// Where a node or kernel came from. Reports, `explain` and debugging map
+/// generated code back to source through this.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Origin {
+    pub span: Option<Span>,
+    /// Slash-separated scope path, for example `fwd/l7/mlp/gelu`.
+    pub scope: String,
+    /// Index of the unrolled layer, if the node belongs to one.
+    pub layer: Option<u16>,
+    pub phase: Phase,
+}
+
+impl Origin {
+    pub fn scope(scope: impl Into<String>) -> Origin {
+        Origin {
+            scope: scope.into(),
+            ..Origin::default()
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Origin::default()
+    }
+}
