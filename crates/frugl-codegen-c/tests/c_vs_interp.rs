@@ -1,12 +1,14 @@
 //! Compiles generated C with the system `cc`, runs it for several steps and
 //! compares every output and every persistent tensor (params and optimizer
 //! state, including their initial values) with the f32 interpreter. Each
-//! graph is built with both GEMM implementations where both exist. Tests
-//! pass with a note when no `cc` is found.
+//! graph is built with the planned memory layout and with both GEMM
+//! implementations where both exist. Tests pass with a note when no `cc` is
+//! found.
 
+use frugl_autodiff::build_template_step;
 use frugl_codegen_c::{Options, emit};
 use frugl_interp::{Env, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf, text};
+use frugl_ir::{DType, Graph, Leaf, Op, text};
 use frugl_sched::{KernelProgram, Layout, schedule};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -200,16 +202,17 @@ fn run(cmd: &mut Command) {
     );
 }
 
-/// Builds the graph with one GEMM and returns the largest errors.
-fn run_c(
+/// Compiles `<n>.c` and `<n>_main.c` in `dir` with one GEMM, runs `steps`
+/// steps on `feed` and returns the driver's dump.
+fn build_and_dump(
     dir: &Path,
-    p: &KernelProgram,
-    case: &Case,
+    n: &str,
+    steps: usize,
+    seed: u64,
+    scalars: &[(&str, f64)],
     feed: &Path,
-    expect: &[(String, Vec<f64>)],
     gemm: GemmImpl,
-) -> Errors {
-    let n = case.name;
+) -> Vec<u8> {
     let exe = dir.join(format!("{n}_{gemm:?}"));
     let dump = dir.join(format!("{n}_{gemm:?}.dump"));
     let mut cc = Command::new("cc");
@@ -236,17 +239,31 @@ fn run_c(
     }
     run(&mut cc);
     let mut prog = Command::new(&exe);
-    prog.args(["-q", "-n", &case.steps.to_string()])
-        .args(["--seed", &case.seed.to_string()])
+    prog.args(["-q", "-n", &steps.to_string()])
+        .args(["--seed", &seed.to_string()])
         .arg("--feed")
         .arg(feed)
         .arg("--dump")
         .arg(&dump);
-    for (name, v) in case.scalars {
+    for (name, v) in scalars {
         prog.args(["--scalar", &format!("{name}={v}")]);
     }
     run(&mut prog);
-    let got = parse_dump(p, &std::fs::read(&dump).unwrap(), case.steps);
+    std::fs::read(&dump).unwrap()
+}
+
+/// Builds the graph with one GEMM and returns the largest errors.
+fn run_c(
+    dir: &Path,
+    p: &KernelProgram,
+    case: &Case,
+    feed: &Path,
+    expect: &[(String, Vec<f64>)],
+    gemm: GemmImpl,
+) -> Errors {
+    let n = case.name;
+    let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
+    let got = parse_dump(p, &dump, case.steps);
     assert_eq!(got.len(), expect.len());
     let (mut elem, mut norm) = (0.0f64, 0.0f64);
     for (c, (what, r)) in got.iter().zip(expect) {
@@ -294,7 +311,8 @@ fn check(case: Case) {
     let g = text::parse(case.src).unwrap_or_else(|e| panic!("{}: {e}", case.name));
     g.validate().unwrap();
     let p = schedule(&g).unwrap();
-    let layout = Layout::no_reuse(&p);
+    let layout = frugl_plan::plan(&p).layout;
+    frugl_plan::verify(&p, &layout).unwrap();
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
@@ -507,4 +525,106 @@ fn bad_index_fails_the_step() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Builds `g` with the planned layout and with [`Layout::no_reuse`], runs
+/// both with the portable GEMM on the same inputs and requires identical
+/// dumps. Every i32 input takes values below `int_bound`.
+fn planned_matches_no_reuse(
+    name: &str,
+    g: &Graph,
+    steps: usize,
+    int_bound: u64,
+    scalars: &[(&str, f64)],
+) {
+    if !have_cc() {
+        eprintln!("{name}: skipped, no `cc` found");
+        return;
+    }
+    let p = schedule(g).unwrap();
+    let planned = frugl_plan::plan(&p).layout;
+    frugl_plan::verify(&p, &planned).unwrap();
+    let no_reuse = Layout::no_reuse(&p);
+    assert!(planned.transient_bytes < no_reuse.transient_bytes);
+
+    let mut rng = Rng(0x5EED_0000 ^ steps as u64);
+    let mut feed = Vec::new();
+    for _ in 0..steps {
+        for inp in &g.inputs {
+            let vals: Vec<f64> = (0..inp.ty.elems())
+                .map(|_| match inp.ty.dtype {
+                    DType::F32 => rng.uniform(),
+                    DType::I32 => rng.below(int_bound),
+                    DType::Bool => rng.below(2),
+                    d => panic!("unsupported input dtype {d}"),
+                })
+                .collect();
+            push_values(&mut feed, inp.ty.dtype, &vals);
+        }
+        for s in &g.scalars {
+            let v = scalars.iter().find(|(n, _)| *n == s.name).unwrap().1;
+            push_values(&mut feed, DType::F32, &[v]);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}-reuse", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed).unwrap();
+    let mut dumps = Vec::new();
+    for (tag, layout) in [("planned", &planned), ("no_reuse", &no_reuse)] {
+        let n = format!("{name}_{tag}");
+        let opts = Options {
+            name: n.clone(),
+            emit_main: true,
+        };
+        for (file, text) in &emit(&p, layout, &opts).unwrap().files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        dumps.push(build_and_dump(
+            &dir,
+            &n,
+            steps,
+            1,
+            scalars,
+            &feed_path,
+            GemmImpl::Portable,
+        ));
+    }
+    assert!(
+        dumps[0] == dumps[1],
+        "{name}: planned and no_reuse layouts give different results"
+    );
+    eprintln!(
+        "{name}: {steps} steps bit-identical, transient {} bytes planned, {} without reuse",
+        planned.transient_bytes, no_reuse.transient_bytes
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn planned_layout_is_bit_identical_to_no_reuse() {
+    let mlp = text::parse(include_str!("../../../examples/mlp.fgir")).unwrap();
+    planned_matches_no_reuse("mlp_plan", &mlp, 4, 1, &[("lr", 0.1)]);
+    let softmax = text::parse(include_str!("graphs/softmax.fgir")).unwrap();
+    planned_matches_no_reuse("softmax_plan", &softmax, 2, 1, &[]);
+
+    let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
+    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    let classes = step
+        .graph
+        .nodes
+        .iter()
+        .find_map(|n| match n.op {
+            Op::SoftmaxXent { classes } => Some(classes as u64),
+            _ => None,
+        })
+        .unwrap();
+    planned_matches_no_reuse(
+        "tiny_gpt_plan",
+        &step.graph,
+        3,
+        classes,
+        &[("lr", 1e-3), ("t", 1.0)],
+    );
 }
