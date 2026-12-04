@@ -21,6 +21,7 @@ dependencies = [
  "frugl-interp",
  "frugl-ir",
  "frugl-sched",
+ "frugl-train",
 ]
 
 [[package]]
@@ -55,6 +56,16 @@ version = "0.0.0"
 name = "frugl-sched"
 version = "0.0.0"
 dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+]
+
+[[package]]
+name = "frugl-train"
+version = "0.0.0"
+dependencies = [
+ "frugl-autodiff",
+ "frugl-front",
  "frugl-interp",
  "frugl-ir",
 ]
