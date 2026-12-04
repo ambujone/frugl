@@ -3,8 +3,25 @@
 frugl is a small language and compiler for training tiny GPT models on a CPU.
 You write the model, the loss and the optimizer in about 80 lines. The
 compiler derives the backward pass, plans every byte of memory the training
-step needs and emits one plain C99 file. It is about 13,000 lines of Rust with
+step needs and emits one plain C99 file. It is about 13,500 lines of Rust with
 no third-party crates.
+
+On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
+TinyStories in 85 minutes: 12,000 steps of 16x128 tokens, with other jobs
+running on the machine. Validation loss fell from 10.85 to 2.13, and the
+model writes stories like this one (temperature 0.8, as generated, cut after
+two paragraphs):
+
+> Once upon a time, there was a little boy named Timmy. Timmy loved to play
+> with his toys and run around outside. One day, Timmy's mom gave him a new
+> toy to play with, but Timmy accidentally knocked over the toy box. It broke
+> and soon he got a toy car that he was really sad.
+>
+> Timmy's mom saw that he was sad and asked him what was wrong. Timmy told
+> him that his toy car was broken and couldn't play with his toy car. His mom
+> explained, "Don't worry, we can fix it fix it together."
+
+The program is [examples/tinystories/stories.frugl](examples/tinystories/stories.frugl).
 
 Try it in your browser: [train the tiny GPT on nursery rhymes](https://ambujone.github.io/frugl/)
 with nothing to install. The page runs frugl's interpreter compiled to
