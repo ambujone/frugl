@@ -1,0 +1,440 @@
+//! One case per class of compile error. Each case names the source text
+//! where the error must point and the start of its message.
+
+use frugl_front::{compile, line_col, render_all};
+
+/// Asserts that the first error in `src` starts at the first occurrence of
+/// `at` and that its rendered message starts with `msg`.
+fn fails(src: &str, at: &str, msg: &str) {
+    let errs = match compile(src) {
+        Ok(_) => panic!("expected an error for:\n{src}"),
+        Err(e) => e,
+    };
+    let pos = src
+        .find(at)
+        .unwrap_or_else(|| panic!("`{at}` not in source"));
+    let (line, col) = line_col(src, pos);
+    let out = render_all(&errs, "t.frugl", src);
+    let want = format!("t.frugl:{line}:{col}: error: {msg}");
+    assert!(
+        out.lines().next().unwrap().starts_with(&want),
+        "want: {want}\ngot:\n{out}"
+    );
+}
+
+const LINEAR: &str = "\
+const B = 2;
+const T = 3;
+const C = 4;
+fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
+  return x @ w.T + b;
+}
+";
+
+fn with_linear(src: &str) -> String {
+    format!("{LINEAR}{src}")
+}
+
+#[test]
+fn lexing() {
+    fails("const X = 3 $ 4;", "$", "unexpected character `$`");
+    fails("const X = 3x;", "3x", "invalid number `3x`");
+    fails(
+        "train t { model M from \"a.bin; }",
+        "\"a",
+        "unterminated string",
+    );
+}
+
+#[test]
+fn parsing() {
+    fails(
+        "const X = 3\nconst Y = 4;",
+        "const Y",
+        "expected `;`, found `const`",
+    );
+    fails(
+        "const X = 1 < 2 < 3;",
+        "< 3",
+        "comparisons cannot be chained",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { let for = x; return x; }",
+        "for =",
+        "`for` is a reserved word",
+    );
+    fails(
+        "fn f(x: f33[2]) -> f32[2] { return x; }",
+        "f33",
+        "unknown dtype `f33`",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { x + 1; return x; }",
+        "x + 1",
+        "expected a statement",
+    );
+}
+
+#[test]
+fn duplicate_and_builtin_names() {
+    fails(
+        "const X = 1;\nconst X = 2;",
+        "X = 2",
+        "`X` is defined twice",
+    );
+    fails(
+        "fn mean(x: f32[2]) -> f32[2] { return x; }",
+        "mean",
+        "`mean` is the name of a builtin function",
+    );
+}
+
+#[test]
+fn unknown_names() {
+    let f = |body: &str| with_linear(&format!("fn f(x: f32[C]) -> f32[C] {{ {body} }}"));
+    fails(&f("return x + y;"), "y;", "unknown name `y`");
+    fails(&f("return relu(x);"), "relu", "unknown function `relu`");
+    fails(
+        &f("return x + linear;"),
+        "linear;",
+        "`linear` is a function, not a value",
+    );
+    fails(
+        "fn f[..N](x: f32[..N]) -> f32[..N] { return x * N; }",
+        "N; }",
+        "`N` is a shape pack, not a value",
+    );
+    fails(
+        "fn f(x: f32[Q]) -> f32[2] { return x; }",
+        "Q]",
+        "unknown name `Q`",
+    );
+}
+
+#[test]
+fn return_placement() {
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { let y = x; }",
+        "f(",
+        "`f` must end with `return`",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { return x; return x; }",
+        "return x; return",
+        "`return` is only allowed as the last statement",
+    );
+}
+
+#[test]
+fn bad_generics() {
+    fails(
+        "fn f[I](x: f32[3*I], y: f32[I]) -> f32[I] { return y; }",
+        "I], y",
+        "shape variable `I` must first appear alone, as in `[I]`, before it is used in `3*I`",
+    );
+    fails(
+        "fn f[..N, ..M](x: f32[..N], y: f32[..M]) -> f32[..N] { return x; }",
+        "M](",
+        "a function may have only one `..` pack",
+    );
+    fails(
+        "fn f[..N, D](x: f32[D, ..N]) -> f32[D] { return x; }",
+        "N]) ->",
+        "a `..` pack must be the first dim",
+    );
+    fails(
+        "fn f[I, J](x: f32[I]) -> f32[I] { return x; }",
+        "J]",
+        "shape variable `J` is not bound by any parameter",
+    );
+    fails(
+        "fn f[D](x: f32[..D]) -> f32[D] { return x; }",
+        "D]) ->",
+        "`D` is not a pack, declare it as `..D`",
+    );
+}
+
+#[test]
+fn argument_binding() {
+    fails(
+        &with_linear(
+            "fn f(x: f32[B, T, C], w: f32[8, 5], b: f32[8]) -> f32[B, T, 8] { return linear(x, w, b); }",
+        ),
+        "w, b);",
+        "argument `w` of `linear` is f32[8,5]: axis 1 is 5, but `I` = 4",
+    );
+    fails(
+        "fn add[..N](x: f32[..N], y: f32[..N]) -> f32[..N] { return x + y; }\n\
+         fn f(a: f32[2, 3], b: f32[3, 2]) -> f32[2, 3] { return add(a, b); }",
+        "b); }",
+        "argument `y` of `add` has leading dims [3, 2] in f32[3,2], but `..N` is [2, 3]",
+    );
+    let g = "fn g(x: f32[2, 2]) -> f32[2, 2] { return x; }\n";
+    fails(
+        &format!("{g}fn f(x: f32[4]) -> f32[2, 2] {{ return g(x); }}"),
+        "x); }",
+        "argument `x` of `g` must have rank 2, got f32[4]",
+    );
+    fails(
+        &format!("{g}fn f(x: i32[2, 2]) -> f32[2, 2] {{ return g(x); }}"),
+        "x); }",
+        "argument `x` of `g` must be f32, got i32[2,2]",
+    );
+    fails(
+        &format!("{g}fn f(x: f32[2, 2]) -> f32[2, 2] {{ return g(x, x); }}"),
+        "g(x, x)",
+        "`g` takes 1 argument, got 2",
+    );
+    fails(
+        "fn g(x: f32[2]) -> f32[2] { return g(x); }",
+        "g(x)",
+        "recursive call to `g`",
+    );
+    fails(
+        &with_linear(
+            "fn f(x: f32[B, T, C], w: f32[8, 4], b: f32[8]) -> f32[B, T, C] { return linear(x, w, b); }",
+        ),
+        "linear(x, w",
+        "`f` returns f32[2,3,8] but its signature says f32[B, T, C] = f32[2,3,4]",
+    );
+}
+
+#[test]
+fn shape_and_dtype_mismatches() {
+    fails(
+        &with_linear(
+            "fn f(x: f32[B, T, C], w: f32[8, 4], b: f32[8]) -> f32[B, T, 8] {\n  let h = linear(x, w, b);\n  return h + x;\n}",
+        ),
+        "h + x",
+        "shape mismatch in `+`: f32[2,3,8] and f32[2,3,4] differ at axis 2 (8 vs 4)",
+    );
+    fails(
+        "fn f(x: f32[2], i: i32[2]) -> f32[2] { return x + i; }",
+        "x + i",
+        "dtype mismatch in `+`: f32[2] and i32[2], convert one side with `as`",
+    );
+    fails(
+        "fn f(a: f32[2, 3], b: f32[4, 5]) -> f32[2, 5] { return a @ b; }",
+        "a @ b",
+        "contracting dims of `@` differ: f32[2,3] has K = 3 but f32[4,5] has K = 4",
+    );
+    fails(
+        "fn f(a: f32[2, 3], b: f32[5, 4]) -> f32[2, 5] { return a @ b.T; }",
+        "a @ b",
+        "contracting dims of `@` differ: f32[2,3] has K = 3 but f32[5,4].T has K = 4",
+    );
+    fails(
+        "fn f(a: f32[3], b: f32[3, 5]) -> f32[5] { return a @ b; }",
+        "a @",
+        "`@` needs float tensors of rank 2 or more, got f32[3]",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2] { return softmax(x, 0); }",
+        "0); }",
+        "`softmax` supports only the last axis (-1)",
+    );
+    fails(
+        "fn f(x: f32[2, 3], t: i32[3]) -> f32[2] { return cross_entropy(x, t); }",
+        "cross_entropy(x",
+        "`cross_entropy` needs logits [..N, V] and i32 targets [..N], got f32[2,3] and i32[3]",
+    );
+    fails(
+        "fn f(x: f32[2, 3], t: i32[2]) -> f32[2] { return cross_entropy(x, t, classes = 4); }",
+        "4); }",
+        "classes = 4 must be in 1..=3",
+    );
+}
+
+#[test]
+fn views_and_axes() {
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[3] { return x[2]; }",
+        "2]; }",
+        "index 2 is out of bounds for axis 0 of size 2",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2, 2] { return x[:, 2:4]; }",
+        "x[:",
+        "slice 2:4 is empty or out of bounds for axis 1 of size 3",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32 { return x[0, 0]; }",
+        "x[0",
+        "2 indices for f32[2]",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[4] { return x.reshape(4); }",
+        "x.reshape",
+        "cannot reshape f32[2,3] (6 elements) to [4] (4 elements)",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[3, 2] { return x.permute(0, 0); }",
+        "x.permute",
+        "[0, 0] is not a permutation of the axes of f32[2,3]",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2] { return sum(x, 2); }",
+        "2); }",
+        "axis 2 is out of range for f32[2,3]",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { return tanh(x, x); }",
+        "tanh",
+        "`tanh` takes 1 argument, got 2",
+    );
+}
+
+#[test]
+fn constants() {
+    fails(
+        "const C = 770;\nconst NH = 12;\nconst HS = C / NH;",
+        "C / NH",
+        "`C / NH` is not exact: 770 is not a multiple of 12",
+    );
+    fails(
+        "const N = 0;\nfn f(x: f32[N]) -> f32[N] { return x; }",
+        "N]) ",
+        "dimension `N` is 0, must be at least 1",
+    );
+    fails(
+        "model M { param w: f32[2] = uniform(1.0); }",
+        "uniform",
+        "expected an initializer",
+    );
+}
+
+#[test]
+fn assignments() {
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { let y = x; y = x * 2.0; return y; }",
+        "y = x *",
+        "cannot assign to `y`: it is declared with `let`, use `var` to make it mutable",
+    );
+    fails(
+        "fn f(x: f32[2, 2]) -> f32[2, 2] { var y = x; y = x[0]; return y; }",
+        "x[0]",
+        "assignment changes the type of `y` from f32[2,2] to f32[2]",
+    );
+    fails(
+        "const K = 2;\nfn f(x: f32[2]) -> f32[2] { K = 3; return x; }",
+        "K = 3",
+        "cannot assign to constant `K`",
+    );
+}
+
+const TRAIN: &str = "\
+const V = 5;
+const B = 2;
+const T = 3;
+model M { param w: f32[V, V] = normal(1.0); }
+optimizer SGD(lr: f32, wd: f32 = 0.0) { step(p, g, t) { p = p - lr * (g + wd * p); } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", B, T);
+  loss mean(cross_entropy(model.w[batch.idx], batch.tgt));
+  optimizer SGD(lr = 0.1);
+}
+";
+
+/// The train program with `from` replaced by `to`.
+fn train(from: &str, to: &str) -> String {
+    assert!(TRAIN.contains(from));
+    TRAIN.replacen(from, to, 1)
+}
+
+#[test]
+fn train_blocks() {
+    compile(TRAIN).unwrap();
+    fails(
+        &train(
+            "mean(cross_entropy(model.w[batch.idx], batch.tgt))",
+            "cross_entropy(model.w[batch.idx], batch.tgt)",
+        ),
+        "cross_entropy(model",
+        "the loss must be a float scalar, got f32[2,3]",
+    );
+    fails(
+        &train("batch.tgt", "batch.y"),
+        "y))",
+        "a batch has no field `y`, it has idx and tgt",
+    );
+    fails(
+        &train("model.w[", "model.u["),
+        "u[",
+        "model `M` has no param `u`",
+    );
+    fails(
+        &train("  data d = tokens(\"d.bin\", B, T);\n", ""),
+        "run {",
+        "train block `run` needs a `data` clause",
+    );
+    fails(
+        &train("  model M;\n", "  model X;\n"),
+        "X;",
+        "unknown model `X`",
+    );
+    fails(
+        &train("  model M;\n", "  model M;\n  model M;\n"),
+        "model M;\n  data",
+        "duplicate `model` clause",
+    );
+    fails(
+        &train("lr = 0.1", "rate = 0.1"),
+        "rate",
+        "optimizer `SGD` has no parameter `rate`",
+    );
+    fails(
+        &train("lr = 0.1", "wd = 0.1"),
+        "SGD(wd",
+        "optimizer `SGD` needs a value for `lr`",
+    );
+    fails(
+        &train(
+            "tokens(\"d.bin\", B, T)",
+            "tokens(\"d.bin\", B, T), e = tokens(\"e.bin\", B, 4)",
+        ),
+        "tokens(\"e.bin",
+        "data sources must have the same batch shape: [2, 4] here, [2, 3] before",
+    );
+    fails(
+        &train("tokens(\"d.bin\", B, T)", "load(\"d.bin\")"),
+        "load",
+        "a data source must be `tokens(\"file\", B, T)`",
+    );
+    fails(
+        &format!("{TRAIN}train again {{ model M; }}"),
+        "again",
+        "only one `train` block is supported",
+    );
+    fails(
+        &train("step(p, g, t)", "step(p, g)"),
+        "step(",
+        "`step` takes the parameter, its gradient and the step number",
+    );
+}
+
+/// The full rendering of an error inside a generic function, with the note
+/// that names the call and its shape variables.
+#[test]
+fn rendered_error_names_the_instantiation() {
+    let src = "\
+fn mix[..N, D](x: f32[..N, D], w: f32[D, D]) -> f32[..N, D] {
+  return x @ w + w;
+}
+fn f(x: f32[2, 3, 4], w: f32[4, 4]) -> f32[2, 3, 4] {
+  return mix(x, w);
+}
+";
+    let out = render_all(&compile(src).unwrap_err(), "t.frugl", src);
+    assert_eq!(
+        out,
+        "\
+t.frugl:2:10: error: shape mismatch in `+`: f32[2,3,4] and f32[4,4] differ at axis 1 (3 vs 4)
+  2 |   return x @ w + w;
+    |          ^^^^^^^^^
+t.frugl:5:10: note: in this call to `mix` with ..N = [2, 3], D = 4
+  5 |   return mix(x, w);
+    |          ^^^^^^^^^
+"
+    );
+}

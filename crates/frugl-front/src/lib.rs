@@ -1,15 +1,34 @@
 //! The frugl language front end.
 //!
-//! [`parse`] turns `.frugl` source into a syntax tree, and [`print`] prints
-//! it back in canonical form.
+//! [`compile`] turns `.frugl` source into Graph IR: it parses the program,
+//! checks names, shape variables, shapes and dtypes, and lowers the `train`
+//! block's loss into a forward [`frugl_ir::Graph`]. Calls are monomorphised
+//! and inlined and static loops are unrolled, so the graph has no calls or
+//! loops. Every node carries an [`frugl_ir::Origin`] with its source span
+//! (file 0), a scope path such as `fwd/forward/l1/gelu`, the index of the
+//! outermost loop iteration it belongs to, and its phase.
+//!
+//! The optimizer's `step` is lowered separately, as a per-parameter
+//! template ([`Step`]) for autodiff to instantiate.
 
 mod ast;
+mod check;
 mod diag;
 mod lex;
+mod lower;
+mod num;
 mod parse;
 mod print;
+mod train;
 
 pub use ast::*;
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use parse::parse;
 pub use print::print;
+pub use train::{Eval, Module, Step, Train};
+
+/// Parses and compiles a program. On failure, returns every error found.
+pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
+    let prog = parse(src).map_err(|d| vec![d])?;
+    check::compile(src, &prog)
+}

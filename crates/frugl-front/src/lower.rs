@@ -1,0 +1,1290 @@
+//! Type checking and lowering of expressions and function bodies.
+//!
+//! Lowering evaluates the program with concrete shapes. Every call is
+//! monomorphised by binding its shape variables from the argument types and
+//! is inlined into the graph. Static `for` loops are unrolled. Each check
+//! happens on the concrete types of one instantiation, so a shape error
+//! names real dims, and a note names the call that bound them.
+
+use crate::ast::*;
+use crate::diag::{Diagnostic, Span};
+use crate::num::{Num, fold_binary, fold_unary, math_fn};
+use crate::print;
+use frugl_ir::{
+    BinaryOp, DType, Graph, Init, NodeId, Op, Origin, Phase, ReduceOp, TensorType, UnaryOp,
+};
+use std::collections::HashMap;
+
+/// Program-wide tables, built once by [`crate::check`].
+pub(crate) struct Ctx<'a> {
+    pub src: &'a str,
+    pub consts: HashMap<&'a str, Num>,
+    pub fns: HashMap<&'a str, &'a FnDecl>,
+    pub models: Vec<Model<'a>>,
+    pub opts: HashMap<&'a str, &'a OptDecl>,
+}
+
+/// A model declaration with its param types and initializers evaluated.
+pub(crate) struct Model<'a> {
+    pub decl: &'a ModelDecl,
+    pub params: Vec<(TensorType, Init)>,
+}
+
+impl Ctx<'_> {
+    pub fn text(&self, span: Span) -> &str {
+        span.text(self.src)
+    }
+}
+
+/// A value during lowering.
+#[derive(Clone, Debug)]
+pub(crate) enum Val {
+    Num(Num),
+    Tensor(NodeId),
+    /// The params of `models[i]`.
+    Model(usize),
+    /// A training batch: named i32 inputs.
+    Batch(Vec<(String, NodeId)>),
+}
+
+struct Local {
+    name: String,
+    val: Val,
+    mutable: bool,
+}
+
+/// A call argument with its receiver folded in: `x.f(a)` has args `x, a`.
+#[derive(Copy, Clone)]
+struct CallArg<'e> {
+    name: Option<&'e Ident>,
+    value: &'e Expr,
+}
+
+type R<T> = Result<T, Diagnostic>;
+
+pub(crate) struct Lowerer<'a> {
+    cx: &'a Ctx<'a>,
+    pub g: Graph,
+    locals: Vec<Local>,
+    /// Functions being inlined, innermost last, to reject recursion.
+    calls: Vec<String>,
+    /// Scope path below the root: function names and loop iterations.
+    scope: Vec<String>,
+    root: String,
+    phase: Phase,
+    layer: Option<u16>,
+    /// Graph param of each declared model param, keyed by (model, param).
+    model_params: HashMap<(usize, usize), u32>,
+    param_nodes: HashMap<u32, NodeId>,
+}
+
+fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
+    Err(Diagnostic::new(span, msg))
+}
+
+impl<'a> Lowerer<'a> {
+    pub fn new(cx: &'a Ctx<'a>, root: &str, phase: Phase) -> Lowerer<'a> {
+        Lowerer {
+            cx,
+            g: Graph::default(),
+            locals: Vec::new(),
+            calls: Vec::new(),
+            scope: Vec::new(),
+            root: root.into(),
+            phase,
+            layer: None,
+            model_params: HashMap::new(),
+            param_nodes: HashMap::new(),
+        }
+    }
+
+    fn origin(&self, span: Span, scoped: bool) -> Origin {
+        let mut scope = self.root.clone();
+        if scoped {
+            for s in &self.scope {
+                scope.push('/');
+                scope.push_str(s);
+            }
+        }
+        Origin {
+            span: Some(frugl_ir::Span {
+                file: 0,
+                lo: span.lo,
+                hi: span.hi,
+            }),
+            scope,
+            layer: if scoped { self.layer } else { None },
+            phase: self.phase,
+        }
+    }
+
+    fn emit(
+        &mut self,
+        op: Op,
+        args: &[NodeId],
+        declared: Option<TensorType>,
+        span: Span,
+    ) -> R<NodeId> {
+        let origin = self.origin(span, true);
+        self.g
+            .push(op, args, declared, origin)
+            .map_err(|m| Diagnostic::new(span, m))
+    }
+
+    /// A leaf node, tagged with its declaration rather than its first use.
+    pub fn leaf(&mut self, op: Op, span: Span) -> NodeId {
+        let origin = self.origin(span, false);
+        self.g.push(op, &[], None, origin).unwrap()
+    }
+
+    pub fn ty(&self, n: NodeId) -> &TensorType {
+        self.g.ty(n)
+    }
+
+    fn declared(&self, name: &str, span: Span) -> R<()> {
+        if self.g.lookup(name).is_some() {
+            return err(span, format!("`{name}` is declared twice in the graph"));
+        }
+        Ok(())
+    }
+
+    /// Declares the params of `models[m]` in the graph, in declaration order.
+    pub fn declare_model(&mut self, m: usize) -> R<()> {
+        let model = &self.cx.models[m];
+        for (i, (p, (ty, init))) in model.decl.params.iter().zip(&model.params).enumerate() {
+            if self.model_params.contains_key(&(m, i)) {
+                continue;
+            }
+            self.declared(&p.name.name, p.name.span)?;
+            let id = self.g.add_param(&p.name.name, ty.clone(), init.clone());
+            self.model_params.insert((m, i), id);
+        }
+        Ok(())
+    }
+
+    pub fn input(&mut self, name: &str, ty: TensorType, span: Span) -> R<NodeId> {
+        self.declared(name, span)?;
+        let i = self.g.add_input(name, ty);
+        Ok(self.leaf(Op::Input(i), span))
+    }
+
+    pub fn scalar(&mut self, name: &str, span: Span) -> R<NodeId> {
+        self.declared(name, span)?;
+        let i = self.g.add_scalar(name);
+        Ok(self.leaf(Op::Scalar(i), span))
+    }
+
+    pub fn bind(&mut self, name: &str, val: Val, mutable: bool) {
+        self.locals.push(Local {
+            name: name.into(),
+            val,
+            mutable,
+        });
+    }
+
+    /// The current value of a local, if bound.
+    pub fn local(&self, name: &str) -> Option<&Val> {
+        self.locals
+            .iter()
+            .rev()
+            .find(|l| l.name == name)
+            .map(|l| &l.val)
+    }
+
+    fn describe(&self, v: &Val) -> String {
+        match v {
+            Val::Num(n) => format!("the number {n}"),
+            Val::Tensor(t) => self.ty(*t).to_string(),
+            Val::Model(m) => format!("model `{}`", self.cx.models[*m].decl.name.name),
+            Val::Batch(_) => "a batch".into(),
+        }
+    }
+
+    // ---- Expressions ----
+
+    pub fn expr(&mut self, e: &Expr) -> R<Val> {
+        match &e.kind {
+            ExprKind::Int(v) => Ok(Val::Num(Num::Int(*v))),
+            ExprKind::Float(v) => Ok(Val::Num(Num::Float(*v))),
+            ExprKind::Str(_) => err(e.span, "strings are only allowed in `train` clauses"),
+            ExprKind::Name(n) => self.lookup(n, e.span),
+            ExprKind::Neg(x) => match self.expr(x)? {
+                Val::Num(n) => Ok(Val::Num(fold_unary(UnaryOp::Neg, n))),
+                v => {
+                    let t = self.want_tensor(v, x.span)?;
+                    self.emit(Op::Unary(UnaryOp::Neg), &[t], None, e.span)
+                        .map(Val::Tensor)
+                }
+            },
+            ExprKind::Binary(BinOp::MatMul, l, r) => self.matmul(l, r, e.span),
+            ExprKind::Binary(op, l, r) => {
+                let (a, b) = (self.expr(l)?, self.expr(r)?);
+                self.binary(*op, (a, l.span), (b, r.span), e.span)
+            }
+            ExprKind::Cast(x, d) => match self.expr(x)? {
+                Val::Num(n) => Ok(Val::Num(n)),
+                v => {
+                    let t = self.want_tensor(v, x.span)?;
+                    if self.ty(t).dtype == *d {
+                        return Ok(Val::Tensor(t));
+                    }
+                    let ty = self.ty(t).with_dtype(*d);
+                    self.emit(Op::Cast, &[t], Some(ty), e.span).map(Val::Tensor)
+                }
+            },
+            ExprKind::Call(f, args) => {
+                let args: Vec<CallArg> = args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.as_ref(),
+                        value: &a.value,
+                    })
+                    .collect();
+                self.call(f, &args, e.span)
+            }
+            ExprKind::Method(recv, f, args) => {
+                let mut all = vec![CallArg {
+                    name: None,
+                    value: recv,
+                }];
+                all.extend(args.iter().map(|a| CallArg {
+                    name: a.name.as_ref(),
+                    value: &a.value,
+                }));
+                self.call(f, &all, e.span)
+            }
+            ExprKind::Field(recv, name) => {
+                let v = self.expr(recv)?;
+                self.field(v, recv.span, name, e.span)
+            }
+            ExprKind::Index(recv, items) => {
+                let v = self.expr(recv)?;
+                let t = self.want_tensor(v, recv.span)?;
+                self.index(t, items, e.span)
+            }
+        }
+    }
+
+    fn lookup(&self, name: &str, span: Span) -> R<Val> {
+        if let Some(v) = self.local(name) {
+            return Ok(v.clone());
+        }
+        if let Some(n) = self.cx.consts.get(name) {
+            return Ok(Val::Num(*n));
+        }
+        if self.cx.fns.contains_key(name) {
+            return err(span, format!("`{name}` is a function, not a value"));
+        }
+        err(span, format!("unknown name `{name}`"))
+    }
+
+    fn want_tensor(&self, v: Val, span: Span) -> R<NodeId> {
+        match v {
+            Val::Tensor(t) => Ok(t),
+            v => err(
+                span,
+                format!("expected a tensor, got {}", self.describe(&v)),
+            ),
+        }
+    }
+
+    pub fn tensor(&mut self, e: &Expr) -> R<NodeId> {
+        let v = self.expr(e)?;
+        self.want_tensor(v, e.span)
+    }
+
+    pub fn num(&mut self, e: &Expr) -> R<Num> {
+        match self.expr(e)? {
+            Val::Num(n) => Ok(n),
+            v => err(
+                e.span,
+                format!("expected a compile-time number, got {}", self.describe(&v)),
+            ),
+        }
+    }
+
+    pub fn int(&mut self, e: &Expr) -> R<i64> {
+        match self.num(e)? {
+            Num::Int(v) => Ok(v),
+            n => err(e.span, format!("expected an integer, got {n}")),
+        }
+    }
+
+    /// A dimension: an integer of at least 1.
+    fn dim(&mut self, e: &Expr) -> R<usize> {
+        match self.int(e)? {
+            v if v >= 1 => Ok(v as usize),
+            v => err(
+                e.span,
+                format!(
+                    "dimension `{}` is {v}, must be at least 1",
+                    self.cx.text(e.span)
+                ),
+            ),
+        }
+    }
+
+    /// A tensor with every element `n`, of type `ty`.
+    fn constant(&mut self, n: Num, ty: TensorType, span: Span) -> R<NodeId> {
+        let v = n.to_f64();
+        if ty.dtype == DType::Bool || (ty.dtype.is_int() && v.fract() != 0.0) {
+            return err(
+                span,
+                format!("the number {n} cannot be used as {}", ty.dtype),
+            );
+        }
+        self.emit(Op::Const(v), &[], Some(ty), span)
+    }
+
+    fn broadcast_to(&mut self, x: NodeId, shape: &[usize], span: Span) -> R<NodeId> {
+        if self.ty(x).shape == shape {
+            return Ok(x);
+        }
+        let ty = self.ty(x).with_shape(shape);
+        self.emit(Op::Broadcast, &[x], Some(ty), span)
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        (a, sa): (Val, Span),
+        (b, sb): (Val, Span),
+        span: Span,
+    ) -> R<Val> {
+        let (x, y) = match (a, b) {
+            (Val::Num(x), Val::Num(y)) => {
+                let (l, r) = (self.cx.text(sa), self.cx.text(sb));
+                return fold_binary(op, x, y, l, r)
+                    .map(Val::Num)
+                    .map_err(|m| Diagnostic::new(span, m));
+            }
+            (Val::Tensor(x), Val::Num(n)) => (x, self.constant(n, self.ty(x).clone(), sb)?),
+            (Val::Num(n), Val::Tensor(y)) => (self.constant(n, self.ty(y).clone(), sa)?, y),
+            (Val::Tensor(x), Val::Tensor(y)) => (x, y),
+            (a, b) => {
+                let bad = if matches!(a, Val::Model(_) | Val::Batch(_)) {
+                    a
+                } else {
+                    b
+                };
+                return err(
+                    span,
+                    format!("`{}` cannot take {}", op.symbol(), self.describe(&bad)),
+                );
+            }
+        };
+        let (tx, ty) = (self.ty(x).clone(), self.ty(y).clone());
+        if tx.dtype != ty.dtype {
+            return err(
+                span,
+                format!(
+                    "dtype mismatch in `{}`: {tx} and {ty}, convert one side with `as`",
+                    op.symbol()
+                ),
+            );
+        }
+        let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, p, q)| {
+            Diagnostic::new(
+                span,
+                format!(
+                    "shape mismatch in `{}`: {tx} and {ty} differ at axis {axis} ({p} vs {q})",
+                    op.symbol()
+                ),
+            )
+        })?;
+        let x = self.broadcast_to(x, &shape, span)?;
+        let y = self.broadcast_to(y, &shape, span)?;
+        let ir = match op {
+            BinOp::Add => BinaryOp::Add,
+            BinOp::Sub => BinaryOp::Sub,
+            BinOp::Mul => BinaryOp::Mul,
+            BinOp::Div => BinaryOp::Div,
+            BinOp::Pow => BinaryOp::Pow,
+            BinOp::Eq => BinaryOp::Eq,
+            BinOp::Ne => BinaryOp::Ne,
+            BinOp::Lt => BinaryOp::Lt,
+            BinOp::Le => BinaryOp::Le,
+            BinOp::Gt => BinaryOp::Gt,
+            BinOp::Ge => BinaryOp::Ge,
+            BinOp::MatMul => unreachable!("matmul is lowered separately"),
+        };
+        self.emit(Op::Binary(ir), &[x, y], None, span)
+            .map(Val::Tensor)
+    }
+
+    /// `a @ b`. A `.T` operand becomes a transpose flag instead of a permute.
+    fn matmul(&mut self, l: &Expr, r: &Expr, span: Span) -> R<Val> {
+        let mut side = |e: &Expr| -> R<(NodeId, bool)> {
+            let (inner, t) = match &e.kind {
+                ExprKind::Field(x, f) if f.name == "T" => (&**x, true),
+                _ => (e, false),
+            };
+            let v = self.expr(inner)?;
+            let n = match v {
+                Val::Tensor(n) => n,
+                v => {
+                    return err(
+                        e.span,
+                        format!("`@` needs tensors, got {}", self.describe(&v)),
+                    );
+                }
+            };
+            let ty = self.ty(n);
+            if !ty.dtype.is_float() || ty.rank() < 2 {
+                return err(
+                    e.span,
+                    format!("`@` needs float tensors of rank 2 or more, got {ty}"),
+                );
+            }
+            Ok((n, t))
+        };
+        let (a, ta) = side(l)?;
+        let (b, tb) = side(r)?;
+        let (sa, sb) = (self.ty(a).clone(), self.ty(b).clone());
+        if sa.dtype != sb.dtype {
+            return err(span, format!("dtype mismatch in `@`: {sa} and {sb}"));
+        }
+        let (ra, rb) = (sa.rank(), sb.rank());
+        let ka = if ta {
+            sa.shape[ra - 2]
+        } else {
+            sa.shape[ra - 1]
+        };
+        let kb = if tb {
+            sb.shape[rb - 1]
+        } else {
+            sb.shape[rb - 2]
+        };
+        if ka != kb {
+            let t = |b: bool| if b { ".T" } else { "" };
+            return err(
+                span,
+                format!(
+                    "contracting dims of `@` differ: {sa}{} has K = {ka} but {sb}{} has K = {kb}",
+                    t(ta),
+                    t(tb)
+                ),
+            );
+        }
+        let (ba, bb) = (&sa.shape[..ra - 2], &sb.shape[..rb - 2]);
+        let (a, b) = if ba == bb || ba.is_empty() || bb.is_empty() {
+            (a, b)
+        } else {
+            let batch = broadcast_shapes(ba, bb).map_err(|(axis, p, q)| {
+                Diagnostic::new(
+                    span,
+                    format!("batch dims of `@` do not broadcast: {sa} and {sb} differ at axis {axis} ({p} vs {q})"),
+                )
+            })?;
+            let full = |s: &[usize]| [batch.as_slice(), &s[s.len() - 2..]].concat();
+            (
+                self.broadcast_to(a, &full(&sa.shape), span)?,
+                self.broadcast_to(b, &full(&sb.shape), span)?,
+            )
+        };
+        self.emit(Op::MatMul { ta, tb }, &[a, b], None, span)
+            .map(Val::Tensor)
+    }
+
+    fn field(&mut self, v: Val, vspan: Span, name: &Ident, span: Span) -> R<Val> {
+        match v {
+            Val::Model(m) => {
+                let cx = self.cx;
+                let model = &cx.models[m];
+                let Some(i) = model
+                    .decl
+                    .params
+                    .iter()
+                    .position(|p| p.name.name == name.name)
+                else {
+                    return err(
+                        name.span,
+                        format!(
+                            "model `{}` has no param `{}`",
+                            model.decl.name.name, name.name
+                        ),
+                    );
+                };
+                let id = self.model_params[&(m, i)];
+                if let Some(n) = self.param_nodes.get(&id) {
+                    return Ok(Val::Tensor(*n));
+                }
+                let n = self.leaf(Op::Param(id), model.decl.params[i].name.span);
+                self.param_nodes.insert(id, n);
+                Ok(Val::Tensor(n))
+            }
+            Val::Batch(fields) => match fields.iter().find(|(f, _)| *f == name.name) {
+                Some((_, n)) => Ok(Val::Tensor(*n)),
+                None => {
+                    let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
+                    let names = match names.split_last() {
+                        Some((last, rest)) if !rest.is_empty() => {
+                            format!("{} and {last}", rest.join(", "))
+                        }
+                        _ => names.join(""),
+                    };
+                    err(
+                        name.span,
+                        format!("a batch has no field `{}`, it has {}", name.name, names),
+                    )
+                }
+            },
+            Val::Tensor(t) if name.name == "T" => {
+                let r = self.ty(t).rank();
+                if r < 2 {
+                    return err(
+                        span,
+                        format!("`.T` needs rank 2 or more, got {}", self.ty(t)),
+                    );
+                }
+                let mut perm: Vec<usize> = (0..r).collect();
+                perm.swap(r - 2, r - 1);
+                self.emit(Op::Permute(perm), &[t], None, span)
+                    .map(Val::Tensor)
+            }
+            v => err(
+                vspan.to(name.span),
+                format!("{} has no field `{}`", self.describe(&v), name.name),
+            ),
+        }
+    }
+
+    /// `x[i, a:b, :]` is a slice followed by a reshape that drops the
+    /// integer-indexed axes. A single i32 tensor index is a gather on axis 0.
+    fn index(&mut self, x: NodeId, items: &[IndexItem], span: Span) -> R<Val> {
+        let mut at = Vec::new();
+        for item in items {
+            at.push(match item {
+                IndexItem::Expr(e) => Some((self.expr(e)?, e.span)),
+                IndexItem::Range(..) => None,
+            });
+        }
+        if let [Some((Val::Tensor(idx), ispan))] = at[..] {
+            if self.ty(idx).dtype != DType::I32 {
+                return err(
+                    ispan,
+                    format!("index tensor must be i32, got {}", self.ty(idx)),
+                );
+            }
+            return self
+                .emit(Op::Gather { axis: 0 }, &[x, idx], None, span)
+                .map(Val::Tensor);
+        }
+        let shape = self.ty(x).shape.clone();
+        if items.len() > shape.len() {
+            return err(span, format!("{} indices for {}", items.len(), self.ty(x)));
+        }
+        let (mut start, mut end) = (vec![0; shape.len()], shape.clone());
+        let mut keep = Vec::new();
+        for (k, &n) in shape.iter().enumerate() {
+            match (items.get(k), at.get(k)) {
+                (None, _) => keep.push(n),
+                (_, Some(Some((v, ispan)))) => {
+                    let i = match v {
+                        Val::Num(Num::Int(i)) => *i,
+                        Val::Tensor(_) => {
+                            return err(*ispan, "a tensor index must be the only index");
+                        }
+                        v => {
+                            return err(
+                                *ispan,
+                                format!("index must be an integer, got {}", self.describe(v)),
+                            );
+                        }
+                    };
+                    if i < 0 || i as usize >= n {
+                        return err(
+                            *ispan,
+                            format!("index {i} is out of bounds for axis {k} of size {n}"),
+                        );
+                    }
+                    (start[k], end[k]) = (i as usize, i as usize + 1);
+                }
+                (Some(IndexItem::Range(lo, hi)), _) => {
+                    let a = match lo {
+                        Some(e) => self.int(e)?,
+                        None => 0,
+                    };
+                    let b = match hi {
+                        Some(e) => self.int(e)?,
+                        None => n as i64,
+                    };
+                    if a < 0 || a >= b || b as usize > n {
+                        return err(
+                            span,
+                            format!(
+                                "slice {a}:{b} is empty or out of bounds for axis {k} of size {n}"
+                            ),
+                        );
+                    }
+                    (start[k], end[k]) = (a as usize, b as usize);
+                    keep.push((b - a) as usize);
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut x = x;
+        if start.iter().any(|&s| s != 0) || end != shape {
+            x = self.emit(Op::Slice { start, end }, &[x], None, span)?;
+        }
+        if keep.len() != shape.len() {
+            let ty = self.ty(x).with_shape(keep);
+            x = self.emit(Op::Reshape, &[x], Some(ty), span)?;
+        }
+        Ok(Val::Tensor(x))
+    }
+
+    // ---- Calls ----
+
+    fn call(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
+        let cx = self.cx;
+        if let Some(decl) = cx.fns.get(f.name.as_str()) {
+            if let Some(a) = args.iter().find_map(|a| a.name) {
+                return err(a.span, format!("`{}` takes no named arguments", f.name));
+            }
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push((self.expr(a.value)?, a.value.span));
+            }
+            return self.call_fn(decl, vals, span);
+        }
+        self.builtin(f, args, span)
+    }
+
+    /// Checks that `args` has between `min` and `max` positional arguments
+    /// and no named ones other than `named`.
+    fn arity(&self, f: &Ident, args: &[CallArg], min: usize, max: usize, named: &[&str]) -> R<()> {
+        if let Some(n) = args
+            .iter()
+            .filter_map(|a| a.name)
+            .find(|n| !named.contains(&n.name.as_str()))
+        {
+            return err(
+                n.span,
+                format!("`{}` has no argument named `{}`", f.name, n.name),
+            );
+        }
+        let n = args.iter().filter(|a| a.name.is_none()).count();
+        if n < min || n > max {
+            let want = if min == max {
+                format!("{min}")
+            } else if max == usize::MAX {
+                format!("at least {min}")
+            } else {
+                format!("{min} to {max}")
+            };
+            let s = if want == "1" { "" } else { "s" };
+            return err(
+                f.span,
+                format!("`{}` takes {want} argument{s}, got {n}", f.name),
+            );
+        }
+        Ok(())
+    }
+
+    fn float_tensor(&mut self, e: &Expr, what: &str) -> R<NodeId> {
+        let t = self.tensor(e)?;
+        if !self.ty(t).dtype.is_float() {
+            return err(
+                e.span,
+                format!("{what} needs a float tensor, got {}", self.ty(t)),
+            );
+        }
+        Ok(t)
+    }
+
+    /// A signed axis of a rank-`rank` tensor, resolved to `0..rank`.
+    fn axis(&mut self, e: &Expr, ty: &TensorType) -> R<usize> {
+        let a = self.int(e)?;
+        let r = ty.rank() as i64;
+        let k = if a < 0 { a + r } else { a };
+        if k < 0 || k >= r {
+            return err(e.span, format!("axis {a} is out of range for {ty}"));
+        }
+        Ok(k as usize)
+    }
+
+    fn builtin(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
+        let name = f.name.as_str();
+        let pos: Vec<&Expr> = args
+            .iter()
+            .filter(|a| a.name.is_none())
+            .map(|a| a.value)
+            .collect();
+        if let Some(u) = math_fn(name) {
+            self.arity(f, args, 1, 1, &[])?;
+            return match self.expr(pos[0])? {
+                Val::Num(n) => Ok(Val::Num(fold_unary(u, n))),
+                v => {
+                    let t = self.want_tensor(v, pos[0].span)?;
+                    self.emit(Op::Unary(u), &[t], None, span).map(Val::Tensor)
+                }
+            };
+        }
+        match name {
+            "sum" | "mean" | "max" => {
+                self.arity(f, args, 1, 3, &[])?;
+                let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
+                let ty = self.ty(x).clone();
+                let mut rest = &pos[1..];
+                let keep = matches!(rest.last(), Some(e) if matches!(&e.kind, ExprKind::Name(k) if k == "keep"));
+                if keep {
+                    rest = &rest[..rest.len() - 1];
+                }
+                let axes: Vec<usize> = match rest {
+                    [] => (0..ty.rank()).collect(),
+                    [a] => vec![self.axis(a, &ty)?],
+                    [_, extra] => return err(extra.span, "expected `keep` as the last argument"),
+                    _ => unreachable!(),
+                };
+                if axes.is_empty() {
+                    return Ok(Val::Tensor(x));
+                }
+                let op = if name == "max" {
+                    ReduceOp::Max
+                } else {
+                    ReduceOp::Sum
+                };
+                let n: usize = axes.iter().map(|&a| ty.shape[a]).product();
+                let r = self.emit(Op::Reduce { op, axes, keep }, &[x], None, span)?;
+                if name != "mean" {
+                    return Ok(Val::Tensor(r));
+                }
+                let c = self.constant(Num::Int(n as i64), self.ty(r).clone(), span)?;
+                self.emit(Op::Binary(BinaryOp::Div), &[r, c], None, span)
+                    .map(Val::Tensor)
+            }
+            "softmax" => {
+                self.arity(f, args, 1, 2, &[])?;
+                let x = self.float_tensor(pos[0], "`softmax`")?;
+                let ty = self.ty(x).clone();
+                if ty.rank() == 0 {
+                    return err(pos[0].span, "`softmax` needs rank 1 or more");
+                }
+                if let Some(a) = pos.get(1)
+                    && self.axis(a, &ty)? != ty.rank() - 1
+                {
+                    return err(a.span, "`softmax` supports only the last axis (-1)");
+                }
+                self.emit(Op::Softmax, &[x], None, span).map(Val::Tensor)
+            }
+            "causal_mask" => {
+                self.arity(f, args, 1, 1, &[])?;
+                let x = self.float_tensor(pos[0], "`causal_mask`")?;
+                let ty = self.ty(x);
+                let r = ty.rank();
+                if r < 2 || ty.shape[r - 1] != ty.shape[r - 2] {
+                    return err(
+                        pos[0].span,
+                        format!("`causal_mask` needs [.., T, T], got {ty}"),
+                    );
+                }
+                self.emit(
+                    Op::CausalMask {
+                        fill: f64::NEG_INFINITY,
+                    },
+                    &[x],
+                    None,
+                    span,
+                )
+                .map(Val::Tensor)
+            }
+            "cross_entropy" => {
+                self.arity(f, args, 2, 2, &["classes"])?;
+                let logits = self.float_tensor(pos[0], "`cross_entropy`")?;
+                let tgt = self.tensor(pos[1])?;
+                let (lt, tt) = (self.ty(logits).clone(), self.ty(tgt).clone());
+                let r = lt.rank();
+                if r == 0 || tt.dtype != DType::I32 || tt.shape != lt.shape[..r - 1] {
+                    return err(
+                        span,
+                        format!(
+                            "`cross_entropy` needs logits [..N, V] and i32 targets [..N], got {lt} and {tt}"
+                        ),
+                    );
+                }
+                let v = lt.shape[r - 1];
+                let classes = match args.iter().find(|a| a.name.is_some()) {
+                    Some(a) => {
+                        let c = self.int(a.value)?;
+                        if c < 1 || c as usize > v {
+                            return err(a.value.span, format!("classes = {c} must be in 1..={v}"));
+                        }
+                        c as usize
+                    }
+                    None => v,
+                };
+                self.emit(Op::SoftmaxXent { classes }, &[logits, tgt], None, span)
+                    .map(Val::Tensor)
+            }
+            "where" => {
+                self.arity(f, args, 3, 3, &[])?;
+                let c = self.tensor(pos[0])?;
+                if self.ty(c).dtype != DType::Bool {
+                    return err(
+                        pos[0].span,
+                        format!("`where` needs a bool condition, got {}", self.ty(c)),
+                    );
+                }
+                let (a, b) = (self.expr(pos[1])?, self.expr(pos[2])?);
+                let dtype = match (&a, &b) {
+                    (Val::Tensor(t), _) | (_, Val::Tensor(t)) => self.ty(*t).dtype,
+                    _ => DType::F32,
+                };
+                let mut shape = self.ty(c).shape.clone();
+                for (v, e) in [(&a, pos[1]), (&b, pos[2])] {
+                    match v {
+                        Val::Tensor(t) => {
+                            let ty = self.ty(*t);
+                            if ty.dtype != dtype {
+                                return err(
+                                    span,
+                                    format!(
+                                        "`where` branches differ in dtype: {dtype} and {}",
+                                        ty.dtype
+                                    ),
+                                );
+                            }
+                            shape = broadcast_shapes(&shape, &ty.shape).map_err(|(axis, p, q)| {
+                                Diagnostic::new(e.span, format!("shape mismatch in `where`: {ty} differs at axis {axis} ({p} vs {q})"))
+                            })?;
+                        }
+                        Val::Num(_) => {}
+                        v => {
+                            return err(
+                                e.span,
+                                format!("`where` cannot take {}", self.describe(v)),
+                            );
+                        }
+                    }
+                }
+                let mut ops = Vec::new();
+                for (v, e) in [(a, pos[1]), (b, pos[2])] {
+                    ops.push(match v {
+                        Val::Num(n) => {
+                            self.constant(n, TensorType::new(dtype, shape.clone()), e.span)?
+                        }
+                        Val::Tensor(t) => self.broadcast_to(t, &shape, span)?,
+                        _ => unreachable!(),
+                    });
+                }
+                let c = self.broadcast_to(c, &shape, span)?;
+                self.emit(Op::Where, &[c, ops[0], ops[1]], None, span)
+                    .map(Val::Tensor)
+            }
+            "reshape" => {
+                self.arity(f, args, 1, usize::MAX, &[])?;
+                let x = self.tensor(pos[0])?;
+                let mut shape = Vec::new();
+                for e in &pos[1..] {
+                    shape.push(self.dim(e)?);
+                }
+                let ty = self.ty(x).clone();
+                if shape == ty.shape {
+                    return Ok(Val::Tensor(x));
+                }
+                let n: usize = shape.iter().product();
+                if n != ty.elems() {
+                    return err(
+                        span,
+                        format!(
+                            "cannot reshape {ty} ({} elements) to {shape:?} ({n} elements)",
+                            ty.elems()
+                        ),
+                    );
+                }
+                self.emit(Op::Reshape, &[x], Some(ty.with_shape(shape)), span)
+                    .map(Val::Tensor)
+            }
+            "permute" => {
+                self.arity(f, args, 1, usize::MAX, &[])?;
+                let x = self.tensor(pos[0])?;
+                let ty = self.ty(x).clone();
+                let mut perm = Vec::new();
+                for e in &pos[1..] {
+                    perm.push(self.axis(e, &ty)?);
+                }
+                let mut sorted = perm.clone();
+                sorted.sort();
+                if sorted != (0..ty.rank()).collect::<Vec<_>>() {
+                    return err(
+                        span,
+                        format!("{perm:?} is not a permutation of the axes of {ty}"),
+                    );
+                }
+                if perm == sorted {
+                    return Ok(Val::Tensor(x));
+                }
+                self.emit(Op::Permute(perm), &[x], None, span)
+                    .map(Val::Tensor)
+            }
+            "normal" | "zeros" | "ones" => err(
+                f.span,
+                format!("`{name}` is only allowed as an initializer"),
+            ),
+            "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
+            _ => err(f.span, format!("unknown function `{name}`")),
+        }
+    }
+
+    /// Inlines a call of `f`: binds its shape variables from the argument
+    /// types, lowers the body, and checks the result against the signature.
+    fn call_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>, span: Span) -> R<Val> {
+        let name = &f.name.name;
+        if args.len() != f.params.len() {
+            let s = if f.params.len() == 1 { "" } else { "s" };
+            return err(
+                span,
+                format!(
+                    "`{name}` takes {} argument{s}, got {}",
+                    f.params.len(),
+                    args.len()
+                ),
+            );
+        }
+        if self.calls.contains(name) {
+            return err(
+                span,
+                format!("recursive call to `{name}`, recursion is not supported"),
+            );
+        }
+        let saved = std::mem::take(&mut self.locals);
+        self.calls.push(name.clone());
+        self.scope.push(name.clone());
+        let result = self.inline(f, args, Some(span));
+        self.scope.pop();
+        self.calls.pop();
+        self.locals = saved;
+        result
+    }
+
+    /// Lowers the body of `f` on its own, for checking a function that no
+    /// call reaches. The caller binds the parameters to graph leaves.
+    pub fn check_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>) -> R<()> {
+        self.calls.push(f.name.name.clone());
+        self.scope.push(f.name.name.clone());
+        self.inline(f, args, None).map(|_| ())
+    }
+
+    /// Binds the arguments and lowers the body. With a call `site`, errors
+    /// get a note naming the call and the shape variables it bound.
+    fn inline(&mut self, f: &FnDecl, args: Vec<(Val, Span)>, site: Option<Span>) -> R<Val> {
+        let mut packs = HashMap::new();
+        for (p, (v, vspan)) in f.params.iter().zip(args) {
+            let v = self.match_param(f, p, v, vspan, &mut packs)?;
+            self.bind(&p.name.name, v, false);
+        }
+        let bindings = self.describe_bindings(f, &packs);
+        let in_call = |d: Diagnostic| {
+            let Some(site) = site else { return d };
+            let what = if bindings.is_empty() {
+                format!("in this call to `{}`", f.name.name)
+            } else {
+                format!("in this call to `{}` with {bindings}", f.name.name)
+            };
+            d.with_note(Some(site), what)
+        };
+        let Some((v, vspan)) = self.block(&f.body.stmts).map_err(in_call)? else {
+            return err(
+                f.name.span,
+                format!("`{}` does not return a value", f.name.name),
+            );
+        };
+        let Some(ret) = &f.ret else {
+            return Ok(v);
+        };
+        let want = self.eval_type(ret, &packs).map_err(in_call)?;
+        let got = match v {
+            Val::Num(n) if want.rank() == 0 => {
+                self.constant(n, want.clone(), vspan).map_err(in_call)?
+            }
+            Val::Tensor(t) => t,
+            v => {
+                return Err(in_call(Diagnostic::new(
+                    vspan,
+                    format!(
+                        "`{}` returns {}, expected {want}",
+                        f.name.name,
+                        self.describe(&v)
+                    ),
+                )));
+            }
+        };
+        if *self.ty(got) != want {
+            return Err(in_call(Diagnostic::new(
+                vspan,
+                format!(
+                    "`{}` returns {} but its signature says {} = {want}",
+                    f.name.name,
+                    self.ty(got),
+                    print::ty(ret)
+                ),
+            )));
+        }
+        Ok(Val::Tensor(got))
+    }
+
+    /// Checks argument `v` against parameter `p`, binding the shape variables
+    /// that first appear in `p`'s type. Returns the value to bind `p` to.
+    fn match_param(
+        &mut self,
+        f: &FnDecl,
+        p: &FnParam,
+        v: Val,
+        vspan: Span,
+        packs: &mut HashMap<String, Vec<usize>>,
+    ) -> R<Val> {
+        let sig = format!("{}: {}", p.name.name, print::ty(&p.ty));
+        let mismatch = |why: String| {
+            Diagnostic::new(
+                vspan,
+                format!("argument `{}` of `{}` {why}", p.name.name, f.name.name),
+            )
+            .with_note(
+                Some(p.ty.span),
+                format!("parameter declared here as `{sig}`"),
+            )
+        };
+        let (dtype, dims) = match &p.ty.kind {
+            TypeKind::Named(m) => {
+                return match v {
+                    Val::Model(i) if self.cx.models[i].decl.name.name == m.name => Ok(v),
+                    v => Err(mismatch(format!(
+                        "must be a `{}` model, got {}",
+                        m.name,
+                        self.describe(&v)
+                    ))),
+                };
+            }
+            TypeKind::Tensor { dtype, dims } => (*dtype, dims),
+        };
+        let t = match v {
+            Val::Num(n) if dims.is_empty() => self.constant(n, TensorType::scalar(dtype), vspan)?,
+            Val::Tensor(t) => t,
+            v => {
+                return Err(mismatch(format!(
+                    "must be a tensor, got {}",
+                    self.describe(&v)
+                )));
+            }
+        };
+        let ty = self.ty(t).clone();
+        if ty.dtype != dtype {
+            return Err(mismatch(format!("must be {dtype}, got {ty}")));
+        }
+        let (pack, fixed) = match dims.first() {
+            Some(Dim::Pack(n)) => (Some(n), &dims[1..]),
+            _ => (None, &dims[..]),
+        };
+        let lead = match pack {
+            Some(_) if ty.rank() < fixed.len() => {
+                return Err(mismatch(format!(
+                    "must have rank at least {}, got {ty}",
+                    fixed.len()
+                )));
+            }
+            None if ty.rank() != fixed.len() => {
+                return Err(mismatch(format!(
+                    "must have rank {}, got {ty}",
+                    fixed.len()
+                )));
+            }
+            _ => ty.rank() - fixed.len(),
+        };
+        if let Some(n) = pack {
+            let prefix = ty.shape[..lead].to_vec();
+            match packs.get(&n.name) {
+                Some(b) if *b != prefix => {
+                    return Err(mismatch(format!(
+                        "has leading dims {prefix:?} in {ty}, but `..{}` is {b:?}",
+                        n.name
+                    )));
+                }
+                _ => {
+                    packs.insert(n.name.clone(), prefix);
+                }
+            }
+        }
+        for (k, d) in fixed.iter().enumerate() {
+            let Dim::Expr(e) = d else {
+                unreachable!("packs are leading")
+            };
+            let actual = ty.shape[lead + k];
+            if let ExprKind::Name(var) = &e.kind
+                && f.generics.iter().any(|g| g.name.name == *var)
+                && self.local(var).is_none()
+            {
+                self.bind(var, Val::Num(Num::Int(actual as i64)), false);
+                continue;
+            }
+            let want = self.int(e)?;
+            if want != actual as i64 {
+                let text = self.cx.text(e.span);
+                let is = if text == want.to_string() {
+                    String::new()
+                } else {
+                    format!(" = {want}")
+                };
+                return Err(mismatch(format!(
+                    "is {ty}: axis {} is {actual}, but `{text}`{is}",
+                    lead + k
+                )));
+            }
+        }
+        Ok(Val::Tensor(t))
+    }
+
+    fn describe_bindings(&self, f: &FnDecl, packs: &HashMap<String, Vec<usize>>) -> String {
+        let parts: Vec<String> = f
+            .generics
+            .iter()
+            .filter_map(|g| {
+                let n = &g.name.name;
+                if g.pack {
+                    packs.get(n).map(|p| format!("..{n} = {p:?}"))
+                } else {
+                    match self.local(n) {
+                        Some(Val::Num(v)) => Some(format!("{n} = {v}")),
+                        _ => None,
+                    }
+                }
+            })
+            .collect();
+        parts.join(", ")
+    }
+
+    /// Evaluates a tensor type whose dims may use bound shape variables.
+    pub fn eval_type(
+        &mut self,
+        t: &TypeExpr,
+        packs: &HashMap<String, Vec<usize>>,
+    ) -> R<TensorType> {
+        let TypeKind::Tensor { dtype, dims } = &t.kind else {
+            return err(t.span, "expected a tensor type");
+        };
+        let mut shape = Vec::new();
+        for d in dims {
+            match d {
+                Dim::Pack(n) => match packs.get(&n.name) {
+                    Some(p) => shape.extend(p),
+                    None => return err(n.span, format!("`..{}` is not bound", n.name)),
+                },
+                Dim::Expr(e) => shape.push(self.dim(e)?),
+            }
+        }
+        Ok(TensorType::new(*dtype, shape))
+    }
+
+    // ---- Statements ----
+
+    /// Lowers statements in a new scope. Returns the value of a `return`.
+    pub fn block(&mut self, stmts: &[Stmt]) -> R<Option<(Val, Span)>> {
+        let mark = self.locals.len();
+        let r = self.stmts(stmts);
+        self.locals.truncate(mark);
+        r
+    }
+
+    /// Lowers statements in the current scope, so their bindings stay
+    /// visible afterwards.
+    pub fn stmts(&mut self, stmts: &[Stmt]) -> R<Option<(Val, Span)>> {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Let {
+                    name,
+                    mutable,
+                    value,
+                } => {
+                    let v = self.expr(value)?;
+                    self.bind(&name.name, v, *mutable);
+                }
+                StmtKind::Assign { name, value } => {
+                    let v = self.expr(value)?;
+                    self.assign(name, v, value.span)?;
+                }
+                StmtKind::Return(e) => return Ok(Some((self.expr(e)?, e.span))),
+                StmtKind::For { var, lo, hi, body } => {
+                    let (a, b) = (self.int(lo)?, self.int(hi)?);
+                    for i in a..b {
+                        let outer = self.layer;
+                        if outer.is_none() {
+                            self.layer = u16::try_from(i).ok();
+                        }
+                        self.scope.push(format!("{}{i}", var.name));
+                        self.bind(&var.name, Val::Num(Num::Int(i)), false);
+                        let r = self.block(&body.stmts);
+                        self.locals.pop();
+                        self.scope.pop();
+                        self.layer = outer;
+                        r?;
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn assign(&mut self, name: &Ident, v: Val, vspan: Span) -> R<()> {
+        let Some(i) = self.locals.iter().rposition(|l| l.name == name.name) else {
+            if self.cx.consts.contains_key(name.name.as_str()) {
+                return err(
+                    name.span,
+                    format!("cannot assign to constant `{}`", name.name),
+                );
+            }
+            return err(name.span, format!("unknown name `{}`", name.name));
+        };
+        if !self.locals[i].mutable {
+            return err(
+                name.span,
+                format!(
+                    "cannot assign to `{}`: it is declared with `let`, use `var` to make it mutable",
+                    name.name
+                ),
+            );
+        }
+        let old = self.locals[i].val.clone();
+        let v = match (&old, v) {
+            (Val::Tensor(old), Val::Num(n)) => {
+                Val::Tensor(self.constant(n, self.ty(*old).clone(), vspan)?)
+            }
+            (Val::Tensor(old), Val::Tensor(new)) if self.ty(*old) != self.ty(new) => {
+                return err(
+                    vspan,
+                    format!(
+                        "assignment changes the type of `{}` from {} to {}",
+                        name.name,
+                        self.ty(*old),
+                        self.ty(new)
+                    ),
+                );
+            }
+            (_, v) => v,
+        };
+        self.locals[i].val = v;
+        Ok(())
+    }
+}
+
+/// NumPy broadcasting of two shapes, aligned from the right. On failure
+/// returns the result axis and the two dims that conflict.
+pub(crate) fn broadcast_shapes(
+    a: &[usize],
+    b: &[usize],
+) -> Result<Vec<usize>, (usize, usize, usize)> {
+    let r = a.len().max(b.len());
+    let get = |s: &[usize], k: usize| {
+        if k + s.len() >= r {
+            s[k + s.len() - r]
+        } else {
+            1
+        }
+    };
+    (0..r)
+        .map(|k| match (get(a, k), get(b, k)) {
+            (p, q) if p == q || q == 1 => Ok(p),
+            (1, q) => Ok(q),
+            (p, q) => Err((k, p, q)),
+        })
+        .collect()
+}

@@ -1,0 +1,453 @@
+//! Lowering the example programs to Graph IR.
+
+use frugl_front::{Module, compile};
+use frugl_interp::{Env, Tensor, eval_graph};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent, Phase, ReduceOp,
+    TensorType, UnaryOp, text,
+};
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const GPT2: &str = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
+
+fn tiny() -> Module {
+    compile(TINY).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", TINY)))
+}
+
+// ---- A hand-built tiny GPT-2, written directly with the IR builder ----
+
+const V: usize = 14;
+const VP: usize = 16;
+const MAXT: usize = 8;
+const C: usize = 8;
+const L: usize = 2;
+const NH: usize = 2;
+const HS: usize = C / NH;
+const B: usize = 2;
+const T: usize = 4;
+
+fn f32t(shape: &[usize]) -> TensorType {
+    TensorType::new(DType::F32, shape)
+}
+
+struct Ref {
+    g: Graph,
+}
+
+impl Ref {
+    fn param(&mut self, name: &str) -> NodeId {
+        let Some(Leaf::Param(i)) = self.g.lookup(name) else {
+            panic!("{name}")
+        };
+        self.g.op(Op::Param(i), &[])
+    }
+
+    /// `w[l]` of a stacked `[L, ..]` param.
+    fn layer(&mut self, name: &str, l: usize) -> NodeId {
+        let w = self.param(name);
+        let s = self.g.ty(w).shape.clone();
+        let mut start = vec![0; s.len()];
+        let mut end = s.clone();
+        (start[0], end[0]) = (l, l + 1);
+        let x = self.g.op(Op::Slice { start, end }, &[w]);
+        self.g.op_typed(Op::Reshape, &[x], f32t(&s[1..]))
+    }
+
+    fn k(&mut self, v: f64, shape: &[usize]) -> NodeId {
+        self.g.op_typed(Op::Const(v), &[], f32t(shape))
+    }
+
+    fn to(&mut self, x: NodeId, shape: &[usize]) -> NodeId {
+        if self.g.ty(x).shape == shape {
+            return x;
+        }
+        self.g.op_typed(Op::Broadcast, &[x], f32t(shape))
+    }
+
+    fn bin(&mut self, op: BinaryOp, x: NodeId, y: NodeId) -> NodeId {
+        self.g.binary(op, x, y)
+    }
+
+    fn scaled(&mut self, v: f64, x: NodeId) -> NodeId {
+        let s = self.g.ty(x).shape.clone();
+        let k = self.k(v, &s);
+        self.bin(BinaryOp::Mul, k, x)
+    }
+
+    fn mean_last(&mut self, x: NodeId) -> NodeId {
+        let s = self.g.ty(x).shape.clone();
+        let r = self.g.op(
+            Op::Reduce {
+                op: ReduceOp::Sum,
+                axes: vec![s.len() - 1],
+                keep: true,
+            },
+            &[x],
+        );
+        let rs = self.g.ty(r).shape.clone();
+        let n = self.k(s[s.len() - 1] as f64, &rs);
+        let m = self.bin(BinaryOp::Div, r, n);
+        self.to(m, &s)
+    }
+
+    fn layernorm(&mut self, x: NodeId, w: NodeId, b: NodeId) -> NodeId {
+        let s = self.g.ty(x).shape.clone();
+        let mu = self.mean_last(x);
+        let xc = self.bin(BinaryOp::Sub, x, mu);
+        let sq = self.bin(BinaryOp::Mul, xc, xc);
+        let var = self.mean_last(sq);
+        let eps = self.k(1e-5, &s);
+        let ve = self.bin(BinaryOp::Add, var, eps);
+        let r = self.g.unary(UnaryOp::Rsqrt, ve);
+        let y = self.bin(BinaryOp::Mul, xc, r);
+        let w = self.to(w, &s);
+        let y = self.bin(BinaryOp::Mul, y, w);
+        let b = self.to(b, &s);
+        self.bin(BinaryOp::Add, y, b)
+    }
+
+    fn linear(&mut self, x: NodeId, w: NodeId, b: NodeId) -> NodeId {
+        let y = self.g.op(
+            Op::MatMul {
+                ta: false,
+                tb: true,
+            },
+            &[x, w],
+        );
+        let s = self.g.ty(y).shape.clone();
+        let b = self.to(b, &s);
+        self.bin(BinaryOp::Add, y, b)
+    }
+
+    fn gelu(&mut self, x: NodeId) -> NodeId {
+        let x2 = self.bin(BinaryOp::Mul, x, x);
+        let x3 = self.bin(BinaryOp::Mul, x2, x);
+        let c3 = self.scaled(0.044715, x3);
+        let inner = self.bin(BinaryOp::Add, x, c3);
+        let u = self.scaled(0.7978845608, inner);
+        let th = self.g.unary(UnaryOp::Tanh, u);
+        let s = self.g.ty(x).shape.clone();
+        let one = self.k(1.0, &s);
+        let p = self.bin(BinaryOp::Add, one, th);
+        let hx = self.scaled(0.5, x);
+        self.bin(BinaryOp::Mul, hx, p)
+    }
+
+    fn heads(&mut self, qkv: NodeId, part: usize) -> NodeId {
+        let x = self.g.op(
+            Op::Slice {
+                start: vec![0, 0, part * C],
+                end: vec![B, T, (part + 1) * C],
+            },
+            &[qkv],
+        );
+        let x = self.g.op_typed(Op::Reshape, &[x], f32t(&[B, T, NH, HS]));
+        self.g.op(Op::Permute(vec![0, 2, 1, 3]), &[x])
+    }
+
+    fn attention(&mut self, qkv: NodeId) -> NodeId {
+        let (q, k, v) = (self.heads(qkv, 0), self.heads(qkv, 1), self.heads(qkv, 2));
+        let att = self.g.op(
+            Op::MatMul {
+                ta: false,
+                tb: true,
+            },
+            &[q, k],
+        );
+        let att = self.scaled(1.0 / (HS as f64).sqrt(), att);
+        let att = self.g.op(
+            Op::CausalMask {
+                fill: f64::NEG_INFINITY,
+            },
+            &[att],
+        );
+        let p = self.g.op(Op::Softmax, &[att]);
+        let y = self.g.op(
+            Op::MatMul {
+                ta: false,
+                tb: false,
+            },
+            &[p, v],
+        );
+        let y = self.g.op(Op::Permute(vec![0, 2, 1, 3]), &[y]);
+        self.g.op_typed(Op::Reshape, &[y], f32t(&[B, T, C]))
+    }
+}
+
+fn reference() -> Graph {
+    let mut r = Ref {
+        g: Graph::default(),
+    };
+    let decls: [(&str, Vec<usize>); 16] = [
+        ("wte", vec![VP, C]),
+        ("wpe", vec![MAXT, C]),
+        ("ln1_w", vec![L, C]),
+        ("ln1_b", vec![L, C]),
+        ("qkv_w", vec![L, 3 * C, C]),
+        ("qkv_b", vec![L, 3 * C]),
+        ("attn_w", vec![L, C, C]),
+        ("attn_b", vec![L, C]),
+        ("ln2_w", vec![L, C]),
+        ("ln2_b", vec![L, C]),
+        ("fc_w", vec![L, 4 * C, C]),
+        ("fc_b", vec![L, 4 * C]),
+        ("proj_w", vec![L, C, 4 * C]),
+        ("proj_b", vec![L, C]),
+        ("lnf_w", vec![C]),
+        ("lnf_b", vec![C]),
+    ];
+    for (n, s) in decls {
+        r.g.add_param(n, f32t(&s), Init::Zeros);
+    }
+    let i32bt = TensorType::new(DType::I32, [B, T]);
+    let idx = r.g.add_input("idx", i32bt.clone());
+    let tgt = r.g.add_input("tgt", i32bt);
+    let idx = r.g.op(Op::Input(idx), &[]);
+    let tgt = r.g.op(Op::Input(tgt), &[]);
+
+    let wte = r.param("wte");
+    let tok = r.g.op(Op::Gather { axis: 0 }, &[wte, idx]);
+    let wpe = r.param("wpe");
+    let pos = r.g.op(
+        Op::Slice {
+            start: vec![0, 0],
+            end: vec![T, C],
+        },
+        &[wpe],
+    );
+    let pos = r.to(pos, &[B, T, C]);
+    let mut x = r.bin(BinaryOp::Add, tok, pos);
+    for l in 0..L {
+        let (w, b) = (r.layer("ln1_w", l), r.layer("ln1_b", l));
+        let h = r.layernorm(x, w, b);
+        let (w, b) = (r.layer("qkv_w", l), r.layer("qkv_b", l));
+        let qkv = r.linear(h, w, b);
+        let a = r.attention(qkv);
+        let (w, b) = (r.layer("attn_w", l), r.layer("attn_b", l));
+        let a = r.linear(a, w, b);
+        x = r.bin(BinaryOp::Add, x, a);
+        let (w, b) = (r.layer("ln2_w", l), r.layer("ln2_b", l));
+        let h = r.layernorm(x, w, b);
+        let (w, b) = (r.layer("fc_w", l), r.layer("fc_b", l));
+        let fc = r.linear(h, w, b);
+        let fc = r.gelu(fc);
+        let (w, b) = (r.layer("proj_w", l), r.layer("proj_b", l));
+        let m = r.linear(fc, w, b);
+        x = r.bin(BinaryOp::Add, x, m);
+    }
+    let (w, b) = (r.param("lnf_w"), r.param("lnf_b"));
+    let h = r.layernorm(x, w, b);
+    let logits = r.g.op(
+        Op::MatMul {
+            ta: false,
+            tb: true,
+        },
+        &[h, wte],
+    );
+    let xent = r.g.op(Op::SoftmaxXent { classes: V }, &[logits, tgt]);
+    let sum = r.g.op(
+        Op::Reduce {
+            op: ReduceOp::Sum,
+            axes: vec![0, 1],
+            keep: false,
+        },
+        &[xent],
+    );
+    let n = r.k((B * T) as f64, &[]);
+    let loss = r.bin(BinaryOp::Div, sum, n);
+    r.g.add_output("loss", loss);
+    r.g.validate().unwrap();
+    r.g
+}
+
+/// Binds every param to values in [-1, 1] from a fixed generator, and the
+/// batch to fixed tokens.
+fn env(g: &Graph) -> Env<f64> {
+    let mut env = Env::new(g, 0);
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    };
+    for p in &g.params {
+        let data: Vec<f64> = (0..p.ty.elems()).map(|_| next()).collect();
+        env.set(g, &p.name, Tensor::from_f64(p.ty.shape.clone(), &data))
+            .unwrap();
+    }
+    let idx = [3.0, 0.0, 13.0, 7.0, 1.0, 1.0, 9.0, 4.0];
+    let tgt = [0.0, 13.0, 7.0, 2.0, 1.0, 9.0, 4.0, 12.0];
+    env.set(g, "idx", Tensor::from_f64([B, T], &idx)).unwrap();
+    env.set(g, "tgt", Tensor::from_f64([B, T], &tgt)).unwrap();
+    env
+}
+
+fn loss(g: &Graph) -> f64 {
+    let outs = eval_graph(g, &mut env(g)).unwrap();
+    outs[0].data[0]
+}
+
+#[test]
+fn tiny_loss_matches_hand_built_graph() {
+    let m = tiny();
+    m.graph.validate().unwrap();
+    let r = reference();
+    let names = |g: &Graph| {
+        g.params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&m.graph), names(&r));
+    let (got, want) = (loss(&m.graph), loss(&r));
+    assert!(got.is_finite() && got > 0.5, "loss {got}");
+    assert!((got - want).abs() <= 1e-12, "{got} vs {want}");
+}
+
+#[test]
+fn every_node_has_an_origin() {
+    let m = tiny();
+    let g = &m.graph;
+    for (i, n) in g.nodes.iter().enumerate() {
+        let o = &n.origin;
+        assert!(o.span.is_some(), "%{i} has no span");
+        assert_eq!(o.phase, Phase::Forward, "%{i}");
+        assert!(
+            o.scope == "fwd" || o.scope.starts_with("fwd/"),
+            "%{i}: {}",
+            o.scope
+        );
+        // Inside the layer loop the scope is `fwd/forward/l<i>/...`.
+        let iter = o
+            .scope
+            .split('/')
+            .nth(2)
+            .and_then(|s| s.strip_prefix('l')?.parse().ok());
+        assert_eq!(o.layer, iter, "%{i}: {}", o.scope);
+    }
+    let tanh: Vec<_> = g
+        .nodes
+        .iter()
+        .filter(|n| n.op == Op::Unary(UnaryOp::Tanh))
+        .collect();
+    assert_eq!(tanh.len(), L);
+    let o = &tanh[1].origin;
+    assert_eq!(o.scope, "fwd/forward/l1/gelu");
+    assert_eq!(o.layer, Some(1));
+    let sp = o.span.unwrap();
+    assert!(TINY[sp.lo as usize..sp.hi as usize].starts_with("tanh(0.7978845608"));
+}
+
+#[test]
+fn lowered_graph_survives_the_text_format() {
+    let m = tiny();
+    let printed = text::print(&m.graph);
+    assert_eq!(text::parse(&printed).unwrap(), m.graph);
+}
+
+#[test]
+fn adamw_step_matches_its_formula() {
+    let m = tiny();
+    let step = m.step.unwrap();
+    assert_eq!(step.optimizer, "AdamW");
+    assert_eq!(step.values, [("lr".to_string(), 1e-3)]);
+    let g = &step.graph;
+    assert_eq!(g.params.len(), 1);
+    assert_eq!(g.inputs.len(), 1);
+    let names: Vec<&str> = g.scalars.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["t", "lr"]);
+    assert!(
+        g.states
+            .iter()
+            .all(|s| s.param == Some(0) && s.init == Init::Zeros)
+    );
+    assert!(
+        g.nodes
+            .iter()
+            .all(|n| n.origin.phase == Phase::Update && n.ty.rank() == 0)
+    );
+    assert_eq!(g.updates.len(), 3);
+
+    let (p, gr, m0, v0, lr, t) = (0.5, 0.1, 0.01, 0.002, 1e-3, 3.0);
+    let mut env = Env::<f64>::new(g, 0);
+    for (name, v) in [
+        ("p", p),
+        ("g", gr),
+        ("m", m0),
+        ("v", v0),
+        ("lr", lr),
+        ("t", t),
+    ] {
+        env.set(g, name, Tensor::from_f64([], &[v])).unwrap();
+    }
+    eval_graph(g, &mut env).unwrap();
+    let (b1, b2, eps, wd) = (0.9f64, 0.999f64, 1e-8, 0.1);
+    let m1 = b1 * m0 + (1.0 - b1) * gr;
+    let v1 = b2 * v0 + (1.0 - b2) * gr * gr;
+    let mh = m1 / (1.0 - b1.powf(t));
+    let vh = v1 / (1.0 - b2.powf(t));
+    let p1 = p - lr * (mh / (vh.sqrt() + eps) + wd * p);
+    let get = |leaf| env.get(g, leaf).unwrap().data[0];
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-15 * b.abs().max(1.0);
+    assert!(close(get(Leaf::Param(0)), p1));
+    assert!(close(get(Leaf::State(0)), m1));
+    assert!(close(get(Leaf::State(1)), v1));
+    let targets: Vec<Persistent> = g.updates.iter().map(|u| u.target).collect();
+    assert!(targets.contains(&Persistent::Param(0)));
+}
+
+#[test]
+fn train_settings_are_recorded() {
+    let t = tiny().train.unwrap();
+    assert_eq!(t.name, "tiny");
+    assert_eq!(t.model, "GPT2");
+    assert_eq!(t.checkpoint, None);
+    assert_eq!(t.data[1], ("val".to_string(), "tiny_val.bin".to_string()));
+    assert_eq!(t.steps, Some(40));
+    assert_eq!(t.eval.as_ref().unwrap().every, 10);
+    assert_eq!(t.budget, Some(64 << 20));
+    assert_eq!(
+        t.allow,
+        [
+            (DType::BF16, "activations".to_string()),
+            (DType::I8, "optimizer".to_string())
+        ]
+    );
+}
+
+#[test]
+fn gpt2_checks_at_full_size() {
+    let m = compile(GPT2)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "gpt2.frugl", GPT2)));
+    let g = &m.graph;
+    g.validate().unwrap();
+    // llm.c's GPT-2 124M with the vocabulary padded to 50304.
+    let elems: usize = g
+        .params
+        .iter()
+        .filter(|p| matches!(p.source, ParamSource::Init(_)))
+        .map(|p| p.ty.elems())
+        .sum();
+    assert_eq!(elems, 124_475_904);
+    let logits = g
+        .nodes
+        .iter()
+        .find(|n| matches!(n.op, Op::SoftmaxXent { classes: 50257 }))
+        .unwrap();
+    assert_eq!(g.ty(logits.args[0]), &f32t(&[4, 64, 50304]));
+    assert_eq!(g.ty(g.output("loss").unwrap()), &f32t(&[]));
+    let layers = g.nodes.iter().filter_map(|n| n.origin.layer).max();
+    assert_eq!(layers, Some(11));
+    let t = m.train.unwrap();
+    assert_eq!(t.checkpoint.as_deref(), Some("gpt2_124M.bin"));
+    assert_eq!(t.budget, None);
+    assert_eq!(m.step.unwrap().values, [("lr".to_string(), 1e-4)]);
+}
+
+#[test]
+fn programs_without_train_check_their_functions() {
+    let src = "const C = 4;\nfn f(x: f32[2, C]) -> f32[2, C] { return x * 2.0; }\n";
+    let m = compile(src).unwrap();
+    assert!(m.graph.nodes.is_empty() && m.train.is_none() && m.step.is_none());
+}
