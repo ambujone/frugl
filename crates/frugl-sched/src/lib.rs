@@ -1,12 +1,13 @@
 //! Scheduling of Graph IR into Kernel IR.
 //!
 //! [`schedule`] lowers a validated [`frugl_ir::Graph`] to a [`KernelProgram`]
-//! with one kernel per computing op. Views (reshape, permute, broadcast,
-//! slice) become strides of the consuming kernel's accesses, and a copy is
-//! made only where a GEMM operand, a reshape, an output or an update needs a
-//! contiguous buffer. [`Layout::no_reuse`] gives every buffer its own arena
-//! range, and `frugl-plan` makes layouts that reuse memory. Fusion will
-//! replace the one-kernel-per-op schedule later.
+//! with one kernel per computing op, except that an elementwise op read only
+//! once, by another elementwise op, a reduction or a causal mask, is fused
+//! into its reader's loop. Views (reshape, permute, broadcast, slice) become
+//! strides of the consuming kernel's accesses, and a copy is made only where
+//! a GEMM operand, a reshape, an output or an update needs a contiguous
+//! buffer. [`Layout::no_reuse`] gives every buffer its own arena range, and
+//! `frugl-plan` makes layouts that reuse memory.
 
 mod kir;
 mod layout;

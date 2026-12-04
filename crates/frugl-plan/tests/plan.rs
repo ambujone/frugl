@@ -180,10 +180,10 @@ fn reuse_shrinks_the_tiny_gpt_arena() {
     let p = tiny_gpt();
     let plan = plan(&p);
     let r = Report::new(&p, &plan);
-    // Packing stays within 25% of the lower bound, and reuse saves most of
-    // the transient memory.
+    // Packing stays within 25% of the lower bound, and reuse saves more
+    // than half of the transient memory.
     assert!(plan.layout.transient_bytes * 4 <= r.peak.bytes * 5);
-    assert!(plan.layout.transient_bytes * 4 <= r.no_reuse_bytes);
+    assert!(plan.layout.transient_bytes * 2 <= r.no_reuse_bytes);
 }
 
 #[test]

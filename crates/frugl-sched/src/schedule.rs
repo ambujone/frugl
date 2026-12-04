@@ -1,5 +1,5 @@
-//! The trivial scheduler: one kernel per computing op, views folded into
-//! strides.
+//! The scheduler: one kernel per computing op, with single-use elementwise
+//! ops fused into their reader and views folded into strides.
 
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
@@ -10,6 +10,7 @@ use frugl_ir::{
     TensorType, UnaryOp, contiguous_strides,
 };
 use std::fmt;
+use std::rc::Rc;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct SchedError(pub String);
@@ -68,12 +69,35 @@ impl View {
     }
 }
 
-/// The value of a node: a view of a buffer, or a constant that is folded
-/// into its consumers.
+/// The value of a node: a view of a buffer, a constant that is folded into
+/// its consumers, or an elementwise op that its only consumer computes in
+/// its own loop.
 #[derive(Clone, Debug)]
 enum Val {
     View(View),
     Const(f64),
+    Fused(Rc<Fused>),
+}
+
+/// An elementwise op over values of the same shape, computed where it is
+/// loaded instead of being stored in a buffer.
+#[derive(Debug)]
+struct Fused {
+    op: EwOp,
+    /// Each argument and its storage dtype.
+    args: Vec<(Val, DType)>,
+    /// Compute dtype of the result.
+    out: DType,
+    /// The nodes computed, this one last.
+    nodes: Vec<NodeId>,
+}
+
+#[derive(Copy, Clone, Debug)]
+enum EwOp {
+    Unary(UnaryOp),
+    Binary(BinaryOp),
+    Where,
+    Cast,
 }
 
 fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
@@ -143,12 +167,31 @@ impl Lb {
     }
 
     /// Loads `v`, stored as `dtype`, with the loop strides chosen by
-    /// `strides`. Constants become [`Inst::Const`].
-    fn load(&mut self, v: &Val, dtype: DType, strides: impl FnOnce(&View) -> Vec<isize>) -> Reg {
+    /// `strides`. Constants become [`Inst::Const`], and a fused op loads its
+    /// arguments with the same strides and computes its value.
+    fn load(&mut self, v: &Val, dtype: DType, strides: impl Fn(&View) -> Vec<isize>) -> Reg {
+        self.load_with(v, dtype, &strides)
+    }
+
+    fn load_with(&mut self, v: &Val, dtype: DType, strides: &dyn Fn(&View) -> Vec<isize>) -> Reg {
         let ct = cdt(dtype);
         match v {
             Val::Const(c) => self.def(ct, Inst::Const(*c)),
             Val::View(w) => self.def(ct, Inst::Load(access(w.buf, w.offset, strides(w)))),
+            Val::Fused(f) => {
+                let args: Vec<Reg> = f
+                    .args
+                    .iter()
+                    .map(|(a, d)| self.load_with(a, *d, strides))
+                    .collect();
+                match f.op {
+                    EwOp::Unary(u) => self.un(u, args[0]),
+                    EwOp::Binary(b) => self.bin(b, args[0], args[1]),
+                    EwOp::Where => self.def(f.out, Inst::Select(args[0], args[1], args[2])),
+                    EwOp::Cast if self.regs[args[0].index()] == f.out => args[0],
+                    EwOp::Cast => self.def(f.out, Inst::Cast(args[0])),
+                }
+            }
         }
     }
 
@@ -198,13 +241,15 @@ struct Sched<'g> {
     g: &'g Graph,
     p: KernelProgram,
     vals: Vec<Val>,
+    /// Whether each node is fused into its only consumer.
+    fuse: Vec<bool>,
     /// Buffer of each root param.
     param_buf: Vec<Option<BufferId>>,
     state_buf: Vec<BufferId>,
 }
 
 /// Lowers a validated graph to a kernel program with one kernel per
-/// computing op. Fails if the graph uses a storage dtype the backend does not
+/// computing op, apart from fused elementwise ops. Fails if the graph uses a storage dtype the backend does not
 /// support yet (bf16, f16 and i8).
 pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
@@ -212,6 +257,7 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
         g,
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
+        fuse: fusable(g),
         param_buf: Vec::new(),
         state_buf: Vec::new(),
     };
@@ -223,6 +269,36 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
     s.outputs();
     s.updates();
     Ok(s.p)
+}
+
+const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions and masks";
+
+/// Elementwise nodes that are read once, by an elementwise op, a reduction
+/// or a causal mask, and are neither outputs nor updates. Their consumer
+/// computes them in its own loop, so they get no kernel and no buffer.
+/// Each element is computed by the same ops in the same order as before.
+fn fusable(g: &Graph) -> Vec<bool> {
+    let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
+    let mut uses = vec![0usize; g.nodes.len()];
+    let mut reader = vec![true; g.nodes.len()];
+    for n in &g.nodes {
+        let reads = ew(&n.op) || matches!(n.op, Op::Reduce { .. } | Op::CausalMask { .. });
+        for a in &n.args {
+            uses[a.index()] += 1;
+            reader[a.index()] &= reads;
+        }
+    }
+    for o in &g.outputs {
+        uses[o.node.index()] += 2;
+    }
+    for u in &g.updates {
+        uses[u.value.index()] += 2;
+    }
+    g.nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| ew(&n.op) && uses[i] == 1 && reader[i])
+        .collect()
 }
 
 fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
@@ -373,12 +449,38 @@ impl Sched<'_> {
         out
     }
 
+    /// Computes the fused op `v` of type `ty` into a new buffer, in one
+    /// kernel with the ops fused into it.
+    fn compute(
+        &mut self,
+        v: &Val,
+        ty: &TensorType,
+        src: &Src,
+        label: String,
+        name: String,
+    ) -> BufferId {
+        let Val::Fused(f) = v else {
+            unreachable!("only fused ops are computed")
+        };
+        let mut label = label;
+        if f.nodes.len() > 1 {
+            let ops: Vec<&str> = f.nodes.iter().map(|&n| self.g.node(n).op.name()).collect();
+            label = format!("{} {ty}", ops.join("+"));
+        }
+        let src = Src {
+            origin: src.origin.clone(),
+            nodes: f.nodes.clone(),
+        };
+        self.ew(&src, label, name, ty, |lb| lb.load_same(v, ty.dtype))
+    }
+
     /// Copies `v` (of type `ty`) into a new contiguous buffer.
     fn materialize(&mut self, v: &Val, ty: &TensorType, src: &Src, why: &str) -> BufferId {
         let v = v.clone();
         let label = match v {
             Val::View(_) => format!("copy {ty} for {why}"),
             Val::Const(c) => format!("fill {ty} with {c:?} for {why}"),
+            Val::Fused(_) => unreachable!("{FUSED_READERS}"),
         };
         self.ew(src, label, format!("copy.{why}"), ty, |lb| {
             lb.load_same(&v, ty.dtype)
@@ -390,6 +492,7 @@ impl Sched<'_> {
         match v {
             Val::View(w) => w.clone(),
             Val::Const(_) => View::whole(self.materialize(v, ty, src, why), &ty.shape),
+            Val::Fused(_) => unreachable!("{FUSED_READERS}"),
         }
     }
 
@@ -443,40 +546,32 @@ impl Sched<'_> {
                     }
                 }))
             }
-            Op::Unary(u) => {
-                let (x, xd) = (arg(0), aty(0).dtype);
-                ew_view(self.ew(&src, label, name, ty, |lb| {
-                    let x = lb.load_same(&x, xd);
-                    lb.un(*u, x)
-                }))
-            }
-            Op::Binary(b) => {
-                let (x, y, xd) = (arg(0), arg(1), aty(0).dtype);
-                ew_view(self.ew(&src, label, name, ty, |lb| {
-                    let x = lb.load_same(&x, xd);
-                    let y = lb.load_same(&y, xd);
-                    lb.bin(*b, x, y)
-                }))
-            }
-            Op::Where => {
-                let (c, x, y, xd) = (arg(0), arg(1), arg(2), aty(1).dtype);
-                ew_view(self.ew(&src, label, name, ty, |lb| {
-                    let c = lb.load_same(&c, DType::Bool);
-                    let x = lb.load_same(&x, xd);
-                    let y = lb.load_same(&y, xd);
-                    lb.def(out_dt, Inst::Select(c, x, y))
-                }))
-            }
-            Op::Cast => {
-                let (x, xd) = (arg(0), aty(0).dtype);
-                ew_view(self.ew(&src, label, name, ty, |lb| {
-                    let x = lb.load_same(&x, xd);
-                    if cdt(xd) == out_dt {
-                        x
-                    } else {
-                        lb.def(out_dt, Inst::Cast(x))
-                    }
-                }))
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
+                let op = match n.op {
+                    Op::Unary(u) => EwOp::Unary(u),
+                    Op::Binary(b) => EwOp::Binary(b),
+                    Op::Where => EwOp::Where,
+                    _ => EwOp::Cast,
+                };
+                let mut nodes: Vec<NodeId> = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Val::Fused(f) => Some(f.nodes.iter().copied()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                nodes.push(id);
+                let f = Val::Fused(Rc::new(Fused {
+                    op,
+                    args: (0..args.len()).map(|k| (arg(k), aty(k).dtype)).collect(),
+                    out: out_dt,
+                    nodes,
+                }));
+                if self.fuse[id.index()] {
+                    return f;
+                }
+                ew_view(self.compute(&f, ty, &src, label, name))
             }
             Op::Reshape => match arg(0) {
                 Val::Const(c) => Val::Const(c),
@@ -492,6 +587,7 @@ impl Sched<'_> {
             },
             Op::Permute(perm) => match arg(0) {
                 Val::Const(c) => Val::Const(c),
+                Val::Fused(_) => unreachable!("{FUSED_READERS}"),
                 Val::View(w) => Val::View(View {
                     shape: perm.iter().map(|&p| w.shape[p]).collect(),
                     strides: perm.iter().map(|&p| w.strides[p]).collect(),
@@ -500,6 +596,7 @@ impl Sched<'_> {
             },
             Op::Broadcast => match arg(0) {
                 Val::Const(c) => Val::Const(c),
+                Val::Fused(_) => unreachable!("{FUSED_READERS}"),
                 Val::View(w) => {
                     let (r, xr) = (ty.rank(), w.shape.len());
                     let strides = (0..r)
@@ -517,6 +614,7 @@ impl Sched<'_> {
             },
             Op::Slice { start, .. } => match arg(0) {
                 Val::Const(c) => Val::Const(c),
+                Val::Fused(_) => unreachable!("{FUSED_READERS}"),
                 Val::View(w) => Val::View(View {
                     offset: w.offset
                         + start
