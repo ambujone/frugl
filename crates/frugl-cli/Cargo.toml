@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 frugl-ir.workspace = true
 frugl-interp.workspace = true
+frugl-autodiff.workspace = true

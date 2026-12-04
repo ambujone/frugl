@@ -1,3 +1,4 @@
+use frugl_autodiff::{Optimizer, build_step};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use std::process::ExitCode;
@@ -6,6 +7,9 @@ const USAGE: &str = "\
 usage:
   frugl check FILE.fgir        parse and validate a graph, print a summary
   frugl print FILE.fgir        print the graph in canonical form
+  frugl grad FILE.fgir [options]
+                               derive the training step (backward pass and
+                               optimizer update) and print it
   frugl run FILE.fgir [options]
                                run one step in the interpreter, print outputs
                                and updated values
@@ -14,6 +18,9 @@ options for run:
                                or state (row-major values)
   --f32                        evaluate in f32 (default: f64)
   --seed N                     seed for normal() initializers (default: 0)
+options for grad:
+  --loss NAME                  the scalar output to minimize (default: loss)
+  --opt sgd|adamw              the optimizer (default: adamw)
 ";
 
 fn main() -> ExitCode {
@@ -56,6 +63,26 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "print" => {
             print!("{}", text::print(&load()?));
+            Ok(())
+        }
+        "grad" => {
+            let (mut loss, mut opt) = ("loss", Optimizer::adamw());
+            let mut rest = args[2..].iter();
+            while let Some(a) = rest.next() {
+                match a.as_str() {
+                    "--loss" => loss = rest.next().ok_or("--loss needs a name")?,
+                    "--opt" => {
+                        opt = match rest.next().map(String::as_str) {
+                            Some("sgd") => Optimizer::Sgd,
+                            Some("adamw") => Optimizer::adamw(),
+                            _ => return Err("--opt needs sgd or adamw".into()),
+                        }
+                    }
+                    _ => return Err(format!("unknown option `{a}`")),
+                }
+            }
+            let step = build_step(&load()?, loss, opt).map_err(|e| e.to_string())?;
+            print!("{}", text::print(&step.graph));
             Ok(())
         }
         "run" => {
