@@ -15,4 +15,5 @@ frugl-autodiff = { path = "crates/frugl-autodiff" }
 frugl-front = { path = "crates/frugl-front" }
 frugl-train = { path = "crates/frugl-train" }
 frugl-sched = { path = "crates/frugl-sched" }
+frugl-plan = { path = "crates/frugl-plan" }
 frugl-codegen-c = { path = "crates/frugl-codegen-c" }

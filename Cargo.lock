@@ -53,6 +53,16 @@ name = "frugl-ir"
 version = "0.0.0"
 
 [[package]]
+name = "frugl-plan"
+version = "0.0.0"
+dependencies = [
+ "frugl-autodiff",
+ "frugl-front",
+ "frugl-ir",
+ "frugl-sched",
+]
+
+[[package]]
 name = "frugl-sched"
 version = "0.0.0"
 dependencies = [

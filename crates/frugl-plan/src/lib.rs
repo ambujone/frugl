@@ -1,0 +1,30 @@
+//! Memory planning for Kernel IR.
+//!
+//! [`plan`] places the buffers of a [`KernelProgram`](frugl_sched::KernelProgram)
+//! so that transient buffers whose lifetimes do not overlap share memory:
+//!
+//! 1. [`liveness`] gives every transient buffer a live interval over the
+//!    kernel order, from its first access to its last. Inputs and scalars
+//!    are live from the step's entry, where the caller's values are copied
+//!    in, and outputs until after the last kernel, where the caller reads
+//!    them. A kernel that reads and writes the same buffer, including an
+//!    accumulating store or a GEMM with `beta != 0`, is simply an access at
+//!    that kernel, so the buffer is live across it.
+//! 2. [`plan`] packs the transient buffers with greedy by size and best fit
+//!    (the "greedy by size" offset planner of Pisarchyk and Lee, "Efficient
+//!    Memory Management for Deep Neural Net Inference", 2020, also used by
+//!    TensorFlow Lite). Persistent buffers (params and optimizer state) keep
+//!    their own arena, laid out as in [`Layout::no_reuse`](frugl_sched::Layout::no_reuse).
+//!
+//! [`verify`] checks any layout against the program, and [`Report`] sums up
+//! a plan and compares it with a byte budget.
+
+mod live;
+mod pack;
+mod report;
+mod verify;
+
+pub use live::{Interval, Liveness, Peak, liveness};
+pub use pack::{Plan, plan};
+pub use report::{Report, fmt_bytes};
+pub use verify::{VerifyError, verify};

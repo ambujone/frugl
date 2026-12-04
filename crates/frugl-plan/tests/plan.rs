@@ -1,0 +1,261 @@
+//! Plans every test graph and checks the layouts with the verifier, and
+//! shows that the verifier rejects broken layouts.
+
+use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_ir::text;
+use frugl_plan::{Report, liveness, plan, verify};
+use frugl_sched::{ALIGN, Arena, BufKind, BufferId, KernelBody, KernelProgram, Layout, schedule};
+
+const GRAPHS: &[(&str, &str)] = &[
+    ("mlp", include_str!("../../../examples/mlp.fgir")),
+    (
+        "big",
+        include_str!("../../frugl-codegen-c/tests/graphs/big.fgir"),
+    ),
+    (
+        "elementwise",
+        include_str!("../../frugl-codegen-c/tests/graphs/elementwise.fgir"),
+    ),
+    (
+        "gather",
+        include_str!("../../frugl-codegen-c/tests/graphs/gather.fgir"),
+    ),
+    (
+        "matmul",
+        include_str!("../../frugl-codegen-c/tests/graphs/matmul.fgir"),
+    ),
+    (
+        "reduce",
+        include_str!("../../frugl-codegen-c/tests/graphs/reduce.fgir"),
+    ),
+    (
+        "softmax",
+        include_str!("../../frugl-codegen-c/tests/graphs/softmax.fgir"),
+    ),
+    (
+        "split_momentum",
+        include_str!("../../frugl-codegen-c/tests/graphs/split_momentum.fgir"),
+    ),
+    (
+        "views",
+        include_str!("../../frugl-codegen-c/tests/graphs/views.fgir"),
+    ),
+    (
+        "xent",
+        include_str!("../../frugl-codegen-c/tests/graphs/xent.fgir"),
+    ),
+];
+
+/// The training step of a `.frugl` program, with its own optimizer or with
+/// the built-in `opt`.
+fn frugl_step(src: &str, opt: Option<Optimizer>) -> KernelProgram {
+    let m = frugl_front::compile(src).unwrap();
+    let step = match opt {
+        Some(opt) => build_step(&m.graph, "loss", opt),
+        None => build_template_step(&m.graph, "loss", &m.step.unwrap().graph),
+    };
+    schedule(&step.unwrap().graph).unwrap()
+}
+
+fn tiny_gpt() -> KernelProgram {
+    frugl_step(include_str!("../../../examples/tiny/tiny.frugl"), None)
+}
+
+fn programs() -> Vec<(&'static str, KernelProgram)> {
+    let mut v: Vec<_> = GRAPHS
+        .iter()
+        .map(|(n, src)| (*n, schedule(&text::parse(src).unwrap()).unwrap()))
+        .collect();
+    v.push(("tiny_gpt", tiny_gpt()));
+    v.push((
+        "tiny_gpt_sgd",
+        frugl_step(
+            include_str!("../../../examples/tiny/tiny.frugl"),
+            Some(Optimizer::Sgd),
+        ),
+    ));
+    v
+}
+
+#[test]
+fn every_planned_layout_verifies() {
+    for (name, p) in programs() {
+        let no_reuse = Layout::no_reuse(&p);
+        verify(&p, &no_reuse).unwrap_or_else(|e| panic!("{name} no_reuse: {e}"));
+        let plan = plan(&p);
+        verify(&p, &plan.layout).unwrap_or_else(|e| panic!("{name} planned: {e}"));
+        let r = Report::new(&p, &plan);
+        assert_eq!(plan.layout.persistent_bytes, no_reuse.persistent_bytes);
+        assert!(
+            r.peak.bytes <= plan.layout.transient_bytes
+                && plan.layout.transient_bytes <= no_reuse.transient_bytes,
+            "{name}: peak {} planned {} no reuse {}",
+            r.peak.bytes,
+            plan.layout.transient_bytes,
+            no_reuse.transient_bytes
+        );
+    }
+}
+
+/// Every access of a transient buffer lies in its interval, inputs and
+/// scalars are live from the entry and outputs until the exit.
+#[test]
+fn intervals_cover_every_access() {
+    for (name, p) in programs() {
+        let l = liveness(&p);
+        let covers = |b: BufferId, t: usize| {
+            let iv = l.live[b.index()].unwrap_or_else(|| panic!("{name}: {b} has no interval"));
+            assert!(
+                iv.first <= t && t <= iv.last,
+                "{name}: {b} {iv:?} misses {t}"
+            );
+        };
+        for (i, k) in p.kernels.iter().enumerate() {
+            for b in k.reads().into_iter().chain(k.writes()) {
+                if !p.buffer(b).kind.is_persistent() {
+                    covers(b, i + 1);
+                }
+            }
+        }
+        for &b in p.inputs.iter().chain(&p.scalars) {
+            assert_eq!(l.live[b.index()].unwrap().first, 0, "{name}: {b}");
+        }
+        for (_, b) in &p.outputs {
+            if !p.buffer(*b).kind.is_persistent() {
+                covers(*b, l.exit);
+            }
+        }
+        for (b, buf) in p.buffers.iter().enumerate() {
+            if buf.kind.is_persistent() {
+                assert_eq!(l.live[b], None);
+            }
+        }
+    }
+}
+
+/// A buffer that a kernel accumulates into (the scatter of the embedding
+/// gradient) is read by that kernel, so it is live up to it even when no
+/// later kernel reads it.
+#[test]
+fn accumulating_stores_keep_their_buffer_live() {
+    let p = tiny_gpt();
+    let l = liveness(&p);
+    let mut seen = 0;
+    for (i, k) in p.kernels.iter().enumerate() {
+        let KernelBody::Loop(nest) = &k.body else {
+            continue;
+        };
+        for s in nest.passes.iter().flat_map(|p| &p.stores) {
+            let b = s.access.buf;
+            if s.accumulate && !p.buffer(b).kind.is_persistent() {
+                assert!(k.reads().contains(&b));
+                let iv = l.live[b.index()].unwrap();
+                assert!(iv.first <= i + 1 && i < iv.last);
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0, "the tiny GPT step has no accumulating store");
+}
+
+#[test]
+fn reuse_shrinks_the_tiny_gpt_arena() {
+    let p = tiny_gpt();
+    let plan = plan(&p);
+    let r = Report::new(&p, &plan);
+    // Packing stays within 25% of the lower bound, and reuse saves most of
+    // the transient memory.
+    assert!(plan.layout.transient_bytes * 4 <= r.peak.bytes * 5);
+    assert!(plan.layout.transient_bytes * 4 <= r.no_reuse_bytes);
+}
+
+#[test]
+fn gpt2_124m_plan_verifies() {
+    let p = frugl_step(include_str!("../../../examples/gpt2-124m/gpt2.frugl"), None);
+    let plan = plan(&p);
+    verify(&p, &plan.layout).unwrap();
+}
+
+/// The two largest buffers live at the peak.
+fn live_pair(p: &KernelProgram) -> (usize, usize) {
+    let live = liveness(p).peak(p).live;
+    (live[0].index(), live[1].index())
+}
+
+fn rejects(p: &KernelProgram, layout: &Layout, what: &str) {
+    let e = verify(p, layout).expect_err("the verifier accepted a broken layout");
+    assert!(e.0.contains(what), "unexpected error: {e}");
+}
+
+#[test]
+fn verifier_rejects_overlapping_live_buffers() {
+    let p = tiny_gpt();
+    let mut layout = plan(&p).layout;
+    let (a, b) = live_pair(&p);
+    layout.place[b] = layout.place[a];
+    rejects(&p, &layout, "overlaps");
+
+    // Moving one buffer so that only its last aligned slot meets the other
+    // is also caught.
+    let mut layout = plan(&p).layout;
+    let size = p.buffers[b].bytes().div_ceil(ALIGN) * ALIGN;
+    let (_, off) = layout.place[a];
+    layout.place[b] = (Arena::Transient, off.saturating_sub(size - ALIGN));
+    rejects(&p, &layout, "overlaps");
+}
+
+#[test]
+fn verifier_rejects_overlapping_persistent_buffers() {
+    let p = tiny_gpt();
+    let mut layout = plan(&p).layout;
+    let ps = &p.persistent;
+    layout.place[ps[1].index()] = layout.place[ps[0].index()];
+    rejects(&p, &layout, "overlaps");
+}
+
+#[test]
+fn verifier_rejects_bad_offsets_and_arenas() {
+    let p = tiny_gpt();
+    let good = plan(&p).layout;
+    let (a, _) = live_pair(&p);
+
+    let mut layout = good.clone();
+    layout.place[a].1 += 4;
+    rejects(&p, &layout, "not aligned");
+
+    let mut layout = good.clone();
+    layout.transient_bytes -= ALIGN;
+    rejects(&p, &layout, "past the end");
+
+    let mut layout = good.clone();
+    layout.place[a].0 = Arena::Persistent;
+    rejects(&p, &layout, "arena");
+
+    let mut layout = good.clone();
+    layout.place.pop();
+    rejects(&p, &layout, "buffers");
+}
+
+/// Dropping the only kernel that writes a temp makes its readers read
+/// stale bytes.
+#[test]
+fn verifier_rejects_reads_before_writes() {
+    let mut p = tiny_gpt();
+    let writers = |p: &KernelProgram, b: BufferId| {
+        p.kernels.iter().filter(|k| k.writes().contains(&b)).count()
+    };
+    let k = p
+        .kernels
+        .iter()
+        .position(|k| {
+            k.writes().iter().any(|&b| {
+                p.buffer(b).kind == BufKind::Temp
+                    && writers(&p, b) == 1
+                    && !k.reads().contains(&b)
+                    && p.kernels.iter().any(|r| r.reads().contains(&b))
+            })
+        })
+        .unwrap();
+    p.kernels.remove(k);
+    rejects(&p, &Layout::no_reuse(&p), "before any kernel writes it");
+}

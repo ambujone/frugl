@@ -1,0 +1,14 @@
+[package]
+name = "frugl-plan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+frugl-sched.workspace = true
+
+[dev-dependencies]
+frugl-ir.workspace = true
+frugl-front.workspace = true
+frugl-autodiff.workspace = true

@@ -1,0 +1,65 @@
+//! Offset assignment for transient buffers.
+
+use crate::live::{Interval, Liveness, aligned, liveness};
+use frugl_sched::{Arena, BufferId, KernelProgram, Layout};
+
+/// A layout and the liveness it was planned from.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Plan {
+    pub layout: Layout,
+    pub liveness: Liveness,
+}
+
+/// Plans `p`'s memory. Persistent buffers are placed as by
+/// [`Layout::no_reuse`]. Transient buffers are taken largest first (ties by
+/// first use, then buffer order) and each goes into the smallest gap that
+/// fits it among the already placed buffers whose live intervals overlap
+/// its own, or after the last of them if no gap fits. Every size is
+/// rounded up to [`frugl_sched::ALIGN`], so every offset stays aligned.
+/// Transient buffers that nothing accesses are placed at offset 0.
+pub fn plan(p: &KernelProgram) -> Plan {
+    let liveness = liveness(p);
+    let mut layout = Layout::no_reuse(p);
+    let mut order: Vec<(usize, Interval, BufferId)> = p
+        .buffers
+        .iter()
+        .zip(&liveness.live)
+        .enumerate()
+        .filter_map(|(i, (b, iv))| iv.map(|iv| (aligned(b.bytes()), iv, BufferId(i as u32))))
+        .collect();
+    order.sort_by_key(|&(size, iv, b)| (std::cmp::Reverse(size), iv.first, b));
+
+    let mut top = 0;
+    for (b, buf) in p.buffers.iter().enumerate() {
+        if !buf.kind.is_persistent() {
+            layout.place[b] = (Arena::Transient, 0);
+            top = top.max(aligned(buf.bytes()));
+        }
+    }
+    // (offset, end, live interval) of each placed buffer.
+    let mut placed: Vec<(usize, usize, Interval)> = Vec::with_capacity(order.len());
+    let mut near = Vec::new();
+    for (size, iv, b) in order {
+        near.clear();
+        near.extend(
+            placed
+                .iter()
+                .filter(|x| x.2.overlaps(iv))
+                .map(|x| (x.0, x.1)),
+        );
+        near.sort_unstable();
+        let (mut best, mut best_gap, mut prev) = (None, usize::MAX, 0);
+        for &(off, end) in &near {
+            if off >= prev + size && off - prev < best_gap {
+                (best, best_gap) = (Some(prev), off - prev);
+            }
+            prev = prev.max(end);
+        }
+        let off = best.unwrap_or(prev);
+        layout.place[b.index()] = (Arena::Transient, off);
+        placed.push((off, off + size, iv));
+        top = top.max(off + size);
+    }
+    layout.transient_bytes = top;
+    Plan { layout, liveness }
+}
