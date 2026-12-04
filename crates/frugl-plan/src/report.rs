@@ -73,23 +73,10 @@ impl<'a> Report<'a> {
         s
     }
 
-    /// `Ok` with a one-line note if the planned total fits in `budget`
-    /// bytes, otherwise an itemised report of what is live at the peak.
-    pub fn check_budget(&self, budget: u64, top: usize) -> Result<String, String> {
-        let total = self.total_bytes() as u64;
-        if total <= budget {
-            return Ok(format!(
-                "budget {}: fits, {} to spare",
-                fmt_bytes(budget as usize),
-                fmt_bytes((budget - total) as usize)
-            ));
-        }
-        let mut s = format!(
-            "training step does not fit: budget {}, planned {}, over by {}\n",
-            fmt_bytes(budget as usize),
-            fmt_bytes(total as usize),
-            fmt_bytes((total - budget) as usize)
-        );
+    /// Persistent and transient bytes and the peak, then the `top` largest
+    /// buffers live at the peak, one per line and indented.
+    pub fn breakdown(&self, top: usize) -> String {
+        let mut s = String::new();
         let row = |s: &mut String, what: &str, n: usize, rest: &str| {
             writeln!(s, "  {what:<18} {:>10}{rest}", fmt_bytes(n)).unwrap()
         };
@@ -99,7 +86,7 @@ impl<'a> Report<'a> {
         writeln!(s, "  live at the peak:").unwrap();
         self.items(&mut s, top);
         s.pop();
-        Err(s)
+        s
     }
 
     fn split(&self) -> String {
