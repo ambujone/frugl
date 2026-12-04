@@ -434,8 +434,8 @@ core it does about 29 GFLOP/s on GPT-2's matrix shapes.
 On the 3.2M-param GPT (`bench/gpt_3m.frugl`), the portable GEMM step
 takes 353 ms on 4 threads and 786 ms on 1, down from 778 ms and 812 ms.
 The tiny example's matrices are too small to split, and its step takes
-about 1.45 ms before and after. These are means of 20 steps after 10
-warmup steps, one run each, with other jobs running.
+about 1.45 ms before and after. The 3.2M numbers are means of 20 steps
+after 10 warmup steps, one run each, with other jobs running.
 
 ## The IR in brief
 
