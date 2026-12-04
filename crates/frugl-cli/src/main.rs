@@ -20,10 +20,15 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl build FILE.fgir -o DIR [--name NAME] [--emit-main]
+  frugl plan FILE              plan the memory of a step graph, or of a
+                               program's training step, print the arena
+                               sizes and what is live at the peak, and check
+                               the program's budget
+  frugl build FILE.fgir -o DIR [--name NAME] [--emit-main] [--no-reuse]
                                compile the step to C99 in DIR: NAME.c, NAME.h
                                and frugl_rt.h, plus NAME_main.c with
-                               --emit-main (NAME defaults to the file stem)
+                               --emit-main (NAME defaults to the file stem),
+                               with planned memory unless --no-reuse
   frugl train FILE.frugl [options]
                                train a program in the interpreter on its
                                text data, print the loss
@@ -194,6 +199,33 @@ fn run(args: &[String]) -> Result<(), String> {
                 step::<f64>(&g, &opts)
             }
         }
+        "plan" => {
+            if args.len() > 2 {
+                return Err("plan takes no options".into());
+            }
+            let (g, budget) = if frugl {
+                let m = compile()?;
+                if m.train.is_none() {
+                    return Err(format!("`{path}` has no train block to plan"));
+                }
+                let s = m
+                    .step
+                    .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
+                let step = build_template_step(&m.graph, "loss", &s.graph)
+                    .map_err(|e| format!("{path}: {e}"))?;
+                println!("{path}: training step with {}", s.optimizer);
+                (step.graph, m.train.and_then(|t| t.budget))
+            } else {
+                (load()?, None)
+            };
+            let prog = frugl_sched::schedule(&g).map_err(|e| format!("{path}: {e}"))?;
+            let plan = planned(&prog)?;
+            let report = frugl_plan::Report::new(&prog, &plan);
+            let fit = budget.map(|b| report.check_budget(b, 10)).transpose()?;
+            print!("{}", report.summary(5));
+            println!("{}", fit.as_deref().unwrap_or("no budget"));
+            Ok(())
+        }
         "build" => build(path, &load()?, &args[2..]),
         "train" if frugl => train(path, &compile()?, &args[2..]),
         _ => {
@@ -212,19 +244,24 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         name: frugl_codegen_c::c_ident(stem),
         emit_main: false,
     };
-    let mut out = None;
+    let (mut out, mut no_reuse) = (None, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
             "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
             "--emit-main" => opts.emit_main = true,
+            "--no-reuse" => no_reuse = true,
             _ => return Err(format!("unknown option `{a}`")),
         }
     }
     let out = out.ok_or("build needs -o DIR")?;
     let prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
-    let layout = frugl_sched::Layout::no_reuse(&prog);
+    let layout = if no_reuse {
+        frugl_sched::Layout::no_reuse(&prog)
+    } else {
+        planned(&prog)?.layout
+    };
     let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
     for (file, text) in &src.files {
@@ -315,6 +352,14 @@ fn train_with<F: Float>(
         println!("{prompt}{}", t.sample(&run.env, prompt, sample)?);
     }
     Ok(())
+}
+
+/// Plans `p`'s memory and checks the layout.
+fn planned(p: &frugl_sched::KernelProgram) -> Result<frugl_plan::Plan, String> {
+    let plan = frugl_plan::plan(p);
+    frugl_plan::verify(p, &plan.layout)
+        .map_err(|e| format!("internal error: bad memory plan: {e}"))?;
+    Ok(plan)
 }
 
 struct RunOpts {

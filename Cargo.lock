@@ -20,6 +20,7 @@ dependencies = [
  "frugl-front",
  "frugl-interp",
  "frugl-ir",
+ "frugl-plan",
  "frugl-sched",
  "frugl-train",
 ]
