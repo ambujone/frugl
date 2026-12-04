@@ -13,9 +13,11 @@ the program with an itemised report.
 ## Status
 
 Pre-alpha. The language front end, the intermediate representation, a
-reference interpreter, reverse-mode autodiff and a first C backend exist
-today. The C backend emits one kernel per op. There is no fusion or memory
-planner yet. `frugl train` trains the tiny example in the interpreter.
+reference interpreter, reverse-mode autodiff, a first C backend and a first
+memory planner exist today. The C backend emits one kernel per op. There is
+no fusion yet, and the planner only reuses memory. It does not recompute
+values or change storage types. `frugl train` trains the tiny example in
+the interpreter.
 
 What works:
 
@@ -42,10 +44,21 @@ What works:
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
   macOS or a portable GEMM elsewhere. With the portable GEMM it matches the
   interpreter bit for bit on every test graph.
+- `frugl-plan`: a memory planner for the generated step. It finds when each
+  transient buffer is live in the kernel order and packs the buffers into
+  one arena with greedy-by-size best fit, so buffers that are never live at
+  the same time share memory. A verifier checks every layout for overlap,
+  alignment and arena bounds. With the portable GEMM, the planned build
+  gives bit-identical results to a build without reuse.
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
-  from a forward graph with `frugl grad`, compiles a step to C with
-  `frugl build`, and trains a program in the interpreter with `frugl train`.
+  from a forward graph with `frugl grad`, plans its memory with
+  `frugl plan`, compiles a step to C with `frugl build`, and trains a
+  program in the interpreter with `frugl train`.
+
+For the GPT-2 124M step at B=4, T=64 with AdamW, `frugl plan` reports
+1.39 GiB of persistent memory (params and AdamW state) and 1.41 GiB of
+transient memory, down from 10.05 GiB without reuse.
 
 ## Quickstart
 
@@ -59,6 +72,7 @@ cargo build --release
 ./target/release/frugl lower examples/tiny/tiny.frugl
 ./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
 ./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
+./target/release/frugl plan examples/gpt2-124m/gpt2.frugl
 ./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
 ./target/release/frugl train examples/tiny/tiny.frugl
 cargo test
@@ -78,6 +92,12 @@ b2 <- [-0.125, 0.9375]
 `examples/mlp_forward.fgir` is the same model with only the forward pass.
 `grad` appends the backward pass and the update and prints the step graph,
 which computes the same gradients and updates as the hand-written version.
+
+`plan` builds a program's training step with its optimizer, plans its
+memory and prints the arena sizes and the largest buffers live at the peak.
+If the program sets a `budget` and the planned step does not fit, it fails
+and lists what is live at the peak. `build` uses the planned layout, and
+`--no-reuse` gives every buffer its own memory instead.
 
 `examples/tiny/tiny.frugl` is a 2-layer GPT with 27,008 params that learns
 nursery rhymes one character at a time (30 characters, about 3.6 KB of
@@ -131,7 +151,8 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
 5. Fusion and a first C backend, checked against llm.c's GPT-2 reference
    numbers.
 6. The memory planner: liveness, buffer packing, in-place updates,
-   recomputation and lower-precision storage under a byte budget.
+   recomputation and lower-precision storage under a byte budget (liveness,
+   packing and the budget check done).
 
 ## License
 

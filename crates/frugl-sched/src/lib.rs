@@ -5,7 +5,8 @@
 //! slice) become strides of the consuming kernel's accesses, and a copy is
 //! made only where a GEMM operand, a reshape, an output or an update needs a
 //! contiguous buffer. [`Layout::no_reuse`] gives every buffer its own arena
-//! range. Fusion and memory planning will replace both later.
+//! range, and `frugl-plan` makes layouts that reuse memory. Fusion will
+//! replace the one-kernel-per-op schedule later.
 
 mod kir;
 mod layout;
