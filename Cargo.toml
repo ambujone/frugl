@@ -11,3 +11,4 @@ publish = false
 [workspace.dependencies]
 frugl-ir = { path = "crates/frugl-ir" }
 frugl-interp = { path = "crates/frugl-interp" }
+frugl-sched = { path = "crates/frugl-sched" }

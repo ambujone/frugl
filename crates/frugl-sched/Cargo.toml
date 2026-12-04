@@ -1,0 +1,12 @@
+[package]
+name = "frugl-sched"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+frugl-ir.workspace = true
+
+[dev-dependencies]
+frugl-interp.workspace = true

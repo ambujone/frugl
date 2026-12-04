@@ -20,3 +20,11 @@ dependencies = [
 [[package]]
 name = "frugl-ir"
 version = "0.0.0"
+
+[[package]]
+name = "frugl-sched"
+version = "0.0.0"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+]

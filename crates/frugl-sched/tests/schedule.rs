@@ -1,0 +1,112 @@
+use frugl_ir::text;
+use frugl_sched::{Arena, BufKind, KernelBody, Layout, schedule};
+
+const GRAPH: &str = r#"
+param w: f32[4,3] = zeros
+input x: f32[2,3]
+input y: f32[2,3,4]
+input v: f32[3]
+%w = param(w) : f32[4,3]
+%x = input(x) : f32[2,3]
+%y = input(y) : f32[2,3,4]
+%v = input(v) : f32[3]
+%wt = permute(%w, perm=[1,0]) : f32[3,4]
+%a = matmul(%x, %wt) : f32[2,4]
+%xb = broadcast(%x) : f32[2,2,3]
+%b = matmul(%xb, %y) : f32[2,2,4]
+%vb = broadcast(%v) : f32[2,3]
+%c = matmul(%vb, %w, tb) : f32[2,4]
+%e = exp(%a) : f32[2,4]
+output a = %a
+output b = %b
+output c = %c
+output e = %e
+output w = %w
+update w = %w
+"#;
+
+fn gemms(p: &frugl_sched::KernelProgram) -> Vec<&frugl_sched::Gemm> {
+    p.kernels
+        .iter()
+        .filter_map(|k| match &k.body {
+            KernelBody::Gemm(g) => Some(g),
+            KernelBody::Loop(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn views_fold_into_gemm_flags_or_get_copied() {
+    let g = text::parse(GRAPH).unwrap();
+    let p = schedule(&g).unwrap();
+    let gs = gemms(&p);
+    // A transposed param view becomes a `tb` GEMM on the param itself.
+    assert!(gs[0].tb && !gs[0].ta);
+    assert_eq!(p.buffer(gs[0].b.buf).kind, BufKind::Param);
+    assert_eq!(gs[0].b.ld, 3);
+    // A broadcast batch dim is a shared operand with batch stride 0.
+    assert_eq!(gs[1].batch, 2);
+    assert_eq!(gs[1].a.batch_stride, 0);
+    assert_eq!(p.buffer(gs[1].a.buf).kind, BufKind::Input);
+    // Rows broadcast with stride 0 are no matrix, so they are copied first.
+    assert_eq!(p.buffer(gs[2].a.buf).kind, BufKind::Temp);
+    assert_eq!(p.kernels[2].label, "copy f32[2,3] for matmul");
+}
+
+#[test]
+fn outputs_and_updates_get_their_own_buffers() {
+    let g = text::parse(GRAPH).unwrap();
+    let p = schedule(&g).unwrap();
+    // `e` and `a` are whole temps, `w` is a param view and is copied, and
+    // the identity update is copied to a temp before being written back.
+    let labels: Vec<&str> = p.kernels.iter().map(|k| k.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "matmul f32[2,4]",
+            "matmul f32[2,2,4]",
+            "copy f32[2,3] for matmul",
+            "matmul f32[2,4]",
+            "exp f32[2,4]",
+            "copy f32[4,3] for output w",
+            "copy f32[4,3] for update w",
+            "update w",
+        ]
+    );
+    for (_, b) in &p.outputs {
+        assert_eq!(p.buffer(*b).kind, BufKind::Temp);
+    }
+    let last = p.kernels.last().unwrap();
+    assert_eq!(p.buffer(last.writes()[0]).kind, BufKind::Param);
+    assert_eq!(last.reads(), [p.kernels[6].writes()[0]]);
+}
+
+#[test]
+fn no_reuse_layout_separates_arenas() {
+    let g = text::parse(GRAPH).unwrap();
+    let p = schedule(&g).unwrap();
+    let l = Layout::no_reuse(&p);
+    assert_eq!(l.of(p.persistent[0]), (Arena::Persistent, 0));
+    assert_eq!(l.persistent_bytes, 64);
+    let mut ranges: Vec<(usize, usize)> = p
+        .buffers
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| !b.kind.is_persistent())
+        .map(|(i, b)| {
+            let (a, off) = l.place[i];
+            assert_eq!(a, Arena::Transient);
+            (off, off + b.bytes())
+        })
+        .collect();
+    ranges.sort();
+    assert!(ranges.windows(2).all(|w| w[0].1 <= w[1].0));
+    assert!(ranges.last().unwrap().1 <= l.transient_bytes);
+}
+
+#[test]
+fn unsupported_storage_is_rejected() {
+    let g = text::parse("input x: bf16[2]\n%x = input(x) : bf16[2]\noutput x = %x\n").unwrap();
+    let e = schedule(&g).unwrap_err();
+    assert!(e.0.contains("bf16 storage is not supported"), "{e}");
+}

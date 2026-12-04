@@ -1,0 +1,19 @@
+//! Scheduling of Graph IR into Kernel IR.
+//!
+//! [`schedule`] lowers a validated [`frugl_ir::Graph`] to a [`KernelProgram`]
+//! with one kernel per computing op. Views (reshape, permute, broadcast,
+//! slice) become strides of the consuming kernel's accesses, and a copy is
+//! made only where a GEMM operand, a reshape, an output or an update needs a
+//! contiguous buffer. [`Layout::no_reuse`] gives every buffer its own arena
+//! range. Fusion and memory planning will replace both later.
+
+mod kir;
+mod layout;
+mod schedule;
+
+pub use kir::{
+    Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
+    LoopNest, Matrix, Pass, Reduction, Reg, Store,
+};
+pub use layout::{ALIGN, Arena, Layout};
+pub use schedule::{SchedError, compute_dtype, schedule};

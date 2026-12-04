@@ -1,0 +1,282 @@
+//! Kernel IR: an ordered list of kernels over flat buffers.
+//!
+//! A [`KernelProgram`] is what the memory planner places and what a backend
+//! emits. Kernels run in order, each one completely before the next. There
+//! are two kinds:
+//!
+//! - [`LoopNest`]: an outer loop nest, optionally parallel, whose body runs a
+//!   sequence of passes. Each pass is an inner loop nest that computes scalar
+//!   registers from loads, reduces some of them into accumulators and stores
+//!   results. Accumulators of a pass are visible to later passes of the same
+//!   outer iteration, which is how row kernels such as softmax are written.
+//! - [`Gemm`]: a batched row-major single-precision matrix product.
+//!
+//! Memory is addressed through affine [`Access`]es: an element offset plus one
+//! stride per loop index, with stride 0 for broadcast dimensions. An access
+//! can add a runtime index read from a register, which is how gather and
+//! scatter are expressed. Nothing here refers to C, so another backend can
+//! consume the same program.
+
+use frugl_ir::{BinaryOp, DType, Init, NodeId, Origin, ReduceOp, UnaryOp};
+use std::fmt;
+
+/// Index of a buffer in [`KernelProgram::buffers`].
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct BufferId(pub u32);
+
+impl BufferId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl fmt::Display for BufferId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "b{}", self.0)
+    }
+}
+
+/// What a buffer holds, which decides its arena and its lifetime.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum BufKind {
+    /// A root parameter. Persistent, with an initializer.
+    Param,
+    /// Optimizer state. Persistent, with an initializer.
+    State,
+    /// A batch input, written by the caller before each step.
+    Input,
+    /// A runtime f32 scalar, written by the caller before each step.
+    Scalar,
+    /// A value computed during the step.
+    Temp,
+}
+
+impl BufKind {
+    pub fn is_persistent(self) -> bool {
+        matches!(self, BufKind::Param | BufKind::State)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Buffer {
+    pub name: String,
+    /// Storage dtype.
+    pub dtype: DType,
+    pub elems: usize,
+    pub kind: BufKind,
+    /// Initial value, for params and states.
+    pub init: Option<Init>,
+    pub origin: Origin,
+}
+
+impl Buffer {
+    pub fn bytes(&self) -> usize {
+        self.elems * self.dtype.size()
+    }
+}
+
+/// A scalar register of a loop kernel. Each register is defined once.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Reg(pub u32);
+
+impl Reg {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// An element address: `offset + sum(i[k] * strides[k])` over the loop
+/// indices in scope (the outer indices, then those of the current pass), plus
+/// `index.reg * index.stride` if `index` is set.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Access {
+    pub buf: BufferId,
+    pub offset: isize,
+    pub strides: Vec<isize>,
+    pub index: Option<Indexed>,
+}
+
+/// A runtime index into one axis. The value must lie in `0..bound`. A backend
+/// reports an out-of-range value as a step error and must not access memory
+/// outside the buffer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Indexed {
+    pub reg: Reg,
+    pub stride: isize,
+    pub bound: usize,
+}
+
+/// A register definition. Register dtypes are compute types: `F32`, `I32` or
+/// `Bool`.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Inst {
+    /// Loads and converts to the register's compute type.
+    Load(Access),
+    /// A constant, rounded to the register's dtype.
+    Const(f64),
+    /// The value of loop index `k` (outer indices first), as `I32`.
+    Index(usize),
+    Unary(UnaryOp, Reg),
+    Binary(BinaryOp, Reg, Reg),
+    /// `cond ? a : b`.
+    Select(Reg, Reg, Reg),
+    /// Converts with the rules of `Op::Cast` to the register's dtype.
+    Cast(Reg),
+}
+
+/// `acc = op(acc, value)` on every inner iteration, starting from the
+/// identity of `op`. `acc` is an `F32` register available to later passes.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Reduction {
+    pub acc: Reg,
+    pub op: ReduceOp,
+    pub value: Reg,
+}
+
+/// Stores a register, converting it to the buffer's dtype. With `accumulate`
+/// the value is added to the element instead (float buffers only).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Store {
+    pub access: Access,
+    pub value: Reg,
+    pub accumulate: bool,
+}
+
+/// One inner loop nest of a loop kernel. Per iteration, `insts` run in
+/// order, then `reductions`, then `stores`. Instructions may read registers
+/// defined earlier in the same pass and accumulators of earlier passes.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Pass {
+    pub inner: Vec<usize>,
+    pub insts: Vec<(Reg, Inst)>,
+    pub reductions: Vec<Reduction>,
+    pub stores: Vec<Store>,
+}
+
+/// `for outer indices { for pass in passes { for inner indices { .. } } }`,
+/// with every loop running from 0 upward.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LoopNest {
+    pub outer: Vec<usize>,
+    /// True if outer iterations are independent and may run in parallel.
+    /// Each iteration still runs its passes and inner loops in order.
+    pub parallel: bool,
+    /// Compute dtype of each register.
+    pub regs: Vec<DType>,
+    pub passes: Vec<Pass>,
+}
+
+/// A row-major matrix operand: element `(r, c)` of batch `p` is at
+/// `offset + p * batch_stride + r * ld + c`. `batch_stride` is 0 for an
+/// operand shared across the batch.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Matrix {
+    pub buf: BufferId,
+    pub offset: usize,
+    pub ld: usize,
+    pub batch_stride: usize,
+}
+
+/// For each batch `p`: `C = alpha * op(A) * op(B) + beta * C`, where `op(A)`
+/// is `[m, k]` and `op(B)` is `[k, n]`. With `ta`, `A` is stored as `[k, m]`,
+/// and with `tb`, `B` is stored as `[n, k]`. Operands are f32.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Gemm {
+    pub batch: usize,
+    pub m: usize,
+    pub n: usize,
+    pub k: usize,
+    pub ta: bool,
+    pub tb: bool,
+    pub a: Matrix,
+    pub b: Matrix,
+    pub c: Matrix,
+    pub alpha: f32,
+    pub beta: f32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum KernelBody {
+    Loop(LoopNest),
+    Gemm(Gemm),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Kernel {
+    pub body: KernelBody,
+    /// Short description, for example `add f32[2,4]` or `copy for output y`.
+    pub label: String,
+    pub origin: Origin,
+    /// Graph nodes this kernel computes.
+    pub nodes: Vec<NodeId>,
+}
+
+impl Kernel {
+    /// Buffers the kernel reads, sorted and without duplicates.
+    pub fn reads(&self) -> Vec<BufferId> {
+        let mut v = Vec::new();
+        match &self.body {
+            KernelBody::Loop(l) => {
+                for p in &l.passes {
+                    for (_, i) in &p.insts {
+                        if let Inst::Load(a) = i {
+                            v.push(a.buf);
+                        }
+                    }
+                    for s in &p.stores {
+                        if s.accumulate {
+                            v.push(s.access.buf);
+                        }
+                    }
+                }
+            }
+            KernelBody::Gemm(g) => {
+                v.extend([g.a.buf, g.b.buf]);
+                if g.beta != 0.0 {
+                    v.push(g.c.buf);
+                }
+            }
+        }
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Buffers the kernel writes, sorted and without duplicates.
+    pub fn writes(&self) -> Vec<BufferId> {
+        let mut v = match &self.body {
+            KernelBody::Loop(l) => l
+                .passes
+                .iter()
+                .flat_map(|p| p.stores.iter().map(|s| s.access.buf))
+                .collect(),
+            KernelBody::Gemm(g) => vec![g.c.buf],
+        };
+        v.sort();
+        v.dedup();
+        v
+    }
+}
+
+/// A scheduled training step.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct KernelProgram {
+    pub buffers: Vec<Buffer>,
+    pub kernels: Vec<Kernel>,
+    /// Buffer of each graph input, in declaration order.
+    pub inputs: Vec<BufferId>,
+    /// Buffer of each runtime scalar, in declaration order.
+    pub scalars: Vec<BufferId>,
+    /// Each graph output with the buffer that holds it, whole and contiguous,
+    /// after the last kernel.
+    pub outputs: Vec<(String, BufferId)>,
+    /// Root params then states, in declaration order. Split params live in
+    /// their parent's buffer.
+    pub persistent: Vec<BufferId>,
+}
+
+impl KernelProgram {
+    pub fn buffer(&self, id: BufferId) -> &Buffer {
+        &self.buffers[id.index()]
+    }
+}
