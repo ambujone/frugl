@@ -431,7 +431,11 @@ impl<'a> Model<'a> {
         ptr(w, "a", true, &g.a);
         ptr(w, "b", true, &g.b);
         ptr(w, "c", false, &g.c);
-        let pool = if parallel_tiles(g) { "&pool_" } else { "NULL" };
+        let callee = if parallel_tiles(g) {
+            "frugl_sgemm_split(&pool_, "
+        } else {
+            "frugl_sgemm("
+        };
         let call = |p: &str| {
             let at = |m: &frugl_sched::Matrix| {
                 if p.is_empty() || m.batch_stride == 0 {
@@ -441,8 +445,8 @@ impl<'a> Model<'a> {
                 }
             };
             format!(
-                "frugl_sgemm({}, {}, {}, {}, {}, {}, {}, a{}, {}, b{}, {}, {}, c{}, {});",
-                pool,
+                "{}{}, {}, {}, {}, {}, {}, a{}, {}, b{}, {}, {}, c{}, {});",
+                callee,
                 g.ta as u8,
                 g.tb as u8,
                 g.m,

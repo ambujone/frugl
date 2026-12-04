@@ -504,36 +504,50 @@ static inline void frugl_gemm_tiles(uint8_t *args, long lo, long hi, int *status
     free(ap);
 }
 
-/* With a pool, the tiles of C run on its threads. */
-static inline void frugl_sgemm_portable(frugl_pool *pool, int ta, int tb, int m, int n, int k,
-                                        float alpha, const float *a, int lda, const float *b,
-                                        int ldb, float beta, float *c, int ldc)
+/* Sets up C = alpha * op(A) * op(B) + beta * C and returns its number of
+ * tiles. */
+static inline long frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, int n, int k,
+                                   float alpha, const float *a, int lda, const float *b,
+                                   int ldb, float beta, float *c, int ldc)
 {
-    frugl_gemm g;
-    long tiles;
-    g.status = FRUGL_OK;
-    g.ta = ta, g.tb = tb, g.m = m, g.n = n, g.k = k;
-    g.lda = lda, g.ldb = ldb, g.ldc = ldc;
-    g.alpha = alpha, g.beta = beta;
-    g.a = a, g.b = b, g.c = c;
-    g.tiles_m = (m + FRUGL_MC - 1) / FRUGL_MC;
-    tiles = g.tiles_m * ((n + FRUGL_NC - 1) / FRUGL_NC);
-    if (pool && tiles > 1)
-        frugl_parallel(pool, frugl_gemm_tiles, (uint8_t *)&g, tiles);
-    else
-        frugl_gemm_tiles((uint8_t *)&g, 0, tiles, &g.status);
+    g->status = FRUGL_OK;
+    g->ta = ta, g->tb = tb, g->m = m, g->n = n, g->k = k;
+    g->lda = lda, g->ldb = ldb, g->ldc = ldc;
+    g->alpha = alpha, g->beta = beta;
+    g->a = a, g->b = b, g->c = c;
+    g->tiles_m = (m + FRUGL_MC - 1) / FRUGL_MC;
+    return g->tiles_m * ((n + FRUGL_NC - 1) / FRUGL_NC);
 }
 
-static inline void frugl_sgemm(frugl_pool *pool, int ta, int tb, int m, int n, int k,
-                               float alpha, const float *a, int lda, const float *b, int ldb,
-                               float beta, float *c, int ldc)
+static inline void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
+                               const float *a, int lda, const float *b, int ldb, float beta,
+                               float *c, int ldc)
 {
 #if defined(FRUGL_GEMM_ACCELERATE)
-    (void)pool;
     cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
                 m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #else
-    frugl_sgemm_portable(pool, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    frugl_gemm g;
+    long tiles = frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    frugl_gemm_tiles((uint8_t *)&g, 0, tiles, &g.status);
+#endif
+}
+
+/* frugl_sgemm with the tiles of C split over the pool's threads. */
+static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                     float alpha, const float *a, int lda, const float *b,
+                                     int ldb, float beta, float *c, int ldc)
+{
+#if defined(FRUGL_GEMM_ACCELERATE)
+    (void)pool;
+    frugl_sgemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+#else
+    frugl_gemm g;
+    long tiles = frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    if (tiles > 1)
+        frugl_parallel(pool, frugl_gemm_tiles, (uint8_t *)&g, tiles);
+    else
+        frugl_gemm_tiles((uint8_t *)&g, 0, tiles, &g.status);
 #endif
 }
 
