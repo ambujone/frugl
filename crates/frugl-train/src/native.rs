@@ -88,7 +88,13 @@ impl Trainer {
                 }
             }
         }
-        let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC"];
+        let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC", "-ffp-contract=off"];
+        // The step is compiled on the machine that runs it, so it may use
+        // that CPU's vector units. Contraction stays off, so the bits do not
+        // change. arm64 always has NEON, so only x86-64 needs the flag.
+        if cfg!(target_arch = "x86_64") {
+            flags.push("-march=native");
+        }
         if opts.portable_gemm {
             flags.push("-DFRUGL_GEMM_PORTABLE");
         } else if cfg!(target_os = "macos") {
