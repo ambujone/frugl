@@ -671,8 +671,9 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     );
 }
 
-/// A GPT step large enough for the thread pool gives the same bytes with 1
-/// to 4 threads as a build without threads.
+/// A GPT step large enough for the thread pool, which also splits single
+/// GEMMs by tiles, gives the same bytes with 1 to 4 threads as a build
+/// without threads.
 #[test]
 fn thread_count_does_not_change_results() {
     if !have_cc() {
@@ -702,6 +703,7 @@ fn thread_count_does_not_change_results() {
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
     assert!(c.matches("frugl_parallel(").count() > 50);
+    assert!(c.contains("frugl_sgemm(&pool_"));
 
     let steps = 3;
     let mut rng = Rng(0x7468_7265_6164);

@@ -6,9 +6,9 @@
  *                        -framework Accelerate).
  *   FRUGL_NO_THREADS     run every kernel on the calling thread. Otherwise,
  *                        with GCC or Clang on a POSIX system, large
- *                        parallel kernels split their outer loop over a
- *                        thread pool (link with -pthread where needed).
- *   -fopenmp             parallelize the portable GEMM (optional).
+ *                        parallel kernels split their outer loop, and large
+ *                        portable GEMMs their tiles of C, over a thread
+ *                        pool (link with -pthread where needed).
  *
  * The pool has FRUGL_THREADS threads, the caller included, if that
  * environment variable is a positive number. Otherwise it has one thread
@@ -24,12 +24,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if !defined(FRUGL_NO_THREADS) && defined(__GNUC__) && (defined(__unix__) || defined(__APPLE__))
 #define FRUGL_POOL_THREADS 1
 #include <pthread.h>
-#include <stdlib.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -329,80 +329,211 @@ static inline double frugl_rng_normal(frugl_rng *r)
     return sqrt(-2.0 * log(u)) * cos(2.0 * 3.141592653589793 * v);
 }
 
-/* Portable GEMM: C = alpha * op(A) * op(B) + beta * C, row-major. B is
- * packed in panels of FRUGL_KC x FRUGL_NR and the micro-kernel keeps a
- * FRUGL_MR x FRUGL_NR tile of C in registers. Each element of C is
- * accumulated in increasing k from 0 (or from beta * C), so with alpha = 1
- * and beta = 0 the result equals a naive sequential dot product. */
-#define FRUGL_MR 4
+/* Portable GEMM: C = alpha * op(A) * op(B) + beta * C, row-major.
+ *
+ * C is split into tiles of up to FRUGL_MC x FRUGL_NC, and a pool splits
+ * the tiles over its threads. For every FRUGL_KC values of k, a tile packs
+ * its rows of alpha * op(A) in panels of FRUGL_MR rows and its columns of
+ * op(B) in panels of FRUGL_NR columns, so the micro-kernel reads both
+ * contiguously and keeps a FRUGL_MR x FRUGL_NR block of C in registers:
+ * 12 vector registers of 4 floats, which fits SSE2 and NEON, or 6 with AVX.
+ *
+ * Each element of C is accumulated in increasing k from 0 (or from
+ * beta * C), one multiply and one add per k, so with alpha = 1 and beta = 0
+ * the result equals a naive sequential dot product. It does not depend on
+ * the tiles or the thread count. */
+#define FRUGL_MR 6
 #define FRUGL_NR 8
 #define FRUGL_KC 256
+#define FRUGL_MC 60
+#define FRUGL_NC 256
 
-static inline void frugl_sgemm_portable(int ta, int tb, int m, int n, int k, float alpha,
-                                        const float *a, int lda, const float *b, int ldb,
-                                        float beta, float *c, int ldc)
-{
-    int j0;
-#if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if ((long)m * n * k > 65536L)
+/* Fully unrolled, the micro-kernel keeps its block of C in registers. */
+#if defined(__GNUC__)
+#define FRUGL_UNROLL _Pragma("GCC unroll 16")
+#else
+#define FRUGL_UNROLL
 #endif
-    for (j0 = 0; j0 < n; j0 += FRUGL_NR) {
-        float bp[FRUGL_KC * FRUGL_NR];
-        int nr = n - j0 < FRUGL_NR ? n - j0 : FRUGL_NR;
-        int k0;
-        for (k0 = 0; k0 < k; k0 += FRUGL_KC) {
-            int kc = k - k0 < FRUGL_KC ? k - k0 : FRUGL_KC;
-            int l, jj, i0;
+
+typedef struct {
+    int status; /* first, where frugl_parallel reports errors: never set */
+    int ta, tb, m, n, k, lda, ldb, ldc;
+    float alpha, beta;
+    const float *a, *b;
+    float *c;
+    long tiles_m; /* tiles in a column of tiles */
+} frugl_gemm;
+
+/* Packs rows [i0, i0 + mc) and k values [k0, k0 + kc) of alpha * op(A) in
+ * panels of FRUGL_MR rows, padded with zeros. */
+static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int kc, float *ap)
+{
+    int ir, r, l;
+    for (ir = 0; ir < mc; ir += FRUGL_MR, ap += (long)FRUGL_MR * kc) {
+        int mr = mc - ir < FRUGL_MR ? mc - ir : FRUGL_MR;
+        const float *s[FRUGL_MR];
+        long step = g->ta ? g->lda : 1;
+        for (r = 0; r < FRUGL_MR; r++)
+            s[r] = g->ta ? g->a + (long)k0 * g->lda + i0 + ir + (r < mr ? r : 0)
+                         : g->a + (long)(i0 + ir + (r < mr ? r : 0)) * g->lda + k0;
+        for (l = 0; l < kc; l++)
+            for (r = 0; r < FRUGL_MR; r++)
+                ap[l * FRUGL_MR + r] = s[r][l * step];
+        for (r = mr; r < FRUGL_MR; r++)
             for (l = 0; l < kc; l++)
-                for (jj = 0; jj < FRUGL_NR; jj++) {
-                    float v = 0.0f;
-                    if (jj < nr)
-                        v = tb ? b[(long)(j0 + jj) * ldb + k0 + l]
-                               : b[(long)(k0 + l) * ldb + j0 + jj];
-                    bp[l * FRUGL_NR + jj] = v;
-                }
-            for (i0 = 0; i0 < m; i0 += FRUGL_MR) {
-                int mr = m - i0 < FRUGL_MR ? m - i0 : FRUGL_MR;
-                float acc[FRUGL_MR][FRUGL_NR];
-                int r;
-                for (r = 0; r < FRUGL_MR; r++)
-                    for (jj = 0; jj < FRUGL_NR; jj++) {
-                        float v = 0.0f;
-                        if (r < mr && jj < nr && (k0 > 0 || beta != 0.0f)) {
-                            float cv = c[(long)(i0 + r) * ldc + j0 + jj];
-                            v = k0 > 0 ? cv : beta * cv;
-                        }
-                        acc[r][jj] = v;
-                    }
-                for (l = 0; l < kc; l++) {
-                    const float *bl = &bp[l * FRUGL_NR];
-                    float av[FRUGL_MR];
-                    for (r = 0; r < FRUGL_MR; r++) {
-                        int i = i0 + (r < mr ? r : 0);
-                        float v = ta ? a[(long)(k0 + l) * lda + i] : a[(long)i * lda + k0 + l];
-                        av[r] = alpha == 1.0f ? v : alpha * v;
-                    }
-                    for (r = 0; r < FRUGL_MR; r++)
-                        for (jj = 0; jj < FRUGL_NR; jj++)
-                            acc[r][jj] = acc[r][jj] + av[r] * bl[jj];
-                }
-                for (r = 0; r < mr; r++)
-                    for (jj = 0; jj < nr; jj++)
-                        c[(long)(i0 + r) * ldc + j0 + jj] = acc[r][jj];
-            }
-        }
+                ap[l * FRUGL_MR + r] = 0.0f;
+        if (g->alpha != 1.0f)
+            for (l = 0; l < FRUGL_MR * kc; l++)
+                ap[l] = g->alpha * ap[l];
     }
 }
 
-static inline void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
-                               const float *a, int lda, const float *b, int ldb, float beta,
-                               float *c, int ldc)
+/* Packs columns [j0, j0 + nc) and k values [k0, k0 + kc) of op(B) in
+ * panels of FRUGL_NR columns, padded with zeros. */
+static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int kc, float *bp)
+{
+    int jr, jj, l;
+    for (jr = 0; jr < nc; jr += FRUGL_NR, bp += (long)FRUGL_NR * kc) {
+        int nr = nc - jr < FRUGL_NR ? nc - jr : FRUGL_NR;
+        const float *s[FRUGL_NR];
+        long step = g->tb ? 1 : g->ldb;
+        if (!g->tb && nr == FRUGL_NR) {
+            for (l = 0; l < kc; l++)
+                memcpy(bp + l * FRUGL_NR, g->b + (long)(k0 + l) * g->ldb + j0 + jr,
+                       sizeof(float) * FRUGL_NR);
+            continue;
+        }
+        for (jj = 0; jj < FRUGL_NR; jj++)
+            s[jj] = g->tb ? g->b + (long)(j0 + jr + (jj < nr ? jj : 0)) * g->ldb + k0
+                          : g->b + (long)k0 * g->ldb + j0 + jr + (jj < nr ? jj : 0);
+        for (l = 0; l < kc; l++)
+            for (jj = 0; jj < FRUGL_NR; jj++)
+                bp[l * FRUGL_NR + jj] = s[jj][l * step];
+        for (jj = nr; jj < FRUGL_NR; jj++)
+            for (l = 0; l < kc; l++)
+                bp[l * FRUGL_NR + jj] = 0.0f;
+    }
+}
+
+/* Adds packed panels ap and bp over kc values of k to the mr x nr block of
+ * C at c. The first pass starts from 0, or from beta * C. */
+static inline void frugl_gemm_block(const frugl_gemm *g, int first, int kc, const float *ap,
+                                    const float *bp, float *c, int mr, int nr)
+{
+    float acc[FRUGL_MR][FRUGL_NR];
+    int r, jj, l;
+    for (r = 0; r < FRUGL_MR; r++)
+        for (jj = 0; jj < FRUGL_NR; jj++) {
+            float v = 0.0f;
+            if (r < mr && jj < nr && (!first || g->beta != 0.0f)) {
+                v = c[(long)r * g->ldc + jj];
+                v = first ? g->beta * v : v;
+            }
+            acc[r][jj] = v;
+        }
+    for (l = 0; l < kc; l++, ap += FRUGL_MR, bp += FRUGL_NR)
+        FRUGL_UNROLL for (r = 0; r < FRUGL_MR; r++)
+            FRUGL_UNROLL for (jj = 0; jj < FRUGL_NR; jj++)
+                acc[r][jj] = acc[r][jj] + ap[r] * bp[jj];
+    for (r = 0; r < mr; r++)
+        for (jj = 0; jj < nr; jj++)
+            c[(long)r * g->ldc + jj] = acc[r][jj];
+}
+
+/* Computes tiles [lo, hi) one element at a time, with the same sums. */
+static inline void frugl_gemm_naive(const frugl_gemm *g, long lo, long hi)
+{
+    long t;
+    for (t = lo; t < hi; t++) {
+        int i0 = (int)(t % g->tiles_m) * FRUGL_MC, j0 = (int)(t / g->tiles_m) * FRUGL_NC;
+        int i, j, l;
+        for (i = i0; i < i0 + FRUGL_MC && i < g->m; i++)
+            for (j = j0; j < j0 + FRUGL_NC && j < g->n; j++) {
+                float acc = g->beta != 0.0f ? g->beta * g->c[(long)i * g->ldc + j] : 0.0f;
+                for (l = 0; l < g->k; l++) {
+                    float x = g->ta ? g->a[(long)l * g->lda + i] : g->a[(long)i * g->lda + l];
+                    float y = g->tb ? g->b[(long)j * g->ldb + l] : g->b[(long)l * g->ldb + j];
+                    acc = acc + (g->alpha == 1.0f ? x : g->alpha * x) * y;
+                }
+                g->c[(long)i * g->ldc + j] = acc;
+            }
+    }
+}
+
+/* Computes tiles [lo, hi), numbered down each column of tiles. Tiles in
+ * the same column share each packed block of op(B). */
+static inline void frugl_gemm_tiles(uint8_t *args, long lo, long hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    /* Room for one packed block of op(A) and one of op(B). */
+    long kp = g->k < FRUGL_KC ? g->k : FRUGL_KC;
+    long ma = ((g->m < FRUGL_MC ? g->m : FRUGL_MC) + FRUGL_MR - 1) / FRUGL_MR * FRUGL_MR * kp;
+    long nb = ((g->n < FRUGL_NC ? g->n : FRUGL_NC) + FRUGL_NR - 1) / FRUGL_NR * FRUGL_NR * kp;
+    float *ap = (float *)malloc(sizeof(float) * (ma + nb + 1));
+    float *bp;
+    long t, end;
+    (void)status;
+    if (!ap) {
+        frugl_gemm_naive(g, lo, hi);
+        return;
+    }
+    bp = ap + ma;
+    for (t = lo; t < hi; t = end) {
+        long col = t / g->tiles_m, u;
+        int j0 = (int)col * FRUGL_NC;
+        int nc = g->n - j0 < FRUGL_NC ? g->n - j0 : FRUGL_NC;
+        int k0 = 0;
+        end = (col + 1) * g->tiles_m < hi ? (col + 1) * g->tiles_m : hi;
+        do {
+            int kc = g->k - k0 < FRUGL_KC ? g->k - k0 : FRUGL_KC;
+            frugl_pack_b(g, j0, nc, k0, kc, bp);
+            for (u = t; u < end; u++) {
+                int i0 = (int)(u % g->tiles_m) * FRUGL_MC;
+                int mc = g->m - i0 < FRUGL_MC ? g->m - i0 : FRUGL_MC;
+                int ir, jr;
+                frugl_pack_a(g, i0, mc, k0, kc, ap);
+                for (jr = 0; jr < nc; jr += FRUGL_NR)
+                    for (ir = 0; ir < mc; ir += FRUGL_MR)
+                        frugl_gemm_block(g, k0 == 0, kc, ap + (long)ir * kc, bp + (long)jr * kc,
+                                         g->c + (long)(i0 + ir) * g->ldc + j0 + jr,
+                                         mc - ir < FRUGL_MR ? mc - ir : FRUGL_MR,
+                                         nc - jr < FRUGL_NR ? nc - jr : FRUGL_NR);
+            }
+        } while ((k0 += FRUGL_KC) < g->k);
+    }
+    free(ap);
+}
+
+/* With a pool, the tiles of C run on its threads. */
+static inline void frugl_sgemm_portable(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                        float alpha, const float *a, int lda, const float *b,
+                                        int ldb, float beta, float *c, int ldc)
+{
+    frugl_gemm g;
+    long tiles;
+    g.status = FRUGL_OK;
+    g.ta = ta, g.tb = tb, g.m = m, g.n = n, g.k = k;
+    g.lda = lda, g.ldb = ldb, g.ldc = ldc;
+    g.alpha = alpha, g.beta = beta;
+    g.a = a, g.b = b, g.c = c;
+    g.tiles_m = (m + FRUGL_MC - 1) / FRUGL_MC;
+    tiles = g.tiles_m * ((n + FRUGL_NC - 1) / FRUGL_NC);
+    if (pool && tiles > 1)
+        frugl_parallel(pool, frugl_gemm_tiles, (uint8_t *)&g, tiles);
+    else
+        frugl_gemm_tiles((uint8_t *)&g, 0, tiles, &g.status);
+}
+
+static inline void frugl_sgemm(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                               float alpha, const float *a, int lda, const float *b, int ldb,
+                               float beta, float *c, int ldc)
 {
 #if defined(FRUGL_GEMM_ACCELERATE)
+    (void)pool;
     cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
                 m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #else
-    frugl_sgemm_portable(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    frugl_sgemm_portable(pool, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #endif
 }
 

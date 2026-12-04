@@ -106,7 +106,9 @@ What works:
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
-  macOS or a portable GEMM elsewhere. With the portable GEMM it matches the
+  macOS or a portable GEMM elsewhere. The portable GEMM splits large
+  products over the thread pool by tiles of the output, so its results do
+  not depend on the thread count. With it the C backend matches the
   interpreter bit for bit on every test graph.
 - `frugl-plan`: a memory planner for the generated step. It runs each
   optimizer update as soon as its gradient is complete, so gradients do not
@@ -409,17 +411,31 @@ after warmup, on tiny Shakespeare):
 |---|---|---|
 | frugl, C backend with Accelerate | 277 ms | 513 ms |
 | llm.c `train_gpt2` | 2,700 ms | 7,678 ms |
-| frugl, C backend with its portable GEMM | 7,530 ms | |
+| frugl, C backend with its portable GEMM | 2,700 ms | 7,453 ms |
 
-The 4-thread rows are the median of 3 runs, and the 1-thread row is one
-run each. Other jobs were running on the machine, so treat these as
-rough. Most of the gap is the matrix multiply: frugl calls Accelerate's
-`cblas_sgemm`, while llm.c's CPU trainer is a readable reference written
-in plain C loops. With its own portable GEMM, which runs on one thread
-unless built with OpenMP, frugl is about 3 times slower than llm.c. The
-frugl numbers come from
+The first two 4-thread rows are the median of 3 runs, and the other
+numbers are one run each. Other jobs were running on the machine, so
+treat these as rough. Most of the gap is the matrix multiply: frugl calls
+Accelerate's `cblas_sgemm`, while llm.c's CPU trainer is a readable
+reference written in plain C loops. The frugl numbers come from
 `VECLIB_MAXIMUM_THREADS=N frugl train gpt2.frugl --backend c --threads N --steps 20 --warmup 5`,
-and llm.c's from `OMP_NUM_THREADS=N ./train_gpt2` at the same commit.
+with `--portable-gemm` for the last row, and llm.c's from
+`OMP_NUM_THREADS=N ./train_gpt2` at the same commit.
+
+Without Accelerate, frugl now takes about as long as llm.c. The portable
+GEMM is plain C99 that the compiler vectorizes. It packs blocks of both
+matrices to fit the caches and splits each large product over the thread
+pool by tiles of the output. It used to run a single product on one
+thread, and then the same runs took 7,875 ms per step on 4 threads and
+10,811 ms on 1. It does every multiply and add separately, without fused
+multiply-add, so it still matches the interpreter bit for bit. On one M4
+core it does about 29 GFLOP/s on GPT-2's matrix shapes.
+
+On the 3.2M-param GPT (`bench/gpt_3m.frugl`), the portable GEMM step
+takes 353 ms on 4 threads and 786 ms on 1, down from 778 ms and 812 ms.
+The tiny example's matrices are too small to split, and its step takes
+about 1.45 ms before and after. These are means of 20 steps after 10
+warmup steps, one run each, with other jobs running.
 
 ## The IR in brief
 
