@@ -54,6 +54,30 @@ fn views_fold_into_gemm_flags_or_get_copied() {
 }
 
 #[test]
+fn batches_over_a_shared_matrix_fold_into_rows() {
+    let g = text::parse(
+        r#"
+param w: f32[5,4] = zeros
+input x: f32[2,3,4]
+%w = param(w) : f32[5,4]
+%x = input(x) : f32[2,3,4]
+%wb = broadcast(%w) : f32[2,5,4]
+%y = matmul(%x, %wb, tb) : f32[2,3,5]
+%z = matmul(%x, %y, ta) : f32[2,4,5]
+output y = %y
+output z = %z
+"#,
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    let gs = gemms(&p);
+    // `x @ w.T` is one product of 6 rows.
+    assert_eq!((gs[0].batch, gs[0].m, gs[0].n, gs[0].k), (1, 6, 5, 4));
+    // Both operands of `x.T @ y` change with the batch.
+    assert_eq!((gs[1].batch, gs[1].m), (2, 4));
+}
+
+#[test]
 fn outputs_and_updates_get_their_own_buffers() {
     let g = text::parse(GRAPH).unwrap();
     let p = schedule(&g).unwrap();

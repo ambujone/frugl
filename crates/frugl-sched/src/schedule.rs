@@ -693,7 +693,7 @@ impl Sched<'_> {
                 let (a, ta) = self.matrix(&arg(0), aty_, *ta, &src);
                 let (b, tb) = self.matrix(&arg(1), bty, *tb, &src);
                 let out = self.temp(name, ty, &src.origin);
-                let gemm = Gemm {
+                let mut gemm = Gemm {
                     batch: ty.shape[..r - 2].iter().product(),
                     m,
                     n: nn,
@@ -711,6 +711,7 @@ impl Sched<'_> {
                     alpha: 1.0,
                     beta: 0.0,
                 };
+                fold_batch(&mut gemm);
                 self.push(&src, label, KernelBody::Gemm(gemm));
                 ew_view(out)
             }
@@ -1039,6 +1040,24 @@ fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
     let e = lb.un(UnaryOp::Exp, d);
     let s = lb.reduce(ReduceOp::Sum, e);
     (m, s)
+}
+
+/// Folds the batch of a GEMM into its rows when the batches of `A` and `C`
+/// follow each other row by row and `B` is shared, as in `x @ w.T` with `x`
+/// of shape `[B, T, C]`. One larger product runs faster, and each element
+/// of `C` is still the product of the same row of `A` and column of `B`.
+fn fold_batch(g: &mut Gemm) {
+    if g.batch > 1
+        && !g.ta
+        && g.b.batch_stride == 0
+        && g.a.batch_stride == g.m * g.a.ld
+        && g.c.batch_stride == g.m * g.c.ld
+    {
+        g.m *= g.batch;
+        g.batch = 1;
+        g.a.batch_stride = 0;
+        g.c.batch_stride = 0;
+    }
 }
 
 /// The single stride that walks the flattened batch dims, if there is one.
