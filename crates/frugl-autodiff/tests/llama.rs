@@ -1,0 +1,97 @@
+//! Gradients of the Llama example at toy size against central differences.
+
+use frugl_autodiff::{Optimizer, build_step};
+use frugl_interp::gradcheck::{self, Tolerance};
+use frugl_interp::{Env, Tensor, eval_nodes};
+use frugl_ir::{Graph, Leaf, Op, UnaryOp};
+
+const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
+
+/// The shipped program with 2 layers, 16 channels, a vocabulary of 11 and
+/// batches of 2x6 tokens.
+fn toy() -> Graph {
+    let mut src = LLAMA.to_string();
+    for (from, to) in [
+        (
+            "const V = 50257;  const Vp = 50304;",
+            "const V = 11;  const Vp = 12;",
+        ),
+        ("const C = 128;", "const C = 16;"),
+        ("const L = 6; ", "const L = 2; "),
+        ("const H = 352;", "const H = 20;"),
+        ("const B = 16; ", "const B = 2; "),
+        ("const T = 128;", "const T = 6;"),
+    ] {
+        assert!(src.contains(from), "llama.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "llama.frugl", &src)))
+        .graph
+}
+
+fn bind(g: &Graph, env: &mut Env<f64>, name: &str, vals: &[f64]) {
+    let ty = g.leaf_type(g.lookup(name).unwrap()).unwrap();
+    env.set(g, name, Tensor::from_f64(ty.shape, vals)).unwrap();
+}
+
+#[test]
+fn llama_gradients_match_central_differences() {
+    let fwd = toy();
+    // RoPE's angles come from positions, so they are computed once per step
+    // and outside the layers.
+    let rope: Vec<_> = fwd
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.op, Op::Unary(UnaryOp::Sin | UnaryOp::Cos)))
+        .collect();
+    assert_eq!(rope.len(), 2);
+    assert!(rope.iter().all(|n| n.origin.layer.is_none()));
+
+    let step = build_step(&fwd, "loss", Optimizer::adamw()).unwrap();
+    let g = &step.graph;
+    g.validate().unwrap();
+    // wte stays whole, the 6 stacked params get one child per layer.
+    assert_eq!(step.grads.len(), 2 + 6 * 2);
+
+    let mut env = Env::<f64>::new(g, 5);
+    let idx: Vec<f64> = (0..12).map(|i| ((i * 7 + 3) % 11) as f64).collect();
+    let tgt: Vec<f64> = (0..12).map(|i| ((i * 5 + 1) % 11) as f64).collect();
+    bind(g, &mut env, "idx", &idx);
+    bind(g, &mut env, "tgt", &tgt);
+    bind(g, &mut env, "lr", &[1e-2]);
+    bind(g, &mut env, "t", &[1.0]);
+    // Norm weights start at 1. Moving them off 1 checks that their
+    // gradients are not only right at the start.
+    for p in &g.params {
+        if p.name.contains("norm") {
+            let vals: Vec<f64> = (0..p.ty.elems())
+                .map(|i| 1.0 + 0.1 * ((i * 3 % 7) as f64 - 3.0))
+                .collect();
+            bind(g, &mut env, &p.name, &vals);
+        }
+    }
+    let vals = eval_nodes(g, &env).unwrap();
+    let loss = g.output("loss").unwrap();
+    let one = Tensor::from_f64([], &[1.0]);
+    for &(p, d) in &step.grads {
+        let analytic = vals[d.index()].to_f64();
+        let n = analytic.len();
+        let coords: Vec<usize> = (0..6).map(|k| (k * 7919 + p as usize) % n).collect();
+        let picked: Vec<f64> = coords.iter().map(|&c| analytic[c]).collect();
+        let r = gradcheck::check(
+            g,
+            &env,
+            loss,
+            &one,
+            Leaf::Param(p),
+            &picked,
+            Some(&coords),
+            Tolerance::default(),
+        )
+        .unwrap();
+        let name = &g.params[p as usize].name;
+        assert!(r.passed, "{name}: {r:?}");
+        assert!(picked.iter().any(|&v| v != 0.0), "{name}");
+    }
+}

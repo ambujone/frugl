@@ -9,6 +9,7 @@ use frugl_ir::{
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const GPT2: &str = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
+const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
 
 fn tiny() -> Module {
     compile(TINY).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", TINY)))
@@ -444,6 +445,26 @@ fn gpt2_checks_at_full_size() {
     assert_eq!(t.checkpoint.as_deref(), Some("gpt2_124M.bin"));
     assert_eq!(t.budget, None);
     assert_eq!(m.step.unwrap().values, [("lr".to_string(), 1e-4)]);
+}
+
+#[test]
+fn llama_checks_at_full_size() {
+    let m = compile(LLAMA)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "llama.frugl", LLAMA)));
+    let g = &m.graph;
+    g.validate().unwrap();
+    // stories.frugl's GPT has 7,645,184.
+    let elems: usize = g.params.iter().map(|p| p.ty.elems()).sum();
+    assert_eq!(elems, 7_644_800);
+    // RoPE's positions and frequencies.
+    let iotas: Vec<&TensorType> = g
+        .nodes
+        .iter()
+        .filter(|n| n.op == Op::Iota { axis: 0 })
+        .map(|n| &n.ty)
+        .collect();
+    assert_eq!(iotas, [&f32t(&[128]), &f32t(&[16])]);
+    assert_eq!(text::parse(&text::print(g)).unwrap(), *g);
 }
 
 #[test]
