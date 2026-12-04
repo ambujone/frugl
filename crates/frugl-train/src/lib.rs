@@ -10,6 +10,8 @@
 //! the same loop with the step compiled to C. A run can start from a
 //! [`Checkpoint`] and its result can be saved as one. [`Trainer::sample`]
 //! and [`Trainer::sample_c`] generate text with the trained params.
+//! [`Session`] trains in the interpreter one step at a time, for callers
+//! that cannot block for a whole run, such as a web page.
 
 mod checkpoint;
 mod data;
@@ -96,6 +98,36 @@ impl Trainer {
     /// Prepares `module` for training. Data paths are relative to `dir`.
     /// `data` replaces the first data source.
     pub fn new(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
+        Trainer::build(module, |k, file| {
+            let path = match data {
+                Some(p) if k == 0 => p.to_path_buf(),
+                _ => dir.join(file),
+            };
+            Ok((path.display().to_string(), read_text(&path)?))
+        })
+    }
+
+    /// Prepares `module` for training on texts in memory, one for each data
+    /// source of the `train` block, in order.
+    pub fn from_texts(module: &Module, texts: &[&str]) -> Result<Trainer, String> {
+        let n = module.train.as_ref().map_or(0, |t| t.data.len());
+        if module.train.is_some() && texts.len() != n {
+            return Err(format!(
+                "the train block has {n} data sources, got {} texts",
+                texts.len()
+            ));
+        }
+        Trainer::build(module, |k, file| {
+            Ok((file.to_string(), texts[k].to_string()))
+        })
+    }
+
+    /// Prepares `module` for training. `read` gives a label for errors and
+    /// the text of the `k`th data source, named `file` in the program.
+    fn build(
+        module: &Module,
+        mut read: impl FnMut(usize, &str) -> Result<(String, String), String>,
+    ) -> Result<Trainer, String> {
         let train = module
             .train
             .as_ref()
@@ -142,11 +174,8 @@ impl Trainer {
 
         let mut texts = Vec::new();
         for (k, (name, file)) in train.data.iter().enumerate() {
-            let path = match data {
-                Some(p) if k == 0 => p.to_path_buf(),
-                _ => dir.join(file),
-            };
-            texts.push((name.clone(), path.display().to_string(), read_text(&path)?));
+            let (label, text) = read(k, file)?;
+            texts.push((name.clone(), label, text));
         }
         let vocab = Vocab::new(texts.iter().map(|x| x.2.as_str()));
         if vocab.len() > classes {
@@ -156,11 +185,11 @@ impl Trainer {
             ));
         }
         let mut sources = Vec::new();
-        for (name, path, text) in texts {
+        for (name, label, text) in texts {
             let tokens = vocab.encode(&text).unwrap();
             if tokens.len() <= bt {
                 return Err(format!(
-                    "{path}: {} characters, need more than T = {bt}",
+                    "{label}: {} characters, need more than T = {bt}",
                     tokens.len()
                 ));
             }
@@ -184,20 +213,25 @@ impl Trainer {
     /// Batches are random windows of the training text, drawn from a
     /// generator seeded with `o.seed`.
     pub fn run<F: Float>(&self, o: &RunOptions, log: impl FnMut(&Log)) -> Result<Run<F>, String> {
-        let env = match o.resume {
+        let mut env = match o.resume {
             Some(ck) => self.restore(ck)?,
             None => Env::<F>::new(&self.step, o.seed),
         };
-        let mut engine = Interp { t: self, env };
-        for (name, v) in &self.values {
-            set(&self.step, &mut engine.env, name, vec![], &[*v])?;
-        }
+        self.set_values(&mut env)?;
+        let mut engine = Interp {
+            t: self,
+            env: &mut env,
+        };
         let (losses, times) = self.train(&mut engine, o, log)?;
-        Ok(Run {
-            losses,
-            env: engine.env,
-            times,
-        })
+        Ok(Run { losses, env, times })
+    }
+
+    /// Binds the runtime scalars that keep one value for the whole run.
+    fn set_values<F: Float>(&self, env: &mut Env<F>) -> Result<(), String> {
+        for (name, v) in &self.values {
+            set(&self.step, env, name, vec![], &[*v])?;
+        }
+        Ok(())
     }
 
     /// The training loop shared by every engine: the same windows, step
@@ -208,29 +242,17 @@ impl Trainer {
         o: &RunOptions,
         mut log: impl FnMut(&Log),
     ) -> Result<(Vec<f64>, Vec<Duration>), String> {
-        let [b, t] = self.shape;
-        let train = &self.sources[0].1;
-        let mut rng = Rng(o.seed ^ 0x6A09_E667_F3BC_C908);
         let done = o.resume.map_or(0, |ck| ck.step);
-        for _ in 0..done * b as u64 {
-            rng.next_u64();
-        }
+        let mut rng = self.windows(o.seed, done);
         let mut losses = Vec::new();
         let mut times = Vec::new();
         for k in done + 1..=done + o.steps {
-            let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
-            let batch = batch(train, t, &starts);
+            let batch = self.next_batch(&mut rng);
             let start = Instant::now();
             let loss = engine.step(k, &batch)?;
             times.push(start.elapsed());
             losses.push(loss);
-            let (val, sample) = match &self.eval {
-                Some(e) if k % e.every == 0 => (
-                    Some(engine.eval(&self.eval_batches(e))?),
-                    o.sample.map(|s| engine.sample(s)).transpose()?,
-                ),
-                _ => (None, None),
-            };
+            let (val, sample) = self.evaluate(engine, k, o.sample)?;
             log(&Log {
                 step: k,
                 loss,
@@ -239,6 +261,41 @@ impl Trainer {
             });
         }
         Ok((losses, times))
+    }
+
+    /// The generator of the training windows of a run with `seed`, after
+    /// `done` steps.
+    fn windows(&self, seed: u64, done: u64) -> Rng {
+        let mut rng = Rng(seed ^ 0x6A09_E667_F3BC_C908);
+        for _ in 0..done * self.shape[0] as u64 {
+            rng.next_u64();
+        }
+        rng
+    }
+
+    /// The next batch of random windows of the training text.
+    fn next_batch(&self, rng: &mut Rng) -> Batch {
+        let [b, t] = self.shape;
+        let train = &self.sources[0].1;
+        let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
+        batch(train, t, &starts)
+    }
+
+    /// The evaluation loss after step `k`, and a sample if `s` is given,
+    /// when the `eval` clause asks for an evaluation at that step.
+    fn evaluate(
+        &self,
+        engine: &mut impl Engine,
+        k: u64,
+        s: Option<&Sampling>,
+    ) -> Result<(Option<f64>, Option<String>), String> {
+        Ok(match &self.eval {
+            Some(e) if k.is_multiple_of(e.every) => (
+                Some(engine.eval(&self.eval_batches(e))?),
+                s.map(|s| engine.sample(s)).transpose()?,
+            ),
+            _ => (None, None),
+        })
     }
 
     /// `e.batches` batches of windows spread evenly over the source `e.on`.
@@ -301,14 +358,73 @@ trait Engine {
     fn sample(&mut self, s: &Sampling) -> Result<String, String>;
 }
 
+/// A training run in the interpreter that advances one step at a time.
+/// It draws the same batches and evaluates at the same steps as
+/// [`Trainer::run`] with the same seed.
+pub struct Session<F> {
+    pub trainer: Trainer,
+    /// The params and optimizer state.
+    pub env: Env<F>,
+    rng: Rng,
+    /// The number of steps done.
+    done: u64,
+}
+
+impl<F: Float> Session<F> {
+    /// Starts a run with params initialized with `seed`, which also seeds
+    /// the batches.
+    pub fn new(trainer: Trainer, seed: u64) -> Result<Session<F>, String> {
+        let mut env = Env::<F>::new(&trainer.step, seed);
+        trainer.set_values(&mut env)?;
+        let rng = trainer.windows(seed, 0);
+        Ok(Session {
+            trainer,
+            env,
+            rng,
+            done: 0,
+        })
+    }
+
+    /// The number of steps done.
+    pub fn steps(&self) -> u64 {
+        self.done
+    }
+
+    /// Runs the next step, and the evaluation if the `eval` clause asks
+    /// for one at that step.
+    pub fn step(&mut self) -> Result<Log, String> {
+        let t = &self.trainer;
+        let k = self.done + 1;
+        let batch = t.next_batch(&mut self.rng);
+        let mut engine = Interp {
+            t,
+            env: &mut self.env,
+        };
+        let loss = engine.step(k, &batch)?;
+        let (val, _) = t.evaluate(&mut engine, k, None)?;
+        self.done = k;
+        Ok(Log {
+            step: k,
+            loss,
+            val,
+            sample: None,
+        })
+    }
+
+    /// Generates text with the current params.
+    pub fn sample(&self, s: &Sampling) -> Result<String, String> {
+        self.trainer.sample(&self.env, s)
+    }
+}
+
 struct Interp<'a, F> {
     t: &'a Trainer,
-    env: Env<F>,
+    env: &'a mut Env<F>,
 }
 
 impl<F: Float> Engine for Interp<'_, F> {
     fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String> {
-        let (g, env) = (&self.t.step, &mut self.env);
+        let (g, env) = (&self.t.step, &mut *self.env);
         let shape = self.t.shape.to_vec();
         set(g, env, &self.t.t, vec![], &[k as f64])?;
         set(g, env, "idx", shape.clone(), &batch.idx)?;
@@ -320,7 +436,7 @@ impl<F: Float> Engine for Interp<'_, F> {
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
         let g = &self.t.fwd;
         let shape = self.t.shape.to_vec();
-        let mut fenv = self.t.forward_env(&self.env);
+        let mut fenv = self.t.forward_env(self.env);
         let mut sum = 0.0;
         for batch in batches {
             set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
@@ -332,7 +448,7 @@ impl<F: Float> Engine for Interp<'_, F> {
     }
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
-        self.t.sample(&self.env, s)
+        self.t.sample(self.env, s)
     }
 }
 
