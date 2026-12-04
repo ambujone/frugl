@@ -1,8 +1,10 @@
-use frugl_autodiff::{Optimizer, build_step};
+use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Instant;
 
 const USAGE: &str = "\
 usage:
@@ -12,9 +14,9 @@ usage:
                                print the forward graph of a .frugl program
                                as .fgir, or with --step its optimizer step
   frugl print FILE.fgir        print the graph in canonical form
-  frugl grad FILE.fgir [options]
-                               derive the training step (backward pass and
-                               optimizer update) and print it
+  frugl grad FILE [options]    derive the training step (backward pass and
+                               optimizer update) and print it. A .frugl
+                               program uses its own optimizer
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
@@ -22,6 +24,9 @@ usage:
                                compile the step to C99 in DIR: NAME.c, NAME.h
                                and frugl_rt.h, plus NAME_main.c with
                                --emit-main (NAME defaults to the file stem)
+  frugl train FILE.frugl [options]
+                               train a program in the interpreter on its
+                               text data, print the loss
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -29,7 +34,16 @@ options for run:
   --seed N                     seed for normal() initializers (default: 0)
 options for grad:
   --loss NAME                  the scalar output to minimize (default: loss)
-  --opt sgd|adamw              the optimizer (default: adamw)
+  --opt sgd|adamw              the optimizer of a .fgir graph (default: adamw)
+options for train:
+  --steps N                    number of steps (default: the train block's)
+  --seed N                     seed for initializers and batches (default: 0)
+  --data FILE                  train on this text file instead of the first
+                               data source
+  --f32                        evaluate in f32 (default: f64)
+  --sample N                   then greedily decode N characters
+  --prompt TEXT                prompt for --sample (default: the first
+                               character of the training text)
 ";
 
 fn main() -> ExitCode {
@@ -119,22 +133,36 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "grad" => {
-            let (mut loss, mut opt) = ("loss", Optimizer::adamw());
+            let (mut loss, mut opt) = ("loss", None);
             let mut rest = args[2..].iter();
             while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--loss" => loss = rest.next().ok_or("--loss needs a name")?,
                     "--opt" => {
                         opt = match rest.next().map(String::as_str) {
-                            Some("sgd") => Optimizer::Sgd,
-                            Some("adamw") => Optimizer::adamw(),
+                            Some("sgd") => Some(Optimizer::Sgd),
+                            Some("adamw") => Some(Optimizer::adamw()),
                             _ => return Err("--opt needs sgd or adamw".into()),
                         }
                     }
                     _ => return Err(format!("unknown option `{a}`")),
                 }
             }
-            let step = build_step(&load()?, loss, opt).map_err(|e| e.to_string())?;
+            let step = if frugl {
+                if opt.is_some() {
+                    return Err(
+                        "a .frugl program uses its own optimizer, --opt is for .fgir".into(),
+                    );
+                }
+                let m = compile()?;
+                let s = m
+                    .step
+                    .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
+                build_template_step(&m.graph, loss, &s.graph)
+            } else {
+                build_step(&load()?, loss, opt.unwrap_or_else(Optimizer::adamw))
+            };
+            let step = step.map_err(|e| e.to_string())?;
             print!("{}", text::print(&step.graph));
             Ok(())
         }
@@ -167,6 +195,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "build" => build(path, &load()?, &args[2..]),
+        "train" if frugl => train(path, &compile()?, &args[2..]),
         _ => {
             eprint!("{USAGE}");
             Err(format!("unknown command `{cmd}`"))
@@ -216,6 +245,74 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
             ""
         };
         println!("build: cc -std=c99 -O2 {n}.c {n}_main.c -o {n} -lm{blas}");
+    }
+    Ok(())
+}
+
+fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let mut steps = m.train.as_ref().and_then(|t| t.steps);
+    let (mut seed, mut data, mut f32, mut sample, mut prompt) = (0, None, false, 0, None);
+    let mut rest = args.iter();
+    let num = |name: &str, v: Option<&String>| -> Result<u64, String> {
+        let v = v.ok_or_else(|| format!("{name} needs a value"))?;
+        v.parse().map_err(|_| format!("bad {name} `{v}`"))
+    };
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--steps" => steps = Some(num("--steps", rest.next())?),
+            "--seed" => seed = num("--seed", rest.next())?,
+            "--sample" => sample = num("--sample", rest.next())? as usize,
+            "--data" => data = Some(Path::new(rest.next().ok_or("--data needs a file")?)),
+            "--prompt" => prompt = Some(rest.next().ok_or("--prompt needs text")?.as_str()),
+            "--f32" => f32 = true,
+            "--f64" => f32 = false,
+            _ => return Err(format!("unknown option `{a}`")),
+        }
+    }
+    let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
+    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+    let t = frugl_train::Trainer::new(m, dir, data)?;
+    let prompt = prompt.map_or_else(|| t.vocab.decode(&t.sources[0].1[..1]), String::from);
+    if f32 {
+        train_with::<f32>(&t, steps, seed, sample, &prompt)
+    } else {
+        train_with::<f64>(&t, steps, seed, sample, &prompt)
+    }
+}
+
+fn train_with<F: Float>(
+    t: &frugl_train::Trainer,
+    steps: u64,
+    seed: u64,
+    sample: usize,
+    prompt: &str,
+) -> Result<(), String> {
+    let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
+    let [b, bt] = t.shape;
+    println!(
+        "{elems} params, {} characters in the vocabulary, {} training tokens, batch {b}x{bt}",
+        t.vocab.len(),
+        t.sources[0].1.len()
+    );
+    println!("step  loss");
+    let every = steps.div_ceil(20);
+    let wall = Instant::now();
+    let run = t.run::<F>(steps, seed, |l| {
+        if l.step == 1 || l.step % every == 0 || l.step == steps || l.val.is_some() {
+            match l.val {
+                Some(v) => println!("{:4}  {:.4}  val {v:.4}", l.step, l.loss),
+                None => println!("{:4}  {:.4}", l.step, l.loss),
+            }
+        }
+    })?;
+    let secs = run.elapsed.as_secs_f64();
+    println!(
+        "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
+        wall.elapsed().as_secs_f64(),
+        (steps as usize * b * bt) as f64 / secs
+    );
+    if sample > 0 {
+        println!("{prompt}{}", t.sample(&run.env, prompt, sample)?);
     }
     Ok(())
 }
