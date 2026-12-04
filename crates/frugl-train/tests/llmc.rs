@@ -45,14 +45,16 @@ fn llmc_dir() -> PathBuf {
 }
 
 /// The example program with AdamW's arguments replaced by `adamw`, reading
-/// its data from `dir`.
+/// its data from `dir`, with the planned step that `frugl train` runs.
 fn trainer(adamw: &str, dir: &Path) -> Trainer {
     let from = "AdamW(lr = 1e-4)";
     assert!(GPT2.contains(from), "gpt2.frugl no longer has `{from}`");
     let src = GPT2.replacen(from, &format!("AdamW({adamw})"), 1);
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "gpt2.frugl", &src)));
-    Trainer::new(&m, dir, None).unwrap()
+    let mut t = Trainer::new(&m, dir, None).unwrap();
+    t.fit(None).unwrap();
+    t
 }
 
 /// llm.c's debug state, without the gradients, which are read on demand.
