@@ -1,0 +1,394 @@
+//! Lowering of `train` blocks and optimizers, and the compiled [`Module`].
+
+use crate::ast::*;
+use crate::check::init;
+use crate::diag::{Diagnostic, Span};
+use crate::lower::{Ctx, Lowerer, Val};
+use crate::num::Num;
+use frugl_ir::{DType, Graph, Init, Op, Persistent, Phase, TensorType};
+
+/// The result of compiling a program.
+#[derive(Clone, Debug, Default)]
+pub struct Module {
+    /// The forward graph of the `train` block: the model's params in
+    /// declaration order, the batch inputs `idx` and `tgt`, and the output
+    /// `loss`, a float scalar. Empty if the program has no `train` block.
+    pub graph: Graph,
+    pub train: Option<Train>,
+    /// The optimizer update the `train` block selects, if any.
+    pub step: Option<Step>,
+}
+
+/// Settings of the `train` block that are not part of the graph.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Train {
+    pub name: String,
+    pub model: String,
+    /// Checkpoint to start from (`model GPT2 from "file"`).
+    pub checkpoint: Option<String>,
+    /// Token files by data source name. Every source yields batches of
+    /// shape `[B, T]`, the shape of the `idx` and `tgt` inputs.
+    pub data: Vec<(String, String)>,
+    pub steps: Option<u64>,
+    pub eval: Option<Eval>,
+    /// Memory budget in bytes. `None` means no budget.
+    pub budget: Option<u64>,
+    /// Lower-precision storage the planner may use, by class of buffer.
+    pub allow: Vec<(DType, String)>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Eval {
+    pub every: u64,
+    pub on: String,
+    pub batches: u64,
+}
+
+/// An optimizer's `step` for a single parameter, as a Graph IR template in
+/// which every value is an `f32[]` scalar. Because `step` is elementwise,
+/// the template applies to a parameter of any shape: replace each scalar
+/// node with the same op at the parameter's shape, and broadcast the
+/// runtime scalars.
+///
+/// - `params[0]` is the parameter and `inputs[0]` its gradient.
+/// - `states` holds one entry per `state` declaration, in order, each with
+///   `param: Some(0)`.
+/// - `scalars[0]` is the step number, then come the hyperparameters that
+///   have no default, in declaration order. Hyperparameters with a default
+///   are folded into constants.
+/// - `updates` gives the new value of the parameter and of every state the
+///   body assigns.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub optimizer: String,
+    pub graph: Graph,
+    /// Values the `train` block gives to the runtime hyperparameters, such as
+    /// `lr = 1e-4`.
+    pub values: Vec<(String, f64)>,
+}
+
+type R<T> = Result<T, Diagnostic>;
+
+fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
+    Err(Diagnostic::new(span, msg))
+}
+
+/// Lowers optimizer `o`. With the `train` block's arguments, as in
+/// `AdamW(lr = 1e-4)` at `site`, they override defaults and every
+/// hyperparameter without a default needs a value. Without, only the types
+/// are checked.
+pub(crate) fn lower_step(cx: &Ctx, o: &OptDecl, call: Option<(&[Arg], Span)>) -> R<Step> {
+    let args = call.map(|c| c.0);
+    let name = &o.name.name;
+    let mut lw = Lowerer::new(cx, &format!("update/{name}"), Phase::Update);
+    let given = |p: &str| {
+        args.and_then(|a| {
+            a.iter()
+                .find(|a| a.name.as_ref().is_some_and(|n| n.name == p))
+        })
+    };
+    if let Some(args) = args {
+        for a in args {
+            match &a.name {
+                Some(n) if o.params.iter().any(|p| p.name.name == n.name) => {}
+                Some(n) => {
+                    return err(
+                        n.span,
+                        format!("optimizer `{name}` has no parameter `{}`", n.name),
+                    );
+                }
+                None => {
+                    return err(
+                        a.value.span,
+                        "optimizer arguments must be named, as in `lr = 1e-4`",
+                    );
+                }
+            }
+        }
+    }
+    let [p, g, t] = &o.step_params[..] else {
+        unreachable!("checked by check_optimizer")
+    };
+    let scalar = TensorType::scalar(DType::F32);
+    let pid = lw.g.add_param(&p.name, scalar.clone(), Init::Zeros);
+    let pn = lw.leaf(Op::Param(pid), p.span);
+    lw.bind(&p.name, Val::Tensor(pn), true);
+    let mut states = Vec::new();
+    for s in &o.states {
+        let init = init(&mut lw, &s.init)?;
+        let sid =
+            lw.g.add_state(&s.name.name, scalar.clone(), init, Some(pid));
+        let n = lw.leaf(Op::State(sid), s.name.span);
+        lw.bind(&s.name.name, Val::Tensor(n), true);
+        states.push((sid, n));
+    }
+    let gn = lw.input(&g.name, scalar.clone(), g.span)?;
+    lw.bind(&g.name, Val::Tensor(gn), false);
+    let tn = lw.scalar(&t.name, t.span)?;
+    lw.bind(&t.name, Val::Tensor(tn), false);
+    let mut values = Vec::new();
+    for hp in &o.params {
+        let v = match (&hp.default, given(&hp.name.name)) {
+            (Some(d), a) => {
+                let e = a.map_or(d, |a| &a.value);
+                Val::Num(Num::Float(lw.num(e)?.to_f64()))
+            }
+            (None, a) => {
+                if let Some(a) = a {
+                    values.push((hp.name.name.clone(), lw.num(&a.value)?.to_f64()));
+                } else if let Some((_, site)) = call {
+                    return err(
+                        site,
+                        format!("optimizer `{name}` needs a value for `{}`", hp.name.name),
+                    );
+                }
+                Val::Tensor(lw.scalar(&hp.name.name, hp.name.span)?)
+            }
+        };
+        lw.bind(&hp.name.name, v, false);
+    }
+    lw.stmts(&o.body.stmts)?;
+    let updated = |lw: &Lowerer, name: &str, leaf| match lw.local(name) {
+        Some(Val::Tensor(n)) if *n != leaf => Some(*n),
+        _ => None,
+    };
+    if let Some(n) = updated(&lw, &p.name, pn) {
+        lw.g.add_update(Persistent::Param(pid), n);
+    }
+    for (s, (sid, leaf)) in o.states.iter().zip(states) {
+        if let Some(n) = updated(&lw, &s.name.name, leaf) {
+            lw.g.add_update(Persistent::State(sid), n);
+        }
+    }
+    valid(lw.g, o.name.span).map(|graph| Step {
+        optimizer: name.clone(),
+        graph,
+        values,
+    })
+}
+
+fn valid(g: Graph, span: Span) -> R<Graph> {
+    match g.validate() {
+        Ok(()) => Ok(g),
+        Err(e) => {
+            let msgs: Vec<String> = e.iter().map(|e| e.to_string()).collect();
+            err(
+                span,
+                format!(
+                    "internal error: the lowered graph is invalid: {}",
+                    msgs.join(", ")
+                ),
+            )
+        }
+    }
+}
+
+/// Builds the forward graph of a `train` block and reads its settings.
+pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
+    let mut seen: Vec<(&str, Span)> = Vec::new();
+    for c in &t.clauses {
+        let kind = clause_name(&c.kind);
+        if let Some((_, first)) = seen.iter().find(|(k, _)| *k == kind) {
+            return Err(
+                Diagnostic::new(c.span, format!("duplicate `{kind}` clause"))
+                    .with_note(Some(*first), "first given here"),
+            );
+        }
+        seen.push((kind, c.span));
+    }
+    let find = |kind: &str| t.clauses.iter().find(|c| clause_name(&c.kind) == kind);
+    let need = |kind: &str| {
+        find(kind).ok_or_else(|| {
+            Diagnostic::new(
+                t.name.span,
+                format!("train block `{}` needs a `{kind}` clause", t.name.name),
+            )
+        })
+    };
+    let mut lw = Lowerer::new(cx, "fwd", Phase::Forward);
+
+    let ClauseKind::Model { name: model, from } = &need("model")?.kind else {
+        unreachable!()
+    };
+    let Some(mi) = cx
+        .models
+        .iter()
+        .position(|m| m.decl.name.name == model.name)
+    else {
+        return err(model.span, format!("unknown model `{}`", model.name));
+    };
+    lw.declare_model(mi)?;
+
+    let data = need("data")?;
+    let ClauseKind::Data(sources) = &data.kind else {
+        unreachable!()
+    };
+    let mut files = Vec::new();
+    let mut shape: Option<(Vec<usize>, Span)> = None;
+    for (name, e) in sources {
+        let (path, s) = tokens(&mut lw, e)?;
+        if let Some((first, fspan)) = &shape
+            && *first != s
+        {
+            return Err(Diagnostic::new(
+                e.span,
+                format!(
+                    "data sources must have the same batch shape: {s:?} here, {first:?} before"
+                ),
+            )
+            .with_note(Some(*fspan), "first source"));
+        }
+        shape.get_or_insert((s, e.span));
+        files.push((name.name.clone(), path));
+    }
+    let bt = shape.unwrap().0;
+    let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), data.span)?;
+    let tgt = lw.input("tgt", TensorType::new(DType::I32, bt), data.span)?;
+    lw.bind("model", Val::Model(mi), false);
+    lw.bind(
+        "batch",
+        Val::Batch(vec![("idx".into(), idx), ("tgt".into(), tgt)]),
+        false,
+    );
+
+    let ClauseKind::Loss(e) = &need("loss")?.kind else {
+        unreachable!()
+    };
+    let loss = lw.tensor(e)?;
+    let ty = lw.ty(loss);
+    if ty.rank() != 0 || !ty.dtype.is_float() {
+        return err(e.span, format!("the loss must be a float scalar, got {ty}"));
+    }
+    lw.g.add_output("loss", loss);
+
+    let step = match find("optimizer").map(|c| &c.kind) {
+        Some(ClauseKind::Optimizer { name, args }) => {
+            let Some(o) = cx.opts.get(name.name.as_str()) else {
+                return err(name.span, format!("unknown optimizer `{}`", name.name));
+            };
+            Some(lower_step(cx, o, Some((args, name.span)))?)
+        }
+        _ => None,
+    };
+
+    let mut count = |e: &Expr, what: &str| -> R<u64> {
+        lw.num(e)?
+            .positive_int()
+            .ok_or_else(|| Diagnostic::new(e.span, format!("{what} must be a positive integer")))
+    };
+    let steps = match find("steps").map(|c| &c.kind) {
+        Some(ClauseKind::Steps(e)) => Some(count(e, "`steps`")?),
+        _ => None,
+    };
+    let eval = match find("eval").map(|c| &c.kind) {
+        Some(ClauseKind::Eval { every, on, batches }) => {
+            if !files.iter().any(|(n, _)| *n == on.name) {
+                return err(on.span, format!("unknown data source `{}`", on.name));
+            }
+            Some(Eval {
+                every: count(every, "`every`")?,
+                on: on.name.clone(),
+                batches: count(batches, "`batches`")?,
+            })
+        }
+        _ => None,
+    };
+    let budget = match find("budget").map(|c| &c.kind) {
+        Some(ClauseKind::Budget(Some((n, unit)))) => {
+            let scale: u64 = match unit.name.as_str() {
+                "B" => 1,
+                "KiB" => 1 << 10,
+                "MiB" => 1 << 20,
+                "GiB" => 1 << 30,
+                u => {
+                    return err(
+                        unit.span,
+                        format!("unknown unit `{u}`, use B, KiB, MiB or GiB"),
+                    );
+                }
+            };
+            let v = lw.num(n)?.to_f64();
+            if !(v > 0.0 && v.is_finite()) {
+                return err(n.span, "the budget must be positive");
+            }
+            Some((v * scale as f64).round() as u64)
+        }
+        _ => None,
+    };
+    let mut allow = Vec::new();
+    if let Some(ClauseKind::Allow(items)) = find("allow").map(|c| &c.kind) {
+        for a in items {
+            let d = match a.dtype.name.as_str() {
+                "bf16" => DType::BF16,
+                "f16" => DType::F16,
+                "i8" | "int8" => DType::I8,
+                d => {
+                    return err(
+                        a.dtype.span,
+                        format!("cannot store in `{d}`, use bf16, f16 or int8"),
+                    );
+                }
+            };
+            let class = a.class.name.as_str();
+            if !["activations", "optimizer", "params", "grads"].contains(&class) {
+                return err(
+                    a.class.span,
+                    format!("unknown class `{class}`, use activations, optimizer, params or grads"),
+                );
+            }
+            allow.push((d, class.to_string()));
+        }
+    }
+    Ok(Module {
+        graph: valid(lw.g, t.name.span)?,
+        train: Some(Train {
+            name: t.name.name.clone(),
+            model: model.name.clone(),
+            checkpoint: from.clone(),
+            data: files,
+            steps,
+            eval,
+            budget,
+            allow,
+        }),
+        step,
+    })
+}
+
+fn clause_name(c: &ClauseKind) -> &'static str {
+    match c {
+        ClauseKind::Model { .. } => "model",
+        ClauseKind::Data(_) => "data",
+        ClauseKind::Loss(_) => "loss",
+        ClauseKind::Optimizer { .. } => "optimizer",
+        ClauseKind::Steps(_) => "steps",
+        ClauseKind::Eval { .. } => "eval",
+        ClauseKind::Budget(_) => "budget",
+        ClauseKind::Allow(_) => "allow",
+    }
+}
+
+/// `tokens("file.bin", B, T)`: returns the path and the batch shape.
+fn tokens(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>)> {
+    let bad = || err(e.span, "a data source must be `tokens(\"file\", B, T)`");
+    let ExprKind::Call(f, args) = &e.kind else {
+        return bad();
+    };
+    let [path, b, t] = &args[..] else {
+        return bad();
+    };
+    if f.name != "tokens" || args.iter().any(|a| a.name.is_some()) {
+        return bad();
+    }
+    let ExprKind::Str(path) = &path.value.kind else {
+        return bad();
+    };
+    let mut shape = Vec::new();
+    for d in [b, t] {
+        match lw.num(&d.value)?.positive_int() {
+            Some(n) => shape.push(n as usize),
+            None => return err(d.value.span, "batch dims must be positive integers"),
+        }
+    }
+    Ok((path.clone(), shape))
+}

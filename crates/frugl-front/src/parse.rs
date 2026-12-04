@@ -1,0 +1,669 @@
+//! Recursive descent parser for `.frugl` source.
+//!
+//! Expression precedence, loosest first: comparisons (not chained), `+ -`,
+//! `* / @`, `as`, unary `-`, `**` (right associative), then postfix calls,
+//! methods, fields and indexing.
+
+use crate::ast::*;
+use crate::diag::{Diagnostic, Span};
+use crate::lex::{Tok, Token, lex};
+use frugl_ir::DType;
+
+/// Words that cannot name a constant, variable or parameter. `var` is not
+/// one: it starts a statement only when a name follows, so `let var = ...`
+/// works.
+pub const RESERVED: [&str; 13] = [
+    "const",
+    "model",
+    "param",
+    "fn",
+    "let",
+    "return",
+    "for",
+    "in",
+    "optimizer",
+    "state",
+    "step",
+    "train",
+    "as",
+];
+
+pub fn parse(src: &str) -> Result<Program, Diagnostic> {
+    let mut p = Parser {
+        toks: lex(src)?,
+        pos: 0,
+    };
+    let mut items = Vec::new();
+    while p.peek() != &Tok::Eof {
+        items.push(p.item()?);
+    }
+    Ok(Program { items })
+}
+
+struct Parser {
+    toks: Vec<Token>,
+    pos: usize,
+}
+
+fn describe(t: &Tok) -> String {
+    match t {
+        Tok::Ident(s) => format!("`{s}`"),
+        Tok::Int(v) => format!("`{v}`"),
+        Tok::Float(v) => format!("`{v:?}`"),
+        Tok::Str(_) => "a string".into(),
+        Tok::Punct(p) => format!("`{p}`"),
+        Tok::Eof => "end of file".into(),
+    }
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.toks[self.pos].tok
+    }
+
+    fn peek_at(&self, k: usize) -> &Tok {
+        &self.toks[(self.pos + k).min(self.toks.len() - 1)].tok
+    }
+
+    fn span(&self) -> Span {
+        self.toks[self.pos].span
+    }
+
+    /// Span of the previous token.
+    fn last(&self) -> Span {
+        self.toks[self.pos.saturating_sub(1)].span
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.pos].clone();
+        if t.tok != Tok::Eof {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn error<T>(&self, expected: &str) -> Result<T, Diagnostic> {
+        Err(Diagnostic::new(
+            self.span(),
+            format!("expected {expected}, found {}", describe(self.peek())),
+        ))
+    }
+
+    fn is(&self, p: &str) -> bool {
+        matches!(self.peek(), Tok::Punct(q) if *q == p)
+    }
+
+    fn eat(&mut self, p: &str) -> bool {
+        let yes = self.is(p);
+        if yes {
+            self.bump();
+        }
+        yes
+    }
+
+    fn expect(&mut self, p: &str) -> Result<Span, Diagnostic> {
+        if self.is(p) {
+            Ok(self.bump().span)
+        } else {
+            self.error(&format!("`{p}`"))
+        }
+    }
+
+    fn is_kw(&self, kw: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(s) if s == kw)
+    }
+
+    fn eat_kw(&mut self, kw: &str) -> bool {
+        let yes = self.is_kw(kw);
+        if yes {
+            self.bump();
+        }
+        yes
+    }
+
+    fn expect_kw(&mut self, kw: &str) -> Result<Span, Diagnostic> {
+        if self.is_kw(kw) {
+            Ok(self.bump().span)
+        } else {
+            self.error(&format!("`{kw}`"))
+        }
+    }
+
+    fn ident(&mut self) -> Result<Ident, Diagnostic> {
+        match self.peek().clone() {
+            Tok::Ident(name) => Ok(Ident {
+                name,
+                span: self.bump().span,
+            }),
+            _ => self.error("a name"),
+        }
+    }
+
+    /// A name that introduces a binding, so it may not be a reserved word.
+    fn binder(&mut self) -> Result<Ident, Diagnostic> {
+        let id = self.ident()?;
+        if RESERVED.contains(&id.name.as_str()) {
+            return Err(Diagnostic::new(
+                id.span,
+                format!("`{}` is a reserved word", id.name),
+            ));
+        }
+        Ok(id)
+    }
+
+    /// `open item (sep item)* sep? close`
+    fn list<T>(
+        &mut self,
+        open: &str,
+        close: &str,
+        mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<T>, Diagnostic> {
+        self.expect(open)?;
+        let mut v = Vec::new();
+        while !self.is(close) {
+            v.push(item(self)?);
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect(close)?;
+        Ok(v)
+    }
+
+    fn item(&mut self) -> Result<Item, Diagnostic> {
+        let kw = match self.peek() {
+            Tok::Ident(s) => s.clone(),
+            _ => return self.error("an item (`const`, `model`, `fn`, `optimizer` or `train`)"),
+        };
+        match kw.as_str() {
+            "const" => {
+                self.bump();
+                let name = self.binder()?;
+                self.expect("=")?;
+                let value = self.expr()?;
+                self.expect(";")?;
+                Ok(Item::Const(ConstDecl { name, value }))
+            }
+            "model" => {
+                self.bump();
+                let name = self.ident()?;
+                self.expect("{")?;
+                let mut params = Vec::new();
+                while !self.eat("}") {
+                    self.expect_kw("param")?;
+                    let name = self.binder()?;
+                    self.expect(":")?;
+                    let ty = self.ty()?;
+                    self.expect("=")?;
+                    let init = self.expr()?;
+                    self.expect(";")?;
+                    params.push(ParamDecl { name, ty, init });
+                }
+                Ok(Item::Model(ModelDecl { name, params }))
+            }
+            "fn" => {
+                self.bump();
+                self.function().map(Item::Fn)
+            }
+            "optimizer" => {
+                self.bump();
+                self.optimizer().map(Item::Optimizer)
+            }
+            "train" => {
+                self.bump();
+                self.train().map(Item::Train)
+            }
+            _ => self.error("an item (`const`, `model`, `fn`, `optimizer` or `train`)"),
+        }
+    }
+
+    fn function(&mut self) -> Result<FnDecl, Diagnostic> {
+        let name = self.binder()?;
+        let generics = if self.is("[") {
+            self.list("[", "]", |p| {
+                let pack = p.eat("..");
+                Ok(Generic {
+                    name: p.binder()?,
+                    pack,
+                })
+            })?
+        } else {
+            Vec::new()
+        };
+        let params = self.list("(", ")", |p| {
+            let name = p.binder()?;
+            p.expect(":")?;
+            Ok(FnParam { name, ty: p.ty()? })
+        })?;
+        let ret = if self.eat("->") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        let body = self.block()?;
+        Ok(FnDecl {
+            name,
+            generics,
+            params,
+            ret,
+            body,
+        })
+    }
+
+    fn optimizer(&mut self) -> Result<OptDecl, Diagnostic> {
+        let name = self.ident()?;
+        let params = self.list("(", ")", |p| {
+            let name = p.binder()?;
+            p.expect(":")?;
+            let ty = p.ty()?;
+            let default = if p.eat("=") { Some(p.expr()?) } else { None };
+            Ok(OptParam { name, ty, default })
+        })?;
+        self.expect("{")?;
+        let mut states = Vec::new();
+        while self.eat_kw("state") {
+            let name = self.binder()?;
+            self.expect("=")?;
+            let init = self.expr()?;
+            self.expect(";")?;
+            states.push(StateDecl { name, init });
+        }
+        let step_span = self.expect_kw("step")?;
+        let step_params = self.list("(", ")", |p| p.binder())?;
+        let body = self.block()?;
+        self.expect("}")?;
+        Ok(OptDecl {
+            name,
+            params,
+            states,
+            step_span,
+            step_params,
+            body,
+        })
+    }
+
+    fn train(&mut self) -> Result<TrainDecl, Diagnostic> {
+        let name = self.ident()?;
+        self.expect("{")?;
+        let mut clauses = Vec::new();
+        while !self.eat("}") {
+            let lo = self.span();
+            let kind = match self.peek() {
+                Tok::Ident(s) => s.clone(),
+                _ => return self.error("a train clause"),
+            };
+            self.bump();
+            let kind = match kind.as_str() {
+                "model" => {
+                    let name = self.ident()?;
+                    let from = if self.eat_kw("from") {
+                        Some(self.string()?)
+                    } else {
+                        None
+                    };
+                    ClauseKind::Model { name, from }
+                }
+                "data" => {
+                    let mut v = Vec::new();
+                    loop {
+                        let name = self.ident()?;
+                        self.expect("=")?;
+                        v.push((name, self.expr()?));
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    ClauseKind::Data(v)
+                }
+                "loss" => ClauseKind::Loss(self.expr()?),
+                "optimizer" => {
+                    let name = self.ident()?;
+                    let args = self.args()?;
+                    ClauseKind::Optimizer { name, args }
+                }
+                "steps" => ClauseKind::Steps(self.expr()?),
+                "eval" => {
+                    self.expect_kw("every")?;
+                    let every = self.expr()?;
+                    self.expect_kw("on")?;
+                    let on = self.ident()?;
+                    self.expect_kw("batches")?;
+                    let batches = self.expr()?;
+                    ClauseKind::Eval { every, on, batches }
+                }
+                "budget" => {
+                    if self.eat_kw("none") {
+                        ClauseKind::Budget(None)
+                    } else {
+                        let n = self.unary()?;
+                        ClauseKind::Budget(Some((n, self.ident()?)))
+                    }
+                }
+                "allow" => {
+                    let mut v = Vec::new();
+                    loop {
+                        self.expect_kw("store")?;
+                        let dtype = self.ident()?;
+                        self.expect_kw("for")?;
+                        v.push(AllowItem {
+                            dtype,
+                            class: self.ident()?,
+                        });
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    ClauseKind::Allow(v)
+                }
+                _ => {
+                    self.pos -= 1;
+                    return self.error(
+                        "a train clause (`model`, `data`, `loss`, `optimizer`, `steps`, `eval`, `budget` or `allow`)",
+                    );
+                }
+            };
+            self.expect(";")?;
+            clauses.push(Clause {
+                kind,
+                span: lo.to(self.last()),
+            });
+        }
+        Ok(TrainDecl { name, clauses })
+    }
+
+    fn string(&mut self) -> Result<String, Diagnostic> {
+        match self.peek().clone() {
+            Tok::Str(s) => {
+                self.bump();
+                Ok(s)
+            }
+            _ => self.error("a string"),
+        }
+    }
+
+    /// `f32[..N, D]`, a bare dtype `f32`, or a model name.
+    fn ty(&mut self) -> Result<TypeExpr, Diagnostic> {
+        let id = self.ident()?;
+        let Some(dtype) = DType::from_name(&id.name) else {
+            if self.is("[") {
+                return Err(Diagnostic::new(
+                    id.span,
+                    format!("unknown dtype `{}`", id.name),
+                ));
+            }
+            return Ok(TypeExpr {
+                span: id.span,
+                kind: TypeKind::Named(id),
+            });
+        };
+        let dims = if self.is("[") {
+            self.list("[", "]", |p| {
+                if p.eat("..") {
+                    Ok(Dim::Pack(p.ident()?))
+                } else {
+                    Ok(Dim::Expr(p.expr()?))
+                }
+            })?
+        } else {
+            Vec::new()
+        };
+        Ok(TypeExpr {
+            kind: TypeKind::Tensor { dtype, dims },
+            span: id.span.to(self.last()),
+        })
+    }
+
+    fn block(&mut self) -> Result<Block, Diagnostic> {
+        let lo = self.expect("{")?;
+        let mut stmts = Vec::new();
+        while !self.eat("}") {
+            stmts.push(self.stmt()?);
+        }
+        Ok(Block {
+            stmts,
+            span: lo.to(self.last()),
+        })
+    }
+
+    fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
+        let lo = self.span();
+        let var = self.is_kw("var") && matches!(self.peek_at(1), Tok::Ident(_));
+        let kind = if self.is_kw("let") || var {
+            let mutable = self.is_kw("var");
+            self.bump();
+            let name = self.binder()?;
+            self.expect("=")?;
+            let value = self.expr()?;
+            self.expect(";")?;
+            StmtKind::Let {
+                name,
+                mutable,
+                value,
+            }
+        } else if self.eat_kw("return") {
+            let e = self.expr()?;
+            self.expect(";")?;
+            StmtKind::Return(e)
+        } else if self.eat_kw("for") {
+            let var = self.binder()?;
+            self.expect_kw("in")?;
+            let lo = self.expr()?;
+            self.expect("..")?;
+            let hi = self.expr()?;
+            let body = self.block()?;
+            StmtKind::For { var, lo, hi, body }
+        } else if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Punct("="))
+        {
+            let name = self.ident()?;
+            self.bump();
+            let value = self.expr()?;
+            self.expect(";")?;
+            StmtKind::Assign { name, value }
+        } else {
+            return self.error("a statement (`let`, `var`, `return`, `for` or an assignment)");
+        };
+        Ok(Stmt {
+            kind,
+            span: lo.to(self.last()),
+        })
+    }
+
+    fn expr(&mut self) -> Result<Expr, Diagnostic> {
+        let lhs = self.additive()?;
+        let Some(op) = self.comparison() else {
+            return Ok(lhs);
+        };
+        self.bump();
+        let rhs = self.additive()?;
+        if self.comparison().is_some() {
+            return Err(Diagnostic::new(
+                self.span(),
+                "comparisons cannot be chained, use parentheses",
+            ));
+        }
+        Ok(binary(op, lhs, rhs))
+    }
+
+    fn comparison(&self) -> Option<BinOp> {
+        match self.peek() {
+            Tok::Punct("==") => Some(BinOp::Eq),
+            Tok::Punct("!=") => Some(BinOp::Ne),
+            Tok::Punct("<") => Some(BinOp::Lt),
+            Tok::Punct("<=") => Some(BinOp::Le),
+            Tok::Punct(">") => Some(BinOp::Gt),
+            Tok::Punct(">=") => Some(BinOp::Ge),
+            _ => None,
+        }
+    }
+
+    fn additive(&mut self) -> Result<Expr, Diagnostic> {
+        let mut e = self.multiplicative()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Punct("+") => BinOp::Add,
+                Tok::Punct("-") => BinOp::Sub,
+                _ => return Ok(e),
+            };
+            self.bump();
+            e = binary(op, e, self.multiplicative()?);
+        }
+    }
+
+    fn multiplicative(&mut self) -> Result<Expr, Diagnostic> {
+        let mut e = self.cast()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Punct("*") => BinOp::Mul,
+                Tok::Punct("/") => BinOp::Div,
+                Tok::Punct("@") => BinOp::MatMul,
+                _ => return Ok(e),
+            };
+            self.bump();
+            e = binary(op, e, self.cast()?);
+        }
+    }
+
+    fn cast(&mut self) -> Result<Expr, Diagnostic> {
+        let mut e = self.unary()?;
+        while self.eat_kw("as") {
+            let id = self.ident()?;
+            let Some(d) = DType::from_name(&id.name) else {
+                return Err(Diagnostic::new(
+                    id.span,
+                    format!("unknown dtype `{}`", id.name),
+                ));
+            };
+            e = Expr {
+                span: e.span.to(id.span),
+                kind: ExprKind::Cast(Box::new(e), d),
+            };
+        }
+        Ok(e)
+    }
+
+    fn unary(&mut self) -> Result<Expr, Diagnostic> {
+        if self.is("-") {
+            let lo = self.bump().span;
+            let e = self.unary()?;
+            return Ok(Expr {
+                span: lo.to(e.span),
+                kind: ExprKind::Neg(Box::new(e)),
+            });
+        }
+        let base = self.postfix()?;
+        if self.eat("**") {
+            let exp = self.unary()?;
+            return Ok(binary(BinOp::Pow, base, exp));
+        }
+        Ok(base)
+    }
+
+    fn postfix(&mut self) -> Result<Expr, Diagnostic> {
+        let mut e = self.primary()?;
+        loop {
+            if self.is("(") {
+                let ExprKind::Name(name) = &e.kind else {
+                    return Err(Diagnostic::new(
+                        self.span(),
+                        "only named functions can be called",
+                    ));
+                };
+                let callee = Ident {
+                    name: name.clone(),
+                    span: e.span,
+                };
+                let args = self.args()?;
+                e = Expr {
+                    span: e.span.to(self.last()),
+                    kind: ExprKind::Call(callee, args),
+                };
+            } else if self.eat(".") {
+                let name = self.ident()?;
+                if self.is("(") {
+                    let args = self.args()?;
+                    e = Expr {
+                        span: e.span.to(self.last()),
+                        kind: ExprKind::Method(Box::new(e), name, args),
+                    };
+                } else {
+                    e = Expr {
+                        span: e.span.to(name.span),
+                        kind: ExprKind::Field(Box::new(e), name),
+                    };
+                }
+            } else if self.is("[") {
+                let items = self.list("[", "]", |p| p.index_item())?;
+                e = Expr {
+                    span: e.span.to(self.last()),
+                    kind: ExprKind::Index(Box::new(e), items),
+                };
+            } else {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn index_item(&mut self) -> Result<IndexItem, Diagnostic> {
+        let lo = if self.is(":") {
+            None
+        } else {
+            Some(self.expr()?)
+        };
+        if !self.eat(":") {
+            return match lo {
+                Some(e) => Ok(IndexItem::Expr(e)),
+                None => self.error("an index"),
+            };
+        }
+        let hi = if self.is(",") || self.is("]") {
+            None
+        } else {
+            Some(self.expr()?)
+        };
+        Ok(IndexItem::Range(lo, hi))
+    }
+
+    fn args(&mut self) -> Result<Vec<Arg>, Diagnostic> {
+        self.list("(", ")", |p| {
+            let name =
+                if matches!(p.peek(), Tok::Ident(_)) && matches!(p.peek_at(1), Tok::Punct("=")) {
+                    let id = p.ident()?;
+                    p.bump();
+                    Some(id)
+                } else {
+                    None
+                };
+            Ok(Arg {
+                name,
+                value: p.expr()?,
+            })
+        })
+    }
+
+    fn primary(&mut self) -> Result<Expr, Diagnostic> {
+        let span = self.span();
+        let kind = match self.peek().clone() {
+            Tok::Int(v) => ExprKind::Int(v),
+            Tok::Float(v) => ExprKind::Float(v),
+            Tok::Str(s) => ExprKind::Str(s),
+            Tok::Ident(s) if !RESERVED.contains(&s.as_str()) || s == "model" => ExprKind::Name(s),
+            Tok::Punct("(") => {
+                self.bump();
+                let mut e = self.expr()?;
+                self.expect(")")?;
+                e.span = span.to(self.last());
+                return Ok(e);
+            }
+            _ => return self.error("an expression"),
+        };
+        self.bump();
+        Ok(Expr { kind, span })
+    }
+}
+
+fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
+    Expr {
+        span: l.span.to(r.span),
+        kind: ExprKind::Binary(op, Box::new(l), Box::new(r)),
+    }
+}

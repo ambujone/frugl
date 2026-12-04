@@ -1,18 +1,23 @@
 use frugl_autodiff::{Optimizer, build_step};
+use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  frugl check FILE.fgir        parse and validate a graph, print a summary
+  frugl check FILE             check a .frugl program or a .fgir graph,
+                               print a summary
+  frugl lower FILE.frugl [--step]
+                               print the forward graph of a .frugl program
+                               as .fgir, or with --step its optimizer step
   frugl print FILE.fgir        print the graph in canonical form
   frugl grad FILE.fgir [options]
                                derive the training step (backward pass and
                                optimizer update) and print it
-  frugl run FILE.fgir [options]
-                               run one step in the interpreter, print outputs
-                               and updated values
+  frugl run FILE [options]     run one step of a graph, or of a program's
+                               forward graph, in the interpreter, print
+                               outputs and updated values
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -42,11 +47,55 @@ fn run(args: &[String]) -> Result<(), String> {
             return Err("missing command or file".into());
         }
     };
+    let source = || std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    let compile = || -> Result<Module, String> {
+        let src = source()?;
+        frugl_front::compile(&src).map_err(|errs| {
+            eprint!("{}", frugl_front::render_all(&errs, path, &src));
+            let s = if errs.len() == 1 { "" } else { "s" };
+            format!("could not compile `{path}` ({} error{s})", errs.len())
+        })
+    };
+    let frugl = path.ends_with(".frugl");
     let load = || -> Result<Graph, String> {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        text::parse(&src).map_err(|e| format!("{path}:{e}"))
+        if frugl {
+            return Ok(compile()?.graph);
+        }
+        text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
     };
     match cmd {
+        "check" if frugl => {
+            let m = compile()?;
+            let g = &m.graph;
+            let elems: usize = g.params.iter().map(|p| p.ty.elems()).sum();
+            match (&m.train, &m.step) {
+                (Some(t), step) => println!(
+                    "{path}: ok: train `{}`: {} params ({elems} values), loss {}, {} nodes, optimizer {}",
+                    t.name,
+                    g.params.len(),
+                    g.ty(g.output("loss").unwrap()),
+                    g.nodes.len(),
+                    step.as_ref().map_or("none", |s| &s.optimizer)
+                ),
+                (None, _) => println!("{path}: ok: no train block"),
+            }
+            Ok(())
+        }
+        "lower" => {
+            let m = compile()?;
+            if m.train.is_none() {
+                return Err(format!("`{path}` has no train block to lower"));
+            }
+            match args[2..].iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                [] => print!("{}", text::print(&m.graph)),
+                ["--step"] => match &m.step {
+                    Some(s) => print!("{}", text::print(&s.graph)),
+                    None => return Err(format!("`{path}` selects no optimizer")),
+                },
+                _ => return Err("lower takes only --step".into()),
+            }
+            Ok(())
+        }
         "check" => {
             let g = load()?;
             println!(

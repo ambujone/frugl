@@ -15,6 +15,15 @@ name = "frugl-cli"
 version = "0.0.0"
 dependencies = [
  "frugl-autodiff",
+ "frugl-front",
+ "frugl-interp",
+ "frugl-ir",
+]
+
+[[package]]
+name = "frugl-front"
+version = "0.0.0"
+dependencies = [
  "frugl-interp",
  "frugl-ir",
 ]

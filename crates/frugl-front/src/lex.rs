@@ -1,0 +1,152 @@
+//! Tokens of `.frugl` source.
+//!
+//! Keywords are lexed as identifiers and recognised by the parser, so words
+//! like `model` or `step` keep working as names where the grammar allows.
+//! `//` starts a comment that runs to the end of the line.
+
+use crate::diag::{Diagnostic, Span};
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Tok {
+    Ident(String),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Punct(&'static str),
+    Eof,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+}
+
+/// Punctuation, longest first so that `**` wins over `*`.
+const PUNCT: [&str; 25] = [
+    "**", "..", "->", "==", "!=", "<=", ">=", "(", ")", "[", "]", "{", "}", ",", ";", ":", ".",
+    "=", "+", "-", "*", "/", "@", "<", ">",
+];
+
+pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
+    let b = src.as_bytes();
+    let mut toks = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if src[i..].starts_with("//") {
+            i = src[i..].find('\n').map_or(b.len(), |n| i + n);
+            continue;
+        }
+        let start = i;
+        let tok = if c.is_ascii_alphabetic() || c == b'_' {
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            Tok::Ident(src[start..i].to_string())
+        } else if c.is_ascii_digit() {
+            number(src, &mut i)?
+        } else if c == b'"' {
+            string(src, &mut i)?
+        } else if let Some(p) = PUNCT.iter().find(|p| src[i..].starts_with(**p)) {
+            i += p.len();
+            Tok::Punct(p)
+        } else {
+            let ch = src[i..].chars().next().unwrap();
+            return Err(Diagnostic::new(
+                Span::new(i, i + ch.len_utf8()),
+                format!("unexpected character `{ch}`"),
+            ));
+        };
+        toks.push(Token {
+            tok,
+            span: Span::new(start, i),
+        });
+    }
+    toks.push(Token {
+        tok: Tok::Eof,
+        span: Span::new(b.len(), b.len()),
+    });
+    Ok(toks)
+}
+
+/// An integer, or a float if a fraction or exponent follows. A `.` is only
+/// part of the number when a digit follows it, so `0..L` is a range.
+fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
+    let b = src.as_bytes();
+    let start = *i;
+    let digits = |i: &mut usize| {
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+    };
+    digits(i);
+    let mut float = false;
+    if *i + 1 < b.len() && b[*i] == b'.' && b[*i + 1].is_ascii_digit() {
+        *i += 1;
+        digits(i);
+        float = true;
+    }
+    if *i < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
+        let mut j = *i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        if j < b.len() && b[j].is_ascii_digit() {
+            *i = j;
+            digits(i);
+            float = true;
+        }
+    }
+    if *i < b.len() && (b[*i].is_ascii_alphabetic() || b[*i] == b'_') {
+        return Err(Diagnostic::new(
+            Span::new(start, *i + 1),
+            format!("invalid number `{}`", &src[start..=*i]),
+        ));
+    }
+    let text = &src[start..*i];
+    let span = Span::new(start, *i);
+    if float {
+        Ok(Tok::Float(text.parse().unwrap()))
+    } else {
+        text.parse()
+            .map(Tok::Int)
+            .map_err(|_| Diagnostic::new(span, format!("integer `{text}` is too large")))
+    }
+}
+
+fn string(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
+    let start = *i;
+    let mut s = String::new();
+    let mut chars = src[start + 1..].char_indices();
+    while let Some((k, c)) = chars.next() {
+        match c {
+            '"' => {
+                *i = start + 1 + k + 1;
+                return Ok(Tok::Str(s));
+            }
+            '\\' => match chars.next() {
+                Some((_, e @ ('"' | '\\'))) => s.push(e),
+                Some((_, 'n')) => s.push('\n'),
+                Some((j, e)) => {
+                    let at = start + 1 + j;
+                    return Err(Diagnostic::new(
+                        Span::new(at - 1, at + e.len_utf8()),
+                        format!("unknown escape `\\{e}`"),
+                    ));
+                }
+                None => break,
+            },
+            '\n' => break,
+            c => s.push(c),
+        }
+    }
+    Err(Diagnostic::new(
+        Span::new(start, start + 1),
+        "unterminated string",
+    ))
+}

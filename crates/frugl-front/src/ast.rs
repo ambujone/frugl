@@ -1,0 +1,290 @@
+//! Syntax tree of a `.frugl` program. Every node keeps its source span.
+
+use crate::diag::Span;
+use frugl_ir::DType;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Program {
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Item {
+    Const(ConstDecl),
+    Model(ModelDecl),
+    Fn(FnDecl),
+    Optimizer(OptDecl),
+    Train(TrainDecl),
+}
+
+impl Item {
+    pub fn name(&self) -> &Ident {
+        match self {
+            Item::Const(c) => &c.name,
+            Item::Model(m) => &m.name,
+            Item::Fn(f) => &f.name,
+            Item::Optimizer(o) => &o.name,
+            Item::Train(t) => &t.name,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+/// `const C = 768;`
+#[derive(Clone, PartialEq, Debug)]
+pub struct ConstDecl {
+    pub name: Ident,
+    pub value: Expr,
+}
+
+/// `model GPT2 { param wte: f32[Vp, C] = normal(0.02); ... }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct ModelDecl {
+    pub name: Ident,
+    pub params: Vec<ParamDecl>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct ParamDecl {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    /// `zeros`, `ones` or `normal(std)`.
+    pub init: Expr,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct TypeExpr {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum TypeKind {
+    /// `f32[..N, D]`. A bare dtype such as `f32` is a scalar.
+    Tensor { dtype: DType, dims: Vec<Dim> },
+    /// A model type such as `GPT2`.
+    Named(Ident),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Dim {
+    /// `..N`: any number of leading dims, bound to the shape variable `N`.
+    Pack(Ident),
+    Expr(Expr),
+}
+
+/// A shape variable of a function: `I` or the pack `..N`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Generic {
+    pub name: Ident,
+    pub pack: bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct FnParam {
+    pub name: Ident,
+    pub ty: TypeExpr,
+}
+
+/// `fn linear[..N, I, O](x: f32[..N, I], ...) -> f32[..N, O] { ... }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct FnDecl {
+    pub name: Ident,
+    pub generics: Vec<Generic>,
+    pub params: Vec<FnParam>,
+    pub ret: Option<TypeExpr>,
+    pub body: Block,
+}
+
+/// `optimizer AdamW(lr: f32, b1: f32 = 0.9) { state m = zeros; step(p, g, t) { ... } }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct OptDecl {
+    pub name: Ident,
+    pub params: Vec<OptParam>,
+    pub states: Vec<StateDecl>,
+    /// The `step` keyword, for diagnostics.
+    pub step_span: Span,
+    /// `step(p, g, t)`: the parameter, its gradient and the step number.
+    pub step_params: Vec<Ident>,
+    pub body: Block,
+}
+
+/// A hyperparameter. One without a default is a runtime scalar.
+#[derive(Clone, PartialEq, Debug)]
+pub struct OptParam {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub default: Option<Expr>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct StateDecl {
+    pub name: Ident,
+    pub init: Expr,
+}
+
+/// `train NAME { model ...; data ...; loss ...; ... }`
+#[derive(Clone, PartialEq, Debug)]
+pub struct TrainDecl {
+    pub name: Ident,
+    pub clauses: Vec<Clause>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Clause {
+    pub kind: ClauseKind,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ClauseKind {
+    /// `model GPT2 from "gpt2_124M.bin";`
+    Model { name: Ident, from: Option<String> },
+    /// `data train = tokens("a.bin", B, T), val = tokens("b.bin", B, T);`
+    Data(Vec<(Ident, Expr)>),
+    /// `loss mean(...);`
+    Loss(Expr),
+    /// `optimizer AdamW(lr = 1e-4);`
+    Optimizer { name: Ident, args: Vec<Arg> },
+    /// `steps 40;`
+    Steps(Expr),
+    /// `eval every 10 on val batches 5;`
+    Eval {
+        every: Expr,
+        on: Ident,
+        batches: Expr,
+    },
+    /// `budget none;` or `budget 1 GiB;`
+    Budget(Option<(Expr, Ident)>),
+    /// `allow store bf16 for activations, store int8 for optimizer;`
+    Allow(Vec<AllowItem>),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct AllowItem {
+    pub dtype: Ident,
+    pub class: Ident,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum StmtKind {
+    /// `let x = e;` or, with `mutable`, `var x = e;`.
+    Let {
+        name: Ident,
+        mutable: bool,
+        value: Expr,
+    },
+    Assign {
+        name: Ident,
+        value: Expr,
+    },
+    Return(Expr),
+    /// `for l in 0..L { ... }`, unrolled at compile time.
+    For {
+        var: Ident,
+        lo: Expr,
+        hi: Expr,
+        body: Block,
+    },
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    /// `**`
+    Pow,
+    /// `@`
+    MatMul,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Pow => "**",
+            BinOp::MatMul => "@",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+        }
+    }
+
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Name(String),
+    Neg(Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `x as bf16`
+    Cast(Box<Expr>, DType),
+    /// `f(a, b, classes = V)`
+    Call(Ident, Vec<Arg>),
+    /// `x.f(a)`, the same as `f(x, a)`.
+    Method(Box<Expr>, Ident, Vec<Arg>),
+    /// `m.wte`, `batch.idx` or `x.T`.
+    Field(Box<Expr>, Ident),
+    /// `x[l]`, `x[:, 0:C]` or `table[idx]`.
+    Index(Box<Expr>, Vec<IndexItem>),
+}
+
+/// A call argument, optionally named: `classes = V`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Arg {
+    pub name: Option<Ident>,
+    pub value: Expr,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum IndexItem {
+    Expr(Expr),
+    /// `lo:hi`, either bound optional.
+    Range(Option<Expr>, Option<Expr>),
+}

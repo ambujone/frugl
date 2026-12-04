@@ -12,10 +12,10 @@ the program with an itemised report.
 
 ## Status
 
-Pre-alpha. The intermediate representation, a reference interpreter and
-reverse-mode autodiff exist today. There is no language front end, fusion,
-memory planner or C backend yet, so a step graph can only run in the
-interpreter.
+Pre-alpha. The language front end, the intermediate representation, a
+reference interpreter and reverse-mode autodiff exist today. There is no
+fusion, memory planner or C backend yet, so a training step can only run in
+the interpreter.
 
 What works:
 
@@ -24,11 +24,17 @@ What works:
   text format, which prints and parses back to an identical graph.
 - `frugl-interp`: an interpreter that runs any valid graph in f32 or f64, and
   a central-difference gradient checker.
+- `frugl-front`: the front end for `.frugl` programs. It checks names,
+  shapes and dtypes, and lowers a program's loss to a forward graph by
+  monomorphising and inlining every call and unrolling static loops.
+  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW, and
+  `examples/tiny/tiny.frugl` the same model at toy size.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
   forward op, each checked against central differences), param split for
   stacked per-layer params, and SGD or AdamW step assembly.
-- `frugl`: a command-line tool that checks, prints and runs `.fgir` files, and
-  derives a training step from a forward graph with `frugl grad`.
+- `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
+  `.fgir`, checks, prints and runs `.fgir` files, and derives a training step
+  from a forward graph with `frugl grad`.
 
 ## Quickstart
 
@@ -37,6 +43,8 @@ Requires a Rust toolchain (edition 2024). There are no other dependencies.
 ```
 cargo build --release
 ./target/release/frugl check examples/mlp.fgir
+./target/release/frugl check examples/gpt2-124m/gpt2.frugl
+./target/release/frugl lower examples/tiny/tiny.frugl
 ./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
 ./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
 cargo test
@@ -84,7 +92,8 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
 1. Baseline: time llm.c's `train_gpt2` (GPT-2 124M, CPU) on an idle Apple M4.
    This is the speed reference for the generated C.
 2. Kernel IR: fused loop nests and GEMM calls over flat buffers.
-3. Front end for the `.frugl` language, producing Graph IR.
+3. Front end for the `.frugl` language, producing Graph IR (forward pass
+   done).
 4. Reverse-mode autodiff on Graph IR, checked with the gradient checker.
 5. Fusion and a first C backend, checked against llm.c's GPT-2 reference
    numbers.

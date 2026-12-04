@@ -1,0 +1,572 @@
+//! Whole-program checks and the driver behind [`crate::compile`].
+//!
+//! Before lowering, every item is checked without shapes: duplicate
+//! definitions, unknown names and functions, the placement of `return`,
+//! and the rules for shape variables in signatures. These checks cover
+//! generic functions that no call instantiates. Shape and dtype checks then
+//! happen while lowering: every non-generic function is lowered on its own,
+//! every optimizer once, and the `train` block builds the forward graph.
+
+use crate::ast::*;
+use crate::diag::{Diagnostic, Span};
+use crate::lower::{Ctx, Lowerer, Model, Val};
+use crate::num::math_fn;
+use crate::train::{self, Module};
+use frugl_ir::{Init, Phase};
+use std::collections::{HashMap, HashSet};
+
+/// Builtin functions. User items may not reuse these names.
+const BUILTINS: [&str; 12] = [
+    "sum",
+    "mean",
+    "max",
+    "softmax",
+    "causal_mask",
+    "cross_entropy",
+    "where",
+    "reshape",
+    "permute",
+    "normal",
+    "zeros",
+    "ones",
+];
+
+fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name) || math_fn(name).is_some() || name == "tokens"
+}
+
+/// Compiles a parsed program.
+pub fn compile(src: &str, prog: &Program) -> Result<Module, Vec<Diagnostic>> {
+    let mut errs = Vec::new();
+    let cx = match tables(src, prog, &mut errs) {
+        Ok(cx) => cx,
+        Err(d) => {
+            errs.push(d);
+            return Err(errs);
+        }
+    };
+    for item in &prog.items {
+        match item {
+            Item::Fn(f) => check_fn(&cx, f, &mut errs),
+            Item::Optimizer(o) => check_optimizer(&cx, o, &mut errs),
+            Item::Train(t) => {
+                let names = ["model", "batch"].map(String::from).to_vec();
+                for c in &t.clauses {
+                    if let ClauseKind::Loss(e) = &c.kind {
+                        Resolver::new(&cx, names.clone(), Vec::new()).expr(e, &mut errs);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let trains: Vec<&TrainDecl> = prog
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Train(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    if let Some(t) = trains.get(1) {
+        errs.push(Diagnostic::new(
+            t.name.span,
+            "only one `train` block is supported",
+        ));
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+
+    // Lowering: standalone functions and optimizers first, for errors in
+    // code the train block does not reach.
+    let push = |errs: &mut Vec<Diagnostic>, d: Diagnostic| {
+        if !errs
+            .iter()
+            .any(|e| e.span == d.span && e.message == d.message)
+        {
+            errs.push(d);
+        }
+    };
+    for item in &prog.items {
+        let r = match item {
+            Item::Fn(f) if f.generics.is_empty() => lower_fn(&cx, f),
+            Item::Optimizer(o) => train::lower_step(&cx, o, None).map(|_| ()),
+            _ => Ok(()),
+        };
+        if let Err(d) = r {
+            push(&mut errs, d);
+        }
+    }
+    let module = match trains.first() {
+        Some(t) => match train::lower_train(&cx, t) {
+            Ok(m) => Some(m),
+            Err(d) => {
+                push(&mut errs, d);
+                None
+            }
+        },
+        None => None,
+    };
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    Ok(module.unwrap_or_default())
+}
+
+/// Lowers a non-generic function on its own, with its tensor parameters as
+/// graph inputs.
+fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<(), Diagnostic> {
+    let mut lw = Lowerer::new(cx, "fwd", Phase::Forward);
+    let mut args = Vec::new();
+    for p in &f.params {
+        let v = match &p.ty.kind {
+            TypeKind::Named(m) => {
+                let i = cx
+                    .models
+                    .iter()
+                    .position(|x| x.decl.name.name == m.name)
+                    .unwrap();
+                lw.declare_model(i)?;
+                Val::Model(i)
+            }
+            TypeKind::Tensor { .. } => {
+                let ty = lw.eval_type(&p.ty, &HashMap::new())?;
+                Val::Tensor(lw.input(&p.name.name, ty, p.name.span)?)
+            }
+        };
+        args.push((v, p.name.span));
+    }
+    lw.check_fn(f, args)
+}
+
+/// Collects items, evaluates constants and model params.
+fn tables<'a>(
+    src: &'a str,
+    prog: &'a Program,
+    errs: &mut Vec<Diagnostic>,
+) -> Result<Ctx<'a>, Diagnostic> {
+    let mut seen: HashMap<&str, Span> = HashMap::new();
+    let mut cx = Ctx {
+        src,
+        consts: HashMap::new(),
+        fns: HashMap::new(),
+        models: Vec::new(),
+        opts: HashMap::new(),
+    };
+    for item in &prog.items {
+        let id = item.name();
+        if let Some(first) = seen.insert(&id.name, id.span) {
+            errs.push(
+                Diagnostic::new(id.span, format!("`{}` is defined twice", id.name))
+                    .with_note(Some(first), "first defined here"),
+            );
+        }
+        if !matches!(item, Item::Train(_) | Item::Model(_) | Item::Optimizer(_))
+            && is_builtin(&id.name)
+        {
+            errs.push(Diagnostic::new(
+                id.span,
+                format!("`{}` is the name of a builtin function", id.name),
+            ));
+        }
+        match item {
+            Item::Fn(f) => {
+                cx.fns.insert(&f.name.name, f);
+            }
+            Item::Optimizer(o) => {
+                cx.opts.insert(&o.name.name, o);
+            }
+            _ => {}
+        }
+    }
+    for item in &prog.items {
+        if let Item::Const(c) = item {
+            let v = Lowerer::new(&cx, "const", Phase::Forward).num(&c.value)?;
+            cx.consts.insert(&c.name.name, v);
+        }
+    }
+    for item in &prog.items {
+        let Item::Model(m) = item else { continue };
+        let mut names = HashSet::new();
+        let mut params = Vec::new();
+        for p in &m.params {
+            if !names.insert(&p.name.name) {
+                return Err(Diagnostic::new(
+                    p.name.span,
+                    format!(
+                        "model `{}` has two params named `{}`",
+                        m.name.name, p.name.name
+                    ),
+                ));
+            }
+            let mut lw = Lowerer::new(&cx, "const", Phase::Forward);
+            if let TypeKind::Tensor { dims, .. } = &p.ty.kind
+                && let Some(Dim::Pack(n)) = dims.iter().find(|d| matches!(d, Dim::Pack(_)))
+            {
+                return Err(Diagnostic::new(
+                    n.span,
+                    "`..` packs are only allowed in function signatures",
+                ));
+            }
+            let ty = lw.eval_type(&p.ty, &HashMap::new())?;
+            params.push((ty, init(&mut lw, &p.init)?));
+        }
+        cx.models.push(Model { decl: m, params });
+    }
+    Ok(cx)
+}
+
+/// Evaluates an initializer: `zeros`, `ones` or `normal(std)`.
+pub(crate) fn init(lw: &mut Lowerer, e: &Expr) -> Result<Init, Diagnostic> {
+    match &e.kind {
+        ExprKind::Name(n) if n == "zeros" => Ok(Init::Zeros),
+        ExprKind::Name(n) if n == "ones" => Ok(Init::Ones),
+        ExprKind::Call(f, args)
+            if f.name == "normal" && args.len() == 1 && args[0].name.is_none() =>
+        {
+            let std = lw.num(&args[0].value)?.to_f64();
+            if !(std.is_finite() && std >= 0.0) {
+                return Err(Diagnostic::new(
+                    args[0].value.span,
+                    format!("standard deviation must be finite and not negative, got {std}"),
+                ));
+            }
+            Ok(Init::Normal { std })
+        }
+        _ => Err(Diagnostic::new(
+            e.span,
+            "expected an initializer: `zeros`, `ones` or `normal(std)`",
+        )),
+    }
+}
+
+/// Checks a function signature's shape variables and resolves its body.
+///
+/// Shape variables are bound left to right from the parameter types. The
+/// first occurrence of a variable must be a whole dim, as in `[I]`. Later
+/// occurrences, including inside expressions like `3*I`, are checked
+/// against the bound value. A pack `..N` must be the first dim.
+fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
+    let generic = |n: &str| f.generics.iter().find(|g| g.name.name == n);
+    let mut names = HashSet::new();
+    let mut packs = Vec::new();
+    for g in &f.generics {
+        if !names.insert(&g.name.name) {
+            errs.push(Diagnostic::new(
+                g.name.span,
+                format!("shape variable `{}` is declared twice", g.name.name),
+            ));
+        }
+        if g.pack {
+            packs.push(g.name.name.clone());
+            if packs.len() == 2 {
+                errs.push(Diagnostic::new(
+                    g.name.span,
+                    "a function may have only one `..` pack",
+                ));
+            }
+        }
+    }
+    let mut bound: HashSet<String> = HashSet::new();
+    let check_dims = |ty: &TypeExpr,
+                      is_ret: bool,
+                      bound: &mut HashSet<String>,
+                      errs: &mut Vec<Diagnostic>| {
+        let dims = match &ty.kind {
+            TypeKind::Tensor { dims, .. } => dims,
+            TypeKind::Named(m) => {
+                if is_ret || !cx.models.iter().any(|x| x.decl.name.name == m.name) {
+                    errs.push(Diagnostic::new(
+                        m.span,
+                        format!("unknown type `{}`", m.name),
+                    ));
+                }
+                return;
+            }
+        };
+        for (k, d) in dims.iter().enumerate() {
+            match d {
+                Dim::Pack(n) => {
+                    match generic(&n.name) {
+                        Some(g) if g.pack => {}
+                        Some(_) => errs.push(Diagnostic::new(
+                            n.span,
+                            format!("`{0}` is not a pack, declare it as `..{0}`", n.name),
+                        )),
+                        None => errs.push(Diagnostic::new(
+                            n.span,
+                            format!("unknown shape pack `..{}`", n.name),
+                        )),
+                    }
+                    if k != 0 {
+                        errs.push(Diagnostic::new(n.span, "a `..` pack must be the first dim"));
+                    }
+                    if !is_ret {
+                        bound.insert(n.name.clone());
+                    }
+                }
+                Dim::Expr(e) => {
+                    if let ExprKind::Name(v) = &e.kind
+                        && generic(v).is_some_and(|g| !g.pack)
+                        && !is_ret
+                    {
+                        bound.insert(v.clone());
+                        continue;
+                    }
+                    let mut used = Vec::new();
+                    names_in(e, &mut used);
+                    for (v, sp) in used {
+                        match generic(v) {
+                            Some(g) if g.pack => errs.push(Diagnostic::new(
+                                sp,
+                                format!("`{v}` is a pack, write `..{v}` as the first dim"),
+                            )),
+                            Some(_) if !bound.contains(v) => errs.push(Diagnostic::new(
+                                sp,
+                                format!(
+                                    "shape variable `{v}` must first appear alone, as in `[{v}]`, before it is used in `{}`",
+                                    cx.text(e.span)
+                                ),
+                            )),
+                            Some(_) => {}
+                            None if cx.consts.contains_key(v) => {}
+                            None => errs.push(Diagnostic::new(sp, format!("unknown name `{v}`"))),
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let mut params = HashSet::new();
+    for p in &f.params {
+        if !params.insert(&p.name.name) || generic(&p.name.name).is_some() {
+            errs.push(Diagnostic::new(
+                p.name.span,
+                format!("`{}` is declared twice", p.name.name),
+            ));
+        }
+        check_dims(&p.ty, false, &mut bound, errs);
+    }
+    for g in &f.generics {
+        if !bound.contains(g.name.name.as_str()) {
+            errs.push(Diagnostic::new(
+                g.name.span,
+                format!(
+                    "shape variable `{}` is not bound by any parameter",
+                    g.name.name
+                ),
+            ));
+        }
+    }
+    if let Some(r) = &f.ret {
+        check_dims(r, true, &mut bound, errs);
+    }
+    let mut scope: Vec<String> = f
+        .generics
+        .iter()
+        .filter(|g| !g.pack)
+        .map(|g| g.name.name.clone())
+        .collect();
+    scope.extend(f.params.iter().map(|p| p.name.name.clone()));
+    let mut r = Resolver::new(cx, scope, packs);
+    r.block(&f.body.stmts, errs);
+    match f.body.stmts.last() {
+        Some(Stmt {
+            kind: StmtKind::Return(_),
+            ..
+        }) => {}
+        _ => errs.push(Diagnostic::new(
+            f.name.span,
+            format!("`{}` must end with `return`", f.name.name),
+        )),
+    }
+    let body = &f.body.stmts;
+    returns(&body[..body.len().saturating_sub(1)], errs);
+}
+
+/// Reports every `return` in `stmts`, including nested loop bodies.
+fn returns(stmts: &[Stmt], errs: &mut Vec<Diagnostic>) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Return(_) => errs.push(Diagnostic::new(
+                s.span,
+                "`return` is only allowed as the last statement of a function",
+            )),
+            StmtKind::For { body, .. } => returns(&body.stmts, errs),
+            _ => {}
+        }
+    }
+}
+
+fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
+    let mut names = HashSet::new();
+    let decls = o
+        .params
+        .iter()
+        .map(|p| &p.name)
+        .chain(o.states.iter().map(|s| &s.name))
+        .chain(&o.step_params);
+    for id in decls {
+        if !names.insert(&id.name) {
+            errs.push(Diagnostic::new(
+                id.span,
+                format!(
+                    "`{}` is declared twice in optimizer `{}`",
+                    id.name, o.name.name
+                ),
+            ));
+        }
+    }
+    for p in &o.params {
+        if !matches!(&p.ty.kind, TypeKind::Tensor { dtype: frugl_ir::DType::F32, dims } if dims.is_empty())
+        {
+            errs.push(Diagnostic::new(
+                p.ty.span,
+                "optimizer parameters must have type `f32`",
+            ));
+        }
+        if let Some(d) = &p.default {
+            Resolver::new(cx, Vec::new(), Vec::new()).expr(d, errs);
+        }
+    }
+    if o.step_params.len() != 3 {
+        errs.push(Diagnostic::new(
+            o.step_span,
+            "`step` takes the parameter, its gradient and the step number, as in `step(p, g, t)`",
+        ));
+    }
+    let scope = names.into_iter().cloned().collect();
+    Resolver::new(cx, scope, Vec::new()).block(&o.body.stmts, errs);
+    returns(&o.body.stmts, errs);
+}
+
+/// Names in `e`, with their spans, in source order.
+fn names_in<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
+    match &e.kind {
+        ExprKind::Name(n) => out.push((n, e.span)),
+        ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => names_in(x, out),
+        ExprKind::Binary(_, l, r) => {
+            names_in(l, out);
+            names_in(r, out);
+        }
+        ExprKind::Call(_, args) => args.iter().for_each(|a| names_in(&a.value, out)),
+        ExprKind::Method(x, _, args) => {
+            names_in(x, out);
+            args.iter().for_each(|a| names_in(&a.value, out));
+        }
+        ExprKind::Index(x, items) => {
+            names_in(x, out);
+            for i in items {
+                match i {
+                    IndexItem::Expr(e) => names_in(e, out),
+                    IndexItem::Range(a, b) => a.iter().chain(b).for_each(|e| names_in(e, out)),
+                }
+            }
+        }
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) => {}
+    }
+}
+
+/// Checks that every name and function in a body is defined.
+struct Resolver<'c, 'a> {
+    cx: &'c Ctx<'a>,
+    scope: Vec<String>,
+    packs: Vec<String>,
+}
+
+impl<'c, 'a> Resolver<'c, 'a> {
+    fn new(cx: &'c Ctx<'a>, scope: Vec<String>, packs: Vec<String>) -> Self {
+        Resolver { cx, scope, packs }
+    }
+
+    fn block(&mut self, stmts: &[Stmt], errs: &mut Vec<Diagnostic>) {
+        let mark = self.scope.len();
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Let { name, value, .. } => {
+                    self.expr(value, errs);
+                    self.scope.push(name.name.clone());
+                }
+                StmtKind::Assign { name, value } => {
+                    self.expr(value, errs);
+                    self.name(&name.name, name.span, errs);
+                }
+                StmtKind::Return(e) => self.expr(e, errs),
+                StmtKind::For { var, lo, hi, body } => {
+                    self.expr(lo, errs);
+                    self.expr(hi, errs);
+                    self.scope.push(var.name.clone());
+                    self.block(&body.stmts, errs);
+                    self.scope.pop();
+                }
+            }
+        }
+        self.scope.truncate(mark);
+    }
+
+    fn name(&self, n: &str, span: Span, errs: &mut Vec<Diagnostic>) {
+        if self.scope.iter().any(|s| s == n) || self.cx.consts.contains_key(n) {
+            return;
+        }
+        let msg = if self.packs.iter().any(|p| p == n) {
+            format!("`{n}` is a shape pack, not a value")
+        } else if self.cx.fns.contains_key(n) || is_builtin(n) {
+            format!("`{n}` is a function, not a value")
+        } else {
+            format!("unknown name `{n}`")
+        };
+        errs.push(Diagnostic::new(span, msg));
+    }
+
+    fn callee(&self, f: &Ident, errs: &mut Vec<Diagnostic>) {
+        if !self.cx.fns.contains_key(f.name.as_str()) && !is_builtin(&f.name) {
+            errs.push(Diagnostic::new(
+                f.span,
+                format!("unknown function `{}`", f.name),
+            ));
+        }
+    }
+
+    fn args(&mut self, f: &Ident, args: &[Arg], errs: &mut Vec<Diagnostic>) {
+        let reduce = matches!(f.name.as_str(), "sum" | "mean" | "max");
+        for (i, a) in args.iter().enumerate() {
+            let flag = matches!(&a.value.kind, ExprKind::Name(k) if k == "keep");
+            if !(reduce && flag && i + 1 == args.len()) {
+                self.expr(&a.value, errs);
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, errs: &mut Vec<Diagnostic>) {
+        match &e.kind {
+            ExprKind::Name(n) => self.name(n, e.span, errs),
+            ExprKind::Neg(x) | ExprKind::Cast(x, _) | ExprKind::Field(x, _) => self.expr(x, errs),
+            ExprKind::Binary(_, l, r) => {
+                self.expr(l, errs);
+                self.expr(r, errs);
+            }
+            ExprKind::Call(f, args) => {
+                self.callee(f, errs);
+                self.args(f, args, errs);
+            }
+            ExprKind::Method(x, f, args) => {
+                self.expr(x, errs);
+                self.callee(f, errs);
+                self.args(f, args, errs);
+            }
+            ExprKind::Index(x, items) => {
+                self.expr(x, errs);
+                for i in items {
+                    match i {
+                        IndexItem::Expr(e) => self.expr(e, errs),
+                        IndexItem::Range(a, b) => {
+                            a.iter().chain(b).for_each(|e| self.expr(e, errs))
+                        }
+                    }
+                }
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) => {}
+        }
+    }
+}

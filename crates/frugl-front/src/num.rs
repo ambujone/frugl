@@ -1,0 +1,117 @@
+//! Compile-time numbers: constants, shape dims, loop bounds and literals
+//! before they meet a tensor.
+
+use crate::ast::BinOp;
+use frugl_ir::UnaryOp;
+use std::fmt;
+
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum Num {
+    Int(i64),
+    Float(f64),
+}
+
+impl Num {
+    /// The value if it is an integer of at least 1.
+    pub fn positive_int(self) -> Option<u64> {
+        match self {
+            Num::Int(v) if v >= 1 => Some(v as u64),
+            _ => None,
+        }
+    }
+
+    pub fn to_f64(self) -> f64 {
+        match self {
+            Num::Int(v) => v as f64,
+            Num::Float(v) => v,
+        }
+    }
+}
+
+impl fmt::Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Num::Int(v) => write!(f, "{v}"),
+            Num::Float(v) => write!(f, "{v:?}"),
+        }
+    }
+}
+
+/// Elementwise math builtins, which apply to numbers and float tensors.
+pub fn math_fn(name: &str) -> Option<UnaryOp> {
+    Some(match name {
+        "exp" => UnaryOp::Exp,
+        "log" => UnaryOp::Log,
+        "sqrt" => UnaryOp::Sqrt,
+        "rsqrt" => UnaryOp::Rsqrt,
+        "recip" => UnaryOp::Recip,
+        "tanh" => UnaryOp::Tanh,
+        "abs" => UnaryOp::Abs,
+        "sin" => UnaryOp::Sin,
+        "cos" => UnaryOp::Cos,
+        _ => return None,
+    })
+}
+
+pub fn fold_unary(op: UnaryOp, x: Num) -> Num {
+    let v = x.to_f64();
+    match (op, x) {
+        (UnaryOp::Neg, Num::Int(i)) if i != i64::MIN => Num::Int(-i),
+        (UnaryOp::Abs, Num::Int(i)) if i != i64::MIN => Num::Int(i.abs()),
+        _ => Num::Float(match op {
+            UnaryOp::Neg => -v,
+            UnaryOp::Abs => v.abs(),
+            UnaryOp::Exp => v.exp(),
+            UnaryOp::Log => v.ln(),
+            UnaryOp::Sqrt => v.sqrt(),
+            UnaryOp::Rsqrt => 1.0 / v.sqrt(),
+            UnaryOp::Recip => 1.0 / v,
+            UnaryOp::Tanh => v.tanh(),
+            UnaryOp::Sin => v.sin(),
+            UnaryOp::Cos => v.cos(),
+        }),
+    }
+}
+
+/// Folds `a op b`. Integer arithmetic stays integral and must be exact:
+/// `/` with a remainder is an error. Mixing in a float gives a float.
+/// `lhs` and `rhs` are the operands' source text, used in messages.
+pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Num, String> {
+    use Num::{Float, Int};
+    let overflow = || format!("`{lhs} {} {rhs}` overflows", op.symbol());
+    Ok(match (a, b) {
+        (Int(x), Int(y)) => match op {
+            BinOp::Add => Int(x.checked_add(y).ok_or_else(overflow)?),
+            BinOp::Sub => Int(x.checked_sub(y).ok_or_else(overflow)?),
+            BinOp::Mul => Int(x.checked_mul(y).ok_or_else(overflow)?),
+            BinOp::Div if y == 0 => return Err(format!("`{lhs} / {rhs}` divides by zero")),
+            BinOp::Div if x % y != 0 => {
+                return Err(format!(
+                    "`{lhs} / {rhs}` is not exact: {x} is not a multiple of {y}"
+                ));
+            }
+            BinOp::Div => Int(x / y),
+            BinOp::Pow if y >= 0 => Int(u32::try_from(y)
+                .ok()
+                .and_then(|y| x.checked_pow(y))
+                .ok_or_else(overflow)?),
+            BinOp::Pow => Float((x as f64).powf(y as f64)),
+            _ => return Err(not_numeric(op)),
+        },
+        _ => {
+            let (x, y) = (a.to_f64(), b.to_f64());
+            Float(match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div => x / y,
+                BinOp::Pow => x.powf(y),
+                _ => return Err(not_numeric(op)),
+            })
+        }
+    })
+}
+
+fn not_numeric(op: BinOp) -> String {
+    format!("`{}` needs tensor operands", op.symbol())
+}
