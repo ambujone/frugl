@@ -1,0 +1,291 @@
+//! The order of a training step graph, and recomputation of forward values
+//! in the backward pass.
+
+use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
+
+/// Whether each node belongs to the forward pass: its phase is forward and
+/// so are all its arguments.
+pub(crate) fn forward(g: &Graph) -> Vec<bool> {
+    let mut f = Vec::with_capacity(g.nodes.len());
+    for n in &g.nodes {
+        let v = n.origin.phase == Phase::Forward && n.args.iter().all(|a| f[a.index()]);
+        f.push(v);
+    }
+    f
+}
+
+/// True for ops that only describe a view of their argument, so their
+/// value takes no memory of its own.
+pub(crate) fn is_view(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
+    )
+}
+
+/// True for nodes whose value is given, not computed: leaves and constants.
+pub(crate) fn is_given(op: &Op) -> bool {
+    op.leaf().is_some() || matches!(op, Op::Const(_))
+}
+
+/// The most arithmetic ops a recomputed value may take to be computed
+/// again for each node that reads it.
+const INLINE: usize = 8;
+
+/// Rewrites a training step graph. Returns a graph with the same outputs
+/// and updates, which computes the same values.
+///
+/// Every forward node marked in `recompute` that a later node reads is
+/// computed again, with [`Phase::Recompute`], right before the first node
+/// after the forward pass that needs it. Those nodes then read the copy
+/// instead of the forward value, which no longer has to stay alive until
+/// the backward pass. A copy reads the copies of its own marked arguments,
+/// so a marked chain is recomputed from the unmarked values it starts from.
+/// A marked value made by at most [`INLINE`] arithmetic ops, such as a
+/// bias add or a layernorm's scaling, is copied for each node that reads it
+/// instead, so the scheduler can fuse it into that node and it needs no
+/// memory at all. Ops like `exp` and `tanh` cost much more than arithmetic,
+/// so their values are recomputed once and shared.
+///
+/// Optimizer update nodes move up to just after the last node they depend
+/// on and, for the node that gives a param or state its new value, after
+/// the last other node that reads that param or state. Each gradient can
+/// then be used and freed as soon as it is complete, instead of staying
+/// alive until the end of the backward pass. Nodes that no output or update
+/// needs are dropped.
+pub fn rewrite(g: &Graph, recompute: &[bool]) -> Graph {
+    let fwd = forward(g);
+    let marked: Vec<bool> = (0..g.nodes.len())
+        .map(|i| fwd[i] && recompute.get(i).copied().unwrap_or(false))
+        .collect();
+    // The ops of each value copied for each reader, itself included.
+    let mut ops = vec![0usize; g.nodes.len()];
+    for (i, n) in g.nodes.iter().enumerate() {
+        if marked[i] && is_arithmetic(&n.op) {
+            let n = n.args.iter().fold(1, |s, a| s + ops[a.index()]);
+            ops[i] = if n <= INLINE { n } else { 0 };
+        }
+    }
+    let mut b = Builder {
+        g,
+        nodes: Vec::with_capacity(g.nodes.len()),
+        update: Vec::with_capacity(g.nodes.len()),
+        map: vec![None; g.nodes.len()],
+        copy: vec![None; g.nodes.len()],
+        marked,
+        each: ops.iter().map(|&n| n > 0).collect(),
+    };
+    for i in (0..g.nodes.len()).filter(|&i| fwd[i]) {
+        let n = &g.nodes[i];
+        let args = n.args.iter().map(|a| b.map[a.index()].unwrap()).collect();
+        b.map[i] = Some(b.push(n.clone(), args, false));
+    }
+    for i in (0..g.nodes.len()).filter(|&i| !fwd[i]) {
+        let n = &g.nodes[i];
+        let args = n.args.iter().map(|a| b.value(a.index())).collect();
+        b.map[i] = Some(b.push(n.clone(), args, n.origin.phase == Phase::Update));
+    }
+    let order = b.order();
+    finish(g, b.nodes, &order, |i| b.map[i].unwrap())
+}
+
+/// Elementwise ops that cost about as much as an add.
+fn is_arithmetic(op: &Op) -> bool {
+    matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast) && !is_costly(op)
+}
+
+/// Ops that cost much more than an add per element: matmuls, softmax and
+/// the cross-entropy, and `exp`, `log`, `tanh`, `sin`, `cos` and `pow`.
+pub(crate) fn is_costly(op: &Op) -> bool {
+    match op {
+        Op::Unary(u) => matches!(
+            u,
+            UnaryOp::Exp | UnaryOp::Log | UnaryOp::Tanh | UnaryOp::Sin | UnaryOp::Cos
+        ),
+        Op::Binary(b) => *b == BinaryOp::Pow,
+        Op::MatMul { .. } | Op::Softmax | Op::SoftmaxXent { .. } => true,
+        _ => false,
+    }
+}
+
+struct Builder<'g> {
+    g: &'g Graph,
+    /// Nodes in the order they are made, with arguments that index this
+    /// list.
+    nodes: Vec<Node>,
+    /// Whether each made node is an optimizer update node.
+    update: Vec<bool>,
+    /// The made node of each node of `g`.
+    map: Vec<Option<NodeId>>,
+    /// The shared recomputed copy of each marked forward node of `g`.
+    copy: Vec<Option<NodeId>>,
+    /// Forward nodes of `g` to recompute.
+    marked: Vec<bool>,
+    /// Marked nodes that are copied for each reader.
+    each: Vec<bool>,
+}
+
+impl Builder<'_> {
+    fn push(&mut self, n: Node, args: Vec<NodeId>, update: bool) -> NodeId {
+        self.nodes.push(Node { args, ..n });
+        self.update.push(update);
+        NodeId(self.nodes.len() as u32 - 1)
+    }
+
+    /// The value of node `i` of `g` for a node after the forward pass: the
+    /// forward node, or a recomputed copy if `i` is marked.
+    fn value(&mut self, i: usize) -> NodeId {
+        if !self.marked[i] {
+            return self.map[i].unwrap();
+        }
+        if let Some(c) = self.copy[i] {
+            return c;
+        }
+        let n = &self.g.nodes[i];
+        let args = n.args.iter().map(|a| self.value(a.index())).collect();
+        let mut copy = n.clone();
+        copy.origin.phase = Phase::Recompute;
+        copy.origin.scope = match n.origin.scope.strip_prefix("fwd") {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("recompute{rest}"),
+            _ => format!("recompute/{}", n.origin.scope),
+        };
+        let c = self.push(copy, args, false);
+        if !self.each[i] {
+            self.copy[i] = Some(c);
+        }
+        c
+    }
+
+    /// The final order of the made nodes. Other nodes keep the order they
+    /// were made in. Each update node goes right after the latest node it
+    /// must follow.
+    fn order(&self) -> Vec<usize> {
+        let n = self.nodes.len();
+        // Position of each non-update node, and the param or state each
+        // node reads or views directly.
+        let mut pos = vec![0usize; n];
+        let mut aliases: Vec<Option<Persistent>> = vec![None; n];
+        let mut last_read: Vec<(Persistent, usize)> = Vec::new();
+        let mut k = 0;
+        for (i, node) in self.nodes.iter().enumerate() {
+            aliases[i] = match node.op {
+                Op::Param(p) => Some(Persistent::Param(p)),
+                Op::State(s) => Some(Persistent::State(s)),
+                ref op if is_view(op) => aliases[node.args[0].index()],
+                _ => None,
+            };
+            if self.update[i] {
+                continue;
+            }
+            k += 1;
+            pos[i] = k;
+            for a in &node.args {
+                if let Some(t) = aliases[a.index()] {
+                    match last_read.iter_mut().find(|x| x.0 == t) {
+                        Some(x) => x.1 = k,
+                        None => last_read.push((t, k)),
+                    }
+                }
+            }
+        }
+        let mut target = vec![None; n];
+        for u in &self.g.updates {
+            target[self.map[u.value.index()].unwrap().index()] = Some(u.target);
+        }
+        let mut after: Vec<Vec<usize>> = vec![Vec::new(); k + 1];
+        for (i, node) in self.nodes.iter().enumerate() {
+            if !self.update[i] {
+                continue;
+            }
+            let mut slot = node.args.iter().map(|a| pos[a.index()]).max().unwrap_or(0);
+            if let Some(t) = target[i]
+                && let Some(x) = last_read.iter().find(|x| x.0 == t)
+            {
+                slot = slot.max(x.1);
+            }
+            pos[i] = slot;
+            after[slot].push(i);
+        }
+        let mut order = Vec::with_capacity(n);
+        order.extend(&after[0]);
+        let rest = (0..n).filter(|&i| !self.update[i]);
+        for (k, i) in rest.enumerate() {
+            order.push(i);
+            order.extend(&after[k + 1]);
+        }
+        order
+    }
+}
+
+/// Builds the graph of `nodes` (whose arguments index `nodes`) in `order`,
+/// with `g`'s declarations and with outputs and updates mapped by `map`,
+/// keeping only the nodes they need.
+fn finish(g: &Graph, nodes: Vec<Node>, order: &[usize], map: impl Fn(usize) -> NodeId) -> Graph {
+    let mut live = vec![false; nodes.len()];
+    let mut stack: Vec<usize> = g
+        .outputs
+        .iter()
+        .map(|o| o.node)
+        .chain(g.updates.iter().map(|u| u.value))
+        .map(|v| map(v.index()).index())
+        .collect();
+    while let Some(i) = stack.pop() {
+        if !std::mem::replace(&mut live[i], true) {
+            stack.extend(nodes[i].args.iter().map(|a| a.index()));
+        }
+    }
+    let mut out = Graph {
+        params: g.params.clone(),
+        states: g.states.clone(),
+        inputs: g.inputs.clone(),
+        scalars: g.scalars.clone(),
+        ..Graph::default()
+    };
+    let mut new = vec![None; nodes.len()];
+    let mut nodes: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
+    for &i in order.iter().filter(|&&i| live[i]) {
+        let mut n = nodes[i].take().unwrap();
+        for a in &mut n.args {
+            *a = new[a.index()].expect("arguments come first");
+        }
+        out.nodes.push(n);
+        new[i] = Some(NodeId(out.nodes.len() as u32 - 1));
+    }
+    let at = |v: NodeId| new[map(v.index()).index()].unwrap();
+    for o in &g.outputs {
+        out.add_output(&o.name, at(o.node));
+    }
+    for u in &g.updates {
+        out.add_update(u.target, at(u.value));
+    }
+    out
+}
+
+/// Floating-point operations of node `n` of `g`, by a simple model: a
+/// matmul does 2 per multiply-add, a softmax 5 per element, a reduction one
+/// per element it reads and other elementwise ops, masks and the
+/// cross-entropy ops one per element they write. Leaves, constants, views
+/// and ops that only move data (pad, gather, scatter_add, iota) count 0.
+pub fn node_flops(g: &Graph, n: &Node) -> u64 {
+    let out = n.ty.elems() as u64;
+    let arg = |k: usize| g.ty(n.args[k]).elems() as u64;
+    match &n.op {
+        Op::MatMul { ta, .. } => {
+            let a = g.ty(n.args[0]);
+            let r = a.rank();
+            let k = if *ta { a.shape[r - 2] } else { a.shape[r - 1] };
+            2 * out * k as u64
+        }
+        Op::Softmax | Op::SoftmaxBwd => 5 * out,
+        Op::Reduce { .. } => arg(0),
+        Op::SoftmaxXent { .. } => 5 * arg(0),
+        Op::SoftmaxXentBwd { .. } => 5 * out,
+        Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast | Op::CausalMask { .. } => out,
+        _ => 0,
+    }
+}
+
+/// The floating-point operations of a whole step, by [`node_flops`].
+pub fn flops(g: &Graph) -> u64 {
+    g.nodes.iter().map(|n| node_flops(g, n)).sum()
+}
