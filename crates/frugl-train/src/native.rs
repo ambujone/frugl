@@ -310,6 +310,7 @@ fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
         .map(|c| match dtype {
             DType::F32 => f32::from_ne_bytes(c.try_into().unwrap()),
             DType::I32 => i32::from_ne_bytes(c.try_into().unwrap()) as f32,
+            DType::I8 => c[0] as i8 as f32,
             _ => c[0] as f32,
         })
         .collect()
@@ -457,10 +458,11 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Sets persistent tensor `i` of program `p` to `vals`.
+    /// Sets persistent tensor `i` of program `p`, stored as f32 or i8, to
+    /// `vals`.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
         let b = p.buffer(p.persistent[i]);
-        if b.dtype != DType::F32 || b.elems != vals.len() {
+        if !matches!(b.dtype, DType::F32 | DType::I8) || b.elems != vals.len() {
             return Err(format!(
                 "internal error: `{}` is {} x {} in the C step, {} values given",
                 b.name,
@@ -469,8 +471,12 @@ impl<'a> Model<'a> {
                 vals.len()
             ));
         }
-        for (d, v) in self.persistent(i).chunks_mut(4).zip(vals) {
-            d.copy_from_slice(&v.to_ne_bytes());
+        let size = b.dtype.size();
+        for (d, &v) in self.persistent(i).chunks_mut(size).zip(vals) {
+            match size {
+                4 => d.copy_from_slice(&v.to_ne_bytes()),
+                _ => d[0] = v as i8 as u8,
+            }
         }
         Ok(())
     }

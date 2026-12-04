@@ -168,6 +168,7 @@ impl Checkpoint {
 
 impl Trainer {
     /// The checkpoint of a training step environment after `step` steps.
+    /// Optimizer state stored in int8 is saved as the f32 values it holds.
     pub fn checkpoint<F: Float>(&self, env: &Env<F>, step: u64) -> Result<Checkpoint, String> {
         let g = &self.step;
         let saved = |name: &str, dtype: DType, t: &Tensor<F>| {
@@ -186,12 +187,23 @@ impl Trainer {
                 params.push(saved(&p.name, p.ty.dtype, t)?);
             }
         }
-        let states = g
-            .states
-            .iter()
-            .zip(&env.states)
-            .map(|(s, t)| saved(&s.name, s.ty.dtype, t))
-            .collect::<Result<_, _>>()?;
+        let mut states = Vec::new();
+        for (i, (s, t)) in g.states.iter().zip(&env.states).enumerate() {
+            match self.stored.iter().find(|q| q.codes as usize == i) {
+                Some(q) => {
+                    let codes: Vec<i8> = t.data.iter().map(|v| v.to_f64() as i8).collect();
+                    let scales = env.states[q.scales as usize].data.iter();
+                    let scales: Vec<f32> = scales.map(|v| v.to_f64() as f32).collect();
+                    states.push(Saved {
+                        name: q.name.clone(),
+                        shape: q.shape.clone(),
+                        data: q.dequantize(&codes, &scales),
+                    });
+                }
+                None if self.stored.iter().any(|q| q.scales as usize == i) => {}
+                None => states.push(saved(&s.name, s.ty.dtype, t)?),
+            }
+        }
         Ok(Checkpoint {
             step,
             vocab: self.vocab.clone(),
@@ -206,7 +218,7 @@ impl Trainer {
     pub fn restore<F: Float>(&self, ck: &Checkpoint) -> Result<Env<F>, String> {
         self.same_data(&ck.vocab)?;
         let env = self.env_from(&ck.params, Some(&ck.states))?;
-        if ck.states.len() != self.step.states.len() {
+        if ck.states.len() != self.step.states.len() - self.stored.len() {
             return Err("the checkpoint has params or state the program does not".into());
         }
         Ok(env)
@@ -234,13 +246,16 @@ impl Trainer {
     /// The training step environment with the root params of `params`,
     /// matched by name, and the optimizer state of `states` or, without
     /// them, the state's initial values. `params` must hold every root
-    /// param with its shape and nothing else.
+    /// param with its shape and nothing else. State that the step stores in
+    /// int8 is stored from its f32 values.
     pub(crate) fn env_from<F: Float>(
         &self,
         params: &[Saved],
         states: Option<&[Saved]>,
     ) -> Result<Env<F>, String> {
         let g = &self.step;
+        // The scales of each int8 state, kept from storing its codes.
+        let mut scales: Vec<Option<Vec<f32>>> = vec![None; self.stored.len()];
         let env = Env::<F>::try_from_fn(g, |p, ty, init| {
             let (kind, saved, name) = match (p, states) {
                 (Persistent::Param(i), _) => ("param", params, &g.params[i as usize].name),
@@ -249,20 +264,41 @@ impl Trainer {
                     return initial(&g.states[i as usize].name, ty, init);
                 }
             };
+            // The int8 state whose codes or scales this is.
+            let stored = match p {
+                Persistent::State(i) => self.stored.iter().enumerate().find_map(|(k, q)| {
+                    (q.codes == i || q.scales == i).then_some((k, q.scales == i))
+                }),
+                Persistent::Param(_) => None,
+            };
+            if let Some((k, true)) = stored {
+                let s = scales[k].take().expect("codes come before scales");
+                return Ok(Tensor::new(ty.shape.clone(), floats(&s)));
+            }
+            let stored = stored.map(|x| x.0);
+            let (name, shape) = match stored {
+                Some(k) => (&self.stored[k].name, &self.stored[k].shape),
+                None => (name, &ty.shape),
+            };
             let s = saved
                 .iter()
                 .find(|s| s.name == *name)
                 .ok_or_else(|| format!("the checkpoint has no {kind} `{name}`"))?;
-            if s.shape != ty.shape {
+            if s.shape != *shape {
                 return Err(format!(
                     "{kind} `{name}` has shape {:?} in the checkpoint, {:?} in the program",
-                    s.shape, ty.shape
+                    s.shape, shape
                 ));
             }
-            Ok(Tensor::new(
-                s.shape.clone(),
-                s.data.iter().map(|&v| F::from_f64(v as f64)).collect(),
-            ))
+            let data = match stored {
+                Some(k) => {
+                    let (codes, s) = self.stored[k].quantize(&s.data);
+                    scales[k] = Some(s);
+                    codes.iter().map(|&c| F::from_f64(c as f64)).collect()
+                }
+                None => floats(&s.data),
+            };
+            Ok(Tensor::new(ty.shape.clone(), data))
         })?;
         if params.len() != env.params.iter().flatten().count() {
             return Err("the checkpoint has params the program does not".into());
@@ -398,6 +434,10 @@ impl Trainer {
         }
         Ok(out)
     }
+}
+
+fn floats<F: Float>(v: &[f32]) -> Vec<F> {
+    v.iter().map(|&x| F::from_f64(x as f64)).collect()
 }
 
 /// The magic number of an llm.c GPT-2 model file.

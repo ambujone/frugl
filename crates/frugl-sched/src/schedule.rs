@@ -23,14 +23,13 @@ impl fmt::Display for SchedError {
 
 impl std::error::Error for SchedError {}
 
-/// The register type used to compute on values stored as `d`, or `None` if
-/// the scheduler does not support that storage dtype yet. Values stored as
-/// bf16 or f16 are computed in f32: a load widens them and a store rounds.
+/// The register type used to compute on values stored as `d`. Values
+/// stored as bf16, f16 or i8 are computed in f32: a load widens them
+/// exactly, and a store converts with the rules of `Op::Cast`.
 pub fn compute_dtype(d: DType) -> Option<DType> {
     match d {
         DType::F32 | DType::I32 | DType::Bool => Some(d),
-        DType::BF16 | DType::F16 => Some(DType::F32),
-        DType::I8 => None,
+        DType::BF16 | DType::F16 | DType::I8 => Some(DType::F32),
     }
 }
 
@@ -272,7 +271,8 @@ struct Sched<'g> {
 
 /// Lowers a validated graph to a kernel program with one kernel per
 /// computing op, apart from fused elementwise ops. Fails if the graph uses a storage dtype the backend does not
-/// support yet: i8, and bf16 or f16 anywhere but in casts and views.
+/// support yet: bf16, f16 or i8 anywhere but in casts and views, and as
+/// the type of a declaration other than an i8 state.
 pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
     let mut s = Sched {
@@ -299,7 +299,7 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// or a causal mask, and are neither outputs nor updates. Their consumer
 /// computes them in its own loop, so they get no kernel and no buffer.
 /// Each element is computed by the same ops in the same order as before.
-/// A bf16 or f16 value is never fused: storing it is what rounds it.
+/// A bf16, f16 or i8 value is never fused: storing it is what rounds it.
 fn fusable(g: &Graph) -> Vec<bool> {
     let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
     let mut uses = vec![0usize; g.nodes.len()];
@@ -335,23 +335,33 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
         .params
         .iter()
         .map(|p| (&p.name, &p.ty))
-        .chain(g.states.iter().map(|s| (&s.name, &s.ty)))
         .chain(g.inputs.iter().map(|i| (&i.name, &i.ty)));
     for (name, ty) in decls {
-        if compute_dtype(ty.dtype).is_none() || narrow(ty.dtype) {
+        if narrow(ty.dtype) {
             return unsupported(format!("`{name}`"), ty);
         }
     }
-    // bf16 and f16 values are kept in memory, not computed on: they may
-    // only be made by casts and views.
+    // Optimizer state may be stored in i8, as codes the step reads back.
+    for s in &g.states {
+        if narrow(s.ty.dtype) && s.ty.dtype != DType::I8 {
+            return unsupported(format!("`{}`", s.name), &s.ty);
+        }
+    }
+    // bf16, f16 and i8 values are kept in memory, not computed on: they may
+    // only be made by casts and views, or read from state.
     let stores = |op: &Op| {
         matches!(
             op,
-            Op::Cast | Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
+            Op::Cast
+                | Op::Reshape
+                | Op::Permute(_)
+                | Op::Broadcast
+                | Op::Slice { .. }
+                | Op::State(_)
         )
     };
     for (i, n) in g.nodes.iter().enumerate() {
-        if compute_dtype(n.ty.dtype).is_none() || narrow(n.ty.dtype) && !stores(&n.op) {
+        if narrow(n.ty.dtype) && !stores(&n.op) {
             return unsupported(format!("node %{i} ({})", n.op.name()), &n.ty);
         }
     }
@@ -579,11 +589,11 @@ impl Sched<'_> {
                     }
                 }))
             }
-            // Every load widens a bf16 or f16 element to f32 exactly, so
-            // a cast from a stored narrow value to f32 is that value.
+            // Every load widens a bf16, f16 or i8 element to f32 exactly,
+            // so a cast from a stored narrow value to f32 is that value.
             Op::Cast if narrow(aty(0).dtype) && ty.dtype == DType::F32 => match arg(0) {
                 Val::View(w) => Val::View(w),
-                _ => unreachable!("bf16 and f16 values are stored"),
+                _ => unreachable!("bf16, f16 and i8 values are stored"),
             },
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let op = match n.op {
