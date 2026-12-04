@@ -46,7 +46,7 @@ fn train(g: &Graph, lr: f64) -> Vec<(String, Vec<f64>)> {
 fn program_adamw_matches_the_built_in_adamw() {
     let m = tiny();
     let step = m.step.unwrap();
-    assert_eq!(step.values, [("lr".to_string(), 1e-3)]);
+    assert_eq!(step.values, [("lr".to_string(), 3e-3)]);
     let ours = build_template_step(&m.graph, "loss", &step.graph).unwrap();
     let builtin = Optimizer::AdamW {
         beta1: 0.9,

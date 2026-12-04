@@ -16,15 +16,15 @@ fn tiny() -> Module {
 
 // ---- A hand-built tiny GPT-2, written directly with the IR builder ----
 
-const V: usize = 14;
-const VP: usize = 16;
-const MAXT: usize = 8;
-const C: usize = 8;
+const V: usize = 30;
+const VP: usize = 32;
+const MAXT: usize = 16;
+const C: usize = 32;
 const L: usize = 2;
-const NH: usize = 2;
+const NH: usize = 4;
 const HS: usize = C / NH;
-const B: usize = 2;
-const T: usize = 4;
+const B: usize = 8;
+const T: usize = 16;
 
 fn f32t(shape: &[usize]) -> TensorType {
     TensorType::new(DType::F32, shape)
@@ -276,8 +276,9 @@ fn env(g: &Graph) -> Env<f64> {
         env.set(g, &p.name, Tensor::from_f64(p.ty.shape.clone(), &data))
             .unwrap();
     }
-    let idx = [3.0, 0.0, 13.0, 7.0, 1.0, 1.0, 9.0, 4.0];
-    let tgt = [0.0, 13.0, 7.0, 2.0, 1.0, 9.0, 4.0, 12.0];
+    let tok = |k: usize| ((k * 7 + 3) % V) as f64;
+    let idx: Vec<f64> = (0..B * T).map(tok).collect();
+    let tgt: Vec<f64> = (1..=B * T).map(tok).collect();
     env.set(g, "idx", Tensor::from_f64([B, T], &idx)).unwrap();
     env.set(g, "tgt", Tensor::from_f64([B, T], &tgt)).unwrap();
     env
@@ -351,7 +352,7 @@ fn adamw_step_matches_its_formula() {
     let m = tiny();
     let step = m.step.unwrap();
     assert_eq!(step.optimizer, "AdamW");
-    assert_eq!(step.values, [("lr".to_string(), 1e-3)]);
+    assert_eq!(step.values, [("lr".to_string(), 3e-3)]);
     let g = &step.graph;
     assert_eq!(g.params.len(), 1);
     assert_eq!(g.inputs.len(), 1);
@@ -403,9 +404,9 @@ fn train_settings_are_recorded() {
     assert_eq!(t.name, "tiny");
     assert_eq!(t.model, "GPT2");
     assert_eq!(t.checkpoint, None);
-    assert_eq!(t.data[1], ("val".to_string(), "tiny_val.bin".to_string()));
-    assert_eq!(t.steps, Some(40));
-    assert_eq!(t.eval.as_ref().unwrap().every, 10);
+    assert_eq!(t.data[1], ("val".to_string(), "rhymes_val.txt".to_string()));
+    assert_eq!(t.steps, Some(200));
+    assert_eq!(t.eval.as_ref().unwrap().every, 50);
     assert_eq!(t.budget, Some(64 << 20));
     assert_eq!(
         t.allow,

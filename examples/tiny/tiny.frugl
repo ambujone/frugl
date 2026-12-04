@@ -1,9 +1,10 @@
-// A tiny GPT-2 used by the front-end tests: 2 layers, 8 channels and a
-// 14-token vocabulary padded to 16. The program is the same as
-// examples/gpt2-124m/gpt2.frugl, with small sizes and a few more settings.
-const V = 14;  const Vp = 16;  const maxT = 8;
-const C = 8;   const L = 2;    const NH = 2;    const HS = C / NH;
-const B = 2;   const T = 4;
+// A tiny GPT-2 that learns nursery rhymes one character at a time: 2
+// layers, 32 channels and a 30-character vocabulary padded to 32. The
+// program is the same as examples/gpt2-124m/gpt2.frugl, with small sizes
+// and a few more settings.
+const V = 30;  const Vp = 32;  const maxT = 16;
+const C = 32;  const L = 2;    const NH = 4;    const HS = C / NH;
+const B = 8;   const T = 16;
 
 model GPT2 {
   param wte:    f32[Vp, C]      = normal(0.02);
@@ -72,12 +73,12 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f3
 
 train tiny {
   model     GPT2;
-  data      train = tokens("tiny_train.bin", B, T),
-            val   = tokens("tiny_val.bin", B, T);
+  data      train = tokens("rhymes.txt", B, T),
+            val   = tokens("rhymes_val.txt", B, T);
   loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
-  optimizer AdamW(lr = 1e-3, wd = 0.1);
-  steps     40;
-  eval      every 10 on val batches 5;
+  optimizer AdamW(lr = 3e-3, wd = 0.1);
+  steps     200;
+  eval      every 50 on val batches 4;
   budget    64 MiB;
   allow     store bf16 for activations, store int8 for optimizer;
 }
