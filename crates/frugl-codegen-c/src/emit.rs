@@ -15,7 +15,7 @@ const HEADER_BYTES: usize = 64;
 /// Outer loops with fewer element iterations than this stay serial.
 const PARALLEL_MIN_WORK: usize = 1 << 15;
 
-/// Batched GEMMs with fewer multiply-adds than this stay serial.
+/// GEMMs with fewer multiply-adds than this stay serial.
 const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 
 pub struct Model<'a> {
@@ -298,7 +298,10 @@ impl<'a> Model<'a> {
         writeln!(w, "#include \"{n}.h\"\n").unwrap();
         self.buffer_map(w);
         self.init_tables(w);
-        if self.p.kernels.iter().any(|k| parallel_rows(k).is_some()) {
+        if self.p.kernels.iter().any(|k| {
+            parallel_rows(k).is_some()
+                || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
+        }) {
             writeln!(w, "FRUGL_POOL(pool_)\n").unwrap();
         }
         for (i, k) in self.p.kernels.iter().enumerate() {
@@ -409,7 +412,8 @@ impl<'a> Model<'a> {
     }
 
     /// The body of a GEMM kernel. With `rows`, the body of its rows
-    /// function, which runs batches `lo` to `hi`.
+    /// function, which runs batches `lo` to `hi`. A single large GEMM
+    /// splits its tiles over the thread pool instead.
     fn gemm(&self, w: &mut String, g: &Gemm, rows: bool) {
         let ptr = |w: &mut String, name: &str, c: bool, m: &frugl_sched::Matrix| {
             let q = if c { "const " } else { "" };
@@ -427,6 +431,7 @@ impl<'a> Model<'a> {
         ptr(w, "a", true, &g.a);
         ptr(w, "b", true, &g.b);
         ptr(w, "c", false, &g.c);
+        let pool = if parallel_tiles(g) { "&pool_" } else { "NULL" };
         let call = |p: &str| {
             let at = |m: &frugl_sched::Matrix| {
                 if p.is_empty() || m.batch_stride == 0 {
@@ -436,7 +441,8 @@ impl<'a> Model<'a> {
                 }
             };
             format!(
-                "frugl_sgemm({}, {}, {}, {}, {}, {}, a{}, {}, b{}, {}, {}, c{}, {});",
+                "frugl_sgemm({}, {}, {}, {}, {}, {}, {}, a{}, {}, b{}, {}, {}, c{}, {});",
+                pool,
                 g.ta as u8,
                 g.tb as u8,
                 g.m,
@@ -898,6 +904,12 @@ fn parallel_rows(k: &Kernel) -> Option<usize> {
             (g.batch > 1 && work >= PARALLEL_MIN_FLOPS).then_some(g.batch)
         }
     }
+}
+
+/// Whether `g` is a single GEMM, not a batch of them, with enough work to
+/// split its tiles over the thread pool.
+fn parallel_tiles(g: &Gemm) -> bool {
+    g.batch == 1 && g.m * g.n * g.k >= PARALLEL_MIN_FLOPS
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {
