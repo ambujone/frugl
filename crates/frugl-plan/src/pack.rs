@@ -11,19 +11,41 @@ pub struct Plan {
 }
 
 /// Plans `p`'s memory. Persistent buffers are placed as by
-/// [`Layout::no_reuse`]. Transient buffers are taken largest first (ties by
-/// first use, then buffer order) and each goes into the smallest gap that
-/// fits it among the already placed buffers whose live intervals overlap
-/// its own, or after the last of them if no gap fits. Every size is
-/// rounded up to [`frugl_sched::ALIGN`], so every offset stays aligned.
-/// Transient buffers that nothing accesses are placed at offset 0.
+/// [`Layout::no_reuse`]. A buffer that takes over another's memory (see
+/// [`Liveness::takes`]) joins it, and a chain of them is placed as one
+/// buffer live over all their intervals. Transient buffers are taken
+/// largest first (ties by first use, then buffer order) and each goes into
+/// the smallest gap that fits it among the already placed buffers whose
+/// live intervals overlap its own, or after the last of them if no gap
+/// fits. Every size is rounded up to [`frugl_sched::ALIGN`], so every
+/// offset stays aligned. Transient buffers that nothing accesses are placed
+/// at offset 0.
 pub fn plan(p: &KernelProgram) -> Plan {
     let liveness = liveness(p);
     let mut layout = Layout::no_reuse(p);
+    let root = |mut b: usize| {
+        while let Some(a) = liveness.takes[b] {
+            b = a.index();
+        }
+        b
+    };
+    let mut span: Vec<Option<Interval>> = vec![None; p.buffers.len()];
+    for (b, iv) in liveness.live.iter().enumerate() {
+        if let Some(iv) = iv {
+            let r = &mut span[root(b)];
+            *r = Some(match *r {
+                None => *iv,
+                Some(x) => Interval {
+                    first: x.first.min(iv.first),
+                    last: x.last.max(iv.last),
+                },
+            });
+        }
+    }
     let mut order: Vec<(usize, Interval, BufferId)> = p
         .buffers
         .iter()
-        .zip(&liveness.live)
+        .zip(&span)
         .enumerate()
         .filter_map(|(i, (b, iv))| iv.map(|iv| (aligned(b.bytes()), iv, BufferId(i as u32))))
         .collect();
@@ -59,6 +81,12 @@ pub fn plan(p: &KernelProgram) -> Plan {
         layout.place[b.index()] = (Arena::Transient, off);
         placed.push((off, off + size, iv));
         top = top.max(off + size);
+    }
+    for b in 0..p.buffers.len() {
+        let r = root(b);
+        if r != b {
+            layout.place[b] = layout.place[r];
+        }
     }
     layout.transient_bytes = top;
     Plan { layout, liveness }

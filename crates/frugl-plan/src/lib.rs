@@ -24,14 +24,20 @@
 //! [`verify`] checks any layout against the program, and [`Report`] sums up
 //! a plan and compares it with a byte budget.
 
+mod cut;
+mod fit;
 mod inplace;
 mod live;
 mod pack;
+mod remat;
 mod report;
 mod verify;
 
+pub use cut::{Tier, choose};
+pub use fit::{Fit, FitError, Recompute, fit, fmt_flops};
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
 pub use pack::{Plan, plan};
+pub use remat::{flops, node_flops, rewrite};
 pub use report::{Report, fmt_bytes};
 pub use verify::{VerifyError, verify};

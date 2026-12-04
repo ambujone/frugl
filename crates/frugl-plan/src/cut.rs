@@ -1,0 +1,188 @@
+//! Which forward values to recompute: a minimum cut between the forward
+//! and the backward pass.
+
+use crate::remat::{forward, is_costly, is_given, is_view};
+use frugl_ir::Graph;
+use std::collections::VecDeque;
+
+/// How much of a group of forward nodes (one unrolled layer, or everything
+/// outside the layers) may be recomputed.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Tier {
+    /// Nothing: the backward pass reads the forward values.
+    Keep,
+    /// Cheap ops: every op but matmuls, softmax, the cross-entropy and
+    /// `exp`, `log`, `tanh`, `sin`, `cos` and `pow`. That leaves
+    /// elementwise arithmetic, reductions such as a layernorm's mean and
+    /// variance, masks and ops that move data.
+    Cheap,
+    /// Every op, from the values the group reads from other groups.
+    All,
+}
+
+/// The forward nodes to recompute when each group may recompute what
+/// `tier` gives for its layer (`None` for nodes outside the layers).
+///
+/// The backward pass needs some forward values. Each one is either kept
+/// from the forward pass or recomputed from kept values, and every value
+/// kept costs its bytes. The choice is a minimum cut (as in the "min-cut
+/// rematerialization" of PyTorch's AOTAutograd): the cheapest set of
+/// values to keep such that everything else the backward pass reads can be
+/// recomputed from them by the ops the tiers allow. Views cost nothing,
+/// since they share their argument's memory. Leaves and constants are
+/// always available. Values another group reads, and outputs, are always
+/// kept, so recomputing one group never recomputes another. Among the
+/// cheapest cuts this takes the one that recomputes the fewest nodes.
+pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
+    let fwd = forward(g);
+    let n = g.nodes.len();
+    let group = |i: usize| g.nodes[i].origin.layer;
+    // Values read across groups or by outputs and updates, and values the
+    // rest of the step reads.
+    let mut exit = vec![false; n];
+    let mut needed = vec![false; n];
+    for (i, node) in g.nodes.iter().enumerate() {
+        for a in &node.args {
+            let a = a.index();
+            if !fwd[i] {
+                needed[a] |= fwd[a];
+            } else if group(a) != group(i) {
+                exit[a] = true;
+            }
+        }
+    }
+    for v in g
+        .outputs
+        .iter()
+        .map(|o| o.node)
+        .chain(g.updates.iter().map(|u| u.value))
+    {
+        exit[v.index()] = true;
+        needed[v.index()] |= fwd[v.index()];
+    }
+
+    let mut net = Net::new(2 + 2 * n);
+    let (src, sink) = (0, 1);
+    let vin = |i: usize| 2 + 2 * i;
+    let vout = |i: usize| 3 + 2 * i;
+    for (i, node) in g.nodes.iter().enumerate().filter(|&(i, _)| fwd[i]) {
+        if is_given(&node.op) {
+            net.edge(src, vin(i), INF);
+        } else {
+            let t = tier(group(i));
+            let pinned = exit[i] || t == Tier::Keep || (t == Tier::Cheap && is_costly(&node.op));
+            let bytes = node.ty.bytes() as u64;
+            let cost = if is_view(&node.op) && !pinned {
+                INF
+            } else {
+                bytes
+            };
+            net.edge(vin(i), vout(i), cost);
+            if pinned {
+                net.edge(src, vin(i), INF);
+            }
+        }
+        for a in &node.args {
+            net.edge(vout(a.index()), vin(i), INF);
+        }
+        if needed[i] {
+            net.edge(vout(i), sink, INF);
+        }
+    }
+    net.max_flow(src, sink);
+    let side = net.reaches(sink);
+    (0..n)
+        .map(|i| {
+            fwd[i] && side[vin(i)] && !is_given(&g.nodes[i].op) && tier(group(i)) != Tier::Keep
+        })
+        .collect()
+}
+
+const INF: u64 = u64::MAX / 4;
+
+/// A flow network, with Dinic's maximum flow.
+struct Net {
+    /// Edges in pairs: edge `e` and its reverse `e ^ 1`.
+    to: Vec<usize>,
+    cap: Vec<u64>,
+    adj: Vec<Vec<usize>>,
+}
+
+impl Net {
+    fn new(n: usize) -> Net {
+        Net {
+            to: Vec::new(),
+            cap: Vec::new(),
+            adj: vec![Vec::new(); n],
+        }
+    }
+
+    fn edge(&mut self, a: usize, b: usize, cap: u64) {
+        for (x, y, c) in [(a, b, cap), (b, a, 0)] {
+            self.adj[x].push(self.to.len());
+            self.to.push(y);
+            self.cap.push(c);
+        }
+    }
+
+    fn max_flow(&mut self, s: usize, t: usize) {
+        loop {
+            let mut level = vec![usize::MAX; self.adj.len()];
+            level[s] = 0;
+            let mut q = VecDeque::from([s]);
+            while let Some(x) = q.pop_front() {
+                for &e in &self.adj[x] {
+                    let y = self.to[e];
+                    if self.cap[e] > 0 && level[y] == usize::MAX {
+                        level[y] = level[x] + 1;
+                        q.push_back(y);
+                    }
+                }
+            }
+            if level[t] == usize::MAX {
+                return;
+            }
+            let mut next = vec![0; self.adj.len()];
+            while self.push(s, t, INF, &level, &mut next) > 0 {}
+        }
+    }
+
+    /// Sends up to `f` units along shortest paths from `x` to `t`.
+    fn push(&mut self, x: usize, t: usize, f: u64, level: &[usize], next: &mut [usize]) -> u64 {
+        if x == t {
+            return f;
+        }
+        while next[x] < self.adj[x].len() {
+            let e = self.adj[x][next[x]];
+            let y = self.to[e];
+            if self.cap[e] > 0 && level[y] == level[x] + 1 {
+                let got = self.push(y, t, f.min(self.cap[e]), level, next);
+                if got > 0 {
+                    self.cap[e] -= got;
+                    self.cap[e ^ 1] += got;
+                    return got;
+                }
+            }
+            next[x] += 1;
+        }
+        0
+    }
+
+    /// The vertices that can still reach `t` through edges with capacity
+    /// left.
+    fn reaches(&self, t: usize) -> Vec<bool> {
+        let mut seen = vec![false; self.adj.len()];
+        seen[t] = true;
+        let mut q = VecDeque::from([t]);
+        while let Some(y) = q.pop_front() {
+            for &e in &self.adj[y] {
+                let x = self.to[e];
+                if !seen[x] && self.cap[e ^ 1] > 0 {
+                    seen[x] = true;
+                    q.push_back(x);
+                }
+            }
+        }
+        seen
+    }
+}

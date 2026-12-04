@@ -20,16 +20,19 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl plan FILE              plan the memory of a step graph, or of a
+  frugl plan FILE [--budget SIZE]
+                               plan the memory of a step graph, or of a
                                program's training step, print the arena
-                               sizes and what is live at the peak, and check
-                               the program's budget
+                               sizes and what is live at the peak, and fit
+                               the program's budget, or SIZE, by
+                               recomputing values in the backward pass
   frugl build FILE.fgir -o DIR [--name NAME] [--emit-main] [--no-reuse]
+                     [--budget SIZE]
                                compile the step to C99 in DIR: NAME.c, NAME.h
                                and frugl_rt.h, plus NAME_main.c with
                                --emit-main (NAME defaults to the file stem),
                                with planned memory and in-place updates
-                               unless --no-reuse
+                               unless --no-reuse, within SIZE if given
   frugl train FILE.frugl [options]
                                train a program on its data in the
                                interpreter or with the generated C step,
@@ -63,6 +66,8 @@ options for train:
                                first N
   --save FILE                  write the trained params and optimizer state
                                to a checkpoint
+  --budget SIZE                fit the step in SIZE (such as 1.5GiB, or none)
+                               instead of the train block's budget
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step.
                                Without it, training starts from the params
@@ -235,10 +240,15 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "plan" => {
-            if args.len() > 2 {
-                return Err("plan takes no options".into());
+            let mut budget = None;
+            let mut rest = args[2..].iter();
+            while let Some(a) = rest.next() {
+                match a.as_str() {
+                    "--budget" => budget = Some(parse_budget(rest.next())?),
+                    _ => return Err(format!("unknown option `{a}`")),
+                }
             }
-            let (g, budget) = if frugl {
+            let (g, own) = if frugl {
                 let m = compile()?;
                 if m.train.is_none() {
                     return Err(format!("`{path}` has no train block to plan"));
@@ -253,14 +263,24 @@ fn run(args: &[String]) -> Result<(), String> {
             } else {
                 (load()?, None)
             };
-            let mut prog = frugl_sched::schedule(&g).map_err(|e| format!("{path}: {e}"))?;
-            let in_place = frugl_plan::update_in_place(&mut prog);
-            let plan = planned(&prog)?;
-            println!("updates in place: {} of {}", in_place.done, in_place.total);
-            let report = frugl_plan::Report::new(&prog, &plan);
-            let fit = budget.map(|b| report.check_budget(b, 10)).transpose()?;
-            print!("{}", report.summary(5));
-            println!("{}", fit.as_deref().unwrap_or("no budget"));
+            let budget = budget.unwrap_or(own);
+            let fit = frugl_plan::fit(&g, budget).map_err(|e| format!("{path}: {e}"))?;
+            println!(
+                "updates in place: {} of {}",
+                fit.in_place.done, fit.in_place.total
+            );
+            print!("{}", fit.report().summary(5));
+            match budget {
+                Some(b) => println!(
+                    "budget {}: fits, {} to spare",
+                    frugl_plan::fmt_bytes(b as usize),
+                    frugl_plan::fmt_bytes(b as usize - fit.total_bytes())
+                ),
+                None => println!("no budget"),
+            }
+            if let Some(d) = fit.describe() {
+                println!("{d}");
+            }
             Ok(())
         }
         "build" => build(path, &load()?, &args[2..]),
@@ -282,11 +302,12 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         name: frugl_codegen_c::c_ident(stem),
         emit_main: false,
     };
-    let (mut out, mut no_reuse) = (None, false);
+    let (mut out, mut no_reuse, mut budget) = (None, false, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
+            "--budget" => budget = parse_budget(rest.next())?,
             "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
             "--emit-main" => opts.emit_main = true,
             "--no-reuse" => no_reuse = true,
@@ -294,12 +315,19 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or("build needs -o DIR")?;
-    let mut prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
-    let layout = if no_reuse {
-        frugl_sched::Layout::no_reuse(&prog)
+    if no_reuse && budget.is_some() {
+        return Err("--no-reuse and --budget do not go together".into());
+    }
+    let (prog, layout) = if no_reuse {
+        let prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
+        let layout = frugl_sched::Layout::no_reuse(&prog);
+        (prog, layout)
     } else {
-        frugl_plan::update_in_place(&mut prog);
-        planned(&prog)?.layout
+        let fit = frugl_plan::fit(g, budget).map_err(|e| format!("{path}: {e}"))?;
+        if let Some(d) = fit.describe() {
+            println!("{d}");
+        }
+        (fit.program, fit.plan.layout)
     };
     let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
@@ -440,6 +468,7 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
+    let mut budget = None;
     let (mut f32, mut f64) = (false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -452,6 +481,7 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
             "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
+            "--budget" => budget = Some(parse_budget(rest.next())?),
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
             _ => return Err(format!("unknown option `{a}`")),
@@ -461,7 +491,19 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         return Err("the C backend computes in f32, --f64 is for the interpreter".into());
     }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
-    let t = o.trainer(path, m)?;
+    let mut t = o.trainer(path, m)?;
+    let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
+    let fit = t.fit(budget).map_err(|e| format!("{path}: {e}"))?;
+    if let Some(b) = budget {
+        println!(
+            "budget {}: planned {}",
+            frugl_plan::fmt_bytes(b as usize),
+            frugl_plan::fmt_bytes(fit.total_bytes())
+        );
+    }
+    if let Some(d) = fit.describe() {
+        println!("{d}");
+    }
     let sample = sample.unwrap_or(if t.vocab.is_some() { 100 } else { 0 });
     if sample > 0 {
         t.chars()?;
@@ -634,12 +676,25 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Plans `p`'s memory and checks the layout.
-fn planned(p: &frugl_sched::KernelProgram) -> Result<frugl_plan::Plan, String> {
-    let plan = frugl_plan::plan(p);
-    frugl_plan::verify(p, &plan.layout)
-        .map_err(|e| format!("internal error: bad memory plan: {e}"))?;
-    Ok(plan)
+/// Reads a `--budget` value: a size such as `1.5GiB` or `800MiB`, or
+/// `none`.
+fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
+    let v = v.ok_or("--budget needs a size such as 1.5GiB, or none")?;
+    if v == "none" {
+        return Ok(None);
+    }
+    let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
+    let scale: u64 = match &v[split..] {
+        "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return Err(format!("bad --budget `{v}`, use B, KiB, MiB or GiB")),
+    };
+    match v[..split].parse::<f64>() {
+        Ok(n) if n > 0.0 && n.is_finite() => Ok(Some((n * scale as f64).round() as u64)),
+        _ => Err(format!("bad --budget `{v}`")),
+    }
 }
 
 struct RunOpts {

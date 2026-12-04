@@ -243,6 +243,16 @@ impl Trainer {
         })
     }
 
+    /// Plans the training step within `budget` bytes, if given, and makes
+    /// both backends run the planned step: with its updates moved up and
+    /// with the recomputation the budget needs, which gives the same
+    /// results. Fails with an itemised report if no plan fits.
+    pub fn fit(&mut self, budget: Option<u64>) -> Result<frugl_plan::Fit, String> {
+        let fit = frugl_plan::fit(&self.step, budget).map_err(|e| e.to_string())?;
+        self.step = fit.graph.clone();
+        Ok(fit)
+    }
+
     /// Trains in the interpreter for `o.steps` steps from the params of
     /// [`Trainer::start_env`], calling `log` after every step. Batches are
     /// `o.batch` or random windows of the training text, drawn from a

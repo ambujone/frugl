@@ -97,7 +97,7 @@ fn copy_of(p: &KernelProgram, c: usize) -> Option<UpdateCopy> {
 
 /// True if `a` visits `elems` consecutive elements from its offset in
 /// row-major order of `extents`, with no runtime index.
-fn contiguous(a: &Access, extents: &[usize], elems: usize) -> bool {
+pub(crate) fn contiguous(a: &Access, extents: &[usize], elems: usize) -> bool {
     let mut want = 1isize;
     for (&n, &s) in extents.iter().zip(&a.strides).rev() {
         if n > 1 && s != want {
