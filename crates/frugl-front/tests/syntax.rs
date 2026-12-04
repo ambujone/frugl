@@ -1,0 +1,79 @@
+//! Parse and print round trips.
+
+use frugl_front::{parse, print};
+use std::path::Path;
+
+/// Checks that printing `src` gives the golden file and that the printed
+/// form parses and prints back to itself. Set `FRUGL_BLESS=1` to rewrite
+/// the golden file.
+fn golden(example: &str, golden: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src = std::fs::read_to_string(root.join("../..").join(example)).unwrap();
+    let printed = print(&parse(&src).unwrap());
+    let path = root.join("tests/golden").join(golden);
+    if std::env::var_os("FRUGL_BLESS").is_some() {
+        std::fs::write(&path, &printed).unwrap();
+    }
+    let want = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(printed, want, "{golden} differs, rerun with FRUGL_BLESS=1");
+    assert_eq!(print(&parse(&printed).unwrap()), printed);
+}
+
+#[test]
+fn tiny_round_trips() {
+    golden("examples/tiny/tiny.frugl", "tiny.frugl");
+}
+
+#[test]
+fn gpt2_round_trips() {
+    golden("examples/gpt2-124m/gpt2.frugl", "gpt2.frugl");
+}
+
+/// Prints the expression in `const X = ...;`.
+fn expr(src: &str) -> String {
+    let p = print(&parse(&format!("const X = {src};")).unwrap());
+    p.trim_start_matches("const X = ")
+        .trim_end_matches(";\n")
+        .to_string()
+}
+
+#[test]
+fn printer_keeps_needed_parentheses_only() {
+    let cases = [
+        ("(a + b) * c", "(a + b) * c"),
+        ("a + (b * c)", "a + b * c"),
+        ("a - (b - c)", "a - (b - c)"),
+        ("(a - b) - c", "a - b - c"),
+        ("-x ** 2", "-x ** 2"),
+        ("(-x) ** 2", "(-x) ** 2"),
+        ("2 ** 3 ** 2", "2 ** 3 ** 2"),
+        ("(2 ** 3) ** 2", "(2 ** 3) ** 2"),
+        ("2 ** -1", "2 ** -1"),
+        ("-(x as f32)", "-(x as f32)"),
+        ("-x as bf16 * y", "-x as bf16 * y"),
+        ("(a + b) as f16", "(a + b) as f16"),
+        ("(p @ v).permute(0, 2, 1, 3)", "(p @ v).permute(0, 2, 1, 3)"),
+        ("x @ w.T + b", "x @ w.T + b"),
+        ("(a < b)", "a < b"),
+        ("x[:, :, 0:C]", "x[:, :, 0:C]"),
+        ("x[1:, :2, l]", "x[1:, :2, l]"),
+        ("f(x, classes = V)", "f(x, classes = V)"),
+        ("1e-5 + 0.5 + 3", "1e-5 + 0.5 + 3"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(expr(src), want, "{src}");
+        assert_eq!(expr(want), want, "{want} is not stable");
+    }
+}
+
+#[test]
+fn ranges_and_member_access_lex_apart() {
+    // `0..L` is a range, `0.5` a float and `x.T` a field.
+    let p = print(
+        &parse("fn f(x: f32[2, 2]) -> f32[2, 2] { for l in 0..L { } return x.T * 0.5; }").unwrap(),
+    );
+    assert_eq!(
+        p,
+        "fn f(x: f32[2, 2]) -> f32[2, 2] {\n  for l in 0..L {\n  }\n  return x.T * 0.5;\n}\n"
+    );
+}

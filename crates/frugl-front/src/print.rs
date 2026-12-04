@@ -1,0 +1,256 @@
+//! Canonical printer. `parse(print(p))` gives back `p` up to spans, and
+//! printing is idempotent. Comments are not kept.
+
+use crate::ast::*;
+use std::fmt::Write;
+
+pub fn print(p: &Program) -> String {
+    let mut out = String::new();
+    for (i, item) in p.items.iter().enumerate() {
+        let consts = matches!(item, Item::Const(_));
+        if i > 0 && !(consts && matches!(p.items[i - 1], Item::Const(_))) {
+            out.push('\n');
+        }
+        print_item(&mut out, item);
+    }
+    out
+}
+
+fn print_item(out: &mut String, item: &Item) {
+    match item {
+        Item::Const(c) => writeln!(out, "const {} = {};", c.name.name, expr(&c.value)),
+        Item::Model(m) => {
+            writeln!(out, "model {} {{", m.name.name).unwrap();
+            for p in &m.params {
+                let (ty, init) = (ty(&p.ty), expr(&p.init));
+                writeln!(out, "  param {}: {ty} = {init};", p.name.name).unwrap();
+            }
+            writeln!(out, "}}")
+        }
+        Item::Fn(f) => {
+            write!(out, "fn {}", f.name.name).unwrap();
+            if !f.generics.is_empty() {
+                let g: Vec<String> = f
+                    .generics
+                    .iter()
+                    .map(|g| format!("{}{}", if g.pack { ".." } else { "" }, g.name.name))
+                    .collect();
+                write!(out, "[{}]", g.join(", ")).unwrap();
+            }
+            let ps: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name.name, ty(&p.ty)))
+                .collect();
+            write!(out, "({})", ps.join(", ")).unwrap();
+            if let Some(r) = &f.ret {
+                write!(out, " -> {}", ty(r)).unwrap();
+            }
+            out.push(' ');
+            block(out, &f.body, 0);
+            writeln!(out)
+        }
+        Item::Optimizer(o) => {
+            let ps: Vec<String> = o
+                .params
+                .iter()
+                .map(|p| match &p.default {
+                    Some(d) => format!("{}: {} = {}", p.name.name, ty(&p.ty), expr(d)),
+                    None => format!("{}: {}", p.name.name, ty(&p.ty)),
+                })
+                .collect();
+            writeln!(out, "optimizer {}({}) {{", o.name.name, ps.join(", ")).unwrap();
+            for s in &o.states {
+                writeln!(out, "  state {} = {};", s.name.name, expr(&s.init)).unwrap();
+            }
+            let sp: Vec<&str> = o.step_params.iter().map(|p| p.name.as_str()).collect();
+            write!(out, "  step({}) ", sp.join(", ")).unwrap();
+            block(out, &o.body, 1);
+            writeln!(out, "\n}}")
+        }
+        Item::Train(t) => {
+            writeln!(out, "train {} {{", t.name.name).unwrap();
+            for c in &t.clauses {
+                writeln!(out, "  {};", clause(&c.kind)).unwrap();
+            }
+            writeln!(out, "}}")
+        }
+    }
+    .unwrap();
+}
+
+fn clause(c: &ClauseKind) -> String {
+    match c {
+        ClauseKind::Model { name, from } => match from {
+            Some(f) => format!("model {} from {}", name.name, string(f)),
+            None => format!("model {}", name.name),
+        },
+        ClauseKind::Data(srcs) => {
+            let s: Vec<String> = srcs
+                .iter()
+                .map(|(n, e)| format!("{} = {}", n.name, expr(e)))
+                .collect();
+            format!("data {}", s.join(", "))
+        }
+        ClauseKind::Loss(e) => format!("loss {}", expr(e)),
+        ClauseKind::Optimizer { name, args: a } => format!("optimizer {}{}", name.name, args(a)),
+        ClauseKind::Steps(e) => format!("steps {}", expr(e)),
+        ClauseKind::Eval { every, on, batches } => format!(
+            "eval every {} on {} batches {}",
+            expr(every),
+            on.name,
+            expr(batches)
+        ),
+        ClauseKind::Budget(None) => "budget none".into(),
+        ClauseKind::Budget(Some((n, unit))) => format!("budget {} {}", prec(n, UNARY), unit.name),
+        ClauseKind::Allow(items) => {
+            let s: Vec<String> = items
+                .iter()
+                .map(|a| format!("store {} for {}", a.dtype.name, a.class.name))
+                .collect();
+            format!("allow {}", s.join(", "))
+        }
+    }
+}
+
+fn block(out: &mut String, b: &Block, depth: usize) {
+    out.push_str("{\n");
+    for s in &b.stmts {
+        stmt(out, s, depth + 1);
+    }
+    out.push_str(&"  ".repeat(depth));
+    out.push('}');
+}
+
+fn stmt(out: &mut String, s: &Stmt, depth: usize) {
+    out.push_str(&"  ".repeat(depth));
+    match &s.kind {
+        StmtKind::Let {
+            name,
+            mutable,
+            value,
+        } => {
+            let kw = if *mutable { "var" } else { "let" };
+            writeln!(out, "{kw} {} = {};", name.name, expr(value)).unwrap();
+        }
+        StmtKind::Assign { name, value } => {
+            writeln!(out, "{} = {};", name.name, expr(value)).unwrap()
+        }
+        StmtKind::Return(e) => writeln!(out, "return {};", expr(e)).unwrap(),
+        StmtKind::For { var, lo, hi, body } => {
+            write!(out, "for {} in {}..{} ", var.name, expr(lo), expr(hi)).unwrap();
+            block(out, body, depth);
+            out.push('\n');
+        }
+    }
+}
+
+pub(crate) fn ty(t: &TypeExpr) -> String {
+    match &t.kind {
+        TypeKind::Named(n) => n.name.clone(),
+        TypeKind::Tensor { dtype, dims } if dims.is_empty() => dtype.name().into(),
+        TypeKind::Tensor { dtype, dims } => {
+            let d: Vec<String> = dims
+                .iter()
+                .map(|d| match d {
+                    Dim::Pack(n) => format!("..{}", n.name),
+                    Dim::Expr(e) => expr(e),
+                })
+                .collect();
+            format!("{dtype}[{}]", d.join(", "))
+        }
+    }
+}
+
+fn string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                o.push('\\');
+                o.push(c);
+            }
+            '\n' => o.push_str("\\n"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn args(a: &[Arg]) -> String {
+    let s: Vec<String> = a
+        .iter()
+        .map(|a| match &a.name {
+            Some(n) => format!("{} = {}", n.name, expr(&a.value)),
+            None => expr(&a.value),
+        })
+        .collect();
+    format!("({})", s.join(", "))
+}
+
+// Precedence levels, loosest first, matching the parser.
+const CMP: u8 = 1;
+const ADD: u8 = 2;
+const MUL: u8 = 3;
+const CAST: u8 = 4;
+const UNARY: u8 = 5;
+const POW: u8 = 6;
+const POSTFIX: u8 = 7;
+
+fn level(e: &Expr) -> u8 {
+    match &e.kind {
+        ExprKind::Binary(op, ..) => match op {
+            BinOp::Add | BinOp::Sub => ADD,
+            BinOp::Mul | BinOp::Div | BinOp::MatMul => MUL,
+            BinOp::Pow => POW,
+            _ => CMP,
+        },
+        ExprKind::Cast(..) => CAST,
+        ExprKind::Neg(_) => UNARY,
+        _ => POSTFIX,
+    }
+}
+
+pub(crate) fn expr(e: &Expr) -> String {
+    prec(e, CMP)
+}
+
+/// Prints `e` in a context that needs at least precedence `min`.
+fn prec(e: &Expr, min: u8) -> String {
+    let s = match &e.kind {
+        ExprKind::Int(v) => v.to_string(),
+        ExprKind::Float(v) => format!("{v:?}"),
+        ExprKind::Str(s) => string(s),
+        ExprKind::Name(n) => n.clone(),
+        ExprKind::Neg(x) => format!("-{}", prec(x, UNARY)),
+        ExprKind::Binary(op, l, r) => {
+            let p = level(e);
+            let (lmin, rmin) = match p {
+                CMP => (ADD, ADD),
+                POW => (POSTFIX, UNARY),
+                _ => (p, p + 1),
+            };
+            format!("{} {} {}", prec(l, lmin), op.symbol(), prec(r, rmin))
+        }
+        ExprKind::Cast(x, d) => format!("{} as {d}", prec(x, CAST)),
+        ExprKind::Call(f, a) => format!("{}{}", f.name, args(a)),
+        ExprKind::Method(x, f, a) => format!("{}.{}{}", prec(x, POSTFIX), f.name, args(a)),
+        ExprKind::Field(x, f) => format!("{}.{}", prec(x, POSTFIX), f.name),
+        ExprKind::Index(x, items) => {
+            let s: Vec<String> = items
+                .iter()
+                .map(|i| match i {
+                    IndexItem::Expr(e) => expr(e),
+                    IndexItem::Range(lo, hi) => format!(
+                        "{}:{}",
+                        lo.as_ref().map(expr).unwrap_or_default(),
+                        hi.as_ref().map(expr).unwrap_or_default()
+                    ),
+                })
+                .collect();
+            format!("{}[{}]", prec(x, POSTFIX), s.join(", "))
+        }
+    };
+    if level(e) < min { format!("({s})") } else { s }
+}

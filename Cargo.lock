@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "frugl-front"
+version = "0.0.0"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+]
+
+[[package]]
 name = "frugl-interp"
 version = "0.0.0"
 dependencies = [
