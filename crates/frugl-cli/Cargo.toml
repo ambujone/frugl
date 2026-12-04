@@ -14,3 +14,5 @@ frugl-front.workspace = true
 frugl-ir.workspace = true
 frugl-interp.workspace = true
 frugl-autodiff.workspace = true
+frugl-sched.workspace = true
+frugl-codegen-c.workspace = true

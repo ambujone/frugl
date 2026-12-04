@@ -1,0 +1,29 @@
+// slice, pad, permute and reshape: views folded into strides, copies for
+// non-contiguous reshapes and outputs, pads of floats, bools and constants.
+input x: f32[4,6]
+
+%x = input(x) : f32[4,6]
+%s = slice(%x, start=[1,2], end=[3,5]) : f32[2,3]
+%p = pad(%s, start=[1,1]) : f32[4,5] loc("views/pad")
+%t = permute(%x, perm=[1,0]) : f32[6,4]
+%r = reshape(%t) : f32[3,8]
+%e = exp(%r) : f32[3,8] loc("views/reshape_copy")
+%r2 = reshape(%x) : f32[2,12]
+%e2 = exp(%r2) : f32[2,12] loc("views/reshape_view")
+%sp = slice(%t, start=[0,1], end=[6,3]) : f32[6,2]
+%sq = mul(%sp, %sp) : f32[6,2] loc("views/slice_of_permute")
+%z = const(0.0) : f32[2,3]
+%b = gt(%s, %z) : bool[2,3]
+%pb = pad(%b, start=[0,2]) : bool[2,6] loc("views/pad_bool")
+%c = const(2.0) : f32[2,3]
+%pc = pad(%c, start=[0,1]) : f32[2,5] loc("views/pad_const")
+
+output p = %p
+output e = %e
+output e2 = %e2
+output sq = %sq
+output pb = %pb
+output pc = %pc
+output x = %x
+output t = %t
+output s = %s

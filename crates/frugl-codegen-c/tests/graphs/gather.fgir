@@ -1,0 +1,29 @@
+// gather and scatter_add along axes 0 and 1, on a param table that is
+// trained with the scattered gradient.
+param table: f32[5,4] = normal(1.0)
+input idx: i32[2,3]
+input idx1: i32[3]
+input src: f32[2,3,4]
+scalar lr
+
+%t = param(table) : f32[5,4]
+%i = input(idx) : i32[2,3]
+%i1 = input(idx1) : i32[3]
+%src = input(src) : f32[2,3,4]
+%g0 = gather(%t, %i, axis=0) : f32[2,3,4] loc("emb")
+%g1 = gather(%t, %i1, axis=1) : f32[5,3] loc("emb/cols")
+%tp = permute(%t, perm=[1,0]) : f32[4,5]
+%gp = gather(%tp, %i, axis=1) : f32[4,2,3] loc("emb/permuted")
+%sa = scatter_add(%src, %i, axis=0) : f32[5,4] loc("emb", phase=bwd)
+%sa1 = scatter_add(%g1, %i1, axis=1) : f32[5,4] loc("emb/cols", phase=bwd)
+%lr = scalar(lr) : f32[]
+%lrb = broadcast(%lr) : f32[5,4]
+%st = mul(%sa, %lrb) : f32[5,4] loc("update/table", phase=update)
+%tn = sub(%t, %st) : f32[5,4] loc("update/table", phase=update)
+
+output g0 = %g0
+output g1 = %g1
+output gp = %gp
+output sa = %sa
+output sa1 = %sa1
+update table = %tn

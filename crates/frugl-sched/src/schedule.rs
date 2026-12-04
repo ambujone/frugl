@@ -1,0 +1,932 @@
+//! The trivial scheduler: one kernel per computing op, views folded into
+//! strides.
+
+use crate::kir::{
+    Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
+    LoopNest, Matrix, Pass, Reduction, Reg, Store,
+};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, ReduceOp,
+    TensorType, UnaryOp, contiguous_strides,
+};
+use std::fmt;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct SchedError(pub String);
+
+impl fmt::Display for SchedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SchedError {}
+
+/// The register type used to compute on values stored as `d`, or `None` if
+/// the scheduler does not support that storage dtype yet.
+pub fn compute_dtype(d: DType) -> Option<DType> {
+    match d {
+        DType::F32 | DType::I32 | DType::Bool => Some(d),
+        DType::BF16 | DType::F16 | DType::I8 => None,
+    }
+}
+
+fn cdt(d: DType) -> DType {
+    compute_dtype(d).expect("dtypes are checked before scheduling")
+}
+
+fn contiguous(shape: &[usize]) -> Vec<isize> {
+    contiguous_strides(shape)
+        .into_iter()
+        .map(|s| s as isize)
+        .collect()
+}
+
+/// A strided view of a buffer, in elements.
+#[derive(Clone, Debug)]
+struct View {
+    buf: BufferId,
+    offset: isize,
+    shape: Vec<usize>,
+    strides: Vec<isize>,
+}
+
+impl View {
+    fn whole(buf: BufferId, shape: &[usize]) -> View {
+        View {
+            buf,
+            offset: 0,
+            shape: shape.to_vec(),
+            strides: contiguous(shape),
+        }
+    }
+
+    /// Row-major contiguous, ignoring strides of size-1 dims.
+    fn is_contiguous(&self) -> bool {
+        let c = contiguous(&self.shape);
+        (0..self.shape.len()).all(|k| self.shape[k] == 1 || self.strides[k] == c[k])
+    }
+}
+
+/// The value of a node: a view of a buffer, or a constant that is folded
+/// into its consumers.
+#[derive(Clone, Debug)]
+enum Val {
+    View(View),
+    Const(f64),
+}
+
+fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
+    Access {
+        buf,
+        offset,
+        strides,
+        index: None,
+    }
+}
+
+/// Builds a [`LoopNest`] pass by pass.
+#[derive(Default)]
+struct Lb {
+    regs: Vec<DType>,
+    passes: Vec<Pass>,
+}
+
+impl Lb {
+    fn pass(&mut self, inner: Vec<usize>) {
+        self.passes.push(Pass {
+            inner,
+            ..Pass::default()
+        });
+    }
+
+    fn cur(&mut self) -> &mut Pass {
+        self.passes.last_mut().expect("a pass is open")
+    }
+
+    fn new_reg(&mut self, dt: DType) -> Reg {
+        self.regs.push(dt);
+        Reg(self.regs.len() as u32 - 1)
+    }
+
+    fn def(&mut self, dt: DType, inst: Inst) -> Reg {
+        let r = self.new_reg(dt);
+        self.cur().insts.push((r, inst));
+        r
+    }
+
+    fn un(&mut self, u: UnaryOp, x: Reg) -> Reg {
+        self.def(DType::F32, Inst::Unary(u, x))
+    }
+
+    fn bin(&mut self, b: BinaryOp, x: Reg, y: Reg) -> Reg {
+        let dt = if b.is_comparison() {
+            DType::Bool
+        } else {
+            DType::F32
+        };
+        self.def(dt, Inst::Binary(b, x, y))
+    }
+
+    fn reduce(&mut self, op: ReduceOp, value: Reg) -> Reg {
+        let acc = self.new_reg(DType::F32);
+        self.cur().reductions.push(Reduction { acc, op, value });
+        acc
+    }
+
+    fn store(&mut self, access: Access, value: Reg, accumulate: bool) {
+        self.cur().stores.push(Store {
+            access,
+            value,
+            accumulate,
+        });
+    }
+
+    /// Loads `v`, stored as `dtype`, with the loop strides chosen by
+    /// `strides`. Constants become [`Inst::Const`].
+    fn load(&mut self, v: &Val, dtype: DType, strides: impl FnOnce(&View) -> Vec<isize>) -> Reg {
+        let ct = cdt(dtype);
+        match v {
+            Val::Const(c) => self.def(ct, Inst::Const(*c)),
+            Val::View(w) => self.def(ct, Inst::Load(access(w.buf, w.offset, strides(w)))),
+        }
+    }
+
+    /// Loads `v` in a loop whose indices are the dims of `v`.
+    fn load_same(&mut self, v: &Val, dtype: DType) -> Reg {
+        self.load(v, dtype, |w| w.strides.clone())
+    }
+
+    fn finish(self, outer: Vec<usize>, parallel: bool) -> LoopNest {
+        LoopNest {
+            outer,
+            parallel,
+            regs: self.regs,
+            passes: self.passes,
+        }
+    }
+}
+
+/// Splits `shape` into the outer (parallel) loop and the inner loops of an
+/// elementwise kernel: the first dim is outer.
+fn ew_split(shape: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    match shape.split_first() {
+        Some((&d, rest)) => (vec![d], rest.to_vec()),
+        None => (vec![], vec![]),
+    }
+}
+
+/// Where a kernel comes from: the origin and nodes it is reported under.
+#[derive(Clone)]
+struct Src {
+    origin: Origin,
+    nodes: Vec<NodeId>,
+}
+
+struct Sched<'g> {
+    g: &'g Graph,
+    p: KernelProgram,
+    vals: Vec<Val>,
+    /// Buffer of each root param.
+    param_buf: Vec<Option<BufferId>>,
+    state_buf: Vec<BufferId>,
+}
+
+/// Lowers a validated graph to a kernel program with one kernel per
+/// computing op. Fails if the graph uses a storage dtype the backend does not
+/// support yet (bf16, f16 and i8).
+pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
+    check_dtypes(g)?;
+    let mut s = Sched {
+        g,
+        p: KernelProgram::default(),
+        vals: Vec::with_capacity(g.nodes.len()),
+        param_buf: Vec::new(),
+        state_buf: Vec::new(),
+    };
+    s.declare();
+    for (i, n) in g.nodes.iter().enumerate() {
+        let v = s.node(NodeId(i as u32), n);
+        s.vals.push(v);
+    }
+    s.outputs();
+    s.updates();
+    Ok(s.p)
+}
+
+fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
+    let unsupported = |what: String, ty: &TensorType| {
+        Err(SchedError(format!(
+            "{what} has type {ty}: {} storage is not supported by the scheduler yet",
+            ty.dtype
+        )))
+    };
+    let decls = g
+        .params
+        .iter()
+        .map(|p| (&p.name, &p.ty))
+        .chain(g.states.iter().map(|s| (&s.name, &s.ty)))
+        .chain(g.inputs.iter().map(|i| (&i.name, &i.ty)));
+    for (name, ty) in decls {
+        if compute_dtype(ty.dtype).is_none() {
+            return unsupported(format!("`{name}`"), ty);
+        }
+    }
+    for (i, n) in g.nodes.iter().enumerate() {
+        if compute_dtype(n.ty.dtype).is_none() {
+            return unsupported(format!("node %{i} ({})", n.op.name()), &n.ty);
+        }
+    }
+    Ok(())
+}
+
+impl Sched<'_> {
+    fn add_buffer(&mut self, b: Buffer) -> BufferId {
+        self.p.buffers.push(b);
+        BufferId(self.p.buffers.len() as u32 - 1)
+    }
+
+    fn declare(&mut self) {
+        let g = self.g;
+        for p in &g.params {
+            let id = match &p.source {
+                ParamSource::Init(init) => Some(self.add_buffer(Buffer {
+                    name: p.name.clone(),
+                    dtype: p.ty.dtype,
+                    elems: p.ty.elems(),
+                    kind: BufKind::Param,
+                    init: Some(init.clone()),
+                    origin: Origin::default(),
+                })),
+                ParamSource::Slice { .. } => None,
+            };
+            self.param_buf.push(id);
+            self.p.persistent.extend(id);
+        }
+        for s in &g.states {
+            let id = self.add_buffer(Buffer {
+                name: s.name.clone(),
+                dtype: s.ty.dtype,
+                elems: s.ty.elems(),
+                kind: BufKind::State,
+                init: Some(s.init.clone()),
+                origin: Origin::default(),
+            });
+            self.state_buf.push(id);
+            self.p.persistent.push(id);
+        }
+        for i in &g.inputs {
+            let id = self.add_buffer(Buffer {
+                name: i.name.clone(),
+                dtype: i.ty.dtype,
+                elems: i.ty.elems(),
+                kind: BufKind::Input,
+                init: None,
+                origin: Origin::default(),
+            });
+            self.p.inputs.push(id);
+        }
+        for s in &g.scalars {
+            let id = self.add_buffer(Buffer {
+                name: s.name.clone(),
+                dtype: DType::F32,
+                elems: 1,
+                kind: BufKind::Scalar,
+                init: None,
+                origin: Origin::default(),
+            });
+            self.p.scalars.push(id);
+        }
+    }
+
+    /// The view of a persistent buffer that a param or state reads and
+    /// updates.
+    fn persistent_view(&self, target: Persistent) -> View {
+        match target {
+            Persistent::Param(i) => {
+                let info = &self.g.params[i as usize];
+                match info.source {
+                    ParamSource::Init(_) => {
+                        View::whole(self.param_buf[i as usize].unwrap(), &info.ty.shape)
+                    }
+                    ParamSource::Slice { parent, index } => View {
+                        offset: (index * info.ty.elems()) as isize,
+                        ..View::whole(self.param_buf[parent as usize].unwrap(), &info.ty.shape)
+                    },
+                }
+            }
+            Persistent::State(i) => View::whole(
+                self.state_buf[i as usize],
+                &self.g.states[i as usize].ty.shape,
+            ),
+        }
+    }
+
+    fn temp(&mut self, name: String, ty: &TensorType, origin: &Origin) -> BufferId {
+        self.add_buffer(Buffer {
+            name,
+            dtype: ty.dtype,
+            elems: ty.elems(),
+            kind: BufKind::Temp,
+            init: None,
+            origin: origin.clone(),
+        })
+    }
+
+    fn push(&mut self, src: &Src, label: String, body: KernelBody) {
+        self.p.kernels.push(Kernel {
+            body,
+            label,
+            origin: src.origin.clone(),
+            nodes: src.nodes.clone(),
+        });
+    }
+
+    /// An elementwise kernel over `ty.shape`: `body` computes the value of
+    /// each element from loads whose loop indices are the output dims.
+    fn ew(
+        &mut self,
+        src: &Src,
+        label: String,
+        name: String,
+        ty: &TensorType,
+        body: impl FnOnce(&mut Lb) -> Reg,
+    ) -> BufferId {
+        let (outer, inner) = ew_split(&ty.shape);
+        let mut lb = Lb::default();
+        lb.pass(inner);
+        let r = body(&mut lb);
+        let out = self.temp(name, ty, &src.origin);
+        lb.store(access(out, 0, contiguous(&ty.shape)), r, false);
+        self.push(src, label, KernelBody::Loop(lb.finish(outer, true)));
+        out
+    }
+
+    /// Copies `v` (of type `ty`) into a new contiguous buffer.
+    fn materialize(&mut self, v: &Val, ty: &TensorType, src: &Src, why: &str) -> BufferId {
+        let v = v.clone();
+        let label = match v {
+            Val::View(_) => format!("copy {ty} for {why}"),
+            Val::Const(c) => format!("fill {ty} with {c:?} for {why}"),
+        };
+        self.ew(src, label, format!("copy.{why}"), ty, |lb| {
+            lb.load_same(&v, ty.dtype)
+        })
+    }
+
+    /// `v` as a view, materializing a constant.
+    fn view_of(&mut self, v: &Val, ty: &TensorType, src: &Src, why: &str) -> View {
+        match v {
+            Val::View(w) => w.clone(),
+            Val::Const(_) => View::whole(self.materialize(v, ty, src, why), &ty.shape),
+        }
+    }
+
+    /// The buffer of `v` if it is a whole contiguous temp buffer.
+    fn whole_temp(&self, v: &Val) -> Option<BufferId> {
+        match v {
+            Val::View(w)
+                if w.offset == 0
+                    && w.is_contiguous()
+                    && self.p.buffer(w.buf).kind == BufKind::Temp
+                    && self.p.buffer(w.buf).elems == w.shape.iter().product::<usize>() =>
+            {
+                Some(w.buf)
+            }
+            _ => None,
+        }
+    }
+
+    fn node(&mut self, id: NodeId, n: &Node) -> Val {
+        let g = self.g;
+        let src = Src {
+            origin: n.origin.clone(),
+            nodes: vec![id],
+        };
+        let ty = &n.ty;
+        let args: Vec<Val> = n
+            .args
+            .iter()
+            .map(|a| self.vals[a.index()].clone())
+            .collect();
+        let arg = |k: usize| args[k].clone();
+        let aty = |k: usize| g.ty(n.args[k]);
+        let label = format!("{} {ty}", n.op.name());
+        let name = format!("n{}", id.0);
+        let out_dt = cdt(ty.dtype);
+        let ew_view = |b: BufferId| Val::View(View::whole(b, &ty.shape));
+        match &n.op {
+            Op::Param(i) => Val::View(self.persistent_view(Persistent::Param(*i))),
+            Op::State(i) => Val::View(self.persistent_view(Persistent::State(*i))),
+            Op::Input(i) => Val::View(View::whole(self.p.inputs[*i as usize], &ty.shape)),
+            Op::Scalar(i) => Val::View(View::whole(self.p.scalars[*i as usize], &[])),
+            Op::Const(v) => Val::Const(*v),
+            Op::Iota { axis } => {
+                let axis = *axis;
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let i = lb.def(DType::I32, Inst::Index(axis));
+                    if out_dt == DType::I32 {
+                        i
+                    } else {
+                        lb.def(out_dt, Inst::Cast(i))
+                    }
+                }))
+            }
+            Op::Unary(u) => {
+                let (x, xd) = (arg(0), aty(0).dtype);
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let x = lb.load_same(&x, xd);
+                    lb.un(*u, x)
+                }))
+            }
+            Op::Binary(b) => {
+                let (x, y, xd) = (arg(0), arg(1), aty(0).dtype);
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let x = lb.load_same(&x, xd);
+                    let y = lb.load_same(&y, xd);
+                    lb.bin(*b, x, y)
+                }))
+            }
+            Op::Where => {
+                let (c, x, y, xd) = (arg(0), arg(1), arg(2), aty(1).dtype);
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let c = lb.load_same(&c, DType::Bool);
+                    let x = lb.load_same(&x, xd);
+                    let y = lb.load_same(&y, xd);
+                    lb.def(out_dt, Inst::Select(c, x, y))
+                }))
+            }
+            Op::Cast => {
+                let (x, xd) = (arg(0), aty(0).dtype);
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let x = lb.load_same(&x, xd);
+                    if cdt(xd) == out_dt {
+                        x
+                    } else {
+                        lb.def(out_dt, Inst::Cast(x))
+                    }
+                }))
+            }
+            Op::Reshape => match arg(0) {
+                Val::Const(c) => Val::Const(c),
+                Val::View(w) if w.is_contiguous() => Val::View(View {
+                    shape: ty.shape.clone(),
+                    strides: contiguous(&ty.shape),
+                    ..w
+                }),
+                v => {
+                    let b = self.materialize(&v, aty(0), &src, "reshape");
+                    ew_view(b)
+                }
+            },
+            Op::Permute(perm) => match arg(0) {
+                Val::Const(c) => Val::Const(c),
+                Val::View(w) => Val::View(View {
+                    shape: perm.iter().map(|&p| w.shape[p]).collect(),
+                    strides: perm.iter().map(|&p| w.strides[p]).collect(),
+                    ..w
+                }),
+            },
+            Op::Broadcast => match arg(0) {
+                Val::Const(c) => Val::Const(c),
+                Val::View(w) => {
+                    let (r, xr) = (ty.rank(), w.shape.len());
+                    let strides = (0..r)
+                        .map(|k| match k.checked_sub(r - xr) {
+                            Some(xk) if w.shape[xk] == ty.shape[k] => w.strides[xk],
+                            _ => 0,
+                        })
+                        .collect();
+                    Val::View(View {
+                        shape: ty.shape.clone(),
+                        strides,
+                        ..w
+                    })
+                }
+            },
+            Op::Slice { start, .. } => match arg(0) {
+                Val::Const(c) => Val::Const(c),
+                Val::View(w) => Val::View(View {
+                    offset: w.offset
+                        + start
+                            .iter()
+                            .zip(&w.strides)
+                            .map(|(&s, &st)| s as isize * st)
+                            .sum::<isize>(),
+                    shape: ty.shape.clone(),
+                    ..w
+                }),
+            },
+            Op::Pad { start } => {
+                let (x, xty) = (arg(0), aty(0));
+                let out = self.temp(name, ty, &src.origin);
+                let os = contiguous(&ty.shape);
+                let mut lb = Lb::default();
+                lb.pass(ty.shape.clone());
+                let z = lb.def(out_dt, Inst::Const(0.0));
+                lb.store(access(out, 0, os.clone()), z, false);
+                lb.pass(xty.shape.clone());
+                let v = lb.load_same(&x, xty.dtype);
+                let off = start.iter().zip(&os).map(|(&s, &st)| s as isize * st).sum();
+                lb.store(access(out, off, os), v, false);
+                self.push(&src, label, KernelBody::Loop(lb.finish(vec![], false)));
+                ew_view(out)
+            }
+            Op::Reduce { op, axes, .. } => {
+                let (x, xty) = (arg(0), aty(0));
+                let kept: Vec<usize> = (0..xty.rank()).filter(|k| !axes.contains(k)).collect();
+                let outer: Vec<usize> = kept.iter().map(|&k| xty.shape[k]).collect();
+                let inner: Vec<usize> = axes.iter().map(|&k| xty.shape[k]).collect();
+                let out = self.temp(name, ty, &src.origin);
+                let mut lb = Lb::default();
+                lb.pass(inner);
+                let v = lb.load(&x, xty.dtype, |w| {
+                    kept.iter().chain(axes).map(|&k| w.strides[k]).collect()
+                });
+                let acc = lb.reduce(*op, v);
+                lb.pass(vec![]);
+                lb.store(access(out, 0, contiguous(&outer)), acc, false);
+                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                ew_view(out)
+            }
+            Op::MatMul { ta, tb } => {
+                let (aty_, bty) = (aty(0), aty(1));
+                let r = ty.rank();
+                let (m, nn) = (ty.shape[r - 2], ty.shape[r - 1]);
+                let ra = aty_.rank();
+                let k = if *ta {
+                    aty_.shape[ra - 2]
+                } else {
+                    aty_.shape[ra - 1]
+                };
+                let (a, ta) = self.matrix(&arg(0), aty_, *ta, &src);
+                let (b, tb) = self.matrix(&arg(1), bty, *tb, &src);
+                let out = self.temp(name, ty, &src.origin);
+                let gemm = Gemm {
+                    batch: ty.shape[..r - 2].iter().product(),
+                    m,
+                    n: nn,
+                    k,
+                    ta,
+                    tb,
+                    a,
+                    b,
+                    c: Matrix {
+                        buf: out,
+                        offset: 0,
+                        ld: nn,
+                        batch_stride: m * nn,
+                    },
+                    alpha: 1.0,
+                    beta: 0.0,
+                };
+                self.push(&src, label, KernelBody::Gemm(gemm));
+                ew_view(out)
+            }
+            Op::Gather { axis } => {
+                let axis = *axis;
+                let (tty, ity) = (aty(0), aty(1));
+                let t = self.view_of(&arg(0), tty, &src, "gather");
+                let idx = arg(1);
+                let (q, suffix) = (ity.rank(), tty.rank() - axis - 1);
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let i = lb.load(&idx, DType::I32, |w| {
+                        let mut s = vec![0; axis];
+                        s.extend(&w.strides);
+                        s.extend(vec![0; suffix]);
+                        s
+                    });
+                    let mut strides = t.strides[..axis].to_vec();
+                    strides.extend(vec![0; q]);
+                    strides.extend(&t.strides[axis + 1..]);
+                    let index = Some(Indexed {
+                        reg: i,
+                        stride: t.strides[axis],
+                        bound: t.shape[axis],
+                    });
+                    let acc = Access {
+                        index,
+                        ..access(t.buf, t.offset, strides)
+                    };
+                    lb.def(out_dt, Inst::Load(acc))
+                }))
+            }
+            Op::ScatterAdd { axis } => {
+                let axis = *axis;
+                let (sty, ity) = (aty(0), aty(1));
+                let (x, idx) = (arg(0), arg(1));
+                let (q, suffix) = (ity.rank(), ty.rank() - axis - 1);
+                let out = self.temp(name, ty, &src.origin);
+                let os = contiguous(&ty.shape);
+                let mut lb = Lb::default();
+                lb.pass(ty.shape.clone());
+                let z = lb.def(out_dt, Inst::Const(0.0));
+                lb.store(access(out, 0, os.clone()), z, false);
+                lb.pass(sty.shape.clone());
+                let v = lb.load_same(&x, sty.dtype);
+                let i = lb.load(&idx, DType::I32, |w| {
+                    let mut s = vec![0; axis];
+                    s.extend(&w.strides);
+                    s.extend(vec![0; suffix]);
+                    s
+                });
+                let mut strides = os[..axis].to_vec();
+                strides.extend(vec![0; q]);
+                strides.extend(&os[axis + 1..]);
+                let index = Some(Indexed {
+                    reg: i,
+                    stride: os[axis],
+                    bound: ty.shape[axis],
+                });
+                let acc = Access {
+                    index,
+                    ..access(out, 0, strides)
+                };
+                lb.store(acc, v, true);
+                self.push(&src, label, KernelBody::Loop(lb.finish(vec![], false)));
+                ew_view(out)
+            }
+            Op::Softmax => {
+                let (x, xd) = (arg(0), aty(0).dtype);
+                let (outer, n_) = rows(&ty.shape);
+                let out = self.temp(name, ty, &src.origin);
+                let os = contiguous(&ty.shape);
+                let mut lb = Lb::default();
+                lb.pass(vec![n_]);
+                let v = lb.load_same(&x, xd);
+                let m = lb.reduce(ReduceOp::Max, v);
+                lb.pass(vec![n_]);
+                let v = lb.load_same(&x, xd);
+                let d = lb.bin(BinaryOp::Sub, v, m);
+                let e = lb.un(UnaryOp::Exp, d);
+                let s = lb.reduce(ReduceOp::Sum, e);
+                lb.store(access(out, 0, os.clone()), e, false);
+                lb.pass(vec![n_]);
+                let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
+                let y = lb.bin(BinaryOp::Div, e, s);
+                lb.store(access(out, 0, os), y, false);
+                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                ew_view(out)
+            }
+            Op::SoftmaxBwd => {
+                let (y, dy, xd) = (arg(0), arg(1), aty(0).dtype);
+                let (outer, n_) = rows(&ty.shape);
+                let out = self.temp(name, ty, &src.origin);
+                let mut lb = Lb::default();
+                lb.pass(vec![n_]);
+                let p = lb.load_same(&y, xd);
+                let d = lb.load_same(&dy, xd);
+                let pd = lb.bin(BinaryOp::Mul, p, d);
+                let dot = lb.reduce(ReduceOp::Sum, pd);
+                lb.pass(vec![n_]);
+                let p = lb.load_same(&y, xd);
+                let d = lb.load_same(&dy, xd);
+                let t = lb.bin(BinaryOp::Sub, d, dot);
+                let o = lb.bin(BinaryOp::Mul, p, t);
+                lb.store(access(out, 0, contiguous(&ty.shape)), o, false);
+                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                ew_view(out)
+            }
+            Op::CausalMask { fill } => {
+                let (x, xd, r, fill) = (arg(0), aty(0).dtype, ty.rank(), *fill);
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let i = lb.def(DType::I32, Inst::Index(r - 2));
+                    let j = lb.def(DType::I32, Inst::Index(r - 1));
+                    let keep = lb.bin(BinaryOp::Le, j, i);
+                    let v = lb.load_same(&x, xd);
+                    let f = lb.def(out_dt, Inst::Const(fill));
+                    lb.def(out_dt, Inst::Select(keep, v, f))
+                }))
+            }
+            Op::SoftmaxXent { classes } => {
+                let (lty, tg) = (aty(0), arg(1));
+                let lg = self.view_of(&arg(0), lty, &src, "softmax_xent");
+                let (outer, rs, sv) = row_view(&lg);
+                let c = *classes;
+                let out = self.temp(name, ty, &src.origin);
+                let mut lb = Lb::default();
+                let (m, s) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
+                lb.pass(vec![]);
+                let t = lb.load_same(&tg, DType::I32);
+                let xt = lb.def(
+                    out_dt,
+                    Inst::Load(Access {
+                        index: Some(Indexed {
+                            reg: t,
+                            stride: sv,
+                            bound: c,
+                        }),
+                        ..access(lg.buf, lg.offset, rs)
+                    }),
+                );
+                let ls = lb.un(UnaryOp::Log, s);
+                let a = lb.bin(BinaryOp::Add, m, ls);
+                let o = lb.bin(BinaryOp::Sub, a, xt);
+                lb.store(access(out, 0, contiguous(&outer)), o, false);
+                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                ew_view(out)
+            }
+            Op::SoftmaxXentBwd { classes } => {
+                let (lty, tg, dl) = (aty(0), arg(1), arg(2));
+                let lg = self.view_of(&arg(0), lty, &src, "softmax_xent_bwd");
+                let (outer, rs, sv) = row_view(&lg);
+                let (c, v) = (*classes, *ty.shape.last().unwrap());
+                let out = self.temp(name, ty, &src.origin);
+                let os = contiguous(&ty.shape);
+                let with_zero = |w: &View| {
+                    let mut s = w.strides.clone();
+                    s.push(0);
+                    s
+                };
+                let mut lb = Lb::default();
+                // Range check of the targets, as an indexed load.
+                lb.pass(vec![]);
+                let t = lb.load_same(&tg, DType::I32);
+                let chk = Access {
+                    index: Some(Indexed {
+                        reg: t,
+                        stride: sv,
+                        bound: c,
+                    }),
+                    ..access(lg.buf, lg.offset, rs)
+                };
+                lb.def(out_dt, Inst::Load(chk));
+                let (m, s) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
+                lb.pass(vec![c]);
+                let x = lb.load_same(&Val::View(lg.clone()), lty.dtype);
+                let d = lb.bin(BinaryOp::Sub, x, m);
+                let e = lb.un(UnaryOp::Exp, d);
+                let p = lb.bin(BinaryOp::Div, e, s);
+                let t = lb.load(&tg, DType::I32, with_zero);
+                let j = lb.def(DType::I32, Inst::Index(outer.len()));
+                let hit = lb.bin(BinaryOp::Eq, j, t);
+                let one = lb.def(out_dt, Inst::Const(1.0));
+                let pm = lb.bin(BinaryOp::Sub, p, one);
+                let q = lb.def(out_dt, Inst::Select(hit, pm, p));
+                let dd = lb.load(&dl, lty.dtype, with_zero);
+                let o = lb.bin(BinaryOp::Mul, q, dd);
+                lb.store(access(out, 0, os.clone()), o, false);
+                if v > c {
+                    lb.pass(vec![v - c]);
+                    let z = lb.def(out_dt, Inst::Const(0.0));
+                    lb.store(access(out, c as isize, os), z, false);
+                }
+                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                ew_view(out)
+            }
+        }
+    }
+
+    /// A GEMM operand for `v` of type `ty` (`[..batch, rows, cols]`), stored
+    /// transposed if `trans`. Strided views are used in place when they are a
+    /// row-major matrix or its transpose with one batch stride. Otherwise the
+    /// operand is copied. Returns the matrix and the transpose flag to use.
+    fn matrix(&mut self, v: &Val, ty: &TensorType, trans: bool, src: &Src) -> (Matrix, bool) {
+        let r = ty.rank();
+        let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
+        if let Val::View(w) = v {
+            let (mut sr, mut sc) = (w.strides[r - 2], w.strides[r - 1]);
+            if cols == 1 {
+                sc = 1;
+            }
+            if rows == 1 {
+                sr = cols as isize;
+            }
+            let bs = batch_stride(&w.shape[..r - 2], &w.strides[..r - 2]);
+            if let (Some(bs), Ok(offset)) = (bs, usize::try_from(w.offset)) {
+                let m = |ld: isize| Matrix {
+                    buf: w.buf,
+                    offset,
+                    ld: ld as usize,
+                    batch_stride: bs,
+                };
+                if sc == 1 && sr >= cols as isize {
+                    return (m(sr), trans);
+                }
+                if sr == 1 && sc >= rows as isize {
+                    return (m(sc), !trans);
+                }
+            }
+        }
+        let buf = self.materialize(v, ty, src, "matmul");
+        let m = Matrix {
+            buf,
+            offset: 0,
+            ld: cols,
+            batch_stride: if r > 2 { rows * cols } else { 0 },
+        };
+        (m, trans)
+    }
+
+    fn outputs(&mut self) {
+        let g = self.g;
+        for o in &g.outputs {
+            let v = self.vals[o.node.index()].clone();
+            let buf = match self.whole_temp(&v) {
+                Some(b) => b,
+                None => {
+                    let src = Src {
+                        origin: g.node(o.node).origin.clone(),
+                        nodes: vec![o.node],
+                    };
+                    let why = format!("output {}", o.name);
+                    self.materialize(&v, g.ty(o.node), &src, &why)
+                }
+            };
+            self.p.outputs.push((o.name.clone(), buf));
+        }
+    }
+
+    /// Updates take effect after every node has read the old values: each
+    /// new value is first made a whole temp buffer, then all are copied into
+    /// the persistent buffers at the end of the step.
+    fn updates(&mut self) {
+        let g = self.g;
+        let srcs: Vec<(BufferId, Src, String)> = g
+            .updates
+            .iter()
+            .map(|u| {
+                let name = match u.target {
+                    Persistent::Param(i) => &g.params[i as usize].name,
+                    Persistent::State(i) => &g.states[i as usize].name,
+                };
+                let src = Src {
+                    origin: g.node(u.value).origin.clone(),
+                    nodes: vec![u.value],
+                };
+                let v = self.vals[u.value.index()].clone();
+                let buf = match self.whole_temp(&v) {
+                    Some(b) => b,
+                    None => {
+                        let why = format!("update {name}");
+                        self.materialize(&v, g.ty(u.value), &src, &why)
+                    }
+                };
+                (buf, src, name.clone())
+            })
+            .collect();
+        for (u, (buf, src, name)) in g.updates.iter().zip(srcs) {
+            let ty = g.ty(u.value);
+            let dst = self.persistent_view(u.target);
+            let (outer, inner) = ew_split(&ty.shape);
+            let mut lb = Lb::default();
+            lb.pass(inner);
+            let v = lb.load_same(&Val::View(View::whole(buf, &ty.shape)), ty.dtype);
+            lb.store(access(dst.buf, dst.offset, dst.strides), v, false);
+            let label = format!("update {name}");
+            self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+        }
+    }
+}
+
+/// Outer dims and row length of a row kernel over the last axis.
+fn rows(shape: &[usize]) -> (Vec<usize>, usize) {
+    let (n, outer) = shape.split_last().expect("rank >= 1");
+    (outer.to_vec(), *n)
+}
+
+/// Outer dims, outer strides and last-axis stride of a row view.
+fn row_view(w: &View) -> (Vec<usize>, Vec<isize>, isize) {
+    let r = w.shape.len();
+    (
+        w.shape[..r - 1].to_vec(),
+        w.strides[..r - 1].to_vec(),
+        w.strides[r - 1],
+    )
+}
+
+/// Two passes over the first `c` columns of each row of `lg`: the row max
+/// `m`, then `s = sum(exp(x - m))`. Returns `(m, s)`.
+fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
+    let lg = Val::View(lg.clone());
+    lb.pass(vec![c]);
+    let x = lb.load_same(&lg, dtype);
+    let m = lb.reduce(ReduceOp::Max, x);
+    lb.pass(vec![c]);
+    let x = lb.load_same(&lg, dtype);
+    let d = lb.bin(BinaryOp::Sub, x, m);
+    let e = lb.un(UnaryOp::Exp, d);
+    let s = lb.reduce(ReduceOp::Sum, e);
+    (m, s)
+}
+
+/// The single stride that walks the flattened batch dims, if there is one.
+/// Size-1 dims are ignored, and an operand without batch dims (or with only
+/// size-1 ones) has stride 0.
+fn batch_stride(shape: &[usize], strides: &[isize]) -> Option<usize> {
+    let dims: Vec<(usize, isize)> = shape
+        .iter()
+        .zip(strides)
+        .filter(|(d, _)| **d > 1)
+        .map(|(&d, &s)| (d, s))
+        .collect();
+    for w in dims.windows(2) {
+        if w[0].1 != w[1].1 * w[1].0 as isize {
+            return None;
+        }
+    }
+    match dims.last() {
+        None => Some(0),
+        Some(&(_, s)) => usize::try_from(s).ok(),
+    }
+}

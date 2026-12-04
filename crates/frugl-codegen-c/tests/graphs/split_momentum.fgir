@@ -1,0 +1,65 @@
+// A two-layer net whose weights are split views of one stacked param, with
+// a hand-written backward pass and SGD with momentum state.
+param stack: f32[2,3,3] = normal(0.5)
+param stack.0: f32[3,3] = stack[0]
+param stack.1: f32[3,3] = stack[1]
+param bias: f32[3] = zeros
+state m.0: f32[3,3] = zeros for stack.0
+state m.1: f32[3,3] = zeros for stack.1
+input x: f32[4,3]
+input y: f32[4,3]
+scalar lr
+scalar mu
+
+%x = input(x) : f32[4,3]
+%y = input(y) : f32[4,3]
+%s0 = param(stack.0) : f32[3,3]
+%s1 = param(stack.1) : f32[3,3]
+%bias = param(bias) : f32[3]
+%m0 = state(m.0) : f32[3,3]
+%m1 = state(m.1) : f32[3,3]
+%h = matmul(%x, %s0) : f32[4,3] loc("fwd/l0")
+%h2 = tanh(%h) : f32[4,3] loc("fwd/l0")
+%o1 = matmul(%h2, %s1) : f32[4,3] loc("fwd/l1")
+%bb = broadcast(%bias) : f32[4,3]
+%o = add(%o1, %bb) : f32[4,3] loc("fwd/l1")
+%d = sub(%o, %y) : f32[4,3] loc("fwd/loss")
+%dd = mul(%d, %d) : f32[4,3] loc("fwd/loss")
+%sum = reduce_sum(%dd, axes=[0,1]) : f32[] loc("fwd/loss")
+%q = const(0.25) : f32[]
+%loss = mul(%sum, %q) : f32[] loc("fwd/loss")
+
+%half = const(0.5) : f32[4,3]
+%do = mul(%d, %half) : f32[4,3] loc("bwd/loss", phase=bwd)
+%ds1 = matmul(%h2, %do, ta) : f32[3,3] loc("bwd/l1", phase=bwd)
+%dbias = reduce_sum(%do, axes=[0]) : f32[3] loc("bwd/l1", phase=bwd)
+%dh2 = matmul(%do, %s1, tb) : f32[4,3] loc("bwd/l1", phase=bwd)
+%one = const(1.0) : f32[4,3]
+%hh = mul(%h2, %h2) : f32[4,3] loc("bwd/l0", phase=bwd)
+%g = sub(%one, %hh) : f32[4,3] loc("bwd/l0", phase=bwd)
+%dh = mul(%dh2, %g) : f32[4,3] loc("bwd/l0", phase=bwd)
+%ds0 = matmul(%x, %dh, ta) : f32[3,3] loc("bwd/l0", phase=bwd)
+
+%lr = scalar(lr) : f32[]
+%mu = scalar(mu) : f32[]
+%lr33 = broadcast(%lr) : f32[3,3]
+%mu33 = broadcast(%mu) : f32[3,3]
+%lr3 = broadcast(%lr) : f32[3]
+%mm0 = mul(%m0, %mu33) : f32[3,3] loc("update/l0", phase=update)
+%m0n = add(%mm0, %ds0) : f32[3,3] loc("update/l0", phase=update)
+%u0 = mul(%m0n, %lr33) : f32[3,3] loc("update/l0", phase=update)
+%s0n = sub(%s0, %u0) : f32[3,3] loc("update/l0", phase=update)
+%mm1 = mul(%m1, %mu33) : f32[3,3] loc("update/l1", phase=update)
+%m1n = add(%mm1, %ds1) : f32[3,3] loc("update/l1", phase=update)
+%u1 = mul(%m1n, %lr33) : f32[3,3] loc("update/l1", phase=update)
+%s1n = sub(%s1, %u1) : f32[3,3] loc("update/l1", phase=update)
+%ub = mul(%dbias, %lr3) : f32[3] loc("update/bias", phase=update)
+%bn = sub(%bias, %ub) : f32[3] loc("update/bias", phase=update)
+
+output loss = %loss
+output o = %o
+update stack.0 = %s0n
+update stack.1 = %s1n
+update m.0 = %m0n
+update m.1 = %m1n
+update bias = %bn

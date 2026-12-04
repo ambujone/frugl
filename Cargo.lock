@@ -15,9 +15,20 @@ name = "frugl-cli"
 version = "0.0.0"
 dependencies = [
  "frugl-autodiff",
+ "frugl-codegen-c",
  "frugl-front",
  "frugl-interp",
  "frugl-ir",
+ "frugl-sched",
+]
+
+[[package]]
+name = "frugl-codegen-c"
+version = "0.0.0"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+ "frugl-sched",
 ]
 
 [[package]]
@@ -38,3 +49,11 @@ dependencies = [
 [[package]]
 name = "frugl-ir"
 version = "0.0.0"
+
+[[package]]
+name = "frugl-sched"
+version = "0.0.0"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+]

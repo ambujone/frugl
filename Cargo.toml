@@ -13,3 +13,5 @@ frugl-ir = { path = "crates/frugl-ir" }
 frugl-interp = { path = "crates/frugl-interp" }
 frugl-autodiff = { path = "crates/frugl-autodiff" }
 frugl-front = { path = "crates/frugl-front" }
+frugl-sched = { path = "crates/frugl-sched" }
+frugl-codegen-c = { path = "crates/frugl-codegen-c" }

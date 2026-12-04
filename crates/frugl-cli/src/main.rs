@@ -18,6 +18,10 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
+  frugl build FILE.fgir -o DIR [--name NAME] [--emit-main]
+                               compile the step to C99 in DIR: NAME.c, NAME.h
+                               and frugl_rt.h, plus NAME_main.c with
+                               --emit-main (NAME defaults to the file stem)
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -162,11 +166,58 @@ fn run(args: &[String]) -> Result<(), String> {
                 step::<f64>(&g, &opts)
             }
         }
+        "build" => build(path, &load()?, &args[2..]),
         _ => {
             eprint!("{USAGE}");
             Err(format!("unknown command `{cmd}`"))
         }
     }
+}
+
+fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
+    let stem = std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let mut opts = frugl_codegen_c::Options {
+        name: frugl_codegen_c::c_ident(stem),
+        emit_main: false,
+    };
+    let mut out = None;
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
+            "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
+            "--emit-main" => opts.emit_main = true,
+            _ => return Err(format!("unknown option `{a}`")),
+        }
+    }
+    let out = out.ok_or("build needs -o DIR")?;
+    let prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
+    let layout = frugl_sched::Layout::no_reuse(&prog);
+    let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+    for (file, text) in &src.files {
+        let p = std::path::Path::new(out).join(file);
+        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    println!(
+        "{out}: {} kernels, persistent {} bytes, transient {} bytes",
+        prog.kernels.len(),
+        layout.persistent_bytes,
+        layout.transient_bytes
+    );
+    if opts.emit_main {
+        let n = &opts.name;
+        let blas = if cfg!(target_os = "macos") {
+            " -framework Accelerate"
+        } else {
+            ""
+        };
+        println!("build: cc -std=c99 -O2 {n}.c {n}_main.c -o {n} -lm{blas}");
+    }
+    Ok(())
 }
 
 struct RunOpts {
