@@ -447,6 +447,33 @@ fn gpt2_checks_at_full_size() {
 }
 
 #[test]
+fn arange_counts_from_zero() {
+    let src = "\
+const V = 4;
+const B = 1;
+const T = 2;
+model M { param w: f32[V, V] = zeros; }
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", B, T);
+  loss mean(cross_entropy(model.w[batch.idx] + arange(V), batch.tgt));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let g = compile(src).unwrap().graph;
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(&g, "idx", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    env.set(&g, "tgt", Tensor::from_f64([1, 2], &[3.0, 0.0]))
+        .unwrap();
+    // Every row of logits is [0, 1, 2, 3].
+    let lse = (0..4).map(|i| (i as f64).exp()).sum::<f64>().ln();
+    let loss = eval_graph(&g, &mut env).unwrap()[0].data[0];
+    assert!((loss - (lse - 1.5)).abs() < 1e-12, "{loss}");
+}
+
+#[test]
 fn programs_without_train_check_their_functions() {
     let src = "const C = 4;\nfn f(x: f32[2, C]) -> f32[2, C] { return x * 2.0; }\n";
     let m = compile(src).unwrap();

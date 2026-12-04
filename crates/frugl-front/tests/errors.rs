@@ -278,6 +278,16 @@ fn views_and_axes() {
         "axis 2 is out of range for f32[2,3]",
     );
     fails(
+        "fn f(x: f32[2]) -> f32[2] { return x * arange(0); }",
+        "0); }",
+        "dimension `0` is 0, must be at least 1",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { return x * arange(x); }",
+        "x); }",
+        "expected a compile-time number, got f32[2]",
+    );
+    fails(
         "fn f(x: f32[2]) -> f32[2] { return tanh(x, x); }",
         "tanh",
         "`tanh` takes 1 argument, got 2",
