@@ -228,7 +228,7 @@ fn build_and_dump(
         .args([format!("{n}.c"), format!("{n}_main.c")])
         .arg("-o")
         .arg(&exe)
-        .arg("-lm");
+        .args(["-lm", "-pthread"]);
     match gemm {
         GemmImpl::Portable => {
             cc.arg("-DFRUGL_GEMM_PORTABLE");
@@ -529,7 +529,14 @@ fn bad_index_fails_the_step() {
     run(Command::new("cc")
         .current_dir(&dir)
         .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
-        .args(["badidx.c", "badidx_main.c", "-o", "badidx", "-lm"]));
+        .args([
+            "badidx.c",
+            "badidx_main.c",
+            "-o",
+            "badidx",
+            "-lm",
+            "-pthread",
+        ]));
     let out = Command::new(dir.join("badidx"))
         .args(["--feed", "feed.bin"])
         .current_dir(&dir)
@@ -648,4 +655,104 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
         classes,
         &[("lr", 1e-3), ("t", 1.0)],
     );
+}
+
+/// A GPT step large enough for the thread pool gives the same bytes with 1
+/// to 4 threads as a build without threads.
+#[test]
+fn thread_count_does_not_change_results() {
+    if !have_cc() {
+        eprintln!("threads: skipped, no `cc` found");
+        return;
+    }
+    let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
+    for (from, to) in [
+        ("const maxT = 16;", "const maxT = 32;"),
+        ("const C = 32;", "const C = 128;"),
+        ("const B = 8;", "const B = 10;"),
+        ("const T = 16;", "const T = 32;"),
+    ] {
+        assert!(src.contains(from), "tiny.frugl has no `{from}`");
+        src = src.replace(from, to);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    let g = &step.graph;
+    let mut p = schedule(g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let opts = Options {
+        name: "threads".into(),
+        emit_main: true,
+    };
+    let files = emit(&p, &layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
+    assert!(c.matches("frugl_parallel(").count() > 50);
+
+    let steps = 3;
+    let mut rng = Rng(0x7468_7265_6164);
+    let mut feed = Vec::new();
+    for _ in 0..steps {
+        for inp in &g.inputs {
+            let vals: Vec<f64> = (0..inp.ty.elems()).map(|_| rng.below(30)).collect();
+            push_values(&mut feed, inp.ty.dtype, &vals);
+        }
+        for s in &g.scalars {
+            let v = match s.name.as_str() {
+                "lr" => 1e-3,
+                _ => 1.0,
+            };
+            push_values(&mut feed, DType::F32, &[v]);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-threads", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let mut dumps = Vec::new();
+    for (exe, threads) in [
+        ("serial", None),
+        ("pool", Some(1)),
+        ("pool", Some(2)),
+        ("pool", Some(3)),
+        ("pool", Some(4)),
+    ] {
+        if !dir.join(exe).exists() {
+            let mut cc = Command::new("cc");
+            cc.current_dir(&dir)
+                .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
+                .args(["threads.c", "threads_main.c", "-o", exe, "-lm", "-pthread"]);
+            if threads.is_none() {
+                cc.arg("-DFRUGL_NO_THREADS");
+            }
+            run(&mut cc);
+        }
+        let dump = dir.join("dump.bin");
+        let mut prog = Command::new(dir.join(exe));
+        prog.current_dir(&dir)
+            .args([
+                "-q",
+                "-n",
+                &steps.to_string(),
+                "--feed",
+                "feed.bin",
+                "--dump",
+            ])
+            .arg(&dump);
+        if let Some(n) = threads {
+            prog.env("FRUGL_THREADS", n.to_string());
+        }
+        run(&mut prog);
+        dumps.push((threads, std::fs::read(&dump).unwrap()));
+    }
+    for (threads, d) in &dumps[1..] {
+        assert!(
+            *d == dumps[0].1,
+            "{threads:?} threads give different results than a build without threads"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

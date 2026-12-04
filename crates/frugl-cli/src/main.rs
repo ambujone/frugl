@@ -56,6 +56,9 @@ options for train:
                                Compiled steps are kept in ~/.cache/frugl
   --portable-gemm              with --backend c, use the portable GEMM
                                instead of Accelerate on macOS
+  --threads N                  with --backend c, threads for large kernels
+                               (default: $FRUGL_THREADS, or the performance
+                               cores on macOS and the online CPUs elsewhere)
   --warmup N                   also report the time of the steps after the
                                first N
   --save FILE                  write the trained params and optimizer state
@@ -77,7 +80,7 @@ options for sample:
   --seed N                     seed for the draws (default: 0)
   --backend c|interp           run the forward model in C (default) or in
                                the interpreter, both in f32
-  --portable-gemm              as for train
+  --portable-gemm, --threads N as for train
 ";
 
 fn main() -> ExitCode {
@@ -314,7 +317,7 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         } else {
             ""
         };
-        println!("build: cc -std=c99 -O2 {n}.c {n}_main.c -o {n} -lm{blas}");
+        println!("build: cc -std=c99 -O2 {n}.c {n}_main.c -o {n} -lm -pthread{blas}");
     }
     Ok(())
 }
@@ -325,6 +328,7 @@ struct Common<'a> {
     data: Option<&'a Path>,
     c: bool,
     portable: bool,
+    threads: Option<u64>,
     load: Option<&'a Path>,
     prompt: Option<&'a str>,
     temperature: f64,
@@ -337,6 +341,7 @@ impl<'a> Common<'a> {
             data: None,
             c: false,
             portable: false,
+            threads: None,
             load: None,
             prompt: None,
             temperature: 0.8,
@@ -367,6 +372,10 @@ impl<'a> Common<'a> {
                 }
             }
             "--portable-gemm" => self.portable = true,
+            "--threads" => match num("--threads", rest.next())? {
+                0 => return Err("--threads needs at least 1".into()),
+                n => self.threads = Some(n),
+            },
             _ => return Ok(false),
         }
         Ok(true)
@@ -375,6 +384,14 @@ impl<'a> Common<'a> {
     fn trainer(&self, path: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
         if self.portable && !self.c {
             return Err("--portable-gemm needs --backend c".into());
+        }
+        if let Some(n) = self.threads {
+            if !self.c {
+                return Err("--threads needs --backend c".into());
+            }
+            // The generated C reads FRUGL_THREADS when it starts its threads.
+            // SAFETY: no other thread is running yet.
+            unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
         }
         let dir = Path::new(path).parent().unwrap_or(Path::new("."));
         frugl_train::Trainer::new(m, dir, self.data)

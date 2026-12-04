@@ -289,6 +289,13 @@ impl<'a> Model<'a> {
         writeln!(w, "#include \"{n}.h\"\n").unwrap();
         self.buffer_map(w);
         self.init_tables(w);
+        let parallel = self.p.kernels.iter().any(|k| match &k.body {
+            KernelBody::Loop(l) => parallel_rows(l).is_some(),
+            KernelBody::Gemm(_) => false,
+        });
+        if parallel {
+            writeln!(w, "FRUGL_POOL(pool_)\n").unwrap();
+        }
         for (i, k) in self.p.kernels.iter().enumerate() {
             self.kernel(w, i, k);
         }
@@ -369,12 +376,34 @@ impl<'a> Model<'a> {
             nodes.join(" ")
         )
         .unwrap();
-        writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
         match &k.body {
-            KernelBody::Loop(l) => self.loop_nest(w, l),
-            KernelBody::Gemm(g) => self.gemm(w, g),
+            KernelBody::Loop(l) => match parallel_rows(l) {
+                Some(rows) => {
+                    writeln!(
+                        w,
+                        "FRUGL_KERNEL void k{i}_rows(uint8_t *A_, long lo, long hi, int *status)\n{{"
+                    )
+                    .unwrap();
+                    self.loop_nest(w, l, true);
+                    writeln!(w, "}}\n").unwrap();
+                    writeln!(
+                        w,
+                        "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{\n    frugl_parallel(&pool_, k{i}_rows, A_, {rows});\n}}\n"
+                    )
+                    .unwrap();
+                }
+                None => {
+                    writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
+                    self.loop_nest(w, l, false);
+                    writeln!(w, "}}\n").unwrap();
+                }
+            },
+            KernelBody::Gemm(g) => {
+                writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
+                self.gemm(w, g);
+                writeln!(w, "}}\n").unwrap();
+            }
         }
-        writeln!(w, "}}\n").unwrap();
     }
 
     fn gemm(&self, w: &mut String, g: &Gemm) {
@@ -428,7 +457,10 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn loop_nest(&self, w: &mut String, l: &LoopNest) {
+    /// The body of a loop kernel. With `rows`, the body of its rows
+    /// function: the first outer loop runs from `lo` to `hi`, and index
+    /// errors go to the `status` argument.
+    fn loop_nest(&self, w: &mut String, l: &LoopNest, rows: bool) {
         // One pointer per buffer, writable if any store targets it.
         let mut bufs: BTreeMap<BufferId, bool> = BTreeMap::new();
         let mut indexed = false;
@@ -454,8 +486,10 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
-        if indexed {
-            writeln!(w, "    int *status = (int *)A_;").unwrap();
+        match (rows, indexed) {
+            (false, true) => writeln!(w, "    int *status = (int *)A_;").unwrap(),
+            (true, false) => writeln!(w, "    (void)status;").unwrap(),
+            _ => {}
         }
 
         let mut uses = vec![0usize; l.regs.len()];
@@ -485,20 +519,17 @@ impl<'a> Model<'a> {
             }
         }
 
-        let work = l.outer.iter().product::<usize>()
-            * l.passes
-                .iter()
-                .map(|p| p.inner.iter().product::<usize>())
-                .sum::<usize>();
         let mut depth = 1;
         let ind = |d: usize| "    ".repeat(d);
         for (k, &d) in l.outer.iter().enumerate() {
-            if k == 0 && l.parallel && d > 1 && work >= PARALLEL_MIN_WORK {
-                writeln!(w, "    FRUGL_PARALLEL_FOR").unwrap();
-            }
+            let (lo, hi) = if rows && k == 0 {
+                ("lo".to_string(), "hi".to_string())
+            } else {
+                ("0".to_string(), d.to_string())
+            };
             writeln!(
                 w,
-                "{}for (long i{k} = 0; i{k} < {d}; i{k}++) {{",
+                "{}for (long i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
                 ind(depth)
             )
             .unwrap();
@@ -813,6 +844,18 @@ impl<'a> Model<'a> {
         )
         .unwrap();
     }
+}
+
+/// The number of outer iterations of `l` to split over the thread pool, if
+/// its outer iterations are independent and it has enough work.
+fn parallel_rows(l: &LoopNest) -> Option<usize> {
+    let rows = *l.outer.first()?;
+    let work = l.outer.iter().product::<usize>()
+        * l.passes
+            .iter()
+            .map(|p| p.inner.iter().product::<usize>())
+            .sum::<usize>();
+    (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {

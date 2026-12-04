@@ -4,7 +4,18 @@
  *   FRUGL_GEMM_PORTABLE  use the portable blocked GEMM even on macOS, where
  *                        Accelerate's cblas_sgemm is the default (link with
  *                        -framework Accelerate).
- *   -fopenmp             parallelize outer kernel loops (optional).
+ *   FRUGL_NO_THREADS     run every kernel on the calling thread. Otherwise,
+ *                        with GCC or Clang on a POSIX system, large
+ *                        parallel kernels split their outer loop over a
+ *                        thread pool (link with -pthread where needed).
+ *   -fopenmp             parallelize the portable GEMM (optional).
+ *
+ * The pool has FRUGL_THREADS threads, the caller included, if that
+ * environment variable is a positive number. Otherwise it has one thread
+ * per performance core on macOS and one per online CPU elsewhere. The
+ * outer iterations are split into contiguous blocks, each block runs on
+ * one thread, and each iteration runs exactly as on one thread, so results
+ * do not depend on the thread count.
  */
 #ifndef FRUGL_RT_H
 #define FRUGL_RT_H
@@ -15,15 +26,19 @@
 #include <stdio.h>
 #include <string.h>
 
+#if !defined(FRUGL_NO_THREADS) && defined(__GNUC__) && (defined(__unix__) || defined(__APPLE__))
+#define FRUGL_POOL_THREADS 1
+#include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#endif
+
 /* Results must not depend on how ops were grouped into expressions. */
 #if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
-#endif
-
-#if defined(_OPENMP)
-#define FRUGL_PARALLEL_FOR _Pragma("omp parallel for schedule(static)")
-#else
-#define FRUGL_PARALLEL_FOR
 #endif
 
 /* Kernels stay separate functions. Inlining hundreds of them into the step
@@ -75,6 +90,214 @@ static inline long frugl_index(int *status, int32_t i, long bound)
     }
     return (long)i;
 }
+
+/* Runs outer iterations [lo, hi) of a parallel kernel and reports index
+ * errors in *status. */
+typedef void (*frugl_rows_fn)(uint8_t *A_, long lo, long hi, int *status);
+
+#if defined(FRUGL_POOL_THREADS)
+
+#define FRUGL_MAX_THREADS 64
+
+/* Blocks of rows per thread. More blocks than threads keep every thread
+ * busy when some run slower, such as on efficiency cores or when other
+ * programs take a core. */
+#define FRUGL_BLOCKS_PER_THREAD 4
+
+/* Polls before a thread sleeps: a worker waiting for the next job, or the
+ * caller waiting for the last block. Kernels often run back to back, and
+ * waking a sleeping thread takes longer than many of them. */
+#define FRUGL_SPIN 20000
+
+/* Worker threads, started by the first job. `busy` is held for a whole
+ * job, so a step running at the same time on another arena runs its
+ * kernels on its own thread instead of waiting. A job splits the rows into
+ * `blocks` blocks. `next` holds the job number in its high 32 bits and the
+ * number of blocks not yet taken in its low 32 bits, so a thread can only
+ * take a block of the job it has seen. The caller takes blocks too. */
+typedef struct {
+    pthread_mutex_t busy, mu;
+    pthread_cond_t wake, done;
+    int threads; /* the caller included, 0 before the first job */
+    int stop;
+    int sleeping; /* workers waiting on `wake` */
+    int err;      /* the first index error of the job */
+    unsigned long long next;
+    long finished; /* blocks finished */
+    frugl_rows_fn fn;
+    uint8_t *A;
+    long count, blocks;
+    pthread_t tid[FRUGL_MAX_THREADS];
+} frugl_pool;
+
+static inline int frugl_default_threads(void)
+{
+    const char *s = getenv("FRUGL_THREADS");
+    long n = s ? strtol(s, NULL, 10) : 0;
+#if defined(__APPLE__)
+    if (n <= 0) {
+        int v = 0;
+        size_t len = sizeof v;
+        if (sysctlbyname("hw.perflevel0.physicalcpu", &v, &len, NULL, 0) == 0)
+            n = v;
+    }
+#endif
+    if (n <= 0)
+        n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n < 1 ? 1 : n > FRUGL_MAX_THREADS ? FRUGL_MAX_THREADS : (int)n;
+}
+
+/* Runs blocks of job `job` until none are left. A block always runs its
+ * rows in order on one thread. */
+static inline void frugl_work(frugl_pool *p, unsigned long long job)
+{
+    for (;;) {
+        unsigned long long v = __atomic_load_n(&p->next, __ATOMIC_ACQUIRE);
+        long i, blocks;
+        int status = FRUGL_OK;
+        do {
+            if ((v >> 32) != job || (v & 0xffffffffu) == 0)
+                return;
+        } while (!__atomic_compare_exchange_n(&p->next, &v, v - 1, 1, __ATOMIC_ACQUIRE,
+                                              __ATOMIC_ACQUIRE));
+        /* The job cannot end before this block does, so its fields stay. */
+        i = (long)(v & 0xffffffffu) - 1;
+        blocks = p->blocks;
+        p->fn(p->A, p->count * i / blocks, p->count * (i + 1) / blocks, &status);
+        if (status != FRUGL_OK)
+            __atomic_store_n(&p->err, status, __ATOMIC_RELAXED);
+        if (__atomic_add_fetch(&p->finished, 1, __ATOMIC_RELEASE) == blocks) {
+            pthread_mutex_lock(&p->mu);
+            pthread_cond_signal(&p->done);
+            pthread_mutex_unlock(&p->mu);
+        }
+    }
+}
+
+static inline void *frugl_worker_main(void *arg)
+{
+    frugl_pool *p = (frugl_pool *)arg;
+    unsigned long long seen = 0, job = 0;
+    for (;;) {
+        int spin;
+        for (spin = 0; spin < FRUGL_SPIN; spin++) {
+            job = __atomic_load_n(&p->next, __ATOMIC_ACQUIRE) >> 32;
+            if (job != seen)
+                break;
+        }
+        if (job == seen) {
+            pthread_mutex_lock(&p->mu);
+            p->sleeping++;
+            while ((job = __atomic_load_n(&p->next, __ATOMIC_ACQUIRE) >> 32) == seen)
+                pthread_cond_wait(&p->wake, &p->mu);
+            p->sleeping--;
+            pthread_mutex_unlock(&p->mu);
+        }
+        if (__atomic_load_n(&p->stop, __ATOMIC_ACQUIRE))
+            return NULL;
+        seen = job;
+        frugl_work(p, job);
+    }
+}
+
+/* Starts the next job, with `blocks` blocks. Called with `mu` held. */
+static inline unsigned long long frugl_publish(frugl_pool *p, unsigned long long blocks)
+{
+    unsigned long long job = ((__atomic_load_n(&p->next, __ATOMIC_RELAXED) >> 32) + 1) & 0xffffffffu;
+    __atomic_store_n(&p->next, (job << 32) | blocks, __ATOMIC_RELEASE);
+    if (p->sleeping > 0)
+        pthread_cond_broadcast(&p->wake);
+    return job;
+}
+
+static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, long count)
+{
+    unsigned long long job;
+    int spin;
+    if (pthread_mutex_trylock(&p->busy) != 0) {
+        fn(A, 0, count, (int *)A);
+        return;
+    }
+    pthread_mutex_lock(&p->mu);
+    if (p->threads == 0) {
+        int i, want = frugl_default_threads();
+        p->threads = 1;
+        for (i = 1; i < want; i++) {
+            if (pthread_create(&p->tid[i], NULL, frugl_worker_main, p) != 0)
+                break;
+            p->threads = i + 1;
+        }
+    }
+    if (p->threads == 1) {
+        pthread_mutex_unlock(&p->mu);
+        pthread_mutex_unlock(&p->busy);
+        fn(A, 0, count, (int *)A);
+        return;
+    }
+    p->fn = fn;
+    p->A = A;
+    p->count = count;
+    p->blocks = count < (long)p->threads * FRUGL_BLOCKS_PER_THREAD
+                    ? count
+                    : (long)p->threads * FRUGL_BLOCKS_PER_THREAD;
+    p->err = FRUGL_OK;
+    __atomic_store_n(&p->finished, 0, __ATOMIC_RELAXED);
+    job = frugl_publish(p, (unsigned long long)p->blocks);
+    pthread_mutex_unlock(&p->mu);
+    frugl_work(p, job);
+    for (spin = 0; spin < FRUGL_SPIN; spin++)
+        if (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) == p->blocks)
+            break;
+    if (spin == FRUGL_SPIN) {
+        pthread_mutex_lock(&p->mu);
+        while (__atomic_load_n(&p->finished, __ATOMIC_ACQUIRE) < p->blocks)
+            pthread_cond_wait(&p->done, &p->mu);
+        pthread_mutex_unlock(&p->mu);
+    }
+    if (p->err != FRUGL_OK)
+        *(int *)A = p->err;
+    pthread_mutex_unlock(&p->busy);
+}
+
+/* Joins the workers, when the program exits or the library is unloaded.
+ * Later jobs run on the calling thread. */
+static inline void frugl_pool_stop(frugl_pool *p)
+{
+    int i, n;
+    pthread_mutex_lock(&p->mu);
+    __atomic_store_n(&p->stop, 1, __ATOMIC_RELEASE);
+    n = p->threads;
+    p->threads = 1;
+    frugl_publish(p, 0);
+    pthread_cond_broadcast(&p->wake);
+    pthread_mutex_unlock(&p->mu);
+    for (i = 1; i < n; i++)
+        pthread_join(p->tid[i], NULL);
+}
+
+#define FRUGL_POOL(name)                                                                     \
+    static frugl_pool name = {.busy = PTHREAD_MUTEX_INITIALIZER,                             \
+                              .mu = PTHREAD_MUTEX_INITIALIZER,                               \
+                              .wake = PTHREAD_COND_INITIALIZER,                              \
+                              .done = PTHREAD_COND_INITIALIZER};                             \
+    __attribute__((destructor)) static void name##stop(void)                                 \
+    {                                                                                        \
+        frugl_pool_stop(&name);                                                              \
+    }
+
+#else
+
+typedef int frugl_pool;
+
+#define FRUGL_POOL(name) static frugl_pool name;
+
+static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, long count)
+{
+    (void)p;
+    fn(A, 0, count, (int *)A);
+}
+
+#endif
 
 /* SplitMix64 with Box-Muller, the generator of normal() initializers. */
 typedef struct {
