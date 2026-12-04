@@ -59,6 +59,8 @@ pub struct Trainer {
     classes: usize,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
+    /// Optimizer states that the planned step stores in int8.
+    stored: Vec<frugl_plan::Int8State>,
 }
 
 /// The loss after one training step, and the evaluation loss and sample
@@ -252,6 +254,7 @@ impl Trainer {
             loss,
             classes,
             allow: frugl_plan::Allow::of(&train.allow).0,
+            stored: Vec::new(),
         })
     }
 
@@ -259,11 +262,14 @@ impl Trainer {
     /// both backends run the planned step: with its updates moved up and
     /// with the recomputation the budget needs, which gives the same
     /// results, and with the lower-precision storage it needs if
-    /// [`Trainer::allow`] permits it. Fails with an itemised report if no
-    /// plan fits.
+    /// [`Trainer::allow`] permits it. Checkpoints hold optimizer state in
+    /// f32 either way. Fails with an itemised report if no plan fits.
     pub fn fit(&mut self, budget: Option<u64>) -> Result<frugl_plan::Fit, String> {
         let fit = frugl_plan::fit(&self.step, budget, self.allow).map_err(|e| e.to_string())?;
         self.step = fit.graph.clone();
+        if let Some(q) = &fit.quantized {
+            self.stored.extend(q.states.iter().cloned());
+        }
         Ok(fit)
     }
 

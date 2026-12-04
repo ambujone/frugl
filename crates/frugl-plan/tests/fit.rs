@@ -182,6 +182,7 @@ fn rewrite_keeps_outputs_and_updates() {
 
 const BF16: Allow = Allow {
     activations: Some(DType::BF16),
+    optimizer: None,
 };
 
 /// A step that fits keeps every value in f32 even where bf16 is allowed,
@@ -210,10 +211,16 @@ fn lowering_is_used_only_when_allowed() {
     };
     let budget = best.total_bytes() as u64 - 1;
     let e = fit(&g, Some(budget), Allow::default()).unwrap_err();
-    let FitError::TooBig { bf16: Some(r), .. } = &e else {
+    let FitError::TooBig { more, .. } = &e else {
         panic!("{e}")
     };
-    let with = r.as_ref().as_ref().unwrap();
+    let with = more
+        .iter()
+        .find(|m| m.0 == BF16)
+        .unwrap()
+        .1
+        .as_ref()
+        .unwrap();
     assert!(with.total_bytes() as u64 <= budget);
     assert!(
         e.to_string()
@@ -284,4 +291,103 @@ fn the_cheapest_plan_that_fits_is_chosen() {
         f32_plans >= 2 && bf16_plans >= 2,
         "{f32_plans} {bf16_plans}"
     );
+}
+
+const INT8: Allow = Allow {
+    activations: None,
+    optimizer: Some(DType::I8),
+};
+
+/// A step that fits keeps its optimizer state in f32 even where int8 is
+/// allowed, and gets the same plan as without the permission.
+#[test]
+fn int8_state_is_used_only_when_needed() {
+    let g = tiny();
+    let base = fit(&g, None, Allow::default()).unwrap();
+    let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
+        panic!("a budget of 1 byte fits")
+    };
+    for budget in [None, Some(base.total_bytes() as u64)] {
+        let f = fit(&g, budget, INT8).unwrap();
+        assert!(f.quantized.is_none());
+        assert_eq!(f.graph, base.graph);
+        assert_eq!(f.program, base.program);
+        assert_eq!(f.plan.layout, base.plan.layout);
+    }
+    let budget = best.total_bytes() as u64;
+    let (a, b) = (
+        fit(&g, Some(budget), INT8),
+        fit(&g, Some(budget), Allow::default()),
+    );
+    assert!(a.unwrap().quantized.is_none());
+    assert_eq!(b.unwrap().total_bytes(), best.total_bytes());
+}
+
+/// Below the smallest f32 plan, a plan with optimizer state in int8 fits,
+/// and only if the program allows it. Without the permission, the error
+/// says that int8 would fit. Each state becomes i8 codes and f32 scales,
+/// and no f32 copy of a whole state is stored.
+#[test]
+fn int8_state_is_used_only_when_allowed() {
+    let g = tiny();
+    let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
+        panic!("a budget of 1 byte fits")
+    };
+    let budget = best.total_bytes() as u64 - 1;
+    let e = fit(&g, Some(budget), Allow::default()).unwrap_err();
+    let FitError::TooBig { more, .. } = &e else {
+        panic!("{e}")
+    };
+    let with = more
+        .iter()
+        .find(|m| m.0 == INT8)
+        .unwrap()
+        .1
+        .as_ref()
+        .unwrap();
+    assert!(
+        e.to_string()
+            .contains("\n  with `allow store int8 for optimizer` it fits: "),
+        "{e}"
+    );
+    let f = fit(&g, Some(budget), INT8).unwrap();
+    assert!(f.total_bytes() as u64 <= budget);
+    assert_eq!(f.graph, with.graph);
+    assert!(f.lowered.is_none());
+    f.graph.validate().unwrap();
+    let q = f.quantized.as_ref().unwrap();
+    assert_eq!(q.states.len(), g.states.len());
+    assert!(q.f32_bytes > f.total_bytes() && q.flops > 0);
+    assert!(
+        f.describe()
+            .unwrap()
+            .contains("optimizer state stored in int8: 56 states, ")
+    );
+    for s in &q.states {
+        let n: usize = s.shape.iter().product();
+        assert_eq!(f.graph.states[s.codes as usize].ty.elems(), n);
+        assert_eq!(f.graph.states[s.codes as usize].ty.dtype, DType::I8);
+        assert_eq!(f.graph.states[s.scales as usize].ty.elems(), n / s.block);
+        assert!(s.block <= 256 && n.is_multiple_of(s.block));
+    }
+    for n in &f.graph.nodes {
+        if n.ty.dtype == DType::I8 {
+            assert!(matches!(n.op, Op::Cast | Op::State(_)), "{:?}", n.op);
+        }
+    }
+    // The f32 temp buffers of the updates are the new scales, never a
+    // whole state.
+    let scales: Vec<usize> = q
+        .states
+        .iter()
+        .map(|s| s.shape.iter().product::<usize>() / s.block)
+        .collect();
+    for b in &f.program.buffers {
+        if b.kind == frugl_sched::BufKind::Temp
+            && b.origin.phase == Phase::Update
+            && b.dtype == DType::F32
+        {
+            assert!(scales.contains(&b.elems), "{} {}", b.name, b.elems);
+        }
+    }
 }

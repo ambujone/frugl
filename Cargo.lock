@@ -62,6 +62,7 @@ version = "0.0.0"
 dependencies = [
  "frugl-autodiff",
  "frugl-front",
+ "frugl-interp",
  "frugl-ir",
  "frugl-sched",
 ]

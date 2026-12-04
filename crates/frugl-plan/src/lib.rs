@@ -30,15 +30,17 @@ mod inplace;
 mod live;
 mod lower;
 mod pack;
+mod quant;
 mod remat;
 mod report;
 mod verify;
 
 pub use cut::{Tier, choose};
-pub use fit::{Allow, Fit, FitError, Lowered, Recompute, fit, fmt_flops};
+pub use fit::{Allow, Fit, FitError, Lowered, Quantized, Recompute, fit, fmt_flops};
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
 pub use pack::{Plan, plan};
+pub use quant::{BLOCK, Int8State};
 pub use remat::{flops, node_flops, rewrite};
 pub use report::{Report, fmt_bytes};
 pub use verify::{VerifyError, verify};

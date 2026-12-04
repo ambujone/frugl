@@ -13,7 +13,10 @@ const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 fn trainer(activations: Option<DType>) -> Trainer {
     let m = frugl_front::compile(TINY).unwrap();
     let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
-    t.allow = Allow { activations };
+    t.allow = Allow {
+        activations,
+        optimizer: None,
+    };
     t
 }
 

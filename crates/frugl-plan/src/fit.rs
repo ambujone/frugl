@@ -2,6 +2,7 @@
 
 use crate::cut::{Tier, choose};
 use crate::lower::lower;
+use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan, update_in_place, verify};
@@ -103,6 +104,8 @@ fn groups(gs: &[Option<u16>]) -> String {
 pub struct Allow {
     /// The storage type of the forward values the backward pass reads.
     pub activations: Option<DType>,
+    /// The storage type of optimizer state: int8 or nothing.
+    pub optimizer: Option<DType>,
 }
 
 impl Allow {
@@ -114,16 +117,34 @@ impl Allow {
         for (d, class) in items {
             match (class.as_str(), d) {
                 ("activations", DType::BF16 | DType::F16) => allow.activations = Some(*d),
+                ("optimizer", DType::I8) => allow.optimizer = Some(*d),
                 _ => {
-                    let d = if *d == DType::I8 { "int8" } else { d.name() };
                     notes.push(format!(
-                        "`store {d} for {class}` is not supported yet, so it is ignored"
+                        "`store {} for {class}` is not supported yet, so it is ignored",
+                        type_name(*d)
                     ));
                 }
             }
         }
         (allow, notes)
     }
+
+    /// The `allow` line, such as `allow store int8 for optimizer`.
+    fn line(&self) -> String {
+        let items: Vec<String> = [
+            (self.activations, "activations"),
+            (self.optimizer, "optimizer"),
+        ]
+        .into_iter()
+        .filter_map(|(d, class)| Some(format!("store {} for {class}", type_name(d?))))
+        .collect();
+        format!("allow {}", items.join(", "))
+    }
+}
+
+/// A storage type as an `allow` line names it.
+fn type_name(d: DType) -> &'static str {
+    if d == DType::I8 { "int8" } else { d.name() }
 }
 
 /// The forward values a step stores in lower precision.
@@ -139,6 +160,17 @@ pub struct Lowered {
     pub f32_bytes: usize,
 }
 
+/// The optimizer state a step stores in int8.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Quantized {
+    pub states: Vec<Int8State>,
+    /// Work the step adds to read and store the state, counted as for
+    /// other ops.
+    pub flops: u64,
+    /// Planned bytes of the same step with the state in f32.
+    pub f32_bytes: usize,
+}
+
 /// A training step that fits a budget, or the smallest one found.
 #[derive(Clone, Debug)]
 pub struct Fit {
@@ -151,6 +183,8 @@ pub struct Fit {
     pub recompute: Recompute,
     /// Forward values stored in lower precision, if any.
     pub lowered: Option<Lowered>,
+    /// Optimizer state stored in int8, if any.
+    pub quantized: Option<Quantized>,
     /// Nodes that recompute a forward value.
     pub recomputed: usize,
     /// Floating-point operations of the step, by [`node_flops`](crate::node_flops).
@@ -171,8 +205,8 @@ impl Fit {
         self.plan.layout.persistent_bytes + self.plan.layout.transient_bytes
     }
 
-    /// The extra floating-point operations of recomputation and of
-    /// conversions to and from lower precision.
+    /// The extra floating-point operations of recomputation and of lower
+    /// precision.
     pub fn extra_flops(&self) -> u64 {
         self.flops - self.base_flops
     }
@@ -182,7 +216,8 @@ impl Fit {
     pub fn describe(&self) -> Option<String> {
         let mut s = Vec::new();
         let pct = |n: u64| 100.0 * n as f64 / self.base_flops.max(1) as f64;
-        let casts = self.lowered.as_ref().map_or(0, |l| l.flops);
+        let casts = self.lowered.as_ref().map_or(0, |l| l.flops)
+            + self.quantized.as_ref().map_or(0, |q| q.flops);
         if !self.recompute.is_empty() {
             let extra = self.extra_flops() - casts;
             s.push(format!(
@@ -205,6 +240,17 @@ impl Fit {
                 fmt_bytes(l.f32_bytes - self.total_bytes()),
                 fmt_flops(l.flops),
                 pct(l.flops)
+            ));
+        }
+        if let Some(q) = &self.quantized {
+            s.push(format!(
+                "optimizer state stored in int8: {} states, with a scale per block of up to {} values\n  \
+                 {} less than in f32, {} more per step to read and store it (+{:.2}%)",
+                q.states.len(),
+                BLOCK,
+                fmt_bytes(q.f32_bytes - self.total_bytes()),
+                fmt_flops(q.flops),
+                pct(q.flops)
             ));
         }
         (!s.is_empty()).then(|| s.join("\n"))
@@ -234,13 +280,13 @@ pub enum FitError {
     Schedule(String),
     /// A plan failed its check, which is a bug.
     Internal(String),
-    /// No plan fits the budget. `best` is the smallest found, and `bf16`
-    /// what storing activations in bf16 would give if that was not
-    /// allowed.
+    /// No plan fits the budget. `best` is the smallest found. `more` gives
+    /// what each `allow` line the program does not have would give: bf16
+    /// activations, int8 optimizer state and, if neither fits alone, both.
     TooBig {
         budget: u64,
         best: Box<Fit>,
-        bf16: Option<Box<Result<Fit, FitError>>>,
+        more: Vec<(Allow, Result<Fit, FitError>)>,
     },
 }
 
@@ -249,7 +295,7 @@ impl fmt::Display for FitError {
         match self {
             FitError::Schedule(m) => f.write_str(m),
             FitError::Internal(m) => write!(f, "internal error: bad memory plan: {m}"),
-            FitError::TooBig { budget, best, bf16 } => {
+            FitError::TooBig { budget, best, more } => {
                 let total = best.total_bytes();
                 writeln!(
                     f,
@@ -262,23 +308,30 @@ impl fmt::Display for FitError {
                 if let Some(l) = &best.lowered {
                     writeln!(f, "  storing {} values in {}", l.values, l.dtype)?;
                 }
-                write!(f, "{}", best.report().breakdown(10))?;
-                match bf16.as_deref() {
-                    Some(Ok(fit)) => write!(
-                        f,
-                        "\n  with `allow store bf16 for activations` it fits: {}, recomputing {}",
-                        fmt_bytes(fit.total_bytes()),
-                        fit.recompute
-                    ),
-                    Some(Err(FitError::TooBig { best, .. })) => write!(
-                        f,
-                        "\n  with `allow store bf16 for activations` the smallest plan is {}, \
-                         still over by {}",
-                        fmt_bytes(best.total_bytes()),
-                        fmt_bytes(best.total_bytes() - *budget as usize)
-                    ),
-                    _ => Ok(()),
+                if let Some(q) = &best.quantized {
+                    writeln!(f, "  storing {} optimizer states in int8", q.states.len())?;
                 }
+                write!(f, "{}", best.report().breakdown(10))?;
+                for (allow, r) in more {
+                    match r {
+                        Ok(fit) => write!(
+                            f,
+                            "\n  with `{}` it fits: {}, recomputing {}",
+                            allow.line(),
+                            fmt_bytes(fit.total_bytes()),
+                            fit.recompute
+                        )?,
+                        Err(FitError::TooBig { best, .. }) => write!(
+                            f,
+                            "\n  with `{}` the smallest plan is {}, still over by {}",
+                            allow.line(),
+                            fmt_bytes(best.total_bytes()),
+                            fmt_bytes(best.total_bytes() - *budget as usize)
+                        )?,
+                        Err(_) => {}
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -304,14 +357,75 @@ impl std::error::Error for FitError {}
 /// If `allow` gives a type for activations, each of these plans is also
 /// tried with every forward value the backward pass reads stored in that
 /// type. Its extra work is the recomputation plus one FLOP for each
-/// element converted. The two lists are merged by extra work, with the
-/// f32 plan first when they tie, so lower precision is used only when no
-/// plan that is as cheap fits.
+/// element converted. If `allow` gives int8 for the optimizer, each plan
+/// is also tried with the optimizer state in int8 (see [`Int8State`]), and
+/// with both if both are allowed. Its extra work counts the ops that read
+/// and store the state. The lists are merged by extra work, with f32 first
+/// when they tie, then bf16 activations, then int8 state, so lower
+/// precision is used only when no plan that is as cheap fits.
 ///
 /// Each plan is scheduled and packed, and its real planned size is what
-/// counts. If none fits, the error holds the smallest plan and, when
-/// activations may not be lowered, what storing them in bf16 would give.
+/// counts. If none fits, the error holds the smallest plan and what each
+/// permission the program does not have would give.
 pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
+    let (budget, best) = match search(g, budget, allow)? {
+        Ok(fit) => return Ok(fit),
+        Err(smallest) => smallest,
+    };
+    let try_with = |add: Allow| -> Result<(Allow, Result<Fit, FitError>), FitError> {
+        let with = Allow {
+            activations: allow.activations.or(add.activations),
+            optimizer: allow.optimizer.or(add.optimizer),
+        };
+        let r = search(g, Some(budget), with)?.map_err(|(budget, best)| FitError::TooBig {
+            budget,
+            best: Box::new(best),
+            more: Vec::new(),
+        });
+        Ok((add, r))
+    };
+    let bf16 = Allow {
+        activations: Some(DType::BF16),
+        optimizer: None,
+    };
+    let int8 = Allow {
+        activations: None,
+        optimizer: Some(DType::I8),
+    };
+    let mut more = Vec::new();
+    if allow.activations.is_none() {
+        more.push(try_with(bf16)?);
+    }
+    if allow.optimizer.is_none() && !quantize(g).1.is_empty() {
+        more.push(try_with(int8)?);
+    }
+    if more.len() == 2 && more.iter().all(|m| m.1.is_err()) {
+        more.push(try_with(Allow {
+            activations: bf16.activations,
+            optimizer: int8.optimizer,
+        })?);
+    }
+    Err(FitError::TooBig {
+        budget,
+        best: Box::new(best),
+        more,
+    })
+}
+
+/// How a plan stores what may be lowered.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+struct Store {
+    activations: Option<DType>,
+    int8: bool,
+}
+
+/// The budget search of [`fit`]. Returns the first plan that fits, or the
+/// budget and the smallest plan.
+fn search(
+    g: &Graph,
+    budget: Option<u64>,
+    allow: Allow,
+) -> Result<Result<Fit, (u64, Fit)>, FitError> {
     let fwd = forward(g);
     let mut layers: Vec<u16> = g
         .nodes
@@ -332,19 +446,42 @@ pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError
         cands.push(r.clone());
     }
 
+    // The ways to store each plan, in the order they are preferred on a
+    // tie: f32, then lowered activations, then int8 state, then both.
+    let f32 = Store {
+        activations: None,
+        int8: false,
+    };
+    let mut stores = vec![f32];
+    if allow.activations.is_some() {
+        stores.push(Store {
+            activations: allow.activations,
+            ..f32
+        });
+    }
+    if allow.optimizer.is_some() && !quantize(g).1.is_empty() {
+        let n = stores.len();
+        for k in 0..n {
+            stores.push(Store {
+                int8: true,
+                ..stores[k]
+            });
+        }
+    }
+
     // Each distinct recomputation, made when the search reaches it, with
-    // the extra work of keeping its values in f32 and, if allowed, of
-    // storing them in lower precision.
+    // the extra work of each way to store it, and the planned bytes of
+    // those tried.
     let mut cands = cands.into_iter();
     let mut plans: Vec<(Recompute, Vec<bool>)> = Vec::new();
-    let mut work: Vec<(u64, Option<u64>)> = Vec::new();
+    let mut work: Vec<Vec<u64>> = Vec::new();
+    let mut bytes: Vec<Vec<Option<usize>>> = Vec::new();
     let mut more = true;
-    let (mut i, mut j) = (0, 0);
-    let mut f32_bytes = vec![];
+    let mut next = vec![0; stores.len()];
     let mut base_bytes = 0;
-    let mut best: Option<Fit> = None;
+    let mut best: Option<(Fit, usize, usize)> = None;
     loop {
-        while more && plans.len() <= i.max(j) {
+        while more && plans.len() <= *next.iter().max().unwrap() {
             let Some(c) = cands.next() else {
                 more = false;
                 break;
@@ -361,98 +498,129 @@ pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError
                 all: c.all.iter().copied().filter(used).collect(),
             };
             let graph = rewrite(g, &marks);
-            let low = allow.activations.map(|d| flops(&lower(&graph, d).0));
-            work.push((flops(&graph), low));
+            work.push(stores.iter().map(|&s| flops(&store(&graph, s).0)).collect());
+            bytes.push(vec![None; stores.len()]);
             plans.push((recompute, marks));
-            f32_bytes.push(None);
         }
-        let f32_work = work.get(i).map(|w| w.0);
-        let low_work = work.get(j).and_then(|w| w.1);
-        let (k, lowered) = match (f32_work, low_work) {
-            (None, None) => break,
-            (Some(f), Some(l)) if l < f => (j, true),
-            (Some(_), _) => (i, false),
-            (None, Some(_)) => (j, true),
+        // The cheapest next plan, the earliest way to store it on a tie.
+        let Some((v, k)) = (0..stores.len())
+            .filter(|&v| next[v] < plans.len())
+            .map(|v| (v, next[v]))
+            .min_by_key(|&(v, k)| work[k][v])
+        else {
+            break;
         };
-        if lowered {
-            j += 1;
-        } else {
-            i += 1;
-        }
-        let mut fit = make(g, &plans[k], lowered.then_some(allow.activations).flatten())?;
-        fit.base_flops = work[0].0;
-        if k == 0 && !lowered {
+        next[v] += 1;
+        let mut fit = make(g, &plans[k], stores[v])?;
+        fit.base_flops = work[0][0];
+        bytes[k][v] = Some(fit.total_bytes());
+        if k == 0 && v == 0 {
             base_bytes = fit.total_bytes();
         }
-        if lowered {
-            let f = match f32_bytes[k] {
-                Some(b) => b,
-                None => make(g, &plans[k], None)?.total_bytes(),
-            };
-            fit.lowered.as_mut().unwrap().f32_bytes = f;
-        } else {
-            f32_bytes[k] = Some(fit.total_bytes());
-        }
         if budget.is_none_or(|b| fit.total_bytes() as u64 <= b) {
+            compare(g, &mut fit, &plans[k], &stores, v, &mut bytes[k])?;
             fit.base_bytes = base_bytes;
-            return Ok(fit);
+            return Ok(Ok(fit));
         }
         if best
             .as_ref()
-            .is_none_or(|b| fit.total_bytes() < b.total_bytes())
+            .is_none_or(|b| fit.total_bytes() < b.0.total_bytes())
         {
-            best = Some(fit);
+            best = Some((fit, k, v));
         }
     }
-    let mut best = best.unwrap();
+    let (mut best, k, v) = best.unwrap();
+    compare(g, &mut best, &plans[k], &stores, v, &mut bytes[k])?;
     best.base_bytes = base_bytes;
-    let budget = budget.unwrap();
-    let bf16 = match allow.activations {
-        None => {
-            let allow = Allow {
-                activations: Some(DType::BF16),
-            };
-            Some(Box::new(fit(g, Some(budget), allow)))
-        }
-        Some(_) => None,
-    };
-    Err(FitError::TooBig {
-        budget,
-        best: Box::new(best),
-        bf16,
-    })
+    Ok(Err((budget.unwrap(), best)))
 }
 
-/// The planned step that recomputes what `marks` marks and, with `dtype`,
-/// stores the forward values the backward pass reads in that type.
-fn make(
+/// Sets what `fit`, plan `plan` stored as `stores[v]`, would take with its
+/// activations or its optimizer state in f32 instead. `bytes` holds the
+/// planned bytes of the plan stored each way, where known.
+fn compare(
     g: &Graph,
-    (recompute, marks): &(Recompute, Vec<bool>),
-    dtype: Option<DType>,
-) -> Result<Fit, FitError> {
-    let mut graph = rewrite(g, marks);
+    fit: &mut Fit,
+    plan: &(Recompute, Vec<bool>),
+    stores: &[Store],
+    v: usize,
+    bytes: &mut [Option<usize>],
+) -> Result<(), FitError> {
+    let s = stores[v];
+    let mut bytes_of = |s: Store| -> Result<usize, FitError> {
+        let w = stores.iter().position(|&x| x == s).unwrap();
+        if let Some(b) = bytes[w] {
+            return Ok(b);
+        }
+        let b = make(g, plan, s)?.total_bytes();
+        bytes[w] = Some(b);
+        Ok(b)
+    };
+    if let Some(l) = fit.lowered.as_mut() {
+        l.f32_bytes = bytes_of(Store {
+            activations: None,
+            ..s
+        })?;
+    }
+    if let Some(q) = fit.quantized.as_mut() {
+        q.f32_bytes = bytes_of(Store { int8: false, ..s })?;
+    }
+    Ok(())
+}
+
+/// `graph` with its activations and optimizer state stored as `s` says,
+/// and the values and states it stores in lower precision.
+fn store(graph: &Graph, s: Store) -> (Graph, Vec<usize>, Vec<Int8State>) {
+    let (graph, nodes) = match s.activations {
+        Some(d) => lower(graph, d),
+        None => (graph.clone(), Vec::new()),
+    };
+    match s.int8 {
+        true => {
+            let (graph, states) = quantize(&graph);
+            (graph, nodes, states)
+        }
+        false => (graph, nodes, Vec::new()),
+    }
+}
+
+/// The planned step that recomputes what `marks` marks and stores what
+/// `s` says in lower precision.
+fn make(g: &Graph, (recompute, marks): &(Recompute, Vec<bool>), s: Store) -> Result<Fit, FitError> {
+    let graph = rewrite(g, marks);
     let recomputed = graph
         .nodes
         .iter()
         .filter(|n| n.origin.phase == Phase::Recompute)
         .count();
-    let mut lowered = None;
-    if let Some(d) = dtype {
-        let f32_flops = flops(&graph);
-        let (low, nodes) = lower(&graph, d);
+    let f32_flops = flops(&graph);
+    let (low, nodes, _) = store(&graph, Store { int8: false, ..s });
+    let low_flops = flops(&low);
+    let lowered = s.activations.map(|dtype| {
         let mut groups: Vec<Option<u16>> =
             nodes.iter().map(|&i| graph.nodes[i].origin.layer).collect();
         groups.sort_unstable();
         groups.dedup();
-        lowered = Some(Lowered {
-            dtype: d,
+        Lowered {
+            dtype,
             values: nodes.len(),
             groups,
-            flops: flops(&low) - f32_flops,
+            flops: low_flops - f32_flops,
             f32_bytes: 0,
-        });
-        graph = low;
-    }
+        }
+    });
+    let (graph, quantized) = match s.int8 {
+        true => {
+            let (graph, states) = quantize(&low);
+            let q = Quantized {
+                states,
+                flops: flops(&graph) - low_flops,
+                f32_bytes: 0,
+            };
+            (graph, Some(q))
+        }
+        false => (low, None),
+    };
     let mut program = schedule(&graph).map_err(|e| FitError::Schedule(e.0))?;
     let in_place = update_in_place(&mut program);
     let plan = plan(&program);
@@ -466,6 +634,7 @@ fn make(
         in_place,
         recompute: recompute.clone(),
         lowered,
+        quantized,
         base_flops: 0,
         base_bytes: 0,
     })
