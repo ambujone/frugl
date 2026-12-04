@@ -3,7 +3,7 @@
 frugl is a small language and compiler for training tiny GPT models on a CPU.
 You write the model, the loss and the optimizer in about 80 lines. The
 compiler derives the backward pass, plans every byte of memory the training
-step needs and emits one plain C99 file. It is about 14,000 lines of Rust with
+step needs and emits one plain C99 file. It is about 17,000 lines of Rust with
 no third-party crates.
 
 On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
@@ -184,8 +184,8 @@ What works:
   again gives the same codes, so an int8 run resumes exactly, and old
   checkpoints load either way. Tests check that an int8 step gives the
   same bits in the interpreter and in C with the portable GEMM, and that
-  the tiny model trained for 200 steps ends with a loss of 2.243 and a
-  validation loss of 2.496, against 2.247 and 2.503 in f32.
+  the tiny model trained for 200 steps ends within 1% of the f32 training
+  and validation losses.
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
   from a forward graph with `frugl grad`, plans its memory with
@@ -322,9 +322,9 @@ update reads each state value several times. The smallest plan is 1014
 MiB, which also recomputes every op in layers 0-3, and a 1 GiB budget
 fits in 1018 MiB.
 
-Does int8 state train as well? The tiny model and the 3.2M-param GPT
-below, trained with the C backend from the same seed, once with f32
-state and once within a budget that needs int8 state. Neither budget
+Does int8 state train as well? The table compares the tiny model and
+the 3.2M-param GPT below, each trained with the C backend from the same
+seed, once with f32 state and once within a budget that needs int8 state. Neither budget
 changes anything else, since recomputation gives the same bits. Losses
 are on the training batch. The 3.2M runs were 1,000 steps on 4
 threads, with an evaluation every 100 steps on 8 batches:
