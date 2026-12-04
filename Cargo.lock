@@ -3,9 +3,18 @@
 version = 4
 
 [[package]]
+name = "frugl-autodiff"
+version = "0.0.0"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+]
+
+[[package]]
 name = "frugl-cli"
 version = "0.0.0"
 dependencies = [
+ "frugl-autodiff",
  "frugl-interp",
  "frugl-ir",
 ]

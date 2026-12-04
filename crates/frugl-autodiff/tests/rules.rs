@@ -1,0 +1,417 @@
+//! Every VJP rule against central differences in f64, at random small
+//! shapes and values.
+
+use frugl_autodiff::{grad, vjp};
+use frugl_interp::gradcheck::{self, Tolerance};
+use frugl_interp::{Env, Tensor, eval_nodes};
+use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Phase, UnaryOp, text};
+
+/// SplitMix64, for reproducible test values.
+struct Rng(u64);
+
+impl Rng {
+    fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        lo + (hi - lo) * ((z >> 11) as f64 / (1u64 << 53) as f64)
+    }
+}
+
+/// Binds every input of `g` to random values: floats from `(-1, 1)` and
+/// integers from `0..n`, unless `ranges` gives `(name, lo, hi)`.
+fn random_env(g: &Graph, ranges: &[(&str, f64, f64)], seed: u64) -> Env<f64> {
+    let mut rng = Rng(seed);
+    let mut env = Env::new(g, seed);
+    for input in &g.inputs {
+        let (lo, hi) = ranges
+            .iter()
+            .find(|r| r.0 == input.name)
+            .map_or((-1.0, 1.0), |r| (r.1, r.2));
+        let vals: Vec<f64> = (0..input.ty.elems())
+            .map(|_| {
+                let v = rng.uniform(lo, hi);
+                if input.ty.dtype == DType::I32 {
+                    v.floor()
+                } else {
+                    v
+                }
+            })
+            .collect();
+        env.set(
+            g,
+            &input.name,
+            Tensor::from_f64(input.ty.shape.clone(), &vals),
+        )
+        .unwrap();
+    }
+    env
+}
+
+/// Checks the VJP of output `y` of `src` with respect to every float input,
+/// for a random cotangent, and returns the largest relative error.
+fn check(name: &str, src: &str, ranges: &[(&str, f64, f64)]) -> f64 {
+    let mut g = text::parse(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let y = g.output("y").unwrap();
+    let wrt: Vec<Leaf> = (0..g.inputs.len() as u32)
+        .filter(|&i| g.inputs[i as usize].ty.dtype.is_float())
+        .map(Leaf::Input)
+        .collect();
+    let forward = g.nodes.len();
+    let dy = g.add_input("dy", g.ty(y).clone());
+    let seed = g.op(Op::Input(dy), &[]);
+    let grads = vjp(&mut g, y, seed, &wrt).unwrap_or_else(|e| panic!("{name}: {e}"));
+    g.validate().unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    for n in &g.nodes[forward + 1..] {
+        assert_eq!(n.origin.phase, Phase::Backward, "{name}");
+        assert!(n.origin.scope.starts_with("bwd/"), "{name}");
+    }
+
+    let env = random_env(&g, ranges, 1);
+    let cot = env.get(&g, Leaf::Input(dy)).unwrap();
+    let vals = eval_nodes(&g, &env).unwrap();
+    let mut worst = 0.0f64;
+    for (&w, d) in wrt.iter().zip(&grads) {
+        let wname = g.leaf_name(w).unwrap();
+        let d = d.unwrap_or_else(|| panic!("{name}: no gradient for {wname}"));
+        let analytic = vals[d.index()].to_f64();
+        let r =
+            gradcheck::check(&g, &env, y, &cot, w, &analytic, None, Tolerance::default()).unwrap();
+        assert!(r.passed, "{name} wrt {wname}: {r:?}");
+        worst = worst.max(r.max_rel_err);
+    }
+    eprintln!("gradcheck {name}: max rel err {worst:.1e}");
+    worst
+}
+
+/// A graph with float inputs `decls`, the node lines `body` and output `%y`.
+fn graph(decls: &[(&str, &str)], body: &str) -> String {
+    let mut s = String::new();
+    for (name, ty) in decls {
+        s += &format!("input {name}: {ty}\n");
+    }
+    for (name, ty) in decls {
+        s += &format!("%{name} = input({name}) : {ty}\n");
+    }
+    s + body + "\noutput y = %y\n"
+}
+
+#[test]
+fn unary_ops() {
+    for u in UnaryOp::ALL {
+        let lo = match u {
+            UnaryOp::Log | UnaryOp::Sqrt | UnaryOp::Rsqrt | UnaryOp::Recip => 0.3,
+            _ => -1.0,
+        };
+        let src = graph(
+            &[("x", "f32[2,3]")],
+            &format!("%y = {}(%x) : f32[2,3]", u.name()),
+        );
+        check(u.name(), &src, &[("x", lo, 2.0)]);
+    }
+}
+
+#[test]
+fn binary_ops() {
+    let ab = [("a", "f32[3,2]"), ("b", "f32[3,2]")];
+    for op in ["add", "sub", "mul", "max", "min"] {
+        check(
+            op,
+            &graph(&ab, &format!("%y = {op}(%a, %b) : f32[3,2]")),
+            &[],
+        );
+    }
+    check(
+        "div",
+        &graph(&ab, "%y = div(%a, %b) : f32[3,2]"),
+        &[("b", 0.5, 2.0)],
+    );
+    check(
+        "pow",
+        &graph(&ab, "%y = pow(%a, %b) : f32[3,2]"),
+        &[("a", 0.5, 2.0), ("b", -1.5, 1.5)],
+    );
+    // The NaN rule: max(NaN, b) is b, so b takes the gradient.
+    let mut g = text::parse(&graph(&ab, "%y = max(%a, %b) : f32[3,2]")).unwrap();
+    let y = g.output("y").unwrap();
+    let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let d = vjp(&mut g, y, seed, &[Leaf::Input(0), Leaf::Input(1)]).unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    let nan = f64::NAN;
+    env.set(
+        &g,
+        "a",
+        Tensor::from_f64([3, 2], &[nan, 1.0, 2.0, 2.0, 0.0, nan]),
+    )
+    .unwrap();
+    env.set(
+        &g,
+        "b",
+        Tensor::from_f64([3, 2], &[1.0, nan, 2.0, 3.0, -1.0, nan]),
+    )
+    .unwrap();
+    let vals = eval_nodes(&g, &env).unwrap();
+    // Ties go to a. Where both are NaN, b gets it.
+    assert_eq!(
+        vals[d[0].unwrap().index()].to_f64(),
+        [0.0, 1.0, 1.0, 0.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        vals[d[1].unwrap().index()].to_f64(),
+        [1.0, 0.0, 0.0, 1.0, 0.0, 1.0]
+    );
+}
+
+#[test]
+fn where_and_cast() {
+    let ab = [("a", "f32[2,3]"), ("b", "f32[2,3]")];
+    check(
+        "where",
+        &graph(
+            &ab,
+            "%c = lt(%a, %b) : bool[2,3]\n%y = where(%c, %a, %b) : f32[2,3]",
+        ),
+        &[],
+    );
+    check(
+        "cast",
+        &graph(&[("x", "f32[2,3]")], "%y = cast(%x) : f32[2,3]"),
+        &[],
+    );
+    // Rounding to bf16 has no useful numeric derivative, so check the
+    // structure: the gradient is cast back to f32.
+    let src = graph(&[("x", "f32[2]")], "%y = cast(%x) : bf16[2]");
+    let mut g = text::parse(&src).unwrap();
+    let y = g.output("y").unwrap();
+    let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let d = vjp(&mut g, y, seed, &[Leaf::Input(0)]).unwrap()[0].unwrap();
+    assert_eq!(g.node(d).op, Op::Cast);
+    assert_eq!(g.ty(d).dtype, DType::F32);
+    // An integer cast passes no gradient.
+    let src = "input i: i32[2]\ninput x: f32[2]\n%i = input(i) : i32[2]\n%x = input(x) : f32[2]\n\
+               %f = cast(%i) : f32[2]\n%y = mul(%f, %x) : f32[2]\noutput y = %y\n";
+    check("cast from i32", src, &[("i", -3.0, 3.0)]);
+}
+
+#[test]
+fn views() {
+    let x = [("x", "f32[2,3,4]")];
+    check("reshape", &graph(&x, "%y = reshape(%x) : f32[6,4]"), &[]);
+    check(
+        "permute",
+        &graph(&x, "%y = permute(%x, perm=[2,0,1]) : f32[4,2,3]"),
+        &[],
+    );
+    check(
+        "slice",
+        &graph(
+            &x,
+            "%y = slice(%x, start=[1,0,1], end=[2,3,3]) : f32[1,3,2]",
+        ),
+        &[],
+    );
+    check(
+        "pad",
+        &graph(&[("x", "f32[2,2]")], "%y = pad(%x, start=[1,0]) : f32[4,3]"),
+        &[],
+    );
+    for (from, to) in [
+        ("f32[3]", "f32[2,3]"),
+        ("f32[2,1]", "f32[2,3]"),
+        ("f32[]", "f32[2,3]"),
+        ("f32[1,3]", "f32[4,2,3]"),
+        ("f32[2,1,3]", "f32[2,4,3]"),
+        ("f32[2,3]", "f32[2,3]"),
+    ] {
+        check(
+            &format!("broadcast {from} to {to}"),
+            &graph(&[("x", from)], &format!("%y = broadcast(%x) : {to}")),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn reductions() {
+    let x = [("x", "f32[2,3,4]")];
+    for op in ["reduce_sum", "reduce_max"] {
+        for (attrs, ty) in [
+            ("axes=[1]", "f32[2,4]"),
+            ("axes=[2], keep", "f32[2,3,1]"),
+            ("axes=[0,2], keep", "f32[1,3,1]"),
+            ("axes=[0,1,2]", "f32[]"),
+        ] {
+            check(
+                &format!("{op} {attrs}"),
+                &graph(&x, &format!("%y = {op}(%x, {attrs}) : {ty}")),
+                &[],
+            );
+        }
+    }
+}
+
+#[test]
+fn reduce_max_ties_go_to_the_first_index() {
+    let src = graph(
+        &[("x", "f32[2,2,3]")],
+        "%m = reduce_max(%x, axes=[2]) : f32[2,2]\n%y = reduce_max(%x, axes=[1,2], keep) : f32[2,1,1]",
+    ) + "output m = %m\n";
+    let mut g = text::parse(&src).unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    let x = [1.0, 3.0, 3.0, 2.0, 2.0, 0.0, 5.0, 5.0, 5.0, 5.0, 4.0, 5.0];
+    env.set(&g, "x", Tensor::from_f64([2, 2, 3], &x)).unwrap();
+    let mut grads = Vec::new();
+    for out in ["m", "y"] {
+        let y = g.output(out).unwrap();
+        let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+        grads.push(vjp(&mut g, y, seed, &[Leaf::Input(0)]).unwrap()[0].unwrap());
+    }
+    let vals = eval_nodes(&g, &env).unwrap();
+    assert_eq!(
+        vals[grads[0].index()].to_f64(),
+        [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        vals[grads[1].index()].to_f64(),
+        [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn matmul_flags_and_batching() {
+    // (a type, b type, flags, result type) covering all transpose flags, a
+    // shared rank-2 operand on either side and batched operands.
+    let cases = [
+        ("f32[2,3]", "f32[3,4]", "", "f32[2,4]"),
+        ("f32[3,2]", "f32[3,4]", ", ta", "f32[2,4]"),
+        ("f32[2,3]", "f32[4,3]", ", tb", "f32[2,4]"),
+        ("f32[3,2]", "f32[4,3]", ", ta, tb", "f32[2,4]"),
+        ("f32[2,2,3]", "f32[2,3,4]", "", "f32[2,2,4]"),
+        ("f32[2,3,2]", "f32[2,4,3]", ", ta, tb", "f32[2,2,4]"),
+        ("f32[2,3]", "f32[2,2,3,4]", "", "f32[2,2,2,4]"),
+        ("f32[3,2]", "f32[2,4,3]", ", ta, tb", "f32[2,2,4]"),
+        ("f32[2,2,2,3]", "f32[3,4]", "", "f32[2,2,2,4]"),
+        ("f32[2,2,3]", "f32[4,3]", ", tb", "f32[2,2,4]"),
+        ("f32[2,3,2]", "f32[3,4]", ", ta", "f32[2,2,4]"),
+        ("f32[2,3,2]", "f32[4,3]", ", ta, tb", "f32[2,2,4]"),
+    ];
+    for (a, b, flags, out) in cases {
+        check(
+            &format!("matmul {a} {b}{flags}"),
+            &graph(
+                &[("a", a), ("b", b)],
+                &format!("%y = matmul(%a, %b{flags}) : {out}"),
+            ),
+            &[],
+        );
+    }
+}
+
+#[test]
+fn gather_and_scatter_add() {
+    let src = "input t: f32[5,3]\ninput i: i32[6]\n%t = input(t) : f32[5,3]\n%i = input(i) : i32[6]\n\
+               %y = gather(%t, %i, axis=0) : f32[6,3]\noutput y = %y\n";
+    check("gather axis=0", src, &[("i", 0.0, 5.0)]);
+    let src = "input t: f32[2,4,3]\ninput i: i32[2,3]\n%t = input(t) : f32[2,4,3]\n%i = input(i) : i32[2,3]\n\
+               %y = gather(%t, %i, axis=1) : f32[2,2,3,3]\noutput y = %y\n";
+    check("gather axis=1", src, &[("i", 0.0, 4.0)]);
+    let src = "input s: f32[6,3]\ninput i: i32[6]\n%s = input(s) : f32[6,3]\n%i = input(i) : i32[6]\n\
+               %y = scatter_add(%s, %i, axis=0) : f32[4,3]\noutput y = %y\n";
+    check("scatter_add", src, &[("i", 0.0, 4.0)]);
+}
+
+#[test]
+fn fused_ops() {
+    check(
+        "softmax",
+        &graph(&[("x", "f32[2,3,4]")], "%y = softmax(%x) : f32[2,3,4]"),
+        &[],
+    );
+    check(
+        "causal_mask",
+        &graph(
+            &[("x", "f32[2,3,3]")],
+            "%y = causal_mask(%x, fill=0) : f32[2,3,3]",
+        ),
+        &[],
+    );
+    check(
+        "causal_mask then softmax",
+        &graph(
+            &[("x", "f32[2,3,3]")],
+            "%m = causal_mask(%x, fill=-inf) : f32[2,3,3]\n%y = softmax(%m) : f32[2,3,3]",
+        ),
+        &[],
+    );
+    for (lt, tt, classes) in [("f32[3,5]", "i32[3]", 4), ("f32[2,2,4]", "i32[2,2]", 4)] {
+        let src = format!(
+            "input x: {lt}\ninput t: {tt}\n%x = input(x) : {lt}\n%t = input(t) : {tt}\n\
+             %y = softmax_xent(%x, %t, classes={classes}) : f32{}\noutput y = %y\n",
+            &tt[3..]
+        );
+        check(
+            &format!("softmax_xent {lt}"),
+            &src,
+            &[("t", 0.0, classes as f64), ("x", -2.0, 2.0)],
+        );
+    }
+}
+
+#[test]
+fn gradients_of_several_consumers_are_summed() {
+    let src = graph(
+        &[("x", "f32[2,3]"), ("w", "f32[3]")],
+        "%a = mul(%x, %x) : f32[2,3]\n%s = sin(%x) : f32[2,3]\n%wb = broadcast(%w) : f32[2,3]\n\
+         %b = mul(%s, %wb) : f32[2,3]\n%c = add(%a, %b) : f32[2,3]\n%y = add(%c, %x) : f32[2,3]",
+    );
+    check("summed", &src, &[]);
+}
+
+#[test]
+fn nodes_off_the_path_are_pruned() {
+    let src = "input x: f32[3]\ninput w: f32[3]\ninput u: f32[3]\n\
+               %x = input(x) : f32[3]\n%w = input(w) : f32[3]\n%u = input(u) : f32[3]\n\
+               %a = mul(%x, %w) : f32[3]\n%b = exp(%u) : f32[3]\n%c = add(%b, %x) : f32[3]\n\
+               %l = reduce_sum(%a, axes=[0]) : f32[]\n%d = neg(%l) : f32[]\n\
+               output l = %l\noutput c = %c\noutput d = %d\n";
+    let mut g = text::parse(src).unwrap();
+    let before = g.nodes.len();
+    let l = g.output("l").unwrap();
+    let d = grad(&mut g, l, &[Leaf::Input(0), Leaf::Input(1), Leaf::Input(2)]).unwrap();
+    assert!(d[0].is_some() && d[1].is_some());
+    assert_eq!(d[2], None, "u does not reach the loss");
+    // Seed, reshape and broadcast for the sum, then one mul per operand.
+    assert_eq!(g.nodes.len() - before, 5);
+    let (b, c) = (NodeId(4), g.output("c").unwrap());
+    assert!(
+        g.nodes[before..]
+            .iter()
+            .all(|n| !n.args.contains(&b) && !n.args.contains(&c))
+    );
+    assert!(g.validate().is_ok());
+
+    // A loss that does not depend on any leaf adds no nodes.
+    let before = g.nodes.len();
+    let d = grad(&mut g, l, &[Leaf::Input(2)]).unwrap();
+    assert_eq!((d[0], g.nodes.len()), (None, before));
+}
+
+#[test]
+fn errors() {
+    let src = graph(
+        &[("x", "f32[2,3]"), ("dy", "f32[2,3]")],
+        "%s = softmax(%x) : f32[2,3]\n%y = softmax_bwd(%s, %dy) : f32[2,3]\n%l = reduce_sum(%y, axes=[0,1]) : f32[]\noutput l = %l",
+    );
+    let mut g = text::parse(&src).unwrap();
+    let y = g.output("y").unwrap();
+    let e = grad(&mut g, y, &[Leaf::Input(0)]).unwrap_err();
+    assert_eq!(e.to_string(), "%3: the loss must be a scalar, got f32[2,3]");
+    let l = g.output("l").unwrap();
+    let e = grad(&mut g, l, &[Leaf::Input(0)]).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "%3: no VJP rule for softmax_bwd: second derivatives are not supported"
+    );
+}

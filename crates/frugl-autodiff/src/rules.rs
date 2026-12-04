@@ -1,0 +1,397 @@
+//! Vector-Jacobian product rules, one per differentiable op.
+//!
+//! Given a node `y = op(args)` and the gradient `dy` of the loss with respect
+//! to `y`, a rule builds the gradient contribution for each argument. Only
+//! float arguments in a differentiable position get one: gather and
+//! scatter_add indices, cross-entropy targets and `where` conditions never do.
+
+use crate::emit::Emit;
+use frugl_ir::{BinaryOp, DType, Node, NodeId, Op, ReduceOp, TensorType, UnaryOp};
+
+/// Whether argument `k` of `op` can carry a gradient (if it is float).
+pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
+    match op {
+        Op::Binary(b) => !b.is_comparison(),
+        Op::Where => k > 0,
+        Op::Gather { .. } | Op::ScatterAdd { .. } | Op::SoftmaxXent { .. } => k == 0,
+        Op::Cast
+        | Op::Unary(_)
+        | Op::Reshape
+        | Op::Permute(_)
+        | Op::Broadcast
+        | Op::Slice { .. }
+        | Op::Pad { .. }
+        | Op::Reduce { .. }
+        | Op::MatMul { .. }
+        | Op::Softmax
+        | Op::CausalMask { .. }
+        | Op::SoftmaxBwd
+        | Op::SoftmaxXentBwd { .. } => true,
+        Op::Param(_)
+        | Op::State(_)
+        | Op::Input(_)
+        | Op::Scalar(_)
+        | Op::Const(_)
+        | Op::Iota { .. } => false,
+    }
+}
+
+/// Gradient contributions of node `n`, whose value is `y` and whose gradient
+/// is `dy`, to each argument with `want[k]` set. Other entries are `None`.
+pub(crate) fn vjp(
+    e: &mut Emit,
+    n: &Node,
+    y: NodeId,
+    dy: NodeId,
+    want: &[bool],
+) -> Result<Vec<Option<NodeId>>, String> {
+    let a = &n.args;
+    let mut out = vec![None; a.len()];
+    match &n.op {
+        Op::Unary(u) => out[0] = Some(unary(e, *u, a[0], y, dy)),
+        Op::Binary(b) => binary(e, *b, a[0], a[1], y, dy, want, &mut out),
+        Op::Where => {
+            let zero = e.konst_like(0.0, dy);
+            if want[1] {
+                out[1] = Some(e.select(a[0], dy, zero));
+            }
+            if want[2] {
+                out[2] = Some(e.select(a[0], zero, dy));
+            }
+        }
+        Op::Cast => {
+            let xt = e.ty(a[0]);
+            out[0] = Some(if xt == n.ty {
+                dy
+            } else {
+                e.typed(Op::Cast, &[dy], &xt)
+            });
+        }
+        Op::Reshape => {
+            let xt = e.ty(a[0]);
+            out[0] = Some(e.reshape(dy, &xt));
+        }
+        Op::Permute(perm) => {
+            let mut inv = vec![0; perm.len()];
+            for (k, &p) in perm.iter().enumerate() {
+                inv[p] = k;
+            }
+            out[0] = Some(e.op(Op::Permute(inv), &[dy]));
+        }
+        Op::Broadcast => {
+            let xt = e.ty(a[0]);
+            out[0] = Some(unbroadcast(e, dy, &xt));
+        }
+        Op::Slice { start, .. } => {
+            let xt = e.ty(a[0]);
+            let start = start.clone();
+            out[0] = Some(e.typed(Op::Pad { start }, &[dy], &xt));
+        }
+        Op::Pad { start } => {
+            let xt = e.ty(a[0]);
+            let end = start.iter().zip(&xt.shape).map(|(s, d)| s + d).collect();
+            let start = start.clone();
+            out[0] = Some(e.op(Op::Slice { start, end }, &[dy]));
+        }
+        Op::Reduce { op, axes, keep } => {
+            let xt = e.ty(a[0]);
+            let kept = keep_type(&xt, axes);
+            let dyk = if *keep { dy } else { e.reshape(dy, &kept) };
+            let dyb = e.broadcast(dyk, &xt);
+            out[0] = Some(match op {
+                ReduceOp::Sum => dyb,
+                ReduceOp::Max => {
+                    let yk = if *keep { y } else { e.reshape(y, &kept) };
+                    let mask = first_max_mask(e, a[0], yk, axes);
+                    let zero = e.konst(0.0, &xt);
+                    e.select(mask, dyb, zero)
+                }
+            });
+        }
+        Op::MatMul { ta, tb } => matmul(e, a[0], a[1], *ta, *tb, dy, want, &mut out),
+        Op::Gather { axis } => {
+            let table = e.ty(a[0]);
+            out[0] = Some(e.typed(Op::ScatterAdd { axis: *axis }, &[dy, a[1]], &table));
+        }
+        Op::ScatterAdd { axis } => out[0] = Some(e.op(Op::Gather { axis: *axis }, &[dy, a[1]])),
+        Op::Softmax => out[0] = Some(e.op(Op::SoftmaxBwd, &[y, dy])),
+        Op::CausalMask { .. } => out[0] = Some(e.op(Op::CausalMask { fill: 0.0 }, &[dy])),
+        Op::SoftmaxXent { classes } => {
+            let op = Op::SoftmaxXentBwd { classes: *classes };
+            out[0] = Some(e.op(op, &[a[0], a[1], dy]));
+        }
+        Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
+            return Err(format!(
+                "no VJP rule for {}: second derivatives are not supported",
+                n.op.name()
+            ));
+        }
+        Op::Param(_)
+        | Op::State(_)
+        | Op::Input(_)
+        | Op::Scalar(_)
+        | Op::Const(_)
+        | Op::Iota { .. } => unreachable!("leaves and constants have no arguments"),
+    }
+    for (k, o) in out.iter_mut().enumerate() {
+        if !want[k] {
+            *o = None;
+        }
+    }
+    Ok(out)
+}
+
+fn unary(e: &mut Emit, u: UnaryOp, x: NodeId, y: NodeId, dy: NodeId) -> NodeId {
+    match u {
+        UnaryOp::Neg => e.neg(dy),
+        // sign(x) * dy, with sign(0) = 0.
+        UnaryOp::Abs => {
+            let zero = e.konst_like(0.0, x);
+            let pos = e.bin(BinaryOp::Gt, x, zero);
+            let neg = e.bin(BinaryOp::Lt, x, zero);
+            let ndy = e.neg(dy);
+            let inner = e.select(pos, dy, zero);
+            e.select(neg, ndy, inner)
+        }
+        UnaryOp::Exp => e.mul(dy, y),
+        UnaryOp::Log => e.div(dy, x),
+        // dy / (2 sqrt(x))
+        UnaryOp::Sqrt => {
+            let two = e.konst_like(2.0, y);
+            let d = e.mul(y, two);
+            e.div(dy, d)
+        }
+        // d/dx x^(-1/2) = -0.5 * y / x
+        UnaryOp::Rsqrt => {
+            let r = e.div(y, x);
+            let h = e.konst_like(-0.5, y);
+            let s = e.mul(r, h);
+            e.mul(dy, s)
+        }
+        // d/dx 1/x = -y^2
+        UnaryOp::Recip => {
+            let y2 = e.mul(y, y);
+            let d = e.mul(dy, y2);
+            e.neg(d)
+        }
+        // d/dx tanh(x) = 1 - y^2
+        UnaryOp::Tanh => {
+            let one = e.konst_like(1.0, y);
+            let y2 = e.mul(y, y);
+            let s = e.sub(one, y2);
+            e.mul(dy, s)
+        }
+        UnaryOp::Sin => {
+            let c = e.un(UnaryOp::Cos, x);
+            e.mul(dy, c)
+        }
+        UnaryOp::Cos => {
+            let s = e.un(UnaryOp::Sin, x);
+            let d = e.mul(dy, s);
+            e.neg(d)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn binary(
+    e: &mut Emit,
+    b: BinaryOp,
+    x: NodeId,
+    z: NodeId,
+    y: NodeId,
+    dy: NodeId,
+    want: &[bool],
+    out: &mut [Option<NodeId>],
+) {
+    match b {
+        BinaryOp::Add => {
+            out[0] = Some(dy);
+            out[1] = Some(dy);
+        }
+        BinaryOp::Sub => {
+            out[0] = Some(dy);
+            if want[1] {
+                out[1] = Some(e.neg(dy));
+            }
+        }
+        BinaryOp::Mul => {
+            if want[0] {
+                out[0] = Some(e.mul(dy, z));
+            }
+            if want[1] {
+                out[1] = Some(e.mul(dy, x));
+            }
+        }
+        BinaryOp::Div => {
+            if want[0] {
+                out[0] = Some(e.div(dy, z));
+            }
+            // d/dz x/z = -y/z
+            if want[1] {
+                let r = e.div(y, z);
+                let d = e.mul(dy, r);
+                out[1] = Some(e.neg(d));
+            }
+        }
+        // The gradient goes to the operand that was returned. `y == x` also
+        // holds on ties, which go to `x`, and when only `z` is NaN.
+        BinaryOp::Max | BinaryOp::Min => {
+            let took_x = e.bin(BinaryOp::Eq, y, x);
+            let zero = e.konst_like(0.0, dy);
+            if want[0] {
+                out[0] = Some(e.select(took_x, dy, zero));
+            }
+            if want[1] {
+                out[1] = Some(e.select(took_x, zero, dy));
+            }
+        }
+        BinaryOp::Pow => {
+            // d/dx x^z = z * x^(z-1)
+            if want[0] {
+                let one = e.konst_like(1.0, z);
+                let zm1 = e.sub(z, one);
+                let p = e.bin(BinaryOp::Pow, x, zm1);
+                let s = e.mul(z, p);
+                out[0] = Some(e.mul(dy, s));
+            }
+            // d/dz x^z = y * ln(x), taken as 0 where x <= 0.
+            if want[1] {
+                let zero = e.konst_like(0.0, x);
+                let pos = e.bin(BinaryOp::Gt, x, zero);
+                let l = e.un(UnaryOp::Log, x);
+                let s = e.mul(y, l);
+                let d = e.mul(dy, s);
+                out[1] = Some(e.select(pos, d, zero));
+            }
+        }
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+        }
+    }
+}
+
+/// `t` with the dims in `axes` set to 1.
+fn keep_type(t: &TensorType, axes: &[usize]) -> TensorType {
+    let shape: Vec<usize> = (0..t.rank())
+        .map(|k| if axes.contains(&k) { 1 } else { t.shape[k] })
+        .collect();
+    t.with_shape(shape)
+}
+
+/// Sums `dy` over the dims that broadcasting to `dy`'s shape created, giving
+/// a gradient of type `xt`.
+fn unbroadcast(e: &mut Emit, dy: NodeId, xt: &TensorType) -> NodeId {
+    let ot = e.ty(dy);
+    let lead = ot.rank() - xt.rank();
+    let axes: Vec<usize> = (0..ot.rank())
+        .filter(|&k| k < lead || (xt.shape[k - lead] == 1 && ot.shape[k] != 1))
+        .collect();
+    if axes.is_empty() {
+        return e.reshape(dy, xt);
+    }
+    let s = e.sum(dy, axes, false);
+    e.reshape(s, xt)
+}
+
+/// A bool mask over `x` that is true at the first index (in row-major order
+/// over `axes`) where `x` equals the reduced maximum `yk`, which has the
+/// reduced dims kept as 1.
+fn first_max_mask(e: &mut Emit, x: NodeId, yk: NodeId, axes: &[usize]) -> NodeId {
+    let xt = e.ty(x);
+    let yb = e.broadcast(yk, &xt);
+    let hit = e.bin(BinaryOp::Eq, x, yb);
+    // Position within the reduced block, in f32 so it is exact up to 2^24
+    // whatever the dtype of x.
+    let pt = TensorType::new(DType::F32, xt.shape.clone());
+    let mut pos = None;
+    let mut stride = 1usize;
+    for &k in axes.iter().rev() {
+        let io = e.typed(Op::Iota { axis: k }, &[], &pt);
+        let term = if stride == 1 {
+            io
+        } else {
+            let s = e.konst(stride as f64, &pt);
+            e.mul(io, s)
+        };
+        pos = Some(match pos {
+            None => term,
+            Some(p) => e.add(p, term),
+        });
+        stride *= xt.shape[k];
+    }
+    // The first hit has the largest negated position. Rows without a hit
+    // (all NaN) reduce to -stride, which matches no position.
+    let npos = e.neg(pos.unwrap());
+    let none = e.konst(-(stride as f64), &pt);
+    let cand = e.select(hit, npos, none);
+    let first = e.op(
+        Op::Reduce {
+            op: ReduceOp::Max,
+            axes: axes.to_vec(),
+            keep: true,
+        },
+        &[cand],
+    );
+    let firstb = e.broadcast(first, &pt);
+    e.bin(BinaryOp::Eq, npos, firstb)
+}
+
+/// `op(a) @ op(b)` with `dc = d(a @ b)`:
+/// `d op(a) = dc @ op(b)^T` and `d op(b) = op(a)^T @ dc`, expressed with
+/// transpose flags so that no operand is transposed in memory. A rank-2
+/// operand shared across a batch gets the sum over the batch.
+#[allow(clippy::too_many_arguments)]
+fn matmul(
+    e: &mut Emit,
+    a: NodeId,
+    b: NodeId,
+    ta: bool,
+    tb: bool,
+    dc: NodeId,
+    want: &[bool],
+    out: &mut [Option<NodeId>],
+) {
+    let mm = |ta, tb| Op::MatMul { ta, tb };
+    let (at, bt, ct) = (e.ty(a), e.ty(b), e.ty(dc));
+    let batch = ct.rank() - 2;
+    if want[0] {
+        let d = if ta {
+            e.op(mm(tb, true), &[b, dc])
+        } else {
+            e.op(mm(false, !tb), &[dc, b])
+        };
+        out[0] = Some(sum_batch(e, d, &at, batch));
+    }
+    if want[1] {
+        out[1] = Some(if bt.rank() == 2 && batch > 0 && !ta {
+            // Shared b with row-major a: fold the batch into the rows of one
+            // product instead of summing per-batch products.
+            let rows = ct.elems() / ct.shape[batch + 1];
+            let k = at.shape[at.rank() - 1];
+            let a2 = e.reshape(a, &at.with_shape([rows, k]));
+            let d2 = e.reshape(dc, &ct.with_shape([rows, ct.shape[batch + 1]]));
+            if tb {
+                e.op(mm(true, false), &[d2, a2])
+            } else {
+                e.op(mm(true, false), &[a2, d2])
+            }
+        } else {
+            let d = if tb {
+                e.op(mm(true, ta), &[dc, a])
+            } else {
+                e.op(mm(!ta, false), &[a, dc])
+            };
+            sum_batch(e, d, &bt, batch)
+        });
+    }
+}
+
+/// Reduces a per-batch gradient `d` to `target`, summing over the leading
+/// `batch` dims when the operand was shared.
+fn sum_batch(e: &mut Emit, d: NodeId, target: &TensorType, batch: usize) -> NodeId {
+    if *e.g.ty(d) == *target {
+        d
+    } else {
+        e.sum(d, (0..batch).collect(), false)
+    }
+}
