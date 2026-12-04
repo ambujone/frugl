@@ -6,6 +6,10 @@ compiler derives the backward pass, plans every byte of memory the training
 step needs and emits one plain C99 file. It is about 13,000 lines of Rust with
 no third-party crates.
 
+Try it in your browser: [train the tiny GPT on nursery rhymes](https://ambujone.github.io/frugl/)
+with nothing to install. The page runs frugl's interpreter compiled to
+WebAssembly.
+
 On an Apple M4 with one thread, the tiny example trains about 2x faster than
 PyTorch and uses 17 MB of memory instead of about 300 MB:
 
