@@ -16,6 +16,7 @@ mod ops;
 
 pub use float::{Float, round_to};
 use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType};
+use std::convert::Infallible;
 use std::fmt;
 
 /// A dense row-major tensor.
@@ -87,7 +88,7 @@ impl<F: Float> Env<F> {
     /// a fixed generator seeded with `seed`.
     pub fn new(g: &Graph, seed: u64) -> Env<F> {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut init = |ty: &TensorType, init: &Init| {
+        let Ok(env) = Env::try_from_fn(g, |_, ty, init| {
             let data = match init {
                 Init::Zeros => vec![0.0; ty.elems()],
                 Init::Ones => vec![1.0; ty.elems()],
@@ -98,21 +99,38 @@ impl<F: Float> Env<F> {
                 .into_iter()
                 .map(|v| round_to(ty.dtype, F::from_f64(v)))
                 .collect();
-            Tensor::new(ty.shape.clone(), data)
-        };
-        Env {
-            params: g
-                .params
-                .iter()
-                .map(|p| match &p.source {
-                    ParamSource::Init(i) => Some(init(&p.ty, i)),
-                    ParamSource::Slice { .. } => None,
-                })
-                .collect(),
-            states: g.states.iter().map(|s| init(&s.ty, &s.init)).collect(),
+            Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), data))
+        });
+        env
+    }
+
+    /// Takes the value of every root param and state from `value`, which
+    /// gets each one's type and init: the root params first, then the
+    /// states, in order. Unlike [`Env::new`] it draws nothing, for callers
+    /// that already have the values.
+    pub fn try_from_fn<E>(
+        g: &Graph,
+        mut value: impl FnMut(Persistent, &TensorType, &Init) -> Result<Tensor<F>, E>,
+    ) -> Result<Env<F>, E> {
+        let mut params = Vec::with_capacity(g.params.len());
+        for (i, p) in g.params.iter().enumerate() {
+            params.push(match &p.source {
+                ParamSource::Init(init) => Some(value(Persistent::Param(i as u32), &p.ty, init)?),
+                ParamSource::Slice { .. } => None,
+            });
+        }
+        let states = g
+            .states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| value(Persistent::State(i as u32), &s.ty, &s.init))
+            .collect::<Result<_, _>>()?;
+        Ok(Env {
+            params,
+            states,
             inputs: vec![None; g.inputs.len()],
             scalars: vec![None; g.scalars.len()],
-        }
+        })
     }
 
     /// Binds a leaf by name. Values are rounded to the leaf's dtype.

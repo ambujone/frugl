@@ -231,6 +231,12 @@ impl<'a> Model<'a> {
         )
         .unwrap();
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed);").unwrap();
+        writeln!(
+            w,
+            "/* As {n}_create, but leaves params and optimizer state as they are\n   in the arena, for a caller that sets them all before the first step. */"
+        )
+        .unwrap();
+        writeln!(w, "{n}_model *{n}_create_uninit(void *arena);").unwrap();
         let ret = if self.loss().is_some() {
             "the output `loss`"
         } else {
@@ -735,6 +741,11 @@ impl<'a> Model<'a> {
             writeln!(body, "    /* {} */", comment_safe(&buf.name)).unwrap();
             body.push_str(&text);
         }
+        writeln!(
+            w,
+            "{n}_model *{n}_create_uninit(void *arena)\n{{\n    memset(arena, 0, {HEADER_BYTES});\n    return ({n}_model *)arena;\n}}\n"
+        )
+        .unwrap();
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed)\n{{").unwrap();
         writeln!(w, "    uint8_t *A_ = (uint8_t *)arena;").unwrap();
         if body.contains("for (i") {
@@ -745,7 +756,7 @@ impl<'a> Model<'a> {
         } else {
             writeln!(w, "    (void)seed;").unwrap();
         }
-        writeln!(w, "    memset(A_, 0, {HEADER_BYTES});").unwrap();
+        writeln!(w, "    {n}_create_uninit(A_);").unwrap();
         w.push_str(&body);
         writeln!(w, "    return ({n}_model *)arena;\n}}\n").unwrap();
     }

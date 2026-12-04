@@ -14,6 +14,7 @@ use frugl_codegen_c::{Options, emit};
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
 use frugl_sched::{KernelProgram, schedule};
+use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -131,7 +132,8 @@ impl Trainer {
         o: &RunOptions,
         log: impl FnMut(&crate::Log),
     ) -> Result<Run<f32>, String> {
-        let mut engine = self.native(c, o.seed)?;
+        // A resumed run sets every param and state, so it draws none.
+        let mut engine = self.native(c, o.resume.is_none().then_some(o.seed))?;
         if let Some(ck) = o.resume {
             let env = self.restore::<f32>(ck)?;
             let tensors = env.params.iter().flatten().chain(&env.states);
@@ -153,20 +155,20 @@ impl Trainer {
         }
         let (losses, times) = self.train(&mut engine, o, log)?;
 
-        let mut env = Env::<f32>::new(&self.step, o.seed);
-        let tensors = env.params.iter_mut().flatten().chain(env.states.iter_mut());
-        for (i, t) in tensors.enumerate() {
+        let mut i = 0;
+        let Ok(env) = Env::try_from_fn(&self.step, |_, ty, _| {
             let b = c.step.buffer(c.step.persistent[i]);
-            let bytes = engine.step.persistent(i);
-            *t = Tensor::new(t.shape.clone(), values(bytes, b.dtype));
-        }
+            let t = Tensor::new(ty.shape.clone(), values(engine.step.persistent(i), b.dtype));
+            i += 1;
+            Ok::<_, Infallible>(t)
+        });
         Ok(Run { losses, env, times })
     }
 
     /// Generates text with the compiled forward model, like
     /// [`Trainer::sample`] does in the interpreter.
     pub fn sample_c(&self, c: &Compiled, env: &Env<f32>, s: &Sampling) -> Result<String, String> {
-        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, 0)?;
+        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, None)?;
         let params = env.params.iter().flatten();
         for (i, t) in params.take(fwd.persistent_count()).enumerate() {
             fwd.write(&c.fwd, i, &t.data)?;
@@ -174,11 +176,13 @@ impl Trainer {
         fwd.decode(self, s)
     }
 
-    fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
+    /// The step model, with params drawn from `seed` or unset without one,
+    /// and the forward model, whose params `sync` sets before every use.
+    fn native<'a>(&'a self, c: &'a Compiled, seed: Option<u64>) -> Result<Native<'a>, String> {
         Ok(Native {
             t: self,
             step: Model::new(&c.lib, STEP, &c.step, seed)?,
-            fwd: Model::new(&c.lib, FWD, &c.fwd, seed)?,
+            fwd: Model::new(&c.lib, FWD, &c.fwd, None)?,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
         })
@@ -337,6 +341,8 @@ impl Engine for Native<'_> {
     }
 }
 
+type CreateFn = unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void;
+type UninitFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32) -> f32;
 type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
 type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
@@ -361,11 +367,14 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
+    /// The model `name` of `lib`, with params and state initialized from
+    /// `seed`. With `None` they are left unset, for a caller that writes
+    /// them all before the first step.
     fn new(
         lib: &'a Library,
         name: &str,
         p: &KernelProgram,
-        seed: u64,
+        seed: Option<u64>,
     ) -> Result<Model<'a>, String> {
         let input = |n: &str| {
             p.inputs
@@ -378,10 +387,11 @@ impl<'a> Model<'a> {
         }
         unsafe {
             let bytes = lib.sym::<unsafe extern "C" fn() -> usize>(name, "arena_bytes")?();
-            let create =
-                lib.sym::<unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void>(name, "create")?;
             let arena = Arena::new(bytes)?;
-            create(arena.ptr.cast(), seed);
+            match seed {
+                Some(seed) => lib.sym::<CreateFn>(name, "create")?(arena.ptr.cast(), seed),
+                None => lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast()),
+            };
             Ok(Model {
                 arena,
                 step_v: lib.sym(name, "step_v")?,

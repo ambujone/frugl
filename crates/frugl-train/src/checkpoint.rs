@@ -26,7 +26,7 @@
 
 use crate::{Trainer, Vocab};
 use frugl_interp::{Env, Float, Tensor};
-use frugl_ir::DType;
+use frugl_ir::{DType, Persistent};
 use std::path::Path;
 
 /// Trained params and optimizer state, and the step and vocabulary they
@@ -208,34 +208,27 @@ impl Trainer {
             ));
         }
         let g = &self.step;
-        let mut env = Env::<F>::new(g, 0);
-        let take = |kind: &str, saved: &[Saved], name: &str, t: &mut Tensor<F>| {
+        let env = Env::<F>::try_from_fn(g, |p, ty, _| {
+            let (kind, saved, name) = match p {
+                Persistent::Param(i) => ("param", &ck.params, &g.params[i as usize].name),
+                Persistent::State(i) => ("state", &ck.states, &g.states[i as usize].name),
+            };
             let s = saved
                 .iter()
-                .find(|s| s.name == name)
+                .find(|s| s.name == *name)
                 .ok_or_else(|| format!("the checkpoint has no {kind} `{name}`"))?;
-            if s.shape != t.shape {
+            if s.shape != ty.shape {
                 return Err(format!(
                     "{kind} `{name}` has shape {:?} in the checkpoint, {:?} in the program",
-                    s.shape, t.shape
+                    s.shape, ty.shape
                 ));
             }
-            *t = Tensor::new(
+            Ok(Tensor::new(
                 s.shape.clone(),
                 s.data.iter().map(|&v| F::from_f64(v as f64)).collect(),
-            );
-            Ok(())
-        };
-        let mut roots = 0;
-        for (p, t) in g.params.iter().zip(&mut env.params) {
-            if let Some(t) = t {
-                take("param", &ck.params, &p.name, t)?;
-                roots += 1;
-            }
-        }
-        for (s, t) in g.states.iter().zip(&mut env.states) {
-            take("state", &ck.states, &s.name, t)?;
-        }
+            ))
+        })?;
+        let roots = env.params.iter().flatten().count();
         if ck.params.len() != roots || ck.states.len() != g.states.len() {
             return Err("the checkpoint has params or state the program does not".into());
         }
