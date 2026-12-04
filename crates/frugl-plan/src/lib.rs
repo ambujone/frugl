@@ -28,13 +28,14 @@ mod cut;
 mod fit;
 mod inplace;
 mod live;
+mod lower;
 mod pack;
 mod remat;
 mod report;
 mod verify;
 
 pub use cut::{Tier, choose};
-pub use fit::{Fit, FitError, Recompute, fit, fmt_flops};
+pub use fit::{Allow, Fit, FitError, Lowered, Recompute, fit, fmt_flops};
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
 pub use pack::{Plan, plan};

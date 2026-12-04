@@ -24,12 +24,20 @@ impl fmt::Display for SchedError {
 impl std::error::Error for SchedError {}
 
 /// The register type used to compute on values stored as `d`, or `None` if
-/// the scheduler does not support that storage dtype yet.
+/// the scheduler does not support that storage dtype yet. Values stored as
+/// bf16 or f16 are computed in f32: a load widens them and a store rounds.
 pub fn compute_dtype(d: DType) -> Option<DType> {
     match d {
         DType::F32 | DType::I32 | DType::Bool => Some(d),
-        DType::BF16 | DType::F16 | DType::I8 => None,
+        DType::BF16 | DType::F16 => Some(DType::F32),
+        DType::I8 => None,
     }
+}
+
+/// True if values of dtype `d` are stored in another type than they are
+/// computed in, so that a store rounds them.
+fn narrow(d: DType) -> bool {
+    compute_dtype(d) != Some(d)
 }
 
 fn cdt(d: DType) -> DType {
@@ -264,7 +272,7 @@ struct Sched<'g> {
 
 /// Lowers a validated graph to a kernel program with one kernel per
 /// computing op, apart from fused elementwise ops. Fails if the graph uses a storage dtype the backend does not
-/// support yet (bf16, f16 and i8).
+/// support yet: i8, and bf16 or f16 anywhere but in casts and views.
 pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
     let mut s = Sched {
@@ -291,6 +299,7 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// or a causal mask, and are neither outputs nor updates. Their consumer
 /// computes them in its own loop, so they get no kernel and no buffer.
 /// Each element is computed by the same ops in the same order as before.
+/// A bf16 or f16 value is never fused: storing it is what rounds it.
 fn fusable(g: &Graph) -> Vec<bool> {
     let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
     let mut uses = vec![0usize; g.nodes.len()];
@@ -311,7 +320,7 @@ fn fusable(g: &Graph) -> Vec<bool> {
     g.nodes
         .iter()
         .enumerate()
-        .map(|(i, n)| ew(&n.op) && uses[i] == 1 && reader[i])
+        .map(|(i, n)| ew(&n.op) && uses[i] == 1 && reader[i] && !narrow(n.ty.dtype))
         .collect()
 }
 
@@ -329,12 +338,20 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
         .chain(g.states.iter().map(|s| (&s.name, &s.ty)))
         .chain(g.inputs.iter().map(|i| (&i.name, &i.ty)));
     for (name, ty) in decls {
-        if compute_dtype(ty.dtype).is_none() {
+        if compute_dtype(ty.dtype).is_none() || narrow(ty.dtype) {
             return unsupported(format!("`{name}`"), ty);
         }
     }
+    // bf16 and f16 values are kept in memory, not computed on: they may
+    // only be made by casts and views.
+    let stores = |op: &Op| {
+        matches!(
+            op,
+            Op::Cast | Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
+        )
+    };
     for (i, n) in g.nodes.iter().enumerate() {
-        if compute_dtype(n.ty.dtype).is_none() {
+        if compute_dtype(n.ty.dtype).is_none() || narrow(n.ty.dtype) && !stores(&n.op) {
             return unsupported(format!("node %{i} ({})", n.op.name()), &n.ty);
         }
     }
@@ -510,13 +527,15 @@ impl Sched<'_> {
         }
     }
 
-    /// The buffer of `v` if it is a whole contiguous temp buffer.
-    fn whole_temp(&self, v: &Val) -> Option<BufferId> {
+    /// The buffer of `v` if it is a whole contiguous temp buffer of
+    /// `dtype`.
+    fn whole_temp(&self, v: &Val, dtype: DType) -> Option<BufferId> {
         match v {
             Val::View(w)
                 if w.offset == 0
                     && w.is_contiguous()
                     && self.p.buffer(w.buf).kind == BufKind::Temp
+                    && self.p.buffer(w.buf).dtype == dtype
                     && self.p.buffer(w.buf).elems == w.shape.iter().product::<usize>() =>
             {
                 Some(w.buf)
@@ -560,6 +579,12 @@ impl Sched<'_> {
                     }
                 }))
             }
+            // Every load widens a bf16 or f16 element to f32 exactly, so
+            // a cast from a stored narrow value to f32 is that value.
+            Op::Cast if narrow(aty(0).dtype) && ty.dtype == DType::F32 => match arg(0) {
+                Val::View(w) => Val::View(w),
+                _ => unreachable!("bf16 and f16 values are stored"),
+            },
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let op = match n.op {
                     Op::Unary(u) => EwOp::Unary(u),
@@ -930,11 +955,14 @@ impl Sched<'_> {
     /// A GEMM operand for `v` of type `ty` (`[..batch, rows, cols]`), stored
     /// transposed if `trans`. Strided views are used in place when they are a
     /// row-major matrix or its transpose with one batch stride. Otherwise the
-    /// operand is copied. Returns the matrix and the transpose flag to use.
+    /// operand is copied, as is a view of a bf16 or f16 buffer. Returns the
+    /// matrix and the transpose flag to use.
     fn matrix(&mut self, v: &Val, ty: &TensorType, trans: bool, src: &Src) -> (Matrix, bool) {
         let r = ty.rank();
         let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
-        if let Val::View(w) = v {
+        if let Val::View(w) = v
+            && self.p.buffer(w.buf).dtype == ty.dtype
+        {
             let (mut sr, mut sc) = (w.strides[r - 2], w.strides[r - 1]);
             if cols == 1 {
                 sc = 1;
@@ -972,7 +1000,7 @@ impl Sched<'_> {
         let g = self.g;
         for o in &g.outputs {
             let v = self.vals[o.node.index()].clone();
-            let buf = match self.whole_temp(&v) {
+            let buf = match self.whole_temp(&v, g.ty(o.node).dtype) {
                 Some(b) => b,
                 None => {
                     let src = Src {
@@ -1005,7 +1033,7 @@ impl Sched<'_> {
                     nodes: vec![u.value],
                 };
                 let v = self.vals[u.value.index()].clone();
-                let buf = match self.whole_temp(&v) {
+                let buf = match self.whole_temp(&v, g.ty(u.value).dtype) {
                     Some(b) => b,
                     None => {
                         let why = format!("update {name}");

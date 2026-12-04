@@ -220,7 +220,12 @@ impl Builder<'_> {
 /// Builds the graph of `nodes` (whose arguments index `nodes`) in `order`,
 /// with `g`'s declarations and with outputs and updates mapped by `map`,
 /// keeping only the nodes they need.
-fn finish(g: &Graph, nodes: Vec<Node>, order: &[usize], map: impl Fn(usize) -> NodeId) -> Graph {
+pub(crate) fn finish(
+    g: &Graph,
+    nodes: Vec<Node>,
+    order: &[usize],
+    map: impl Fn(usize) -> NodeId,
+) -> Graph {
     let mut live = vec![false; nodes.len()];
     let mut stack: Vec<usize> = g
         .outputs

@@ -1,4 +1,4 @@
-use frugl_ir::text;
+use frugl_ir::{DType, text};
 use frugl_sched::{Arena, BufKind, KernelBody, Layout, schedule};
 
 const GRAPH: &str = r#"
@@ -133,4 +133,19 @@ fn unsupported_storage_is_rejected() {
     let g = text::parse("input x: bf16[2]\n%x = input(x) : bf16[2]\noutput x = %x\n").unwrap();
     let e = schedule(&g).unwrap_err();
     assert!(e.0.contains("bf16 storage is not supported"), "{e}");
+}
+
+/// bf16 values may be stored and viewed but not computed on: a store is
+/// what rounds them, so a cast to bf16 is never fused into its reader.
+#[test]
+fn bf16_is_only_stored() {
+    let add = "input x: f32[2]\n%x = input(x) : f32[2]\n%b = cast(%x) : bf16[2]\n\
+               %c = add(%b, %b) : bf16[2]\n%y = cast(%c) : f32[2]\noutput y = %y\n";
+    let e = schedule(&text::parse(add).unwrap()).unwrap_err();
+    assert!(e.0.contains("node %2 (add)"), "{e}");
+    let store = "input x: f32[2]\n%x = input(x) : f32[2]\n%b = cast(%x) : bf16[2]\n\
+                 %y = cast(%b) : f32[2]\noutput y = %y\n";
+    let p = schedule(&text::parse(store).unwrap()).unwrap();
+    assert_eq!(p.kernels.len(), 2);
+    assert!(p.buffers.iter().any(|b| b.dtype == DType::BF16));
 }

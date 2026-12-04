@@ -80,6 +80,75 @@ static inline int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* bf16 and f16 are storage formats. A load widens to f32 exactly, and a
+ * store rounds to nearest, ties to even, with portable bit operations. */
+static inline uint32_t frugl_bits(float x)
+{
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    return u;
+}
+
+static inline float frugl_float(uint32_t u)
+{
+    float x;
+    memcpy(&x, &u, 4);
+    return x;
+}
+
+static inline float frugl_bf16_load(uint16_t h)
+{
+    return frugl_float((uint32_t)h << 16);
+}
+
+/* NaN stays NaN with its sign and top payload bits, and made quiet. */
+static inline uint16_t frugl_bf16_store(float x)
+{
+    uint32_t u = frugl_bits(x);
+    if (x != x)
+        return (uint16_t)((u >> 16) | 0x40);
+    return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
+}
+
+static inline float frugl_f16_load(uint16_t h)
+{
+    uint32_t s = (uint32_t)(h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;
+    if (e == 0x1F)
+        return frugl_float(s | 0x7F800000 | (m << 13));
+    if (e == 0) {
+        /* Zero or subnormal: m * 2^-24, which is exact in f32. */
+        float v = (float)m * 5.9604644775390625e-8f;
+        return s ? -v : v;
+    }
+    return frugl_float(s | ((e + 112) << 23) | (m << 13));
+}
+
+/* Values from 65520 up become infinity, as in IEEE 754. */
+static inline uint16_t frugl_f16_store(float x)
+{
+    uint32_t u = frugl_bits(x), s = (u >> 16) & 0x8000, a = u & 0x7FFFFFFF;
+    if (a > 0x7F800000)
+        return (uint16_t)(s | 0x7E00 | ((a >> 13) & 0x3FF));
+    if (a >= 0x477FF000)
+        return (uint16_t)(s | 0x7C00);
+    if (a >= 0x38800000) {
+        /* Normal: rebias the exponent from 127 to 15 and round away the
+         * low 13 fraction bits. A carry moves into the exponent. */
+        a -= 112u << 23;
+        return (uint16_t)(s | (a + 0xFFF + ((a >> 13) & 1)) >> 13);
+    }
+    if (a <= 0x33000000)
+        return (uint16_t)s;
+    {
+        /* Subnormal: the significand shifted right to units of 2^-24. */
+        uint32_t m = (a & 0x7FFFFF) | 0x800000, sh = 126 - (a >> 23);
+        uint32_t q = m >> sh, rem = m & ((1u << sh) - 1), half = 1u << (sh - 1);
+        if (rem > half || (rem == half && (q & 1)))
+            q++;
+        return (uint16_t)(s | q);
+    }
+}
+
 /* Checks a runtime index. Out-of-range values set the step error and read
  * element 0 instead. */
 static inline long frugl_index(int *status, int32_t i, long bound)

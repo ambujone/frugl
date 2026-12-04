@@ -57,6 +57,8 @@ pub struct Trainer {
     loss: usize,
     /// The number of classes of the loss.
     classes: usize,
+    /// What the train block lets the planner store in lower precision.
+    pub allow: frugl_plan::Allow,
 }
 
 /// The loss after one training step, and the evaluation loss and sample
@@ -249,15 +251,18 @@ impl Trainer {
             values: opt.values.clone(),
             loss,
             classes,
+            allow: frugl_plan::Allow::of(&train.allow).0,
         })
     }
 
     /// Plans the training step within `budget` bytes, if given, and makes
     /// both backends run the planned step: with its updates moved up and
     /// with the recomputation the budget needs, which gives the same
-    /// results. Fails with an itemised report if no plan fits.
+    /// results, and with the lower-precision storage it needs if
+    /// [`Trainer::allow`] permits it. Fails with an itemised report if no
+    /// plan fits.
     pub fn fit(&mut self, budget: Option<u64>) -> Result<frugl_plan::Fit, String> {
-        let fit = frugl_plan::fit(&self.step, budget).map_err(|e| e.to_string())?;
+        let fit = frugl_plan::fit(&self.step, budget, self.allow).map_err(|e| e.to_string())?;
         self.step = fit.graph.clone();
         Ok(fit)
     }
