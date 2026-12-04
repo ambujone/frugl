@@ -1,7 +1,7 @@
 //! Compiles generated C with the system `cc`, runs it for several steps and
 //! compares every output and every persistent tensor (params and optimizer
 //! state, including their initial values) with the f32 interpreter. Each
-//! graph is built with the planned memory layout and with both GEMM
+//! graph is built with in-place updates, the planned memory layout and both GEMM
 //! implementations where both exist. Tests pass with a note when no `cc` is
 //! found.
 
@@ -310,7 +310,8 @@ fn check(case: Case) {
     }
     let g = text::parse(case.src).unwrap_or_else(|e| panic!("{}: {e}", case.name));
     g.validate().unwrap();
-    let p = schedule(&g).unwrap();
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     frugl_plan::verify(&p, &layout).unwrap();
     let opts = Options {
@@ -386,6 +387,18 @@ fn split_params_with_momentum() {
         seed: 7,
         int_bounds: &[],
         scalars: &[("lr", 0.05), ("mu", 0.9)],
+    });
+}
+
+#[test]
+fn updates_in_place_and_copied() {
+    check(Case {
+        name: "late_read",
+        src: include_str!("graphs/late_read.fgir"),
+        steps: 4,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[("lr", 0.25)],
     });
 }
 
@@ -527,9 +540,9 @@ fn bad_index_fails_the_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Builds `g` with the planned layout and with [`Layout::no_reuse`], runs
-/// both with the portable GEMM on the same inputs and requires identical
-/// dumps. Every i32 input takes values below `int_bound`.
+/// Builds `g` with in-place updates and the planned layout, and as
+/// scheduled with [`Layout::no_reuse`], runs both with the portable GEMM on
+/// the same inputs and requires identical dumps. Every i32 input takes values below `int_bound`.
 fn planned_matches_no_reuse(
     name: &str,
     g: &Graph,
@@ -542,8 +555,11 @@ fn planned_matches_no_reuse(
         return;
     }
     let p = schedule(g).unwrap();
-    let planned = frugl_plan::plan(&p).layout;
-    frugl_plan::verify(&p, &planned).unwrap();
+    let mut in_place = p.clone();
+    let updates = frugl_plan::update_in_place(&mut in_place);
+    assert_eq!(updates.done, updates.total);
+    let planned = frugl_plan::plan(&in_place).layout;
+    frugl_plan::verify(&in_place, &planned).unwrap();
     let no_reuse = Layout::no_reuse(&p);
     assert!(planned.transient_bytes < no_reuse.transient_bytes);
 
@@ -571,13 +587,16 @@ fn planned_matches_no_reuse(
     let feed_path = dir.join("feed.bin");
     std::fs::write(&feed_path, &feed).unwrap();
     let mut dumps = Vec::new();
-    for (tag, layout) in [("planned", &planned), ("no_reuse", &no_reuse)] {
+    for (tag, p, layout) in [
+        ("planned", &in_place, &planned),
+        ("no_reuse", &p, &no_reuse),
+    ] {
         let n = format!("{name}_{tag}");
         let opts = Options {
             name: n.clone(),
             emit_main: true,
         };
-        for (file, text) in &emit(&p, layout, &opts).unwrap().files {
+        for (file, text) in &emit(p, layout, &opts).unwrap().files {
             std::fs::write(dir.join(file), text).unwrap();
         }
         let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
@@ -608,6 +627,8 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     planned_matches_no_reuse("mlp_plan", &mlp, 4, 1, &[("lr", 0.1)]);
     let softmax = text::parse(include_str!("graphs/softmax.fgir")).unwrap();
     planned_matches_no_reuse("softmax_plan", &softmax, 2, 1, &[]);
+    let split = text::parse(include_str!("graphs/split_momentum.fgir")).unwrap();
+    planned_matches_no_reuse("split_plan", &split, 3, 1, &[("lr", 0.1), ("mu", 0.9)]);
 
     let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
     let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();

@@ -1,0 +1,314 @@
+//! In-place updates of params and optimizer state.
+
+use frugl_sched::{Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Matrix};
+
+/// How many updates [`update_in_place`] made in place.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub struct InPlace {
+    /// Updates now written straight into their persistent buffer.
+    pub done: usize,
+    /// All updates that are copied from a temp buffer at the end of the
+    /// step, before the pass.
+    pub total: usize,
+}
+
+/// Writes the new values of params and optimizer state straight into their
+/// persistent buffers where that is safe.
+///
+/// The scheduler computes each new value into a temp buffer `B` and copies
+/// it into its range `R` of a persistent buffer `D` at the end of the step,
+/// so that every kernel reads the old values. The copy can go when:
+///
+/// - `B` is not an output and one loop kernel `W` writes it, contiguously,
+///   without accumulating and without runtime indices,
+/// - no kernel after `W`, other than the copy, reads or writes `R`, so
+///   nothing needs the old values once `W` has run,
+/// - `W` reads `R` only where it writes the same element in the same
+///   iteration, as in `p = p - lr * u`.
+///
+/// Then `W` stores into `R`, every read of `B` reads `R` instead, the copy
+/// is removed and `B` is dropped from the program. Results are unchanged,
+/// and `B` no longer takes transient memory.
+pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
+    let mut res = InPlace::default();
+    let mut dropped = Vec::new();
+    let mut c = 0;
+    while c < p.kernels.len() {
+        if let Some(copy) = copy_of(p, c) {
+            res.total += 1;
+            if let Some(w) = writer(p, c, &copy)
+                && safe(p, w, c, &copy)
+            {
+                retarget(p, &copy);
+                p.kernels.remove(c);
+                dropped.push(copy.src);
+                res.done += 1;
+                continue;
+            }
+        }
+        c += 1;
+    }
+    drop_buffers(p, &dropped);
+    res
+}
+
+/// A kernel that copies all of temp buffer `src` into
+/// `dst[shift..shift + elems]`, element for element.
+struct UpdateCopy {
+    src: BufferId,
+    dst: BufferId,
+    shift: isize,
+    elems: usize,
+}
+
+impl UpdateCopy {
+    fn range(&self) -> (isize, isize) {
+        (self.shift, self.shift + self.elems as isize)
+    }
+}
+
+fn copy_of(p: &KernelProgram, c: usize) -> Option<UpdateCopy> {
+    let KernelBody::Loop(l) = &p.kernels[c].body else {
+        return None;
+    };
+    let [pass] = &l.passes[..] else {
+        return None;
+    };
+    let ([(r, Inst::Load(a))], [st]) = (&pass.insts[..], &pass.stores[..]) else {
+        return None;
+    };
+    let (src, dst) = (p.buffer(a.buf), p.buffer(st.access.buf));
+    let extents = [&l.outer[..], &pass.inner[..]].concat();
+    let ok = st.value == *r
+        && !st.accumulate
+        && src.kind == frugl_sched::BufKind::Temp
+        && dst.kind.is_persistent()
+        && a.offset == 0
+        && a.strides == st.access.strides
+        && contiguous(a, &extents, src.elems)
+        && st.access.index.is_none();
+    ok.then_some(UpdateCopy {
+        src: a.buf,
+        dst: st.access.buf,
+        shift: st.access.offset,
+        elems: src.elems,
+    })
+}
+
+/// True if `a` visits `elems` consecutive elements from its offset in
+/// row-major order of `extents`, with no runtime index.
+fn contiguous(a: &Access, extents: &[usize], elems: usize) -> bool {
+    let mut want = 1isize;
+    for (&n, &s) in extents.iter().zip(&a.strides).rev() {
+        if n > 1 && s != want {
+            return false;
+        }
+        want *= n as isize;
+    }
+    a.index.is_none() && want == elems as isize
+}
+
+/// The one loop kernel that writes `copy.src`, if it is the only writer,
+/// comes before the copy and stores contiguously without accumulating.
+fn writer(p: &KernelProgram, c: usize, copy: &UpdateCopy) -> Option<usize> {
+    let mut ws =
+        (0..p.kernels.len()).filter(|&k| k != c && p.kernels[k].writes().contains(&copy.src));
+    let w = ws.next()?;
+    if ws.next().is_some() || w > c {
+        return None;
+    }
+    let KernelBody::Loop(l) = &p.kernels[w].body else {
+        return None;
+    };
+    for pass in &l.passes {
+        let extents = [&l.outer[..], &pass.inner[..]].concat();
+        for st in pass.stores.iter().filter(|s| s.access.buf == copy.src) {
+            if st.accumulate || !contiguous(&st.access, &extents, copy.elems) {
+                return None;
+            }
+        }
+    }
+    Some(w)
+}
+
+/// Whether `W` may write the new values into `copy`'s range of the
+/// persistent buffer.
+fn safe(p: &KernelProgram, w: usize, c: usize, copy: &UpdateCopy) -> bool {
+    let r = copy.range();
+    let overlaps = |(lo, hi): (isize, isize)| lo < r.1 && r.0 < hi;
+    let later = (w + 1..p.kernels.len()).filter(|&k| k != c);
+    for k in later {
+        let touched = spans(p, &p.kernels[k]);
+        if touched.iter().any(|&(b, s)| b == copy.dst && overlaps(s)) {
+            return false;
+        }
+    }
+    let KernelBody::Loop(l) = &p.kernels[w].body else {
+        return false;
+    };
+    for pass in &l.passes {
+        let extents = [&l.outer[..], &pass.inner[..]].concat();
+        let n = p.buffer(copy.dst).elems;
+        if pass
+            .stores
+            .iter()
+            .any(|s| s.access.buf == copy.dst && overlaps(span(&s.access, &extents, n)))
+        {
+            return false;
+        }
+        for (_, inst) in &pass.insts {
+            let Inst::Load(a) = inst else { continue };
+            if a.buf != copy.dst || !overlaps(span(a, &extents, n)) {
+                continue;
+            }
+            // A read of the old value is safe only where the same
+            // iteration then writes that element.
+            let same = |s: &&frugl_sched::Store| {
+                s.access.buf == copy.src
+                    && a.index.is_none()
+                    && a.strides == s.access.strides
+                    && a.offset == s.access.offset + copy.shift
+            };
+            if !pass.stores.iter().any(|s| same(&s)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Every buffer a kernel reads or writes, with the element range touched.
+fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
+    let mut v = Vec::new();
+    match &k.body {
+        KernelBody::Loop(l) => {
+            for pass in &l.passes {
+                let extents = [&l.outer[..], &pass.inner[..]].concat();
+                let loads = pass.insts.iter().filter_map(|(_, i)| match i {
+                    Inst::Load(a) => Some(a),
+                    _ => None,
+                });
+                for a in loads.chain(pass.stores.iter().map(|s| &s.access)) {
+                    v.push((a.buf, span(a, &extents, p.buffer(a.buf).elems)));
+                }
+            }
+        }
+        KernelBody::Gemm(g) => {
+            let (ar, ac) = if g.ta { (g.k, g.m) } else { (g.m, g.k) };
+            let (br, bc) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
+            for (m, rows, cols) in [(&g.a, ar, ac), (&g.b, br, bc), (&g.c, g.m, g.n)] {
+                v.push((m.buf, matrix_span(m, rows, cols, g.batch)));
+            }
+        }
+    }
+    v
+}
+
+/// The element range `[lo, hi)` an access touches over loops of `extents`,
+/// or the whole buffer of `elems` elements if it has a runtime index.
+fn span(a: &Access, extents: &[usize], elems: usize) -> (isize, isize) {
+    if a.index.is_some() {
+        return (0, elems as isize);
+    }
+    if extents.contains(&0) {
+        return (a.offset, a.offset);
+    }
+    let (mut lo, mut hi) = (a.offset, a.offset);
+    for (&n, &s) in extents.iter().zip(&a.strides) {
+        let d = s * (n as isize - 1);
+        if d < 0 { lo += d } else { hi += d }
+    }
+    (lo, hi + 1)
+}
+
+fn matrix_span(m: &Matrix, rows: usize, cols: usize, batch: usize) -> (isize, isize) {
+    if rows == 0 || cols == 0 || batch == 0 {
+        return (m.offset as isize, m.offset as isize);
+    }
+    let last = (batch - 1) * m.batch_stride + (rows - 1) * m.ld + cols;
+    (m.offset as isize, (m.offset + last) as isize)
+}
+
+/// Makes every access to `copy.src` access `copy.dst` at the shifted
+/// offset.
+fn retarget(p: &mut KernelProgram, copy: &UpdateCopy) {
+    let access = |a: &mut Access| {
+        if a.buf == copy.src {
+            a.buf = copy.dst;
+            a.offset += copy.shift;
+        }
+    };
+    for k in &mut p.kernels {
+        match &mut k.body {
+            KernelBody::Loop(l) => each_access(l, access),
+            KernelBody::Gemm(g) => {
+                for m in [&mut g.a, &mut g.b, &mut g.c] {
+                    if m.buf == copy.src {
+                        m.buf = copy.dst;
+                        m.offset += copy.shift as usize;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn each_access(l: &mut LoopNest, mut f: impl FnMut(&mut Access)) {
+    for pass in &mut l.passes {
+        for (_, inst) in &mut pass.insts {
+            if let Inst::Load(a) = inst {
+                f(a);
+            }
+        }
+        for st in &mut pass.stores {
+            f(&mut st.access);
+        }
+    }
+}
+
+/// Removes buffers that nothing accesses any more and renumbers the rest.
+fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
+    if dropped.is_empty() {
+        return;
+    }
+    let mut keep = vec![true; p.buffers.len()];
+    for b in dropped {
+        keep[b.index()] = false;
+    }
+    let mut new = Vec::with_capacity(keep.len());
+    let mut next = 0u32;
+    for &k in &keep {
+        new.push(BufferId(next));
+        next += k as u32;
+    }
+    let map = |b: &mut BufferId| {
+        debug_assert!(keep[b.index()], "{b} is still used");
+        *b = new[b.index()];
+    };
+    for k in &mut p.kernels {
+        match &mut k.body {
+            KernelBody::Loop(l) => each_access(l, |a| map(&mut a.buf)),
+            KernelBody::Gemm(g) => {
+                for m in [&mut g.a, &mut g.b, &mut g.c] {
+                    map(&mut m.buf);
+                }
+            }
+        }
+    }
+    for b in p
+        .inputs
+        .iter_mut()
+        .chain(&mut p.scalars)
+        .chain(&mut p.persistent)
+    {
+        map(b);
+    }
+    for (_, b) in &mut p.outputs {
+        map(b);
+    }
+    let mut i = 0;
+    p.buffers.retain(|_| {
+        i += 1;
+        keep[i - 1]
+    });
+}

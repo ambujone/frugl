@@ -3,7 +3,7 @@
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
-use frugl_plan::{Report, liveness, plan, verify};
+use frugl_plan::{InPlace, Report, liveness, plan, update_in_place, verify};
 use frugl_sched::{ALIGN, Arena, BufKind, BufferId, KernelBody, KernelProgram, Layout, schedule};
 
 const GRAPHS: &[(&str, &str)] = &[
@@ -44,6 +44,10 @@ const GRAPHS: &[(&str, &str)] = &[
         "xent",
         include_str!("../../frugl-codegen-c/tests/graphs/xent.fgir"),
     ),
+    (
+        "late_read",
+        include_str!("../../frugl-codegen-c/tests/graphs/late_read.fgir"),
+    ),
 ];
 
 /// The training step of a `.frugl` program, with its own optimizer or with
@@ -61,7 +65,20 @@ fn tiny_gpt() -> KernelProgram {
     frugl_step(include_str!("../../../examples/tiny/tiny.frugl"), None)
 }
 
-fn programs() -> Vec<(&'static str, KernelProgram)> {
+/// Every test program as scheduled, then with updates in place.
+fn programs() -> Vec<(String, KernelProgram)> {
+    let mut v: Vec<(String, KernelProgram)> = scheduled()
+        .into_iter()
+        .map(|(n, p)| (n.to_string(), p))
+        .collect();
+    for (name, mut p) in scheduled() {
+        update_in_place(&mut p);
+        v.push((format!("{name} in place"), p));
+    }
+    v
+}
+
+fn scheduled() -> Vec<(&'static str, KernelProgram)> {
     let mut v: Vec<_> = GRAPHS
         .iter()
         .map(|(n, src)| (*n, schedule(&text::parse(src).unwrap()).unwrap()))
@@ -171,9 +188,53 @@ fn reuse_shrinks_the_tiny_gpt_arena() {
 
 #[test]
 fn gpt2_124m_plan_verifies() {
-    let p = frugl_step(include_str!("../../../examples/gpt2-124m/gpt2.frugl"), None);
+    let mut p = frugl_step(include_str!("../../../examples/gpt2-124m/gpt2.frugl"), None);
+    let before = plan(&p).layout.transient_bytes;
+    let updates = update_in_place(&mut p);
     let plan = plan(&p);
     verify(&p, &plan.layout).unwrap();
+    // Every param, m and v of AdamW is updated in place, which removes the
+    // new values of all params and states from the end of the step.
+    assert_eq!(
+        updates,
+        InPlace {
+            done: 444,
+            total: 444
+        }
+    );
+    assert!(plan.layout.transient_bytes * 3 < before * 2);
+}
+
+/// The update of `w` is read late and stays a copy. `v` is updated in
+/// place, its temp buffer is gone and the node that read it reads `v`.
+#[test]
+fn only_updates_whose_old_value_is_dead_are_in_place() {
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/late_read.fgir"
+    ))
+    .unwrap();
+    let before = schedule(&g).unwrap();
+    let mut p = before.clone();
+    assert_eq!(update_in_place(&mut p), InPlace { done: 1, total: 2 });
+    assert_eq!(p.kernels.len(), before.kernels.len() - 1);
+    assert_eq!(p.buffers.len(), before.buffers.len() - 1);
+    let v = p.persistent[1];
+    assert_eq!(p.buffer(v).name, "v");
+    let writes_v: Vec<_> = p
+        .kernels
+        .iter()
+        .filter(|k| k.writes().contains(&v))
+        .collect();
+    let reads_v = p.kernels.iter().filter(|k| k.reads().contains(&v)).count();
+    assert_eq!(writes_v.len(), 1);
+    assert!(
+        writes_v[0].label.ends_with("sub f32[3]"),
+        "{}",
+        writes_v[0].label
+    );
+    // The sub that writes v, and the broadcast add that reads the new v.
+    assert_eq!(reads_v, 2);
+    verify(&p, &plan(&p).layout).unwrap();
 }
 
 /// The two largest buffers live at the peak.

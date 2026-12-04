@@ -1,0 +1,30 @@
+// Two SGD updates. A node after the update of w reads the old w, so w is
+// still copied at the end of the step. Nothing reads the old v after its
+// update, so v is updated in place, and the node that reads the new v
+// reads it from v's own storage.
+param w: f32[2,3] = [1, -2, 3, 0.5, 0, -1]
+param v: f32[3] = [0.25, 4, -3]
+input g: f32[2,3]
+input h: f32[3]
+scalar lr
+
+%w = param(w) : f32[2,3]
+%v = param(v) : f32[3]
+%g = input(g) : f32[2,3]
+%h = input(h) : f32[3]
+%lr = scalar(lr) : f32[]
+%lr23 = broadcast(%lr) : f32[2,3]
+%lr3 = broadcast(%lr) : f32[3]
+%s = mul(%g, %lr23) : f32[2,3] loc("update/w", phase=update)
+%wn = sub(%w, %s) : f32[2,3] loc("update/w", phase=update)
+%t = mul(%h, %lr3) : f32[3] loc("update/v", phase=update)
+%vn = sub(%v, %t) : f32[3] loc("update/v", phase=update)
+%old = mul(%w, %w) : f32[2,3]
+%vb = broadcast(%vn) : f32[2,3]
+%new = add(%old, %vb) : f32[2,3]
+%sum = reduce_sum(%new, axes=[0,1]) : f32[]
+
+output loss = %sum
+output new = %new
+update w = %wn
+update v = %vn

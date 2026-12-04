@@ -16,14 +16,21 @@
 //!    TensorFlow Lite). Persistent buffers (params and optimizer state) keep
 //!    their own arena, laid out as in [`Layout::no_reuse`](frugl_sched::Layout::no_reuse).
 //!
+//! [`update_in_place`] runs before planning. It makes kernels write the new
+//! values of params and optimizer state straight into their persistent
+//! buffers where no later kernel needs the old values, so those values take
+//! no transient memory.
+//!
 //! [`verify`] checks any layout against the program, and [`Report`] sums up
 //! a plan and compares it with a byte budget.
 
+mod inplace;
 mod live;
 mod pack;
 mod report;
 mod verify;
 
+pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
 pub use pack::{Plan, plan};
 pub use report::{Report, fmt_bytes};

@@ -28,7 +28,8 @@ usage:
                                compile the step to C99 in DIR: NAME.c, NAME.h
                                and frugl_rt.h, plus NAME_main.c with
                                --emit-main (NAME defaults to the file stem),
-                               with planned memory unless --no-reuse
+                               with planned memory and in-place updates
+                               unless --no-reuse
   frugl train FILE.frugl [options]
                                train a program in the interpreter on its
                                text data, print the loss
@@ -218,8 +219,10 @@ fn run(args: &[String]) -> Result<(), String> {
             } else {
                 (load()?, None)
             };
-            let prog = frugl_sched::schedule(&g).map_err(|e| format!("{path}: {e}"))?;
+            let mut prog = frugl_sched::schedule(&g).map_err(|e| format!("{path}: {e}"))?;
+            let in_place = frugl_plan::update_in_place(&mut prog);
             let plan = planned(&prog)?;
+            println!("updates in place: {} of {}", in_place.done, in_place.total);
             let report = frugl_plan::Report::new(&prog, &plan);
             let fit = budget.map(|b| report.check_budget(b, 10)).transpose()?;
             print!("{}", report.summary(5));
@@ -256,10 +259,11 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or("build needs -o DIR")?;
-    let prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
+    let mut prog = frugl_sched::schedule(g).map_err(|e| format!("{path}: {e}"))?;
     let layout = if no_reuse {
         frugl_sched::Layout::no_reuse(&prog)
     } else {
+        frugl_plan::update_in_place(&mut prog);
         planned(&prog)?.layout
     };
     let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
