@@ -460,6 +460,11 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         t.chars()?;
     }
     let resume = o.checkpoint()?;
+    if let Some(file) = m.train.as_ref().and_then(|t| t.checkpoint.as_ref())
+        && resume.is_none()
+    {
+        eprintln!("note: frugl does not load {file:?} yet, training starts from fresh params");
+    }
     let engine = if o.c {
         Engine::C(o.c_options())
     } else if f32 {
