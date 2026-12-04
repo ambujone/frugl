@@ -76,7 +76,8 @@ pub fn batch(tokens: &[u32], t: usize, starts: &[usize]) -> Batch {
     }
 }
 
-/// SplitMix64. Picks the training windows, so a seed fixes the batches.
+/// SplitMix64. Picks the training windows and the sampled characters, so a
+/// seed fixes both.
 pub struct Rng(pub u64);
 
 impl Rng {
@@ -88,8 +89,13 @@ impl Rng {
         z ^ (z >> 31)
     }
 
+    /// A uniform value in `[0, 1)`.
+    pub fn uniform(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
     /// A uniform value in `0..n`.
     pub fn below(&mut self, n: usize) -> usize {
-        ((self.next_u64() >> 11) as f64 / (1u64 << 53) as f64 * n as f64) as usize
+        (self.uniform() * n as f64) as usize
     }
 }

@@ -1,6 +1,6 @@
 //! Training the tiny example on its nursery rhymes.
 
-use frugl_train::{COptions, Trainer};
+use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Trainer};
 use std::path::{Path, PathBuf};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -39,7 +39,9 @@ fn loss_falls_well_below_a_uniform_guess() {
     assert_eq!(t.shape, [4, 8]);
     let mut vals = Vec::new();
     let run = t
-        .run::<f64>(200, 0, |l| vals.extend(l.val.map(|v| (l.step, v))))
+        .run::<f64>(&RunOptions::new(200, 0), |l| {
+            vals.extend(l.val.map(|v| (l.step, v)))
+        })
         .unwrap();
     let uniform = 30f64.ln();
     let first = run.losses[0];
@@ -50,15 +52,28 @@ fn loss_falls_well_below_a_uniform_guess() {
     assert!(last < uniform - MARGIN, "train loss {last}");
     assert!(val < uniform - MARGIN, "val loss {val}");
 
-    let s = t.sample(&run.env, "mary ", 12).unwrap();
+    let s = t.sample(&run.env, &greedy(12)).unwrap();
     assert_eq!(s.chars().count(), 12);
-    assert_eq!(s, t.sample(&run.env, "mary ", 12).unwrap());
+    assert_eq!(s, t.sample(&run.env, &greedy(12)).unwrap());
+}
+
+fn greedy(tokens: usize) -> Sampling {
+    Sampling {
+        prompt: "mary ".into(),
+        tokens,
+        temperature: 0.0,
+        seed: 0,
+    }
 }
 
 #[test]
 fn the_same_seed_gives_the_same_losses() {
     let t = small();
-    let run = |seed| t.run::<f64>(8, seed, |_| {}).unwrap().losses;
+    let run = |seed| {
+        t.run::<f64>(&RunOptions::new(8, seed), |_| {})
+            .unwrap()
+            .losses
+    };
     let a = run(3);
     assert_eq!(a, run(3));
     assert_ne!(a, run(4));
@@ -91,21 +106,21 @@ fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
     let t = small();
     let steps = 50;
     let (mut want, mut got) = (Vec::new(), Vec::new());
-    let interp = t.run::<f32>(steps, 2, |l| want.push(*l)).unwrap();
+    let interp = t
+        .run::<f32>(&RunOptions::new(steps, 2), |l| want.push(l.clone()))
+        .unwrap();
     let opts = COptions {
         portable_gemm: true,
         cache: None,
     };
     let c = t.build_c(&opts).unwrap();
-    let native = t.run_c(&c, steps, 2, |l| got.push(*l)).unwrap();
+    let native = t
+        .run_c(&c, &RunOptions::new(steps, 2), |l| got.push(l.clone()))
+        .unwrap();
     assert_eq!(got, want);
     assert!(got.iter().any(|l| l.val.is_some()));
     assert_eq!(native.env.params, interp.env.params);
     assert_eq!(native.env.states, interp.env.states);
-    assert_eq!(
-        t.sample(&native.env, "mary ", 12).unwrap(),
-        t.sample(&interp.env, "mary ", 12).unwrap()
-    );
 }
 
 /// A second build of the same step loads the kept library.
@@ -124,7 +139,7 @@ fn compiled_steps_are_kept_in_the_cache() {
     let a = t.build_c(&opts).unwrap();
     let b = t.build_c(&opts).unwrap();
     assert!(!a.cached && b.cached);
-    let run = |c| t.run_c(c, 5, 1, |_| {}).unwrap().losses;
+    let run = |c| t.run_c(c, &RunOptions::new(5, 1), |_| {}).unwrap().losses;
     assert_eq!(run(&a), run(&b));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -138,10 +153,13 @@ fn c_step_with_accelerate_is_close_to_the_interpreter() {
         return;
     }
     let t = small();
-    let want = t.run::<f32>(50, 2, |_| {}).unwrap().losses;
+    let want = t
+        .run::<f32>(&RunOptions::new(50, 2), |_| {})
+        .unwrap()
+        .losses;
     let c = t.build_c(&COptions::default()).unwrap();
     assert!(!c.cached);
-    let got = t.run_c(&c, 50, 2, |_| {}).unwrap().losses;
+    let got = t.run_c(&c, &RunOptions::new(50, 2), |_| {}).unwrap().losses;
     for (k, (g, w)) in got.iter().zip(&want).enumerate() {
         assert!(
             (g - w).abs() < 1e-3 * w.abs(),
@@ -149,4 +167,138 @@ fn c_step_with_accelerate_is_close_to_the_interpreter() {
             k + 1
         );
     }
+}
+
+/// With the portable GEMM the C forward model gives the interpreter's
+/// logits, so both backends generate the same text for the same seed.
+#[test]
+fn c_and_interpreter_samples_match_with_the_portable_gemm() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small();
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_c(&opts).unwrap();
+    let env = t.run_c(&c, &RunOptions::new(100, 0), |_| {}).unwrap().env;
+    let greedy = greedy(40);
+    let want = t.sample(&env, &greedy).unwrap();
+    assert_eq!(t.sample_c(&c, &env, &greedy).unwrap(), want);
+
+    let warm = Sampling {
+        temperature: 0.8,
+        seed: 5,
+        ..greedy
+    };
+    let want = t.sample(&env, &warm).unwrap();
+    assert_eq!(t.sample_c(&c, &env, &warm).unwrap(), want);
+    let other = Sampling { seed: 6, ..warm };
+    assert_ne!(t.sample_c(&c, &env, &other).unwrap(), want);
+}
+
+/// Training samples at every evaluation when asked to.
+#[test]
+fn evaluations_can_sample() {
+    let t = small();
+    let s = greedy(10);
+    let o = RunOptions {
+        sample: Some(&s),
+        ..RunOptions::new(50, 0)
+    };
+    let mut samples = Vec::new();
+    t.run::<f32>(&o, |l| samples.extend(l.sample.clone()))
+        .unwrap();
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].chars().count(), 10);
+}
+
+fn temp_file(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("frugl-{name}-{}.bin", std::process::id()))
+}
+
+/// A checkpoint written and read back holds the same values, and restores
+/// the trained params and optimizer state.
+#[test]
+fn checkpoints_round_trip() {
+    let t = small();
+    let run = t.run::<f32>(&RunOptions::new(20, 1), |_| {}).unwrap();
+    let ck = t.checkpoint(&run.env, 20).unwrap();
+    assert_eq!(ck.params.len(), 16);
+    assert_eq!(ck.states.len(), t.step.states.len());
+    let path = temp_file("ck");
+    ck.write(&path).unwrap();
+    let back = Checkpoint::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(back, ck);
+    let env = t.restore::<f32>(&back).unwrap();
+    assert_eq!(env.params, run.env.params);
+    assert_eq!(env.states, run.env.states);
+}
+
+#[test]
+fn bad_checkpoints_are_rejected() {
+    let t = small();
+    let run = t.run::<f32>(&RunOptions::new(1, 0), |_| {}).unwrap();
+    let ck = t.checkpoint(&run.env, 1).unwrap();
+
+    let path = temp_file("bad");
+    ck.write(&path).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.pop();
+    std::fs::write(&path, &bytes).unwrap();
+    let e = Checkpoint::read(&path).unwrap_err();
+    std::fs::remove_file(&path).unwrap();
+    assert!(e.contains("ends early"), "{e}");
+
+    let mut wrong = ck.clone();
+    wrong.params[0].shape = vec![1, 2];
+    let e = t.restore::<f32>(&wrong).err().unwrap();
+    assert!(e.contains("has shape"), "{e}");
+
+    let mut wrong = ck.clone();
+    wrong.states.pop();
+    let e = t.restore::<f32>(&wrong).err().unwrap();
+    assert!(e.contains("has no state"), "{e}");
+
+    let mut wrong = ck;
+    wrong.vocab.chars.pop();
+    let e = t.restore::<f32>(&wrong).err().unwrap();
+    assert!(e.contains("vocabulary"), "{e}");
+}
+
+/// Training 30 steps, saving and resuming for 20 more gives exactly the
+/// losses and values of training 50 steps, in the interpreter and in C.
+#[test]
+fn resuming_from_a_checkpoint_continues_the_run() {
+    let t = small();
+    let whole = t.run::<f32>(&RunOptions::new(50, 4), |_| {}).unwrap();
+    let first = t.run::<f32>(&RunOptions::new(30, 4), |_| {}).unwrap();
+    let ck = t.checkpoint(&first.env, 30).unwrap();
+    let o = RunOptions {
+        resume: Some(&ck),
+        ..RunOptions::new(20, 4)
+    };
+    let mut steps = Vec::new();
+    let rest = t.run::<f32>(&o, |l| steps.push(l.step)).unwrap();
+    assert_eq!(steps, (31..=50).collect::<Vec<_>>());
+    assert_eq!(rest.losses, whole.losses[30..]);
+    assert_eq!(rest.env.params, whole.env.params);
+    assert_eq!(rest.env.states, whole.env.states);
+
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_c(&opts).unwrap();
+    let native = t.run_c(&c, &o, |_| {}).unwrap();
+    assert_eq!(native.losses, whole.losses[30..]);
+    assert_eq!(native.env.params, whole.env.params);
+    assert_eq!(native.env.states, whole.env.states);
 }

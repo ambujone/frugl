@@ -7,24 +7,31 @@
 //! token per character. [`Trainer::run`] then trains for a number of steps
 //! on random windows of the first source, and evaluates on the source named
 //! in the `eval` clause. [`Trainer::build_c`] and [`Trainer::run_c`] run
-//! the same loop with the step compiled to C.
+//! the same loop with the step compiled to C. A run can start from a
+//! [`Checkpoint`] and its result can be saved as one. [`Trainer::sample`]
+//! and [`Trainer::sample_c`] generate text with the trained params.
 
+mod checkpoint;
 mod data;
 mod native;
+mod sample;
 
+pub use checkpoint::{Checkpoint, Saved};
 pub use data::{Batch, Rng, Vocab, batch, read_text};
 pub use native::{COptions, Compiled, default_cache};
+pub use sample::Sampling;
 
 use frugl_autodiff::build_template_step;
 use frugl_front::{Eval, Module};
-use frugl_interp::{Env, Float, Tensor, eval_graph, eval_nodes};
-use frugl_ir::{Graph, Leaf, NodeId, Op};
+use frugl_interp::{Env, Float, Tensor, eval_graph};
+use frugl_ir::{Graph, Leaf, Op, Output};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// A program ready to train.
 pub struct Trainer {
-    /// The forward graph, with the output `loss`.
+    /// The forward graph, with the outputs `loss` and `logits`, the
+    /// logits the loss reads.
     pub fwd: Graph,
     /// The training step: forward, backward and update.
     pub step: Graph,
@@ -39,18 +46,41 @@ pub struct Trainer {
     /// Values of the other runtime scalars, such as `lr`.
     values: Vec<(String, f64)>,
     loss: usize,
-    /// The logits the loss reads, used for sampling.
-    logits: NodeId,
-    classes: usize,
 }
 
-/// The loss after one training step, and the evaluation loss if the step
-/// was evaluated.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// The loss after one training step, and the evaluation loss and sample
+/// if the step was evaluated.
+#[derive(Clone, PartialEq, Debug)]
 pub struct Log {
     pub step: u64,
     pub loss: f64,
     pub val: Option<f64>,
+    pub sample: Option<String>,
+}
+
+/// How to train.
+#[derive(Clone, Default, Debug)]
+pub struct RunOptions<'a> {
+    pub steps: u64,
+    /// Seeds the initial params and the batches.
+    pub seed: u64,
+    /// Start from these params, optimizer state and step instead of the
+    /// initial params. The batches continue where that run stopped, so in
+    /// f32, training `n` steps and resuming for `m` trains the same as
+    /// `n + m`. Checkpoints hold f32, so an f64 run resumes rounded.
+    pub resume: Option<&'a Checkpoint>,
+    /// Generate text at every evaluation.
+    pub sample: Option<&'a Sampling>,
+}
+
+impl RunOptions<'_> {
+    pub fn new(steps: u64, seed: u64) -> RunOptions<'static> {
+        RunOptions {
+            steps,
+            seed,
+            ..RunOptions::default()
+        }
+    }
 }
 
 /// The result of [`Trainer::run`].
@@ -74,7 +104,7 @@ impl Trainer {
             .step
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
-        let fwd = module.graph.clone();
+        let mut fwd = module.graph.clone();
         let step = build_template_step(&fwd, "loss", &opt.graph)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
         let step = step.graph;
@@ -100,6 +130,15 @@ impl Trainer {
             })
             .min_by_key(|x| x.1)
             .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
+        if fwd.outputs.iter().any(|o| o.name == LOGITS) {
+            return Err(format!(
+                "the forward graph already has an output `{LOGITS}`"
+            ));
+        }
+        fwd.outputs.push(Output {
+            name: LOGITS.into(),
+            node: logits,
+        });
 
         let mut texts = Vec::new();
         for (k, (name, file)) in train.data.iter().enumerate() {
@@ -137,29 +176,23 @@ impl Trainer {
             t,
             values: opt.values.clone(),
             loss,
-            logits,
-            classes,
         })
     }
 
-    /// Trains in the interpreter for `steps` steps from params initialized
-    /// with `seed`, calling `log` after every step. Batches are random
-    /// windows of the training text, drawn from a generator seeded with
-    /// `seed`.
-    pub fn run<F: Float>(
-        &self,
-        steps: u64,
-        seed: u64,
-        log: impl FnMut(&Log),
-    ) -> Result<Run<F>, String> {
-        let mut engine = Interp {
-            t: self,
-            env: Env::<F>::new(&self.step, seed),
+    /// Trains in the interpreter for `o.steps` steps from params initialized
+    /// with `o.seed` or from a checkpoint, calling `log` after every step.
+    /// Batches are random windows of the training text, drawn from a
+    /// generator seeded with `o.seed`.
+    pub fn run<F: Float>(&self, o: &RunOptions, log: impl FnMut(&Log)) -> Result<Run<F>, String> {
+        let env = match o.resume {
+            Some(ck) => self.restore(ck)?,
+            None => Env::<F>::new(&self.step, o.seed),
         };
+        let mut engine = Interp { t: self, env };
         for (name, v) in &self.values {
             set(&self.step, &mut engine.env, name, vec![], &[*v])?;
         }
-        let (losses, times) = self.train(&mut engine, steps, seed, log)?;
+        let (losses, times) = self.train(&mut engine, o, log)?;
         Ok(Run {
             losses,
             env: engine.env,
@@ -172,27 +205,38 @@ impl Trainer {
     fn train(
         &self,
         engine: &mut impl Engine,
-        steps: u64,
-        seed: u64,
+        o: &RunOptions,
         mut log: impl FnMut(&Log),
     ) -> Result<(Vec<f64>, Vec<Duration>), String> {
         let [b, t] = self.shape;
         let train = &self.sources[0].1;
-        let mut rng = Rng(seed ^ 0x6A09_E667_F3BC_C908);
+        let mut rng = Rng(o.seed ^ 0x6A09_E667_F3BC_C908);
+        let done = o.resume.map_or(0, |ck| ck.step);
+        for _ in 0..done * b as u64 {
+            rng.next_u64();
+        }
         let mut losses = Vec::new();
         let mut times = Vec::new();
-        for k in 1..=steps {
+        for k in done + 1..=done + o.steps {
             let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
             let batch = batch(train, t, &starts);
             let start = Instant::now();
             let loss = engine.step(k, &batch)?;
             times.push(start.elapsed());
             losses.push(loss);
-            let val = match &self.eval {
-                Some(e) if k % e.every == 0 => Some(engine.eval(&self.eval_batches(e))?),
-                _ => None,
+            let (val, sample) = match &self.eval {
+                Some(e) if k % e.every == 0 => (
+                    Some(engine.eval(&self.eval_batches(e))?),
+                    o.sample.map(|s| engine.sample(s)).transpose()?,
+                ),
+                _ => (None, None),
             };
-            log(&Log { step: k, loss, val });
+            log(&Log {
+                step: k,
+                loss,
+                val,
+                sample,
+            });
         }
         Ok((losses, times))
     }
@@ -224,40 +268,28 @@ impl Trainer {
         }
     }
 
-    /// Greedily decodes `n` characters after `prompt` with the trained
-    /// params of `env`. The model sees at most the last `T` characters.
-    pub fn sample<F: Float>(&self, env: &Env<F>, prompt: &str, n: usize) -> Result<String, String> {
+    /// Generates text in the interpreter with the trained params of `env`,
+    /// the environment of the training step or of the forward graph.
+    pub fn sample<F: Float>(&self, env: &Env<F>, s: &Sampling) -> Result<String, String> {
         let g = &self.fwd;
-        let [b, t] = self.shape;
-        let mut tokens = self
-            .vocab
-            .encode(prompt)
-            .map_err(|c| format!("the prompt has {c:?}, which is not in the vocabulary"))?;
-        if tokens.is_empty() {
-            return Err("the prompt is empty".into());
-        }
+        let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
-        set(g, &mut fenv, "tgt", vec![b, t], &vec![0.0; b * t])?;
-        let start = tokens.len();
-        for _ in 0..n {
-            let ctx = &tokens[tokens.len().saturating_sub(t)..];
-            let mut idx = vec![0.0; b * t];
-            for (i, &k) in ctx.iter().enumerate() {
-                idx[i] = k as f64;
-            }
-            set(g, &mut fenv, "idx", vec![b, t], &idx)?;
-            let vals = eval_nodes(g, &fenv).map_err(|e| e.0)?;
-            let logits = &vals[self.logits.index()];
-            let width = *logits.shape.last().unwrap();
-            let row = &logits.data[(ctx.len() - 1) * width..][..self.classes];
-            let best = (0..self.vocab.len())
-                .max_by(|&i, &j| row[i].to_f64().total_cmp(&row[j].to_f64()))
-                .unwrap();
-            tokens.push(best as u32);
-        }
-        Ok(self.vocab.decode(&tokens[start..]))
+        let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
+        self.decode(s, |batch, pos| {
+            set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
+            set(g, &mut fenv, "tgt", shape.clone(), &batch.tgt)?;
+            let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
+            let width = *outs[out].shape.last().unwrap();
+            Ok(outs[out].data[pos * width..][..width]
+                .iter()
+                .map(|v| v.to_f64())
+                .collect())
+        })
     }
 }
+
+/// The name of the forward graph's logits output.
+const LOGITS: &str = "logits";
 
 /// Runs training steps and evaluations for [`Trainer::train`].
 trait Engine {
@@ -265,6 +297,8 @@ trait Engine {
     fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String>;
     /// The mean forward loss over `batches` with the current params.
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String>;
+    /// Text generated with the current params.
+    fn sample(&mut self, s: &Sampling) -> Result<String, String>;
 }
 
 struct Interp<'a, F> {
@@ -295,6 +329,10 @@ impl<F: Float> Engine for Interp<'_, F> {
             sum += outs[0].data[0].to_f64();
         }
         Ok(sum / batches.len() as f64)
+    }
+
+    fn sample(&mut self, s: &Sampling) -> Result<String, String> {
+        self.t.sample(&self.env, s)
     }
 }
 

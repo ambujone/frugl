@@ -61,7 +61,9 @@ What works:
 - `frugl-train`: the training loop, in the interpreter or through the
   generated C step loaded as a shared library. It reads a train
   block's `.txt` data as one token per character, draws random windows from
-  a seed, and evaluates on the source the `eval` clause names.
+  a seed, and evaluates on the source the `eval` clause names. It saves and
+  resumes checkpoints, and generates text from a prompt with a temperature
+  and a seed in either backend.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies, and a C99 emitter. The generated step
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
@@ -76,8 +78,9 @@ What works:
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
   from a forward graph with `frugl grad`, plans its memory with
-  `frugl plan`, compiles a step to C with `frugl build`, and trains a
-  program with `frugl train`.
+  `frugl plan`, compiles a step to C with `frugl build`, trains a program
+  with `frugl train` and generates text from a checkpoint with
+  `frugl sample`.
 
 ## Quickstart
 
@@ -94,7 +97,8 @@ cargo build --release
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl
 ./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
 ./target/release/frugl train examples/tiny/tiny.frugl
-./target/release/frugl train examples/tiny/tiny.frugl --backend c
+./target/release/frugl train examples/tiny/tiny.frugl --backend c --save tiny.bin
+./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 cargo test
 ```
 
@@ -131,12 +135,32 @@ step  loss
 ...
  200  2.4419  val 2.5016
 200 steps in 3.97 s (4.09 s with evaluation), 6446 tokens/s
+sample at temperature 0.8:
+mpe wamen whe.
+and cours the puve athe ilg
+...
 ```
 
 A uniform guess over 30 characters has a loss of ln 30 = 3.40. The held-out
 rhymes reach 2.50. The time is for f64 in the interpreter on an Apple M4.
-Options set the steps, the seed, another text file, f32 and greedy sampling
-(`--sample N`).
+At the end, `train` prints 100 characters the model generates after the
+first character of the text.
+Options set the steps, the seed, another text file, f32 and the sample
+(`--sample N`, `--prompt`, `--temperature` and `--sample-every-eval`).
+
+`--save FILE` writes the trained params and optimizer state to a
+checkpoint, and `--load FILE` resumes from one. Checkpoints hold f32, so in
+f32 and with the C backend, training 200 steps and resuming for 200 more
+gives the same model as training 400. The format is a short text header
+with the step, the vocabulary and each tensor's name and shape, then the
+values as little-endian f32. It is documented in
+`crates/frugl-train/src/checkpoint.rs`.
+
+`sample` generates text with a checkpoint. It runs the forward model in C
+by default or in the interpreter with `--backend interp`. `--tokens`,
+`--temperature` and `--seed` set the length, the variety and the draws,
+and the same seed gives the same text. At `--temperature 0` it always
+takes the most likely character.
 
 ## The IR in brief
 

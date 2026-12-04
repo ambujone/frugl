@@ -33,7 +33,9 @@ usage:
   frugl train FILE.frugl [options]
                                train a program on its text data in the
                                interpreter or with the generated C step,
-                               print the loss
+                               print the loss and a sample
+  frugl sample FILE.frugl --load FILE [options]
+                               generate text with a trained checkpoint
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -44,7 +46,8 @@ options for grad:
   --opt sgd|adamw              the optimizer of a .fgir graph (default: adamw)
 options for train:
   --steps N                    number of steps (default: the train block's)
-  --seed N                     seed for initializers and batches (default: 0)
+  --seed N                     seed for initializers, batches and sampling
+                               (default: 0)
   --data FILE                  train on this text file instead of the first
                                data source
   --f32                        evaluate in f32 (default: f64)
@@ -55,9 +58,26 @@ options for train:
                                instead of Accelerate on macOS
   --warmup N                   also report the time of the steps after the
                                first N
-  --sample N                   then greedily decode N characters
-  --prompt TEXT                prompt for --sample (default: the first
+  --save FILE                  write the trained params and optimizer state
+                               to a checkpoint
+  --load FILE                  resume from a checkpoint: --steps more steps
+                               with the batches continuing from its step
+  --sample N                   generate N characters at the end
+                               (default: 100, 0 for none)
+  --sample-every-eval          also generate them at every evaluation
+  --prompt TEXT                the text to continue (default: the first
                                character of the training text)
+  --temperature T              0 for greedy, higher for more variety
+                               (default: 0.8)
+options for sample:
+  --load FILE                  the checkpoint to use (required)
+  --tokens N                   number of characters (default: 200)
+  --prompt TEXT, --temperature T, --data FILE
+                               as for train
+  --seed N                     seed for the draws (default: 0)
+  --backend c|interp           run the forward model in C (default) or in
+                               the interpreter, both in f32
+  --portable-gemm              as for train
 ";
 
 fn main() -> ExitCode {
@@ -239,6 +259,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "build" => build(path, &load()?, &args[2..]),
         "train" if frugl => train(path, &compile()?, &args[2..]),
+        "sample" if frugl => sample(path, &compile()?, &args[2..]),
         _ => {
             eprint!("{USAGE}");
             Err(format!("unknown command `{cmd}`"))
@@ -298,57 +319,144 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
-    let mut steps = m.train.as_ref().and_then(|t| t.steps);
-    let (mut seed, mut warmup, mut data, mut sample, mut prompt) = (0, 0, None, 0, None);
-    let (mut f32, mut f64, mut c, mut portable) = (false, false, false, false);
-    let mut rest = args.iter();
-    let num = |name: &str, v: Option<&String>| -> Result<u64, String> {
-        let v = v.ok_or_else(|| format!("{name} needs a value"))?;
-        v.parse().map_err(|_| format!("bad {name} `{v}`"))
-    };
-    while let Some(a) = rest.next() {
-        match a.as_str() {
-            "--steps" => steps = Some(num("--steps", rest.next())?),
-            "--seed" => seed = num("--seed", rest.next())?,
-            "--warmup" => warmup = num("--warmup", rest.next())?,
-            "--sample" => sample = num("--sample", rest.next())? as usize,
-            "--data" => data = Some(Path::new(rest.next().ok_or("--data needs a file")?)),
-            "--prompt" => prompt = Some(rest.next().ok_or("--prompt needs text")?.as_str()),
-            "--f32" => (f32, f64) = (true, false),
-            "--f64" => (f32, f64) = (false, true),
+/// Options shared by `train` and `sample`.
+struct Common<'a> {
+    seed: u64,
+    data: Option<&'a Path>,
+    c: bool,
+    portable: bool,
+    load: Option<&'a Path>,
+    prompt: Option<&'a str>,
+    temperature: f64,
+}
+
+impl<'a> Common<'a> {
+    fn new() -> Common<'a> {
+        Common {
+            seed: 0,
+            data: None,
+            c: false,
+            portable: false,
+            load: None,
+            prompt: None,
+            temperature: 0.8,
+        }
+    }
+
+    /// Reads option `a` and its value from `rest`. Returns false if `a` is
+    /// not a shared option.
+    fn parse(&mut self, a: &str, rest: &mut std::slice::Iter<'a, String>) -> Result<bool, String> {
+        match a {
+            "--seed" => self.seed = num("--seed", rest.next())?,
+            "--data" => self.data = Some(Path::new(rest.next().ok_or("--data needs a file")?)),
+            "--load" => self.load = Some(Path::new(rest.next().ok_or("--load needs a file")?)),
+            "--prompt" => self.prompt = Some(rest.next().ok_or("--prompt needs text")?),
+            "--temperature" => {
+                let v = rest.next().ok_or("--temperature needs a value")?;
+                self.temperature = v
+                    .parse()
+                    .ok()
+                    .filter(|t: &f64| *t >= 0.0 && t.is_finite())
+                    .ok_or_else(|| format!("bad --temperature `{v}`"))?;
+            }
             "--backend" => {
-                c = match rest.next().map(String::as_str) {
+                self.c = match rest.next().map(String::as_str) {
                     Some("interp") => false,
                     Some("c") => true,
                     _ => return Err("--backend needs interp or c".into()),
                 }
             }
-            "--portable-gemm" => portable = true,
+            "--portable-gemm" => self.portable = true,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn trainer(&self, path: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
+        if self.portable && !self.c {
+            return Err("--portable-gemm needs --backend c".into());
+        }
+        let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+        frugl_train::Trainer::new(m, dir, self.data)
+    }
+
+    fn checkpoint(&self) -> Result<Option<frugl_train::Checkpoint>, String> {
+        self.load.map(frugl_train::Checkpoint::read).transpose()
+    }
+
+    fn c_options(&self) -> frugl_train::COptions {
+        frugl_train::COptions {
+            portable_gemm: self.portable,
+            cache: frugl_train::default_cache(),
+        }
+    }
+
+    /// The sampling settings, with the first character of the training
+    /// text as the default prompt.
+    fn sampling(&self, t: &frugl_train::Trainer, tokens: usize) -> frugl_train::Sampling {
+        frugl_train::Sampling {
+            prompt: self
+                .prompt
+                .map_or_else(|| t.vocab.decode(&t.sources[0].1[..1]), String::from),
+            tokens,
+            temperature: self.temperature,
+            seed: self.seed,
+        }
+    }
+}
+
+fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
+    let v = v.ok_or_else(|| format!("{name} needs a value"))?;
+    v.parse().map_err(|_| format!("bad {name} `{v}`"))
+}
+
+fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    let mut steps = m.train.as_ref().and_then(|t| t.steps);
+    let (mut warmup, mut sample, mut every_eval, mut save) = (0, 100, false, None);
+    let (mut f32, mut f64) = (false, false);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if o.parse(a, &mut rest)? {
+            continue;
+        }
+        match a.as_str() {
+            "--steps" => steps = Some(num("--steps", rest.next())?),
+            "--warmup" => warmup = num("--warmup", rest.next())?,
+            "--sample" => sample = num("--sample", rest.next())? as usize,
+            "--sample-every-eval" => every_eval = true,
+            "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
+            "--f32" => (f32, f64) = (true, false),
+            "--f64" => (f32, f64) = (false, true),
             _ => return Err(format!("unknown option `{a}`")),
         }
     }
-    if c && f64 {
+    if o.c && f64 {
         return Err("the C backend computes in f32, --f64 is for the interpreter".into());
     }
-    if portable && !c {
-        return Err("--portable-gemm needs --backend c".into());
-    }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
-    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
-    let t = frugl_train::Trainer::new(m, dir, data)?;
-    let prompt = prompt.map_or_else(|| t.vocab.decode(&t.sources[0].1[..1]), String::from);
-    let engine = if c {
-        Engine::C(frugl_train::COptions {
-            portable_gemm: portable,
-            cache: frugl_train::default_cache(),
-        })
+    let t = o.trainer(path, m)?;
+    let resume = o.checkpoint()?;
+    let engine = if o.c {
+        Engine::C(o.c_options())
     } else if f32 {
         Engine::F32
     } else {
         Engine::F64
     };
-    train_with(&t, &engine, steps, seed, warmup, sample, &prompt)
+    let s = o.sampling(&t, sample);
+    let run = frugl_train::RunOptions {
+        steps,
+        seed: o.seed,
+        resume: resume.as_ref(),
+        sample: (every_eval && sample > 0).then_some(&s),
+    };
+    let ck = train_with(&t, &engine, &run, warmup, &s)?;
+    if let Some(path) = save {
+        ck.write(path)?;
+        println!("saved step {} to {}", ck.step, path.display());
+    }
+    Ok(())
 }
 
 enum Engine {
@@ -357,15 +465,15 @@ enum Engine {
     C(frugl_train::COptions),
 }
 
+/// Trains and prints the losses, the time and a sample of `s.tokens`
+/// characters. Returns the checkpoint of the trained model.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine,
-    steps: u64,
-    seed: u64,
+    o: &frugl_train::RunOptions,
     warmup: u64,
-    sample: usize,
-    prompt: &str,
-) -> Result<(), String> {
+    s: &frugl_train::Sampling,
+) -> Result<frugl_train::Checkpoint, String> {
     let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
     let [b, bt] = t.shape;
     println!(
@@ -373,6 +481,10 @@ fn train_with(
         t.vocab.len(),
         t.sources[0].1.len()
     );
+    let done = o.resume.map_or(0, |ck| ck.step);
+    if done > 0 {
+        println!("resuming after step {done}");
+    }
     let compiled = match engine {
         Engine::C(opts) => {
             let start = Instant::now();
@@ -388,31 +500,44 @@ fn train_with(
         _ => None,
     };
     println!("step  loss");
+    let (steps, last) = (o.steps, done + o.steps);
     let every = steps.div_ceil(20);
     let wall = Instant::now();
     let log = |l: &frugl_train::Log| {
-        if l.step == 1 || l.step.is_multiple_of(every) || l.step == steps || l.val.is_some() {
+        let k = l.step - done;
+        if k == 1 || k.is_multiple_of(every) || l.step == last || l.val.is_some() {
             match l.val {
                 Some(v) => println!("{:4}  {:.4}  val {v:.4}", l.step, l.loss),
                 None => println!("{:4}  {:.4}", l.step, l.loss),
             }
         }
+        if let Some(text) = &l.sample {
+            for line in format!("{}{text}", s.prompt).lines() {
+                println!("{}", format!("      | {line}").trim_end());
+            }
+        }
     };
-    let (times, wall, sampled) = match (engine, &compiled) {
+    // Skip the final sample if the last evaluation just printed it.
+    let sampled_last = o.sample.is_some() && t.eval.as_ref().is_some_and(|e| last % e.every == 0);
+    let sample = s.tokens > 0 && !sampled_last;
+    let (times, wall, ck, sampled) = match (engine, &compiled) {
         (Engine::C(_), Some(c)) => {
-            let run = t.run_c(c, steps, seed, log)?;
+            let run = t.run_c(c, o, log)?;
             let wall = wall.elapsed();
-            (run.times, wall, sampled(t, &run.env, prompt, sample)?)
+            let text = sample.then(|| t.sample_c(c, &run.env, s)).transpose()?;
+            (run.times, wall, t.checkpoint(&run.env, last)?, text)
         }
         (Engine::F32, _) => {
-            let run = t.run::<f32>(steps, seed, log)?;
+            let run = t.run::<f32>(o, log)?;
             let wall = wall.elapsed();
-            (run.times, wall, sampled(t, &run.env, prompt, sample)?)
+            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
+            (run.times, wall, t.checkpoint(&run.env, last)?, text)
         }
         _ => {
-            let run = t.run::<f64>(steps, seed, log)?;
+            let run = t.run::<f64>(o, log)?;
             let wall = wall.elapsed();
-            (run.times, wall, sampled(t, &run.env, prompt, sample)?)
+            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
+            (run.times, wall, t.checkpoint(&run.env, last)?, text)
         }
     };
     let secs = times.iter().sum::<Duration>().as_secs_f64();
@@ -431,20 +556,38 @@ fn train_with(
             (timed.len() * b * bt) as f64 / secs
         );
     }
-    if let Some(s) = sampled {
-        println!("{prompt}{s}");
+    if let Some(text) = sampled {
+        println!("sample at temperature {}:", s.temperature);
+        println!("{}{text}", s.prompt);
     }
-    Ok(())
+    Ok(ck)
 }
 
-/// `n` characters greedily decoded after `prompt`, if `n > 0`.
-fn sampled<F: Float>(
-    t: &frugl_train::Trainer,
-    env: &Env<F>,
-    prompt: &str,
-    n: usize,
-) -> Result<Option<String>, String> {
-    (n > 0).then(|| t.sample(env, prompt, n)).transpose()
+fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.c = true;
+    let mut tokens = 200;
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if o.parse(a, &mut rest)? {
+            continue;
+        }
+        match a.as_str() {
+            "--tokens" => tokens = num("--tokens", rest.next())? as usize,
+            _ => return Err(format!("unknown option `{a}`")),
+        }
+    }
+    let ck = o.checkpoint()?.ok_or("sample needs --load FILE")?;
+    let t = o.trainer(path, m)?;
+    let s = o.sampling(&t, tokens);
+    let env = t.restore::<f32>(&ck)?;
+    let text = if o.c {
+        t.sample_c(&t.build_c(&o.c_options())?, &env, &s)?
+    } else {
+        t.sample(&env, &s)?
+    };
+    println!("{}{text}", s.prompt);
+    Ok(())
 }
 
 /// Plans `p`'s memory and checks the layout.

@@ -6,10 +6,10 @@
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
-//! a given seed. Evaluation copies the trained params into the forward
-//! model's arena and runs its step.
+//! a given seed. Evaluation and sampling copy the trained params into the
+//! forward model's arena and run its step, which also outputs the logits.
 
-use crate::{Batch, Engine, Run, Trainer};
+use crate::{Batch, Engine, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_codegen_c::{Options, emit};
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
@@ -128,17 +128,17 @@ impl Trainer {
     pub fn run_c(
         &self,
         c: &Compiled,
-        steps: u64,
-        seed: u64,
+        o: &RunOptions,
         log: impl FnMut(&crate::Log),
     ) -> Result<Run<f32>, String> {
-        let mut engine = Native {
-            t: self,
-            step: Model::new(&c.lib, STEP, &c.step, seed)?,
-            fwd: Model::new(&c.lib, FWD, &c.fwd, seed)?,
-            idx: vec![0; self.shape[0] * self.shape[1]],
-            tgt: vec![0; self.shape[0] * self.shape[1]],
-        };
+        let mut engine = self.native(c, o.seed)?;
+        if let Some(ck) = o.resume {
+            let env = self.restore::<f32>(ck)?;
+            let tensors = env.params.iter().flatten().chain(&env.states);
+            for (i, t) in tensors.enumerate() {
+                engine.step.write(&c.step, i, &t.data)?;
+            }
+        }
         for (name, v) in engine
             .step
             .scalar_names
@@ -151,9 +151,9 @@ impl Trainer {
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
         }
-        let (losses, times) = self.train(&mut engine, steps, seed, log)?;
+        let (losses, times) = self.train(&mut engine, o, log)?;
 
-        let mut env = Env::<f32>::new(&self.step, seed);
+        let mut env = Env::<f32>::new(&self.step, o.seed);
         let tensors = env.params.iter_mut().flatten().chain(env.states.iter_mut());
         for (i, t) in tensors.enumerate() {
             let b = c.step.buffer(c.step.persistent[i]);
@@ -161,6 +161,27 @@ impl Trainer {
             *t = Tensor::new(t.shape.clone(), values(bytes, b.dtype));
         }
         Ok(Run { losses, env, times })
+    }
+
+    /// Generates text with the compiled forward model, like
+    /// [`Trainer::sample`] does in the interpreter.
+    pub fn sample_c(&self, c: &Compiled, env: &Env<f32>, s: &Sampling) -> Result<String, String> {
+        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, 0)?;
+        let params = env.params.iter().flatten();
+        for (i, t) in params.take(fwd.persistent_count()).enumerate() {
+            fwd.write(&c.fwd, i, &t.data)?;
+        }
+        fwd.decode(self, s)
+    }
+
+    fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
+        Ok(Native {
+            t: self,
+            step: Model::new(&c.lib, STEP, &c.step, seed)?,
+            fwd: Model::new(&c.lib, FWD, &c.fwd, seed)?,
+            idx: vec![0; self.shape[0] * self.shape[1]],
+            tgt: vec![0; self.shape[0] * self.shape[1]],
+        })
     }
 }
 
@@ -270,6 +291,16 @@ struct Native<'a> {
 }
 
 impl Native<'_> {
+    /// Copies the trained params into the forward model.
+    fn sync(&mut self) {
+        for i in 0..self.fwd.persistent_count() {
+            let src = self.step.persistent(i).as_ptr();
+            let dst = self.fwd.persistent(i);
+            // Distinct arenas, and both tensors have the same size.
+            unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
+        }
+    }
+
     fn load(&mut self, batch: &Batch) {
         for (d, s) in self.idx.iter_mut().zip(&batch.idx) {
             *d = *s as i32;
@@ -291,12 +322,7 @@ impl Engine for Native<'_> {
     }
 
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
-        for i in 0..self.fwd.persistent_count() {
-            let src = self.step.persistent(i).as_ptr();
-            let dst = self.fwd.persistent(i);
-            // Distinct arenas, and both tensors have the same size.
-            unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
-        }
+        self.sync();
         let mut sum = 0.0;
         for batch in batches {
             self.load(batch);
@@ -304,11 +330,17 @@ impl Engine for Native<'_> {
         }
         Ok(sum / batches.len() as f64)
     }
+
+    fn sample(&mut self, s: &Sampling) -> Result<String, String> {
+        self.sync();
+        self.fwd.decode(self.t, s)
+    }
 }
 
 type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32) -> f32;
 type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
 type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
+type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 
 /// One generated model in its own arena.
 struct Model<'a> {
@@ -316,8 +348,11 @@ struct Model<'a> {
     step_v: StepFn,
     error: ErrorFn,
     data: DataFn,
+    output: OutputFn,
     /// Sizes of the persistent tensors.
     persistent: Vec<usize>,
+    /// Names, dtypes and sizes of the outputs.
+    outputs: Vec<(String, DType, usize)>,
     /// Positions of `idx` and `tgt` among the inputs.
     inputs: [usize; 2],
     scalar_names: Vec<String>,
@@ -352,7 +387,13 @@ impl<'a> Model<'a> {
                 step_v: lib.sym(name, "step_v")?,
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
+                output: lib.sym(name, "output")?,
                 persistent: p.persistent.iter().map(|&b| p.buffer(b).bytes()).collect(),
+                outputs: p
+                    .outputs
+                    .iter()
+                    .map(|(n, b)| (n.clone(), p.buffer(*b).dtype, p.buffer(*b).bytes()))
+                    .collect(),
                 inputs: [input("idx")?, input("tgt")?],
                 scalar_names: p
                     .scalars
@@ -374,6 +415,52 @@ impl<'a> Model<'a> {
             let p = (self.data)(self.arena.ptr.cast(), i as c_int);
             assert!(!p.is_null());
             std::slice::from_raw_parts_mut(p.cast(), self.persistent[i])
+        }
+    }
+
+    /// Sets persistent tensor `i` of program `p` to `vals`.
+    fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
+        let b = p.buffer(p.persistent[i]);
+        if b.dtype != DType::F32 || b.elems != vals.len() {
+            return Err(format!(
+                "internal error: `{}` is {} x {} in the C step, {} values given",
+                b.name,
+                b.elems,
+                b.dtype,
+                vals.len()
+            ));
+        }
+        for (d, v) in self.persistent(i).chunks_mut(4).zip(vals) {
+            d.copy_from_slice(&v.to_ne_bytes());
+        }
+        Ok(())
+    }
+
+    /// Generates text with this forward model of `t` and its params.
+    fn decode(&mut self, t: &Trainer, s: &Sampling) -> Result<String, String> {
+        let out = self
+            .outputs
+            .iter()
+            .position(|o| o.0 == LOGITS && o.1 == DType::F32)
+            .ok_or_else(|| format!("internal error: the C model has no f32 `{LOGITS}`"))?;
+        let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
+        t.decode(s, |batch, pos| {
+            self.run(&int(&batch.idx), &int(&batch.tgt))?;
+            let logits = self.output_data(out);
+            let width = logits.len() / (t.shape[0] * t.shape[1]);
+            Ok(logits[pos * width..][..width]
+                .iter()
+                .map(|&v| v as f64)
+                .collect())
+        })
+    }
+
+    /// The values of output `i` after the last step.
+    fn output_data(&self, i: usize) -> &[f32] {
+        unsafe {
+            let p = (self.output)(self.arena.ptr.cast(), i as c_int);
+            assert!(!p.is_null());
+            std::slice::from_raw_parts(p.cast(), self.outputs[i].2 / 4)
         }
     }
 
