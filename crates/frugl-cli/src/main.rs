@@ -253,7 +253,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     _ => return Err(format!("unknown option `{a}`")),
                 }
             }
-            let (g, own) = if frugl {
+            let (g, own, allow) = if frugl {
                 let m = compile()?;
                 if m.train.is_none() {
                     return Err(format!("`{path}` has no train block to plan"));
@@ -264,12 +264,17 @@ fn run(args: &[String]) -> Result<(), String> {
                 let step = build_template_step(&m.graph, "loss", &s.graph)
                     .map_err(|e| format!("{path}: {e}"))?;
                 println!("{path}: training step with {}", s.optimizer);
-                (step.graph, m.train.and_then(|t| t.budget))
+                let t = m.train.unwrap();
+                (step.graph, t.budget, t.allow)
             } else {
-                (load()?, None)
+                (load()?, None, Vec::new())
             };
             let budget = budget.unwrap_or(own);
-            let fit = frugl_plan::fit(&g, budget).map_err(|e| format!("{path}: {e}"))?;
+            let (allow, notes) = frugl_plan::Allow::of(&allow);
+            for n in notes {
+                println!("{n}");
+            }
+            let fit = frugl_plan::fit(&g, budget, allow).map_err(|e| format!("{path}: {e}"))?;
             println!(
                 "updates in place: {} of {}",
                 fit.in_place.done, fit.in_place.total
@@ -328,7 +333,8 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         let layout = frugl_sched::Layout::no_reuse(&prog);
         (prog, layout)
     } else {
-        let fit = frugl_plan::fit(g, budget).map_err(|e| format!("{path}: {e}"))?;
+        let fit = frugl_plan::fit(g, budget, frugl_plan::Allow::default())
+            .map_err(|e| format!("{path}: {e}"))?;
         if let Some(d) = fit.describe() {
             println!("{d}");
         }
@@ -507,6 +513,11 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let mut t = o.trainer(path, m)?;
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
+    if let Some(train) = &m.train {
+        for n in frugl_plan::Allow::of(&train.allow).1 {
+            println!("{n}");
+        }
+    }
     let fit = t.fit(budget).map_err(|e| format!("{path}: {e}"))?;
     if let Some(b) = budget {
         println!(

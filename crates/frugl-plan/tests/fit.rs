@@ -1,8 +1,8 @@
 //! Fitting a training step into a budget: updates moved up, outputs that
 //! take over the memory of dying inputs, and recomputation.
 
-use frugl_ir::{Graph, Op, Phase};
-use frugl_plan::{FitError, Tier, choose, fit, liveness, plan, rewrite, verify};
+use frugl_ir::{DType, Graph, Op, Phase};
+use frugl_plan::{Allow, FitError, Tier, choose, fit, liveness, plan, rewrite, verify};
 use frugl_sched::schedule;
 
 fn step(src: &str) -> Graph {
@@ -28,7 +28,7 @@ fn transient_bytes(g: &Graph) -> usize {
 #[test]
 fn moving_updates_up_frees_the_gradients() {
     let g = step(include_str!("../../../examples/gpt2-124m/gpt2.frugl"));
-    let f = fit(&g, None).unwrap();
+    let f = fit(&g, None, Allow::default()).unwrap();
     f.graph.validate().unwrap();
     assert!(f.recompute.is_empty());
     assert_eq!(f.graph.updates.len(), g.updates.len());
@@ -53,7 +53,7 @@ fn moving_updates_up_frees_the_gradients() {
 /// offset, and the peak counts it once.
 #[test]
 fn outputs_take_over_dying_inputs() {
-    let f = fit(&tiny(), None).unwrap();
+    let f = fit(&tiny(), None, Allow::default()).unwrap();
     let l = liveness(&f.program);
     let pairs: Vec<_> = l
         .takes
@@ -103,11 +103,11 @@ fn tiers_choose_what_to_recompute() {
 #[test]
 fn smaller_budgets_recompute_more() {
     let g = tiny();
-    let base = fit(&g, None).unwrap();
+    let base = fit(&g, None, Allow::default()).unwrap();
     let mut budget = base.total_bytes() as u64;
     let mut last = base.flops;
     let mut seen = Vec::new();
-    while let Ok(f) = fit(&g, Some(budget)) {
+    while let Ok(f) = fit(&g, Some(budget), Allow::default()) {
         f.graph.validate().unwrap();
         assert!(f.total_bytes() as u64 <= budget);
         assert!(f.flops >= last);
@@ -138,15 +138,15 @@ fn smaller_budgets_recompute_more() {
 #[test]
 fn the_smallest_plan_is_reported() {
     let g = tiny();
-    let Err(e) = fit(&g, Some(512 << 10)) else {
+    let Err(e) = fit(&g, Some(512 << 10), Allow::default()) else {
         panic!("512 KiB fits")
     };
-    let FitError::TooBig { budget, best } = &e else {
+    let FitError::TooBig { budget, best, .. } = &e else {
         panic!("{e}")
     };
     assert_eq!(*budget, 512 << 10);
-    assert!(fit(&g, Some(best.total_bytes() as u64)).is_ok());
-    assert!(fit(&g, Some(best.total_bytes() as u64 - 1)).is_err());
+    assert!(fit(&g, Some(best.total_bytes() as u64), Allow::default()).is_ok());
+    assert!(fit(&g, Some(best.total_bytes() as u64 - 1), Allow::default()).is_err());
     let msg = e.to_string();
     let first = msg.lines().next().unwrap();
     assert!(
@@ -178,4 +178,110 @@ fn rewrite_keeps_outputs_and_updates() {
     assert!(phases(&r, Phase::Recompute) > 0);
     assert!(r.nodes.iter().all(|n| n.origin.phase != Phase::Recompute
         || n.origin.scope.starts_with("recompute/")));
+}
+
+const BF16: Allow = Allow {
+    activations: Some(DType::BF16),
+};
+
+/// A step that fits keeps every value in f32 even where bf16 is allowed,
+/// and gets the same plan as without the permission.
+#[test]
+fn lowering_is_used_only_when_needed() {
+    let g = tiny();
+    let base = fit(&g, None, Allow::default()).unwrap();
+    for budget in [None, Some(base.total_bytes() as u64)] {
+        let f = fit(&g, budget, BF16).unwrap();
+        assert!(f.lowered.is_none());
+        assert_eq!(f.graph, base.graph);
+        assert_eq!(f.program, base.program);
+        assert_eq!(f.plan.layout, base.plan.layout);
+    }
+}
+
+/// Below the smallest f32 plan, only a plan with activations in bf16
+/// fits, and only if the program allows it. Without the permission, the
+/// error says that bf16 would fit.
+#[test]
+fn lowering_is_used_only_when_allowed() {
+    let g = tiny();
+    let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
+        panic!("a budget of 1 byte fits")
+    };
+    let budget = best.total_bytes() as u64 - 1;
+    let e = fit(&g, Some(budget), Allow::default()).unwrap_err();
+    let FitError::TooBig { bf16: Some(r), .. } = &e else {
+        panic!("{e}")
+    };
+    let with = r.as_ref().as_ref().unwrap();
+    assert!(with.total_bytes() as u64 <= budget);
+    assert!(
+        e.to_string()
+            .contains("\n  with `allow store bf16 for activations` it fits: "),
+        "{e}"
+    );
+    let f = fit(&g, Some(budget), BF16).unwrap();
+    assert!(f.total_bytes() as u64 <= budget);
+    assert_eq!(f.graph, with.graph);
+    let l = f.lowered.as_ref().unwrap();
+    assert_eq!(l.dtype, DType::BF16);
+    assert!(l.f32_bytes > f.total_bytes());
+    assert!(
+        f.describe()
+            .unwrap()
+            .contains("stored in bf16 for the backward pass: ")
+    );
+    // bf16 values are only made by casts and views, each lowered value
+    // has a bf16 buffer, and every f32 value is still computed in f32.
+    f.graph.validate().unwrap();
+    for n in &f.graph.nodes {
+        if n.ty.dtype == DType::BF16 {
+            assert!(matches!(n.op, Op::Cast) || is_view(&n.op), "{:?}", n.op);
+        }
+    }
+    let bufs = f
+        .program
+        .buffers
+        .iter()
+        .filter(|b| b.dtype == DType::BF16)
+        .count();
+    assert_eq!(bufs, l.values);
+}
+
+fn is_view(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
+    )
+}
+
+/// As the budget shrinks, each plan is the one with the least extra work
+/// that fits: a plan that stores activations in bf16 is chosen only when
+/// every f32 plan that fits needs more work, and otherwise the plan is the
+/// one chosen without the permission.
+#[test]
+fn the_cheapest_plan_that_fits_is_chosen() {
+    let g = tiny();
+    let mut budget = fit(&g, None, Allow::default()).unwrap().total_bytes() as u64;
+    let (mut f32_plans, mut bf16_plans) = (0, 0);
+    while let Ok(a) = fit(&g, Some(budget), BF16) {
+        let f = fit(&g, Some(budget), Allow::default());
+        match (&a.lowered, &f) {
+            (None, Ok(f)) => {
+                assert_eq!(a.graph, f.graph);
+                f32_plans += 1;
+            }
+            (Some(_), Ok(f)) => {
+                assert!(a.extra_flops() < f.extra_flops());
+                bf16_plans += 1;
+            }
+            (Some(_), Err(_)) => bf16_plans += 1,
+            (None, Err(e)) => panic!("{e}"),
+        }
+        budget = a.total_bytes() as u64 - 1;
+    }
+    assert!(
+        f32_plans >= 2 && bf16_plans >= 2,
+        "{f32_plans} {bf16_plans}"
+    );
 }

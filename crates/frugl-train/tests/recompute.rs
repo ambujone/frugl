@@ -2,7 +2,7 @@
 //! like the step that keeps them, in the interpreter and in C.
 
 use frugl_interp::Float;
-use frugl_plan::FitError;
+use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -10,10 +10,13 @@ const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespear
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
-/// A program trained on the nursery rhymes, which are in the repository.
+/// A program trained on the nursery rhymes, which are in the repository,
+/// with every value kept in f32 whatever its `allow` line says.
 fn trainer(src: &str) -> Trainer {
     let m = frugl_front::compile(src).unwrap();
-    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+    let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
+    t.allow = Allow::default();
+    t
 }
 
 /// The program's step planned with no budget, and planned within the
@@ -24,7 +27,7 @@ fn steps(src: &str) -> [Trainer; 3] {
     let mut base = trainer(src);
     let plain = base.fit(None).unwrap();
     assert!(plain.recompute.is_empty());
-    let smallest = match frugl_plan::fit(&base.step, Some(1)) {
+    let smallest = match frugl_plan::fit(&base.step, Some(1), Allow::default()) {
         Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     };
