@@ -15,10 +15,10 @@ PyTorch and uses 17 MB of memory instead of about 300 MB:
 | GPT, 3.2M params, batch 16x64 | 82 ms/step, 304 MB | 79 ms/step, 427 MB |
 
 Both use one thread, float32 and the same data, with the median of 3 runs after
-10 warmup steps. At 3.2M params the two tie on one thread. PyTorch with its
-default 4 threads takes 45 ms/step there, 1.5x faster than frugl, because
-frugl's own loops are single-threaded so far. To rerun:
-`frugl train <program> --backend c --warmup 10` and
+10 warmup steps. At 3.2M params the two tie on one thread, and they also tie
+with 4 threads each, at about 44 to 49 ms/step. frugl runs large kernels on a
+thread pool, with the same bits for any thread count. To rerun:
+`frugl train <program> --backend c --warmup 10 --threads 1` and
 `python bench/torch_gpt.py --config tiny --threads 1`, both under
 `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`.
 
