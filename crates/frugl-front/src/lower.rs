@@ -918,6 +918,13 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Permute(perm), &[x], None, span)
                     .map(Val::Tensor)
             }
+            "arange" => {
+                self.arity(f, args, 1, 1, &[])?;
+                let n = self.dim(pos[0])?;
+                let ty = TensorType::new(DType::F32, vec![n]);
+                self.emit(Op::Iota { axis: 0 }, &[], Some(ty), span)
+                    .map(Val::Tensor)
+            }
             "normal" | "zeros" | "ones" => err(
                 f.span,
                 format!("`{name}` is only allowed as an initializer"),

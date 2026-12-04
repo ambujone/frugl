@@ -1,0 +1,106 @@
+// A small Llama that learns to write short stories from TinyStories, in
+// GPT-2 tokens. It has the sizes of stories.frugl next to it (6 layers, 128
+// channels, 4 heads, a context of 128 tokens and about 7.6M params) and the
+// parts of the Llama architecture: RMSNorm before each block, rotary
+// position embeddings (RoPE) instead of a position table, a SwiGLU MLP and
+// no biases. The MLP's hidden size of 352 gives it about the params of
+// GPT-2's 4x MLP, so the two programs have nearly the same size.
+//
+// The LM head is tied to the token embedding, as in stories.frugl. At this
+// size the embedding holds 6.4M of the 7.6M params, and a second table for
+// the head would almost double the model.
+//
+// Put the data files of stories.frugl next to this program and run it the
+// same way:
+//
+//   frugl train llama.frugl --backend c --tokenizer gpt2_tokenizer.bin --save llama.ck
+//   frugl sample llama.frugl --load llama.ck --tokenizer gpt2_tokenizer.bin
+const V = 50257;  const Vp = 50304;
+const C = 128;    const L = 6;       const NH = 4;    const HS = C / NH;  const R = HS / 2;
+const H = 352;
+const B = 16;     const T = 128;
+const STEPS = 12000;  const WARMUP = 200;
+
+model Llama {
+  param wte:       f32[Vp, C]      = normal(0.02);
+  param attn_norm: f32[L, C]       = ones;
+  param qkv_w:     f32[L, 3*C, C]  = normal(0.02);
+  param attn_w:    f32[L, C, C]    = normal(0.02 / sqrt(2*L));
+  param mlp_norm:  f32[L, C]       = ones;
+  param up_w:      f32[L, 2*H, C]  = normal(0.02);           // gate and up, stacked
+  param down_w:    f32[L, C, H]    = normal(0.02 / sqrt(2*L));
+  param norm_w:    f32[C]          = ones;
+}
+
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+
+fn swiglu(h: f32[B, T, 2*H]) -> f32[B, T, H] {
+  let g = h[:, :, 0:H];
+  let silu = g * (0.5 + 0.5 * tanh(0.5 * g));   // g * sigmoid(g), without exp overflow
+  return silu * h[:, :, H:2*H];
+}
+
+// RoPE rotates each pair (x[i], x[i+R]) of a head by the angle pos * f_i,
+// where f_i = 10000^(-i/R). ct and st hold the cosines and sines of these
+// angles, and rope_lo and rope_hi are the rotated first and second halves.
+// The halves are never joined: q . k is the sum of the dot products of the
+// halves. Which dims form a pair does not matter for a model trained from
+// scratch.
+fn rope_lo(x: f32[B, NH, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NH, T, R] {
+  return x[:, :, :, 0:R] * ct - x[:, :, :, R:HS] * st;
+}
+
+fn rope_hi(x: f32[B, NH, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NH, T, R] {
+  return x[:, :, :, R:HS] * ct + x[:, :, :, 0:R] * st;
+}
+
+fn attention(qkv: f32[B, T, 3*C], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let q = qkv[:, :, 0:C    ].reshape(B, T, NH, HS).permute(0, 2, 1, 3);   // [B,NH,T,HS]
+  let k = qkv[:, :, C:2*C  ].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+  let v = qkv[:, :, 2*C:3*C].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
+        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
+  let p = softmax(causal_mask(s * (1.0 / sqrt(HS))), -1);                 // [B,NH,T,T]
+  return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+}
+
+fn forward(m: Llama, idx: i32[B, T]) -> f32[B, T, Vp] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));   // [T, R]
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {
+    let h = rmsnorm(x, m.attn_norm[l]);
+    x = x + attention(h @ m.qkv_w[l].T, ct, st) @ m.attn_w[l].T;
+    let h = rmsnorm(x, m.mlp_norm[l]);
+    x = x + swiglu(h @ m.up_w[l].T) @ m.down_w[l].T;
+  }
+  return rmsnorm(x, m.norm_w) @ m.wte.T;               // tied LM head
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    let decay = 0.55 + 0.45 * cos(3.14159265 * (t - WARMUP) / (STEPS - WARMUP));
+    let rate = lr * where(t < WARMUP, t / WARMUP, decay);   // computed once per step
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - rate * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train tinystories {
+  model     Llama;
+  data      train = tokens("TinyStories_train.bin", B, T),
+            val   = tokens("TinyStories_val.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 3e-3);
+  steps     STEPS;
+  eval      every 1000 on val batches 50;
+  budget    none;
+}

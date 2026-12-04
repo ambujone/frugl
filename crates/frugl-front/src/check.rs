@@ -16,7 +16,7 @@ use frugl_ir::{Init, Phase};
 use std::collections::{HashMap, HashSet};
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 12] = [
+const BUILTINS: [&str; 13] = [
     "sum",
     "mean",
     "max",
@@ -26,6 +26,7 @@ const BUILTINS: [&str; 12] = [
     "where",
     "reshape",
     "permute",
+    "arange",
     "normal",
     "zeros",
     "ones",
