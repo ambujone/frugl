@@ -43,7 +43,7 @@ pub struct Trainer {
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
     /// Name and tokens of each data source, the training source first.
-    pub sources: Vec<(String, Vec<u32>)>,
+    pub sources: Vec<(String, Vec<u16>)>,
     pub eval: Option<Eval>,
     /// The runtime scalar holding the 1-based step number.
     t: String,
@@ -191,13 +191,19 @@ impl Trainer {
             n if n == data.len() => Some(Vocab::new(texts)),
             _ => return Err("the data sources mix .txt text and .bin token files".into()),
         };
-        if let Some(v) = &vocab
-            && v.len() > classes
-        {
-            return Err(format!(
-                "the data has {} distinct characters, but the loss has {classes} classes",
-                v.len()
-            ));
+        if let Some(v) = &vocab {
+            if v.len() > 1 << 16 {
+                return Err(format!(
+                    "the data has {} distinct characters, frugl supports at most 65536",
+                    v.len()
+                ));
+            }
+            if v.len() > classes {
+                return Err(format!(
+                    "the data has {} distinct characters, but the loss has {classes} classes",
+                    v.len()
+                ));
+            }
         }
         let mut sources = Vec::new();
         for (name, label, d) in data {

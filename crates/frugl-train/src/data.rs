@@ -1,5 +1,6 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
+use std::io::Read;
 use std::path::Path;
 
 /// The character vocabulary of a set of texts: their distinct characters
@@ -26,18 +27,18 @@ impl Vocab {
     }
 
     /// The tokens of `text`, or the first character not in the vocabulary.
-    pub fn encode(&self, text: &str) -> Result<Vec<u32>, char> {
+    pub fn encode(&self, text: &str) -> Result<Vec<u16>, char> {
         text.chars()
             .map(|c| {
                 self.chars
                     .binary_search(&c)
-                    .map(|i| i as u32)
+                    .map(|i| i as u16)
                     .map_err(|_| c)
             })
             .collect()
     }
 
-    pub fn decode(&self, tokens: &[u32]) -> String {
+    pub fn decode(&self, tokens: &[u16]) -> String {
         tokens.iter().map(|&t| self.chars[t as usize]).collect()
     }
 }
@@ -48,7 +49,7 @@ pub enum Data {
     /// Text, read as one token per character.
     Text(String),
     /// Token ids, used as they are.
-    Tokens(Vec<u32>),
+    Tokens(Vec<u16>),
 }
 
 /// Reads a data file named in a `train` block: a `.txt` file as text, or a
@@ -59,26 +60,29 @@ pub fn read_data(path: &Path) -> Result<Data, String> {
         Some("txt") => std::fs::read_to_string(path)
             .map(Data::Text)
             .map_err(|e| err(e.to_string())),
-        Some("bin") => {
-            let bytes = std::fs::read(path).map_err(|e| err(e.to_string()))?;
-            parse_tokens(&bytes).map(Data::Tokens).map_err(err)
-        }
+        Some("bin") => read_tokens(path).map(Data::Tokens).map_err(err),
         _ => Err(err(
             "unknown data file, use .txt for text or .bin for llm.c tokens".into(),
         )),
     }
 }
 
-/// Parses a token file in the format of `write_datafile` in llm.c's
+/// Reads a token file in the format of `write_datafile` in llm.c's
 /// `dev/data/data_common.py`: a header of 256 little-endian `i32` holding
 /// the magic number 20240520, the version 1 and the number of tokens, then
-/// the tokens as little-endian `u16`.
-fn parse_tokens(bytes: &[u8]) -> Result<Vec<u32>, String> {
+/// the tokens as little-endian `u16`. The tokens are read in chunks, so
+/// reading takes little more memory than the tokens.
+fn read_tokens(path: &Path) -> Result<Vec<u16>, String> {
     const HEADER: usize = 256 * 4;
-    if bytes.len() < HEADER {
+    let io = |e: std::io::Error| e.to_string();
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let len = file.metadata().map_err(io)?.len();
+    if len < HEADER as u64 {
         return Err("too short for the header of an llm.c token file".into());
     }
-    let word = |i: usize| u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap());
+    let mut head = [0; HEADER];
+    file.read_exact(&mut head).map_err(io)?;
+    let word = |i: usize| u32::from_le_bytes(head[4 * i..][..4].try_into().unwrap());
     match word(0) {
         20240520 => {}
         20240801 => return Err("llama-3 token files are not supported, only GPT-2".into()),
@@ -88,20 +92,27 @@ fn parse_tokens(bytes: &[u8]) -> Result<Vec<u32>, String> {
         return Err(format!("unknown token file version {}", word(1)));
     }
     let n = word(2) as usize;
-    let body = &bytes[HEADER..];
-    if body.len() != 2 * n {
+    let body = len - HEADER as u64;
+    if body != 2 * n as u64 {
         return Err(format!(
-            "the header gives {n} tokens ({} bytes), but {} bytes follow it",
-            2 * n,
-            body.len()
+            "the header gives {n} tokens ({} bytes), but {body} bytes follow it",
+            2 * n as u64
         ));
     }
-    Ok(body
-        .as_chunks()
-        .0
-        .iter()
-        .map(|&c| u16::from_le_bytes(c) as u32)
-        .collect())
+    let mut tokens = Vec::with_capacity(n);
+    let mut buf = vec![0; 1 << 16];
+    while tokens.len() < n {
+        let k = (2 * (n - tokens.len())).min(buf.len());
+        file.read_exact(&mut buf[..k]).map_err(io)?;
+        tokens.extend(
+            buf[..k]
+                .as_chunks()
+                .0
+                .iter()
+                .map(|&c| u16::from_le_bytes(c)),
+        );
+    }
+    Ok(tokens)
 }
 
 /// A batch: `b` rows of `t` tokens and the tokens that follow them.
@@ -112,7 +123,7 @@ pub struct Batch {
 }
 
 /// The batch whose row `r` is the window of `t` tokens at `starts[r]`.
-pub fn batch(tokens: &[u32], t: usize, starts: &[usize]) -> Batch {
+pub fn batch(tokens: &[u16], t: usize, starts: &[usize]) -> Batch {
     let window = |off: usize| {
         starts
             .iter()

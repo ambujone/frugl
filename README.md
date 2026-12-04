@@ -216,15 +216,18 @@ The first; but not if with live a kisses pronasomes,
 Data files ending in `.bin` hold GPT-2 tokens in the format of llm.c's
 `dev/data` scripts: a header of 256 little-endian int32 values (the magic
 number 20240520, the version 1 and the number of tokens), then the tokens as
-uint16. Every token must be below the `classes` of the loss. frugl reads a
-whole file into memory at 4 bytes per token. It has no tokenizer, so `train`
-prints no sample for token data and `sample` refuses such models.
+uint16. Every token must be below the `classes` of the loss. frugl holds
+the tokens in memory at 2 bytes each. It has no tokenizer, so `train`
+prints no sample for token data and `sample` refuses such models. It was
+checked on the tinyshakespeare files that llm.c's
+`dev/data/tinyshakespeare.py` writes: a small GPT trains on them in both
+backends.
 
 `examples/gpt2-124m/gpt2.frugl` trains on the TinyStories token files that
 `python dev/data/tinystories.py` writes in llm.c. Copy
 `TinyStories_train.bin` and `TinyStories_val.bin` next to the program and
 run it with `--backend c`. The training file has 926M tokens, which frugl
-holds in about 3.7 GB of memory. Training starts from fresh params: frugl
+holds in about 1.9 GB of memory. Training starts from fresh params: frugl
 does not load the `from "gpt2_124M.bin"` checkpoint yet.
 
 ## The IR in brief

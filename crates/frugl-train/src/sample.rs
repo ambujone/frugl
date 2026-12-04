@@ -49,7 +49,7 @@ impl Trainer {
                 *d = k as f64;
             }
             let row = logits(&batch, ctx.len() - 1)?;
-            tokens.push(pick(&row[..vocab.len()], s.temperature, &mut rng) as u32);
+            tokens.push(pick(&row[..vocab.len()], s.temperature, &mut rng) as u16);
         }
         Ok(vocab.decode(&tokens[start..]))
     }

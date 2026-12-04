@@ -88,6 +88,21 @@ fn unknown_data_files_are_rejected() {
     assert!(e.contains("unknown data file"), "{e}");
 }
 
+/// Tokens are 16 bits, so text may have at most 65536 distinct characters.
+#[test]
+fn too_many_characters_are_rejected() {
+    let m = frugl_front::compile(TINY).unwrap();
+    let text: String = (0..70_000)
+        .filter_map(char::from_u32)
+        .take(65_537)
+        .collect();
+    let e = Trainer::from_texts(&m, &[&text, "ab"]).err().unwrap();
+    assert_eq!(
+        e,
+        "the data has 65537 distinct characters, frugl supports at most 65536"
+    );
+}
+
 fn have_cc() -> bool {
     std::process::Command::new("cc")
         .arg("--version")
