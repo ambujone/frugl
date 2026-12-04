@@ -13,9 +13,9 @@ the program with an itemised report.
 ## Status
 
 Pre-alpha. The language front end, the intermediate representation, a
-reference interpreter and reverse-mode autodiff exist today. There is no
-fusion, memory planner or C backend yet, so a training step can only run in
-the interpreter.
+reference interpreter, reverse-mode autodiff and a first C backend exist
+today. The C backend emits one kernel per op. There is no fusion or memory
+planner yet.
 
 What works:
 
@@ -32,13 +32,20 @@ What works:
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
   forward op, each checked against central differences), param split for
   stacked per-layer params, and SGD or AdamW step assembly.
+- `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
+  views into strides instead of copies, and a C99 emitter. The generated step
+  runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
+  macOS or a portable GEMM elsewhere. With the portable GEMM it matches the
+  interpreter bit for bit on every test graph.
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
-  `.fgir`, checks, prints and runs `.fgir` files, and derives a training step
-  from a forward graph with `frugl grad`.
+  `.fgir`, checks, prints and runs `.fgir` files, derives a training step
+  from a forward graph with `frugl grad`, and compiles a step to C with
+  `frugl build`.
 
 ## Quickstart
 
-Requires a Rust toolchain (edition 2024). There are no other dependencies.
+Requires a Rust toolchain (edition 2024). `frugl build` output also needs a
+C99 compiler. There are no other dependencies.
 
 ```
 cargo build --release
@@ -47,6 +54,7 @@ cargo build --release
 ./target/release/frugl lower examples/tiny/tiny.frugl
 ./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
 ./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
+./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
 cargo test
 ```
 
