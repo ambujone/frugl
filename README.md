@@ -12,9 +12,10 @@ the program with an itemised report.
 
 ## Status
 
-Pre-alpha. Only the intermediate representation and a reference interpreter
-exist today. There is no language front end, autodiff, fusion, memory planner
-or C backend yet, so frugl cannot train a model.
+Pre-alpha. The intermediate representation, a reference interpreter and
+reverse-mode autodiff exist today. There is no language front end, fusion,
+memory planner or C backend yet, so a step graph can only run in the
+interpreter.
 
 What works:
 
@@ -23,7 +24,11 @@ What works:
   text format, which prints and parses back to an identical graph.
 - `frugl-interp`: an interpreter that runs any valid graph in f32 or f64, and
   a central-difference gradient checker.
-- `frugl`: a command-line tool that checks, prints and runs `.fgir` files.
+- `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
+  forward op, each checked against central differences), param split for
+  stacked per-layer params, and SGD or AdamW step assembly.
+- `frugl`: a command-line tool that checks, prints and runs `.fgir` files, and
+  derives a training step from a forward graph with `frugl grad`.
 
 ## Quickstart
 
@@ -33,6 +38,7 @@ Requires a Rust toolchain (edition 2024). There are no other dependencies.
 cargo build --release
 ./target/release/frugl check examples/mlp.fgir
 ./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
 cargo test
 ```
 
@@ -46,6 +52,10 @@ pred : f32[2,2] = [7.25, 1.625, 1.25, 2.125]
 ...
 b2 <- [-0.125, 0.9375]
 ```
+
+`examples/mlp_forward.fgir` is the same model with only the forward pass.
+`grad` appends the backward pass and the update and prints the step graph,
+which computes the same gradients and updates as the hand-written version.
 
 ## The IR in brief
 
