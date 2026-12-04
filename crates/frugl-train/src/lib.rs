@@ -10,7 +10,8 @@
 //! and [`Trainer::run_c`] run the same loop with the step compiled to C. A
 //! run can start from a [`Checkpoint`] and its result can be saved as one.
 //! [`Trainer::sample`] and [`Trainer::sample_c`] generate text with the
-//! trained params when the data is text. [`Session`] trains in the
+//! trained params when the data is text, or when it is GPT-2 tokens and
+//! the trainer has llm.c's [`Tokenizer`]. [`Session`] trains in the
 //! interpreter one step at a time, for callers that cannot block for a
 //! whole run, such as a web page.
 
@@ -18,11 +19,13 @@ mod checkpoint;
 mod data;
 mod native;
 mod sample;
+mod tokenizer;
 
 pub use checkpoint::{Checkpoint, Saved};
 pub use data::{Batch, Data, Rng, Vocab, batch, read_data};
 pub use native::{COptions, Compiled, default_cache};
 pub use sample::Sampling;
+pub use tokenizer::Tokenizer;
 
 use frugl_autodiff::build_template_step;
 use frugl_front::{Eval, Module};
@@ -40,6 +43,8 @@ pub struct Trainer {
     pub step: Graph,
     /// The characters of text data, or `None` for token files.
     pub vocab: Option<Vocab>,
+    /// Turns the tokens of token files into text.
+    tokenizer: Option<Tokenizer>,
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
     /// Name and tokens of each data source, the training source first.
@@ -50,6 +55,8 @@ pub struct Trainer {
     /// Values of the other runtime scalars, such as `lr`.
     values: Vec<(String, f64)>,
     loss: usize,
+    /// The number of classes of the loss.
+    classes: usize,
 }
 
 /// The loss after one training step, and the evaluation loss and sample
@@ -229,12 +236,14 @@ impl Trainer {
             fwd,
             step,
             vocab,
+            tokenizer: None,
             shape: [b, bt],
             sources,
             eval: train.eval.clone(),
             t,
             values: opt.values.clone(),
             loss,
+            classes,
         })
     }
 
@@ -355,14 +364,26 @@ impl Trainer {
         }
     }
 
-    /// The character vocabulary, which turns tokens into text. Data from
-    /// token files has none.
-    pub fn chars(&self) -> Result<&Vocab, String> {
-        self.vocab.as_ref().ok_or_else(|| {
-            "cannot generate text: the model trains on .bin token files, \
-             and frugl has no tokenizer to turn their tokens into text"
-                .into()
-        })
+    /// Sets the tokenizer that turns the tokens of token files into text.
+    /// It must have a token for every class of the loss.
+    pub fn set_tokenizer(&mut self, tk: Tokenizer) -> Result<(), String> {
+        if self.vocab.is_some() {
+            return Err("a tokenizer is for .bin token files, the data is text".into());
+        }
+        if tk.len() < self.classes {
+            return Err(format!(
+                "the tokenizer has {} tokens, but the loss has {} classes",
+                tk.len(),
+                self.classes
+            ));
+        }
+        self.tokenizer = Some(tk);
+        Ok(())
+    }
+
+    /// Whether the model's tokens can be turned into text.
+    pub fn can_sample(&self) -> bool {
+        self.vocab.is_some() || self.tokenizer.is_some()
     }
 
     /// Generates text in the interpreter with the trained params of `env`,

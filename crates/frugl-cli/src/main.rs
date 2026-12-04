@@ -65,17 +65,22 @@ options for train:
                                to a checkpoint
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step
-  --sample N                   generate N characters at the end
-                               (default: 100, or 0 for token files)
+  --sample N                   generate N tokens at the end, characters
+                               for text (default: 100, or 0 for token
+                               files without --tokenizer)
   --sample-every-eval          also generate them at every evaluation
   --prompt TEXT                the text to continue (default: the first
-                               character of the training text)
+                               character of the training text). Token
+                               files take no prompt: sampling starts after
+                               the end-of-text token
+  --tokenizer FILE             turn the tokens of token files into text
+                               with llm.c's gpt2_tokenizer.bin
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
 options for sample:
   --load FILE                  the checkpoint to use (required)
-  --tokens N                   number of characters (default: 200)
-  --prompt TEXT, --temperature T, --data FILE
+  --tokens N                   number of tokens (default: 200)
+  --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
   --seed N                     seed for the draws (default: 0)
   --backend c|interp           run the forward model in C (default) or in
@@ -331,6 +336,7 @@ struct Common<'a> {
     threads: Option<u64>,
     load: Option<&'a Path>,
     prompt: Option<&'a str>,
+    tokenizer: Option<&'a Path>,
     temperature: f64,
 }
 
@@ -344,6 +350,7 @@ impl<'a> Common<'a> {
             threads: None,
             load: None,
             prompt: None,
+            tokenizer: None,
             temperature: 0.8,
         }
     }
@@ -356,6 +363,9 @@ impl<'a> Common<'a> {
             "--data" => self.data = Some(Path::new(rest.next().ok_or("--data needs a file")?)),
             "--load" => self.load = Some(Path::new(rest.next().ok_or("--load needs a file")?)),
             "--prompt" => self.prompt = Some(rest.next().ok_or("--prompt needs text")?),
+            "--tokenizer" => {
+                self.tokenizer = Some(Path::new(rest.next().ok_or("--tokenizer needs a file")?))
+            }
             "--temperature" => {
                 let v = rest.next().ok_or("--temperature needs a value")?;
                 self.temperature = v
@@ -394,7 +404,11 @@ impl<'a> Common<'a> {
             unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
         }
         let dir = Path::new(path).parent().unwrap_or(Path::new("."));
-        frugl_train::Trainer::new(m, dir, self.data)
+        let mut t = frugl_train::Trainer::new(m, dir, self.data)?;
+        if let Some(p) = self.tokenizer {
+            t.set_tokenizer(frugl_train::Tokenizer::read(p)?)?;
+        }
+        Ok(t)
     }
 
     fn checkpoint(&self) -> Result<Option<frugl_train::Checkpoint>, String> {
@@ -455,9 +469,10 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let t = o.trainer(path, m)?;
-    let sample = sample.unwrap_or(if t.vocab.is_some() { 100 } else { 0 });
-    if sample > 0 {
-        t.chars()?;
+    let sample = sample.unwrap_or(if t.can_sample() { 100 } else { 0 });
+    let s = o.sampling(&t, sample);
+    if sample > 0 || o.prompt.is_some() {
+        t.check_sampling(&s)?;
     }
     let resume = o.checkpoint()?;
     if let Some(file) = m.train.as_ref().and_then(|t| t.checkpoint.as_ref())
@@ -472,7 +487,6 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     } else {
         Engine::F64
     };
-    let s = o.sampling(&t, sample);
     let run = frugl_train::RunOptions {
         steps,
         seed: o.seed,
@@ -494,7 +508,7 @@ enum Engine {
 }
 
 /// Trains and prints the losses, the time and a sample of `s.tokens`
-/// characters. Returns the checkpoint of the trained model.
+/// tokens. Returns the checkpoint of the trained model.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine,
@@ -609,8 +623,8 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     let ck = o.checkpoint()?.ok_or("sample needs --load FILE")?;
     let t = o.trainer(path, m)?;
-    t.chars()?;
     let s = o.sampling(&t, tokens);
+    t.check_sampling(&s)?;
     let env = t.restore::<f32>(&ck)?;
     let text = if o.c {
         t.sample_c(&t.build_c(&o.c_options())?, &env, &s)?

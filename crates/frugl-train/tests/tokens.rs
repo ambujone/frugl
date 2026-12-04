@@ -1,6 +1,6 @@
 //! Training on token files in llm.c's format, written by the tests.
 
-use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Trainer, Vocab};
+use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
 use std::path::{Path, PathBuf};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -29,6 +29,18 @@ fn gpt2_tokens(path: &Path, tokens: &[u16]) {
 /// `n` tokens below 30 in which each token gives the next.
 fn pattern(n: usize) -> Vec<u16> {
     (0..n).map(|i| (i * 7 % 30) as u16).collect()
+}
+
+/// A tokenizer whose token `i` is the letter `i` places after `a`, with
+/// end-of-text 0.
+fn letters(n: usize) -> Tokenizer {
+    let mut words = [0u32; 256];
+    words[..4].copy_from_slice(&[20240328, 2, n as u32, 0]);
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for i in 0..n {
+        bytes.extend([1, b'a' + i as u8]);
+    }
+    Tokenizer::parse(&bytes).unwrap()
 }
 
 /// The tiny example made small, reading `train.bin` and `val.bin`.
@@ -101,6 +113,42 @@ fn trains_and_evaluates_on_token_files() {
     let e = t.sample(&run.env, &s).unwrap_err();
     assert!(e.contains("no tokenizer"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With a tokenizer, a model trained on token files samples text that
+/// starts after the end-of-text token.
+#[test]
+fn samples_token_models_with_a_tokenizer() {
+    let dir = data("sample");
+    let mut t = Trainer::new(&program(), &dir, None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!t.can_sample());
+    let e = t.set_tokenizer(letters(29)).unwrap_err();
+    assert_eq!(
+        e,
+        "the tokenizer has 29 tokens, but the loss has 30 classes"
+    );
+    t.set_tokenizer(letters(30)).unwrap();
+    assert!(t.can_sample());
+    let run = t.run::<f32>(&RunOptions::new(100, 0), |_| {}).unwrap();
+    let mut s = Sampling {
+        prompt: String::new(),
+        tokens: 6,
+        temperature: 0.0,
+        seed: 0,
+    };
+    // Each token k is followed by k + 7 mod 30, and the end-of-text token
+    // is 0, so a trained model continues with 7, 14, 21, 28, 5 and 12.
+    assert_eq!(t.sample(&run.env, &s).unwrap(), "hov}fm");
+    s.prompt = "a".into();
+    let e = t.check_sampling(&s).unwrap_err();
+    assert!(e.contains("takes no prompt"), "{e}");
+    assert_eq!(t.sample(&run.env, &s).unwrap_err(), e);
+
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let mut text = Trainer::new(&frugl_front::compile(TINY).unwrap(), &tiny, None).unwrap();
+    let e = text.set_tokenizer(letters(30)).unwrap_err();
+    assert_eq!(e, "a tokenizer is for .bin token files, the data is text");
 }
 
 /// With the portable GEMM the C step trains exactly as the f32 interpreter

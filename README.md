@@ -73,8 +73,9 @@ What works:
   block's `.txt` data as one token per character and its `.bin` data as
   GPT-2 tokens in llm.c's format, draws random windows from a seed and
   evaluates on the source the `eval` clause names. It saves and resumes
-  checkpoints, and generates text from a prompt with a temperature and a
-  seed in either backend for models trained on text.
+  checkpoints, and generates text with a temperature and a seed in either
+  backend: from a prompt for models trained on text, and with llm.c's
+  tokenizer file for models trained on GPT-2 tokens.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
@@ -217,11 +218,15 @@ Data files ending in `.bin` hold GPT-2 tokens in the format of llm.c's
 `dev/data` scripts: a header of 256 little-endian int32 values (the magic
 number 20240520, the version 1 and the number of tokens), then the tokens as
 uint16. Every token must be below the `classes` of the loss. frugl holds
-the tokens in memory at 2 bytes each. It has no tokenizer, so `train`
-prints no sample for token data and `sample` refuses such models. It was
-checked on the tinyshakespeare files that llm.c's
+the tokens in memory at 2 bytes each. It was checked on the tinyshakespeare files that llm.c's
 `dev/data/tinyshakespeare.py` writes: a small GPT trains on them in both
 backends.
+
+To turn tokens into text, `train` and `sample` take `--tokenizer` with the
+`gpt2_tokenizer.bin` that llm.c's `train_gpt2.py` writes. frugl only
+decodes: it cannot split text into GPT-2 tokens, so these models take no
+`--prompt`. Like llm.c, sampling starts after the end-of-text token 50256,
+which also separates the stories in TinyStories.
 
 `examples/gpt2-124m/gpt2.frugl` trains on the TinyStories token files that
 `python dev/data/tinystories.py` writes in llm.c. Copy
