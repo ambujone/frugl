@@ -22,6 +22,11 @@ frugl's own loops are single-threaded so far. To rerun:
 `python bench/torch_gpt.py --config tiny --threads 1`, both under
 `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`.
 
+`frugl train --save` keeps the trained model and `frugl sample` writes text
+with it. The Shakespeare example (0.8M params) trains in about 2.5 minutes on
+one M4 core and learns the shape of a play, with speaker names such as
+`KING RICHARD III:` before each speech.
+
 For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
 in 2.14 GiB: 1.39 GiB of params and optimizer state and 770 MiB of temporary
 buffers, which would need 1.83 GiB without reuse.
