@@ -15,6 +15,9 @@ const HEADER_BYTES: usize = 64;
 /// Outer loops with fewer element iterations than this stay serial.
 const PARALLEL_MIN_WORK: usize = 1 << 15;
 
+/// Batched GEMMs with fewer multiply-adds than this stay serial.
+const PARALLEL_MIN_FLOPS: usize = 1 << 20;
+
 pub struct Model<'a> {
     p: &'a KernelProgram,
     layout: &'a Layout,
@@ -289,11 +292,7 @@ impl<'a> Model<'a> {
         writeln!(w, "#include \"{n}.h\"\n").unwrap();
         self.buffer_map(w);
         self.init_tables(w);
-        let parallel = self.p.kernels.iter().any(|k| match &k.body {
-            KernelBody::Loop(l) => parallel_rows(l).is_some(),
-            KernelBody::Gemm(_) => false,
-        });
-        if parallel {
+        if self.p.kernels.iter().any(|k| parallel_rows(k).is_some()) {
             writeln!(w, "FRUGL_POOL(pool_)\n").unwrap();
         }
         for (i, k) in self.p.kernels.iter().enumerate() {
@@ -376,37 +375,36 @@ impl<'a> Model<'a> {
             nodes.join(" ")
         )
         .unwrap();
-        match &k.body {
-            KernelBody::Loop(l) => match parallel_rows(l) {
-                Some(rows) => {
-                    writeln!(
-                        w,
-                        "FRUGL_KERNEL void k{i}_rows(uint8_t *A_, long lo, long hi, int *status)\n{{"
-                    )
-                    .unwrap();
-                    self.loop_nest(w, l, true);
-                    writeln!(w, "}}\n").unwrap();
-                    writeln!(
-                        w,
-                        "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{\n    frugl_parallel(&pool_, k{i}_rows, A_, {rows});\n}}\n"
-                    )
-                    .unwrap();
-                }
-                None => {
-                    writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
-                    self.loop_nest(w, l, false);
-                    writeln!(w, "}}\n").unwrap();
-                }
-            },
-            KernelBody::Gemm(g) => {
+        let body = |w: &mut String, rows: bool| match &k.body {
+            KernelBody::Loop(l) => self.loop_nest(w, l, rows),
+            KernelBody::Gemm(g) => self.gemm(w, g, rows),
+        };
+        match parallel_rows(k) {
+            Some(rows) => {
+                writeln!(
+                    w,
+                    "FRUGL_KERNEL void k{i}_rows(uint8_t *A_, long lo, long hi, int *status)\n{{"
+                )
+                .unwrap();
+                body(w, true);
+                writeln!(w, "}}\n").unwrap();
+                writeln!(
+                    w,
+                    "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{\n    frugl_parallel(&pool_, k{i}_rows, A_, {rows});\n}}\n"
+                )
+                .unwrap();
+            }
+            None => {
                 writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
-                self.gemm(w, g);
+                body(w, false);
                 writeln!(w, "}}\n").unwrap();
             }
         }
     }
 
-    fn gemm(&self, w: &mut String, g: &Gemm) {
+    /// The body of a GEMM kernel. With `rows`, the body of its rows
+    /// function, which runs batches `lo` to `hi`.
+    fn gemm(&self, w: &mut String, g: &Gemm, rows: bool) {
         let ptr = |w: &mut String, name: &str, c: bool, m: &frugl_sched::Matrix| {
             let q = if c { "const " } else { "" };
             let off = match m.offset {
@@ -448,7 +446,11 @@ impl<'a> Model<'a> {
                 g.c.ld
             )
         };
-        if g.batch == 1 {
+        if rows {
+            writeln!(w, "    long p;\n    (void)status;").unwrap();
+            writeln!(w, "    for (p = lo; p < hi; p++)").unwrap();
+            writeln!(w, "        {}", call("p")).unwrap();
+        } else if g.batch == 1 {
             writeln!(w, "    {}", call("")).unwrap();
         } else {
             writeln!(w, "    long p;").unwrap();
@@ -846,16 +848,25 @@ impl<'a> Model<'a> {
     }
 }
 
-/// The number of outer iterations of `l` to split over the thread pool, if
-/// its outer iterations are independent and it has enough work.
-fn parallel_rows(l: &LoopNest) -> Option<usize> {
-    let rows = *l.outer.first()?;
-    let work = l.outer.iter().product::<usize>()
-        * l.passes
-            .iter()
-            .map(|p| p.inner.iter().product::<usize>())
-            .sum::<usize>();
-    (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
+/// The number of rows of `k` to split over the thread pool, if it has enough
+/// work: the first outer iterations of a loop kernel whose outer iterations
+/// are independent, or the batches of a GEMM.
+fn parallel_rows(k: &Kernel) -> Option<usize> {
+    match &k.body {
+        KernelBody::Loop(l) => {
+            let rows = *l.outer.first()?;
+            let work = l.outer.iter().product::<usize>()
+                * l.passes
+                    .iter()
+                    .map(|p| p.inner.iter().product::<usize>())
+                    .sum::<usize>();
+            (l.parallel && rows > 1 && work >= PARALLEL_MIN_WORK).then_some(rows)
+        }
+        KernelBody::Gemm(g) => {
+            let work = g.batch * g.m * g.n * g.k;
+            (g.batch > 1 && work >= PARALLEL_MIN_FLOPS).then_some(g.batch)
+        }
+    }
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {
