@@ -11,8 +11,8 @@ Weight decay applies to every param, as in the .frugl AdamW.
 
 and the same runs with frugl:
 
-    frugl train examples/tiny/tiny.frugl --backend c --warmup 10
-    frugl train bench/gpt_3m.frugl --backend c --warmup 10
+    frugl train examples/tiny/tiny.frugl --backend c --warmup 10 --threads 1
+    frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1
 
 Timing covers forward, backward and the optimizer step of each step after
 the 10 warmup steps, without evaluation. Run it under `/usr/bin/time -l` for

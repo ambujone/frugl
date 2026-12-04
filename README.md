@@ -11,19 +11,19 @@ with nothing to install. The page runs frugl's interpreter compiled to
 WebAssembly.
 
 On an Apple M4 with one thread, the tiny example trains about 2x faster than
-PyTorch and uses 17 MB of memory instead of about 300 MB:
+PyTorch and uses 17 MB of memory instead of about 315 MB:
 
 | Model | frugl, C backend | PyTorch 2.15 |
 |---|---|---|
-| tiny GPT, 27k params, batch 8x16 | 0.66 ms/step, 17 MB | 1.53 ms/step, 307 MB |
-| GPT, 3.2M params, batch 16x64 | 82 ms/step, 304 MB | 79 ms/step, 427 MB |
+| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 17 MB | 0.93 ms/step, 315 MB |
+| GPT, 3.2M params, batch 16x64 | 60 ms/step, 335 MB | 57 ms/step, 445 MB |
 
 Both use one thread, float32 and the same data, with the median of 3 runs after
-10 warmup steps. At 3.2M params the two tie on one thread, and they also tie
-with 4 threads each, at about 44 to 49 ms/step. frugl runs large kernels on a
-thread pool, with the same bits for any thread count. To rerun:
+10 warmup steps. At 3.2M params PyTorch is about 5% faster on one thread,
+and the two tie with 4 threads each, at about 40 ms/step. frugl runs large
+kernels on a thread pool, with the same bits for any thread count. To rerun:
 `frugl train <program> --backend c --warmup 10 --threads 1` and
-`python bench/torch_gpt.py --config tiny --threads 1`, both under
+`python bench/torch_gpt.py --config <tiny|3m> --threads 1`, both under
 `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`.
 
 `frugl train --save` keeps the trained model and `frugl sample` writes text
@@ -47,34 +47,36 @@ reference interpreter, reverse-mode autodiff, a C backend and a memory
 planner exist today. The C backend fuses single-use elementwise ops into the
 op that reads them and updates params and optimizer state in place. The
 planner reuses memory but does not yet recompute values or change storage
-types. There is no memory budget yet. `frugl train` runs in the interpreter
+types. `frugl plan` checks a stated budget, but the compiler does not yet
+change the program to make it fit. `frugl train` runs in the interpreter
 or, with `--backend c`, through the generated C.
 
 What works:
 
 - `frugl-ir`: the Graph IR (static-shape SSA tensor ops with documented
-  semantics for every op), a validator for its invariants, and the `.fgir`
+  semantics for every op), a validator for its invariants and the `.fgir`
   text format, which prints and parses back to an identical graph.
 - `frugl-interp`: an interpreter that runs any valid graph in f32 or f64, and
   a central-difference gradient checker.
 - `frugl-front`: the front end for `.frugl` programs. It checks names,
   shapes and dtypes, and lowers a program's loss to a forward graph by
   monomorphising and inlining every call and unrolling static loops.
-  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW, and
-  `examples/tiny/tiny.frugl` the same model at toy size.
+  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW (for `check`
+  and `plan` only: training it needs token files, which frugl cannot read
+  yet), and `examples/tiny/tiny.frugl` the same model at toy size.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
   forward op, each checked against central differences), param split for
-  stacked per-layer params, and step assembly. A program's own optimizer
+  stacked per-layer params and step assembly. A program's own optimizer
   step is copied for every param. `.fgir` graphs, which have no optimizer,
   use the built-in SGD or AdamW.
 - `frugl-train`: the training loop, in the interpreter or through the
   generated C step loaded as a shared library. It reads a train
   block's `.txt` data as one token per character, draws random windows from
-  a seed, and evaluates on the source the `eval` clause names. It saves and
+  a seed and evaluates on the source the `eval` clause names. It saves and
   resumes checkpoints, and generates text from a prompt with a temperature
   and a seed in either backend.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
-  views into strides instead of copies, and a C99 emitter. The generated step
+  views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
   macOS or a portable GEMM elsewhere. With the portable GEMM it matches the
   interpreter bit for bit on every test graph.
@@ -90,10 +92,13 @@ What works:
   `frugl plan`, compiles a step to C with `frugl build`, trains a program
   with `frugl train` and generates text from a checkpoint with
   `frugl sample`.
+- `frugl-web`: the interpreter compiled to WebAssembly for the
+  [browser demo](https://ambujone.github.io/frugl/) in `docs/`.
+  `scripts/build-web.sh` rebuilds it.
 
 ## Quickstart
 
-Requires a Rust toolchain (edition 2024). `frugl build` output and
+Requires Rust 1.88 or newer. `frugl build` output and
 `frugl train --backend c` also need a C99 compiler. There are no other dependencies.
 
 ```
@@ -233,13 +238,13 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
 ## Roadmap
 
 1. Baseline: time llm.c's `train_gpt2` (GPT-2 124M, CPU) on an idle Apple M4.
-   This is the speed reference for the generated C.
-2. Kernel IR: fused loop nests and GEMM calls over flat buffers.
-3. Front end for the `.frugl` language, producing Graph IR (forward pass
-   done).
-4. Reverse-mode autodiff on Graph IR, checked with the gradient checker.
-5. Fusion and a first C backend, checked against llm.c's GPT-2 reference
-   numbers.
+   This is the speed reference for the generated C (not started).
+2. Kernel IR: fused loop nests and GEMM calls over flat buffers (done).
+3. Front end for the `.frugl` language, producing Graph IR (done).
+4. Reverse-mode autodiff on Graph IR, checked with the gradient checker
+   (done).
+5. Fusion and a first C backend (done). Checking against llm.c's GPT-2
+   reference numbers is not done yet.
 6. The memory planner: liveness, buffer packing, in-place updates,
    recomputation and lower-precision storage under a byte budget (liveness,
    packing and the budget check done).

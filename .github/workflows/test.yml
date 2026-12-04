@@ -20,3 +20,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Check that the web demo's copy of the tiny example is current
+        run: |
+          for f in tiny.frugl rhymes.txt rhymes_val.txt; do
+            cmp examples/tiny/$f docs/tiny/$f
+          done

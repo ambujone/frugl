@@ -76,6 +76,5 @@ train gpt2_tinystories {
   optimizer AdamW(lr = 1e-4);                          // lr and t are runtime scalars
   steps     40;
   eval      every 10 on val batches 5;
-  budget    none;                                      // Demo 2: budget 1 GiB;
-  // allow  store bf16 for activations, store int8 for optimizer;
+  budget    none;
 }
