@@ -167,6 +167,17 @@ impl Lb {
     }
 }
 
+/// True if the dim of `x` with the smallest stride is kept by a reduction
+/// over `axes`, so that a loop over the reduced axes inside the kept ones
+/// would stride through memory.
+fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
+    let Val::View(w) = x else { return false };
+    (0..shape.len())
+        .filter(|&k| shape[k] > 1 && w.strides[k] != 0)
+        .min_by_key(|&k| w.strides[k].abs())
+        .is_some_and(|k| !axes.contains(&k))
+}
+
 /// Splits `shape` into the outer (parallel) loop and the inner loops of an
 /// elementwise kernel: the first dim is outer.
 fn ew_split(shape: &[usize]) -> (Vec<usize>, Vec<usize>) {
@@ -539,6 +550,28 @@ impl Sched<'_> {
                 let inner: Vec<usize> = axes.iter().map(|&k| xty.shape[k]).collect();
                 let out = self.temp(name, ty, &src.origin);
                 let mut lb = Lb::default();
+                if *op == ReduceOp::Sum
+                    && xty.dtype == DType::F32
+                    && walks_kept(&x, &xty.shape, axes)
+                {
+                    // Summing over leading axes, such as a bias gradient over
+                    // the batch. Reading `x` in memory order and adding each
+                    // element into its output keeps the order of additions
+                    // of every output, so the results do not change.
+                    let os = contiguous(&outer);
+                    lb.pass(outer.clone());
+                    let z = lb.def(DType::F32, Inst::Const(0.0));
+                    lb.store(access(out, 0, os.clone()), z, false);
+                    lb.pass(inner.iter().chain(&outer).copied().collect());
+                    let v = lb.load(&x, xty.dtype, |w| {
+                        axes.iter().chain(&kept).map(|&k| w.strides[k]).collect()
+                    });
+                    let mut st = vec![0; axes.len()];
+                    st.extend(os);
+                    lb.store(access(out, 0, st), v, true);
+                    self.push(&src, label, KernelBody::Loop(lb.finish(vec![], false)));
+                    return ew_view(out);
+                }
                 lb.pass(inner);
                 let v = lb.load(&x, xty.dtype, |w| {
                     kept.iter().chain(axes).map(|&k| w.strides[k]).collect()
