@@ -162,6 +162,43 @@ by default or in the interpreter with `--backend interp`. `--tokens`,
 and the same seed gives the same text. At `--temperature 0` it always
 takes the most likely character.
 
+`examples/shakespeare/shakespeare.frugl` is the same GPT with 4 layers,
+128 channels and 811,776 params. It learns tiny Shakespeare, 1.1 MB of
+plays, one character at a time. The text is not in the repository:
+`fetch.sh` downloads it with `curl` and keeps 90% for training and 10% for
+evaluation.
+
+```
+examples/shakespeare/fetch.sh
+VECLIB_MAXIMUM_THREADS=1 ./target/release/frugl train examples/shakespeare/shakespeare.frugl --backend c --save shakespeare.bin
+./target/release/frugl sample examples/shakespeare/shakespeare.frugl --load shakespeare.bin --prompt "ROMEO:" --tokens 400 --seed 1
+```
+
+On one core of an Apple M4, the 5,000 steps of 12 windows of 64
+characters take about 2.5 minutes (143 s, or 147 s with evaluation) and
+137 MB of memory. The loss falls from 4.21 at the first step (a uniform
+guess over 65 characters gives 4.17) to 1.51 on the last training batch
+and 1.72 on the held-out text. `sample` then writes:
+
+```
+ROMEO:
+To me, but mine thine be or young mine to the crue
+Is and that than a sworn to seemers and by ask
+God mistary both your purderer for me,
+And one though them buddle hote in the guilt.
+
+First Senator:
+A loggue in, and the Romeo's woll,
+Deith to me thee.
+
+QUEEN:
+A mab.
+
+KING RICHARD III:
+The first; but not if with live a kisses pronasomes,
+...
+```
+
 ## The IR in brief
 
 A graph declares parameters, optimizer state, batch inputs and runtime
