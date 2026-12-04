@@ -1,23 +1,45 @@
 # frugl
 
-frugl is meant to become a small language and compiler for training tiny
-transformer language models on CPUs and small boards. The goal is that you
-describe the model, the loss and the optimizer in about 80 lines, and the
-compiler derives the backward pass, fuses kernels, plans every byte of memory
-the training step needs and emits plain C99. The planned feature that sets it
-apart is a memory budget: you state how much memory the step may use, and the
-compiler either proves at compile time that it fits (using recomputation,
+frugl is a small language and compiler for training tiny GPT models on a CPU.
+You write the model, the loss and the optimizer in about 80 lines. The
+compiler derives the backward pass, plans every byte of memory the training
+step needs and emits one plain C99 file. It is about 13,000 lines of Rust with
+no third-party crates.
+
+On an Apple M4 with one thread, the tiny example trains about 2x faster than
+PyTorch and uses 17 MB of memory instead of about 300 MB:
+
+| Model | frugl, C backend | PyTorch 2.15 |
+|---|---|---|
+| tiny GPT, 27k params, batch 8x16 | 0.66 ms/step, 17 MB | 1.53 ms/step, 307 MB |
+| GPT, 3.2M params, batch 16x64 | 82 ms/step, 304 MB | 79 ms/step, 427 MB |
+
+Both use one thread, float32 and the same data, with the median of 3 runs after
+10 warmup steps. At 3.2M params the two tie on one thread. PyTorch with its
+default 4 threads takes 45 ms/step there, 1.5x faster than frugl, because
+frugl's own loops are single-threaded so far. To rerun:
+`frugl train <program> --backend c --warmup 10` and
+`python bench/torch_gpt.py --config tiny --threads 1`, both under
+`VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`.
+
+For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
+in 2.14 GiB: 1.39 GiB of params and optimizer state and 770 MiB of temporary
+buffers, which would need 1.83 GiB without reuse.
+
+The goal is a memory budget: you state how much memory the step may use, and
+the compiler either proves at compile time that it fits (using recomputation,
 in-place updates and, where you allow it, lower-precision storage) or rejects
 the program with an itemised report.
 
 ## Status
 
 Pre-alpha. The language front end, the intermediate representation, a
-reference interpreter, reverse-mode autodiff, a first C backend and a first
-memory planner exist today. The C backend emits one kernel per op. There is
-no fusion yet, and the planner only reuses memory. It does not recompute
-values or change storage types. `frugl train` trains the tiny example in
-the interpreter.
+reference interpreter, reverse-mode autodiff, a C backend and a memory
+planner exist today. The C backend fuses single-use elementwise ops into the
+op that reads them and updates params and optimizer state in place. The
+planner reuses memory but does not yet recompute values or change storage
+types. There is no memory budget yet. `frugl train` runs in the interpreter
+or, with `--backend c`, through the generated C.
 
 What works:
 
@@ -36,7 +58,8 @@ What works:
   stacked per-layer params, and step assembly. A program's own optimizer
   step is copied for every param. `.fgir` graphs, which have no optimizer,
   use the built-in SGD or AdamW.
-- `frugl-train`: the training loop in the interpreter. It reads a train
+- `frugl-train`: the training loop, in the interpreter or through the
+  generated C step loaded as a shared library. It reads a train
   block's `.txt` data as one token per character, draws random windows from
   a seed, and evaluates on the source the `eval` clause names.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
@@ -54,16 +77,12 @@ What works:
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
   from a forward graph with `frugl grad`, plans its memory with
   `frugl plan`, compiles a step to C with `frugl build`, and trains a
-  program in the interpreter with `frugl train`.
-
-For the GPT-2 124M step at B=4, T=64 with AdamW, `frugl plan` reports
-1.39 GiB of persistent memory (params and AdamW state) and 1.41 GiB of
-transient memory, down from 10.05 GiB without reuse.
+  program with `frugl train`.
 
 ## Quickstart
 
-Requires a Rust toolchain (edition 2024). `frugl build` output also needs a
-C99 compiler. There are no other dependencies.
+Requires a Rust toolchain (edition 2024). `frugl build` output and
+`frugl train --backend c` also need a C99 compiler. There are no other dependencies.
 
 ```
 cargo build --release
@@ -75,6 +94,7 @@ cargo build --release
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl
 ./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
 ./target/release/frugl train examples/tiny/tiny.frugl
+./target/release/frugl train examples/tiny/tiny.frugl --backend c
 cargo test
 ```
 
