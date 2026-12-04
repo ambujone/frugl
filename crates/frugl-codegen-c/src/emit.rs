@@ -31,7 +31,8 @@ fn storage_ty(d: DType) -> &'static str {
         DType::F32 => "float",
         DType::I32 => "int32_t",
         DType::Bool => "uint8_t",
-        _ => unreachable!("the scheduler rejects {d} storage"),
+        DType::BF16 | DType::F16 => "uint16_t",
+        DType::I8 => unreachable!("the scheduler rejects {d} storage"),
     }
 }
 
@@ -597,6 +598,8 @@ impl<'a> Model<'a> {
                         let at = self.access(w, &pad, a, nl, &mut ix);
                         match self.p.buffer(a.buf).dtype {
                             DType::Bool => format!("(int){at}"),
+                            DType::BF16 => format!("frugl_bf16_load({at})"),
+                            DType::F16 => format!("frugl_f16_load({at})"),
                             _ => at,
                         }
                     }
@@ -625,6 +628,8 @@ impl<'a> Model<'a> {
                 let at = self.access(w, &pad, &st.access, nl, &mut ix);
                 let v = match self.p.buffer(st.access.buf).dtype {
                     DType::Bool => format!("(uint8_t)r{}", st.value.0),
+                    DType::BF16 => format!("frugl_bf16_store(r{})", st.value.0),
+                    DType::F16 => format!("frugl_f16_store(r{})", st.value.0),
                     _ => format!("r{}", st.value.0),
                 };
                 if st.accumulate {
