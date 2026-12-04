@@ -33,7 +33,10 @@ one M4 core and learns the shape of a play, with speaker names such as
 
 For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
 in 1.93 GiB: 1.39 GiB of params and optimizer state and 551 MiB of temporary
-buffers, which would need 1.83 GiB without reuse.
+buffers, which would need 1.83 GiB without reuse. Loaded with the GPT-2 124M
+weights, frugl's GPT-2 matches the logits, loss, gradients and 10 training
+losses that llm.c checks its own CPU trainer against, as closely as llm.c
+does. See [Checked against llm.c](#checked-against-llmc).
 
 You can give a training step a memory budget. If the step does not fit, the
 compiler recomputes activations in the backward pass instead of keeping them
@@ -76,8 +79,9 @@ What works:
   generated C step loaded as a shared library. It reads a train
   block's `.txt` data as one token per character and its `.bin` data as
   GPT-2 tokens in llm.c's format, draws random windows from a seed and
-  evaluates on the source the `eval` clause names. It saves and resumes
-  checkpoints, and generates text from a prompt with a temperature and a
+  evaluates on the source the `eval` clause names. It starts from the
+  params of a `model ... from` file, a frugl checkpoint or an llm.c GPT-2
+  model file. It saves and resumes checkpoints, and generates text from a prompt with a temperature and a
   seed in either backend for models trained on text.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
@@ -301,12 +305,78 @@ checked on the tinyshakespeare files that llm.c's
 `dev/data/tinyshakespeare.py` writes: a small GPT trains on them in both
 backends.
 
-`examples/gpt2-124m/gpt2.frugl` trains on the TinyStories token files that
-`python dev/data/tinystories.py` writes in llm.c. Copy
-`TinyStories_train.bin` and `TinyStories_val.bin` next to the program and
-run it with `--backend c`. The training file has 926M tokens, which frugl
-holds in about 1.9 GB of memory. Training starts from fresh params: frugl
-does not load the `from "gpt2_124M.bin"` checkpoint yet.
+`examples/gpt2-124m/gpt2.frugl` fine-tunes GPT-2 124M on the TinyStories
+token files that `python dev/data/tinystories.py` writes in llm.c. Copy
+`TinyStories_train.bin` and `TinyStories_val.bin` next to the program,
+with `gpt2_124M.bin` from the
+[llmc starter pack](https://huggingface.co/datasets/karpathy/llmc-starter-pack),
+and run it with `--backend c`. The training file has 926M tokens, which
+frugl holds in about 1.9 GB of memory.
+
+`model GPT2 from "gpt2_124M.bin"` sets the params training starts from,
+with fresh optimizer state. The file is a frugl checkpoint or a GPT-2
+model file as llm.c's `train_gpt2.py` writes it, in f32 or bf16. llm.c
+stores its 16 tensors in a fixed order, so the program declares its
+params in that order, and frugl checks every shape against the file's
+header. `--load` resumes a checkpoint instead.
+
+## Checked against llm.c
+
+`crates/frugl-train/tests/llmc.rs` runs the check that llm.c's
+`test_gpt2.c` runs on llm.c's own CPU trainer. It loads the GPT-2 124M
+weights into `examples/gpt2-124m/gpt2.frugl` and reads llm.c's debug
+state: a batch of 4x64 tokens with the logits, loss and gradients that
+PyTorch computes for it. Then it trains 10 AdamW steps on that batch (lr
+1e-4, weight decay 0.01) and compares the losses with the 10 that
+`test_gpt2.c` lists. The largest differences from PyTorch's values, next
+to llm.c's own on the same machine:
+
+| | frugl, C backend | llm.c `test_gpt2` |
+|---|---|---|
+| logits | 7.2e-4 | 1.3e-3 |
+| loss at step 0 | 1.9e-6 | 6.0e-6 |
+| gradients | 3.2e-4 | 3.4e-4 |
+| losses of the 10 steps | 1.2e-4 | 1.5e-4 |
+
+`test_gpt2.c` accepts 1e-2 for the logits and losses and 2e-2 for the
+gradients. The interpreter gets the logits within 1.7e-3 and the loss
+within 2.9e-6. frugl reads the gradients from AdamW's first moment after
+one step with b1 = 0, which equals the gradient.
+
+The first run of this check found the loss 1.2e-4 off, 20 times further
+than llm.c. Softmax added the exponentials of a 50,257-wide row one at a
+time to an f32 sum, so the many small ones rounded away. Both backends
+now add them in f64.
+
+To rerun, put `gpt2_124M.bin` and `gpt2_124M_debug_state.bin` from the
+[llmc starter pack](https://huggingface.co/datasets/karpathy/llmc-starter-pack)
+in a directory DIR. The check takes about 1.5 minutes and 4 GB of memory:
+
+```
+FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test llmc -- --ignored --nocapture
+```
+
+The llm.c numbers come from `make test_gpt2` and
+`OMP_NUM_THREADS=4 ./test_gpt2` at llm.c commit f1e2ace.
+
+Speed on the same M4 (GPT-2 124M, batch 4 x 64 tokens, mean time per step
+after warmup, on tiny Shakespeare):
+
+| | 4 threads | 1 thread |
+|---|---|---|
+| frugl, C backend with Accelerate | 277 ms | 513 ms |
+| llm.c `train_gpt2` | 2,700 ms | 7,678 ms |
+| frugl, C backend with its portable GEMM | 7,530 ms | |
+
+The 4-thread rows are the median of 3 runs, and the 1-thread row is one
+run each. Other jobs were running on the machine, so treat these as
+rough. Most of the gap is the matrix multiply: frugl calls Accelerate's
+`cblas_sgemm`, while llm.c's CPU trainer is a readable reference written
+in plain C loops. With its own portable GEMM, which runs on one thread
+unless built with OpenMP, frugl is about 3 times slower than llm.c. The
+frugl numbers come from
+`VECLIB_MAXIMUM_THREADS=N frugl train gpt2.frugl --backend c --threads N --steps 20 --warmup 5`,
+and llm.c's from `OMP_NUM_THREADS=N ./train_gpt2` at the same commit.
 
 ## The IR in brief
 
@@ -332,14 +402,15 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
 
 ## Roadmap
 
-1. Baseline: time llm.c's `train_gpt2` (GPT-2 124M, CPU) on an idle Apple M4.
-   This is the speed reference for the generated C (not started).
+1. Baseline: time llm.c's `train_gpt2` (GPT-2 124M, CPU) on an Apple M4.
+   This is the speed reference for the generated C (done, see
+   [Checked against llm.c](#checked-against-llmc)).
 2. Kernel IR: fused loop nests and GEMM calls over flat buffers (done).
 3. Front end for the `.frugl` language, producing Graph IR (done).
 4. Reverse-mode autodiff on Graph IR, checked with the gradient checker
    (done).
-5. Fusion and a first C backend (done). Checking against llm.c's GPT-2
-   reference numbers is not done yet.
+5. Fusion and a first C backend, checked against llm.c's GPT-2 reference
+   numbers (done).
 6. The memory planner: liveness, buffer packing, in-place updates,
    recomputation and lower-precision storage under a byte budget (all done
    but lower-precision storage).
