@@ -1,6 +1,6 @@
 //! Training the tiny example on its nursery rhymes.
 
-use frugl_train::Trainer;
+use frugl_train::{COptions, Trainer};
 use std::path::{Path, PathBuf};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -71,4 +71,82 @@ fn only_text_data_is_read() {
         .err()
         .unwrap();
     assert!(e.contains("only .txt files"), "{e}");
+}
+
+fn have_cc() -> bool {
+    std::process::Command::new("cc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// With the portable GEMM the C step computes exactly what the f32
+/// interpreter does, so every loss, evaluation and trained value is equal.
+#[test]
+fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small();
+    let steps = 50;
+    let (mut want, mut got) = (Vec::new(), Vec::new());
+    let interp = t.run::<f32>(steps, 2, |l| want.push(*l)).unwrap();
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_c(&opts).unwrap();
+    let native = t.run_c(&c, steps, 2, |l| got.push(*l)).unwrap();
+    assert_eq!(got, want);
+    assert!(got.iter().any(|l| l.val.is_some()));
+    assert_eq!(native.env.params, interp.env.params);
+    assert_eq!(native.env.states, interp.env.states);
+    assert_eq!(
+        t.sample(&native.env, "mary ", 12).unwrap(),
+        t.sample(&interp.env, "mary ", 12).unwrap()
+    );
+}
+
+/// A second build of the same step loads the kept library.
+#[test]
+fn compiled_steps_are_kept_in_the_cache() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small();
+    let dir = std::env::temp_dir().join(format!("frugl-cache-test-{}", std::process::id()));
+    let opts = COptions {
+        portable_gemm: true,
+        cache: Some(dir.clone()),
+    };
+    let a = t.build_c(&opts).unwrap();
+    let b = t.build_c(&opts).unwrap();
+    assert!(!a.cached && b.cached);
+    let run = |c| t.run_c(c, 5, 1, |_| {}).unwrap().losses;
+    assert_eq!(run(&a), run(&b));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Accelerate sums GEMMs in its own order, so its losses are only close.
+#[test]
+fn c_step_with_accelerate_is_close_to_the_interpreter() {
+    if !have_cc() || !cfg!(target_os = "macos") {
+        eprintln!("skipped, needs `cc` and Accelerate");
+        return;
+    }
+    let t = small();
+    let want = t.run::<f32>(50, 2, |_| {}).unwrap().losses;
+    let c = t.build_c(&COptions::default()).unwrap();
+    assert!(!c.cached);
+    let got = t.run_c(&c, 50, 2, |_| {}).unwrap().losses;
+    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!(
+            (g - w).abs() < 1e-3 * w.abs(),
+            "step {}: C {g}, interpreter {w}",
+            k + 1
+        );
+    }
 }

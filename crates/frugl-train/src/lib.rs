@@ -1,15 +1,19 @@
-//! Training a `.frugl` program in the reference interpreter.
+//! Training a `.frugl` program in the reference interpreter or with the
+//! generated C step.
 //!
 //! [`Trainer::new`] builds the training step from a compiled [`Module`]: the
 //! forward graph, its gradients and the program's own optimizer step for
 //! every parameter. It reads the `train` block's data sources as text, one
 //! token per character. [`Trainer::run`] then trains for a number of steps
 //! on random windows of the first source, and evaluates on the source named
-//! in the `eval` clause.
+//! in the `eval` clause. [`Trainer::build_c`] and [`Trainer::run_c`] run
+//! the same loop with the step compiled to C.
 
 mod data;
+mod native;
 
 pub use data::{Batch, Rng, Vocab, batch, read_text};
+pub use native::{COptions, Compiled, default_cache};
 
 use frugl_autodiff::build_template_step;
 use frugl_front::{Eval, Module};
@@ -54,8 +58,8 @@ pub struct Run<F> {
     pub losses: Vec<f64>,
     /// The trained params and optimizer state.
     pub env: Env<F>,
-    /// Time spent in training steps, without evaluation.
-    pub elapsed: Duration,
+    /// Time spent in each training step, without evaluation.
+    pub times: Vec<Duration>,
 }
 
 impl Trainer {
@@ -138,47 +142,74 @@ impl Trainer {
         })
     }
 
-    /// Trains for `steps` steps from params initialized with `seed`, calling
-    /// `log` after every step. Batches are random windows of the training
-    /// text, drawn from a generator seeded with `seed`.
+    /// Trains in the interpreter for `steps` steps from params initialized
+    /// with `seed`, calling `log` after every step. Batches are random
+    /// windows of the training text, drawn from a generator seeded with
+    /// `seed`.
     pub fn run<F: Float>(
         &self,
         steps: u64,
         seed: u64,
-        mut log: impl FnMut(&Log),
+        log: impl FnMut(&Log),
     ) -> Result<Run<F>, String> {
-        let g = &self.step;
-        let [b, t] = self.shape;
-        let mut env = Env::<F>::new(g, seed);
+        let mut engine = Interp {
+            t: self,
+            env: Env::<F>::new(&self.step, seed),
+        };
         for (name, v) in &self.values {
-            set(g, &mut env, name, vec![], &[*v])?;
+            set(&self.step, &mut engine.env, name, vec![], &[*v])?;
         }
+        let (losses, times) = self.train(&mut engine, steps, seed, log)?;
+        Ok(Run {
+            losses,
+            env: engine.env,
+            times,
+        })
+    }
+
+    /// The training loop shared by every engine: the same windows, step
+    /// numbers and evaluations for a given seed.
+    fn train(
+        &self,
+        engine: &mut impl Engine,
+        steps: u64,
+        seed: u64,
+        mut log: impl FnMut(&Log),
+    ) -> Result<(Vec<f64>, Vec<Duration>), String> {
+        let [b, t] = self.shape;
         let train = &self.sources[0].1;
         let mut rng = Rng(seed ^ 0x6A09_E667_F3BC_C908);
         let mut losses = Vec::new();
-        let mut elapsed = Duration::ZERO;
+        let mut times = Vec::new();
         for k in 1..=steps {
             let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
             let batch = batch(train, t, &starts);
-            set(g, &mut env, &self.t, vec![], &[k as f64])?;
-            set(g, &mut env, "idx", vec![b, t], &batch.idx)?;
-            set(g, &mut env, "tgt", vec![b, t], &batch.tgt)?;
             let start = Instant::now();
-            let outs = eval_graph(g, &mut env).map_err(|e| e.0)?;
-            elapsed += start.elapsed();
-            let loss = outs[self.loss].data[0].to_f64();
+            let loss = engine.step(k, &batch)?;
+            times.push(start.elapsed());
             losses.push(loss);
             let val = match &self.eval {
-                Some(e) if k % e.every == 0 => Some(self.evaluate(&env, e)?),
+                Some(e) if k % e.every == 0 => Some(engine.eval(&self.eval_batches(e))?),
                 _ => None,
             };
             log(&Log { step: k, loss, val });
         }
-        Ok(Run {
-            losses,
-            env,
-            elapsed,
-        })
+        Ok((losses, times))
+    }
+
+    /// `e.batches` batches of windows spread evenly over the source `e.on`.
+    fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
+        let [b, t] = self.shape;
+        let tokens = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
+        let rows = e.batches as usize * b;
+        (0..e.batches as usize)
+            .map(|j| {
+                let starts: Vec<usize> = (0..b)
+                    .map(|r| (j * b + r) * (tokens.len() - t - 1) / rows)
+                    .collect();
+                batch(tokens, t, &starts)
+            })
+            .collect()
     }
 
     /// The forward graph's environment with the trained params of `env`.
@@ -191,28 +222,6 @@ impl Trainer {
             inputs: vec![None; self.fwd.inputs.len()],
             scalars: vec![None; self.fwd.scalars.len()],
         }
-    }
-
-    /// The mean loss over `e.batches` batches of windows spread evenly over
-    /// the source `e.on`.
-    fn evaluate<F: Float>(&self, env: &Env<F>, e: &Eval) -> Result<f64, String> {
-        let g = &self.fwd;
-        let [b, t] = self.shape;
-        let tokens = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
-        let mut fenv = self.forward_env(env);
-        let rows = e.batches as usize * b;
-        let mut sum = 0.0;
-        for j in 0..e.batches as usize {
-            let starts: Vec<usize> = (0..b)
-                .map(|r| (j * b + r) * (tokens.len() - t - 1) / rows)
-                .collect();
-            let batch = batch(tokens, t, &starts);
-            set(g, &mut fenv, "idx", vec![b, t], &batch.idx)?;
-            set(g, &mut fenv, "tgt", vec![b, t], &batch.tgt)?;
-            let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
-            sum += outs[0].data[0].to_f64();
-        }
-        Ok(sum / e.batches as f64)
     }
 
     /// Greedily decodes `n` characters after `prompt` with the trained
@@ -247,6 +256,45 @@ impl Trainer {
             tokens.push(best as u32);
         }
         Ok(self.vocab.decode(&tokens[start..]))
+    }
+}
+
+/// Runs training steps and evaluations for [`Trainer::train`].
+trait Engine {
+    /// Runs step `k` (1-based) on `batch` and returns its loss.
+    fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String>;
+    /// The mean forward loss over `batches` with the current params.
+    fn eval(&mut self, batches: &[Batch]) -> Result<f64, String>;
+}
+
+struct Interp<'a, F> {
+    t: &'a Trainer,
+    env: Env<F>,
+}
+
+impl<F: Float> Engine for Interp<'_, F> {
+    fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String> {
+        let (g, env) = (&self.t.step, &mut self.env);
+        let shape = self.t.shape.to_vec();
+        set(g, env, &self.t.t, vec![], &[k as f64])?;
+        set(g, env, "idx", shape.clone(), &batch.idx)?;
+        set(g, env, "tgt", shape, &batch.tgt)?;
+        let outs = eval_graph(g, env).map_err(|e| e.0)?;
+        Ok(outs[self.t.loss].data[0].to_f64())
+    }
+
+    fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
+        let g = &self.t.fwd;
+        let shape = self.t.shape.to_vec();
+        let mut fenv = self.t.forward_env(&self.env);
+        let mut sum = 0.0;
+        for batch in batches {
+            set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
+            set(g, &mut fenv, "tgt", shape.clone(), &batch.tgt)?;
+            let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
+            sum += outs[0].data[0].to_f64();
+        }
+        Ok(sum / batches.len() as f64)
     }
 }
 

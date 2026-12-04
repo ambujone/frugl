@@ -1,0 +1,481 @@
+//! Training with the generated C step.
+//!
+//! [`Trainer::build_c`] schedules the training step and the forward graph,
+//! plans their memory, emits both as C and compiles them into one shared
+//! library with the system `cc`, which is then loaded. With a cache
+//! directory the library is kept there and reused while the source and the
+//! flags stay the same. [`Trainer::run_c`] runs the same training loop as
+//! the interpreter on it: the same windows, step numbers and evaluations for
+//! a given seed. Evaluation copies the trained params into the forward
+//! model's arena and runs its step.
+
+use crate::{Batch, Engine, Run, Trainer};
+use frugl_codegen_c::{Options, emit};
+use frugl_interp::{Env, Tensor};
+use frugl_ir::DType;
+use frugl_sched::{KernelProgram, schedule};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// How to compile the generated C.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct COptions {
+    /// Use the portable GEMM even on macOS, where Accelerate's is the
+    /// default. With it the losses match the f32 interpreter exactly.
+    pub portable_gemm: bool,
+    /// A directory to keep compiled steps in. A step whose C source and
+    /// compiler flags match a kept one is loaded without compiling.
+    pub cache: Option<PathBuf>,
+}
+
+/// The default cache directory: `$XDG_CACHE_HOME/frugl`, or
+/// `$HOME/.cache/frugl`.
+pub fn default_cache() -> Option<PathBuf> {
+    let base = match std::env::var_os("XDG_CACHE_HOME") {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".cache"),
+    };
+    Some(base.join("frugl"))
+}
+
+/// The compiled step and forward models, loaded and ready to train.
+pub struct Compiled {
+    step: KernelProgram,
+    fwd: KernelProgram,
+    /// Bytes of the step's arena: a header, the params and optimizer state,
+    /// and the planned transient memory.
+    pub step_arena_bytes: usize,
+    /// True if the library came from the cache.
+    pub cached: bool,
+    lib: Library,
+}
+
+const STEP: &str = "frugl_train_step";
+const FWD: &str = "frugl_train_fwd";
+
+impl Trainer {
+    /// Generates the C step for this program and compiles it, or loads it
+    /// from the cache.
+    pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
+        let step = program(&self.step)?;
+        let fwd = program(&self.fwd)?;
+        // Evaluation copies the step's params into the forward model.
+        let same = |(&a, &b)| {
+            let (a, b) = (step.buffer(a), fwd.buffer(b));
+            a.name == b.name && a.bytes() == b.bytes()
+        };
+        if fwd.persistent.len() > step.persistent.len()
+            || !step.persistent.iter().zip(&fwd.persistent).all(same)
+        {
+            return Err("internal error: the step and forward params differ".into());
+        }
+        let mut files = Vec::new();
+        for (name, p) in [(STEP, &step), (FWD, &fwd)] {
+            let plan = frugl_plan::plan(p);
+            frugl_plan::verify(p, &plan.layout)
+                .map_err(|e| format!("internal error: bad memory plan: {e}"))?;
+            let opts = Options {
+                name: name.to_string(),
+                emit_main: false,
+            };
+            for f in emit(p, &plan.layout, &opts).map_err(|e| e.0)?.files {
+                if !files.contains(&f) {
+                    files.push(f);
+                }
+            }
+        }
+        let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC"];
+        if opts.portable_gemm {
+            flags.push("-DFRUGL_GEMM_PORTABLE");
+        } else if cfg!(target_os = "macos") {
+            flags.extend(["-framework", "Accelerate"]);
+        }
+        flags.push("-lm");
+
+        let mut key = Fnv::default();
+        for f in &flags {
+            key.write(f.as_bytes());
+        }
+        for (name, text) in &files {
+            key.write(name.as_bytes());
+            key.write(text.as_bytes());
+        }
+        let kept = opts
+            .cache
+            .as_ref()
+            .map(|d| d.join(format!("step-{:016x}.so", key.0)));
+        let (lib, cached) = match kept {
+            Some(path) if path.exists() => (Library::open(&path)?, true),
+            kept => (compile(&files, &flags, kept.as_deref())?, false),
+        };
+        let step_arena_bytes =
+            unsafe { lib.sym::<unsafe extern "C" fn() -> usize>(STEP, "arena_bytes")?() };
+        Ok(Compiled {
+            step,
+            fwd,
+            step_arena_bytes,
+            cached,
+            lib,
+        })
+    }
+
+    /// Trains with the compiled C step like [`Trainer::run`] does in the
+    /// interpreter. The returned environment holds the trained params and
+    /// optimizer state.
+    pub fn run_c(
+        &self,
+        c: &Compiled,
+        steps: u64,
+        seed: u64,
+        log: impl FnMut(&crate::Log),
+    ) -> Result<Run<f32>, String> {
+        let mut engine = Native {
+            t: self,
+            step: Model::new(&c.lib, STEP, &c.step, seed)?,
+            fwd: Model::new(&c.lib, FWD, &c.fwd, seed)?,
+            idx: vec![0; self.shape[0] * self.shape[1]],
+            tgt: vec![0; self.shape[0] * self.shape[1]],
+        };
+        for (name, v) in engine
+            .step
+            .scalar_names
+            .iter()
+            .zip(&mut engine.step.scalars)
+        {
+            match self.values.iter().find(|x| x.0 == *name) {
+                Some(x) => *v = x.1 as f32,
+                None if *name == self.t => {}
+                None => return Err(format!("no value for the runtime scalar `{name}`")),
+            }
+        }
+        let (losses, times) = self.train(&mut engine, steps, seed, log)?;
+
+        let mut env = Env::<f32>::new(&self.step, seed);
+        let tensors = env.params.iter_mut().flatten().chain(env.states.iter_mut());
+        for (i, t) in tensors.enumerate() {
+            let b = c.step.buffer(c.step.persistent[i]);
+            let bytes = engine.step.persistent(i);
+            *t = Tensor::new(t.shape.clone(), values(bytes, b.dtype));
+        }
+        Ok(Run { losses, env, times })
+    }
+}
+
+/// The kernel program of `g`, with updates in place.
+fn program(g: &frugl_ir::Graph) -> Result<KernelProgram, String> {
+    let mut p = schedule(g).map_err(|e| e.0)?;
+    frugl_plan::update_in_place(&mut p);
+    Ok(p)
+}
+
+/// Compiles the C `files` into one shared library and loads it. The
+/// library is kept at `keep` if that is given.
+fn compile(
+    files: &[(String, String)],
+    flags: &[&str],
+    keep: Option<&Path>,
+) -> Result<Library, String> {
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "frugl-train-{}-{}",
+        std::process::id(),
+        BUILDS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let lib = compile_in(&dir, files, flags, keep);
+    // A loaded library no longer needs its files.
+    let _ = std::fs::remove_dir_all(&dir);
+    lib
+}
+
+fn compile_in(
+    dir: &Path,
+    files: &[(String, String)],
+    flags: &[&str],
+    keep: Option<&Path>,
+) -> Result<Library, String> {
+    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let mut cc = Command::new("cc");
+    cc.current_dir(dir);
+    for (name, text) in files {
+        let path = dir.join(name);
+        std::fs::write(&path, text).map_err(|e| io(&path, e))?;
+        if name.ends_with(".c") {
+            cc.arg(name);
+        }
+    }
+    let lib = dir.join("step.so");
+    cc.arg("-o").arg(&lib).args(flags);
+    let out = cc
+        .output()
+        .map_err(|e| format!("cannot run `cc` to compile the C step: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "compiling the C step failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let Some(keep) = keep else {
+        return Library::open(&lib);
+    };
+    // Copy, then rename within the cache, so that no process ever loads a
+    // partly written library.
+    let parent = keep.parent().unwrap();
+    std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
+    let part = keep.with_extension(format!("part{}", std::process::id()));
+    std::fs::copy(&lib, &part).map_err(|e| io(&part, e))?;
+    std::fs::rename(&part, keep).map_err(|e| io(keep, e))?;
+    Library::open(keep)
+}
+
+/// FNV-1a, 64 bits: names a compiled step by its source and flags.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes.iter().chain(&[0xff]) {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Values of a tensor stored as `dtype`, as f32.
+fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
+    let n = dtype.size();
+    bytes
+        .chunks(n)
+        .map(|c| match dtype {
+            DType::F32 => f32::from_ne_bytes(c.try_into().unwrap()),
+            DType::I32 => i32::from_ne_bytes(c.try_into().unwrap()) as f32,
+            _ => c[0] as f32,
+        })
+        .collect()
+}
+
+struct Native<'a> {
+    t: &'a Trainer,
+    step: Model<'a>,
+    fwd: Model<'a>,
+    idx: Vec<i32>,
+    tgt: Vec<i32>,
+}
+
+impl Native<'_> {
+    fn load(&mut self, batch: &Batch) {
+        for (d, s) in self.idx.iter_mut().zip(&batch.idx) {
+            *d = *s as i32;
+        }
+        for (d, s) in self.tgt.iter_mut().zip(&batch.tgt) {
+            *d = *s as i32;
+        }
+    }
+}
+
+impl Engine for Native<'_> {
+    fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String> {
+        self.load(batch);
+        let t = self.t.t.as_str();
+        if let Some(i) = self.step.scalar_names.iter().position(|n| n == t) {
+            self.step.scalars[i] = k as f32;
+        }
+        self.step.run(&self.idx, &self.tgt)
+    }
+
+    fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
+        for i in 0..self.fwd.persistent_count() {
+            let src = self.step.persistent(i).as_ptr();
+            let dst = self.fwd.persistent(i);
+            // Distinct arenas, and both tensors have the same size.
+            unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
+        }
+        let mut sum = 0.0;
+        for batch in batches {
+            self.load(batch);
+            sum += self.fwd.run(&self.idx, &self.tgt)?;
+        }
+        Ok(sum / batches.len() as f64)
+    }
+}
+
+type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32) -> f32;
+type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
+type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
+
+/// One generated model in its own arena.
+struct Model<'a> {
+    arena: Arena,
+    step_v: StepFn,
+    error: ErrorFn,
+    data: DataFn,
+    /// Sizes of the persistent tensors.
+    persistent: Vec<usize>,
+    /// Positions of `idx` and `tgt` among the inputs.
+    inputs: [usize; 2],
+    scalar_names: Vec<String>,
+    scalars: Vec<f32>,
+    _lib: PhantomData<&'a Library>,
+}
+
+impl<'a> Model<'a> {
+    fn new(
+        lib: &'a Library,
+        name: &str,
+        p: &KernelProgram,
+        seed: u64,
+    ) -> Result<Model<'a>, String> {
+        let input = |n: &str| {
+            p.inputs
+                .iter()
+                .position(|&b| p.buffer(b).name == n)
+                .ok_or_else(|| format!("internal error: the C step has no input `{n}`"))
+        };
+        if p.inputs.len() != 2 {
+            return Err("internal error: the C step must have the inputs idx and tgt".into());
+        }
+        unsafe {
+            let bytes = lib.sym::<unsafe extern "C" fn() -> usize>(name, "arena_bytes")?();
+            let create =
+                lib.sym::<unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void>(name, "create")?;
+            let arena = Arena::new(bytes)?;
+            create(arena.ptr.cast(), seed);
+            Ok(Model {
+                arena,
+                step_v: lib.sym(name, "step_v")?,
+                error: lib.sym(name, "error")?,
+                data: lib.sym(name, "persistent_data")?,
+                persistent: p.persistent.iter().map(|&b| p.buffer(b).bytes()).collect(),
+                inputs: [input("idx")?, input("tgt")?],
+                scalar_names: p
+                    .scalars
+                    .iter()
+                    .map(|&b| p.buffer(b).name.clone())
+                    .collect(),
+                scalars: vec![0.0; p.scalars.len()],
+                _lib: PhantomData,
+            })
+        }
+    }
+
+    fn persistent_count(&self) -> usize {
+        self.persistent.len()
+    }
+
+    fn persistent(&mut self, i: usize) -> &mut [u8] {
+        unsafe {
+            let p = (self.data)(self.arena.ptr.cast(), i as c_int);
+            assert!(!p.is_null());
+            std::slice::from_raw_parts_mut(p.cast(), self.persistent[i])
+        }
+    }
+
+    /// Runs one step and returns its loss.
+    fn run(&mut self, idx: &[i32], tgt: &[i32]) -> Result<f64, String> {
+        let mut inputs = [std::ptr::null::<c_void>(); 2];
+        inputs[self.inputs[0]] = idx.as_ptr().cast();
+        inputs[self.inputs[1]] = tgt.as_ptr().cast();
+        unsafe {
+            let m = self.arena.ptr.cast();
+            let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());
+            match (self.error)(m) {
+                0 => Ok(loss as f64),
+                1 => Err("the C step failed: a token index is out of range".into()),
+                e => Err(format!("the C step failed with error {e}")),
+            }
+        }
+    }
+}
+
+/// A zeroed, 64-byte aligned allocation.
+struct Arena {
+    ptr: *mut u8,
+    layout: std::alloc::Layout,
+}
+
+impl Arena {
+    fn new(bytes: usize) -> Result<Arena, String> {
+        let layout = std::alloc::Layout::from_size_align(bytes.max(64), 64)
+            .map_err(|e| format!("arena of {bytes} bytes: {e}"))?;
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+        if ptr.is_null() {
+            return Err(format!("cannot allocate the {bytes}-byte arena"));
+        }
+        Ok(Arena { ptr, layout })
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        unsafe { std::alloc::dealloc(self.ptr, self.layout) }
+    }
+}
+
+/// A shared library opened with `dlopen`.
+struct Library(*mut c_void);
+
+#[cfg(target_os = "macos")]
+const RTLD_LOCAL: c_int = 4;
+#[cfg(not(target_os = "macos"))]
+const RTLD_LOCAL: c_int = 0;
+const RTLD_NOW: c_int = 2;
+
+unsafe extern "C" {
+    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
+    fn dlerror() -> *mut c_char;
+}
+
+fn dl_error() -> String {
+    let e = unsafe { dlerror() };
+    if e.is_null() {
+        "unknown error".into()
+    } else {
+        unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
+    }
+}
+
+impl Library {
+    fn open(path: &Path) -> Result<Library, String> {
+        let c = CString::new(path.as_os_str().as_encoded_bytes())
+            .map_err(|_| format!("{}: bad path", path.display()))?;
+        let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+        if h.is_null() {
+            return Err(format!("cannot load the C step: {}", dl_error()));
+        }
+        Ok(Library(h))
+    }
+
+    /// The function `<model>_<name>`.
+    ///
+    /// # Safety
+    ///
+    /// `F` must be a function pointer type with the C signature of the
+    /// symbol.
+    unsafe fn sym<F: Copy>(&self, model: &str, name: &str) -> Result<F, String> {
+        assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
+        let c = CString::new(format!("{model}_{name}")).unwrap();
+        let p = unsafe { dlsym(self.0, c.as_ptr()) };
+        if p.is_null() {
+            return Err(format!(
+                "the C step has no `{model}_{name}`: {}",
+                dl_error()
+            ));
+        }
+        Ok(unsafe { std::mem::transmute_copy(&p) })
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        unsafe { dlclose(self.0) };
+    }
+}

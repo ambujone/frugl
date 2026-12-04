@@ -4,7 +4,7 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage:
@@ -31,8 +31,9 @@ usage:
                                with planned memory and in-place updates
                                unless --no-reuse
   frugl train FILE.frugl [options]
-                               train a program in the interpreter on its
-                               text data, print the loss
+                               train a program on its text data in the
+                               interpreter or with the generated C step,
+                               print the loss
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -47,6 +48,13 @@ options for train:
   --data FILE                  train on this text file instead of the first
                                data source
   --f32                        evaluate in f32 (default: f64)
+  --backend interp|c           run the step in the interpreter (default) or
+                               compile it to C with `cc` and run that (f32).
+                               Compiled steps are kept in ~/.cache/frugl
+  --portable-gemm              with --backend c, use the portable GEMM
+                               instead of Accelerate on macOS
+  --warmup N                   also report the time of the steps after the
+                               first N
   --sample N                   then greedily decode N characters
   --prompt TEXT                prompt for --sample (default: the first
                                character of the training text)
@@ -292,7 +300,8 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
 
 fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
-    let (mut seed, mut data, mut f32, mut sample, mut prompt) = (0, None, false, 0, None);
+    let (mut seed, mut warmup, mut data, mut sample, mut prompt) = (0, 0, None, 0, None);
+    let (mut f32, mut f64, mut c, mut portable) = (false, false, false, false);
     let mut rest = args.iter();
     let num = |name: &str, v: Option<&String>| -> Result<u64, String> {
         let v = v.ok_or_else(|| format!("{name} needs a value"))?;
@@ -302,29 +311,58 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--steps" => steps = Some(num("--steps", rest.next())?),
             "--seed" => seed = num("--seed", rest.next())?,
+            "--warmup" => warmup = num("--warmup", rest.next())?,
             "--sample" => sample = num("--sample", rest.next())? as usize,
             "--data" => data = Some(Path::new(rest.next().ok_or("--data needs a file")?)),
             "--prompt" => prompt = Some(rest.next().ok_or("--prompt needs text")?.as_str()),
-            "--f32" => f32 = true,
-            "--f64" => f32 = false,
+            "--f32" => (f32, f64) = (true, false),
+            "--f64" => (f32, f64) = (false, true),
+            "--backend" => {
+                c = match rest.next().map(String::as_str) {
+                    Some("interp") => false,
+                    Some("c") => true,
+                    _ => return Err("--backend needs interp or c".into()),
+                }
+            }
+            "--portable-gemm" => portable = true,
             _ => return Err(format!("unknown option `{a}`")),
         }
+    }
+    if c && f64 {
+        return Err("the C backend computes in f32, --f64 is for the interpreter".into());
+    }
+    if portable && !c {
+        return Err("--portable-gemm needs --backend c".into());
     }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let dir = Path::new(path).parent().unwrap_or(Path::new("."));
     let t = frugl_train::Trainer::new(m, dir, data)?;
     let prompt = prompt.map_or_else(|| t.vocab.decode(&t.sources[0].1[..1]), String::from);
-    if f32 {
-        train_with::<f32>(&t, steps, seed, sample, &prompt)
+    let engine = if c {
+        Engine::C(frugl_train::COptions {
+            portable_gemm: portable,
+            cache: frugl_train::default_cache(),
+        })
+    } else if f32 {
+        Engine::F32
     } else {
-        train_with::<f64>(&t, steps, seed, sample, &prompt)
-    }
+        Engine::F64
+    };
+    train_with(&t, &engine, steps, seed, warmup, sample, &prompt)
 }
 
-fn train_with<F: Float>(
+enum Engine {
+    F32,
+    F64,
+    C(frugl_train::COptions),
+}
+
+fn train_with(
     t: &frugl_train::Trainer,
+    engine: &Engine,
     steps: u64,
     seed: u64,
+    warmup: u64,
     sample: usize,
     prompt: &str,
 ) -> Result<(), String> {
@@ -335,27 +373,78 @@ fn train_with<F: Float>(
         t.vocab.len(),
         t.sources[0].1.len()
     );
+    let compiled = match engine {
+        Engine::C(opts) => {
+            let start = Instant::now();
+            let c = t.build_c(opts)?;
+            let how = if c.cached { "loaded" } else { "compiled" };
+            println!(
+                "C step {how} in {:.2} s, arena {}",
+                start.elapsed().as_secs_f64(),
+                frugl_plan::fmt_bytes(c.step_arena_bytes)
+            );
+            Some(c)
+        }
+        _ => None,
+    };
     println!("step  loss");
     let every = steps.div_ceil(20);
     let wall = Instant::now();
-    let run = t.run::<F>(steps, seed, |l| {
-        if l.step == 1 || l.step % every == 0 || l.step == steps || l.val.is_some() {
+    let log = |l: &frugl_train::Log| {
+        if l.step == 1 || l.step.is_multiple_of(every) || l.step == steps || l.val.is_some() {
             match l.val {
                 Some(v) => println!("{:4}  {:.4}  val {v:.4}", l.step, l.loss),
                 None => println!("{:4}  {:.4}", l.step, l.loss),
             }
         }
-    })?;
-    let secs = run.elapsed.as_secs_f64();
+    };
+    let (times, wall, sampled) = match (engine, &compiled) {
+        (Engine::C(_), Some(c)) => {
+            let run = t.run_c(c, steps, seed, log)?;
+            let wall = wall.elapsed();
+            (run.times, wall, sampled(t, &run.env, prompt, sample)?)
+        }
+        (Engine::F32, _) => {
+            let run = t.run::<f32>(steps, seed, log)?;
+            let wall = wall.elapsed();
+            (run.times, wall, sampled(t, &run.env, prompt, sample)?)
+        }
+        _ => {
+            let run = t.run::<f64>(steps, seed, log)?;
+            let wall = wall.elapsed();
+            (run.times, wall, sampled(t, &run.env, prompt, sample)?)
+        }
+    };
+    let secs = times.iter().sum::<Duration>().as_secs_f64();
     println!(
         "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
-        wall.elapsed().as_secs_f64(),
+        wall.as_secs_f64(),
         (steps as usize * b * bt) as f64 / secs
     );
-    if sample > 0 {
-        println!("{prompt}{}", t.sample(&run.env, prompt, sample)?);
+    let timed = times.get(warmup as usize..).unwrap_or_default();
+    if warmup > 0 && !timed.is_empty() {
+        let secs = timed.iter().sum::<Duration>().as_secs_f64();
+        println!(
+            "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} tokens/s",
+            timed.len(),
+            1000.0 * secs / timed.len() as f64,
+            (timed.len() * b * bt) as f64 / secs
+        );
+    }
+    if let Some(s) = sampled {
+        println!("{prompt}{s}");
     }
     Ok(())
+}
+
+/// `n` characters greedily decoded after `prompt`, if `n > 0`.
+fn sampled<F: Float>(
+    t: &frugl_train::Trainer,
+    env: &Env<F>,
+    prompt: &str,
+    n: usize,
+) -> Result<Option<String>, String> {
+    (n > 0).then(|| t.sample(env, prompt, n)).transpose()
 }
 
 /// Plans `p`'s memory and checks the layout.
