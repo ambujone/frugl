@@ -630,15 +630,19 @@ impl Sched<'_> {
                 let (x, xty) = (arg(0), aty(0));
                 let out = self.temp(name, ty, &src.origin);
                 let os = contiguous(&ty.shape);
+                // Rows of the first axis are independent when it is not
+                // padded, as in the gradient of a slice of the last axis.
+                let k = usize::from(start.first() == Some(&0) && xty.shape[0] == ty.shape[0]);
                 let mut lb = Lb::default();
-                lb.pass(ty.shape.clone());
+                lb.pass(ty.shape[k..].to_vec());
                 let z = lb.def(out_dt, Inst::Const(0.0));
                 lb.store(access(out, 0, os.clone()), z, false);
-                lb.pass(xty.shape.clone());
+                lb.pass(xty.shape[k..].to_vec());
                 let v = lb.load_same(&x, xty.dtype);
                 let off = start.iter().zip(&os).map(|(&s, &st)| s as isize * st).sum();
                 lb.store(access(out, off, os), v, false);
-                self.push(&src, label, KernelBody::Loop(lb.finish(vec![], false)));
+                let nest = lb.finish(ty.shape[..k].to_vec(), k == 1);
+                self.push(&src, label, KernelBody::Loop(nest));
                 ew_view(out)
             }
             Op::Reduce { op, axes, .. } => {
