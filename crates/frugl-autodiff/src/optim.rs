@@ -55,39 +55,17 @@ pub struct Step {
 
 /// Builds one training step from a forward graph whose output `loss` is a
 /// scalar: param split, the gradient of the loss with respect to every
-/// readable float parameter, and an optimizer update for each parameter
-/// that has a gradient. Parameters the loss does not depend on are left
-/// unchanged. The scalars `lr` and `t` are declared if the graph does not
-/// declare them already.
+/// readable float parameter, and a built-in optimizer update for each
+/// parameter that has a gradient. Parameters the loss does not depend on are
+/// left unchanged. The scalars `lr` and `t` are declared if the graph does
+/// not declare them already.
+///
+/// Programs that define their own optimizer use
+/// [`build_template_step`](crate::build_template_step) instead.
 pub fn build_step(fwd: &Graph, loss: &str, opt: Optimizer) -> Result<Step, AdError> {
-    let mut g = split_params(fwd);
-    let loss = g
-        .output(loss)
-        .ok_or_else(|| AdError::new(None, format!("no output named `{loss}`")))?;
-    let params: Vec<u32> = (0..g.params.len() as u32)
-        .filter(|&p| g.params[p as usize].ty.dtype.is_float() && !has_children(&g, p))
-        .collect();
-    for u in &g.updates {
-        if let Persistent::Param(p) = u.target
-            && params.contains(&p)
-        {
-            let name = &g.params[p as usize].name;
-            return Err(AdError::new(
-                None,
-                format!("param `{name}` already has an update"),
-            ));
-        }
-    }
-    let wrt: Vec<Leaf> = params.iter().map(|&p| Leaf::Param(p)).collect();
-    let grads = grad(&mut g, loss, &wrt)?;
-    let grads: Vec<(u32, NodeId)> = params
-        .iter()
-        .zip(grads)
-        .filter_map(|(&p, d)| Some((p, d?)))
-        .collect();
-
+    let Step { mut graph, grads } = differentiate(fwd, loss)?;
     let mut e = Emit {
-        g: &mut g,
+        g: &mut graph,
         origin: update_origin("update"),
     };
     let lr = scalar(&mut e, "lr")?;
@@ -124,8 +102,8 @@ pub fn build_step(fwd: &Graph, loss: &str, opt: Optimizer) -> Result<Step, AdErr
                 weight_decay,
             } => {
                 let (bc1, bc2) = corrections.expect("computed for AdamW");
-                let m = state(&mut e, &format!("m.{name}"), &ty, p)?;
-                let v = state(&mut e, &format!("v.{name}"), &ty, p)?;
+                let m = state(e.g, &format!("m.{name}"), &ty, Init::Zeros, p)?;
+                let v = state(e.g, &format!("v.{name}"), &ty, Init::Zeros, p)?;
                 let (mv, vv) = (e.op(Op::State(m), &[]), e.op(Op::State(v), &[]));
                 let m2 = lerp(&mut e, beta1, mv, d);
                 let d2 = e.mul(d, d);
@@ -153,6 +131,37 @@ pub fn build_step(fwd: &Graph, loss: &str, opt: Optimizer) -> Result<Step, AdErr
         let new = e.sub(pv, delta);
         e.g.add_update(Persistent::Param(p), new);
     }
+    Ok(Step { graph, grads })
+}
+
+/// Param split and the gradient of the scalar output `loss` with respect to
+/// every readable float parameter, without updates.
+pub(crate) fn differentiate(fwd: &Graph, loss: &str) -> Result<Step, AdError> {
+    let mut g = split_params(fwd);
+    let loss = g
+        .output(loss)
+        .ok_or_else(|| AdError::new(None, format!("no output named `{loss}`")))?;
+    let params: Vec<u32> = (0..g.params.len() as u32)
+        .filter(|&p| g.params[p as usize].ty.dtype.is_float() && !has_children(&g, p))
+        .collect();
+    for u in &g.updates {
+        if let Persistent::Param(p) = u.target
+            && params.contains(&p)
+        {
+            let name = &g.params[p as usize].name;
+            return Err(AdError::new(
+                None,
+                format!("param `{name}` already has an update"),
+            ));
+        }
+    }
+    let wrt: Vec<Leaf> = params.iter().map(|&p| Leaf::Param(p)).collect();
+    let grads = grad(&mut g, loss, &wrt)?;
+    let grads: Vec<(u32, NodeId)> = params
+        .iter()
+        .zip(grads)
+        .filter_map(|(&p, d)| Some((p, d?)))
+        .collect();
     Ok(Step { graph: g, grads })
 }
 
@@ -162,7 +171,7 @@ fn has_children(g: &Graph, p: u32) -> bool {
         .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == p))
 }
 
-fn update_origin(scope: &str) -> Origin {
+pub(crate) fn update_origin(scope: &str) -> Origin {
     Origin {
         scope: scope.into(),
         phase: Phase::Update,
@@ -171,7 +180,7 @@ fn update_origin(scope: &str) -> Origin {
 }
 
 /// Reads the runtime scalar `name`, declaring it if needed.
-fn scalar(e: &mut Emit, name: &str) -> Result<NodeId, AdError> {
+pub(crate) fn scalar(e: &mut Emit, name: &str) -> Result<NodeId, AdError> {
     let s = match e.g.lookup(name) {
         Some(Leaf::Scalar(s)) => s,
         Some(_) => {
@@ -185,16 +194,22 @@ fn scalar(e: &mut Emit, name: &str) -> Result<NodeId, AdError> {
     Ok(e.op(Op::Scalar(s), &[]))
 }
 
-/// Declares a zero-initialized optimizer state of `ty` for param `p`.
-fn state(e: &mut Emit, name: &str, ty: &TensorType, p: u32) -> Result<u32, AdError> {
-    if e.g.lookup(name).is_some() {
+/// Declares an optimizer state of `ty` for param `p`.
+pub(crate) fn state(
+    g: &mut Graph,
+    name: &str,
+    ty: &TensorType,
+    init: Init,
+    p: u32,
+) -> Result<u32, AdError> {
+    if g.lookup(name).is_some() {
         return Err(AdError::new(None, format!("`{name}` is already declared")));
     }
-    Ok(e.g.add_state(name, ty.clone(), Init::Zeros, Some(p)))
+    Ok(g.add_state(name, ty.clone(), init, Some(p)))
 }
 
 /// An f32 scalar node converted to the dtype of `ty` and broadcast to it.
-fn splat(e: &mut Emit, s: NodeId, ty: &TensorType) -> NodeId {
+pub(crate) fn splat(e: &mut Emit, s: NodeId, ty: &TensorType) -> NodeId {
     let s = if ty.dtype == DType::F32 {
         s
     } else {

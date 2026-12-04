@@ -10,3 +10,4 @@ frugl-ir.workspace = true
 
 [dev-dependencies]
 frugl-interp.workspace = true
+frugl-front.workspace = true

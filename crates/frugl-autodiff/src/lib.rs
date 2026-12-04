@@ -4,7 +4,10 @@
 //! pass to the graph as ordinary nodes, so later passes see one joint graph.
 //! [`build_step`] turns a forward graph into a training step graph: param
 //! split ([`split_params`]), the gradient of the loss with respect to every
-//! parameter, and one optimizer update per parameter.
+//! parameter, and one optimizer update per parameter. The update is either
+//! a built-in [`Optimizer`], for `.fgir` graphs, which have no optimizer of
+//! their own, or a program's optimizer step instantiated for every
+//! parameter by [`build_template_step`].
 //!
 //! Every node the pass adds carries an [`Origin`](frugl_ir::Origin) with
 //! [`Phase::Backward`](frugl_ir::Phase) (or `Phase::Update` for optimizer
@@ -16,10 +19,12 @@ mod optim;
 mod rules;
 mod split;
 mod sweep;
+mod template;
 
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
 pub use sweep::{grad, vjp};
+pub use template::build_template_step;
 
 use frugl_ir::NodeId;
 use std::fmt;

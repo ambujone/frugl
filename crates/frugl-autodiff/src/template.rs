@@ -1,0 +1,223 @@
+//! Instantiation of a program's own optimizer step.
+
+use crate::emit::Emit;
+use crate::optim::{differentiate, scalar, state, update_origin};
+use crate::{AdError, Step};
+use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
+
+/// Builds one training step like [`build_step`](crate::build_step), with the
+/// update given by `template`, an optimizer's step for a single parameter.
+///
+/// In the template every value is a scalar: `params[0]` is the parameter,
+/// `inputs[0]` its gradient, every state belongs to `params[0]`, and the
+/// updates give the new values of the parameter and its states. For each
+/// parameter `P` with gradient `G` the template is copied with `params[0]`
+/// read as `P` and `inputs[0]` as `G`. Each state `s` becomes the state
+/// `s.P` with `P`'s shape and the template's init. Runtime scalars are
+/// shared with the step graph by name. Elementwise ops are applied at `P`'s
+/// shape, and constants they read become constants of `P`'s shape. Values
+/// that depend only on runtime scalars and constants, such as the bias
+/// correction `1 - b1 ** t`, are computed once for all parameters and
+/// broadcast where an update reads them.
+pub fn build_template_step(fwd: &Graph, loss: &str, template: &Graph) -> Result<Step, AdError> {
+    check(template)?;
+    let Step { mut graph, grads } = differentiate(fwd, loss)?;
+    let mut inst = Instance {
+        g: &mut graph,
+        t: template,
+        uniform: uniform(template),
+        shared: vec![None; template.nodes.len()],
+    };
+    for &(p, d) in &grads {
+        inst.param(p, d)?;
+    }
+    Ok(Step { graph, grads })
+}
+
+fn check(t: &Graph) -> Result<(), AdError> {
+    let bad = |m: &str| Err(AdError::new(None, format!("invalid optimizer step: {m}")));
+    if t.params.len() != 1 || t.inputs.len() != 1 {
+        return bad("it needs one param and one gradient input");
+    }
+    if t.states.iter().any(|s| s.param != Some(0)) {
+        return bad("every state must belong to the param");
+    }
+    if t.nodes.iter().any(|n| n.ty.rank() != 0) {
+        return bad("every value must be a scalar");
+    }
+    if let Err(e) = t.validate() {
+        let msgs: Vec<String> = e.iter().map(|e| e.to_string()).collect();
+        return bad(&msgs.join(", "));
+    }
+    Ok(())
+}
+
+/// For each template node, whether it depends only on runtime scalars and
+/// constants, so that its value is the same for every parameter.
+fn uniform(t: &Graph) -> Vec<bool> {
+    let mut u: Vec<bool> = Vec::with_capacity(t.nodes.len());
+    for n in &t.nodes {
+        let v = match n.op {
+            Op::Param(_) | Op::Input(_) | Op::State(_) => false,
+            _ => n.args.iter().all(|a| u[a.index()]),
+        };
+        u.push(v);
+    }
+    u
+}
+
+struct Instance<'a> {
+    g: &'a mut Graph,
+    t: &'a Graph,
+    uniform: Vec<bool>,
+    /// The step graph's node for each uniform template node, once built.
+    shared: Vec<Option<NodeId>>,
+}
+
+/// The type of a template value of type `t` in the update of a parameter of
+/// type `p`: `p`'s shape, and `p`'s dtype in place of f32.
+fn at(p: &TensorType, t: &TensorType) -> TensorType {
+    let dtype = if t.dtype == DType::F32 {
+        p.dtype
+    } else {
+        t.dtype
+    };
+    TensorType::new(dtype, p.shape.clone())
+}
+
+impl Instance<'_> {
+    fn origin(&self, i: usize, scope: &str) -> Origin {
+        Origin {
+            span: self.t.nodes[i].origin.span,
+            ..update_origin(scope)
+        }
+    }
+
+    fn push(
+        &mut self,
+        op: Op,
+        args: &[NodeId],
+        ty: Option<TensorType>,
+        origin: Origin,
+    ) -> Result<NodeId, AdError> {
+        let name = op.name();
+        self.g
+            .push(op, args, ty, origin)
+            .map_err(|m| AdError::new(None, format!("optimizer step: {name}: {m}")))
+    }
+
+    /// The value of uniform template node `i`, built once for all params.
+    fn shared(&mut self, i: usize) -> Result<NodeId, AdError> {
+        if let Some(n) = self.shared[i] {
+            return Ok(n);
+        }
+        let t = self.t;
+        let node = &t.nodes[i];
+        let origin = self.origin(i, "update");
+        let n = match node.op {
+            Op::Scalar(s) => scalar(&mut Emit { g: self.g, origin }, &t.scalars[s as usize].name)?,
+            _ => {
+                let args = node
+                    .args
+                    .iter()
+                    .map(|a| self.shared(a.index()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let declared = node.op.is_declared().then(|| node.ty.clone());
+                self.push(node.op.clone(), &args, declared, origin)?
+            }
+        };
+        self.shared[i] = Some(n);
+        Ok(n)
+    }
+
+    /// Template node `i` at the type of param `ty`. Values not built yet are
+    /// uniform: a constant becomes a constant of `ty`'s shape, anything else
+    /// is built once and broadcast.
+    fn value(
+        &mut self,
+        i: usize,
+        vals: &mut [Option<NodeId>],
+        ty: &TensorType,
+        scope: &str,
+    ) -> Result<NodeId, AdError> {
+        if let Some(v) = vals[i] {
+            return Ok(v);
+        }
+        let node = &self.t.nodes[i];
+        let want = at(ty, &node.ty);
+        let origin = self.origin(i, scope);
+        let v = match node.op {
+            Op::Const(c) => self.push(Op::Const(c), &[], Some(want), origin)?,
+            _ => {
+                let s = self.shared(i)?;
+                let mut e = Emit { g: self.g, origin };
+                let s = if e.ty(s).dtype == want.dtype {
+                    s
+                } else {
+                    e.typed(Op::Cast, &[s], &TensorType::scalar(want.dtype))
+                };
+                e.broadcast(s, &want)
+            }
+        };
+        vals[i] = Some(v);
+        Ok(v)
+    }
+
+    /// Appends the update of param `p` with gradient `d`.
+    fn param(&mut self, p: u32, d: NodeId) -> Result<(), AdError> {
+        let t = self.t;
+        let (name, ty) = {
+            let info = &self.g.params[p as usize];
+            (info.name.clone(), info.ty.clone())
+        };
+        let scope = format!("update/{name}");
+        let states = t
+            .states
+            .iter()
+            .map(|s| {
+                let sname = format!("{}.{name}", s.name);
+                state(self.g, &sname, &at(&ty, &s.ty), s.init.clone(), p)
+            })
+            .collect::<Result<Vec<u32>, _>>()?;
+        let mut vals: Vec<Option<NodeId>> = vec![None; t.nodes.len()];
+        for (i, node) in t.nodes.iter().enumerate() {
+            if self.uniform[i] {
+                continue;
+            }
+            let origin = self.origin(i, &scope);
+            let v = match node.op {
+                Op::Param(_) => self.push(Op::Param(p), &[], None, origin)?,
+                Op::Input(_) => d,
+                Op::State(s) => self.push(Op::State(states[s as usize]), &[], None, origin)?,
+                Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
+                    let args = node
+                        .args
+                        .iter()
+                        .map(|a| self.value(a.index(), &mut vals, &ty, &scope))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let declared = (node.op == Op::Cast).then(|| at(&ty, &node.ty));
+                    self.push(node.op.clone(), &args, declared, origin)?
+                }
+                _ => {
+                    return Err(AdError::new(
+                        None,
+                        format!(
+                            "the optimizer step uses `{}`, which is not elementwise",
+                            node.op.name()
+                        ),
+                    ));
+                }
+            };
+            vals[i] = Some(v);
+        }
+        for u in &t.updates {
+            let v = self.value(u.value.index(), &mut vals, &ty, &scope)?;
+            let target = match u.target {
+                Persistent::Param(_) => Persistent::Param(p),
+                Persistent::State(s) => Persistent::State(states[s as usize]),
+            };
+            self.g.add_update(target, v);
+        }
+        Ok(())
+    }
+}
