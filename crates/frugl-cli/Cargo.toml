@@ -10,5 +10,6 @@ name = "frugl"
 path = "src/main.rs"
 
 [dependencies]
+frugl-front.workspace = true
 frugl-ir.workspace = true
 frugl-interp.workspace = true
