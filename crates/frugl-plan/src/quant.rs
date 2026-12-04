@@ -3,12 +3,12 @@
 //! Each block keeps the largest magnitude of its values, the absmax, as its
 //! scale. A value `x` with `r = |x| / scale` is stored as the code
 //! `round(127 * r^(1/4))` with the sign of `x`, and read back as
-//! `scale * (code / 127)^4`. The fourth root spends the 255 codes evenly
-//! over the orders of magnitude, not over the range, so small values keep
-//! about 3% precision down to 10^-8 of the largest. Adam's second moment
-//! needs this: it is a mean of squared gradients, which spans many orders of
-//! magnitude within a block, and a linear map would round most of it to
-//! zero. A value that is not zero never gets code 0, so where the second
+//! `scale * (code / 127)^4`. The fourth root gives small values more
+//! codes than a linear map: the smallest code is 4*10^-9 of the scale, and
+//! a value at 10^-4 of the scale is off by at most 17%. Adam's second
+//! moment needs this: it is a mean of squared gradients, which spans many
+//! orders of magnitude within a block, and a linear map would round much of
+//! it to zero. A value that is not zero never gets code 0, so where the second
 //! moment rounds, it still divides by a value above zero.
 //!
 //! Codes are computed with ops of the Graph IR, so the interpreter and the
