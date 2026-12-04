@@ -15,7 +15,7 @@ the program with an itemised report.
 Pre-alpha. The language front end, the intermediate representation, a
 reference interpreter, reverse-mode autodiff and a first C backend exist
 today. The C backend emits one kernel per op. There is no fusion or memory
-planner yet.
+planner yet. `frugl train` trains the tiny example in the interpreter.
 
 What works:
 
@@ -31,7 +31,12 @@ What works:
   `examples/tiny/tiny.frugl` the same model at toy size.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
   forward op, each checked against central differences), param split for
-  stacked per-layer params, and SGD or AdamW step assembly.
+  stacked per-layer params, and step assembly. A program's own optimizer
+  step is copied for every param. `.fgir` graphs, which have no optimizer,
+  use the built-in SGD or AdamW.
+- `frugl-train`: the training loop in the interpreter. It reads a train
+  block's `.txt` data as one token per character, draws random windows from
+  a seed, and evaluates on the source the `eval` clause names.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies, and a C99 emitter. The generated step
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
@@ -39,8 +44,8 @@ What works:
   interpreter bit for bit on every test graph.
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
-  from a forward graph with `frugl grad`, and compiles a step to C with
-  `frugl build`.
+  from a forward graph with `frugl grad`, compiles a step to C with
+  `frugl build`, and trains a program in the interpreter with `frugl train`.
 
 ## Quickstart
 
@@ -55,6 +60,7 @@ cargo build --release
 ./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
 ./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
 ./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
+./target/release/frugl train examples/tiny/tiny.frugl
 cargo test
 ```
 
@@ -72,6 +78,25 @@ b2 <- [-0.125, 0.9375]
 `examples/mlp_forward.fgir` is the same model with only the forward pass.
 `grad` appends the backward pass and the update and prints the step graph,
 which computes the same gradients and updates as the hand-written version.
+
+`examples/tiny/tiny.frugl` is a 2-layer GPT with 27,008 params that learns
+nursery rhymes one character at a time (30 characters, about 3.6 KB of
+text). `train` runs the 200 steps its train block asks for, with batches of
+8 windows of 16 characters:
+
+```
+step  loss
+   1  3.4188
+  10  3.0799
+...
+ 200  2.4419  val 2.5016
+200 steps in 3.97 s (4.09 s with evaluation), 6446 tokens/s
+```
+
+A uniform guess over 30 characters has a loss of ln 30 = 3.40. The held-out
+rhymes reach 2.50. The time is for f64 in the interpreter on an Apple M4.
+Options set the steps, the seed, another text file, f32 and greedy sampling
+(`--sample N`).
 
 ## The IR in brief
 
