@@ -219,6 +219,28 @@ fn softmax_and_cross_entropy() {
     assert!((l[1] - 2f64.ln()).abs() < 1e-15);
 }
 
+/// Softmax sums add their terms in f64. Added one by one to an f32 sum
+/// near 1, each e^-17 term here would round away and the loss would be 0.
+#[test]
+fn long_softmax_rows_keep_their_small_terms() {
+    let n = 50_000;
+    let src = format!(
+        "input x: f32[1,{n}]\ninput t: i32[1]\n%x = input(x) : f32[1,{n}]\n%t = input(t) : i32[1]\n\
+         %p = softmax(%x) : f32[1,{n}]\n%l = softmax_xent(%x, %t, classes={n}) : f32[1]\n\
+         output p = %p\noutput l = %l\n"
+    );
+    let g = text::parse(&src).unwrap();
+    let mut env = Env::<f32>::new(&g, 0);
+    let mut x = vec![-17.0; n];
+    x[0] = 0.0;
+    env.set(&g, "x", Tensor::from_f64([1, n], &x)).unwrap();
+    env.set(&g, "t", Tensor::from_f64([1], &[0.0])).unwrap();
+    let outs = eval_graph(&g, &mut env).unwrap();
+    let sum = 1.0 + (n - 1) as f64 * (-17.0f32).exp() as f64;
+    assert_eq!(outs[0].data[0], (1.0 / sum) as f32);
+    assert_eq!(outs[1].data[0], (sum as f32).ln());
+}
+
 #[test]
 fn causal_mask_values() {
     let src = "input x: f32[1,3,3]\n%x = input(x) : f32[1,3,3]\n%o = causal_mask(%x, fill=-inf) : f32[1,3,3]\noutput o = %o\n";

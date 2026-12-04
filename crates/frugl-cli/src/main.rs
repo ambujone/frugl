@@ -69,7 +69,10 @@ options for train:
   --budget SIZE                fit the step in SIZE (such as 1.5GiB, or none)
                                instead of the train block's budget
   --load FILE                  resume from a checkpoint: --steps more steps
-                               with the batches continuing from its step
+                               with the batches continuing from its step.
+                               Without it, training starts from the params
+                               in the file of `model M from FILE`, a frugl
+                               checkpoint or an llm.c GPT-2 model file
   --sample N                   generate N tokens at the end, characters
                                for text (default: 100, or 0 for token
                                files without --tokenizer)
@@ -431,8 +434,7 @@ impl<'a> Common<'a> {
             // SAFETY: no other thread is running yet.
             unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
         }
-        let dir = Path::new(path).parent().unwrap_or(Path::new("."));
-        let mut t = frugl_train::Trainer::new(m, dir, self.data)?;
+        let mut t = frugl_train::Trainer::new(m, program_dir(path), self.data)?;
         if let Some(p) = self.tokenizer {
             t.set_tokenizer(frugl_train::Tokenizer::read(p)?)?;
         }
@@ -464,6 +466,11 @@ impl<'a> Common<'a> {
             seed: self.seed,
         }
     }
+}
+
+/// The directory that a program's file names are relative to.
+fn program_dir(path: &str) -> &Path {
+    Path::new(path).parent().unwrap_or(Path::new("."))
 }
 
 fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
@@ -517,11 +524,15 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         t.check_sampling(&s)?;
     }
     let resume = o.checkpoint()?;
-    if let Some(file) = m.train.as_ref().and_then(|t| t.checkpoint.as_ref())
-        && resume.is_none()
-    {
-        eprintln!("note: frugl does not load {file:?} yet, training starts from fresh params");
-    }
+    let from = match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
+        Some(file) if resume.is_none() => {
+            let file = program_dir(path).join(file);
+            let params = t.load_from(&file)?;
+            println!("starting from {}", file.display());
+            Some(params)
+        }
+        _ => None,
+    };
     let engine = if o.c {
         Engine::C(o.c_options())
     } else if f32 {
@@ -533,7 +544,9 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         steps,
         seed: o.seed,
         resume: resume.as_ref(),
+        from: from.as_deref(),
         sample: (every_eval && sample > 0).then_some(&s),
+        ..Default::default()
     };
     let ck = train_with(&t, &engine, &run, warmup, &s)?;
     if let Some(path) = save {

@@ -1,0 +1,18 @@
+// softmax, softmax_xent and its backward op over rows of 50000 logits
+// spread over [-10, 10).
+input u: f32[2,50000]
+input tgt: i32[2]
+input dl: f32[2]
+
+%u = input(u) : f32[2,50000]
+%tg = input(tgt) : i32[2]
+%dl = input(dl) : f32[2]
+%k = const(10.0) : f32[2,50000]
+%lg = mul(%u, %k) : f32[2,50000]
+%p = softmax(%lg) : f32[2,50000] loc("softmax")
+%xe = softmax_xent(%lg, %tg, classes=50000) : f32[2] loc("loss/xent")
+%xeb = softmax_xent_bwd(%lg, %tg, %dl, classes=50000) : f32[2,50000] loc("loss/xent", phase=bwd)
+
+output p = %p
+output xe = %xe
+output xeb = %xeb

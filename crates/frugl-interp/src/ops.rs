@@ -290,8 +290,7 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
                 let t = check_index(t.to_f64(), *classes, "target")?;
                 let row = &row[..*classes];
                 let m = row.iter().fold(-F::INFINITY, |m, &v| m.max(v));
-                let s = row.iter().fold(F::ZERO, |s, &v| s + (v - m).exp());
-                out.push(m + s.ln() - row[t]);
+                out.push(m + sum_exp(row, m).ln() - row[t]);
             }
             Tensor::new(shape, out)
         }
@@ -314,12 +313,14 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
 
 fn softmax_row<F: Float>(row: &mut [F]) {
     let m = row.iter().fold(-F::INFINITY, |m, &v| m.max(v));
-    let mut s = F::ZERO;
+    let s = sum_exp(row, m);
     for v in row.iter_mut() {
-        *v = (*v - m).exp();
-        s = s + *v;
+        *v = (*v - m).exp() / s;
     }
-    for v in row.iter_mut() {
-        *v = *v / s;
-    }
+}
+
+/// `sum(exp(row - m))`, added in order in f64 and rounded once, so that
+/// the many small terms of a long row are not lost.
+fn sum_exp<F: Float>(row: &[F], m: F) -> F {
+    F::from_f64(row.iter().fold(0.0, |s, &v| s + (v - m).exp().to_f64()))
 }

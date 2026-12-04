@@ -132,10 +132,12 @@ impl Trainer {
         o: &RunOptions,
         log: impl FnMut(&crate::Log),
     ) -> Result<Run<f32>, String> {
-        // A resumed run sets every param and state, so it draws none.
-        let mut engine = self.native(c, o.resume.is_none().then_some(o.seed))?;
-        if let Some(ck) = o.resume {
-            let env = self.restore::<f32>(ck)?;
+        // A run that resumes or starts from given params sets every param
+        // and state, so it draws none.
+        let given = o.resume.is_some() || o.from.is_some();
+        let mut engine = self.native(c, (!given).then_some(o.seed))?;
+        if given {
+            let env = self.start_env::<f32>(o)?;
             let tensors = env.params.iter().flatten().chain(&env.states);
             for (i, t) in tensors.enumerate() {
                 engine.step.write(&c.step, i, &t.data)?;
@@ -174,6 +176,27 @@ impl Trainer {
             fwd.write(&c.fwd, i, &t.data)?;
         }
         fwd.decode(self, s)
+    }
+
+    /// The loss and the logits of the compiled forward model on `batch`,
+    /// with the params of `env`, like [`Trainer::forward`] in the
+    /// interpreter.
+    pub fn forward_c(
+        &self,
+        c: &Compiled,
+        env: &Env<f32>,
+        batch: &Batch,
+    ) -> Result<(f64, Vec<f32>), String> {
+        self.check_batch(batch)?;
+        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, None)?;
+        let params = env.params.iter().flatten();
+        for (i, t) in params.take(fwd.persistent_count()).enumerate() {
+            fwd.write(&c.fwd, i, &t.data)?;
+        }
+        let out = fwd.logits()?;
+        let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
+        let loss = fwd.run(&int(&batch.idx), &int(&batch.tgt))?;
+        Ok((loss, fwd.output_data(out).to_vec()))
     }
 
     /// The step model, with params drawn from `seed` or unset without one,
@@ -446,13 +469,17 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Generates text with this forward model of `t` and its params.
-    fn decode(&mut self, t: &Trainer, s: &Sampling) -> Result<String, String> {
-        let out = self
-            .outputs
+    /// The position of the forward model's logits among its outputs.
+    fn logits(&self) -> Result<usize, String> {
+        self.outputs
             .iter()
             .position(|o| o.0 == LOGITS && o.1 == DType::F32)
-            .ok_or_else(|| format!("internal error: the C model has no f32 `{LOGITS}`"))?;
+            .ok_or_else(|| format!("internal error: the C model has no f32 `{LOGITS}`"))
+    }
+
+    /// Generates text with this forward model of `t` and its params.
+    fn decode(&mut self, t: &Trainer, s: &Sampling) -> Result<String, String> {
+        let out = self.logits()?;
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
         t.decode(s, |batch, pos| {
             self.run(&int(&batch.idx), &int(&batch.tgt))?;
