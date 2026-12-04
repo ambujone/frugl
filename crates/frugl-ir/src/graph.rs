@@ -264,6 +264,8 @@ pub enum Op {
     ScatterAdd { axis: usize },
     /// Softmax over the last axis:
     /// `out = exp(x - max(x)) / sum(exp(x - max(x)))`. Float, rank >= 1.
+    /// The sum adds the terms in order in f64 and is rounded once, here and
+    /// in `SoftmaxXent` and `SoftmaxXentBwd`.
     Softmax,
     /// Args `(y, dy)` where `y = softmax(x)`, identical types. Returns the
     /// gradient with respect to `x`: `y * (dy - sum(dy * y, last axis))`.

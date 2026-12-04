@@ -551,7 +551,11 @@ impl<'a> Model<'a> {
                     ReduceOp::Sum => "0.0f",
                     ReduceOp::Max => "-INFINITY",
                 };
-                writeln!(w, "{}float r{} = {init};", ind(base), red.acc.0).unwrap();
+                if red.wide {
+                    writeln!(w, "{}double w{} = 0.0;", ind(base), red.acc.0).unwrap();
+                } else {
+                    writeln!(w, "{}float r{} = {init};", ind(base), red.acc.0).unwrap();
+                }
             }
             let nl = l.outer.len() + pass.inner.len();
             let mut d = base;
@@ -590,6 +594,7 @@ impl<'a> Model<'a> {
             for red in &pass.reductions {
                 let (a, v) = (red.acc.0, red.value.0);
                 match red.op {
+                    ReduceOp::Sum if red.wide => writeln!(w, "{pad}w{a} = w{a} + (double)r{v};"),
                     ReduceOp::Sum => writeln!(w, "{pad}r{a} = r{a} + r{v};"),
                     ReduceOp::Max => writeln!(w, "{pad}r{a} = fmaxf(r{a}, r{v});"),
                 }
@@ -612,6 +617,10 @@ impl<'a> Model<'a> {
                 writeln!(w, "{}}}", ind(d)).unwrap();
             }
             for red in &pass.reductions {
+                if red.wide {
+                    let a = red.acc.0;
+                    writeln!(w, "{}float r{a} = (float)w{a};", ind(base)).unwrap();
+                }
                 if uses[red.acc.index()] == 0 {
                     writeln!(w, "{}(void)r{};", ind(base), red.acc.0).unwrap();
                 }

@@ -126,11 +126,14 @@ pub enum Inst {
 
 /// `acc = op(acc, value)` on every inner iteration, starting from the
 /// identity of `op`. `acc` is an `F32` register available to later passes.
+/// A `wide` sum adds the values to an f64 accumulator and rounds the total
+/// to `acc` once, after the pass.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Reduction {
     pub acc: Reg,
     pub op: ReduceOp,
     pub value: Reg,
+    pub wide: bool,
 }
 
 /// Stores a register, converting it to the buffer's dtype. With `accumulate`

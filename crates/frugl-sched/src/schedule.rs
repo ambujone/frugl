@@ -153,8 +153,22 @@ impl Lb {
     }
 
     fn reduce(&mut self, op: ReduceOp, value: Reg) -> Reg {
+        self.reduction(op, value, false)
+    }
+
+    /// A sum with an f64 accumulator, for the long sums of softmax.
+    fn wide_sum(&mut self, value: Reg) -> Reg {
+        self.reduction(ReduceOp::Sum, value, true)
+    }
+
+    fn reduction(&mut self, op: ReduceOp, value: Reg, wide: bool) -> Reg {
         let acc = self.new_reg(DType::F32);
-        self.cur().reductions.push(Reduction { acc, op, value });
+        self.cur().reductions.push(Reduction {
+            acc,
+            op,
+            value,
+            wide,
+        });
         acc
     }
 
@@ -795,7 +809,7 @@ impl Sched<'_> {
                 let v = lb.load_same(&x, xd);
                 let d = lb.bin(BinaryOp::Sub, v, m);
                 let e = lb.un(UnaryOp::Exp, d);
-                let s = lb.reduce(ReduceOp::Sum, e);
+                let s = lb.wide_sum(e);
                 lb.store(access(out, 0, os.clone()), e, false);
                 lb.pass(vec![n_]);
                 let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
@@ -1042,7 +1056,7 @@ fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
     let x = lb.load_same(&lg, dtype);
     let d = lb.bin(BinaryOp::Sub, x, m);
     let e = lb.un(UnaryOp::Exp, d);
-    let s = lb.reduce(ReduceOp::Sum, e);
+    let s = lb.wide_sum(e);
     (m, s)
 }
 

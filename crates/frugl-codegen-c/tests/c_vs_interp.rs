@@ -474,6 +474,20 @@ fn softmax_xent_with_padding() {
     });
 }
 
+/// Long rows of widely spread logits, whose softmax sums lose their small
+/// terms unless both backends add them in f64.
+#[test]
+fn softmax_xent_long_rows() {
+    check(Case {
+        name: "xent_long",
+        src: include_str!("graphs/xent_long.fgir"),
+        steps: 1,
+        seed: 7,
+        int_bounds: &[("tgt", 50000)],
+        scalars: &[],
+    });
+}
+
 #[test]
 fn gather_and_scatter_add() {
     check(Case {
