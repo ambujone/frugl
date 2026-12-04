@@ -73,6 +73,11 @@ pub struct RunOptions<'a> {
     /// f32, training `n` steps and resuming for `m` trains the same as
     /// `n + m`. Checkpoints hold f32, so an f64 run resumes rounded.
     pub resume: Option<&'a Checkpoint>,
+    /// Start from these params, as [`Trainer::load_from`] reads them, with
+    /// fresh optimizer state at step 0. Not used with `resume`.
+    pub from: Option<&'a [Saved]>,
+    /// Train on this batch at every step instead of on random windows.
+    pub batch: Option<&'a Batch>,
     /// Generate text at every evaluation.
     pub sample: Option<&'a Sampling>,
 }
@@ -238,15 +243,12 @@ impl Trainer {
         })
     }
 
-    /// Trains in the interpreter for `o.steps` steps from params initialized
-    /// with `o.seed` or from a checkpoint, calling `log` after every step.
-    /// Batches are random windows of the training text, drawn from a
+    /// Trains in the interpreter for `o.steps` steps from the params of
+    /// [`Trainer::start_env`], calling `log` after every step. Batches are
+    /// `o.batch` or random windows of the training text, drawn from a
     /// generator seeded with `o.seed`.
     pub fn run<F: Float>(&self, o: &RunOptions, log: impl FnMut(&Log)) -> Result<Run<F>, String> {
-        let mut env = match o.resume {
-            Some(ck) => self.restore(ck)?,
-            None => Env::<F>::new(&self.step, o.seed),
-        };
+        let mut env = self.start_env(o)?;
         self.set_values(&mut env)?;
         let mut engine = Interp {
             t: self,
@@ -254,6 +256,17 @@ impl Trainer {
         };
         let (losses, times) = self.train(&mut engine, o, log)?;
         Ok(Run { losses, env, times })
+    }
+
+    /// The params and optimizer state a run with `o` starts from: those of
+    /// the checkpoint it resumes, the params of `o.from` with fresh
+    /// optimizer state, or values drawn from `o.seed`.
+    pub fn start_env<F: Float>(&self, o: &RunOptions) -> Result<Env<F>, String> {
+        match (o.resume, o.from) {
+            (Some(ck), _) => self.restore(ck),
+            (None, Some(params)) => self.env_from(params, None),
+            (None, None) => Ok(Env::new(&self.step, o.seed)),
+        }
     }
 
     /// Binds the runtime scalars that keep one value for the whole run.
@@ -276,8 +289,14 @@ impl Trainer {
         let mut rng = self.windows(o.seed, done);
         let mut losses = Vec::new();
         let mut times = Vec::new();
+        if let Some(b) = o.batch {
+            self.check_batch(b)?;
+        }
         for k in done + 1..=done + o.steps {
-            let batch = self.next_batch(&mut rng);
+            let batch = match o.batch {
+                Some(b) => b.clone(),
+                None => self.next_batch(&mut rng),
+            };
             let start = Instant::now();
             let loss = engine.step(k, &batch)?;
             times.push(start.elapsed());
@@ -301,6 +320,20 @@ impl Trainer {
             rng.next_u64();
         }
         rng
+    }
+
+    /// Fails unless `b` has the batch shape.
+    fn check_batch(&self, b: &Batch) -> Result<(), String> {
+        let [rows, t] = self.shape;
+        if b.idx.len() != rows * t || b.tgt.len() != rows * t {
+            return Err(format!(
+                "a batch of {rows}x{t} tokens needs {} tokens and targets, got {} and {}",
+                rows * t,
+                b.idx.len(),
+                b.tgt.len()
+            ));
+        }
+        Ok(())
     }
 
     /// The next batch of random windows of the training text.
@@ -353,6 +386,25 @@ impl Trainer {
             inputs: vec![None; self.fwd.inputs.len()],
             scalars: vec![None; self.fwd.scalars.len()],
         }
+    }
+
+    /// The loss and the logits of the forward model on `batch` in the
+    /// interpreter, with the params of `env`, the environment of the
+    /// training step or of the forward graph. The logits are row-major
+    /// `[B, T, classes]`, with the padded classes if the model has them.
+    pub fn forward<F: Float>(&self, env: &Env<F>, batch: &Batch) -> Result<(f64, Vec<F>), String> {
+        self.check_batch(batch)?;
+        let g = &self.fwd;
+        let shape = self.shape.to_vec();
+        let mut fenv = self.forward_env(env);
+        set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
+        set(g, &mut fenv, "tgt", shape, &batch.tgt)?;
+        let mut outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
+        let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
+        Ok((
+            outs[0].data[0].to_f64(),
+            std::mem::take(&mut outs[out].data),
+        ))
     }
 
     /// The character vocabulary, which turns tokens into text. Data from
