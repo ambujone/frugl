@@ -85,8 +85,9 @@ What works:
 - `frugl-front`: the front end for `.frugl` programs. It checks names,
   shapes and dtypes, and lowers a program's loss to a forward graph by
   monomorphising and inlining every call and unrolling static loops.
-  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW, and
-  `examples/tiny/tiny.frugl` the same model at toy size.
+  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW,
+  `examples/tiny/tiny.frugl` the same model at toy size and
+  `examples/tinystories/llama.frugl` a small Llama.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
   forward op, each checked against central differences), param split for
   stacked per-layer params and step assembly. A program's own optimizer
@@ -327,6 +328,25 @@ To turn tokens into text, `train` and `sample` take `--tokenizer` with the
 decodes: it cannot split text into GPT-2 tokens, so these models take no
 `--prompt`. Like llm.c, sampling starts after the end-of-text token 50256,
 which also separates the stories in TinyStories.
+
+`examples/tinystories/llama.frugl` is a small Llama with the sizes of
+`stories.frugl`: RMSNorm, rotary position embeddings (RoPE), a SwiGLU MLP
+and no biases, with 7,644,800 params to the GPT's 7,645,184. Its LM head is
+tied to the token embedding like the GPT's, since the embedding holds 6.4M
+of the params. RoPE needs no new op: `arange(n)` counts from 0 to n-1, and
+`sin` and `cos` of positions times frequencies give the rotation, once per
+step. It reads the same data files. In a short check, both programs trained
+300 steps with the same seed and settings on an M4 with 2 threads, with
+other jobs running. Validation loss on 20 batches:
+
+| step | GPT, `stories.frugl` | Llama, `llama.frugl` |
+|---|---|---|
+| 100 | 5.18 | 4.86 |
+| 200 | 4.08 | 3.68 |
+| 300 | 3.77 | 3.35 |
+
+Both took about 0.75 s per step. This only shows that the Llama learns. It
+has not had a full run.
 
 `examples/gpt2-124m/gpt2.frugl` fine-tunes GPT-2 124M on the TinyStories
 token files that `python dev/data/tinystories.py` writes in llm.c. Copy
