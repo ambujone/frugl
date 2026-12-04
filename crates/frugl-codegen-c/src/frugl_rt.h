@@ -26,6 +26,14 @@
 #define FRUGL_PARALLEL_FOR
 #endif
 
+/* Kernels stay separate functions. Inlining hundreds of them into the step
+ * function makes compilers very slow and does not make the step faster. */
+#if defined(__GNUC__)
+#define FRUGL_KERNEL static __attribute__((noinline))
+#else
+#define FRUGL_KERNEL static
+#endif
+
 #if defined(__APPLE__) && !defined(FRUGL_GEMM_PORTABLE)
 #define FRUGL_GEMM_ACCELERATE 1
 #define ACCELERATE_NEW_LAPACK

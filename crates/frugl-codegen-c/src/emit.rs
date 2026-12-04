@@ -369,7 +369,7 @@ impl<'a> Model<'a> {
             nodes.join(" ")
         )
         .unwrap();
-        writeln!(w, "static void k{i}(uint8_t *A_)\n{{").unwrap();
+        writeln!(w, "FRUGL_KERNEL void k{i}(uint8_t *A_)\n{{").unwrap();
         match &k.body {
             KernelBody::Loop(l) => self.loop_nest(w, l),
             KernelBody::Gemm(g) => self.gemm(w, g),
