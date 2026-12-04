@@ -1,0 +1,22 @@
+// Shapes that exercise the portable GEMM's K blocking (K > 256) and edge
+// tiles (M and N not multiples of the tile), and loops large enough to get
+// a parallel outer loop.
+input a: f32[130,300]
+input b: f32[300,37]
+input bt: f32[37,300]
+
+%a = input(a) : f32[130,300]
+%b = input(b) : f32[300,37]
+%bt = input(bt) : f32[37,300]
+%nn = matmul(%a, %b) : f32[130,37] loc("big/nn")
+%nt = matmul(%a, %bt, tb) : f32[130,37] loc("big/nt")
+%tt = matmul(%b, %a, ta, tb) : f32[37,130] loc("big/tt")
+%e = tanh(%a) : f32[130,300] loc("big/tanh")
+%s = reduce_sum(%e, axes=[1]) : f32[130] loc("big/rowsum")
+%sm = softmax(%nn) : f32[130,37] loc("big/softmax")
+
+output nn = %nn
+output nt = %nt
+output tt = %tt
+output s = %s
+output sm = %sm

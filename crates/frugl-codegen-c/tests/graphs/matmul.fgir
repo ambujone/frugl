@@ -1,0 +1,57 @@
+// matmul with every transpose flag, batched and shared operands, and
+// operands that are views (folded into the GEMM or copied).
+input a: f32[3,4]
+input b: f32[4,5]
+input at: f32[4,3]
+input bt: f32[5,4]
+input ba: f32[2,3,4]
+input bb: f32[2,4,5]
+input v: f32[4]
+input qa: f32[2,2,3,4]
+input qb: f32[2,2,5,4]
+
+%a = input(a) : f32[3,4]
+%b = input(b) : f32[4,5]
+%at = input(at) : f32[4,3]
+%bt = input(bt) : f32[5,4]
+%ba = input(ba) : f32[2,3,4]
+%bb = input(bb) : f32[2,4,5]
+%v = input(v) : f32[4]
+%qa = input(qa) : f32[2,2,3,4]
+%qb = input(qb) : f32[2,2,5,4]
+
+%nn = matmul(%a, %b) : f32[3,5] loc("mm/nn")
+%tn = matmul(%at, %b, ta) : f32[3,5] loc("mm/tn")
+%nt = matmul(%a, %bt, tb) : f32[3,5] loc("mm/nt")
+%tt = matmul(%at, %bt, ta, tb) : f32[3,5] loc("mm/tt")
+%bab = matmul(%ba, %bb) : f32[2,3,5] loc("mm/batched")
+%bas = matmul(%ba, %b) : f32[2,3,5] loc("mm/shared_b")
+%sab = matmul(%a, %bb) : f32[2,3,5] loc("mm/shared_a")
+%ap = permute(%at, perm=[1,0]) : f32[3,4]
+%pv = matmul(%ap, %b) : f32[3,5] loc("mm/permuted_a")
+%bbp = permute(%bb, perm=[0,2,1]) : f32[2,5,4]
+%pb = matmul(%ba, %bbp, tb) : f32[2,3,5] loc("mm/permuted_b")
+%vb = broadcast(%v) : f32[3,4]
+%bc = matmul(%vb, %b) : f32[3,5] loc("mm/broadcast_a")
+%bs = slice(%b, start=[0,1], end=[4,4]) : f32[4,3]
+%sl = matmul(%a, %bs) : f32[3,3] loc("mm/sliced_b")
+%c = const(0.5) : f32[4,2]
+%cm = matmul(%a, %c) : f32[3,2] loc("mm/const_b")
+%q = matmul(%qa, %qb, tb) : f32[2,2,3,5] loc("mm/two_batch_dims")
+%qp = permute(%qa, perm=[1,0,2,3]) : f32[2,2,3,4]
+%qq = matmul(%qp, %qb, tb) : f32[2,2,3,5] loc("mm/permuted_batch")
+
+output nn = %nn
+output tn = %tn
+output nt = %nt
+output tt = %tt
+output bab = %bab
+output bas = %bas
+output sab = %sab
+output pv = %pv
+output pb = %pb
+output bc = %bc
+output sl = %sl
+output cm = %cm
+output q = %q
+output qq = %qq

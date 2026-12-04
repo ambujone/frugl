@@ -1,0 +1,26 @@
+// reduce_sum and reduce_max over leading, middle, trailing and all axes,
+// with and without keep, and over permuted and broadcast views.
+input x: f32[2,3,4]
+input v: f32[4]
+
+%x = input(x) : f32[2,3,4]
+%v = input(v) : f32[4]
+%s0 = reduce_sum(%x, axes=[0]) : f32[3,4]
+%s1 = reduce_sum(%x, axes=[1], keep) : f32[2,1,4]
+%s02 = reduce_sum(%x, axes=[0,2]) : f32[3]
+%all = reduce_sum(%x, axes=[0,1,2]) : f32[] loc("loss")
+%m2 = reduce_max(%x, axes=[2]) : f32[2,3]
+%m01 = reduce_max(%x, axes=[0,1], keep) : f32[1,1,4]
+%xp = permute(%x, perm=[2,0,1]) : f32[4,2,3]
+%sp = reduce_sum(%xp, axes=[1]) : f32[4,3]
+%vb = broadcast(%v) : f32[3,4]
+%sv = reduce_sum(%vb, axes=[0]) : f32[4]
+
+output loss = %all
+output s0 = %s0
+output s1 = %s1
+output s02 = %s02
+output m2 = %m2
+output m01 = %m01
+output sp = %sp
+output sv = %sv

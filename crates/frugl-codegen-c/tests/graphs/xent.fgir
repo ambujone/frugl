@@ -1,0 +1,21 @@
+// softmax_xent and its backward op with vocabulary padding (classes < V).
+input logits: f32[2,3,6]
+input tgt: i32[2,3]
+input dl: f32[2,3]
+
+%lg = input(logits) : f32[2,3,6]
+%tg = input(tgt) : i32[2,3]
+%dl = input(dl) : f32[2,3]
+%xe = softmax_xent(%lg, %tg, classes=5) : f32[2,3] loc("loss/xent")
+%loss = reduce_sum(%xe, axes=[0,1]) : f32[] loc("loss")
+%xeb = softmax_xent_bwd(%lg, %tg, %dl, classes=5) : f32[2,3,6] loc("loss/xent", phase=bwd)
+%xe6 = softmax_xent(%lg, %tg, classes=6) : f32[2,3] loc("loss/xent_full")
+%lt = permute(%lg, perm=[1,0,2]) : f32[3,2,6]
+%tt = permute(%tg, perm=[1,0]) : i32[3,2]
+%xet = softmax_xent(%lt, %tt, classes=5) : f32[3,2] loc("loss/xent_permuted")
+
+output loss = %loss
+output xe = %xe
+output xeb = %xeb
+output xe6 = %xe6
+output xet = %xet

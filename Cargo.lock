@@ -11,6 +11,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "frugl-codegen-c"
+version = "0.0.0"
+dependencies = [
+ "frugl-interp",
+ "frugl-ir",
+ "frugl-sched",
+]
+
+[[package]]
 name = "frugl-interp"
 version = "0.0.0"
 dependencies = [
