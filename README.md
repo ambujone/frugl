@@ -60,10 +60,14 @@ compiler recomputes activations in the backward pass instead of keeping them
 from the forward pass, and picks the plan with the least extra work that
 fits. The recomputed step gives the same losses and params, bit for bit.
 GPT-2 124M at batch 4x64 fits in 1.68 GiB with 5% more FLOPs, and at
-batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. If no
-plan fits, the compiler rejects the program with an itemised report of the
-smallest plan it found. Lower-precision storage, the other way to fit a
-budget, is not done yet.
+batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. A
+program may also allow the activations kept for the backward pass to be
+stored in bf16 or f16. That changes results a little, so the compiler does
+it only where the program allows it and when no plan with as little extra
+work fits. GPT-2 at batch 16x256 then fits in 2.62 GiB, and a 4 GiB budget
+costs 0.18% more work instead of 11%. If no plan fits, the compiler rejects
+the program with an itemised report of the smallest plan it found.
+Storing optimizer state in int8 is not done yet.
 
 ## Status
 
@@ -71,9 +75,10 @@ Pre-alpha. The language front end, the intermediate representation, a
 reference interpreter, reverse-mode autodiff, a C backend and a memory
 planner exist today. The C backend fuses single-use elementwise ops into the
 op that reads them and updates params and optimizer state in place. The
-planner reuses memory and recomputes activations to fit a budget, but does
-not change storage types yet. `frugl train` runs in the interpreter or, with
-`--backend c`, through the generated C.
+planner reuses memory, recomputes activations and, where a program allows
+it, stores activations in bf16 or f16 to fit a budget. It does not store
+optimizer state in lower precision yet. `frugl train` runs in the
+interpreter or, with `--backend c`, through the generated C.
 
 What works:
 
@@ -135,6 +140,22 @@ What works:
   that reads it, so it needs no memory of its own. Tests check that the
   recomputed step gives bit-identical losses and params on the tiny and
   Shakespeare models, in the interpreter and in C with either GEMM.
+- Lower-precision storage, also in `frugl-plan`. With
+  `allow store bf16 for activations;` (or `f16`) in the train block, the
+  planner may store the forward values the backward pass reads in that
+  format instead of f32. Arithmetic stays f32: a store rounds to nearest,
+  ties to even, and a load widens exactly. The generated C converts with
+  plain bit operations. Each value is rounded once, right after the
+  forward pass computes it. Matmuls in the backward pass read an f32 copy
+  that lives only while they run, and other ops read the narrow copy
+  directly. The budget search counts one FLOP per element converted and
+  merges these plans into its list by extra work, with the f32 plan first
+  on a tie, so a step that fits without them keeps every value in f32.
+  Params, gradients and optimizer state stay f32, and `allow` items for
+  them are ignored with a note. Tests check that a lowered step gives the
+  same bits in the interpreter and in C with the portable GEMM, and that
+  the tiny model trained for 200 steps with bf16 activations ends with a
+  loss of 2.250, against 2.247 in f32.
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
   from a forward graph with `frugl grad`, plans its memory with
@@ -223,6 +244,36 @@ activations dominate and recomputation matters more:
 | no recomputation | 8.87 GiB | 0 |
 | cheap ops in every layer | 5.47 GiB | 0.05% |
 | also every op in every layer | 3.08 GiB | 16% |
+| also activations in bf16 | 2.62 GiB | 16% |
+
+The last row needs `allow store bf16 for activations;` in the train block.
+With that line, the planner can trade precision for work as well as for
+memory. At `--budget 4GiB` it recomputes cheap ops in layers 0-10 and
+stores 103 values in bf16, 3.97 GiB with 0.18% more work. The f32 plan
+also recomputes every op in layers 0-7, 3.88 GiB with 10.75% more. Here
+`gpt2_16x256.frugl` is `gpt2.frugl` with `const B = 16;`, `const T = 256;`
+and the `allow` line:
+
+```
+./target/release/frugl plan gpt2_16x256.frugl --budget 4GiB
+...
+recomputed in the backward pass: cheap ops in layers 0-10
+  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+stored in bf16 for the backward pass: 103 values in layers 0-11 and outside the layers
+  1.81 GiB less than in f32, 4.01 GFLOP of conversions per step (+0.13%)
+```
+
+Without the `allow` line, the failure report ends with what bf16 would
+give. At `--budget 3GiB`:
+
+```
+  with `allow store bf16 for activations` it fits: 2.92 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+```
+
+At batch 4x64, bf16 does not lower the 1.68 GiB floor, which the f32
+gradient of `wte` sets, but the planner reaches it with 0.16% more work
+instead of 5%. Going lower needs the 950 MiB of optimizer state in lower
+precision, which is not done yet.
 
 `train` and `build` take `--budget` too and use the planned step, with the
 recomputation the budget needs. `build` with `--no-reuse` gives every buffer
@@ -472,7 +523,8 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
    numbers (done).
 6. The memory planner: liveness, buffer packing, in-place updates,
    recomputation and lower-precision storage under a byte budget (all done
-   but lower-precision storage).
+   but lower-precision optimizer state, activations can be stored in bf16
+   or f16).
 
 ## License
 
