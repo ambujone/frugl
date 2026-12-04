@@ -80,6 +80,18 @@ static inline int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* Float to i8 with Rust `as` semantics, for values stored as i8. */
+static inline int8_t frugl_i8_store(float x)
+{
+    if (x != x)
+        return 0;
+    if (x >= 127.0f)
+        return 127;
+    if (x <= -128.0f)
+        return -128;
+    return (int8_t)x;
+}
+
 /* bf16 and f16 are storage formats. A load widens to f32 exactly, and a
  * store rounds to nearest, ties to even, with portable bit operations. */
 static inline uint32_t frugl_bits(float x)

@@ -777,9 +777,10 @@ fn thread_count_does_not_change_results() {
 /// widens exactly, in C as in the interpreter: on ties, values just past a
 /// tie, the largest finite values, infinities, NaN, signed zeros and
 /// subnormals of f32, bf16 and f16, then random bit patterns. The bf16
-/// copy is also read through a transposed view.
+/// copy is also read through a transposed view. Storing to i8 truncates
+/// and saturates, with NaN stored as 0.
 #[test]
-fn bf16_and_f16_round_trip_exactly() {
+fn bf16_f16_and_i8_round_trip_exactly() {
     const N: usize = 4096;
     let src = format!(
         "input x: f32[{N}]\n\
@@ -791,9 +792,12 @@ fn bf16_and_f16_round_trip_exactly() {
          %yt = cast(%bt) : f32[64,64]\n\
          %h = cast(%x) : f16[{N}]\n\
          %z = cast(%h) : f32[{N}]\n\
+         %c = cast(%x) : i8[{N}]\n\
+         %i = cast(%c) : f32[{N}]\n\
          output y = %y\n\
          output yt = %yt\n\
-         output z = %z\n"
+         output z = %z\n\
+         output i = %i\n"
     );
     let g = text::parse(&src).unwrap();
     g.validate().unwrap();
@@ -802,9 +806,9 @@ fn bf16_and_f16_round_trip_exactly() {
         .buffers
         .iter()
         .map(|b| b.dtype)
-        .filter(|d| matches!(d, DType::BF16 | DType::F16))
+        .filter(|d| matches!(d, DType::BF16 | DType::F16 | DType::I8))
         .collect();
-    assert_eq!(narrow, [DType::BF16, DType::F16]);
+    assert_eq!(narrow, [DType::BF16, DType::F16, DType::I8]);
     if !have_cc() {
         eprintln!("round trip: skipped, no `cc` found");
         return;
@@ -845,6 +849,11 @@ fn bf16_and_f16_round_trip_exactly() {
         0x33C0_0000, // 1.5 * 2^-24, a tie that rounds up to 2^-23
         0x3500_0000, // 2^-21, a multiple of 2^-24
         0x3501_0000, // between two f16 subnormals
+        0xC02C_CCCD, // -2.7
+        0x42FE_0000, // 127
+        0x4300_0000, // 128, past the largest i8
+        0xC300_0000, // -128, the smallest i8
+        0xC301_0000, // -129
     ];
     let mut rng = Rng(0xB16);
     while bits.len() < N {
@@ -892,8 +901,9 @@ fn bf16_and_f16_round_trip_exactly() {
         }
     }
     // The values the C step stored, against rounding done by hand.
-    let y = &got[got.len() - 3];
-    let z = &got[got.len() - 1];
+    let y = &got[got.len() - 4];
+    let z = &got[got.len() - 2];
+    let i = &got[got.len() - 1];
     let at = |v: &Vec<f64>, b: u32| v[bits.iter().position(|&x| x == b).unwrap()] as f32;
     assert_eq!(at(y, 0x3F80_8000), 1.0);
     assert_eq!(at(y, 0x3F81_8000).to_bits(), 0x3F82_0000);
@@ -912,5 +922,12 @@ fn bf16_and_f16_round_trip_exactly() {
     assert_eq!(at(z, 0x3300_0001), 2f32.powi(-24));
     assert_eq!(at(z, 0x33C0_0000), 2f32.powi(-23));
     assert!(at(z, 0x7FC0_0000).is_nan());
+    assert_eq!(at(i, 0xC02C_CCCD), -2.0);
+    assert_eq!(at(i, 0x42FE_0000), 127.0);
+    assert_eq!(at(i, 0x4300_0000), 127.0);
+    assert_eq!(at(i, 0xC300_0000), -128.0);
+    assert_eq!(at(i, 0xC301_0000), -128.0);
+    assert_eq!(at(i, 0x7F80_0000), 127.0);
+    assert_eq!(at(i, 0x7FC0_0000), 0.0);
     std::fs::remove_dir_all(&dir).unwrap();
 }

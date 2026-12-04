@@ -32,7 +32,7 @@ fn storage_ty(d: DType) -> &'static str {
         DType::I32 => "int32_t",
         DType::Bool => "uint8_t",
         DType::BF16 | DType::F16 => "uint16_t",
-        DType::I8 => unreachable!("the scheduler rejects {d} storage"),
+        DType::I8 => "int8_t",
     }
 }
 
@@ -68,6 +68,7 @@ fn literal(v: f64, d: DType) -> String {
             i32::MIN => "INT32_MIN".into(),
             i => i.to_string(),
         },
+        DType::I8 => (f as i8).to_string(),
         DType::Bool => if f != 0.0 { "1" } else { "0" }.into(),
         _ => unreachable!("the scheduler rejects {d} storage"),
     }
@@ -600,6 +601,7 @@ impl<'a> Model<'a> {
                             DType::Bool => format!("(int){at}"),
                             DType::BF16 => format!("frugl_bf16_load({at})"),
                             DType::F16 => format!("frugl_f16_load({at})"),
+                            DType::I8 => format!("(float){at}"),
                             _ => at,
                         }
                     }
@@ -630,6 +632,7 @@ impl<'a> Model<'a> {
                     DType::Bool => format!("(uint8_t)r{}", st.value.0),
                     DType::BF16 => format!("frugl_bf16_store(r{})", st.value.0),
                     DType::F16 => format!("frugl_f16_store(r{})", st.value.0),
+                    DType::I8 => format!("frugl_i8_store(r{})", st.value.0),
                     _ => format!("r{}", st.value.0),
                 };
                 if st.accumulate {
@@ -769,6 +772,7 @@ impl<'a> Model<'a> {
                     fill(&match buf.dtype {
                         DType::F32 => format!("(float)({v})"),
                         DType::I32 => format!("frugl_f2i((float)({v}))"),
+                        DType::I8 => format!("frugl_i8_store((float)({v}))"),
                         _ => format!("(float)({v}) != 0.0f"),
                     })
                 }

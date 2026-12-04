@@ -149,3 +149,24 @@ fn bf16_is_only_stored() {
     assert_eq!(p.kernels.len(), 2);
     assert!(p.buffers.iter().any(|b| b.dtype == DType::BF16));
 }
+
+/// Optimizer state may be stored as i8, as int8 optimizer state stores its
+/// codes, but params and inputs may not.
+#[test]
+fn i8_is_only_stored_in_state() {
+    let state = "param p: f32[2] = zeros\nstate s: i8[2] = zeros for p\ninput x: f32[2]\n\
+                 %x = input(x) : f32[2]\n%s = state(s) : i8[2]\n%f = cast(%s) : f32[2]\n\
+                 %y = add(%f, %x) : f32[2]\n%c = cast(%y) : i8[2]\n\
+                 output y = %f\nupdate s = %c\n";
+    let p = schedule(&text::parse(state).unwrap()).unwrap();
+    let i8s: Vec<BufKind> = p
+        .buffers
+        .iter()
+        .filter(|b| b.dtype == DType::I8)
+        .map(|b| b.kind)
+        .collect();
+    assert_eq!(i8s, [BufKind::State, BufKind::Temp]);
+    let input = "input x: i8[2]\n%x = input(x) : i8[2]\n%y = cast(%x) : f32[2]\noutput y = %y\n";
+    let e = schedule(&text::parse(input).unwrap()).unwrap_err();
+    assert!(e.0.contains("i8 storage is not supported"), "{e}");
+}
