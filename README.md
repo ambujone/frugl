@@ -3,7 +3,7 @@
 frugl is a small language and compiler for training tiny GPT models on a CPU.
 You write the model, the loss and the optimizer in about 80 lines. The
 compiler derives the backward pass, plans every byte of memory the training
-step needs and emits one plain C99 file. It is about 13,500 lines of Rust with
+step needs and emits one plain C99 file. It is about 16,000 lines of Rust with
 no third-party crates.
 
 On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
