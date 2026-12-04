@@ -2,15 +2,23 @@
 //!
 //! The pass is source to source: [`vjp`] and [`grad`] append the backward
 //! pass to the graph as ordinary nodes, so later passes see one joint graph.
+//! [`build_step`] turns a forward graph into a training step graph: param
+//! split ([`split_params`]), the gradient of the loss with respect to every
+//! parameter, and one optimizer update per parameter.
 //!
 //! Every node the pass adds carries an [`Origin`](frugl_ir::Origin) with
-//! [`Phase::Backward`](frugl_ir::Phase) and a scope derived from the
-//! forward node it belongs to, for example `fwd/l0/mlp` becomes `bwd/l0/mlp`.
+//! [`Phase::Backward`](frugl_ir::Phase) (or `Phase::Update` for optimizer
+//! nodes) and a scope derived from the forward node it belongs to, for
+//! example `fwd/l0/mlp` becomes `bwd/l0/mlp`.
 
 mod emit;
+mod optim;
 mod rules;
+mod split;
 mod sweep;
 
+pub use optim::{Optimizer, Step, build_step};
+pub use split::split_params;
 pub use sweep::{grad, vjp};
 
 use frugl_ir::NodeId;

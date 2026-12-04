@@ -1,0 +1,37 @@
+// The two-layer MLP of mlp.fgir with only the forward pass and the loss.
+// `frugl grad` derives the backward pass and the optimizer update.
+//
+// Run: frugl grad examples/mlp_forward.fgir --opt sgd
+
+param w1: f32[4,3] = [1, 0, 0, 0, 1, 0, 1, 1, 1, -1, 0, 1]
+param b1: f32[4] = [0.25, -1, 0.5, 0]
+param w2: f32[2,4] = [1, -1, 2, 0, 0.5, 0, 0, 1]
+param b2: f32[2] = [0, 1]
+input x: f32[2,3]
+input y: f32[2,2]
+
+// pred = relu(x @ w1.T + b1) @ w2.T + b2
+%x = input(x) : f32[2,3]
+%w1 = param(w1) : f32[4,3]
+%b1 = param(b1) : f32[4]
+%w2 = param(w2) : f32[2,4]
+%b2 = param(b2) : f32[2]
+%xw1 = matmul(%x, %w1, tb) : f32[2,4] loc("fwd/fc1")
+%b1b = broadcast(%b1) : f32[2,4] loc("fwd/fc1")
+%z1 = add(%xw1, %b1b) : f32[2,4] loc("fwd/fc1")
+%zero = const(0.0) : f32[2,4]
+%h = max(%z1, %zero) : f32[2,4] loc("fwd/relu")
+%hw2 = matmul(%h, %w2, tb) : f32[2,2] loc("fwd/fc2")
+%b2b = broadcast(%b2) : f32[2,2] loc("fwd/fc2")
+%pred = add(%hw2, %b2b) : f32[2,2] loc("fwd/fc2")
+
+// loss = mean((pred - y)^2)
+%y = input(y) : f32[2,2]
+%d = sub(%pred, %y) : f32[2,2] loc("fwd/loss")
+%sq = mul(%d, %d) : f32[2,2] loc("fwd/loss")
+%sum = reduce_sum(%sq, axes=[0,1]) : f32[] loc("fwd/loss")
+%inv_n = const(0.25) : f32[]
+%loss = mul(%sum, %inv_n) : f32[] loc("fwd/loss")
+
+output loss = %loss
+output pred = %pred
