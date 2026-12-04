@@ -523,8 +523,7 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
    numbers (done).
 6. The memory planner: liveness, buffer packing, in-place updates,
    recomputation and lower-precision storage under a byte budget (all done
-   but lower-precision optimizer state, activations can be stored in bf16
-   or f16).
+   but storing optimizer state in lower precision).
 
 ## License
 
