@@ -484,12 +484,23 @@ impl<'a> Model<'a> {
                 indexed |= st.access.index.is_some();
             }
         }
+        // A kernel may write a buffer over the memory of one it reads, so
+        // those pointers may alias.
+        let range = |b: BufferId| (self.addr(b), self.addr(b) + self.p.buffer(b).bytes());
+        let shares = |b: BufferId| {
+            let (lo, hi) = range(b);
+            bufs.keys().any(|&o| {
+                let (olo, ohi) = range(o);
+                o != b && lo < ohi && olo < hi
+            })
+        };
         for (&b, &written) in &bufs {
             let ty = storage_ty(self.p.buffer(b).dtype);
             let q = if written { "" } else { "const " };
+            let r = if shares(b) { "" } else { "restrict " };
             writeln!(
                 w,
-                "    {q}{ty} *restrict {b} = ({q}{ty} *)(A_ + {});",
+                "    {q}{ty} *{r}{b} = ({q}{ty} *)(A_ + {});",
                 self.addr(b)
             )
             .unwrap();

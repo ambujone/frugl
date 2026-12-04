@@ -22,8 +22,11 @@ impl std::error::Error for VerifyError {}
 ///   and all others in the transient arena.
 /// - every offset is a multiple of [`ALIGN`] and every buffer fits in its
 ///   arena.
-/// - no two buffers that are live at the same time share a byte. Persistent
-///   buffers are live for the whole step.
+/// - no two buffers that are live at the same time share a byte, except a
+///   buffer that takes over another's memory (see
+///   [`Liveness::takes`](crate::Liveness)) at the same offset, from the
+///   kernel where the other dies. Persistent buffers are live for the
+///   whole step.
 /// - no kernel reads a computed buffer before some kernel has written it,
 ///   since with reuse its bytes may belong to another value.
 ///
@@ -88,7 +91,13 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
         let mut active: Vec<(usize, usize, Interval, usize)> = Vec::new();
         for x in items {
             active.retain(|a| a.1 > x.0);
-            if let Some(a) = active.iter().find(|a| a.2.overlaps(x.2)) {
+            let shared = |a: &(usize, usize, Interval, usize)| {
+                let takes = |b: usize, o: usize| live.takes[b] == Some(BufferId(o as u32));
+                a.0 == x.0
+                    && ((takes(x.3, a.3) && a.2.last == x.2.first)
+                        || (takes(a.3, x.3) && x.2.last == a.2.first))
+            };
+            if let Some(a) = active.iter().find(|a| a.2.overlaps(x.2) && !shared(a)) {
                 return err(format!(
                     "{} at [{}, {}) {} overlaps {} at [{}, {}) {}",
                     name(a.3),
