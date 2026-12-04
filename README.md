@@ -61,9 +61,8 @@ What works:
 - `frugl-front`: the front end for `.frugl` programs. It checks names,
   shapes and dtypes, and lowers a program's loss to a forward graph by
   monomorphising and inlining every call and unrolling static loops.
-  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW (for `check`
-  and `plan` only: training it needs token files, which frugl cannot read
-  yet), and `examples/tiny/tiny.frugl` the same model at toy size.
+  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW, and
+  `examples/tiny/tiny.frugl` the same model at toy size.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
   forward op, each checked against central differences), param split for
   stacked per-layer params and step assembly. A program's own optimizer
@@ -71,10 +70,11 @@ What works:
   use the built-in SGD or AdamW.
 - `frugl-train`: the training loop, in the interpreter or through the
   generated C step loaded as a shared library. It reads a train
-  block's `.txt` data as one token per character, draws random windows from
-  a seed and evaluates on the source the `eval` clause names. It saves and
-  resumes checkpoints, and generates text from a prompt with a temperature
-  and a seed in either backend.
+  block's `.txt` data as one token per character and its `.bin` data as
+  GPT-2 tokens in llm.c's format, draws random windows from a seed and
+  evaluates on the source the `eval` clause names. It saves and resumes
+  checkpoints, and generates text from a prompt with a temperature and a
+  seed in either backend for models trained on text.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
@@ -212,6 +212,20 @@ KING RICHARD III:
 The first; but not if with live a kisses pronasomes,
 ...
 ```
+
+Data files ending in `.bin` hold GPT-2 tokens in the format of llm.c's
+`dev/data` scripts: a header of 256 little-endian int32 values (the magic
+number 20240520, the version 1 and the number of tokens), then the tokens as
+uint16. Every token must be below the `classes` of the loss. frugl reads a
+whole file into memory at 4 bytes per token. It has no tokenizer, so `train`
+prints no sample for token data and `sample` refuses such models.
+
+`examples/gpt2-124m/gpt2.frugl` trains on the TinyStories token files that
+`python dev/data/tinystories.py` writes in llm.c. Copy
+`TinyStories_train.bin` and `TinyStories_val.bin` next to the program and
+run it with `--backend c`. The training file has 926M tokens, which frugl
+holds in about 3.7 GB of memory. Training starts from fresh params: frugl
+does not load the `from "gpt2_124M.bin"` checkpoint yet.
 
 ## The IR in brief
 

@@ -17,12 +17,12 @@
 //!
 //! `step` is the number of steps trained. `vocab` gives the number of
 //! characters, then each character as a decimal Unicode code point, in
-//! token order. Each `param` and `state` line gives a tensor's name, its
-//! dtype (always `f32`) and its shape, which is empty for a scalar. The
-//! params are the program's root params and the states its optimizer state,
-//! in the order of the training step. Right after the `end` line come the
-//! values of every tensor in header order, each row-major, as raw
-//! little-endian f32.
+//! token order. A model trained on token files has no `vocab` line. Each
+//! `param` and `state` line gives a tensor's name, its dtype (always `f32`)
+//! and its shape, which is empty for a scalar. The params are the program's
+//! root params and the states its optimizer state, in the order of the
+//! training step. Right after the `end` line come the values of every
+//! tensor in header order, each row-major, as raw little-endian f32.
 
 use crate::{Trainer, Vocab};
 use frugl_interp::{Env, Float, Tensor};
@@ -35,7 +35,8 @@ use std::path::Path;
 pub struct Checkpoint {
     /// The number of steps trained.
     pub step: u64,
-    pub vocab: Vocab,
+    /// The characters of the text data, or `None` for token files.
+    pub vocab: Option<Vocab>,
     pub params: Vec<Saved>,
     pub states: Vec<Saved>,
 }
@@ -52,11 +53,14 @@ const MAGIC: &str = "frugl checkpoint 1";
 
 impl Checkpoint {
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        let mut out = format!("{MAGIC}\nstep {}\nvocab {}", self.step, self.vocab.len());
-        for c in &self.vocab.chars {
-            out += &format!(" {}", *c as u32);
+        let mut out = format!("{MAGIC}\nstep {}\n", self.step);
+        if let Some(v) = &self.vocab {
+            out += &format!("vocab {}", v.len());
+            for c in &v.chars {
+                out += &format!(" {}", *c as u32);
+            }
+            out.push('\n');
         }
-        out.push('\n');
         let kinds = [("param", &self.params), ("state", &self.states)];
         for (kind, list) in kinds {
             for s in list {
@@ -96,7 +100,7 @@ impl Checkpoint {
         let num = |s: &str| s.parse::<u64>().map_err(|_| format!("bad number `{s}`"));
         let mut ck = Checkpoint {
             step: 0,
-            vocab: Vocab { chars: Vec::new() },
+            vocab: None,
             params: Vec::new(),
             states: Vec::new(),
         };
@@ -109,11 +113,14 @@ impl Checkpoint {
                     if num(n)? != chars.len() as u64 {
                         return Err("the vocabulary has the wrong length".into());
                     }
-                    for c in chars {
-                        let c = char::from_u32(num(c)? as u32)
-                            .ok_or_else(|| format!("bad character {c}"))?;
-                        ck.vocab.chars.push(c);
-                    }
+                    let chars = chars
+                        .iter()
+                        .map(|c| {
+                            char::from_u32(num(c)? as u32)
+                                .ok_or_else(|| format!("bad character {c}"))
+                        })
+                        .collect::<Result<_, _>>()?;
+                    ck.vocab = Some(Vocab { chars });
                 }
                 [kind @ ("param" | "state"), name, "f32", ref dims @ ..] => {
                     let shape = dims
@@ -188,11 +195,16 @@ impl Trainer {
     /// the same shape, and `ck` must hold nothing else.
     pub fn restore<F: Float>(&self, ck: &Checkpoint) -> Result<Env<F>, String> {
         if ck.vocab != self.vocab {
+            let data = |v: &Option<Vocab>| {
+                v.as_ref().map_or("token files".into(), |v| {
+                    format!("text of {} distinct characters", v.len())
+                })
+            };
             return Err(format!(
-                "the checkpoint has a vocabulary of {} characters, the data {}: \
+                "the checkpoint was trained on {}, the data is {}: \
                  train and sample on the same data",
-                ck.vocab.len(),
-                self.vocab.len()
+                data(&ck.vocab),
+                data(&self.vocab)
             ));
         }
         let g = &self.step;

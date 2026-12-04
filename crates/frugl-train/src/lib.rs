@@ -4,14 +4,15 @@
 //! [`Trainer::new`] builds the training step from a compiled [`Module`]: the
 //! forward graph, its gradients and the program's own optimizer step for
 //! every parameter. It reads the `train` block's data sources as text, one
-//! token per character. [`Trainer::run`] then trains for a number of steps
-//! on random windows of the first source, and evaluates on the source named
-//! in the `eval` clause. [`Trainer::build_c`] and [`Trainer::run_c`] run
-//! the same loop with the step compiled to C. A run can start from a
-//! [`Checkpoint`] and its result can be saved as one. [`Trainer::sample`]
-//! and [`Trainer::sample_c`] generate text with the trained params.
-//! [`Session`] trains in the interpreter one step at a time, for callers
-//! that cannot block for a whole run, such as a web page.
+//! token per character, or as llm.c token files. [`Trainer::run`] then
+//! trains for a number of steps on random windows of the first source, and
+//! evaluates on the source named in the `eval` clause. [`Trainer::build_c`]
+//! and [`Trainer::run_c`] run the same loop with the step compiled to C. A
+//! run can start from a [`Checkpoint`] and its result can be saved as one.
+//! [`Trainer::sample`] and [`Trainer::sample_c`] generate text with the
+//! trained params when the data is text. [`Session`] trains in the
+//! interpreter one step at a time, for callers that cannot block for a
+//! whole run, such as a web page.
 
 mod checkpoint;
 mod data;
@@ -19,7 +20,7 @@ mod native;
 mod sample;
 
 pub use checkpoint::{Checkpoint, Saved};
-pub use data::{Batch, Rng, Vocab, batch, read_text};
+pub use data::{Batch, Data, Rng, Vocab, batch, read_data};
 pub use native::{COptions, Compiled, default_cache};
 pub use sample::Sampling;
 
@@ -37,7 +38,8 @@ pub struct Trainer {
     pub fwd: Graph,
     /// The training step: forward, backward and update.
     pub step: Graph,
-    pub vocab: Vocab,
+    /// The characters of text data, or `None` for token files.
+    pub vocab: Option<Vocab>,
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
     /// Name and tokens of each data source, the training source first.
@@ -103,7 +105,7 @@ impl Trainer {
                 Some(p) if k == 0 => p.to_path_buf(),
                 _ => dir.join(file),
             };
-            Ok((path.display().to_string(), read_text(&path)?))
+            Ok((path.display().to_string(), read_data(&path)?))
         })
     }
 
@@ -118,15 +120,15 @@ impl Trainer {
             ));
         }
         Trainer::build(module, |k, file| {
-            Ok((file.to_string(), texts[k].to_string()))
+            Ok((file.to_string(), Data::Text(texts[k].to_string())))
         })
     }
 
     /// Prepares `module` for training. `read` gives a label for errors and
-    /// the text of the `k`th data source, named `file` in the program.
+    /// the data of the `k`th data source, named `file` in the program.
     fn build(
         module: &Module,
-        mut read: impl FnMut(usize, &str) -> Result<(String, String), String>,
+        mut read: impl FnMut(usize, &str) -> Result<(String, Data), String>,
     ) -> Result<Trainer, String> {
         let train = module
             .train
@@ -172,24 +174,46 @@ impl Trainer {
             node: logits,
         });
 
-        let mut texts = Vec::new();
+        let mut data = Vec::new();
         for (k, (name, file)) in train.data.iter().enumerate() {
-            let (label, text) = read(k, file)?;
-            texts.push((name.clone(), label, text));
+            let (label, d) = read(k, file)?;
+            data.push((name.clone(), label, d));
         }
-        let vocab = Vocab::new(texts.iter().map(|x| x.2.as_str()));
-        if vocab.len() > classes {
+        let texts: Vec<&str> = data
+            .iter()
+            .filter_map(|x| match &x.2 {
+                Data::Text(text) => Some(text.as_str()),
+                Data::Tokens(_) => None,
+            })
+            .collect();
+        let vocab = match texts.len() {
+            0 => None,
+            n if n == data.len() => Some(Vocab::new(texts)),
+            _ => return Err("the data sources mix .txt text and .bin token files".into()),
+        };
+        if let Some(v) = &vocab
+            && v.len() > classes
+        {
             return Err(format!(
                 "the data has {} distinct characters, but the loss has {classes} classes",
-                vocab.len()
+                v.len()
             ));
         }
         let mut sources = Vec::new();
-        for (name, label, text) in texts {
-            let tokens = vocab.encode(&text).unwrap();
+        for (name, label, d) in data {
+            let (tokens, what) = match d {
+                Data::Text(text) => (vocab.as_ref().unwrap().encode(&text).unwrap(), "characters"),
+                Data::Tokens(tokens) => (tokens, "tokens"),
+            };
+            if let Some(i) = tokens.iter().position(|&k| k as usize >= classes) {
+                return Err(format!(
+                    "{label}: token {} at position {i}, but the loss has {classes} classes",
+                    tokens[i]
+                ));
+            }
             if tokens.len() <= bt {
                 return Err(format!(
-                    "{label}: {} characters, need more than T = {bt}",
+                    "{label}: {} {what}, need more than T = {bt}",
                     tokens.len()
                 ));
             }
@@ -323,6 +347,16 @@ impl Trainer {
             inputs: vec![None; self.fwd.inputs.len()],
             scalars: vec![None; self.fwd.scalars.len()],
         }
+    }
+
+    /// The character vocabulary, which turns tokens into text. Data from
+    /// token files has none.
+    pub fn chars(&self) -> Result<&Vocab, String> {
+        self.vocab.as_ref().ok_or_else(|| {
+            "cannot generate text: the model trains on .bin token files, \
+             and frugl has no tokenizer to turn their tokens into text"
+                .into()
+        })
     }
 
     /// Generates text in the interpreter with the trained params of `env`,

@@ -26,11 +26,11 @@ impl Trainer {
         s: &Sampling,
         mut logits: impl FnMut(&Batch, usize) -> Result<Vec<f64>, String>,
     ) -> Result<String, String> {
+        let vocab = self.chars()?;
         if !(s.temperature >= 0.0 && s.temperature.is_finite()) {
             return Err(format!("bad temperature {}", s.temperature));
         }
-        let mut tokens = self
-            .vocab
+        let mut tokens = vocab
             .encode(&s.prompt)
             .map_err(|c| format!("the prompt has {c:?}, which is not in the vocabulary"))?;
         if tokens.is_empty() {
@@ -49,9 +49,9 @@ impl Trainer {
                 *d = k as f64;
             }
             let row = logits(&batch, ctx.len() - 1)?;
-            tokens.push(pick(&row[..self.vocab.len()], s.temperature, &mut rng) as u32);
+            tokens.push(pick(&row[..vocab.len()], s.temperature, &mut rng) as u32);
         }
-        Ok(self.vocab.decode(&tokens[start..]))
+        Ok(vocab.decode(&tokens[start..]))
     }
 }
 

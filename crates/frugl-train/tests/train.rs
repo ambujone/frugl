@@ -35,7 +35,7 @@ const MARGIN: f64 = 0.5;
 #[test]
 fn loss_falls_well_below_a_uniform_guess() {
     let t = small();
-    assert_eq!(t.vocab.len(), 30);
+    assert_eq!(t.vocab.as_ref().unwrap().len(), 30);
     assert_eq!(t.shape, [4, 8]);
     let mut vals = Vec::new();
     let run = t
@@ -80,12 +80,12 @@ fn the_same_seed_gives_the_same_losses() {
 }
 
 #[test]
-fn only_text_data_is_read() {
+fn unknown_data_files_are_rejected() {
     let m = frugl_front::compile(TINY).unwrap();
-    let e = Trainer::new(&m, &dir(), Some(Path::new("tokens.bin")))
+    let e = Trainer::new(&m, &dir(), Some(Path::new("tokens.dat")))
         .err()
         .unwrap();
-    assert!(e.contains("only .txt files"), "{e}");
+    assert!(e.contains("unknown data file"), "{e}");
 }
 
 fn have_cc() -> bool {
@@ -264,9 +264,12 @@ fn bad_checkpoints_are_rejected() {
     assert!(e.contains("has no state"), "{e}");
 
     let mut wrong = ck;
-    wrong.vocab.chars.pop();
+    wrong.vocab.as_mut().unwrap().chars.pop();
     let e = t.restore::<f32>(&wrong).err().unwrap();
-    assert!(e.contains("vocabulary"), "{e}");
+    assert!(
+        e.contains("trained on text of 29 distinct characters"),
+        "{e}"
+    );
 }
 
 /// Training 30 steps, saving and resuming for 20 more gives exactly the

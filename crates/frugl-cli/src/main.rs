@@ -31,7 +31,7 @@ usage:
                                with planned memory and in-place updates
                                unless --no-reuse
   frugl train FILE.frugl [options]
-                               train a program on its text data in the
+                               train a program on its data in the
                                interpreter or with the generated C step,
                                print the loss and a sample
   frugl sample FILE.frugl --load FILE [options]
@@ -48,8 +48,8 @@ options for train:
   --steps N                    number of steps (default: the train block's)
   --seed N                     seed for initializers, batches and sampling
                                (default: 0)
-  --data FILE                  train on this text file instead of the first
-                               data source
+  --data FILE                  train on this file instead of the first data
+                               source: .txt text or .bin llm.c tokens
   --f32                        evaluate in f32 (default: f64)
   --backend interp|c           run the step in the interpreter (default) or
                                compile it to C with `cc` and run that (f32).
@@ -66,7 +66,7 @@ options for train:
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step
   --sample N                   generate N characters at the end
-                               (default: 100, 0 for none)
+                               (default: 100, or 0 for token files)
   --sample-every-eval          also generate them at every evaluation
   --prompt TEXT                the text to continue (default: the first
                                character of the training text)
@@ -412,9 +412,11 @@ impl<'a> Common<'a> {
     /// text as the default prompt.
     fn sampling(&self, t: &frugl_train::Trainer, tokens: usize) -> frugl_train::Sampling {
         frugl_train::Sampling {
-            prompt: self
-                .prompt
-                .map_or_else(|| t.vocab.decode(&t.sources[0].1[..1]), String::from),
+            prompt: match (self.prompt, &t.vocab) {
+                (Some(p), _) => p.to_string(),
+                (None, Some(v)) => v.decode(&t.sources[0].1[..1]),
+                (None, None) => String::new(),
+            },
             tokens,
             temperature: self.temperature,
             seed: self.seed,
@@ -430,7 +432,7 @@ fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
 fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
-    let (mut warmup, mut sample, mut every_eval, mut save) = (0, 100, false, None);
+    let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut f32, mut f64) = (false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -440,7 +442,7 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--steps" => steps = Some(num("--steps", rest.next())?),
             "--warmup" => warmup = num("--warmup", rest.next())?,
-            "--sample" => sample = num("--sample", rest.next())? as usize,
+            "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
             "--f32" => (f32, f64) = (true, false),
@@ -453,6 +455,10 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let t = o.trainer(path, m)?;
+    let sample = sample.unwrap_or(if t.vocab.is_some() { 100 } else { 0 });
+    if sample > 0 {
+        t.chars()?;
+    }
     let resume = o.checkpoint()?;
     let engine = if o.c {
         Engine::C(o.c_options())
@@ -493,9 +499,11 @@ fn train_with(
 ) -> Result<frugl_train::Checkpoint, String> {
     let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
     let [b, bt] = t.shape;
+    let data = t.vocab.as_ref().map_or("token files".into(), |v| {
+        format!("{} characters in the vocabulary", v.len())
+    });
     println!(
-        "{elems} params, {} characters in the vocabulary, {} training tokens, batch {b}x{bt}",
-        t.vocab.len(),
+        "{elems} params, {data}, {} training tokens, batch {b}x{bt}",
         t.sources[0].1.len()
     );
     let done = o.resume.map_or(0, |ck| ck.step);
@@ -596,6 +604,7 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     let ck = o.checkpoint()?.ok_or("sample needs --load FILE")?;
     let t = o.trainer(path, m)?;
+    t.chars()?;
     let s = o.sampling(&t, tokens);
     let env = t.restore::<f32>(&ck)?;
     let text = if o.c {

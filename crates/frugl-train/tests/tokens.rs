@@ -1,0 +1,185 @@
+//! Training on token files in llm.c's format, written by the tests.
+
+use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Trainer, Vocab};
+use std::path::{Path, PathBuf};
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+
+/// A fresh directory for one test.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frugl-tokens-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A token file with the given header words and tokens.
+fn write_tokens(path: &Path, header: [i32; 3], tokens: &[u16]) {
+    let mut words = [0i32; 256];
+    words[..3].copy_from_slice(&header);
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    bytes.extend(tokens.iter().flat_map(|t| t.to_le_bytes()));
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A valid GPT-2 token file.
+fn gpt2_tokens(path: &Path, tokens: &[u16]) {
+    write_tokens(path, [20240520, 1, tokens.len() as i32], tokens);
+}
+
+/// `n` tokens below 30 in which each token gives the next.
+fn pattern(n: usize) -> Vec<u16> {
+    (0..n).map(|i| (i * 7 % 30) as u16).collect()
+}
+
+/// The tiny example made small, reading `train.bin` and `val.bin`.
+fn program() -> frugl_front::Module {
+    let mut src = TINY.to_string();
+    for (from, to) in [
+        ("const C = 32;", "const C = 16;"),
+        ("const L = 2; ", "const L = 1; "),
+        ("const B = 8; ", "const B = 4; "),
+        ("const T = 16;", "const T = 8;"),
+        ("\"rhymes.txt\"", "\"train.bin\""),
+        ("\"rhymes_val.txt\"", "\"val.bin\""),
+    ] {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)))
+}
+
+/// A directory with a training and a validation token file.
+fn data(name: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    gpt2_tokens(&dir.join("train.bin"), &pattern(2000));
+    gpt2_tokens(&dir.join("val.bin"), &pattern(300));
+    dir
+}
+
+#[test]
+fn trains_and_evaluates_on_token_files() {
+    let dir = data("train");
+    let t = Trainer::new(&program(), &dir, None).unwrap();
+    assert_eq!(t.vocab, None);
+    assert_eq!(
+        t.sources[0].1,
+        pattern(2000).iter().map(|&k| k as u32).collect::<Vec<_>>()
+    );
+    let mut vals = Vec::new();
+    let run = t
+        .run::<f32>(&RunOptions::new(100, 0), |l| vals.extend(l.val))
+        .unwrap();
+    let uniform = 30f64.ln();
+    assert!(
+        (run.losses[0] - uniform).abs() < 0.1,
+        "first loss {}",
+        run.losses[0]
+    );
+    assert!(
+        run.losses[99] < uniform - 1.0,
+        "last loss {}",
+        run.losses[99]
+    );
+    assert_eq!(vals.len(), 2);
+    assert!(vals[1] < uniform - 1.0, "val loss {}", vals[1]);
+
+    let ck = t.checkpoint(&run.env, 100).unwrap();
+    let path = dir.join("ck.bin");
+    ck.write(&path).unwrap();
+    let back = Checkpoint::read(&path).unwrap();
+    assert_eq!(back, ck);
+    assert_eq!(t.restore::<f32>(&back).unwrap().params, run.env.params);
+    let mut wrong = ck;
+    wrong.vocab = Some(Vocab::new(["ab"]));
+    let e = t.restore::<f32>(&wrong).err().unwrap();
+    assert!(e.contains("the data is token files"), "{e}");
+
+    let s = Sampling {
+        prompt: "a".into(),
+        tokens: 5,
+        temperature: 0.0,
+        seed: 0,
+    };
+    let e = t.sample(&run.env, &s).unwrap_err();
+    assert!(e.contains("no tokenizer"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With the portable GEMM the C step trains exactly as the f32 interpreter
+/// does on token files.
+#[test]
+fn c_step_matches_the_interpreter_on_token_files() {
+    let have_cc = std::process::Command::new("cc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !have_cc {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = data("c");
+    let t = Trainer::new(&program(), &dir, None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (mut want, mut got) = (Vec::new(), Vec::new());
+    let interp = t
+        .run::<f32>(&RunOptions::new(50, 2), |l| want.push(l.clone()))
+        .unwrap();
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_c(&opts).unwrap();
+    let native = t
+        .run_c(&c, &RunOptions::new(50, 2), |l| got.push(l.clone()))
+        .unwrap();
+    assert_eq!(got, want);
+    assert!(got.iter().any(|l| l.val.is_some()));
+    assert_eq!(native.env.params, interp.env.params);
+}
+
+#[test]
+fn bad_token_files_are_rejected() {
+    let dir = data("bad");
+    let m = program();
+    let file = dir.join("bad.bin");
+    let error = |header: [i32; 3], tokens: &[u16]| {
+        write_tokens(&file, header, tokens);
+        Trainer::new(&m, &dir, Some(&file)).err().unwrap()
+    };
+    let tokens = pattern(20);
+    let n = tokens.len() as i32;
+    let cases = [
+        ([1234, 1, n], "not an llm.c token file (magic 1234)"),
+        ([20240801, 7, n], "llama-3 token files are not supported"),
+        ([20240520, 2, n], "unknown token file version 2"),
+        (
+            [20240520, 1, n + 1],
+            "the header gives 21 tokens (42 bytes), but 40 bytes follow it",
+        ),
+    ];
+    for (header, want) in cases {
+        let e = error(header, &tokens);
+        assert!(e.contains(want), "{e}");
+    }
+    let e = error([20240520, 1, 8], &pattern(8));
+    assert!(
+        e.ends_with("bad.bin: 8 tokens, need more than T = 8"),
+        "{e}"
+    );
+    let e = error([20240520, 1, 12], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 0]);
+    assert!(
+        e.ends_with("bad.bin: token 30 at position 10, but the loss has 30 classes"),
+        "{e}"
+    );
+
+    std::fs::write(&file, [0u8; 100]).unwrap();
+    let e = Trainer::new(&m, &dir, Some(&file)).err().unwrap();
+    assert!(e.contains("too short for the header"), "{e}");
+
+    let text = dir.join("train.txt");
+    std::fs::write(&text, "hello, world").unwrap();
+    let e = Trainer::new(&m, &dir, Some(&text)).err().unwrap();
+    assert_eq!(e, "the data sources mix .txt text and .bin token files");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

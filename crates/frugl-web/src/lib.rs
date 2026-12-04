@@ -60,7 +60,7 @@ impl Web {
         let opt = |v: Option<u64>| v.map_or("null".to_string(), |v| v.to_string());
         format!(
             r#"{{"params":{params},"vocab":{},"batch":[{b},{bt}],"tokens":{},"steps":{},"eval_every":{}}}"#,
-            t.vocab.len(),
+            t.vocab.as_ref().map_or(0, |v| v.len()),
             t.sources[0].1.len(),
             opt(self.steps),
             opt(t.eval.as_ref().map(|e| e.every)),

@@ -1,4 +1,4 @@
-//! Character-level text data and batches.
+//! Training data, read as characters or as llm.c token files, and batches.
 
 use std::path::Path;
 
@@ -42,16 +42,66 @@ impl Vocab {
     }
 }
 
-/// Reads a data file named in a `train` block. Only text files are
-/// supported: they are read as characters.
-pub fn read_text(path: &Path) -> Result<String, String> {
-    if path.extension().is_none_or(|e| e != "txt") {
+/// The contents of a data file.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Data {
+    /// Text, read as one token per character.
+    Text(String),
+    /// Token ids, used as they are.
+    Tokens(Vec<u32>),
+}
+
+/// Reads a data file named in a `train` block: a `.txt` file as text, or a
+/// `.bin` file of GPT-2 tokens as llm.c writes them.
+pub fn read_data(path: &Path) -> Result<Data, String> {
+    let err = |e: String| format!("{}: {e}", path.display());
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("txt") => std::fs::read_to_string(path)
+            .map(Data::Text)
+            .map_err(|e| err(e.to_string())),
+        Some("bin") => {
+            let bytes = std::fs::read(path).map_err(|e| err(e.to_string()))?;
+            parse_tokens(&bytes).map(Data::Tokens).map_err(err)
+        }
+        _ => Err(err(
+            "unknown data file, use .txt for text or .bin for llm.c tokens".into(),
+        )),
+    }
+}
+
+/// Parses a token file in the format of `write_datafile` in llm.c's
+/// `dev/data/data_common.py`: a header of 256 little-endian `i32` holding
+/// the magic number 20240520, the version 1 and the number of tokens, then
+/// the tokens as little-endian `u16`.
+fn parse_tokens(bytes: &[u8]) -> Result<Vec<u32>, String> {
+    const HEADER: usize = 256 * 4;
+    if bytes.len() < HEADER {
+        return Err("too short for the header of an llm.c token file".into());
+    }
+    let word = |i: usize| u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap());
+    match word(0) {
+        20240520 => {}
+        20240801 => return Err("llama-3 token files are not supported, only GPT-2".into()),
+        m => return Err(format!("not an llm.c token file (magic {m})")),
+    }
+    if word(1) != 1 {
+        return Err(format!("unknown token file version {}", word(1)));
+    }
+    let n = word(2) as usize;
+    let body = &bytes[HEADER..];
+    if body.len() != 2 * n {
         return Err(format!(
-            "{}: only .txt files are supported, read as characters",
-            path.display()
+            "the header gives {n} tokens ({} bytes), but {} bytes follow it",
+            2 * n,
+            body.len()
         ));
     }
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    Ok(body
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c) as u32)
+        .collect())
 }
 
 /// A batch: `b` rows of `t` tokens and the tokens that follow them.
