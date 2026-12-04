@@ -1,0 +1,13 @@
+[package]
+name = "frugl-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+frugl-front.workspace = true
+frugl-train.workspace = true

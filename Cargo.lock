@@ -86,3 +86,11 @@ dependencies = [
  "frugl-plan",
  "frugl-sched",
 ]
+
+[[package]]
+name = "frugl-web"
+version = "0.0.0"
+dependencies = [
+ "frugl-front",
+ "frugl-train",
+]

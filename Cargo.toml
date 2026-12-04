@@ -17,3 +17,11 @@ frugl-train = { path = "crates/frugl-train" }
 frugl-sched = { path = "crates/frugl-sched" }
 frugl-plan = { path = "crates/frugl-plan" }
 frugl-codegen-c = { path = "crates/frugl-codegen-c" }
+
+# The WebAssembly build for the web page: small, and as fast as release.
+[profile.web]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

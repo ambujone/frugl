@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>frugl: train a tiny GPT in your browser</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --fg: #1d1d1f; --muted: #6e6e73; --bg: #fff; --panel: #f5f5f7; --line: #d2d2d7;
+    --train: #0a66c2; --val: #d14d00; --error: #b00020;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #f5f5f7; --muted: #a1a1a6; --bg: #161617; --panel: #232325; --line: #424245;
+      --train: #4da3ff; --val: #ff8a3d; --error: #ff6b6b;
+    }
+  }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 28px; margin: 0 0 8px; }
+  h2 { font-size: 18px; margin: 28px 0 8px; }
+  p { margin: 8px 0; }
+  .muted { color: var(--muted); }
+  code, pre, textarea { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 12px 0; }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  input[type=number] { width: 80px; }
+  input[type=text] { width: 140px; }
+  button { font: inherit; padding: 4px 16px; min-width: 96px; }
+  canvas { width: 100%; height: 280px; display: block; background: var(--panel); border-radius: 6px; }
+  pre { background: var(--panel); padding: 12px; border-radius: 6px; white-space: pre-wrap; margin: 8px 0; }
+  pre:empty { display: none; }
+  #error { color: var(--error); }
+  textarea { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--fg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  #status { font-variant-numeric: tabular-nums; }
+  .key { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 4px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Train a tiny GPT in your browser</h1>
+<p>Press Train to train a small GPT on nursery rhymes, then press Sample to
+read what it writes. Nothing is installed and nothing is sent to a server.</p>
+<p class="muted">This page runs the interpreter of
+<a href="https://github.com/ambujone/frugl">frugl</a>, a compiler for
+training tiny GPT models, compiled from Rust to WebAssembly. It trains in a
+background thread, one character at a time. frugl's C backend on a laptop
+CPU is faster: a step of this model takes 0.66 ms on one core of an Apple
+M4.</p>
+
+<div class="row">
+  <label>Steps <input id="steps" type="number" min="1" max="100000" value="1000"></label>
+  <label>Seed <input id="seed" type="number" min="0" max="4294967295" value="0"></label>
+  <button id="train" disabled>Train</button>
+  <span id="status" class="muted">Loading frugl.wasm...</span>
+</div>
+<canvas id="plot"></canvas>
+<p class="muted"><span class="key" style="background: var(--train)"></span>training loss
+&nbsp; <span class="key" style="background: var(--val)"></span>loss on held-out rhymes
+&nbsp; <span id="info"></span></p>
+<pre id="error"></pre>
+
+<h2>Sample</h2>
+<div class="row">
+  <label>Prompt <input id="prompt" type="text" value="mary "></label>
+  <label>Length <input id="length" type="number" min="1" max="2000" value="300"></label>
+  <label>Temperature <input id="temperature" type="range" min="0" max="2" step="0.05" value="0.8">
+    <span id="temperature-value">0.80</span></label>
+  <button id="sample" disabled>Sample</button>
+</div>
+<pre id="output"></pre>
+
+<h2>The program</h2>
+<p class="muted">This is <code>examples/tiny/tiny.frugl</code>: 2 layers, 32
+channels and 27,008 params. You can edit it. Changes apply at the next
+Train, and the Steps field above replaces the program's <code>steps</code>.</p>
+<textarea id="src" rows="24" spellcheck="false"></textarea>
+<details>
+  <summary>Training text and held-out text</summary>
+  <p class="muted">The training text, <code>rhymes.txt</code>:</p>
+  <textarea id="data" rows="12" spellcheck="false"></textarea>
+  <p class="muted">The held-out text, <code>rhymes_val.txt</code>:</p>
+  <textarea id="val" rows="6" spellcheck="false"></textarea>
+</details>
+</main>
+<script src="frugl.js"></script>
+</body>
+</html>
