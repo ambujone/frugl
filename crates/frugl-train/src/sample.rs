@@ -5,37 +5,64 @@ use crate::{Batch, Rng, Trainer};
 /// What to generate.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sampling {
-    /// The text to continue.
+    /// The text to continue. A model trained on token files takes no
+    /// prompt and starts after the end-of-text token, as llm.c does.
     pub prompt: String,
-    /// How many characters to generate.
+    /// How many tokens to generate: characters for text data.
     pub tokens: usize,
     /// Divides the logits before the softmax. 0 picks the most likely
-    /// character every time.
+    /// token every time.
     pub temperature: f64,
     /// Seeds the draws, so the same seed gives the same text.
     pub seed: u64,
 }
 
 impl Trainer {
-    /// Generates `s.tokens` characters after `s.prompt`. `logits` runs the
+    /// Checks that `s` can generate text, so that a caller can find out
+    /// before training.
+    pub fn check_sampling(&self, s: &Sampling) -> Result<(), String> {
+        self.start(s).map(|_| ())
+    }
+
+    /// The tokens sampling starts from, and the number of tokens it draws
+    /// from.
+    fn start(&self, s: &Sampling) -> Result<(Vec<u16>, usize), String> {
+        if !(s.temperature >= 0.0 && s.temperature.is_finite()) {
+            return Err(format!("bad temperature {}", s.temperature));
+        }
+        match (&self.vocab, &self.tokenizer) {
+            (Some(v), _) => {
+                let tokens = v
+                    .encode(&s.prompt)
+                    .map_err(|c| format!("the prompt has {c:?}, which is not in the vocabulary"))?;
+                if tokens.is_empty() {
+                    return Err("the prompt is empty".into());
+                }
+                Ok((tokens, v.len()))
+            }
+            (None, Some(tk)) if s.prompt.is_empty() => Ok((vec![tk.eot], self.classes)),
+            (None, Some(_)) => Err("a model trained on token files takes no prompt: \
+                 frugl cannot turn text into GPT-2 tokens"
+                .into()),
+            (None, None) => Err(
+                "cannot generate text: the model trains on .bin token files, \
+                 and has no tokenizer, such as llm.c's gpt2_tokenizer.bin, \
+                 to turn their tokens into text"
+                    .into(),
+            ),
+        }
+    }
+
+    /// Generates `s.tokens` tokens after `s.prompt`. `logits` runs the
     /// forward model on a batch whose first row holds the context and
-    /// returns the logits that follow the character at the given position
-    /// of that row. The model sees at most the last `T` characters.
+    /// returns the logits that follow the token at the given position of
+    /// that row. The model sees at most the last `T` tokens.
     pub(crate) fn decode(
         &self,
         s: &Sampling,
         mut logits: impl FnMut(&Batch, usize) -> Result<Vec<f64>, String>,
     ) -> Result<String, String> {
-        let vocab = self.chars()?;
-        if !(s.temperature >= 0.0 && s.temperature.is_finite()) {
-            return Err(format!("bad temperature {}", s.temperature));
-        }
-        let mut tokens = vocab
-            .encode(&s.prompt)
-            .map_err(|c| format!("the prompt has {c:?}, which is not in the vocabulary"))?;
-        if tokens.is_empty() {
-            return Err("the prompt is empty".into());
-        }
+        let (mut tokens, n) = self.start(s)?;
         let [b, t] = self.shape;
         let mut batch = Batch {
             idx: vec![0.0; b * t],
@@ -49,9 +76,13 @@ impl Trainer {
                 *d = k as f64;
             }
             let row = logits(&batch, ctx.len() - 1)?;
-            tokens.push(pick(&row[..vocab.len()], s.temperature, &mut rng) as u16);
+            tokens.push(pick(&row[..n], s.temperature, &mut rng) as u16);
         }
-        Ok(vocab.decode(&tokens[start..]))
+        let new = &tokens[start..];
+        Ok(match (&self.vocab, &self.tokenizer) {
+            (Some(v), _) => v.decode(new),
+            (None, tk) => tk.as_ref().unwrap().decode(new),
+        })
     }
 }
 
