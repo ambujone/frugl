@@ -85,3 +85,63 @@ static inline uint16_t frugl_f16_store(float x)
         q++;
     return (uint16_t)(s | q);
 }
+
+#define FRUGL_ERR_INDEX 1
+
+/* An index error goes to the step status in the arena header, and the
+   access reads element 0 instead. */
+static inline long frugl_index(device int *status, int32_t i, long bound)
+{
+    if (i < 0 || (long)i >= bound) {
+        *status = FRUGL_ERR_INDEX;
+        return 0;
+    }
+    return (long)i;
+}
+
+/* Reductions over a simdgroup with an xor butterfly. Lanes i and i ^ m
+   add the same two values, so every lane ends with the same bits. */
+static inline float frugl_simd_sum(float v)
+{
+    for (ushort m = 16; m > 0; m >>= 1)
+        v = v + simd_shuffle_xor(v, m);
+    return v;
+}
+
+static inline float frugl_simd_max(float v)
+{
+    for (ushort m = 16; m > 0; m >>= 1)
+        v = fmax(v, simd_shuffle_xor(v, m));
+    return v;
+}
+
+/* Wide sums, close to the C backend's f64 sums: a compensated (Neumaier)
+   sum s + c. Each step adds the exact rounding error of s to c, so joining
+   two sums gives the same bits in either order. */
+static inline void frugl_wide_add(thread float &s, thread float &c, float v)
+{
+    float t = s + v;
+    c = c + (fabs(s) >= fabs(v) ? (s - t) + v : (v - t) + s);
+    s = t;
+}
+
+static inline void frugl_wide_join(thread float &s, thread float &c, float s2, float c2)
+{
+    float t = s + s2;
+    float e = fabs(s) >= fabs(s2) ? (s - t) + s2 : (s2 - t) + s;
+    c = (c + c2) + e;
+    s = t;
+}
+
+static inline void frugl_simd_wide(thread float &s, thread float &c)
+{
+    for (ushort m = 16; m > 0; m >>= 1) {
+        float s2 = simd_shuffle_xor(s, m), c2 = simd_shuffle_xor(c, m);
+        frugl_wide_join(s, c, s2, c2);
+    }
+}
+
+static inline float frugl_wide_value(float s, float c)
+{
+    return isfinite(s) ? s + c : s;
+}

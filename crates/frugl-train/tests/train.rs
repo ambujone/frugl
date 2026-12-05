@@ -198,8 +198,9 @@ fn have_metal() -> bool {
     false
 }
 
-/// With the elementwise kernels on the GPU and the others in C, the losses
-/// stay close to the interpreter's, and two runs give the same losses.
+/// With the kernels the GPU supports on the GPU and the others in C, the
+/// losses stay close to the interpreter's, and two runs give the same
+/// losses.
 #[test]
 fn metal_step_is_close_to_the_interpreter() {
     if !have_cc() || !have_metal() {

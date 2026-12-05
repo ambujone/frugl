@@ -1,5 +1,5 @@
-//! Builds graphs for Metal, with the elementwise kernels on the GPU and the
-//! others in C, runs them for several steps and compares every output and
+//! Builds graphs for Metal, with the kernels the GPU supports on the GPU and
+//! the others in C, runs them for several steps and compares every output and
 //! persistent tensor with the f32 interpreter, relative to each tensor's
 //! largest value. Each build runs twice and must give the same bits both
 //! times. Tests pass with a note when there is no `cc` or no Metal device.
@@ -9,15 +9,15 @@ mod support;
 
 use frugl_codegen_c::Options;
 use frugl_codegen_gpu::{FLAGS, emit, on_gpu};
-use frugl_ir::text;
-use frugl_sched::schedule;
+use frugl_ir::{DType, text};
+use frugl_sched::{Layout, schedule};
 use std::process::Command;
 use std::sync::Mutex;
 use support::*;
 
 /// Largest error relative to the tensor's largest value. Only the GPU's
-/// `exp`, `log`, `sqrt`, `tanh`, `sin`, `cos`, `pow` and division differ
-/// from the CPU's.
+/// `exp`, `log`, `sqrt`, `tanh`, `sin`, `cos`, `pow`, division, wide sums
+/// and the order of additions in reductions differ from the CPU's.
 const TOL: f64 = 1e-6;
 
 /// Builds and runs one at a time, to keep the machine's load low.
@@ -139,7 +139,7 @@ fn slice_pad_permute_reshape() {
         int_bounds: &[],
         scalars: &[],
     });
-    assert!(gpu > 0 && gpu < all || all == 0);
+    assert_eq!(gpu, all);
 }
 
 #[test]
@@ -153,4 +153,138 @@ fn mlp_trains_like_the_interpreter() {
         scalars: &[("lr", 0.1)],
     });
     assert!(gpu > 0 && gpu < all || all == 0);
+}
+
+#[test]
+fn reductions() {
+    let (gpu, all) = check(Case {
+        name: "reduce",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/reduce.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    // Sums over leading axes accumulate into memory and stay in C.
+    assert!(gpu > 0 && gpu < all || all == 0);
+}
+
+#[test]
+fn softmax_and_causal_mask() {
+    let (gpu, all) = check(Case {
+        name: "softmax",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/softmax.fgir"),
+        steps: 2,
+        seed: 4,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    // Only the GEMM runs in C.
+    assert_eq!(gpu + 1, all.max(1));
+}
+
+#[test]
+fn softmax_xent_with_padding() {
+    let (gpu, all) = check(Case {
+        name: "xent",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/xent.fgir"),
+        steps: 3,
+        seed: 5,
+        int_bounds: &[("tgt", 5)],
+        scalars: &[],
+    });
+    assert_eq!(gpu, all);
+}
+
+/// Long rows of widely spread logits, with 256 threads per row and
+/// compensated softmax sums.
+#[test]
+fn softmax_xent_long_rows() {
+    let (gpu, all) = check(Case {
+        name: "xent_long",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/xent_long.fgir"),
+        steps: 1,
+        seed: 7,
+        int_bounds: &[("tgt", 50000)],
+        scalars: &[],
+    });
+    assert_eq!(gpu, all);
+}
+
+#[test]
+fn gather_and_scatter_add() {
+    let (gpu, all) = check(Case {
+        name: "gather",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/gather.fgir"),
+        steps: 4,
+        seed: 6,
+        int_bounds: &[("idx", 5), ("idx1", 4)],
+        scalars: &[("lr", 0.25)],
+    });
+    // scatter_add accumulates through a runtime index and stays in C.
+    assert!(gpu > 0 && gpu < all || all == 0);
+}
+
+/// An out-of-range gather index on the GPU fails the step instead of
+/// reading outside the table.
+#[test]
+fn bad_index_fails_the_step() {
+    if !have_cc() || !have_metal() {
+        eprintln!("bad_index: skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let g = text::parse(
+        "param table: f32[5,4] = normal(1.0)\n\
+         input idx: i32[6]\n\
+         %t = param(table) : f32[5,4]\n\
+         %i = input(idx) : i32[6]\n\
+         %g = gather(%t, %i, axis=0) : f32[6,4]\n\
+         output g = %g\n",
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    let layout = Layout::no_reuse(&p);
+    assert!(on_gpu(&p, &layout).iter().all(|&g| g));
+    let opts = Options {
+        name: "badidx".into(),
+        emit_main: true,
+    };
+    let src = emit(&p, &layout, &opts).unwrap();
+    let dir = std::env::temp_dir().join(format!("frugl-mtl-{}-badidx", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &src.files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    // The last index is out of range for 5 rows.
+    let mut feed = Vec::new();
+    push_values(&mut feed, DType::I32, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    run(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
+        .args(["badidx.c", "badidx_metal.m", "badidx_main.c"])
+        .args(["-o", "badidx", "-lm", "-pthread"])
+        .args(FLAGS));
+    let out = Command::new(dir.join("badidx"))
+        .args(["--feed", "feed.bin"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rows_of_every_width() {
+    let (gpu, all) = check(Case {
+        name: "rows",
+        src: include_str!("graphs/rows.fgir"),
+        steps: 2,
+        seed: 10,
+        int_bounds: &[("tgt", 97)],
+        scalars: &[],
+    });
+    assert_eq!(gpu, all);
 }

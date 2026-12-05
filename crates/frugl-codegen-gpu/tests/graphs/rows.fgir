@@ -1,0 +1,31 @@
+// Row kernels of every width the GPU uses: 32, 64, 128 and 256 threads per
+// row, with row counts that leave the last threadgroup part empty.
+input a: f32[9,20]
+input b: f32[3,40]
+input dy: f32[3,40]
+input c: f32[5,100]
+input tgt: i32[5]
+input dl: f32[5]
+input d: f32[3,300]
+
+%a = input(a) : f32[9,20]
+%b = input(b) : f32[3,40]
+%dy = input(dy) : f32[3,40]
+%c = input(c) : f32[5,100]
+%tg = input(tgt) : i32[5]
+%dl = input(dl) : f32[5]
+%d = input(d) : f32[3,300]
+%sa = reduce_sum(%a, axes=[1]) : f32[9]
+%pb = softmax(%b) : f32[3,40]
+%db = softmax_bwd(%pb, %dy) : f32[3,40]
+%xe = softmax_xent(%c, %tg, classes=97) : f32[5]
+%xeb = softmax_xent_bwd(%c, %tg, %dl, classes=97) : f32[5,100]
+%md = reduce_max(%d, axes=[1]) : f32[3]
+%pd = softmax(%d) : f32[3,300]
+
+output sa = %sa
+output db = %db
+output xe = %xe
+output xeb = %xeb
+output md = %md
+output pd = %pd

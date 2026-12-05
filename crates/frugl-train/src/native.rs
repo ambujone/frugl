@@ -3,7 +3,7 @@
 //! [`Trainer::build_c`] schedules the training step and the forward graph,
 //! plans their memory, emits both as C and compiles them into one shared
 //! library with the system `cc`, which is then loaded. [`Trainer::build_metal`]
-//! does the same with the elementwise kernels on the GPU. With a cache
+//! does the same with the kernels Metal supports on the GPU. With a cache
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
