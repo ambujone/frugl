@@ -1,0 +1,161 @@
+//! C text of Kernel IR values: storage and register types, constants,
+//! element addresses and instructions. Other backends whose kernel language
+//! is C-like, such as Metal, reuse it with the names of `frugl_rt.h`.
+
+use frugl_ir::{BinaryOp, DType, UnaryOp};
+use frugl_sched::{Access, Inst, KernelProgram, Reg};
+
+pub fn storage_ty(d: DType) -> &'static str {
+    match d {
+        DType::F32 => "float",
+        DType::I32 => "int32_t",
+        DType::Bool => "uint8_t",
+        DType::BF16 | DType::F16 => "uint16_t",
+        DType::I8 => "int8_t",
+    }
+}
+
+pub fn reg_ty(d: DType) -> &'static str {
+    match d {
+        DType::F32 => "float",
+        DType::I32 => "int32_t",
+        DType::Bool => "int",
+        _ => unreachable!("registers are f32, i32 or bool"),
+    }
+}
+
+/// A C literal of `v` rounded to `d`, matching the interpreter, which first
+/// rounds constants to f32.
+pub fn literal(v: f64, d: DType) -> String {
+    let f = v as f32;
+    match d {
+        DType::F32 if f.is_nan() => "NAN".into(),
+        DType::F32 if f.is_infinite() => if f > 0.0 { "INFINITY" } else { "-INFINITY" }.into(),
+        DType::F32 => format!("{f:?}f"),
+        DType::I32 => match f as i32 {
+            i32::MIN => "INT32_MIN".into(),
+            i => i.to_string(),
+        },
+        DType::I8 => (f as i8).to_string(),
+        DType::Bool => if f != 0.0 { "1" } else { "0" }.into(),
+        _ => unreachable!("the scheduler rejects {d} storage"),
+    }
+}
+
+/// The lvalue of an access in loops indexed `i0`, `i1`, ..., with the
+/// checked runtime index, if any, in the local named `index`.
+pub fn element(a: &Access, index: Option<&str>) -> String {
+    let mut terms = Vec::new();
+    if a.offset != 0 {
+        terms.push(a.offset.to_string());
+    }
+    for (k, &s) in a.strides.iter().enumerate() {
+        match s {
+            0 => {}
+            1 => terms.push(format!("i{k}")),
+            _ => terms.push(format!("i{k} * {s}")),
+        }
+    }
+    if let (Some(idx), Some(x)) = (&a.index, index) {
+        match idx.stride {
+            1 => terms.push(x.to_string()),
+            s => terms.push(format!("{x} * {s}")),
+        }
+    }
+    if terms.is_empty() {
+        terms.push("0".into());
+    }
+    format!("{}[{}]", a.buf, terms.join(" + "))
+}
+
+/// The value `inst` gives register `r` of a loop kernel of `p` whose
+/// registers have the dtypes `regs`. A load reads the element `at` gives
+/// for its access.
+pub fn inst(
+    p: &KernelProgram,
+    regs: &[DType],
+    r: Reg,
+    inst: &Inst,
+    at: impl FnOnce(&Access) -> String,
+) -> String {
+    let rt = regs[r.index()];
+    match inst {
+        Inst::Load(a) => {
+            let at = at(a);
+            match p.buffer(a.buf).dtype {
+                DType::Bool => format!("(int){at}"),
+                DType::BF16 => format!("frugl_bf16_load({at})"),
+                DType::F16 => format!("frugl_f16_load({at})"),
+                DType::I8 => format!("(float){at}"),
+                _ => at,
+            }
+        }
+        Inst::Const(v) => literal(*v, rt),
+        Inst::Index(k) => format!("(int32_t)i{k}"),
+        Inst::Unary(u, x) => unary(*u, *x),
+        Inst::Binary(b, x, y) => binary(*b, *x, *y),
+        Inst::Select(c, x, y) => format!("r{} ? r{} : r{}", c.0, x.0, y.0),
+        Inst::Cast(x) => cast(regs[x.index()], rt, *x),
+    }
+}
+
+/// Register `r` converted for a store to a buffer of dtype `d`.
+pub fn store(d: DType, r: Reg) -> String {
+    match d {
+        DType::Bool => format!("(uint8_t)r{}", r.0),
+        DType::BF16 => format!("frugl_bf16_store(r{})", r.0),
+        DType::F16 => format!("frugl_f16_store(r{})", r.0),
+        DType::I8 => format!("frugl_i8_store(r{})", r.0),
+        _ => format!("r{}", r.0),
+    }
+}
+
+fn unary(u: UnaryOp, x: Reg) -> String {
+    let x = format!("r{}", x.0);
+    match u {
+        UnaryOp::Neg => format!("-{x}"),
+        UnaryOp::Abs => format!("fabsf({x})"),
+        UnaryOp::Exp => format!("expf({x})"),
+        UnaryOp::Log => format!("logf({x})"),
+        UnaryOp::Sqrt => format!("sqrtf({x})"),
+        UnaryOp::Rsqrt => format!("1.0f / sqrtf({x})"),
+        UnaryOp::Recip => format!("1.0f / {x}"),
+        UnaryOp::Tanh => format!("tanhf({x})"),
+        UnaryOp::Sin => format!("sinf({x})"),
+        UnaryOp::Cos => format!("cosf({x})"),
+    }
+}
+
+fn binary(b: BinaryOp, x: Reg, y: Reg) -> String {
+    let (x, y) = (format!("r{}", x.0), format!("r{}", y.0));
+    let infix = |op: &str| format!("{x} {op} {y}");
+    match b {
+        BinaryOp::Add => infix("+"),
+        BinaryOp::Sub => infix("-"),
+        BinaryOp::Mul => infix("*"),
+        BinaryOp::Div => infix("/"),
+        BinaryOp::Max => format!("fmaxf({x}, {y})"),
+        BinaryOp::Min => format!("fminf({x}, {y})"),
+        BinaryOp::Pow => format!("powf({x}, {y})"),
+        BinaryOp::Eq => infix("=="),
+        BinaryOp::Ne => infix("!="),
+        BinaryOp::Lt => infix("<"),
+        BinaryOp::Le => infix("<="),
+        BinaryOp::Gt => infix(">"),
+        BinaryOp::Ge => infix(">="),
+    }
+}
+
+/// Conversion between compute types with the rules of `Op::Cast`.
+fn cast(from: DType, to: DType, x: Reg) -> String {
+    let x = format!("r{}", x.0);
+    match (from, to) {
+        (a, b) if a == b => x,
+        (DType::F32, DType::I32) => format!("frugl_f2i({x})"),
+        (DType::F32, DType::Bool) => format!("{x} != 0.0f"),
+        (DType::I32, DType::Bool) => format!("{x} != 0"),
+        (_, DType::F32) => format!("(float){x}"),
+        (DType::Bool, DType::I32) => format!("(int32_t){x}"),
+        _ => unreachable!("cast from {from} to {to}"),
+    }
+}

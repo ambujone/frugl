@@ -10,6 +10,7 @@
 //! order and returns the loss.
 
 mod emit;
+pub mod expr;
 mod main_driver;
 
 use frugl_sched::{KernelProgram, Layout};
@@ -47,13 +48,28 @@ impl std::error::Error for CgError {}
 
 /// Emits C for `p` with buffers placed by `layout`.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
+    emit_external(p, layout, opts, &vec![false; p.kernels.len()])
+}
+
+/// Emits C like [`emit`], but without the kernels `i` where `external[i]`
+/// is true. The step runs each sequence of such kernels, `first` to
+/// `end - 1`, by calling `void <name>_external(uint8_t *arena, int first,
+/// int end)`, which another file must define. It must have finished them
+/// when it returns, and may report a failure in the step status.
+pub fn emit_external(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    external: &[bool],
+) -> Result<CSource, CgError> {
+    assert_eq!(external.len(), p.kernels.len());
     let name = &opts.name;
     if !is_c_ident(name) {
         return Err(CgError(format!(
             "model name `{name}` is not a C identifier (letters, digits and `_`, not starting with a digit)"
         )));
     }
-    let model = emit::Model::new(p, layout, name);
+    let model = emit::Model::new(p, layout, name, external);
     let mut files = vec![
         ("frugl_rt.h".to_string(), RUNTIME.to_string()),
         (format!("{name}.h"), model.header()),
@@ -63,6 +79,14 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
         files.push((format!("{name}_main.c"), main_driver::main_c(name)));
     }
     Ok(CSource { files })
+}
+
+/// The byte offset of every buffer from the start of the arena.
+pub fn addresses(p: &KernelProgram, layout: &Layout) -> Vec<usize> {
+    let model = emit::Model::new(p, layout, "", &[]);
+    (0..p.buffers.len())
+        .map(|i| model.addr(frugl_sched::BufferId(i as u32)))
+        .collect()
 }
 
 /// Turns an arbitrary string, such as a file stem, into a C identifier.

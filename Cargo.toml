@@ -17,6 +17,7 @@ frugl-train = { path = "crates/frugl-train" }
 frugl-sched = { path = "crates/frugl-sched" }
 frugl-plan = { path = "crates/frugl-plan" }
 frugl-codegen-c = { path = "crates/frugl-codegen-c" }
+frugl-codegen-gpu = { path = "crates/frugl-codegen-gpu" }
 
 # The WebAssembly build for the web page: small, and as fast as release.
 [profile.web]

@@ -2,7 +2,8 @@
 //!
 //! [`Trainer::build_c`] schedules the training step and the forward graph,
 //! plans their memory, emits both as C and compiles them into one shared
-//! library with the system `cc`, which is then loaded. With a cache
+//! library with the system `cc`, which is then loaded. [`Trainer::build_metal`]
+//! does the same with the elementwise kernels on the GPU. With a cache
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
@@ -61,6 +62,17 @@ impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
+        self.build_native(opts, false)
+    }
+
+    /// As [`Trainer::build_c`], but the kernels that `frugl_codegen_gpu`
+    /// supports run on the GPU with Metal, and the others in C. Runs with
+    /// [`Trainer::run_c`] like a C step.
+    pub fn build_metal(&self, opts: &COptions) -> Result<Compiled, String> {
+        self.build_native(opts, true)
+    }
+
+    fn build_native(&self, opts: &COptions, metal: bool) -> Result<Compiled, String> {
         let step = program(&self.step)?;
         let fwd = program(&self.fwd)?;
         // Evaluation copies the step's params into the forward model.
@@ -82,7 +94,12 @@ impl Trainer {
                 name: name.to_string(),
                 emit_main: false,
             };
-            for f in emit(p, &plan.layout, &opts).map_err(|e| e.0)?.files {
+            let src = if metal {
+                frugl_codegen_gpu::emit(p, &plan.layout, &opts)
+            } else {
+                emit(p, &plan.layout, &opts)
+            };
+            for f in src.map_err(|e| e.0)?.files {
                 if !files.contains(&f) {
                     files.push(f);
                 }
@@ -99,6 +116,9 @@ impl Trainer {
             flags.push("-DFRUGL_GEMM_PORTABLE");
         } else if cfg!(target_os = "macos") {
             flags.extend(["-framework", "Accelerate"]);
+        }
+        if metal {
+            flags.extend(frugl_codegen_gpu::FLAGS);
         }
         flags.push("-lm");
 
@@ -257,7 +277,7 @@ fn compile_in(
     for (name, text) in files {
         let path = dir.join(name);
         std::fs::write(&path, text).map_err(|e| io(&path, e))?;
-        if name.ends_with(".c") {
+        if name.ends_with(".c") || name.ends_with(".m") {
             cc.arg(name);
         }
     }
@@ -524,13 +544,18 @@ impl<'a> Model<'a> {
             match (self.error)(m) {
                 0 => Ok(loss as f64),
                 1 => Err("the C step failed: a token index is out of range".into()),
+                2 => Err("the C step failed on the GPU".into()),
                 e => Err(format!("the C step failed with error {e}")),
             }
         }
     }
 }
 
-/// A zeroed, 64-byte aligned allocation.
+/// Alignment and size granule of an arena: a memory page on Apple
+/// silicon, so that a GPU can use the arena's pages without copying them.
+const PAGE: usize = 1 << 14;
+
+/// A zeroed, page-aligned allocation.
 struct Arena {
     ptr: *mut u8,
     layout: std::alloc::Layout,
@@ -538,7 +563,7 @@ struct Arena {
 
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
-        let layout = std::alloc::Layout::from_size_align(bytes.max(64), 64)
+        let layout = std::alloc::Layout::from_size_align(bytes.max(1).next_multiple_of(PAGE), PAGE)
             .map_err(|e| format!("arena of {bytes} bytes: {e}"))?;
         let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
         if ptr.is_null() {

@@ -1,0 +1,15 @@
+[package]
+name = "frugl-codegen-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+frugl-ir.workspace = true
+frugl-sched.workspace = true
+frugl-codegen-c.workspace = true
+
+[dev-dependencies]
+frugl-interp.workspace = true
+frugl-plan.workspace = true

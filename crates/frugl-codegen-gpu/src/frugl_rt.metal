@@ -1,0 +1,87 @@
+#include <metal_stdlib>
+using namespace metal;
+
+/* Metal versions of the frugl_rt.h helpers that kernels use, with the same
+   results. Math is compiled in safe mode, and results must not depend on
+   how ops were grouped into expressions. */
+#pragma METAL fp contract(off)
+
+#define INT32_MIN (-2147483647 - 1)
+
+static inline float fabsf(float x) { return fabs(x); }
+static inline float expf(float x) { return exp(x); }
+static inline float logf(float x) { return log(x); }
+static inline float sqrtf(float x) { return sqrt(x); }
+static inline float tanhf(float x) { return tanh(x); }
+static inline float sinf(float x) { return sin(x); }
+static inline float cosf(float x) { return cos(x); }
+static inline float fmaxf(float x, float y) { return fmax(x, y); }
+static inline float fminf(float x, float y) { return fmin(x, y); }
+static inline float powf(float x, float y) { return pow(x, y); }
+
+static inline int32_t frugl_f2i(float x)
+{
+    if (x != x)
+        return 0;
+    if (x >= 2147483648.0f)
+        return 2147483647;
+    if (x <= -2147483648.0f)
+        return INT32_MIN;
+    return (int32_t)x;
+}
+
+static inline int8_t frugl_i8_store(float x)
+{
+    if (x != x)
+        return 0;
+    if (x >= 127.0f)
+        return 127;
+    if (x <= -128.0f)
+        return -128;
+    return (int8_t)x;
+}
+
+static inline float frugl_bf16_load(uint16_t h)
+{
+    return as_type<float>((uint)h << 16);
+}
+
+static inline uint16_t frugl_bf16_store(float x)
+{
+    uint u = as_type<uint>(x);
+    if (x != x)
+        return (uint16_t)((u >> 16) | 0x40);
+    return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
+}
+
+static inline float frugl_f16_load(uint16_t h)
+{
+    uint s = (uint)(h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;
+    if (e == 0x1F)
+        return as_type<float>(s | 0x7F800000 | (m << 13));
+    if (e == 0) {
+        float v = (float)m * 5.9604644775390625e-8f;
+        return s ? -v : v;
+    }
+    return as_type<float>(s | ((e + 112) << 23) | (m << 13));
+}
+
+static inline uint16_t frugl_f16_store(float x)
+{
+    uint u = as_type<uint>(x), s = (u >> 16) & 0x8000, a = u & 0x7FFFFFFF;
+    if (a > 0x7F800000)
+        return (uint16_t)(s | 0x7E00 | ((a >> 13) & 0x3FF));
+    if (a >= 0x477FF000)
+        return (uint16_t)(s | 0x7C00);
+    if (a >= 0x38800000) {
+        a -= 112u << 23;
+        return (uint16_t)(s | (a + 0xFFF + ((a >> 13) & 1)) >> 13);
+    }
+    if (a <= 0x33000000)
+        return (uint16_t)s;
+    uint m = (a & 0x7FFFFF) | 0x800000, sh = 126 - (a >> 23);
+    uint q = m >> sh, rem = m & ((1u << sh) - 1), mid = 1u << (sh - 1);
+    if (rem > mid || (rem == mid && (q & 1)))
+        q++;
+    return (uint16_t)(s | q);
+}
