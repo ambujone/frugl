@@ -3,14 +3,34 @@
 frugl is a small language and compiler for training tiny GPT models on a CPU.
 You write the model, the loss and the optimizer in about 80 lines. The
 compiler derives the backward pass, plans every byte of memory the training
-step needs and emits one plain C99 file. It is about 17,000 lines of Rust with
-no third-party crates.
+step needs and emits one C99 source file. It is about 17,000 lines of Rust
+with no third-party crates.
+
+<img src="assets/frugl-tinystories.svg" width="860" alt="frugl training a 7.6M-parameter GPT on TinyStories: the loss falls from 10.85 to 2.10 over 12,000 steps and the model writes a short story. Real log of an 85-minute run, sped up.">
+
+## Try it
+
+You need Rust 1.88 or newer and a C compiler. These commands build frugl,
+train a 27k-param GPT on nursery rhymes for 200 steps and then write text
+with it:
+
+```
+cargo build --release
+./target/release/frugl train examples/tiny/tiny.frugl --backend c --save tiny.bin
+./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
+```
+
+You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
+with nothing to install. The page runs frugl's interpreter compiled to
+WebAssembly.
+
+## TinyStories
 
 On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
 TinyStories in 85 minutes: 12,000 steps of 16x128 tokens, with other jobs
-running on the machine. Validation loss fell from 10.85 to 2.13, and the
-model writes stories like this one (temperature 0.8, as generated, cut after
-two paragraphs):
+running on the machine. The loss fell from 10.85 at the first step to 2.13
+on held-out stories, and the model writes stories like this one
+(temperature 0.8, as generated, cut after two paragraphs):
 
 > Once upon a time, there was a little boy named Timmy. Timmy loved to play
 > with his toys and run around outside. One day, Timmy's mom gave him a new
@@ -21,55 +41,86 @@ two paragraphs):
 > him that his toy car was broken and couldn't play with his toy car. His mom
 > explained, "Don't worry, we can fix it fix it together."
 
-The program is [examples/tinystories/stories.frugl](examples/tinystories/stories.frugl).
+The program is [examples/tinystories/stories.frugl](examples/tinystories/stories.frugl),
+and [examples/tinystories/train.log](examples/tinystories/train.log) is the
+log of that run.
 
-Try it in your browser: [train the tiny GPT on nursery rhymes](https://ambujone.github.io/frugl/)
-with nothing to install. The page runs frugl's interpreter compiled to
-WebAssembly.
+To reproduce it, make the data with [llm.c](https://github.com/karpathy/llm.c).
+In an llm.c checkout, `python dev/data/tinystories.py` writes
+`TinyStories_train.bin` and `TinyStories_val.bin` to `dev/data/tinystories/`,
+and `python train_gpt2.py` writes `gpt2_tokenizer.bin`. Copy the three files
+to `examples/tinystories/` and run:
 
-On an Apple M4 with one thread, the tiny example trains about 2x faster than
-PyTorch and uses 17 MB of memory instead of about 315 MB:
+```
+./target/release/frugl train examples/tinystories/stories.frugl --backend c --warmup 10 --tokenizer examples/tinystories/gpt2_tokenizer.bin --save stories.ck
+./target/release/frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin
+```
+
+frugl holds the 926M training tokens in about 1.9 GB of memory, and the
+run peaked at 3.5 GB.
+
+## Against PyTorch
+
+On an Apple M4 with one thread, the tiny example trains about 2x faster
+than PyTorch and uses 21 MB of memory instead of about 315 MB:
 
 | Model | frugl, C backend | PyTorch 2.15 |
 |---|---|---|
-| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 17 MB | 0.93 ms/step, 315 MB |
-| GPT, 3.2M params, batch 16x64 | 60 ms/step, 335 MB | 57 ms/step, 445 MB |
+| tiny GPT, 27k params, batch 8x16 | 0.46 ms/step, 21 MB | 0.93 ms/step, 315 MB |
+| GPT, 3.2M params, batch 16x64 | 59 ms/step, 324 MB | 57 ms/step, 445 MB |
 
-Both use one thread, float32 and the same data, with the median of 3 runs after
-10 warmup steps. At 3.2M params PyTorch is about 5% faster on one thread,
-and the two tie with 4 threads each, at about 40 ms/step. frugl runs large
-kernels on a thread pool, with the same bits for any thread count. To rerun:
+At 27k params most of PyTorch's memory is its own runtime, not the model.
+At 3.2M params PyTorch is about 3% faster on one thread, and the two tie
+with 4 threads each, at about 40 ms/step. frugl runs large kernels on a
+thread pool, with the same bits for any thread count.
+
+Both use one thread, float32 and the same data, with the median of 3 runs
+after 10 warmup steps. Memory is the max RSS (resident set size: the most
+memory the process held) that `/usr/bin/time -l` reports. To rerun:
 `frugl train <program> --backend c --warmup 10 --threads 1` and
 `python bench/torch_gpt.py --config <tiny|3m> --threads 1`, both under
 `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`.
 
+## Bigger models
+
 `frugl train --save` keeps the trained model and `frugl sample` writes text
-with it. The Shakespeare example (0.8M params) trains in about 2.5 minutes on
-one M4 core and learns the shape of a play, with speaker names such as
-`KING RICHARD III:` before each speech.
+with it. The Shakespeare example (0.8M params) trains in just under 2 minutes
+on one M4 core and learns the shape of a play, with speaker names such as
+`GLOUCESTER:` before each speech.
 
 For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
-in 1.93 GiB: 1.39 GiB of params and optimizer state and 551 MiB of temporary
-buffers, which would need 1.83 GiB without reuse. Loaded with the GPT-2 124M
-weights, frugl's GPT-2 matches the logits, loss, gradients and 10 training
-losses that llm.c checks its own CPU trainer against, as closely as llm.c
-does. See [Checked against llm.c](#checked-against-llmc).
+in 1.93 GiB of planned memory. Planned memory counts the params, the
+optimizer state and the temporary buffers of the step, not the whole
+process. Here that is 1.39 GiB of params and optimizer state and 551 MiB of
+temporary buffers, which would need 1.83 GiB without reuse. Loaded with the
+GPT-2 124M weights, frugl's GPT-2 matches the logits, loss, gradients and 10
+training losses that llm.c checks its own CPU trainer against, as closely
+as llm.c does. See [Checked against llm.c](#checked-against-llmc).
+
+## Memory budgets
 
 You can give a training step a memory budget. If the step does not fit, the
-compiler recomputes activations in the backward pass instead of keeping them
-from the forward pass, and picks the plan with the least extra work that
-fits. The recomputed step gives the same losses and params, bit for bit.
-GPT-2 124M at batch 4x64 fits in 1.68 GiB with 5% more FLOPs, and at
-batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. A
-program may also allow the activations kept for the backward pass to be
-stored in bf16 or f16. That changes results a little, so the compiler does
-it only where the program allows it and when no plan with as little extra
-work fits. GPT-2 at batch 16x256 then fits in 2.62 GiB, and a 4 GiB budget
-costs 0.18% more work instead of 11%. If no plan fits, the compiler rejects
-the program with an itemised report of the smallest plan it found. A
-program may also allow optimizer state in int8, with one scale for each
-block of 256 values. GPT-2 at batch 4x64 then fits in 1014 MiB, and at
-batch 16x256 in 1.93 GiB with bf16 activations as well.
+compiler recomputes activations in the backward pass instead of keeping
+them from the forward pass, and picks the plan with the least extra work
+that fits. The recomputed step gives the same losses and params, bit for
+bit. A program may also allow activations in bf16 (bfloat16, a 16-bit float
+with the range of f32) and optimizer state in int8. Those change results a
+little, so the compiler uses them only where the program allows it and when
+no plan with as little extra work fits. Planned memory for GPT-2 124M at
+batch 16x256:
+
+| GPT-2 124M, batch 16x256 | planned | extra FLOPs |
+|---|---|---|
+| no recomputation | 8.87 GiB | 0 |
+| cheap ops in every layer | 5.47 GiB | 0.05% |
+| also every op in every layer | 3.08 GiB | 16% |
+| also activations in bf16 | 2.62 GiB | 16% |
+| also optimizer state in int8 | 1.93 GiB | 17% |
+
+If no plan fits, the compiler rejects the program with an itemised report
+of the smallest plan it found. [docs/memory-planning.md](docs/memory-planning.md)
+explains how the planner works, with more examples and what int8 state does
+to training.
 
 ## Status
 
@@ -79,23 +130,26 @@ planner exist today. The C backend fuses single-use elementwise ops into the
 op that reads them and updates params and optimizer state in place. The
 planner reuses memory, recomputes activations and, where a program allows
 it, stores activations in bf16 or f16 and optimizer state in int8 to fit
-a budget. `frugl train` runs in the
-interpreter or, with `--backend c`, through the generated C.
+a budget. `frugl train` runs in the interpreter or, with `--backend c`,
+through the generated C.
 
 What works:
 
-- `frugl-ir`: the Graph IR (static-shape SSA tensor ops with documented
-  semantics for every op), a validator for its invariants and the `.fgir`
-  text format, which prints and parses back to an identical graph.
+- `frugl-ir`: the Graph IR (static-shape tensor ops in SSA form, where each
+  value is assigned once, with documented semantics for every op), a
+  validator for its invariants and the `.fgir` text format, which prints
+  and parses back to an identical graph.
 - `frugl-interp`: an interpreter that runs any valid graph in f32 or f64, and
   a central-difference gradient checker.
 - `frugl-front`: the front end for `.frugl` programs. It checks names,
   shapes and dtypes, and lowers a program's loss to a forward graph by
-  monomorphising and inlining every call and unrolling static loops.
+  monomorphising (making a copy of each generic function for the shapes it
+  is called with) and inlining every call and unrolling static loops.
   `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW,
   `examples/tiny/tiny.frugl` the same model at toy size and
   `examples/tinystories/llama.frugl` a small Llama.
-- `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules for every
+- `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules, the
+  vector-Jacobian product that is each op's backward step, for every
   forward op, each checked against central differences), param split for
   stacked per-layer params and step assembly. A program's own optimizer
   step is copied for every param. `.fgir` graphs, which have no optimizer,
@@ -112,86 +166,28 @@ What works:
   GPT-2 tokens.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
-  runs in one caller-supplied arena and uses Accelerate's `cblas_sgemm` on
-  macOS or a portable GEMM elsewhere. The portable GEMM splits large
+  runs in one caller-supplied arena (a single block of memory that holds
+  every buffer) and uses Accelerate's `cblas_sgemm` on macOS or a portable
+  GEMM (general matrix multiply) elsewhere. The portable GEMM splits large
   products over the thread pool by tiles of the output, so its results do
   not depend on the thread count. With it the C backend matches the
   interpreter bit for bit on every test graph.
-- `frugl-plan`: a memory planner for the generated step. It runs each
-  optimizer update as soon as its gradient is complete, so gradients do not
-  wait for the end of the backward pass. It finds when each transient buffer
-  is live in the kernel order and packs the buffers into one arena with
-  greedy-by-size best fit, so buffers that are never live at the same time
-  share memory. An elementwise kernel may write its output over an input
-  that dies in it, such as a gradient sum over one of its terms. A verifier
-  checks every layout for overlap, alignment and arena bounds. With the
-  portable GEMM, the planned build gives bit-identical results to a build
-  without reuse.
-- Recomputation to fit a budget, also in `frugl-plan`. Which values the
-  backward pass recomputes is a minimum cut between the forward and the
-  backward pass: the cheapest set of values to keep, by bytes, from which
-  the backward pass can recompute everything else with the ops it may
-  repeat. The budget search tries plans in order of extra work. First it
-  recomputes cheap ops in layer 0, then layers 0 and 1 and so on. Cheap ops
-  are elementwise arithmetic, reductions such as a layernorm's mean and
-  variance, masks and views: everything but matmuls, softmax and ops like
-  `exp` and `tanh`. Then it recomputes whole layers from their input, which
-  keeps only the residual stream at layer boundaries. Each plan is
-  scheduled and packed, and the first one whose real planned size fits is
-  used. A short chain of arithmetic ops is recomputed inside each kernel
-  that reads it, so it needs no memory of its own. Tests check that the
-  recomputed step gives bit-identical losses and params on the tiny and
-  Shakespeare models, in the interpreter and in C with either GEMM.
-- Lower-precision storage, also in `frugl-plan`. With
-  `allow store bf16 for activations;` (or `f16`) in the train block, the
-  planner may store the forward values the backward pass reads in that
-  format instead of f32. Arithmetic stays f32: a store rounds to nearest,
-  ties to even, and a load widens exactly. The generated C converts with
-  plain bit operations. Each value is rounded once, right after the
-  forward pass computes it. Matmuls in the backward pass read an f32 copy
-  that lives only while they run, and other ops read the narrow copy
-  directly. The budget search counts one FLOP per element converted and
-  merges these plans into its list by extra work, with the f32 plan first
-  on a tie, so a step that fits without them keeps every value in f32.
-  Params and gradients stay f32, and `allow` items for them are ignored
-  with a note. Tests check that a lowered step gives the
-  same bits in the interpreter and in C with the portable GEMM, and that
-  the tiny model trained for 200 steps with bf16 activations ends with a
-  loss of 2.250, against 2.247 in f32.
-- int8 optimizer state, also in `frugl-plan`. With
-  `allow store int8 for optimizer;`, the planner may store each optimizer
-  state that starts at zero, such as AdamW's `m` and `v`, as one signed
-  byte per value. Each block of 256 values (or fewer, if 256 does not
-  divide the state) keeps its largest magnitude as an f32 scale. A value
-  is stored as the fourth root of its ratio to the scale, times 127 and
-  rounded, and read back as the code over 127 to the fourth power, times
-  the scale. A linear map would round small values to zero, and that
-  hurts Adam's second moment `v` most: it is a mean of squared
-  gradients, so its values in one block can differ by many orders of
-  magnitude, and Adam divides by its square root. 8-bit Adam in
-  bitsandbytes uses a nonlinear map for this reason, with more codes near
-  zero. The fourth root is a simple map of that kind: it needs no table,
-  only square roots and products, which give the same bits in Rust and
-  C. Its smallest code is 4*10^-9 of the scale, against 8*10^-3 for a
-  linear map. A value within a factor of 10 of the scale is off by at
-  most 3%, and one at 10^-4 of it by at most 17%. A value that is not
-  zero never gets the code 0, so `sqrt(v)` stays above zero wherever `m`
-  is not zero. The step reads the codes back
-  and computes each new state value again for each op that stores it,
-  so no f32 copy of a whole state is kept. The budget search counts
-  these ops as extra work, so a step that fits without int8 keeps its
-  state in f32. Checkpoints still hold the f32 values: storing them
-  again gives the same codes, so an int8 run resumes exactly, and old
-  checkpoints load either way. Tests check that an int8 step gives the
-  same bits in the interpreter and in C with the portable GEMM, and that
-  the tiny model trained for 200 steps ends within 1% of the f32 training
-  and validation losses.
+- `frugl-plan`: a memory planner for the generated step. It packs buffers
+  that are never live at the same time into the same memory, runs each
+  optimizer update as soon as its gradient is complete and lets elementwise
+  kernels write over inputs that die in them. A verifier checks every
+  layout. Under a budget it also recomputes activations and, where the
+  program allows it, stores activations in bf16 or f16 and optimizer state
+  in int8. Tests check that each of these gives the same bits in the
+  interpreter and in C, that recomputation does not change results and
+  that lower precision ends close to the f32 losses. See
+  [docs/memory-planning.md](docs/memory-planning.md).
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
   from a forward graph with `frugl grad`, plans its memory with
   `frugl plan`, compiles a step to C with `frugl build`, trains a program
   with `frugl train` and generates text from a checkpoint with
-  `frugl sample`.
+  `frugl sample`. `frugl help` lists the commands and options.
 - `frugl-web`: the interpreter compiled to WebAssembly for the
   [browser demo](https://ambujone.github.io/frugl/) in `docs/`.
   `scripts/build-web.sh` rebuilds it.
@@ -199,7 +195,8 @@ What works:
 ## Quickstart
 
 Requires Rust 1.88 or newer. `frugl build` output and
-`frugl train --backend c` also need a C99 compiler. There are no other dependencies.
+`frugl train --backend c` also need a C99 compiler. There are no other
+dependencies.
 
 ```
 cargo build --release
@@ -213,8 +210,12 @@ cargo build --release
 ./target/release/frugl train examples/tiny/tiny.frugl
 ./target/release/frugl train examples/tiny/tiny.frugl --backend c --save tiny.bin
 ./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
-cargo test
+cargo test --release
 ```
+
+`cargo test --release` builds and runs every test in about 2 minutes on an
+Apple M4, from a clean build with 4 jobs. A debug `cargo test` takes about
+50% longer.
 
 `examples/mlp.fgir` is a two-layer MLP with a hand-written backward pass and
 one SGD step. `run` prints the loss, the predictions, the gradients and the
@@ -230,6 +231,19 @@ b2 <- [-0.125, 0.9375]
 `examples/mlp_forward.fgir` is the same model with only the forward pass.
 `grad` appends the backward pass and the update and prints the step graph,
 which computes the same gradients and updates as the hand-written version.
+
+`build` writes the step as C to `build/mlp`: `mlp.c`, `mlp.h` and
+`frugl_rt.h`, and with `--emit-main` also `mlp_main.c`, a small program that
+runs the step. It prints the command that compiles them. On macOS:
+
+```
+cd build/mlp
+cc -std=c99 -O2 mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
+./mlp
+```
+
+Elsewhere, leave out `-framework Accelerate`. `./mlp -n 3` runs 3 steps,
+and the comment at the top of `mlp_main.c` lists its options.
 
 `plan` builds a program's training step with its optimizer, plans its
 memory and prints the arena sizes and the largest buffers live at the peak.
@@ -247,117 +261,10 @@ recomputed in the backward pass: cheap ops in layers 0-10
   759 values, 95.20 MFLOP more per step (+0.05%), 1.93 GiB planned without recomputation
 ```
 
-If no plan fits, `plan` fails with the smallest plan it found, what that
-plan recomputes and what is live at its peak:
-
-```
-./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
-error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.68 GiB, over by 184.01 MiB
-  recomputing cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
-  persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
-  transient planned  295.50 MiB
-  peak live          295.50 MiB  at k1701 (scatter_add f32[50304,768], bwd/forward)
-  live at the peak:
-    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k412..k1702
-    147.38 MiB  n8350 f32[38633472]  bwd/forward  live k1701..k1702
-...
-```
-
-GPT-2 at batch 4x64 cannot go below 1.68 GiB this way. The two 147 MiB
-buffers are the gradient of the tied embedding `wte`: the LM head's part is
-live for the whole backward pass and is added to the embedding's part at
-the end. With `const B = 16;` and `const T = 256;` in `gpt2.frugl`,
-activations dominate and recomputation matters more:
-
-| GPT-2 124M, batch 16x256 | planned | extra FLOPs |
-|---|---|---|
-| no recomputation | 8.87 GiB | 0 |
-| cheap ops in every layer | 5.47 GiB | 0.05% |
-| also every op in every layer | 3.08 GiB | 16% |
-| also activations in bf16 | 2.62 GiB | 16% |
-| also optimizer state in int8 | 1.93 GiB | 17% |
-
-The last two rows need `allow store bf16 for activations;` and
-`allow store int8 for optimizer;` in the train block. With int8 state
-and f32 activations, the smallest plan is 2.39 GiB.
-With that line, the planner can trade precision for work as well as for
-memory. At `--budget 4GiB` it recomputes cheap ops in layers 0-10 and
-stores 103 values in bf16, 3.97 GiB with 0.18% more work. The f32 plan
-also recomputes every op in layers 0-7, 3.88 GiB with 10.75% more. Here
-`gpt2_16x256.frugl` is `gpt2.frugl` with `const B = 16;`, `const T = 256;`
-and the `allow` line:
-
-```
-./target/release/frugl plan gpt2_16x256.frugl --budget 4GiB
-...
-recomputed in the backward pass: cheap ops in layers 0-10
-  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
-stored in bf16 for the backward pass: 103 values in layers 0-11 and outside the layers
-  1.81 GiB less than in f32, 4.01 GFLOP of conversions per step (+0.13%)
-```
-
-Without the `allow` line, the failure report ends with what bf16 and
-int8 would give. At `--budget 3GiB`:
-
-```
-  with `allow store bf16 for activations` it fits: 2.92 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
-  with `allow store int8 for optimizer` it fits: 2.98 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
-```
-
-At batch 4x64, bf16 does not lower the 1.68 GiB floor, which the f32
-gradient of `wte` sets, but the planner reaches it with 0.16% more work
-instead of 5%. Going lower needs the 950 MiB of optimizer state in lower
-precision. The failure report at `--budget 1.5GiB` above ends with what
-int8 would give:
-
-```
-  with `allow store bf16 for activations` the smallest plan is 1.68 GiB, still over by 184.01 MiB
-  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
-```
-
-With `allow store int8 for optimizer;` the state takes 241 MiB instead of
-950 MiB. The step needs no recomputation down to 1.24 GiB, at 8.84% more
-work: at batch 4x64 the step does little work per param, and the int8
-update reads each state value several times. The smallest plan is 1014
-MiB, which also recomputes every op in layers 0-3, and a 1 GiB budget
-fits in 1018 MiB.
-
-Does int8 state train as well? The table compares the tiny model and
-the 3.2M-param GPT below, each trained with the C backend from the same
-seed, once with f32 state and once within a budget that needs int8 state. Neither budget
-changes anything else, since recomputation gives the same bits. Losses
-are on the training batch. The 3.2M runs were 1,000 steps on 4
-threads, with an evaluation every 100 steps on 8 batches:
-
-| | f32 state | int8 state |
-|---|---|---|
-| tiny GPT, step 200 | 2.4419, val 2.5016 | 2.4418, val 2.5011 |
-| 3.2M GPT, step 200 | 1.5337, val 2.4775 | 1.5355, val 2.4250 |
-| 3.2M GPT, step 1000 | 0.1281, val 4.5482 | 0.1553, val 4.4896 |
-
-The 3.2M GPT learns the 3.6 KB of rhymes by heart after about 200 steps,
-so its validation loss then rises in both runs. To rerun, use only
-`allow store int8 for optimizer;` in `tiny.frugl`, or add it to
-`bench/gpt_3m.frugl` with `eval every 100 on val batches 8;`, and train
-with `--backend c --budget 800KiB` or `--budget 60MiB --steps 1000`,
-against a run without a budget.
-
-`train` and `build` take `--budget` too and use the planned step, with the
-recomputation the budget needs. `build` with `--no-reuse` gives every buffer
-its own memory instead. What recomputation costs on the 3.2M-param GPT
-(`bench/gpt_3m.frugl`), trained with the C backend on one M4 core:
-
-| `--budget` | planned | recomputed | extra FLOPs | ms/step | max RSS |
-|---|---|---|---|---|---|
-| none | 198.5 MiB | nothing | 0 | 101 | 322 MB |
-| `110MiB` | 109.5 MiB | cheap ops in every layer | 0.23% | 103 | 231 MB |
-| `68MiB` | 67.5 MiB | also every op in layers 0-2 | 17.5% | 141 | 186 MB |
-
-These are medians of 5 runs of 200 steps after 10 warmup steps, with
-`--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. Other jobs
-were running on the machine, so every time is higher than the 60 ms/step
-above, and the 2% for cheap ops is within the noise. To rerun:
-`frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB`.
+If no plan fits, `plan` fails with an itemised report. That search tries
+every plan, so it can take a minute, and frugl says so on stderr after 2
+seconds. [docs/memory-planning.md](docs/memory-planning.md) shows the
+report and more examples.
 
 `examples/tiny/tiny.frugl` is a 2-layer GPT with 27,008 params that learns
 nursery rhymes one character at a time (30 characters, about 3.6 KB of
@@ -370,7 +277,7 @@ step  loss
   10  3.0799
 ...
  200  2.4419  val 2.5016
-200 steps in 3.97 s (4.09 s with evaluation), 6446 tokens/s
+200 steps in 1.80 s (1.85 s with evaluation), 14238 tokens/s
 sample at temperature 0.8:
 mpe wamen whe.
 and cours the puve athe ilg
@@ -407,32 +314,30 @@ evaluation.
 
 ```
 examples/shakespeare/fetch.sh
-VECLIB_MAXIMUM_THREADS=1 ./target/release/frugl train examples/shakespeare/shakespeare.frugl --backend c --save shakespeare.bin
+VECLIB_MAXIMUM_THREADS=1 ./target/release/frugl train examples/shakespeare/shakespeare.frugl --backend c --threads 1 --save shakespeare.bin
 ./target/release/frugl sample examples/shakespeare/shakespeare.frugl --load shakespeare.bin --prompt "ROMEO:" --tokens 400 --seed 1
 ```
 
 On one core of an Apple M4, the 5,000 steps of 12 windows of 64
-characters take about 2.5 minutes (143 s, or 147 s with evaluation) and
-137 MB of memory. The loss falls from 4.21 at the first step (a uniform
+characters take just under 2 minutes (109 s, or 112 s with evaluation) and
+136 MB of memory. The loss falls from 4.21 at the first step (a uniform
 guess over 65 characters gives 4.17) to 1.51 on the last training batch
 and 1.72 on the held-out text. `sample` then writes:
 
 ```
 ROMEO:
-To me, but mine thine be or young mine to the crue
-Is and that than a sworn to seemers and by ask
-God mistary both your purderer for me,
-And one though them buddle hote in the guilt.
+To me, but mine thine be otes of his spose.
 
-First Senator:
-A loggue in, and the Romeo's woll,
-Deith to me thee.
+FRIAR LET:
+Ay, and had a true, to seek up, the worst
+His kips to confey our wife in his lase his moother's
+neith valour the king adown mannest already
+Did me any bless that that was how she defends!
 
-QUEEN:
-A mab.
+HERMIONE:
+I must of God's heart, sir, but a bed, frumbled.
 
-KING RICHARD III:
-The first; but not if with live a kisses pronasomes,
+GLOUCESTER:
 ...
 ```
 
@@ -552,8 +457,8 @@ core it does about 29 GFLOP/s on GPT-2's matrix shapes.
 
 On the 3.2M-param GPT (`bench/gpt_3m.frugl`), the portable GEMM step
 takes 353 ms on 4 threads and 786 ms on 1, down from 778 ms and 812 ms.
-The tiny example's matrices are too small to split, and its step takes
-about 1.45 ms before and after. The 3.2M numbers are means of 20 steps
+The tiny example's matrices are too small to split, so its step time did
+not change. The 3.2M numbers are means of 20 steps
 after 10 warmup steps, one run each, with other jobs running.
 
 ## The IR in brief
