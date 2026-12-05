@@ -107,6 +107,11 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
         name.to_ascii_uppercase()
     )
     .unwrap();
+    writeln!(
+        w,
+        "\n/* Frees what the GPU holds of the arena A_. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {name}_release(uint8_t *A_)\n{{\n    frugl_mtl_release(&mtl_, A_);\n}}"
+    )
+    .unwrap();
     s
 }
 

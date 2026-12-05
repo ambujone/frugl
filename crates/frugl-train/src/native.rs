@@ -82,6 +82,8 @@ pub struct Compiled {
     pub step_arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
+    /// True if kernels run on the GPU.
+    gpu: bool,
     lib: Library,
 }
 
@@ -195,6 +197,7 @@ impl Trainer {
             fwd,
             step_arena_bytes,
             cached,
+            gpu: metal,
             lib,
         })
     }
@@ -246,7 +249,7 @@ impl Trainer {
     /// Generates text with the compiled forward model, like
     /// [`Trainer::sample`] does in the interpreter.
     pub fn sample_c(&self, c: &Compiled, env: &Env<f32>, s: &Sampling) -> Result<String, String> {
-        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, None)?;
+        let mut fwd = Model::new(c, FWD, &c.fwd, None)?;
         let params = env.params.iter().flatten();
         for (i, t) in params.take(fwd.persistent_count()).enumerate() {
             fwd.write(&c.fwd, i, &t.data)?;
@@ -264,7 +267,7 @@ impl Trainer {
         batch: &Batch,
     ) -> Result<(f64, Vec<f32>), String> {
         self.check_batch(batch)?;
-        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, None)?;
+        let mut fwd = Model::new(c, FWD, &c.fwd, None)?;
         let params = env.params.iter().flatten();
         for (i, t) in params.take(fwd.persistent_count()).enumerate() {
             fwd.write(&c.fwd, i, &t.data)?;
@@ -280,8 +283,8 @@ impl Trainer {
     fn native<'a>(&'a self, c: &'a Compiled, seed: Option<u64>) -> Result<Native<'a>, String> {
         Ok(Native {
             t: self,
-            step: Model::new(&c.lib, STEP, &c.step, seed)?,
-            fwd: Model::new(&c.lib, FWD, &c.fwd, None)?,
+            step: Model::new(c, STEP, &c.step, seed)?,
+            fwd: Model::new(c, FWD, &c.fwd, None)?,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
         })
@@ -469,6 +472,7 @@ type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32
 type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
 type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
+type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 
 /// One generated model in its own arena.
 struct Model<'a> {
@@ -477,6 +481,8 @@ struct Model<'a> {
     error: ErrorFn,
     data: DataFn,
     output: OutputFn,
+    /// Frees what the GPU holds of the arena, for a model with GPU kernels.
+    release: Option<ReleaseFn>,
     /// Sizes of the persistent tensors.
     persistent: Vec<usize>,
     /// Names, dtypes and sizes of the outputs.
@@ -489,11 +495,11 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    /// The model `name` of `lib`, with params and state initialized from
+    /// The model `name` of `c`, with params and state initialized from
     /// `seed`. With `None` they are left unset, for a caller that writes
     /// them all before the first step.
     fn new(
-        lib: &'a Library,
+        c: &'a Compiled,
         name: &str,
         p: &KernelProgram,
         seed: Option<u64>,
@@ -507,6 +513,7 @@ impl<'a> Model<'a> {
         if p.inputs.len() != 2 {
             return Err("internal error: the C step must have the inputs idx and tgt".into());
         }
+        let lib = &c.lib;
         unsafe {
             let bytes = lib.sym::<unsafe extern "C" fn() -> usize>(name, "arena_bytes")?();
             let arena = Arena::new(bytes)?;
@@ -520,6 +527,11 @@ impl<'a> Model<'a> {
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
                 output: lib.sym(name, "output")?,
+                release: if c.gpu {
+                    Some(lib.sym(name, "release")?)
+                } else {
+                    None
+                },
                 persistent: p.persistent.iter().map(|&b| p.buffer(b).bytes()).collect(),
                 outputs: p
                     .outputs
@@ -619,6 +631,14 @@ impl<'a> Model<'a> {
                 2 => Err("the C step failed on the GPU".into()),
                 e => Err(format!("the C step failed with error {e}")),
             }
+        }
+    }
+}
+
+impl Drop for Model<'_> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            unsafe { release(self.arena.ptr.cast()) };
         }
     }
 }
