@@ -3,9 +3,10 @@
 frugl is a small language and compiler for training GPT models on a CPU.
 You write the model, the loss and the optimizer in about 80 lines. The
 compiler derives the backward pass and plans every buffer of the training
-step ahead of time. Give it a memory budget and it recomputes activations
-to fit, or tells you exactly why the step does not fit and what would make
-it fit. Then it emits C99. It is about 18,000 lines of Rust with no
+step ahead of time. Give it a memory budget for the step (its params,
+optimizer state and temporary buffers) and it recomputes activations to
+fit, or tells you exactly why the step does not fit and what would make it
+fit. Then it emits C99. It is about 18,000 lines of Rust with no
 third-party crates, and runs on macOS and Linux.
 
 Here it plans one GPT-2 124M training step for a 1.5 GiB budget, without
@@ -37,6 +38,10 @@ cargo build --release
 ./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
+The tiny model is a quick check that everything works. After 200 steps it
+writes text shaped like the rhymes but not real words. The
+[TinyStories](#tinystories) model below writes real sentences.
+
 You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
 with nothing to install. The page runs frugl's interpreter compiled to
 WebAssembly.
@@ -52,6 +57,16 @@ prints its output (`frugl lower`, `grad`, `plan` and `build`), so you can
 follow a program from source to the generated C.
 [How it works](docs/how-it-works.md) follows one line of the tiny model
 through every stage.
+
+Recomputing activations to save memory is an old idea. PyTorch's activation
+checkpointing and `jax.checkpoint` let you mark what to recompute.
+torch.compile's AOTAutograd picks what to recompute with a min cut, XLA
+rematerializes to meet a memory limit, and Checkmate finds the best plan
+under a budget with an integer program. frugl's search is simpler than
+Checkmate's: it tries a fixed family of plans in order of extra FLOPs. It
+plans the whole step, optimizer included, packs and checks the real buffer
+layout, and when nothing fits it says why and which option would fit.
+`frugl plan` prints what it chose and what that costs.
 
 ## TinyStories
 
@@ -86,14 +101,15 @@ to `examples/tinystories/` and run:
 ```
 
 frugl holds the 926M training tokens in about 1.9 GB of memory, and the
-run peaked at 3.5 GB.
+run peaked at 3.8 GB.
 
 ## Against PyTorch
 
 On an Apple M4 with one thread, the tiny example trains about 2x faster
-than PyTorch and uses 21 MB of memory instead of about 330 MB:
+than PyTorch in eager mode (no `torch.compile`) and uses 21 MB of memory
+instead of about 330 MB:
 
-| Model | frugl, C backend | PyTorch 2.15 |
+| Model | frugl, C backend | PyTorch 2.15, eager |
 |---|---|---|
 | tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 21 MB | 0.94 ms/step, 332 MB |
 | GPT, 3.2M params, batch 16x64 | 61 ms/step, 282 MB | 58 ms/step, 451 MB |
@@ -132,8 +148,8 @@ as llm.c does. See [Checked against llm.c](#checked-against-llmc).
 
 You can give a training step a memory budget. If the step does not fit, the
 compiler recomputes activations in the backward pass instead of keeping
-them from the forward pass, and picks the plan with the least extra work
-that fits. The recomputed step gives the same losses and params, bit for
+them from the forward pass. It tries its plans in order of extra work and
+picks the first one that fits. The recomputed step gives the same losses and params, bit for
 bit. A program may also allow activations in bf16 (bfloat16, a 16-bit float
 with the range of f32) and optimizer state in int8. Those change results a
 little, so the compiler uses them only where the program allows it and when
@@ -286,7 +302,7 @@ runs the step. It prints the command that compiles them. On macOS:
 
 ```
 cd build/mlp
-cc -std=c99 -O2 mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
+cc -std=c99 -O2 -ffp-contract=off mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
 ./mlp
 ```
 
@@ -325,7 +341,7 @@ step  loss
   10  3.0799
 ...
  200  2.4419  val 2.5016
-200 steps in 1.80 s (1.85 s with evaluation), 14238 tokens/s
+200 steps in 0.17 s (0.18 s with evaluation), 148783 tokens/s
 sample at temperature 0.8:
 mpe wamen whe.
 and cours the puve athe ilg
@@ -333,7 +349,8 @@ and cours the puve athe ilg
 ```
 
 A uniform guess over 30 characters has a loss of ln 30 = 3.40. The held-out
-rhymes reach 2.50. The time is for f64 in the interpreter on an Apple M4.
+rhymes reach 2.50. The time is for the C backend on an Apple M4. The first run also compiles
+the step with `cc`, which takes a few seconds, and later runs reuse it.
 At the end, `train` prints 100 characters the model generates after the
 first character of the text.
 Options set the steps, the seed, another text file, f32 and the sample

@@ -13,8 +13,8 @@ process, such as the training data or the program itself.
 
 You can give a training step a memory budget. If the step does not fit, the
 compiler recomputes activations in the backward pass instead of keeping them
-from the forward pass, and picks the plan with the least extra work that
-fits. The recomputed step gives the same losses and params, bit for bit.
+from the forward pass. It tries its plans in order of extra work and picks
+the first one that fits. The recomputed step gives the same losses and params, bit for bit.
 GPT-2 124M at batch 4x64 fits in 1.68 GiB with 5% more FLOPs, and at
 batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. A
 program may also allow the activations kept for the backward pass to be
