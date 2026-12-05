@@ -81,8 +81,8 @@ options for train:
                                first N
   --save FILE                  write the trained params and optimizer state
                                to a checkpoint
-  --budget SIZE                fit the step in SIZE (such as 1.5GiB, or none)
-                               instead of the train block's budget
+  --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB
+                               or none) instead of the train block's budget
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step.
                                Without it, training starts from the params
@@ -851,8 +851,6 @@ fn export(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a `--budget` value: a size such as `1.5GiB` or `800MiB`, or
-/// `none`.
 /// Runs `plan`, which fits a step in `budget`. The search can take a
 /// minute when few plans fit, so if it is still running after 2 seconds,
 /// this says so on stderr.
@@ -876,19 +874,16 @@ fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
     })
 }
 
+/// Reads a `--budget` value: a size such as `1.5GiB`, `800MiB` or `2GB`,
+/// or `none`.
 fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
     let v = v.ok_or("--budget needs a size such as 1.5GiB, or none")?;
     if v == "none" {
         return Ok(None);
     }
     let split = v.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(v.len());
-    let scale: u64 = match &v[split..] {
-        "B" => 1,
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
-        _ => return Err(format!("bad --budget `{v}`, use B, KiB, MiB or GiB")),
-    };
+    let scale =
+        frugl_front::size_unit(&v[split..]).map_err(|e| format!("bad --budget `{v}`: {e}"))?;
     match v[..split].parse::<f64>() {
         Ok(n) if n > 0.0 && n.is_finite() => Ok(Some((n * scale as f64).round() as u64)),
         _ => Err(format!("bad --budget `{v}`")),

@@ -25,7 +25,7 @@ pub use ast::*;
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use parse::parse;
 pub use print::print;
-pub use train::{Eval, Module, Step, Train};
+pub use train::{Eval, Module, Step, Train, size_unit};
 
 /// Parses and compiles a program. On failure, returns every error found.
 pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {

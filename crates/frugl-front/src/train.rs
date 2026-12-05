@@ -295,18 +295,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let budget = match find("budget").map(|c| &c.kind) {
         Some(ClauseKind::Budget(Some((n, unit)))) => {
-            let scale: u64 = match unit.name.as_str() {
-                "B" => 1,
-                "KiB" => 1 << 10,
-                "MiB" => 1 << 20,
-                "GiB" => 1 << 30,
-                u => {
-                    return err(
-                        unit.span,
-                        format!("unknown unit `{u}`, use B, KiB, MiB or GiB"),
-                    );
-                }
-            };
+            let scale = size_unit(&unit.name).or_else(|e| err(unit.span, e))?;
             let v = lw.num(n)?.to_f64();
             if !(v > 0.0 && v.is_finite()) {
                 return err(n.span, "the budget must be positive");
@@ -352,6 +341,31 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             allow,
         }),
         step,
+    })
+}
+
+/// The bytes in one `unit` of a memory size: `B`, the SI units `KB`, `MB`
+/// and `GB`, or the binary units `KiB`, `MiB` and `GiB`. A bare `K`, `M` or
+/// `G` could mean either, so it is an error.
+pub fn size_unit(unit: &str) -> Result<u64, String> {
+    Ok(match unit {
+        "B" => 1,
+        "KB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "K" | "M" | "G" => {
+            return Err(format!(
+                "unit `{unit}` is ambiguous, use {unit}iB (binary) or {unit}B (SI)"
+            ));
+        }
+        u => {
+            return Err(format!(
+                "unknown unit `{u}`, use B, KB, MB, GB, KiB, MiB or GiB"
+            ));
+        }
     })
 }
 
