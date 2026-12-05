@@ -15,7 +15,7 @@ use frugl_codegen_c::{Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
-use frugl_sched::{KernelProgram, Target, schedule_for};
+use frugl_sched::{KernelProgram, Target};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -92,7 +92,7 @@ const FWD: &str = "frugl_train_fwd";
 
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
-    /// from the cache.
+    /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
         self.build_native(opts, false)
     }
@@ -107,8 +107,23 @@ impl Trainer {
 
     fn build_native(&self, opts: &COptions, metal: bool) -> Result<Compiled, String> {
         let target = if metal { Target::Gpu } else { Target::Cpu };
-        let step = program(&self.step, target)?;
-        let fwd = program(&self.fwd, target)?;
+        if let Some(fitted) = self.fitted
+            && fitted != target
+        {
+            let name = |t| match t {
+                Target::Cpu => "the C backend",
+                Target::Gpu => "Metal",
+            };
+            return Err(format!(
+                "the step was fitted to its budget for {}, not for {}",
+                name(fitted),
+                name(target)
+            ));
+        }
+        // The same function made the program that `fit_for` sized.
+        let program = |g| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
+        let (step, _, step_plan) = program(&self.step)?;
+        let (fwd, _, fwd_plan) = program(&self.fwd)?;
         // Evaluation copies the step's params into the forward model.
         let same = |(&a, &b)| {
             let (a, b) = (step.buffer(a), fwd.buffer(b));
@@ -125,10 +140,7 @@ impl Trainer {
         } else {
             GemmKernel::Tiled
         };
-        for (name, p) in [(STEP, &step), (FWD, &fwd)] {
-            let plan = frugl_plan::plan(p);
-            frugl_plan::verify(p, &plan.layout)
-                .map_err(|e| format!("internal error: bad memory plan: {e}"))?;
+        for (name, p, plan) in [(STEP, &step, step_plan), (FWD, &fwd, fwd_plan)] {
             let opts = Options {
                 name: name.to_string(),
                 emit_main: false,
@@ -289,13 +301,6 @@ impl Trainer {
             tgt: vec![0; self.shape[0] * self.shape[1]],
         })
     }
-}
-
-/// The kernel program of `g` for `target`, with updates in place.
-fn program(g: &frugl_ir::Graph, target: Target) -> Result<KernelProgram, String> {
-    let mut p = schedule_for(g, target).map_err(|e| e.0)?;
-    frugl_plan::update_in_place(&mut p);
-    Ok(p)
 }
 
 /// Compiles the C `files` into one shared library and loads it. The

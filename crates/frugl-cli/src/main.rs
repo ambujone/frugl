@@ -669,7 +669,14 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
             println!("{n}");
         }
     }
-    let fit = noting_slow_plan(budget, || t.fit(budget)).map_err(|e| format!("{path}: {e}"))?;
+    // The budget holds for the program that runs: the Metal step is
+    // scheduled for the GPU.
+    let target = match o.backend {
+        Some(Backend::Metal) => frugl_sched::Target::Gpu,
+        _ => frugl_sched::Target::Cpu,
+    };
+    let fit = noting_slow_plan(budget, || t.fit_for(budget, target))
+        .map_err(|e| format!("{path}: {e}"))?;
     if let Some(b) = budget {
         println!(
             "budget {}: planned {}",
