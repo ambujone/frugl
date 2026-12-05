@@ -12,6 +12,7 @@
 
 use crate::{Batch, Engine, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_codegen_c::{Options, emit};
+use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
 use frugl_sched::{KernelProgram, Target, schedule_for};
@@ -26,7 +27,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct COptions {
     /// Use the portable GEMM even on macOS, where Accelerate's is the
-    /// default. With it the losses match the f32 interpreter exactly.
+    /// default. With it the losses match the f32 interpreter exactly. Metal
+    /// steps then also run the GPU's reference GEMM, which adds products in
+    /// the same order, instead of the tiled one.
     pub portable_gemm: bool,
     /// A directory to keep compiled steps in. A step whose C source and
     /// compiler flags match a kept one is loaded without compiling.
@@ -41,6 +44,29 @@ pub fn default_cache() -> Option<PathBuf> {
         _ => PathBuf::from(std::env::var_os("HOME")?).join(".cache"),
     };
     Some(base.join("frugl"))
+}
+
+/// Checks that this machine can run the steps of [`Trainer::build_metal`]:
+/// it must run macOS and have a Metal GPU.
+pub fn check_metal() -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Metal needs macOS and a Metal GPU".into());
+    }
+    let path = c"/System/Library/Frameworks/Metal.framework/Metal";
+    // The handle stays open: the step loads the same framework.
+    let h = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+    if h.is_null() {
+        return Err(format!("cannot load the Metal framework: {}", dl_error()));
+    }
+    let f = unsafe { dlsym(h, c"MTLCreateSystemDefaultDevice".as_ptr()) };
+    if f.is_null() {
+        return Err(format!("the Metal framework has no device: {}", dl_error()));
+    }
+    let create: unsafe extern "C" fn() -> *mut c_void = unsafe { std::mem::transmute(f) };
+    if unsafe { create() }.is_null() {
+        return Err("this Mac has no Metal device".into());
+    }
+    Ok(())
 }
 
 /// The compiled step and forward models, loaded and ready to train.
@@ -69,6 +95,7 @@ impl Trainer {
     /// run on the GPU with Metal. Runs with [`Trainer::run_c`] like a C
     /// step.
     pub fn build_metal(&self, opts: &COptions) -> Result<Compiled, String> {
+        check_metal()?;
         self.build_native(opts, true)
     }
 
@@ -87,6 +114,11 @@ impl Trainer {
             return Err("internal error: the step and forward params differ".into());
         }
         let mut files = Vec::new();
+        let gemm = if opts.portable_gemm {
+            GemmKernel::Reference
+        } else {
+            GemmKernel::Tiled
+        };
         for (name, p) in [(STEP, &step), (FWD, &fwd)] {
             let plan = frugl_plan::plan(p);
             frugl_plan::verify(p, &plan.layout)
@@ -96,7 +128,7 @@ impl Trainer {
                 emit_main: false,
             };
             let src = if metal {
-                frugl_codegen_gpu::emit(p, &plan.layout, &opts)
+                frugl_codegen_gpu::emit_with(p, &plan.layout, &opts, gemm)
             } else {
                 emit(p, &plan.layout, &opts)
             };
