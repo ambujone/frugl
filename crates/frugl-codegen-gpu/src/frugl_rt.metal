@@ -46,10 +46,12 @@ static inline float frugl_bf16_load(uint16_t h)
     return as_type<float>((uint)h << 16);
 }
 
+// isnan rather than x != x: with safe math, the paravirtual Metal device on
+// GitHub's macOS runners stored the low half of the rounded value for every x.
 static inline uint16_t frugl_bf16_store(float x)
 {
     uint u = as_type<uint>(x);
-    if (x != x)
+    if (isnan(x))
         return (uint16_t)((u >> 16) | 0x40);
     return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
 }

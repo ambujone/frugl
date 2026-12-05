@@ -542,14 +542,23 @@ fn bf16_f16_and_i8_round_trip_exactly() {
         parse_dump(&p, &dump(&dir, case.name, 1, 0, &[], "dump.bin"), 1)
     };
     assert_eq!(got.len(), expect.len());
+    let mut bad = Vec::new();
     for (c, (what, r)) in got.iter().zip(&expect) {
         for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
             let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
-            assert!(
-                cb == rb || cv.is_nan() && rv.is_nan(),
-                "{what}[{i}]: Metal {cb:#010x} vs interpreter {rb:#010x}"
-            );
+            if !(cb == rb || cv.is_nan() && rv.is_nan()) {
+                let x = bits.get(i % bits.len()).copied().unwrap_or(0);
+                bad.push(format!(
+                    "{what}[{i}] (x {x:#010x}): Metal {cb:#010x} vs interpreter {rb:#010x}"
+                ));
+            }
         }
     }
+    assert!(
+        bad.is_empty(),
+        "{} mismatches:\n{}",
+        bad.len(),
+        bad[..bad.len().min(40)].join("\n")
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
