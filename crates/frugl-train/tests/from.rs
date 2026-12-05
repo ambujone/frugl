@@ -1,10 +1,13 @@
 //! Starting a run from the params of a `model ... from "file"` clause: a
-//! frugl checkpoint or an llm.c GPT-2 model file.
+//! frugl checkpoint, an llm.c GPT-2 model file or a safetensors file, and
+//! writing params as safetensors.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{COptions, Checkpoint, RunOptions, Saved, Trainer, batch};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use tools::have_cc;
 
@@ -146,7 +149,7 @@ fn bad_model_files_are_rejected() {
         std::fs::write(&path, bytes).unwrap();
         let e = t.load_from(&path).unwrap_err();
         assert!(
-            e.ends_with("not a frugl checkpoint or an llm.c GPT-2 model file"),
+            e.ends_with("not a frugl checkpoint, an llm.c GPT-2 model file or a safetensors file"),
             "{e}"
         );
     }
@@ -221,5 +224,195 @@ fn runs_start_from_loaded_params() {
     assert_eq!(native.losses, interp.losses);
     assert_eq!(native.env.params, interp.env.params);
     assert_eq!(native.env.states, interp.env.states);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn safetensors_files_round_trip_bit_exact() {
+    let dir = temp_dir("st");
+    let t = trainer(&dir, false);
+    let want = params(&t, 1);
+    let path = dir.join("model.safetensors");
+    t.write_safetensors(&want, &path, false).unwrap();
+    assert_eq!(t.load_from(&path).unwrap(), want);
+    let st = SafeTensors::open(&path).unwrap();
+    assert_eq!(st.metadata, [("format".into(), "pt".into())]);
+    let e = Checkpoint::read(&path).unwrap_err();
+    assert!(
+        e.contains("safetensors file has params but no optimizer state"),
+        "{e}"
+    );
+
+    // A model trained on text keeps its characters.
+    let text = trainer(&dir, true);
+    let p = params(&text, 2);
+    text.write_safetensors(&p, &path, false).unwrap();
+    assert_eq!(text.load_from(&path).unwrap(), p);
+    let e = t.load_from(&path).unwrap_err();
+    assert!(
+        e.contains("trained on text of 30 distinct characters, the data is token files"),
+        "{e}"
+    );
+
+    let e = t.write_safetensors(&want[1..], &path, false).unwrap_err();
+    assert_eq!(e, "the checkpoint has no param `wte`");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The tensors of a Hugging Face GPT-2 model with the params `p` of the
+/// small program, written out by hand: per-layer tensors under `h.<l>.`,
+/// linear weights transposed to `[in, out]`, and `wte` without its padded
+/// rows.
+fn hf_tensors(p: &[Saved]) -> Vec<(String, Vec<usize>, Vec<f32>)> {
+    let names = [
+        "wte.weight",
+        "wpe.weight",
+        "ln_1.weight",
+        "ln_1.bias",
+        "attn.c_attn.weight",
+        "attn.c_attn.bias",
+        "attn.c_proj.weight",
+        "attn.c_proj.bias",
+        "ln_2.weight",
+        "ln_2.bias",
+        "mlp.c_fc.weight",
+        "mlp.c_fc.bias",
+        "mlp.c_proj.weight",
+        "mlp.c_proj.bias",
+        "ln_f.weight",
+        "ln_f.bias",
+    ];
+    let mut out = vec![(
+        names[0].to_string(),
+        vec![30, 16],
+        p[0].data[..30 * 16].to_vec(),
+    )];
+    out.push((names[1].into(), p[1].shape.clone(), p[1].data.clone()));
+    for (k, s) in p.iter().enumerate().take(14).skip(2) {
+        // One layer: the param without its leading [1].
+        let (name, data) = (format!("h.0.{}", names[k]), s.data.clone());
+        match s.shape[1..] {
+            [o, i] => {
+                let t = (0..i).flat_map(|a| (0..o).map(move |b| (a, b)));
+                out.push((name, vec![i, o], t.map(|(a, b)| data[b * i + a]).collect()));
+            }
+            _ => out.push((name, s.shape[1..].to_vec(), data)),
+        }
+    }
+    for k in 14..16 {
+        out.push((names[k].into(), p[k].shape.clone(), p[k].data.clone()));
+    }
+    out
+}
+
+fn write_hf(path: &Path, tensors: &[(String, Vec<usize>, Vec<f32>)]) {
+    let outs: Vec<Out> = tensors
+        .iter()
+        .map(|(name, shape, data)| Out {
+            name: name.clone(),
+            shape: shape.clone(),
+            data: Box::new(|| Cow::Borrowed(data)),
+        })
+        .collect();
+    let mut f = std::fs::File::create(path).unwrap();
+    safetensors::write(&mut f, &[("format", "pt")], &outs).unwrap();
+}
+
+#[test]
+fn hugging_face_gpt2_files_map_onto_the_params() {
+    let dir = temp_dir("hf");
+    let t = trainer(&dir, false);
+    let mut want = params(&t, 3);
+    // The padded rows of `wte` load as zeros.
+    want[0].data[30 * 16..].fill(0.0);
+    let hf = hf_tensors(&want);
+    let path = dir.join("model.safetensors");
+    write_hf(&path, &hf);
+    assert_eq!(t.load_from(&path).unwrap(), want);
+
+    // Saved from GPT2LMHeadModel: `transformer.`, the tied head, the
+    // attention mask buffers.
+    let mut lm = hf.clone();
+    for x in &mut lm {
+        x.0 = format!("transformer.{}", x.0);
+    }
+    // In the order of the header, the head comes first.
+    lm.insert(
+        0,
+        ("lm_head.weight".into(), hf[0].1.clone(), hf[0].2.clone()),
+    );
+    lm.push((
+        "transformer.h.0.attn.bias".into(),
+        vec![1, 1, 16, 16],
+        vec![1.0; 256],
+    ));
+    write_hf(&path, &lm);
+    assert_eq!(t.load_from(&path).unwrap(), want);
+
+    // Export writes the same tensors, and they load back.
+    t.write_safetensors(&want, &path, true).unwrap();
+    let mut st = SafeTensors::open(&path).unwrap();
+    assert_eq!(st.metadata, [("format".into(), "pt".into())]);
+    let mut got = Vec::new();
+    for info in st.tensors.clone() {
+        let data = st.read(&info).unwrap();
+        got.push((info.name, info.shape, data));
+    }
+    assert_eq!(got, hf);
+    assert_eq!(t.load_from(&path).unwrap(), want);
+
+    let err = |tensors: &[(String, Vec<usize>, Vec<f32>)]| {
+        write_hf(&path, tensors);
+        t.load_from(&path).unwrap_err()
+    };
+    let mut extra = hf.clone();
+    extra.push(("h.1.ln_1.weight".into(), vec![16], vec![0.0; 16]));
+    let e = err(&extra);
+    assert!(
+        e.ends_with("`h.1.ln_1.weight` is not a tensor of a GPT-2 model with L 1"),
+        "{e}"
+    );
+    let mut missing = hf.clone();
+    missing.retain(|x| x.0 != "h.0.mlp.c_fc.bias");
+    let e = err(&missing);
+    assert!(e.ends_with("the file has no `h.0.mlp.c_fc.bias`"), "{e}");
+    let mut untransposed = hf.clone();
+    untransposed[4].1.reverse();
+    let e = err(&untransposed);
+    assert!(
+        e.ends_with("`h.0.attn.c_attn.weight` is [48, 16] in the file, GPT-2 with L 1 and C 16 needs [16, 48]"),
+        "{e}"
+    );
+    let mut vocab = hf.clone();
+    vocab[0] = ("wte.weight".into(), vec![32, 16], want[0].data.clone());
+    let e = err(&vocab);
+    assert!(
+        e.ends_with("needs [30, 16] for a vocabulary of 30, the classes of the loss"),
+        "{e}"
+    );
+    let mut untied = hf.clone();
+    let mut head = hf[0].2.clone();
+    head[0] += 1.0;
+    untied.push(("lm_head.weight".into(), hf[0].1.clone(), head));
+    let e = err(&untied);
+    assert!(
+        e.ends_with("`lm_head.weight` is not `wte.weight`, and frugl's GPT-2 ties the two"),
+        "{e}"
+    );
+
+    write_hf(&path, &hf);
+    let text = trainer(&dir, true);
+    let e = text.load_from(&path).unwrap_err();
+    assert!(
+        e.contains("the data is text of 30 distinct characters"),
+        "{e}"
+    );
+    let e = text
+        .write_safetensors(&params(&text, 0), &path, true)
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "a Hugging Face GPT-2 model reads GPT-2 tokens, the data is text"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
