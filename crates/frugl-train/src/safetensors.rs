@@ -1,0 +1,536 @@
+//! Safetensors files, the format of Hugging Face model weights.
+//!
+//! A safetensors file starts with the length of its header as a
+//! little-endian `u64`, then the header, a JSON object, then the tensor
+//! data. The header maps each tensor's name to its dtype, its shape and
+//! the byte range of its row-major little-endian values in the data, and
+//! may hold a `__metadata__` object of string values. The ranges cover
+//! the data with no gaps or overlaps. frugl reads f32, f16 and bf16
+//! tensors as f32 and writes f32.
+
+use crate::json::{Json, quote};
+use std::borrow::Cow;
+use std::io::{Read, Seek, SeekFrom, Write};
+
+/// The largest header the safetensors library reads.
+const MAX_HEADER: u64 = 100_000_000;
+
+/// The key of the header's metadata.
+const METADATA: &str = "__metadata__";
+
+/// The `__metadata__` of a header: names and values in header order.
+pub type Metadata = Vec<(String, String)>;
+
+/// One tensor of a safetensors file.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TensorInfo {
+    pub name: String,
+    /// The dtype as safetensors names it, such as `F32` or `BF16`.
+    pub dtype: String,
+    pub shape: Vec<usize>,
+    /// The byte range of the values in the data.
+    start: u64,
+    end: u64,
+}
+
+/// A safetensors file open for reading.
+pub struct SafeTensors<R> {
+    file: R,
+    pub metadata: Metadata,
+    /// The tensors in the order of the header.
+    pub tensors: Vec<TensorInfo>,
+    /// Where the data starts in the file.
+    data_at: u64,
+}
+
+/// Whether the first 9 bytes of a file are the start of a safetensors file.
+pub fn is_safetensors(head: &[u8]) -> bool {
+    head.len() >= 9
+        && head[8] == b'{'
+        && u64::from_le_bytes(head[..8].try_into().unwrap()) <= MAX_HEADER
+}
+
+/// The bytes of one value of `dtype`, for the dtypes of the safetensors
+/// library that take whole bytes.
+fn dtype_bytes(dtype: &str) -> Option<u64> {
+    Some(match dtype {
+        "BOOL" | "U8" | "I8" | "F8_E5M2" | "F8_E4M3" | "F8_E8M0" => 1,
+        "U16" | "I16" | "F16" | "BF16" => 2,
+        "U32" | "I32" | "F32" => 4,
+        "U64" | "I64" | "F64" | "C64" => 8,
+        _ => return None,
+    })
+}
+
+impl SafeTensors<std::fs::File> {
+    pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        SafeTensors::new(file, len)
+    }
+}
+
+impl<R: Read + Seek> SafeTensors<R> {
+    /// Reads the header of the safetensors file `file` of `len` bytes.
+    pub fn new(mut file: R, len: u64) -> Result<Self, String> {
+        let io = |e: std::io::Error| e.to_string();
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        let mut n = [0; 8];
+        file.read_exact(&mut n)
+            .map_err(|_| "not a safetensors file: shorter than 8 bytes")?;
+        let n = u64::from_le_bytes(n);
+        if n > MAX_HEADER {
+            return Err(format!(
+                "a safetensors header of {n} bytes, the most is {MAX_HEADER}"
+            ));
+        }
+        if 8 + n > len {
+            return Err(format!(
+                "a safetensors header of {n} bytes, but the file has {len} bytes"
+            ));
+        }
+        let mut head = vec![0; n as usize];
+        file.read_exact(&mut head).map_err(io)?;
+        let (metadata, tensors) = parse_header(&head, len - 8 - n)?;
+        Ok(SafeTensors {
+            file,
+            metadata,
+            tensors,
+            data_at: 8 + n,
+        })
+    }
+
+    pub fn get(&self, name: &str) -> Option<&TensorInfo> {
+        self.tensors.iter().find(|t| t.name == name)
+    }
+
+    /// The value of metadata `key`.
+    pub fn meta(&self, key: &str) -> Option<&str> {
+        let m = self.metadata.iter().find(|m| m.0 == key);
+        m.map(|m| m.1.as_str())
+    }
+
+    /// The values of `t`, a tensor of this file, as f32. f16 and bf16
+    /// values convert exactly.
+    pub fn read(&mut self, t: &TensorInfo) -> Result<Vec<f32>, String> {
+        let io = |e: std::io::Error| format!("`{}`: {e}", t.name);
+        let n = (t.end - t.start) as usize;
+        let half: Option<fn(u16) -> f32> = match t.dtype.as_str() {
+            "F32" => None,
+            "F16" => Some(f16_to_f32),
+            "BF16" => Some(bf16_to_f32),
+            d => {
+                return Err(format!(
+                    "`{}` is {d}, frugl reads F32, F16 and BF16 tensors",
+                    t.name
+                ));
+            }
+        };
+        self.file
+            .seek(SeekFrom::Start(self.data_at + t.start))
+            .map_err(io)?;
+        let mut buf = vec![0; n.min(1 << 16)];
+        let mut out = Vec::with_capacity(n / if half.is_some() { 2 } else { 4 });
+        let mut left = n;
+        while left > 0 {
+            let k = left.min(buf.len());
+            self.file.read_exact(&mut buf[..k]).map_err(io)?;
+            let bytes = &buf[..k];
+            match half {
+                None => out.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
+                Some(f) => out.extend(
+                    bytes
+                        .as_chunks()
+                        .0
+                        .iter()
+                        .map(|&b| f(u16::from_le_bytes(b))),
+                ),
+            }
+            left -= k;
+        }
+        Ok(out)
+    }
+}
+
+/// The metadata and tensors of a header, for `data` bytes of tensor data.
+fn parse_header(head: &[u8], data: u64) -> Result<(Metadata, Vec<TensorInfo>), String> {
+    let bad = |e: String| format!("bad safetensors header: {e}");
+    let Json::Obj(members) = Json::parse(head).map_err(bad)? else {
+        return Err(bad("not a JSON object".into()));
+    };
+    let mut metadata = Vec::new();
+    let mut tensors = Vec::new();
+    for (name, v) in members {
+        if name == METADATA {
+            let Json::Obj(meta) = v else {
+                return Err(bad(format!("`{METADATA}` is not an object")));
+            };
+            for (k, v) in meta {
+                match v {
+                    Json::Str(s) => metadata.push((k, s)),
+                    _ => return Err(bad(format!("metadata `{k}` is not a string"))),
+                }
+            }
+            continue;
+        }
+        let t = tensor_info(&name, &v).map_err(|e| bad(format!("tensor `{name}`: {e}")))?;
+        tensors.push(t);
+    }
+    let mut order: Vec<&TensorInfo> = tensors.iter().collect();
+    order.sort_by_key(|t| (t.start, t.end));
+    let mut at = 0;
+    for t in order {
+        if t.start != at {
+            let what = if t.start < at {
+                "overlap"
+            } else {
+                "leave a gap"
+            };
+            return Err(bad(format!(
+                "the data of `{}` starts at byte {}, so tensors {what}",
+                t.name, t.start
+            )));
+        }
+        at = t.end;
+    }
+    if at != data {
+        return Err(bad(format!(
+            "the tensors take {at} bytes, but the file has {data} bytes of data"
+        )));
+    }
+    Ok((metadata, tensors))
+}
+
+fn tensor_info(name: &str, v: &Json) -> Result<TensorInfo, String> {
+    let Json::Obj(fields) = v else {
+        return Err("not an object".into());
+    };
+    let field = |f: &str| {
+        let v = fields.iter().find(|m| m.0 == f).map(|m| &m.1);
+        v.ok_or_else(|| format!("no `{f}`"))
+    };
+    if let Some((k, _)) = fields
+        .iter()
+        .find(|m| !["dtype", "shape", "data_offsets"].contains(&m.0.as_str()))
+    {
+        return Err(format!("unknown field `{k}`"));
+    }
+    let Json::Str(dtype) = field("dtype")? else {
+        return Err("`dtype` is not a string".into());
+    };
+    let size = dtype_bytes(dtype).ok_or_else(|| format!("unknown dtype `{dtype}`"))?;
+    let ints = |f: &str| -> Result<Vec<u64>, String> {
+        let Json::Arr(items) = field(f)? else {
+            return Err(format!("`{f}` is not an array"));
+        };
+        items
+            .iter()
+            .map(|i| i.as_u64())
+            .collect::<Option<_>>()
+            .ok_or_else(|| format!("`{f}` holds something other than whole numbers"))
+    };
+    let shape = ints("shape")?;
+    let [start, end] = ints("data_offsets")?[..] else {
+        return Err("`data_offsets` does not hold two numbers".into());
+    };
+    let bytes = shape
+        .iter()
+        .try_fold(size, |n, &d| n.checked_mul(d))
+        .ok_or("the shape is too large")?;
+    if start > end || end - start != bytes {
+        return Err(format!(
+            "{dtype}{shape:?} takes {bytes} bytes, but `data_offsets` is [{start}, {end}]"
+        ));
+    }
+    Ok(TensorInfo {
+        name: name.to_string(),
+        dtype: dtype.clone(),
+        shape: shape.iter().map(|&d| d as usize).collect(),
+        start,
+        end,
+    })
+}
+
+/// The f32 of the half-precision value with bits `h`.
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h & 0x8000) as u32) << 16;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let man = (h & 0x3ff) as u32;
+    let bits = match exp {
+        0 => {
+            // Zero or subnormal: man * 2^-24, exact in f32.
+            let v = man as f32 * f32::from_bits(0x3380_0000);
+            return f32::from_bits(sign | v.to_bits());
+        }
+        31 => sign | 0x7f80_0000 | (man << 13),
+        _ => sign | ((exp + 127 - 15) << 23) | (man << 13),
+    };
+    f32::from_bits(bits)
+}
+
+/// The f32 of the bfloat16 value with bits `b`.
+pub fn bf16_to_f32(b: u16) -> f32 {
+    f32::from_bits((b as u32) << 16)
+}
+
+/// A tensor to write: its name, its shape and a function that gives its
+/// row-major values when they are written.
+pub struct Out<'a> {
+    pub name: String,
+    pub shape: Vec<usize>,
+    pub data: Values<'a>,
+}
+
+/// Gives the values of a tensor to write, maybe made on demand.
+pub type Values<'a> = Box<dyn Fn() -> Cow<'a, [f32]> + 'a>;
+
+/// Writes `tensors` as f32 with `metadata` to `w`, in a safetensors file.
+pub fn write(
+    w: &mut impl Write,
+    metadata: &[(&str, &str)],
+    tensors: &[Out],
+) -> std::io::Result<()> {
+    let mut head = String::from("{");
+    if !metadata.is_empty() {
+        head += &format!("{}:{{", quote(METADATA));
+        let kv: Vec<String> = metadata
+            .iter()
+            .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
+            .collect();
+        head += &kv.join(",");
+        head += "},";
+    }
+    let mut at = 0;
+    for t in tensors {
+        let shape: Vec<String> = t.shape.iter().map(usize::to_string).collect();
+        let end = at + 4 * t.shape.iter().product::<usize>();
+        head += &format!(
+            "{}:{{\"dtype\":\"F32\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}},",
+            quote(&t.name),
+            shape.join(",")
+        );
+        at = end;
+    }
+    if head.ends_with(',') {
+        head.pop();
+    }
+    head.push('}');
+    // The data starts 8-aligned, as the safetensors library writes it.
+    while head.len() % 8 != 0 {
+        head.push(' ');
+    }
+    w.write_all(&(head.len() as u64).to_le_bytes())?;
+    w.write_all(head.as_bytes())?;
+    let mut buf = Vec::with_capacity(1 << 16);
+    for t in tensors {
+        let data = (t.data)();
+        assert_eq!(
+            data.len(),
+            t.shape.iter().product::<usize>(),
+            "the values of `{}` do not fill its shape",
+            t.name
+        );
+        for chunk in data.chunks(1 << 14) {
+            buf.clear();
+            buf.extend(chunk.iter().flat_map(|v| v.to_le_bytes()));
+            w.write_all(&buf)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn file(head: &str, data: &[u8]) -> Vec<u8> {
+        let mut f = (head.len() as u64).to_le_bytes().to_vec();
+        f.extend(head.as_bytes());
+        f.extend(data);
+        f
+    }
+
+    fn open(bytes: Vec<u8>) -> Result<SafeTensors<Cursor<Vec<u8>>>, String> {
+        let len = bytes.len() as u64;
+        SafeTensors::new(Cursor::new(bytes), len)
+    }
+
+    fn out<'a>(name: &str, shape: &[usize], data: &'a [f32]) -> Out<'a> {
+        Out {
+            name: name.into(),
+            shape: shape.to_vec(),
+            data: Box::new(move || Cow::Borrowed(data)),
+        }
+    }
+
+    #[test]
+    fn written_files_read_back_bit_exact() {
+        let a = [1.5f32, -0.0, f32::NAN, f32::MIN_POSITIVE / 2.0, 1e30, -7.25];
+        let b = [3.0f32];
+        let tensors = [
+            out("a.weight", &[2, 3], &a),
+            out("b", &[], &b),
+            out("empty", &[0, 4], &[]),
+        ];
+        let mut bytes = Vec::new();
+        write(
+            &mut bytes,
+            &[("format", "pt"), ("note", "\"hi\"")],
+            &tensors,
+        )
+        .unwrap();
+        let n = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        assert_eq!((8 + n) % 8, 0);
+        let mut st = open(bytes).unwrap();
+        assert_eq!(
+            st.metadata,
+            [
+                ("format".into(), "pt".into()),
+                ("note".into(), "\"hi\"".into())
+            ]
+        );
+        assert_eq!(st.meta("format"), Some("pt"));
+        let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["a.weight", "b", "empty"]);
+        for (t, want) in st.tensors.clone().iter().zip([&a[..], &b[..], &[][..]]) {
+            let got = st.read(t).unwrap();
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got), bits(want), "{}", t.name);
+        }
+        assert_eq!(st.get("b").unwrap().shape, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn half_precision_converts_exactly() {
+        let h = |bits: u16| f16_to_f32(bits);
+        assert_eq!(h(0x3c00), 1.0);
+        assert_eq!(h(0xc000), -2.0);
+        assert_eq!(h(0x7bff), 65504.0);
+        assert_eq!(h(0x0400), 2f32.powi(-14));
+        assert_eq!(h(0x0001), 2f32.powi(-24));
+        assert_eq!(h(0x03ff), 1023.0 * 2f32.powi(-24));
+        assert_eq!(h(0x8000).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(h(0x7c00), f32::INFINITY);
+        assert_eq!(h(0xfc00), f32::NEG_INFINITY);
+        assert!(h(0x7e00).is_nan());
+        assert_eq!(h(0x3555), 0.333_251_95);
+        assert_eq!(bf16_to_f32(0x3f80), 1.0);
+        assert_eq!(bf16_to_f32(0xc0a0), -5.0);
+
+        let f16: Vec<u8> = [0x3c00u16, 0x0001, 0xfc00]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let bf16: Vec<u8> = [0x3f80u16, 0xc0a0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let mut data = f16.clone();
+        data.extend(&bf16);
+        let head = r#"{"h":{"dtype":"F16","shape":[3],"data_offsets":[0,6]},
+                       "b":{"dtype":"BF16","shape":[1,2],"data_offsets":[6,10]}}"#;
+        let mut st = open(file(head, &data)).unwrap();
+        let [h_, b_] = [st.tensors[0].clone(), st.tensors[1].clone()];
+        assert_eq!(
+            st.read(&h_).unwrap(),
+            [1.0, 2f32.powi(-24), f32::NEG_INFINITY]
+        );
+        assert_eq!(st.read(&b_).unwrap(), [1.0, -5.0]);
+    }
+
+    #[test]
+    fn malformed_files_are_rejected() {
+        let t = |name: &str, dtype: &str, shape: &str, a: u64, b: u64| {
+            format!(r#""{name}":{{"dtype":"{dtype}","shape":{shape},"data_offsets":[{a},{b}]}}"#)
+        };
+        let ok = t("x", "F32", "[2]", 0, 8);
+        let cases: Vec<(Vec<u8>, &str)> = vec![
+            (b"abc".to_vec(), "shorter than 8 bytes"),
+            (
+                [&u64::MAX.to_le_bytes()[..], b"{}"].concat(),
+                "a safetensors header of 18446744073709551615 bytes, the most is 100000000",
+            ),
+            (
+                [&100u64.to_le_bytes()[..], b"{}"].concat(),
+                "a safetensors header of 100 bytes, but the file has 10 bytes",
+            ),
+            (file("[]", &[]), "bad safetensors header: not a JSON object"),
+            (file("{", &[]), "bad JSON at byte 1: expected a string"),
+            (
+                file(&format!("{{{ok},{ok}}}"), &[0; 8]),
+                "the name \"x\" is given twice",
+            ),
+            (
+                file(&format!("{{{}}}", t("x", "F32", "[3]", 0, 8)), &[0; 8]),
+                "tensor `x`: F32[3] takes 12 bytes, but `data_offsets` is [0, 8]",
+            ),
+            (
+                file(&format!("{{{}}}", t("x", "Q4", "[2]", 0, 8)), &[0; 8]),
+                "tensor `x`: unknown dtype `Q4`",
+            ),
+            (
+                file(&format!("{{{}}}", t("x", "F32", "[-2]", 0, 8)), &[0; 8]),
+                "tensor `x`: `shape` holds something other than whole numbers",
+            ),
+            (
+                file(
+                    &format!("{{{}}}", t("x", "F32", "[4294967296,4294967296,4]", 0, 8)),
+                    &[0; 8],
+                ),
+                "tensor `x`: the shape is too large",
+            ),
+            (
+                file(r#"{"x":{"dtype":"F32","shape":[2]}}"#, &[0; 8]),
+                "tensor `x`: no `data_offsets`",
+            ),
+            (
+                file(
+                    r#"{"x":{"dtype":"F32","shape":[0],"data_offsets":[0,0],"y":1}}"#,
+                    &[],
+                ),
+                "tensor `x`: unknown field `y`",
+            ),
+            (
+                file(&format!("{{{ok},{}}}", t("y", "F32", "[1]", 4, 8)), &[0; 8]),
+                "the data of `y` starts at byte 4, so tensors overlap",
+            ),
+            (
+                file(&format!("{{{}}}", t("y", "F32", "[1]", 4, 8)), &[0; 8]),
+                "the data of `y` starts at byte 4, so tensors leave a gap",
+            ),
+            (
+                file(&format!("{{{ok}}}"), &[0; 12]),
+                "the tensors take 8 bytes, but the file has 12 bytes of data",
+            ),
+            (
+                file(&format!("{{{ok}}}"), &[0; 4]),
+                "the tensors take 8 bytes, but the file has 4 bytes of data",
+            ),
+            (
+                file(r#"{"__metadata__":{"a":1}}"#, &[]),
+                "metadata `a` is not a string",
+            ),
+        ];
+        for (bytes, want) in cases {
+            let e = open(bytes).err().unwrap();
+            assert!(e.ends_with(want), "want `{want}`, got `{e}`");
+        }
+
+        let head = format!("{{{}}}", t("x", "I64", "[1]", 0, 8));
+        let mut st = open(file(&head, &[0; 8])).unwrap();
+        let x = st.tensors[0].clone();
+        assert_eq!(
+            st.read(&x).unwrap_err(),
+            "`x` is I64, frugl reads F32, F16 and BF16 tensors"
+        );
+    }
+
+    #[test]
+    fn detects_safetensors_files() {
+        assert!(is_safetensors(&file("{}", &[])));
+        assert!(!is_safetensors(b"frugl checkpoint 1\n"));
+        assert!(!is_safetensors(&file("[]", &[])));
+        assert!(!is_safetensors(&[0; 8]));
+    }
+}
