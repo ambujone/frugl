@@ -36,6 +36,10 @@ pub struct COptions {
     pub cache: Option<PathBuf>,
 }
 
+/// The most compiled steps a cache directory keeps. Keeping another
+/// removes the ones used least recently.
+const CACHE_KEEP: usize = 32;
+
 /// The default cache directory: `$XDG_CACHE_HOME/frugl`, or
 /// `$HOME/.cache/frugl`.
 pub fn default_cache() -> Option<PathBuf> {
@@ -169,8 +173,20 @@ impl Trainer {
             .as_ref()
             .map(|d| d.join(format!("step-{:016x}.so", key.0)));
         let (lib, cached) = match kept {
-            Some(path) if path.exists() => (Library::open(&path)?, true),
-            kept => (compile(&files, &flags, kept.as_deref())?, false),
+            Some(path) if path.exists() => {
+                // Mark it as used, so that pruning keeps it longer.
+                if let Ok(f) = std::fs::File::open(&path) {
+                    let _ = f.set_modified(std::time::SystemTime::now());
+                }
+                (Library::open(&path)?, true)
+            }
+            kept => {
+                let lib = compile(&files, &flags, kept.as_deref())?;
+                if let Some(dir) = &opts.cache {
+                    prune(dir, CACHE_KEEP);
+                }
+                (lib, false)
+            }
         };
         let step_arena_bytes =
             unsafe { lib.sym::<unsafe extern "C" fn() -> usize>(STEP, "arena_bytes")?() };
@@ -337,6 +353,28 @@ fn compile_in(
     std::fs::copy(&lib, &part).map_err(|e| io(&part, e))?;
     std::fs::rename(&part, keep).map_err(|e| io(keep, e))?;
     Library::open(keep)
+}
+
+/// Removes all but the `keep` most recently used compiled steps in the
+/// cache directory `dir`. Failures only leave files behind, so they are
+/// ignored.
+fn prune(dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut steps: Vec<_> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("step-") && name.ends_with(".so")
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    steps.sort_by_key(|s| std::cmp::Reverse(s.0));
+    for (_, path) in steps.iter().skip(keep) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// FNV-1a, 64 bits: names a compiled step by its source and flags.
@@ -672,5 +710,49 @@ impl Library {
 impl Drop for Library {
     fn drop(&mut self) {
         unsafe { dlclose(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn prune_keeps_the_most_recently_used_steps() {
+        let dir = std::env::temp_dir().join(format!("frugl-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = SystemTime::now() - Duration::from_secs(100);
+        let names = [
+            "step-a.so",
+            "step-b.so",
+            "step-c.so",
+            "step-d.so",
+            "step-e.so",
+        ];
+        // Last used in the order c, a, e, b, d.
+        for (age, name) in [1, 3, 0, 4, 2].into_iter().zip(names) {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(start + Duration::from_secs(age)).unwrap();
+        }
+        std::fs::write(dir.join("other.txt"), "").unwrap();
+        std::fs::write(dir.join("step-f.part42"), "").unwrap();
+        prune(&dir, 3);
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "other.txt",
+                "step-b.so",
+                "step-d.so",
+                "step-e.so",
+                "step-f.part42"
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
