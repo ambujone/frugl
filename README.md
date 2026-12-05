@@ -241,6 +241,8 @@ What works:
 Requires Rust 1.88 or newer. `frugl build` output and the default
 `frugl train` also need a C99 compiler. Without one, `train` and `sample`
 run in the slower interpreter. There are no other dependencies.
+To install only the `frugl` binary, without the examples, run
+`cargo install --git https://github.com/ambujone/frugl frugl-cli`.
 
 ```
 cargo build --release
