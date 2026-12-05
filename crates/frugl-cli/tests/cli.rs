@@ -45,6 +45,95 @@ fn no_command_is_an_error() {
     );
 }
 
+/// An unknown command gets a short error with the closest command, not
+/// the whole usage, and a known one without its file says so.
+#[test]
+fn unknown_command_is_a_short_error() {
+    let cases = [
+        (
+            &["trian"][..],
+            "error: unknown command `trian`\ndid you mean `train`? Run `frugl --help` for the commands\n",
+        ),
+        (
+            &["trian", "x.frugl"],
+            "error: unknown command `trian`\ndid you mean `train`? Run `frugl --help` for the commands\n",
+        ),
+        (
+            &["fly"],
+            "error: unknown command `fly`\nRun `frugl --help` for the commands\n",
+        ),
+        (
+            &["train"],
+            "error: `train` needs a file, see `frugl --help`\n",
+        ),
+        (
+            &["train", "x.fgir"],
+            "error: `train` needs a .frugl program, got `x.fgir`\n",
+        ),
+    ];
+    for (args, want) in cases {
+        let out = frugl(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
+    }
+}
+
+/// `--budget` takes SI and binary units, and asks which one a bare `G`
+/// means.
+#[test]
+fn budget_takes_si_and_binary_units() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    for (budget, want) in [
+        ("1.5GB", "budget 1.40 GiB: fits"),
+        ("64MiB", "budget 64.00 MiB: fits"),
+    ] {
+        let out = frugl(&["plan", tiny, "--budget", budget]);
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains(want), "{budget}: {stdout}");
+    }
+    let out = frugl(&["plan", tiny, "--budget", "2G"]);
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: bad --budget `2G`: unit `G` is ambiguous, use GiB (binary) or GB (SI)\n"
+    );
+}
+
+/// Training without the data file names the file and the example's fetch
+/// script.
+#[test]
+fn missing_data_names_the_file_and_the_fetch_script() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-fetch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = include_str!("../../../examples/tiny/tiny.frugl");
+    std::fs::write(dir.join("t.frugl"), tiny).unwrap();
+    let prog = dir.join("t.frugl");
+    let train = || {
+        let out = frugl(&["train", prog.to_str().unwrap(), "--backend", "interp"]);
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let file = dir.join("rhymes.txt");
+    assert_eq!(
+        train(),
+        format!("error: cannot find the data file {}\n", file.display())
+    );
+    std::fs::write(dir.join("fetch.sh"), "").unwrap();
+    assert_eq!(
+        train(),
+        format!(
+            "error: cannot find the data file {}, run {} to download it\n",
+            file.display(),
+            dir.join("fetch.sh").display()
+        )
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train` runs the C step when there is a C compiler, and falls back
 /// to the interpreter with a note when there is none.
 #[test]

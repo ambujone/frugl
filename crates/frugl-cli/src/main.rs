@@ -146,9 +146,20 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => {}
     }
+    if let Some(c) = args.first().filter(|c| !COMMANDS.contains(&c.as_str())) {
+        let near = COMMANDS.iter().min_by_key(|k| edit_distance(c, k));
+        let hint = match near.filter(|k| edit_distance(c, k) <= (c.len() / 2).min(2)) {
+            Some(k) => format!("did you mean `{k}`? "),
+            None => String::new(),
+        };
+        return Err(format!(
+            "unknown command `{c}`\n{hint}Run `frugl --help` for the commands"
+        ));
+    }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
-        _ => {
+        [c] => return Err(format!("`{c}` needs a file, see `frugl --help`")),
+        [] => {
             eprint!("{USAGE}");
             return Err("missing command or file".into());
         }
@@ -352,11 +363,32 @@ fn run(args: &[String]) -> Result<(), String> {
         "train" if frugl => train(path, &compile()?, &args[2..]),
         "sample" if frugl => sample(path, &compile()?, &args[2..]),
         "export" if frugl => export(path, &compile()?, &args[2..]),
-        _ => {
-            eprint!("{USAGE}");
-            Err(format!("unknown command `{cmd}`"))
+        _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
+    }
+}
+
+/// The commands, for the hint after an unknown one.
+const COMMANDS: [&str; 11] = [
+    "help", "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
+];
+
+/// The number of single-character insertions, deletions, substitutions
+/// and swaps of neighbours that turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d: Vec<Vec<usize>> = (0..=a.len())
+        .map(|i| (0..=b.len()).map(|j| if i == 0 { j } else { i }).collect())
+        .collect();
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let sub = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = sub.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
         }
     }
+    d[a.len()][b.len()]
 }
 
 /// Compiles step `g` to C. `budget` and `allow` are the program's, which
