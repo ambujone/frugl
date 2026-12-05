@@ -184,6 +184,50 @@ fn c_step_with_accelerate_is_close_to_the_interpreter() {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn have_metal() -> bool {
+    #[link(name = "Metal", kind = "framework")]
+    unsafe extern "C" {
+        fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
+    }
+    !unsafe { MTLCreateSystemDefaultDevice() }.is_null()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn have_metal() -> bool {
+    false
+}
+
+/// With the whole step on the GPU, the losses stay close to the
+/// interpreter's, and two runs give the same losses.
+#[test]
+fn metal_step_is_close_to_the_interpreter() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let t = small();
+    let want = t
+        .run::<f32>(&RunOptions::new(50, 2), |_| {})
+        .unwrap()
+        .losses;
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_metal(&opts).unwrap();
+    let got = t.run_c(&c, &RunOptions::new(50, 2), |_| {}).unwrap().losses;
+    let again = t.run_c(&c, &RunOptions::new(50, 2), |_| {}).unwrap().losses;
+    assert_eq!(got, again, "two GPU runs differ");
+    let mut worst = 0f64;
+    for (k, (g, w)) in got.iter().zip(&want).enumerate() {
+        let e = (g - w).abs() / w.abs();
+        assert!(e < 1e-4, "step {}: Metal {g}, interpreter {w}", k + 1);
+        worst = worst.max(e);
+    }
+    eprintln!("50 steps, two runs identical: max relative loss error {worst:.1e}");
+}
+
 /// With the portable GEMM the C forward model gives the interpreter's
 /// logits, so both backends generate the same text for the same seed.
 #[test]

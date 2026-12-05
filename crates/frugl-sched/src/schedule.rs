@@ -258,8 +258,24 @@ struct Src {
     nodes: Vec<NodeId>,
 }
 
+/// The kind of machine a program is scheduled for, where that changes how
+/// kernels are written. The results are the same bits either way.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Target {
+    /// Loops that read memory in order, run by a few threads that each
+    /// take whole outer iterations.
+    #[default]
+    Cpu,
+    /// Many threads, which need outer iterations that do not write the same
+    /// memory. Sums over leading axes become reductions, scatter_add loops
+    /// over every output axis but the indexed one, and pad over every axis
+    /// it copies whole.
+    Gpu,
+}
+
 struct Sched<'g> {
     g: &'g Graph,
+    target: Target,
     p: KernelProgram,
     vals: Vec<Val>,
     /// Whether each node is fused into its only consumer.
@@ -274,9 +290,15 @@ struct Sched<'g> {
 /// support yet: bf16, f16 or i8 anywhere but in casts and views, and as
 /// the type of a declaration other than an i8 state.
 pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
+    schedule_for(g, Target::Cpu)
+}
+
+/// As [`schedule`], with kernels written for `target`.
+pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
     let mut s = Sched {
         g,
+        target,
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
         fuse: fusable(g),
@@ -679,18 +701,34 @@ impl Sched<'_> {
                 let (x, xty) = (arg(0), aty(0));
                 let out = self.temp(name, ty, &src.origin);
                 let os = contiguous(&ty.shape);
-                // Rows of the first axis are independent when it is not
-                // padded, as in the gradient of a slice of the last axis.
-                let k = usize::from(start.first() == Some(&0) && xty.shape[0] == ty.shape[0]);
+                // Axes copied whole give independent rows, as the first
+                // axis does in the gradient of a slice of the last axis. A
+                // CPU loops over the first axis outside if it is copied
+                // whole, and a GPU over all of them.
+                let whole = |a: &usize| start[*a] == 0 && xty.shape[*a] == ty.shape[*a];
+                let outer: Vec<usize> = match self.target {
+                    Target::Cpu => (0..1.min(ty.rank())).filter(whole).collect(),
+                    Target::Gpu => (0..ty.rank()).filter(whole).collect(),
+                };
+                let order: Vec<usize> = outer
+                    .iter()
+                    .copied()
+                    .chain((0..ty.rank()).filter(|a| !outer.contains(a)))
+                    .collect();
+                let pick = |v: &[usize]| order[outer.len()..].iter().map(|&a| v[a]).collect();
+                let st: Vec<isize> = order.iter().map(|&a| os[a]).collect();
                 let mut lb = Lb::default();
-                lb.pass(ty.shape[k..].to_vec());
+                lb.pass(pick(&ty.shape));
                 let z = lb.def(out_dt, Inst::Const(0.0));
-                lb.store(access(out, 0, os.clone()), z, false);
-                lb.pass(xty.shape[k..].to_vec());
-                let v = lb.load_same(&x, xty.dtype);
+                lb.store(access(out, 0, st.clone()), z, false);
+                lb.pass(pick(&xty.shape));
+                let v = lb.load(&x, xty.dtype, |w| {
+                    order.iter().map(|&a| w.strides[a]).collect()
+                });
                 let off = start.iter().zip(&os).map(|(&s, &st)| s as isize * st).sum();
-                lb.store(access(out, off, os), v, false);
-                let nest = lb.finish(ty.shape[..k].to_vec(), k == 1);
+                lb.store(access(out, off, st), v, false);
+                let shape = outer.iter().map(|&a| ty.shape[a]).collect();
+                let nest = lb.finish(shape, !outer.is_empty());
                 self.push(&src, label, KernelBody::Loop(nest));
                 ew_view(out)
             }
@@ -703,12 +741,15 @@ impl Sched<'_> {
                 let mut lb = Lb::default();
                 if *op == ReduceOp::Sum
                     && xty.dtype == DType::F32
+                    && self.target == Target::Cpu
                     && walks_kept(&x, &xty.shape, axes)
                 {
                     // Summing over leading axes, such as a bias gradient over
                     // the batch. Reading `x` in memory order and adding each
                     // element into its output keeps the order of additions
-                    // of every output, so the results do not change.
+                    // of every output, so the results do not change. A GPU
+                    // reads in order across threads instead, and keeps the
+                    // reduction.
                     let os = contiguous(&outer);
                     lb.pass(outer.clone());
                     let z = lb.def(DType::F32, Inst::Const(0.0));
@@ -804,6 +845,44 @@ impl Sched<'_> {
                 let out = self.temp(name, ty, &src.origin);
                 let os = contiguous(&ty.shape);
                 let mut lb = Lb::default();
+                if self.target == Target::Gpu {
+                    // Each outer iteration owns one position on the axes
+                    // around the indexed one, and adds the rows of `x` to
+                    // it in order, so the results do not change.
+                    let around: Vec<usize> = (0..axis).chain(axis + q..axis + q + suffix).collect();
+                    let outer: Vec<usize> = around.iter().map(|&k| sty.shape[k]).collect();
+                    let mut ost = os[..axis].to_vec();
+                    ost.extend(&os[axis + 1..]);
+                    lb.pass(vec![ty.shape[axis]]);
+                    let z = lb.def(out_dt, Inst::Const(0.0));
+                    let mut st = ost.clone();
+                    st.push(os[axis]);
+                    lb.store(access(out, 0, st), z, false);
+                    lb.pass(ity.shape.clone());
+                    let order: Vec<usize> = around.iter().copied().chain(axis..axis + q).collect();
+                    let v = lb.load(&x, sty.dtype, |w| {
+                        order.iter().map(|&k| w.strides[k]).collect()
+                    });
+                    let i = lb.load(&idx, DType::I32, |w| {
+                        let mut s = vec![0; around.len()];
+                        s.extend(&w.strides);
+                        s
+                    });
+                    let mut st = ost;
+                    st.extend(vec![0; q]);
+                    let index = Some(Indexed {
+                        reg: i,
+                        stride: os[axis],
+                        bound: ty.shape[axis],
+                    });
+                    let acc = Access {
+                        index,
+                        ..access(out, 0, st)
+                    };
+                    lb.store(acc, v, true);
+                    self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                    return ew_view(out);
+                }
                 lb.pass(ty.shape.clone());
                 let z = lb.def(out_dt, Inst::Const(0.0));
                 lb.store(access(out, 0, os.clone()), z, false);

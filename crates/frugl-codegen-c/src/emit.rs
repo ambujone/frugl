@@ -1,10 +1,11 @@
 //! Emission of the model header and source.
 
 use crate::c_ident;
-use frugl_ir::{BinaryOp, DType, Init, Origin, ReduceOp, UnaryOp};
+use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
+use frugl_ir::{DType, Init, Origin, ReduceOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
-    LoopNest, Reg,
+    LoopNest,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -22,27 +23,10 @@ pub struct Model<'a> {
     p: &'a KernelProgram,
     layout: &'a Layout,
     name: &'a str,
+    /// Kernels left out and run by `<name>_external`.
+    external: &'a [bool],
     persistent_base: usize,
     transient_base: usize,
-}
-
-fn storage_ty(d: DType) -> &'static str {
-    match d {
-        DType::F32 => "float",
-        DType::I32 => "int32_t",
-        DType::Bool => "uint8_t",
-        DType::BF16 | DType::F16 => "uint16_t",
-        DType::I8 => "int8_t",
-    }
-}
-
-fn reg_ty(d: DType) -> &'static str {
-    match d {
-        DType::F32 => "float",
-        DType::I32 => "int32_t",
-        DType::Bool => "int",
-        _ => unreachable!("registers are f32, i32 or bool"),
-    }
 }
 
 fn dtype_enum(d: DType) -> &'static str {
@@ -53,24 +37,6 @@ fn dtype_enum(d: DType) -> &'static str {
         DType::I32 => "FRUGL_I32",
         DType::I8 => "FRUGL_I8",
         DType::Bool => "FRUGL_BOOL",
-    }
-}
-
-/// A C literal of `v` rounded to `d`, matching the interpreter, which first
-/// rounds constants to f32.
-fn literal(v: f64, d: DType) -> String {
-    let f = v as f32;
-    match d {
-        DType::F32 if f.is_nan() => "NAN".into(),
-        DType::F32 if f.is_infinite() => if f > 0.0 { "INFINITY" } else { "-INFINITY" }.into(),
-        DType::F32 => format!("{f:?}f"),
-        DType::I32 => match f as i32 {
-            i32::MIN => "INT32_MIN".into(),
-            i => i.to_string(),
-        },
-        DType::I8 => (f as i8).to_string(),
-        DType::Bool => if f != 0.0 { "1" } else { "0" }.into(),
-        _ => unreachable!("the scheduler rejects {d} storage"),
     }
 }
 
@@ -105,13 +71,19 @@ const C_KEYWORDS: &[&str] = &[
 ];
 
 impl<'a> Model<'a> {
-    pub fn new(p: &'a KernelProgram, layout: &'a Layout, name: &'a str) -> Model<'a> {
+    pub fn new(
+        p: &'a KernelProgram,
+        layout: &'a Layout,
+        name: &'a str,
+        external: &'a [bool],
+    ) -> Model<'a> {
         let persistent_base = HEADER_BYTES;
         let transient_base = persistent_base + layout.persistent_bytes.div_ceil(ALIGN) * ALIGN;
         Model {
             p,
             layout,
             name,
+            external,
             persistent_base,
             transient_base,
         }
@@ -122,7 +94,7 @@ impl<'a> Model<'a> {
     }
 
     /// Byte offset of a buffer from the start of the arena.
-    fn addr(&self, b: BufferId) -> usize {
+    pub fn addr(&self, b: BufferId) -> usize {
         match self.layout.of(b) {
             (Arena::Persistent, off) => self.persistent_base + off,
             (Arena::Transient, off) => self.transient_base + off,
@@ -300,13 +272,20 @@ impl<'a> Model<'a> {
         writeln!(w, "#include \"{n}.h\"\n").unwrap();
         self.buffer_map(w);
         self.init_tables(w);
-        if self.p.kernels.iter().any(|k| {
+        let local = || {
+            self.p
+                .kernels
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.external[*i])
+        };
+        if local().any(|(_, k)| {
             parallel_rows(k).is_some()
                 || matches!(&k.body, KernelBody::Gemm(g) if parallel_tiles(g))
         }) {
             writeln!(w, "FRUGL_POOL(pool_)\n").unwrap();
         }
-        for (i, k) in self.p.kernels.iter().enumerate() {
+        for (i, k) in local() {
             self.kernel(w, i, k);
         }
         self.tables(w);
@@ -592,27 +571,11 @@ impl<'a> Model<'a> {
                 d += 1;
             }
             let pad = ind(d);
-            for (r, inst) in &pass.insts {
-                let rt = l.regs[r.index()];
-                let rhs = match inst {
-                    Inst::Load(a) => {
-                        let at = self.access(w, &pad, a, nl, &mut ix);
-                        match self.p.buffer(a.buf).dtype {
-                            DType::Bool => format!("(int){at}"),
-                            DType::BF16 => format!("frugl_bf16_load({at})"),
-                            DType::F16 => format!("frugl_f16_load({at})"),
-                            DType::I8 => format!("(float){at}"),
-                            _ => at,
-                        }
-                    }
-                    Inst::Const(v) => literal(*v, rt),
-                    Inst::Index(k) => format!("(int32_t)i{k}"),
-                    Inst::Unary(u, x) => unary(*u, *x),
-                    Inst::Binary(b, x, y) => binary(*b, *x, *y),
-                    Inst::Select(c, x, y) => format!("r{} ? r{} : r{}", c.0, x.0, y.0),
-                    Inst::Cast(x) => cast(l.regs[x.index()], rt, *x),
-                };
-                writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(rt), r.0).unwrap();
+            for (r, i) in &pass.insts {
+                let rhs = inst(self.p, &l.regs, *r, i, |a| {
+                    self.access(w, &pad, a, nl, &mut ix)
+                });
+                writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
                 if uses[r.index()] == 0 {
                     writeln!(w, "{pad}(void)r{};", r.0).unwrap();
                 }
@@ -628,13 +591,7 @@ impl<'a> Model<'a> {
             }
             for st in &pass.stores {
                 let at = self.access(w, &pad, &st.access, nl, &mut ix);
-                let v = match self.p.buffer(st.access.buf).dtype {
-                    DType::Bool => format!("(uint8_t)r{}", st.value.0),
-                    DType::BF16 => format!("frugl_bf16_store(r{})", st.value.0),
-                    DType::F16 => format!("frugl_f16_store(r{})", st.value.0),
-                    DType::I8 => format!("frugl_i8_store(r{})", st.value.0),
-                    _ => format!("r{}", st.value.0),
-                };
+                let v = store(self.p.buffer(st.access.buf).dtype, st.value);
                 if st.accumulate {
                     writeln!(w, "{pad}{at} = {at} + {v};").unwrap();
                 } else {
@@ -672,34 +629,18 @@ impl<'a> Model<'a> {
         ix: &mut usize,
     ) -> String {
         assert_eq!(a.strides.len(), nloops, "access strides match the loops");
-        let mut terms = Vec::new();
-        if a.offset != 0 {
-            terms.push(a.offset.to_string());
-        }
-        for (k, &s) in a.strides.iter().enumerate() {
-            match s {
-                0 => {}
-                1 => terms.push(format!("i{k}")),
-                _ => terms.push(format!("i{k} * {s}")),
-            }
-        }
-        if let Some(idx) = &a.index {
-            writeln!(
-                w,
-                "{pad}long x{ix} = frugl_index(status, r{}, {});",
-                idx.reg.0, idx.bound
-            )
-            .unwrap();
-            match idx.stride {
-                1 => terms.push(format!("x{ix}")),
-                s => terms.push(format!("x{ix} * {s}")),
-            }
-            *ix += 1;
-        }
-        if terms.is_empty() {
-            terms.push("0".into());
-        }
-        format!("{}[{}]", a.buf, terms.join(" + "))
+        let Some(idx) = &a.index else {
+            return element(a, None);
+        };
+        writeln!(
+            w,
+            "{pad}long x{ix} = frugl_index(status, r{}, {});",
+            idx.reg.0, idx.bound
+        )
+        .unwrap();
+        let at = element(a, Some(&format!("x{ix}")));
+        *ix += 1;
+        at
     }
 
     fn tables(&self, w: &mut String) {
@@ -803,6 +744,13 @@ impl<'a> Model<'a> {
     fn step(&self, w: &mut String) {
         let n = self.name;
         let up = n.to_ascii_uppercase();
+        if self.external.contains(&true) {
+            writeln!(
+                w,
+                "/* Runs kernels first to end - 1, which are defined elsewhere. */\nvoid {n}_external(uint8_t *A_, int first, int end);\n"
+            )
+            .unwrap();
+        }
         writeln!(
             w,
             "float {n}_step_v({n}_model *model, const void *const *inputs, const float *scalars)\n{{"
@@ -833,8 +781,18 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
-        for i in 0..self.p.kernels.len() {
-            writeln!(w, "    k{i}(A_);").unwrap();
+        let mut i = 0;
+        while i < self.p.kernels.len() {
+            if self.external[i] {
+                let end = (i..self.p.kernels.len())
+                    .find(|&j| !self.external[j])
+                    .unwrap_or(self.p.kernels.len());
+                writeln!(w, "    {n}_external(A_, {i}, {end});").unwrap();
+                i = end;
+            } else {
+                writeln!(w, "    k{i}(A_);").unwrap();
+                i += 1;
+            }
         }
         writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
         match self.loss() {
@@ -928,55 +886,5 @@ fn parallel_tiles(g: &Gemm) -> bool {
 fn uses_of_access(a: &Access, uses: &mut [usize]) {
     if let Some(i) = &a.index {
         uses[i.reg.index()] += 1;
-    }
-}
-
-fn unary(u: UnaryOp, x: Reg) -> String {
-    let x = format!("r{}", x.0);
-    match u {
-        UnaryOp::Neg => format!("-{x}"),
-        UnaryOp::Abs => format!("fabsf({x})"),
-        UnaryOp::Exp => format!("expf({x})"),
-        UnaryOp::Log => format!("logf({x})"),
-        UnaryOp::Sqrt => format!("sqrtf({x})"),
-        UnaryOp::Rsqrt => format!("1.0f / sqrtf({x})"),
-        UnaryOp::Recip => format!("1.0f / {x}"),
-        UnaryOp::Tanh => format!("tanhf({x})"),
-        UnaryOp::Sin => format!("sinf({x})"),
-        UnaryOp::Cos => format!("cosf({x})"),
-    }
-}
-
-fn binary(b: BinaryOp, x: Reg, y: Reg) -> String {
-    let (x, y) = (format!("r{}", x.0), format!("r{}", y.0));
-    let infix = |op: &str| format!("{x} {op} {y}");
-    match b {
-        BinaryOp::Add => infix("+"),
-        BinaryOp::Sub => infix("-"),
-        BinaryOp::Mul => infix("*"),
-        BinaryOp::Div => infix("/"),
-        BinaryOp::Max => format!("fmaxf({x}, {y})"),
-        BinaryOp::Min => format!("fminf({x}, {y})"),
-        BinaryOp::Pow => format!("powf({x}, {y})"),
-        BinaryOp::Eq => infix("=="),
-        BinaryOp::Ne => infix("!="),
-        BinaryOp::Lt => infix("<"),
-        BinaryOp::Le => infix("<="),
-        BinaryOp::Gt => infix(">"),
-        BinaryOp::Ge => infix(">="),
-    }
-}
-
-/// Conversion between compute types with the rules of `Op::Cast`.
-fn cast(from: DType, to: DType, x: Reg) -> String {
-    let x = format!("r{}", x.0);
-    match (from, to) {
-        (a, b) if a == b => x,
-        (DType::F32, DType::I32) => format!("frugl_f2i({x})"),
-        (DType::F32, DType::Bool) => format!("{x} != 0.0f"),
-        (DType::I32, DType::Bool) => format!("{x} != 0"),
-        (_, DType::F32) => format!("(float){x}"),
-        (DType::Bool, DType::I32) => format!("(int32_t){x}"),
-        _ => unreachable!("cast from {from} to {to}"),
     }
 }

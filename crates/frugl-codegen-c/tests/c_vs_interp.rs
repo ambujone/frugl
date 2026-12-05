@@ -5,14 +5,16 @@
 //! implementations where both exist. Tests pass with a note when no `cc` is
 //! found.
 
+mod support;
+
 use frugl_autodiff::build_template_step;
 use frugl_codegen_c::{Options, emit};
-use frugl_interp::{Env, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf, Op, text};
-use frugl_sched::{KernelProgram, Layout, schedule};
+use frugl_ir::{DType, Graph, text};
+use frugl_sched::{KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use support::*;
 
 /// Largest relative error accepted between C and the interpreter.
 const TOL: f64 = 1e-5;
@@ -20,186 +22,10 @@ const TOL: f64 = 1e-5;
 /// C builds and runs one at a time, to keep the machine's load low.
 static CC: Mutex<()> = Mutex::new(());
 
-fn have_cc() -> bool {
-    Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-/// xorshift64*, for test inputs.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    /// Uniform in [-1, 1), with 2^-20 resolution so values are exact in f32.
-    fn uniform(&mut self) -> f64 {
-        ((self.next() >> 44) as f64) / (1u64 << 19) as f64 - 1.0
-    }
-
-    fn below(&mut self, n: u64) -> f64 {
-        (self.next() % n) as f64
-    }
-}
-
-struct Case {
-    name: &'static str,
-    src: &'static str,
-    steps: usize,
-    seed: u64,
-    /// Exclusive upper bound of each i32 input's values.
-    int_bounds: &'static [(&'static str, u64)],
-    scalars: &'static [(&'static str, f64)],
-}
-
 #[derive(Copy, Clone, Debug)]
 enum GemmImpl {
     Portable,
     Accelerate,
-}
-
-/// One step's values of every input, as row-major f64.
-type Feed = Vec<Vec<f64>>;
-
-fn gen_feed(g: &Graph, case: &Case, rng: &mut Rng) -> Feed {
-    g.inputs
-        .iter()
-        .map(|inp| {
-            (0..inp.ty.elems())
-                .map(|_| match inp.ty.dtype {
-                    DType::F32 => rng.uniform(),
-                    DType::I32 => {
-                        let (_, n) = case
-                            .int_bounds
-                            .iter()
-                            .find(|(name, _)| *name == inp.name)
-                            .unwrap_or_else(|| panic!("no bound for i32 input `{}`", inp.name));
-                        rng.below(*n)
-                    }
-                    DType::Bool => rng.below(2),
-                    d => panic!("unsupported input dtype {d}"),
-                })
-                .collect()
-        })
-        .collect()
-}
-
-fn push_values(out: &mut Vec<u8>, dtype: DType, vals: &[f64]) {
-    for &v in vals {
-        match dtype {
-            DType::F32 => out.extend((v as f32).to_ne_bytes()),
-            DType::I32 => out.extend((v as i32).to_ne_bytes()),
-            DType::Bool => out.push((v != 0.0) as u8),
-            d => panic!("unsupported dtype {d}"),
-        }
-    }
-}
-
-/// Reads `elems` values of `dtype` from `bytes` at `*pos`.
-fn read_values(bytes: &[u8], pos: &mut usize, dtype: DType, elems: usize) -> Vec<f64> {
-    let size = dtype.size();
-    let chunk = &bytes[*pos..*pos + elems * size];
-    *pos += elems * size;
-    chunk
-        .chunks(size)
-        .map(|c| match dtype {
-            DType::F32 => f32::from_ne_bytes(c.try_into().unwrap()) as f64,
-            DType::I32 => i32::from_ne_bytes(c.try_into().unwrap()) as f64,
-            DType::Bool => c[0] as f64,
-            d => panic!("unsupported dtype {d}"),
-        })
-        .collect()
-}
-
-/// Relative error of `c` against the reference `r`. Infinities and NaNs must
-/// match exactly.
-fn rel_err(c: f64, r: f64) -> f64 {
-    if c == r || (c.is_nan() && r.is_nan()) {
-        0.0
-    } else if !c.is_finite() || !r.is_finite() {
-        f64::INFINITY
-    } else {
-        (c - r).abs() / r.abs().max(f64::MIN_POSITIVE)
-    }
-}
-
-/// The interpreter's values, in the order the C driver dumps them: initial
-/// persistent tensors, then per step all outputs and persistent tensors.
-fn reference(g: &Graph, case: &Case, feeds: &[Feed]) -> Vec<(String, Vec<f64>)> {
-    let mut env = Env::<f32>::new(g, case.seed);
-    let persistent = |env: &Env<f32>, step: usize, out: &mut Vec<(String, Vec<f64>)>| {
-        let roots = g
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| env.params[*i].is_some())
-            .map(|(i, p)| (Leaf::Param(i as u32), &p.name));
-        let states = g
-            .states
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (Leaf::State(i as u32), &s.name));
-        for (leaf, name) in roots.chain(states) {
-            let t = env.get(g, leaf).unwrap();
-            out.push((format!("step {step} {name}"), t.to_f64()));
-        }
-    };
-    let mut out = Vec::new();
-    persistent(&env, 0, &mut out);
-    for (step, feed) in feeds.iter().enumerate() {
-        for (inp, vals) in g.inputs.iter().zip(feed) {
-            env.set(g, &inp.name, Tensor::from_f64(inp.ty.shape.clone(), vals))
-                .unwrap();
-        }
-        for (name, v) in case.scalars {
-            env.set(g, name, Tensor::from_f64([], &[*v])).unwrap();
-        }
-        let outs = eval_graph(g, &mut env).unwrap();
-        for (o, t) in g.outputs.iter().zip(outs) {
-            out.push((format!("step {} output {}", step + 1, o.name), t.to_f64()));
-        }
-        persistent(&env, step + 1, &mut out);
-    }
-    out
-}
-
-/// The C driver's dump, split by the same tensors as [`reference`].
-fn parse_dump(p: &KernelProgram, bytes: &[u8], steps: usize) -> Vec<Vec<f64>> {
-    let mut pos = 0;
-    let mut out = Vec::new();
-    let mut read = |b: frugl_sched::BufferId, out: &mut Vec<Vec<f64>>| {
-        let buf = p.buffer(b);
-        out.push(read_values(bytes, &mut pos, buf.dtype, buf.elems));
-    };
-    for &b in &p.persistent {
-        read(b, &mut out);
-    }
-    for _ in 0..steps {
-        for (_, b) in &p.outputs {
-            read(*b, &mut out);
-        }
-        for &b in &p.persistent {
-            read(b, &mut out);
-        }
-    }
-    assert_eq!(pos, bytes.len(), "dump has trailing bytes");
-    out
-}
-
-fn run(cmd: &mut Command) {
-    let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
-    assert!(
-        out.status.success(),
-        "{cmd:?} failed\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
 }
 
 /// Compiles `<n>.c` and `<n>_main.c` in `dir` with one GEMM, runs `steps`
@@ -264,43 +90,21 @@ fn run_c(
     let n = case.name;
     let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
     let got = parse_dump(p, &dump, case.steps);
-    assert_eq!(got.len(), expect.len());
-    let (mut elem, mut norm) = (0.0f64, 0.0f64);
-    for (c, (what, r)) in got.iter().zip(expect) {
-        assert_eq!(c.len(), r.len(), "{n} {what}: length");
-        let scale = r
-            .iter()
-            .filter(|v| v.is_finite())
-            .fold(0.0f64, |m, v| m.max(v.abs()));
-        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
-            let e = rel_err(cv, rv);
-            let ne = if e == 0.0 || !rv.is_finite() {
-                e
-            } else {
-                (cv - rv).abs() / scale.max(rv.abs()).max(f64::MIN_POSITIVE)
-            };
-            // The portable GEMM sums in the interpreter's order, so every
-            // element must match. Accelerate sums in its own order, which
-            // only bounds the error relative to the tensor's magnitude.
-            let bound = match gemm {
-                GemmImpl::Portable => e,
-                GemmImpl::Accelerate => ne,
-            };
-            assert!(
-                bound <= TOL,
-                "{n} ({gemm:?}) {what}[{i}]: C {cv} vs interpreter {rv} (relative error {e:e}, to tensor max {ne:e})"
-            );
-            elem = elem.max(e);
-            norm = norm.max(ne);
-        }
-    }
-    Errors { elem, norm }
-}
-
-/// Largest error per element and relative to each tensor's largest value.
-struct Errors {
-    elem: f64,
-    norm: f64,
+    // The portable GEMM sums in the interpreter's order, so every element
+    // must match. Accelerate sums in its own order, which only bounds the
+    // error relative to the tensor's magnitude.
+    errors(&got, expect, |what, i, cv, rv, e| {
+        let bound = match gemm {
+            GemmImpl::Portable => e.elem,
+            GemmImpl::Accelerate => e.norm,
+        };
+        assert!(
+            bound <= TOL,
+            "{n} ({gemm:?}) {what}[{i}]: C {cv} vs interpreter {rv} (relative error {:e}, to tensor max {:e})",
+            e.elem,
+            e.norm
+        );
+    })
 }
 
 fn check(case: Case) {
@@ -324,16 +128,7 @@ fn check(case: Case) {
     let feeds: Vec<Feed> = (0..case.steps)
         .map(|_| gen_feed(&g, &case, &mut rng))
         .collect();
-    let mut feed_bytes = Vec::new();
-    for f in &feeds {
-        for (inp, vals) in g.inputs.iter().zip(f) {
-            push_values(&mut feed_bytes, inp.ty.dtype, vals);
-        }
-        for s in &g.scalars {
-            let v = case.scalars.iter().find(|(n, _)| *n == s.name).unwrap().1;
-            push_values(&mut feed_bytes, DType::F32, &[v]);
-        }
-    }
+    let feed_bytes = feed_bytes(&g, &case, &feeds);
     let expect = reference(&g, &case, &feeds);
 
     let dir: PathBuf =
@@ -561,57 +356,23 @@ fn bad_index_fails_the_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Builds `g` with in-place updates and the planned layout, and as
-/// scheduled with [`Layout::no_reuse`], runs both with the portable GEMM on
-/// the same inputs and requires identical dumps. Every i32 input takes values below `int_bound`.
-fn planned_matches_no_reuse(
+/// Runs both `builds`, programs of `g` with their layouts, with the
+/// portable GEMM on the same inputs and requires identical dumps. Every
+/// i32 input takes values below `int_bound`.
+fn same_dumps(
     name: &str,
     g: &Graph,
     steps: usize,
     int_bound: u64,
     scalars: &[(&str, f64)],
+    builds: [(&str, &KernelProgram, &Layout); 2],
 ) {
-    if !have_cc() {
-        eprintln!("{name}: skipped, no `cc` found");
-        return;
-    }
-    let p = schedule(g).unwrap();
-    let mut in_place = p.clone();
-    let updates = frugl_plan::update_in_place(&mut in_place);
-    assert_eq!(updates.done, updates.total);
-    let planned = frugl_plan::plan(&in_place).layout;
-    frugl_plan::verify(&in_place, &planned).unwrap();
-    let no_reuse = Layout::no_reuse(&p);
-    assert!(planned.transient_bytes < no_reuse.transient_bytes);
-
-    let mut rng = Rng(0x5EED_0000 ^ steps as u64);
-    let mut feed = Vec::new();
-    for _ in 0..steps {
-        for inp in &g.inputs {
-            let vals: Vec<f64> = (0..inp.ty.elems())
-                .map(|_| match inp.ty.dtype {
-                    DType::F32 => rng.uniform(),
-                    DType::I32 => rng.below(int_bound),
-                    DType::Bool => rng.below(2),
-                    d => panic!("unsupported input dtype {d}"),
-                })
-                .collect();
-            push_values(&mut feed, inp.ty.dtype, &vals);
-        }
-        for s in &g.scalars {
-            let v = scalars.iter().find(|(n, _)| *n == s.name).unwrap().1;
-            push_values(&mut feed, DType::F32, &[v]);
-        }
-    }
-    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}-reuse", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let feed_path = dir.join("feed.bin");
-    std::fs::write(&feed_path, &feed).unwrap();
+    std::fs::write(&feed_path, random_feed(g, steps, int_bound, scalars)).unwrap();
     let mut dumps = Vec::new();
-    for (tag, p, layout) in [
-        ("planned", &in_place, &planned),
-        ("no_reuse", &p, &no_reuse),
-    ] {
+    for (tag, p, layout) in builds {
         let n = format!("{name}_{tag}");
         let opts = Options {
             name: n.clone(),
@@ -633,13 +394,49 @@ fn planned_matches_no_reuse(
     }
     assert!(
         dumps[0] == dumps[1],
-        "{name}: planned and no_reuse layouts give different results"
+        "{name}: {} and {} give different results",
+        builds[0].0,
+        builds[1].0
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Builds `g` with in-place updates and the planned layout, and as
+/// scheduled with [`Layout::no_reuse`], and requires identical dumps.
+fn planned_matches_no_reuse(
+    name: &str,
+    g: &Graph,
+    steps: usize,
+    int_bound: u64,
+    scalars: &[(&str, f64)],
+) {
+    if !have_cc() {
+        eprintln!("{name}: skipped, no `cc` found");
+        return;
+    }
+    let p = schedule(g).unwrap();
+    let mut in_place = p.clone();
+    let updates = frugl_plan::update_in_place(&mut in_place);
+    assert_eq!(updates.done, updates.total);
+    let planned = frugl_plan::plan(&in_place).layout;
+    frugl_plan::verify(&in_place, &planned).unwrap();
+    let no_reuse = Layout::no_reuse(&p);
+    assert!(planned.transient_bytes < no_reuse.transient_bytes);
+    same_dumps(
+        name,
+        g,
+        steps,
+        int_bound,
+        scalars,
+        [
+            ("planned", &in_place, &planned),
+            ("no_reuse", &p, &no_reuse),
+        ],
     );
     eprintln!(
         "{name}: {steps} steps bit-identical, transient {} bytes planned, {} without reuse",
         planned.transient_bytes, no_reuse.transient_bytes
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -651,24 +448,77 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     let split = text::parse(include_str!("graphs/split_momentum.fgir")).unwrap();
     planned_matches_no_reuse("split_plan", &split, 3, 1, &[("lr", 0.1), ("mu", 0.9)]);
 
-    let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
-    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
-    let classes = step
-        .graph
-        .nodes
-        .iter()
-        .find_map(|n| match n.op {
-            Op::SoftmaxXent { classes } => Some(classes as u64),
-            _ => None,
-        })
-        .unwrap();
+    let (tiny, classes) = tiny_step();
     planned_matches_no_reuse(
         "tiny_gpt_plan",
-        &step.graph,
+        &tiny,
         3,
         classes,
         &[("lr", 1e-3), ("t", 1.0)],
     );
+}
+
+/// A pad of the first and last axes. Only a GPU schedule makes the middle
+/// axis, which is copied whole, the outer loop.
+const PAD: &str = "input x: f32[2,3,4]\n\
+     %x = input(x) : f32[2,3,4]\n\
+     %p = pad(%x, start=[1,0,1]) : f32[4,3,6]\n\
+     output p = %p\n";
+
+/// Scheduled for a GPU, the kernels that accumulate into memory give each
+/// element to one outer iteration, and the C step gives the same bits as
+/// when scheduled for a CPU.
+#[test]
+fn gpu_schedule_gives_the_same_bits() {
+    let reduce = text::parse(include_str!("graphs/reduce.fgir")).unwrap();
+    let gather = text::parse(include_str!("graphs/gather.fgir")).unwrap();
+    let pad = text::parse(PAD).unwrap();
+    let (tiny, classes) = tiny_step();
+    let tiny_scalars = [("lr", 1e-3), ("t", 1.0)];
+    for (name, g, steps, int_bound, scalars) in [
+        ("reduce_gpu", reduce, 2, 1, &[][..]),
+        ("gather_gpu", gather, 3, 4, &[("lr", 0.25)]),
+        ("pad_gpu", pad, 1, 1, &[]),
+        ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
+    ] {
+        let program = |target| {
+            let mut p = schedule_for(&g, target).unwrap();
+            frugl_plan::update_in_place(&mut p);
+            let layout = frugl_plan::plan(&p).layout;
+            frugl_plan::verify(&p, &layout).unwrap();
+            (p, layout)
+        };
+        let (cpu, cpu_layout) = program(Target::Cpu);
+        let (gpu, gpu_layout) = program(Target::Gpu);
+        assert!(cpu != gpu, "{name}: the GPU schedule is the CPU one");
+        for k in &gpu.kernels {
+            if let KernelBody::Loop(l) = &k.body {
+                let accumulates = l
+                    .passes
+                    .iter()
+                    .flat_map(|p| &p.stores)
+                    .any(|s| s.accumulate);
+                assert!(
+                    !accumulates || l.parallel && !l.outer.is_empty(),
+                    "{name}: {} accumulates on one thread",
+                    k.label
+                );
+            }
+        }
+        if !have_cc() {
+            eprintln!("{name}: skipped, no `cc` found");
+            continue;
+        }
+        same_dumps(
+            name,
+            &g,
+            steps,
+            int_bound,
+            scalars,
+            [("cpu", &cpu, &cpu_layout), ("gpu", &gpu, &gpu_layout)],
+        );
+        eprintln!("{name}: {steps} steps bit-identical scheduled for a CPU and a GPU");
+    }
 }
 
 /// A GPT step large enough for the thread pool, which also splits single
@@ -781,24 +631,7 @@ fn thread_count_does_not_change_results() {
 /// and saturates, with NaN stored as 0.
 #[test]
 fn bf16_f16_and_i8_round_trip_exactly() {
-    const N: usize = 4096;
-    let src = format!(
-        "input x: f32[{N}]\n\
-         %x = input(x) : f32[{N}]\n\
-         %b = cast(%x) : bf16[{N}]\n\
-         %y = cast(%b) : f32[{N}]\n\
-         %b2 = reshape(%b) : bf16[64,64]\n\
-         %bt = permute(%b2, perm=[1,0]) : bf16[64,64]\n\
-         %yt = cast(%bt) : f32[64,64]\n\
-         %h = cast(%x) : f16[{N}]\n\
-         %z = cast(%h) : f32[{N}]\n\
-         %c = cast(%x) : i8[{N}]\n\
-         %i = cast(%c) : f32[{N}]\n\
-         output y = %y\n\
-         output yt = %yt\n\
-         output z = %z\n\
-         output i = %i\n"
-    );
+    let (src, bits) = round_trip();
     let g = text::parse(&src).unwrap();
     g.validate().unwrap();
     let p = schedule(&g).unwrap();
@@ -814,51 +647,6 @@ fn bf16_f16_and_i8_round_trip_exactly() {
         return;
     }
 
-    let mut bits: Vec<u32> = vec![
-        0x0000_0000, // 0
-        0x8000_0000, // -0
-        0x3F80_0000, // 1
-        0x3F80_8000, // 1 + 2^-8, a bf16 tie that rounds down to even
-        0x3F81_8000, // 1 + 3 * 2^-8, a bf16 tie that rounds up to even
-        0x3F80_8001, // just past a bf16 tie
-        0x3F7F_FFFF, // just below 1
-        0x3F80_1000, // 1 + 2^-11, an f16 tie that rounds down to even
-        0x3F80_3000, // 1 + 3 * 2^-11, an f16 tie that rounds up to even
-        0x7F7F_FFFF, // largest f32, bf16 infinity
-        0xFF7F_FFFF,
-        0x7F7F_7FFF, // largest f32 that rounds to a finite bf16
-        0x7F80_0000, // infinity
-        0xFF80_0000,
-        0x7FC0_0000, // quiet NaN
-        0xFFC0_0001,
-        0x7F80_0001, // signalling NaN
-        0x0000_0001, // smallest f32 subnormal
-        0x0000_8000, // an f32 subnormal on a bf16 tie, rounds down
-        0x0001_8000, // an f32 subnormal on a bf16 tie, rounds up
-        0x007F_FFFF, // largest f32 subnormal, rounds up to a normal bf16
-        0x8000_8001,
-        0x477F_E000, // 65504, the largest f16
-        0x477F_EFFF, // just below 65520
-        0x477F_F000, // 65520, f16 infinity
-        0x3880_0000, // 2^-14, the smallest normal f16
-        0x387F_F000, // just below 2^-14, rounds up to it
-        0x3380_0000, // 2^-24, the smallest f16 subnormal
-        0x3300_0000, // 2^-25, an f16 tie that rounds to 0
-        0x3300_0001, // just past it
-        0x3340_0000, // 0.75 * 2^-24, rounds up to 2^-24
-        0x33C0_0000, // 1.5 * 2^-24, a tie that rounds up to 2^-23
-        0x3500_0000, // 2^-21, a multiple of 2^-24
-        0x3501_0000, // between two f16 subnormals
-        0xC02C_CCCD, // -2.7
-        0x42FE_0000, // 127
-        0x4300_0000, // 128, past the largest i8
-        0xC300_0000, // -128, the smallest i8
-        0xC301_0000, // -129
-    ];
-    let mut rng = Rng(0xB16);
-    while bits.len() < N {
-        bits.push(rng.next() as u32);
-    }
     let feed: Vec<f64> = bits.iter().map(|&b| f32::from_bits(b) as f64).collect();
     let mut feed_bytes = Vec::new();
     push_values(&mut feed_bytes, DType::F32, &feed);
