@@ -32,6 +32,7 @@
 //! memory that one of them reads, so independent kernels, such as the
 //! updates of different params, run at the same time.
 
+mod merge;
 mod metal;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
@@ -82,6 +83,7 @@ pub fn emit_with(
     gemm: GemmKernel,
 ) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
+    let p = &merge::merge(p, &addr);
     let launches = launches(p, &addr, gemm);
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
     let mut src = emit_external(p, layout, opts, &gpu)?;
@@ -204,12 +206,6 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Op
         let ((lo, hi), (blo, bhi)) = (bytes(a), bytes(b));
         lo < bhi && blo < hi
     };
-    // The byte address of the element, as offset and strides.
-    let affine = |a: &Access| {
-        let size = p.buffer(a.buf).dtype.size() as isize;
-        let base = addr[a.buf.index()] as isize + a.offset * size;
-        (base, a.strides.iter().map(|s| s * size).collect::<Vec<_>>())
-    };
     let stores: Vec<(usize, &Access)> = l
         .passes
         .iter()
@@ -225,7 +221,8 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Op
             }) && pass.insts.iter().all(|(_, inst)| {
                 let Inst::Load(a) = inst else { return true };
                 stores.iter().all(|&(j, s)| {
-                    !overlap(a, s) || a.index.is_none() && (j != i || affine(a) == affine(s))
+                    !overlap(a, s)
+                        || a.index.is_none() && (j != i || affine(p, addr, a) == affine(p, addr, s))
                 })
             })
         });
@@ -237,13 +234,27 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Op
         };
     }
     let widest = (0..l.passes.len()).map(|i| inner(l, i)).max().unwrap_or(1);
-    if let [pass] = &l.passes[..]
-        && pass.reductions.is_empty()
+    let reduces = l.passes.iter().any(|pass| !pass.reductions.is_empty());
+    if let [_] = &l.passes[..]
+        && !reduces
     {
         return (rows.checked_mul(widest)? <= max).then_some(Launch::Elementwise);
     }
+    // Passes without inner loops, such as those of merged elementwise
+    // kernels, would leave all but one thread of a row idle.
+    if widest == 1 && !reduces {
+        return (rows <= max).then_some(Launch::Threads);
+    }
     let threads = widest.next_power_of_two().clamp(SIMD, GROUP);
     (widest <= max && rows.checked_mul(GROUP)? <= max).then_some(Launch::Rows { threads })
+}
+
+/// The byte address in the arena of the element `a` reaches, as an offset
+/// and a stride per loop index.
+fn affine(p: &KernelProgram, addr: &[usize], a: &Access) -> (isize, Vec<isize>) {
+    let size = p.buffer(a.buf).dtype.size() as isize;
+    let base = addr[a.buf.index()] as isize + a.offset * size;
+    (base, a.strides.iter().map(|s| s * size).collect())
 }
 
 /// True if no two iterations over `extents` reach the same element with
