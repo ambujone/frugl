@@ -68,8 +68,9 @@ options for train:
                                --f32 or --f64), or with metal also run its
                                kernels on the GPU (f32, macOS only).
                                Compiled steps are kept in ~/.cache/frugl
-  --f32, --f64                 evaluate in the interpreter in f32 or f64
-                               (default: f64)
+  --f32, --f64                 run in the interpreter in f32 or f64
+                               instead of the C backend. --backend interp
+                               alone runs in f64
   --portable-gemm              with --backend c or metal, use the portable
                                GEMM instead of Accelerate on macOS, and
                                with metal the GPU's reference GEMM instead
@@ -462,7 +463,9 @@ fn build(
         } else {
             ""
         };
-        println!("build: cc -std=c99 -O2 {n}.c {n}_main.c -o {n} -lm -pthread{blas}");
+        println!(
+            "build: cc -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread{blas}"
+        );
     }
     Ok(())
 }

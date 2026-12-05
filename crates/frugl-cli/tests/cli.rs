@@ -19,6 +19,8 @@ fn help_prints_usage_and_succeeds() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.starts_with("usage:\n"), "{args:?}: {stdout}");
+        // --f32 and --f64 pick the interpreter, they are not a default.
+        assert!(!stdout.contains("(default: f64)\n  --portable-gemm"));
         assert!(out.stderr.is_empty(), "{args:?}");
     }
 }
@@ -182,6 +184,12 @@ fn build_of_a_program_emits_its_training_step() {
     );
     let out = frugl(&["build", tiny, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
+    // The printed command keeps contraction off, as the C backend does.
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("build: cc -std=c99 -O2 -ffp-contract=off tiny.c tiny_main.c -o tiny"),
+        "{stdout}"
+    );
     let header = std::fs::read_to_string(dir.join("tiny.h")).unwrap();
     assert!(header.contains("#define TINY_NUM_SCALARS 2\n"), "{header}");
     if !have_cc() {
