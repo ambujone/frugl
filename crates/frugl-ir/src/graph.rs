@@ -256,12 +256,14 @@ pub enum Op {
     /// and `out[p, j, s] = table[p, idx[j], s]`. Indices must lie in
     /// `0..table.shape[axis]`.
     Gather { axis: usize },
-    /// Declared. The adjoint of `Gather`. Args `(src, idx)`. The node type is
-    /// the table type `T`, and `src.shape` must equal
+    /// Declared. The adjoint of `Gather`. Args `(src, idx)`, or with `acc`
+    /// `(src, idx, acc)`. The node type is the table type `T`, which `acc`
+    /// must have, and `src.shape` must equal
     /// `T.shape[..axis] ++ idx.shape ++ T.shape[axis+1..]`.
-    /// `out[p, r, s] = sum over j with idx[j] == r of src[p, j, s]`, summed in
-    /// increasing order of `j`. Float only.
-    ScatterAdd { axis: usize },
+    /// `out[p, r, s]` starts from `acc[p, r, s]`, or 0 without `acc`, and
+    /// adds `src[p, j, s]` for every `j` with `idx[j] == r`, in increasing
+    /// order of `j`. Float only.
+    ScatterAdd { axis: usize, acc: bool },
     /// Softmax over the last axis:
     /// `out = exp(x - max(x)) / sum(exp(x - max(x)))`. Float, rank >= 1.
     /// The sum adds the terms in order in f64 and is rounded once, here and
@@ -345,10 +347,10 @@ impl Op {
             Op::Binary(_)
             | Op::MatMul { .. }
             | Op::Gather { .. }
-            | Op::ScatterAdd { .. }
+            | Op::ScatterAdd { acc: false, .. }
             | Op::SoftmaxBwd
             | Op::SoftmaxXent { .. } => 2,
-            Op::Where | Op::SoftmaxXentBwd { .. } => 3,
+            Op::Where | Op::ScatterAdd { acc: true, .. } | Op::SoftmaxXentBwd { .. } => 3,
         }
     }
 

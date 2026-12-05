@@ -3,7 +3,7 @@
 use crate::AdError;
 use crate::emit::Emit;
 use crate::rules::{differentiable, vjp as rule};
-use frugl_ir::{Graph, Leaf, Node, NodeId, Origin, Phase};
+use frugl_ir::{Graph, Leaf, Node, NodeId, Op, Origin, Phase};
 
 /// Appends the gradient of the scalar `loss` with respect to each leaf in
 /// `wrt` and returns the gradient nodes in the order of `wrt`. A leaf the
@@ -126,6 +126,19 @@ fn sweep(
             .enumerate()
             .map(|(k, a)| active[a.index()] && differentiable(&n.op, k))
             .collect();
+        // A gather's table gradient is a scatter_add. If the table already
+        // has a gradient, as a tied embedding has from the LM head, the
+        // scatter_add adds to it instead of making a second table.
+        if let Op::Gather { axis } = n.op
+            && want[0]
+            && let Some(acc) = grads[n.args[0].index()]
+        {
+            let ty = g.ty(acc).clone();
+            let op = Op::ScatterAdd { axis, acc: true };
+            let d = Emit { g, origin }.typed(op, &[dy, n.args[1], acc], &ty);
+            grads[n.args[0].index()] = Some(d);
+            continue;
+        }
         let mut e = Emit { g, origin };
         let contrib = rule(&mut e, &n, NodeId(i as u32), dy, &want).map_err(|m| AdError {
             node: Some(NodeId(i as u32)),

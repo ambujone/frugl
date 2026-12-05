@@ -297,6 +297,18 @@ fn gather_and_scatter_add() {
 }
 
 #[test]
+fn scatter_add_into_an_accumulator() {
+    check(Case {
+        name: "scatter_acc",
+        src: include_str!("graphs/scatter_acc.fgir"),
+        steps: 4,
+        seed: 8,
+        int_bounds: &[("idx", 5), ("idx1", 4)],
+        scalars: &[("lr", 0.25)],
+    });
+}
+
+#[test]
 fn slice_pad_permute_reshape() {
     check(Case {
         name: "views",

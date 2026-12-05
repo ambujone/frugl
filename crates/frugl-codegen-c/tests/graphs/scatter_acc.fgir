@@ -1,0 +1,38 @@
+// scatter_add into an accumulator. The first adds to a matmul result that
+// nothing else reads, in place, as the gradient of a tied embedding does.
+// The others start from a copy: of a value that is also an output, along
+// axis 1, of a param, and of a view of a matmul result that is an output.
+param table: f32[5,4] = normal(1.0)
+input idx: i32[2,3]
+input idx1: i32[3]
+input src: f32[2,3,4]
+input x: f32[6,5]
+input y: f32[6,4]
+scalar lr
+
+%t = param(table) : f32[5,4]
+%i = input(idx) : i32[2,3]
+%i1 = input(idx1) : i32[3]
+%src = input(src) : f32[2,3,4]
+%x = input(x) : f32[6,5]
+%y = input(y) : f32[6,4]
+%acc = matmul(%x, %y, ta) : f32[5,4] loc("head", phase=bwd)
+%sa = scatter_add(%src, %i, %acc, axis=0) : f32[5,4] loc("emb", phase=bwd)
+%e = exp(%t) : f32[5,4]
+%g1 = gather(%t, %i1, axis=1) : f32[5,3] loc("emb/cols")
+%sa1 = scatter_add(%g1, %i1, %e, axis=1) : f32[5,4] loc("emb/cols", phase=bwd)
+%sa2 = scatter_add(%src, %i, %t, axis=0) : f32[5,4] loc("emb/param", phase=bwd)
+%m = matmul(%x, %y, ta) : f32[5,4] loc("head2", phase=bwd)
+%r = reshape(%m) : f32[5,4]
+%sa3 = scatter_add(%src, %i, %r, axis=0) : f32[5,4] loc("emb/view", phase=bwd)
+%lr = scalar(lr) : f32[]
+%lrb = broadcast(%lr) : f32[5,4]
+%st = mul(%sa, %lrb) : f32[5,4] loc("update/table", phase=update)
+%tn = sub(%t, %st) : f32[5,4] loc("update/table", phase=update)
+
+output e = %e
+output sa1 = %sa1
+output sa2 = %sa2
+output m = %m
+output sa3 = %sa3
+update table = %tn

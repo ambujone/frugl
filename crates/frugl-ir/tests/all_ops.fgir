@@ -54,6 +54,7 @@ scalar lr
 %mm = matmul(%r, %s0, tb) : f32[6,4]
 %mm3 = matmul(%w, %e, ta) : f32[2,4,4]
 %sa = scatter_add(%w, %i, axis=0) : f32[5,4]
+%sb = scatter_add(%w, %i, %sa, axis=0) : f32[5,4]
 %sm = softmax(%w) : f32[2,3,4]
 %smb = softmax_bwd(%sm, %lrb) : f32[2,3,4]
 %att = matmul(%w, %w, tb) : f32[2,3,3]
@@ -63,5 +64,5 @@ scalar lr
 
 output xe = %xe
 output grad = %xeb
-update m.table = %sa
+update m.table = %sb
 update table = %t
