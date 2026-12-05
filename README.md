@@ -100,8 +100,9 @@ to `examples/tinystories/` and run:
 ./target/release/frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin
 ```
 
-frugl holds the 926M training tokens in about 1.9 GB of memory, and the
-run peaked at 3.8 GB.
+frugl maps the token files from disk instead of reading them into memory.
+That run predates the change and peaked at 3.8 GB. With it, the same
+program peaks at a 1.9 GB memory footprint.
 
 ## Against PyTorch
 
@@ -307,7 +308,9 @@ cc -std=c99 -O2 -ffp-contract=off mlp.c mlp_main.c -o mlp -lm -pthread -framewor
 ```
 
 Elsewhere, leave out `-framework Accelerate`. `./mlp -n 3` runs 3 steps,
-and the comment at the top of `mlp_main.c` lists its options.
+and the comment at the top of `mlp_main.c` lists its options. Without
+`--feed`, the inputs are zero and `lr` is 0, and the driver says so.
+With `./mlp -n 3 --scalar lr=0.5` the loss falls.
 
 `plan` builds a program's training step with its optimizer, plans its
 memory and prints the arena sizes and the largest buffers live at the peak.
@@ -447,7 +450,7 @@ token files that `python dev/data/tinystories.py` writes in llm.c. Copy
 with `gpt2_124M.bin` from the
 [llmc starter pack](https://huggingface.co/datasets/karpathy/llmc-starter-pack),
 and run it with `--backend c`. The training file has 926M tokens, which
-frugl holds in about 1.9 GB of memory.
+frugl maps from disk.
 
 `model GPT2 from "gpt2_124M.bin"` sets the params training starts from,
 with fresh optimizer state. The file is a frugl checkpoint, a GPT-2 model
