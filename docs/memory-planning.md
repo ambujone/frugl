@@ -1,6 +1,6 @@
 # Memory planning
 
-frugl plans every byte of memory a training step needs before the step
+frugl plans the memory of every buffer in a training step before the step
 runs. This page explains how the planner packs buffers, how it fits a step
 in a memory budget and what lower-precision storage does. The
 [README](../README.md) has a summary.
