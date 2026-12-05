@@ -409,6 +409,16 @@ fn train_settings_are_recorded() {
     assert_eq!(t.steps, Some(200));
     assert_eq!(t.eval.as_ref().unwrap().every, 50);
     assert_eq!(t.budget, Some(64 << 20));
+    // GB and the other SI units count in powers of 10.
+    for (budget, bytes) in [
+        ("1.5 GB", 1_500_000_000),
+        ("64 MB", 64_000_000),
+        ("3 KiB", 3 << 10),
+    ] {
+        let src = TINY.replace("64 MiB", budget);
+        let t = compile(&src).unwrap().train.unwrap();
+        assert_eq!(t.budget, Some(bytes), "{budget}");
+    }
     assert_eq!(
         t.allow,
         [

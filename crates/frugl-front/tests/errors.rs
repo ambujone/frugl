@@ -417,6 +417,16 @@ fn train_blocks() {
         "only one `train` block is supported",
     );
     fails(
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  budget 2 G;"),
+        "G;",
+        "unit `G` is ambiguous, use GiB (binary) or GB (SI)",
+    );
+    fails(
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  budget 2 gb;"),
+        "gb;",
+        "unknown unit `gb`, use B, KB, MB, GB, KiB, MiB or GiB",
+    );
+    fails(
         &train("step(p, g, t)", "step(p, g)"),
         "step(",
         "`step` takes the parameter, its gradient and the step number",
