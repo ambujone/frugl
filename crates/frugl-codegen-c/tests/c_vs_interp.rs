@@ -121,6 +121,7 @@ fn check(case: Case) {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let src = emit(&p, &layout, &opts).unwrap();
 
@@ -342,6 +343,7 @@ fn bad_index_fails_the_step() {
     let opts = Options {
         name: "badidx".into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-badidx", std::process::id()));
@@ -412,6 +414,7 @@ fn same_dumps(
         let opts = Options {
             name: n.clone(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         for (file, text) in &emit(p, layout, &opts).unwrap().files {
             std::fs::write(dir.join(file), text).unwrap();
@@ -584,6 +587,7 @@ fn thread_count_does_not_change_results() {
     let opts = Options {
         name: "threads".into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
@@ -698,6 +702,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let layout = frugl_plan::plan(&p).layout;
     let files = emit(&p, &layout, &opts).unwrap().files;

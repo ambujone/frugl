@@ -110,6 +110,7 @@ fn check_for(case: Case, target: Target) -> Counts {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let src = emit(&p, &layout, &opts).unwrap();
     let place = placement(&p, &layout);
@@ -289,6 +290,7 @@ fn bad_index_fails_the_step() {
         let opts = Options {
             name: n.into(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         let src = emit(&p, &layout, &opts).unwrap();
         let dir = std::env::temp_dir().join(format!("frugl-mtl-{}-{n}", std::process::id()));
@@ -454,6 +456,7 @@ fn planned_matches_no_reuse(
         let opts = Options {
             name: n.clone(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         build(&dir, &n, &emit(p, layout, &opts).unwrap().files);
@@ -525,6 +528,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let got = {
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
@@ -768,6 +772,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         let opts = Options {
             name: n.clone(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;

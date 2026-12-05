@@ -41,7 +41,7 @@ fn dtype_enum(d: DType) -> &'static str {
 }
 
 /// Text safe to put inside a C comment or string literal.
-fn comment_safe(s: &str) -> String {
+pub(crate) fn comment_safe(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_graphic() && c != '\\' && c != '"' || c == ' ' {

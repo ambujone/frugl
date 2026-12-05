@@ -27,6 +27,17 @@ pub struct Options {
     /// Also emit `<name>_main.c`, a driver that runs steps from the command
     /// line.
     pub emit_main: bool,
+    /// The values the driver gives scalars, by name, when neither `--feed`
+    /// nor `--scalar` sets them. Other scalars are 0.
+    pub driver_scalars: Vec<(String, DriverScalar)>,
+}
+
+/// A scalar's value in the driver when the command line does not set it.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum DriverScalar {
+    /// The step number, counting from 1.
+    Step,
+    Value(f64),
 }
 
 /// Generated files, as `(file name, contents)` pairs.
@@ -76,7 +87,10 @@ pub fn emit_external(
         (format!("{name}.c"), model.source()),
     ];
     if opts.emit_main {
-        files.push((format!("{name}_main.c"), main_driver::main_c(name)));
+        files.push((
+            format!("{name}_main.c"),
+            main_driver::main_c(name, &opts.driver_scalars),
+        ));
     }
     Ok(CSource { files })
 }

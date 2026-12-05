@@ -82,7 +82,8 @@ fn train_runs_the_c_step_by_default() {
 
 /// `frugl build` of a program emits its training step, planned within the
 /// train block's budget. With the portable GEMM the driver's losses are
-/// the f32 interpreter's.
+/// the f32 interpreter's, both on a fed batch and without a feed, where the
+/// batch is zeros, `t` counts the steps and `lr` is the train block's.
 #[test]
 fn build_of_a_program_emits_its_training_step() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-build-{}", std::process::id()));
@@ -92,11 +93,6 @@ fn build_of_a_program_emits_its_training_step() {
     );
     let out = frugl(&["build", tiny, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        stdout.ends_with("scalars: t is the step number, lr = 0.003\n"),
-        "{stdout}"
-    );
     let header = std::fs::read_to_string(dir.join("tiny.h")).unwrap();
     assert!(header.contains("#define TINY_NUM_SCALARS 2\n"), "{header}");
     if !have_cc() {
@@ -107,19 +103,16 @@ fn build_of_a_program_emits_its_training_step() {
     let m = frugl_front::compile(&std::fs::read_to_string(tiny).unwrap()).unwrap();
     let mut t = frugl_train::Trainer::new(&m, Path::new(tiny).parent().unwrap(), None).unwrap();
     t.fit(m.train.as_ref().unwrap().budget).unwrap();
-    let [_, bt] = t.shape;
-    let b = frugl_train::batch(&t.sources[0].1, bt, &[0, 7, 50, 99, 130, 400, 777, 1000]);
+    let [b, bt] = t.shape;
     let steps = 5;
-    let mut feed = Vec::new();
-    for k in 1..=steps {
-        for v in b.idx.iter().chain(&b.tgt) {
-            feed.extend((*v as i32).to_ne_bytes());
-        }
-        for v in [k as f32, 0.003] {
-            feed.extend(v.to_ne_bytes());
-        }
-    }
-    std::fs::write(dir.join("feed.bin"), feed).unwrap();
+    let want = |batch: &frugl_train::Batch| -> Vec<f32> {
+        let o = frugl_train::RunOptions {
+            batch: Some(batch),
+            ..frugl_train::RunOptions::new(steps, 0)
+        };
+        let run = t.run::<f32>(&o, |_| {}).unwrap();
+        run.losses.iter().map(|&l| l as f32).collect()
+    };
     let cc = Command::new("cc")
         .current_dir(&dir)
         .args([
@@ -132,31 +125,43 @@ fn build_of_a_program_emits_its_training_step() {
         .output()
         .unwrap();
     assert!(cc.status.success(), "{cc:?}");
-    let run = Command::new(dir.join("tiny"))
-        .args(["-n", &steps.to_string(), "--feed"])
-        .arg(dir.join("feed.bin"))
-        .output()
-        .unwrap();
-    assert!(run.status.success(), "{run:?}");
-    let got: Vec<f32> = String::from_utf8(run.stdout)
-        .unwrap()
-        .lines()
-        .map(|l| l.rsplit(' ').next().unwrap().parse().unwrap())
-        .collect();
-
-    let o = frugl_train::RunOptions {
-        batch: Some(&b),
-        ..frugl_train::RunOptions::new(steps, 0)
+    let got = |args: &[&str]| -> Vec<f32> {
+        let run = Command::new(dir.join("tiny"))
+            .args(["-n", &steps.to_string()])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let stdout = String::from_utf8(run.stdout).unwrap();
+        stdout
+            .lines()
+            .map(|l| l.rsplit(' ').next().unwrap().parse().unwrap())
+            .collect()
     };
-    let want: Vec<f32> = t
-        .run::<f32>(&o, |_| {})
-        .unwrap()
-        .losses
-        .iter()
-        .map(|&l| l as f32)
-        .collect();
-    assert_eq!(got, want);
-    assert!(want[steps as usize - 1] < want[0], "{want:?}");
+
+    let fed = frugl_train::batch(&t.sources[0].1, bt, &[0, 7, 50, 99, 130, 400, 777, 1000]);
+    let mut feed = Vec::new();
+    for k in 1..=steps {
+        for v in fed.idx.iter().chain(&fed.tgt) {
+            feed.extend((*v as i32).to_ne_bytes());
+        }
+        for v in [k as f32, 0.003] {
+            feed.extend(v.to_ne_bytes());
+        }
+    }
+    std::fs::write(dir.join("feed.bin"), feed).unwrap();
+    let losses = got(&["--feed", "feed.bin"]);
+    assert_eq!(losses, want(&fed));
+    assert!(losses[steps as usize - 1] < losses[0], "{losses:?}");
+
+    let zeros = frugl_train::Batch {
+        idx: vec![0.0; b * bt],
+        tgt: vec![0.0; b * bt],
+    };
+    let losses = got(&[]);
+    assert_eq!(losses, want(&zeros));
+    assert!(losses.windows(2).all(|w| w[1] < w[0]), "{losses:?}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

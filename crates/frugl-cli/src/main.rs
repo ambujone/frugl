@@ -1,4 +1,5 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_codegen_c::DriverScalar;
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
@@ -322,15 +323,17 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "build" if frugl => {
             let (g, t, s) = train_step()?;
-            build(path, &g, t.budget, &t.allow, &args[2..])?;
-            let mut note = format!("scalars: {} is the step number", s.graph.scalars[0].name);
-            for (name, v) in &s.values {
-                note += &format!(", {name} = {v}");
-            }
-            println!("{note}");
-            Ok(())
+            // The driver counts the steps in the optimizer's step number and
+            // gives the other scalars the train block's values.
+            let step = (s.graph.scalars[0].name.clone(), DriverScalar::Step);
+            let values = s
+                .values
+                .iter()
+                .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
+            let scalars = std::iter::once(step).chain(values).collect();
+            build(path, &g, t.budget, &t.allow, scalars, &args[2..])
         }
-        "build" => build(path, &load()?, None, &[], &args[2..]),
+        "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
         "train" if frugl => train(path, &compile()?, &args[2..]),
         "sample" if frugl => sample(path, &compile()?, &args[2..]),
         _ => {
@@ -341,12 +344,13 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// Compiles step `g` to C. `budget` and `allow` are the program's, which
-/// `--budget` overrides.
+/// `--budget` overrides, and `scalars` the driver's scalar values.
 fn build(
     path: &str,
     g: &Graph,
     budget: Option<u64>,
     allow: &[(frugl_ir::DType, String)],
+    scalars: Vec<(String, DriverScalar)>,
     args: &[String],
 ) -> Result<(), String> {
     let stem = std::path::Path::new(path)
@@ -356,6 +360,7 @@ fn build(
     let mut opts = frugl_codegen_c::Options {
         name: frugl_codegen_c::c_ident(stem),
         emit_main: false,
+        driver_scalars: scalars,
     };
     let (mut out, mut no_reuse, mut given) = (None, false, None);
     let mut rest = args.iter();
