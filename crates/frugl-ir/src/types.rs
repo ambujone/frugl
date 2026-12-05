@@ -3,10 +3,12 @@ use std::fmt;
 /// Element type of a tensor or buffer.
 ///
 /// All arithmetic is computed in f32. `BF16`, `F16` and `I8` are storage
-/// formats: a load converts to f32 (or to i32 for `I8`) and a store rounds to
-/// nearest, ties to even. `I32` is used for gather indices, cross-entropy
-/// targets, `iota` and comparisons. `Bool` is only produced by comparisons and
-/// consumed by `where` and `cast`.
+/// formats: a load converts to f32 (or to i32 for `I8`). A store to `BF16`
+/// or `F16` rounds to nearest, ties to even, and a store to `I8` truncates
+/// toward zero and saturates, with NaN becoming 0, as Rust's `as` does.
+/// `I32` is used for gather indices, cross-entropy targets, `iota` and
+/// comparisons. `Bool` is only produced by comparisons and consumed by
+/// `where` and `cast`.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DType {
     F32,
