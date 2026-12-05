@@ -63,7 +63,9 @@ options for train:
                                GPU (f32, macOS only). Compiled steps are
                                kept in ~/.cache/frugl
   --portable-gemm              with --backend c or metal, use the portable
-                               GEMM instead of Accelerate on macOS
+                               GEMM instead of Accelerate on macOS, and
+                               with metal the GPU's reference GEMM instead
+                               of the tiled one
   --threads N                  with --backend c, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)

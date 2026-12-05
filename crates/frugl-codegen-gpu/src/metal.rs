@@ -33,6 +33,7 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
         };
         let (text, offs) = match &k.body {
             KernelBody::Loop(l) => kernel(p, addr, l, *launch),
+            KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(addr, g),
             KernelBody::Gemm(g) => gemm(addr, g),
         };
         let f = *seen.entry(text).or_insert_with_key(|text| {
@@ -185,7 +186,7 @@ fn kernel(p: &KernelProgram, addr: &[usize], l: &LoopNest, launch: Launch) -> (S
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads),
         Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
-        Launch::Gemm => unreachable!("a loop kernel is not a GEMM"),
+        Launch::Gemm | Launch::TiledGemm => unreachable!("a loop kernel is not a GEMM"),
     }
     (w, ptrs.offsets(p, addr))
 }
@@ -507,33 +508,275 @@ fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, launch
     writeln!(w, "}}").unwrap();
 }
 
+/// The arena offset of the first element of `m`.
+fn matrix_offset(addr: &[usize], m: &Matrix) -> i64 {
+    addr[m.buf.index()] as i64 + m.offset as i64 * 4
+}
+
+/// Declares `float *{name}`, the operand `m` in batch `{batch}`, from
+/// offset `k` of the kernel's arguments.
+fn operand(w: &mut String, k: usize, name: &str, m: &Matrix, written: bool, batch: &str) {
+    let q = if written { "device " } else { "device const " };
+    let batch = match m.batch_stride {
+        0 => String::new(),
+        s => format!(" + {batch} * {s}"),
+    };
+    writeln!(
+        w,
+        "    {q}float *{name} = ({q}float *)(A_ + o_[{k}]){batch};"
+    )
+    .unwrap();
+}
+
+/// Rows and columns of the tiles of C of the tiled GEMM.
+pub const TILE: usize = 64;
+
+/// Depth of the tiles of A and B staged in threadgroup memory.
+const DEPTH: usize = 32;
+
+/// Floats added to each row of a staged tile, to spread its columns over
+/// the banks of threadgroup memory.
+const PAD: usize = 4;
+
+/// The tiled GEMM: one threadgroup per 64x64 tile of C. For each 32-deep
+/// step of k, the threads stage the tiles of A and B in threadgroup memory
+/// as they lie in memory, zero past the edges of the matrices, and each of
+/// the 8 simdgroups multiplies them into its 32x16 part of C as 4x2 8x8
+/// matrices. A transposed operand is staged as stored and loaded
+/// transposed. C goes through threadgroup memory on its way out, so tiles
+/// at the edges store only the elements inside C. Each element sums its
+/// products in the same order on every run.
+fn tiled_gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
+    let (t, d) = (TILE, DEPTH);
+    let (tm, tn) = (g.m.div_ceil(t), g.n.div_ceil(t));
+    // Staged A is [t][d] as stored, or [d][t] with ta, and B [d][t], or
+    // [t][d] with tb, each row padded.
+    let a_row = if g.ta { t + PAD } else { d + PAD };
+    let b_row = if g.tb { d + PAD } else { t + PAD };
+    let a_size = if g.ta { d } else { t } * a_row;
+    let b_size = if g.tb { t } else { d } * b_row;
+    let c_row = t + PAD;
+    let shared = (a_size + b_size).max(t * c_row);
+    let mut w = String::new();
+    writeln!(
+        w,
+        "({ARGS},
+    uint g_ [[threadgroup_position_in_grid]], uint t_ [[thread_index_in_threadgroup]],
+    uint s_ [[simdgroup_index_in_threadgroup]])
+{{"
+    )
+    .unwrap();
+    writeln!(w, "    threadgroup float sh_[{shared}];").unwrap();
+    writeln!(
+        w,
+        "    threadgroup float *as_ = sh_, *bs_ = sh_ + {a_size};"
+    )
+    .unwrap();
+    let tiles = tm * tn;
+    if g.batch > 1 {
+        writeln!(w, "    uint p_ = g_ / {tiles}u, q_ = g_ % {tiles}u;").unwrap();
+    } else {
+        writeln!(w, "    uint p_ = 0, q_ = g_;").unwrap();
+    }
+    writeln!(
+        w,
+        "    long r0_ = q_ / {tn}u * {t}, c0_ = q_ % {tn}u * {t};"
+    )
+    .unwrap();
+    operand(&mut w, 0, "a", &g.a, false, "p_");
+    operand(&mut w, 1, "b", &g.b, false, "p_");
+    operand(&mut w, 2, "c", &g.c, true, "p_");
+    // Simdgroup s_ computes rows 32 * (s_ / 4) and columns 16 * (s_ % 4)
+    // of the tile, as 4x2 8x8 matrices.
+    writeln!(w, "    uint sr_ = s_ / 4u * 32u, sc_ = s_ % 4u * 16u;").unwrap();
+    writeln!(w, "    simdgroup_float8x8 acc_[4][2];").unwrap();
+    writeln!(
+        w,
+        "    for (uint i = 0; i < 4; i++)
+        for (uint j = 0; j < 2; j++)
+            acc_[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);"
+    )
+    .unwrap();
+    let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
+    writeln!(w, "    for (long k0_ = 0; k0_ < {}; k0_ += {d}) {{", g.k).unwrap();
+    // Element (x, y) of a staged tile with rows of `cols` elements and
+    // `rows` rows, read from rows `row0 + x` and columns `col0 + y` of a
+    // matrix with `nrows` rows, `ncols` columns and leading dimension `ld`.
+    let stage = |w: &mut String,
+                 dst: &str,
+                 src: &str,
+                 (rows, cols, row): (usize, usize, usize),
+                 (row0, col0): (&str, &str),
+                 (nrows, ncols, ld): (usize, usize, usize)| {
+        let mut conds = Vec::new();
+        if !nrows.is_multiple_of(rows) {
+            conds.push(format!("{row0} + x < {nrows}"));
+        }
+        if !ncols.is_multiple_of(cols) {
+            conds.push(format!("{col0} + y < {ncols}"));
+        }
+        let load = format!("{src}[({row0} + x) * {ld} + {col0} + y]");
+        let v = if conds.is_empty() {
+            load
+        } else {
+            format!("{} ? {load} : 0.0f", conds.join(" && "))
+        };
+        writeln!(
+            w,
+            "        for (uint e = t_; e < {}u; e += {GROUP}u) {{
+            long x = e / {cols}u, y = e % {cols}u;
+            {dst}[x * {row} + y] = {v};
+        }}",
+            rows * cols
+        )
+        .unwrap();
+    };
+    // A is [m][k], or [k][m] with ta, and B [k][n], or [n][k] with tb.
+    if g.ta {
+        stage(
+            &mut w,
+            "as_",
+            "a",
+            (d, t, a_row),
+            ("k0_", "r0_"),
+            (g.k, g.m, lda),
+        );
+    } else {
+        stage(
+            &mut w,
+            "as_",
+            "a",
+            (t, d, a_row),
+            ("r0_", "k0_"),
+            (g.m, g.k, lda),
+        );
+    }
+    if g.tb {
+        stage(
+            &mut w,
+            "bs_",
+            "b",
+            (t, d, b_row),
+            ("c0_", "k0_"),
+            (g.n, g.k, ldb),
+        );
+    } else {
+        stage(
+            &mut w,
+            "bs_",
+            "b",
+            (d, t, b_row),
+            ("k0_", "c0_"),
+            (g.k, g.n, ldb),
+        );
+    }
+    writeln!(
+        w,
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);"
+    )
+    .unwrap();
+    writeln!(w, "        for (uint kk = 0; kk < {d}u; kk += 8u) {{").unwrap();
+    writeln!(w, "            simdgroup_float8x8 af[4], bf[2];").unwrap();
+    let a_at = if g.ta {
+        format!("as_ + kk * {a_row} + sr_ + 8 * i, {a_row}, ulong2(0, 0), true")
+    } else {
+        format!("as_ + (sr_ + 8 * i) * {a_row} + kk, {a_row}")
+    };
+    let b_at = if g.tb {
+        format!("bs_ + (sc_ + 8 * j) * {b_row} + kk, {b_row}, ulong2(0, 0), true")
+    } else {
+        format!("bs_ + kk * {b_row} + sc_ + 8 * j, {b_row}")
+    };
+    writeln!(
+        w,
+        "            for (uint i = 0; i < 4; i++)
+                simdgroup_load(af[i], {a_at});"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "            for (uint j = 0; j < 2; j++)
+                simdgroup_load(bf[j], {b_at});"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "            for (uint i = 0; i < 4; i++)
+                for (uint j = 0; j < 2; j++)
+                    simdgroup_multiply_accumulate(acc_[i][j], af[i], bf[j], acc_[i][j]);
+        }}"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }}"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "    for (uint i = 0; i < 4; i++)
+        for (uint j = 0; j < 2; j++)
+            simdgroup_store(acc_[i][j], sh_ + (sr_ + 8 * i) * {c_row} + sc_ + 8 * j, {c_row});"
+    )
+    .unwrap();
+    writeln!(w, "    threadgroup_barrier(mem_flags::mem_threadgroup);").unwrap();
+    let mut conds = Vec::new();
+    if !g.m.is_multiple_of(t) {
+        conds.push(format!("r0_ + x < {}", g.m));
+    }
+    if !g.n.is_multiple_of(t) {
+        conds.push(format!("c0_ + y < {}", g.n));
+    }
+    writeln!(
+        w,
+        "    for (uint e = t_; e < {}u; e += {GROUP}u) {{
+        long x = e / {t}u, y = e % {t}u;",
+        t * t
+    )
+    .unwrap();
+    let pad = if conds.is_empty() {
+        "        "
+    } else {
+        writeln!(w, "        if ({}) {{", conds.join(" && ")).unwrap();
+        "            "
+    };
+    let f32 = |v: f32| literal(v as f64, DType::F32);
+    let at = format!("c[(r0_ + x) * {ldc} + c0_ + y]");
+    let mut v = format!("sh_[x * {c_row} + y]");
+    if g.alpha != 1.0 {
+        v = format!("{} * {v}", f32(g.alpha));
+    }
+    if g.beta != 0.0 {
+        v = format!("{v} + {} * {at}", f32(g.beta));
+    }
+    writeln!(w, "{pad}{at} = {v};").unwrap();
+    if !conds.is_empty() {
+        writeln!(w, "        }}").unwrap();
+    }
+    writeln!(
+        w,
+        "    }}
+}}"
+    )
+    .unwrap();
+    let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
+    (w, offsets.to_vec())
+}
+
 /// The reference GEMM: one thread per element of C, which adds the products
 /// in order of k, with `alpha` applied to each element of A and `beta` to
 /// the old element of C, as the portable C GEMM does element by element.
 /// Returns the text after the kernel's name and the offsets of A, B and C.
 fn gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
-    let offset = |m: &Matrix| addr[m.buf.index()] as i64 + m.offset as i64 * 4;
     let mut w = String::new();
     let threads = g.batch * g.m * g.n;
     writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
     writeln!(w, "    if (t_ >= {threads}u)\n        return;").unwrap();
     digits(&mut w, "    ", "t_", &[g.batch, g.m, g.n], 0);
-    let operands = [
-        ("a", "device const ", &g.a),
-        ("b", "device const ", &g.b),
-        ("c", "device ", &g.c),
-    ];
-    for (k, (name, q, m)) in operands.into_iter().enumerate() {
-        let batch = match m.batch_stride {
-            0 => String::new(),
-            s => format!(" + i0 * {s}"),
-        };
-        writeln!(
-            w,
-            "    {q}float *{name} = ({q}float *)(A_ + o_[{k}]){batch};"
-        )
-        .unwrap();
-    }
+    operand(&mut w, 0, "a", &g.a, false, "i0");
+    operand(&mut w, 1, "b", &g.b, false, "i0");
+    operand(&mut w, 2, "c", &g.c, true, "i0");
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
     let x = if g.ta {
         format!("a[l * {lda} + i1]")
@@ -561,5 +804,6 @@ fn gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
     writeln!(w, "        float x = {x};\n        float y = {y};").unwrap();
     writeln!(w, "        acc = acc + {ax} * y;\n    }}").unwrap();
     writeln!(w, "    c[i1 * {ldc} + i2] = acc;\n}}").unwrap();
-    (w, vec![offset(&g.a), offset(&g.b), offset(&g.c)])
+    let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
+    (w, offsets.to_vec())
 }

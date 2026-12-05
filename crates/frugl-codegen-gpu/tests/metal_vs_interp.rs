@@ -8,9 +8,12 @@
 mod support;
 
 use frugl_codegen_c::Options;
-use frugl_codegen_gpu::{FLAGS, Place, emit, placement};
+use frugl_codegen_gpu::{FLAGS, GemmKernel, Place, emit, emit_with, placement};
 use frugl_ir::{DType, Graph, text};
-use frugl_sched::{Layout, Target, schedule_for};
+use frugl_sched::{
+    Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
+    LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -560,5 +563,256 @@ fn bf16_f16_and_i8_round_trip_exactly() {
         bad.len(),
         bad[..bad.len().min(40)].join("\n")
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One GEMM of the sweep: `C = alpha * op(A) * op(B) + beta * C` for each
+/// batch, with A or B shared by every batch if `shared` says so.
+struct Sweep {
+    batch: usize,
+    m: usize,
+    n: usize,
+    k: usize,
+    ta: bool,
+    tb: bool,
+    alpha: f32,
+    beta: f32,
+    shared: Option<char>,
+}
+
+/// Rows and columns of an operand as stored.
+fn stored(rows: usize, cols: usize, t: bool) -> (usize, usize) {
+    if t { (cols, rows) } else { (rows, cols) }
+}
+
+/// Adds the buffers and kernels of GEMM `s` to `p`: inputs for A, B and
+/// the old C, a copy of the old C into C, and the GEMM. Operands start at
+/// an element offset and have rows longer than they use, and C's unused
+/// elements must keep their values.
+fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
+    let mut buffer = |name: String, elems: usize, kind: BufKind| {
+        p.buffers.push(Buffer {
+            name,
+            dtype: DType::F32,
+            elems,
+            kind,
+            init: None,
+            origin: Default::default(),
+        });
+        BufferId(p.buffers.len() as u32 - 1)
+    };
+    let mut matrix = |name: String, (rows, cols): (usize, usize), batch: usize| {
+        let (offset, ld) = (5, cols + 3);
+        let elems = offset + batch * rows * ld;
+        let buf = buffer(name, elems, BufKind::Input);
+        let batch_stride = if batch > 1 { rows * ld } else { 0 };
+        let m = Matrix {
+            buf,
+            offset,
+            ld,
+            batch_stride,
+        };
+        (m, elems)
+    };
+    let shared = |x| if s.shared == Some(x) { 1 } else { s.batch };
+    let (a, _) = matrix(format!("a{i}"), stored(s.m, s.k, s.ta), shared('a'));
+    let (b, _) = matrix(format!("b{i}"), stored(s.k, s.n, s.tb), shared('b'));
+    let (old, elems) = matrix(format!("c{i}"), (s.m, s.n), s.batch);
+    let c = Matrix {
+        buf: buffer(format!("out{i}"), elems, BufKind::Temp),
+        ..old.clone()
+    };
+    let access = |buf| Access {
+        buf,
+        offset: 0,
+        strides: vec![1],
+        index: None,
+    };
+    let kernel = |body, label: &str| Kernel {
+        body,
+        label: label.into(),
+        origin: Default::default(),
+        nodes: Vec::new(),
+    };
+    p.kernels.push(kernel(
+        KernelBody::Loop(LoopNest {
+            outer: vec![elems],
+            parallel: true,
+            regs: vec![DType::F32],
+            passes: vec![Pass {
+                insts: vec![(Reg(0), Inst::Load(access(old.buf)))],
+                stores: vec![Store {
+                    access: access(c.buf),
+                    value: Reg(0),
+                    accumulate: false,
+                }],
+                ..Pass::default()
+            }],
+        }),
+        "copy",
+    ));
+    p.kernels.push(kernel(
+        KernelBody::Gemm(Gemm {
+            batch: s.batch,
+            m: s.m,
+            n: s.n,
+            k: s.k,
+            ta: s.ta,
+            tb: s.tb,
+            a: a.clone(),
+            b: b.clone(),
+            c: c.clone(),
+            alpha: s.alpha,
+            beta: s.beta,
+        }),
+        "gemm",
+    ));
+    p.inputs.extend([a.buf, b.buf, old.buf]);
+    p.outputs.push((format!("out{i}"), c.buf));
+    [a, b, c]
+}
+
+/// The GEMM of `s` in f64 on `a`, `b` and the old C, `c`, as the reference
+/// kernel computes it. Elements of C outside the GEMM keep their values.
+fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) -> Vec<f64> {
+    let mut out = c.to_vec();
+    for p in 0..s.batch {
+        for i in 0..s.m {
+            for j in 0..s.n {
+                let at = m[2].offset + p * m[2].batch_stride + i * m[2].ld + j;
+                let mut acc = s.beta as f64 * c[at];
+                for l in 0..s.k {
+                    let (ar, ac) = if s.ta { (l, i) } else { (i, l) };
+                    let (br, bc) = if s.tb { (j, l) } else { (l, j) };
+                    let x = a[m[0].offset + p * m[0].batch_stride + ar * m[0].ld + ac];
+                    let y = b[m[1].offset + p * m[1].batch_stride + br * m[1].ld + bc];
+                    acc += s.alpha as f64 * x * y;
+                }
+                out[at] = acc;
+            }
+        }
+    }
+    out
+}
+
+/// Error of the GPU GEMMs against an f64 GEMM, relative to the largest
+/// element of each C. Both kernels sum in f32, so the bound grows with k.
+const GEMM_TOL: f64 = 1e-5;
+
+/// The tiled and the reference GEMM on odd sizes, every transpose, batches
+/// with separate and shared operands, alpha and beta, and operands with
+/// padded rows. Both stay within [`GEMM_TOL`] of an f64 GEMM, leave the
+/// rest of C alone, and give the same bits on two runs.
+#[test]
+fn gemm_sweep_matches_an_f64_gemm() {
+    if !have_cc() || !have_metal() {
+        eprintln!("gemm sweep: skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let sweep = |batch, m, n, k, ta, tb| Sweep {
+        batch,
+        m,
+        n,
+        k,
+        ta,
+        tb,
+        alpha: 1.0,
+        beta: 0.0,
+        shared: None,
+    };
+    let cases = [
+        sweep(1, 256, 128, 64, false, false),
+        sweep(1, 200, 150, 77, false, false),
+        sweep(1, 130, 260, 33, true, false),
+        sweep(1, 129, 257, 95, false, true),
+        sweep(1, 100, 300, 1, true, true),
+        sweep(3, 70, 90, 50, false, false),
+        Sweep {
+            shared: Some('b'),
+            ..sweep(4, 65, 64, 40, false, true)
+        },
+        Sweep {
+            shared: Some('a'),
+            ..sweep(2, 96, 160, 70, true, false)
+        },
+        Sweep {
+            alpha: 0.5,
+            beta: 0.75,
+            ..sweep(2, 128, 128, 200, true, true)
+        },
+        Sweep {
+            alpha: -2.0,
+            beta: 1.0,
+            ..sweep(1, 520, 17, 31, false, false)
+        },
+        sweep(1, 16, 600, 45, true, false),
+        sweep(1, 7, 9, 5, true, true),
+        sweep(2, 40, 30, 300, false, false),
+    ];
+    let mut p = KernelProgram {
+        buffers: Vec::new(),
+        kernels: Vec::new(),
+        inputs: Vec::new(),
+        scalars: Vec::new(),
+        outputs: Vec::new(),
+        persistent: Vec::new(),
+    };
+    let mats: Vec<[Matrix; 3]> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, s)| add_gemm(&mut p, i, s))
+        .collect();
+    let layout = Layout::no_reuse(&p);
+    assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
+    let mut rng = Rng(0x6E33);
+    let inputs: Vec<Vec<f64>> = p
+        .inputs
+        .iter()
+        .map(|&b| (0..p.buffer(b).elems).map(|_| rng.uniform()).collect())
+        .collect();
+    let dir = scratch("gemm_sweep");
+    let mut feed = Vec::new();
+    for v in &inputs {
+        push_values(&mut feed, DType::F32, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        let n = format!("sweep_{gemm:?}").to_lowercase();
+        let opts = Options {
+            name: n.clone(),
+            emit_main: true,
+        };
+        let src = emit_with(&p, &layout, &opts, gemm).unwrap();
+        let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
+        let tiled = host.matches("simdgroup_multiply_accumulate").count();
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        build(&dir, &n, &src.files);
+        let first = dump(&dir, &n, 1, 0, &[], "1.dump");
+        assert!(
+            first == dump(&dir, &n, 1, 0, &[], "2.dump"),
+            "{n}: two runs differ"
+        );
+        let got = parse_dump(&p, &first, 1);
+        let mut worst = 0f64;
+        for (i, s) in cases.iter().enumerate() {
+            let [a, b, c] = [0, 1, 2].map(|j| &inputs[3 * i + j][..]);
+            let want = sweep_reference(s, &mats[i], a, b, c);
+            let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
+            for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
+                let e = (g - w).abs() / scale;
+                assert!(e <= GEMM_TOL, "{n} case {i}, element {j}: {g} vs {w}");
+                worst = worst.max(e);
+            }
+        }
+        match gemm {
+            // The last two cases have too few tiles to run tiled.
+            GemmKernel::Tiled => assert_eq!(tiled, cases.len() - 2),
+            GemmKernel::Reference => assert_eq!(tiled, 0),
+        }
+        eprintln!(
+            "{n}: {} GEMMs, two runs identical: max error {worst:.1e} relative to the largest element of C",
+            cases.len()
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

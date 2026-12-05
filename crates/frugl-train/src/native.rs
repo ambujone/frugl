@@ -12,6 +12,7 @@
 
 use crate::{Batch, Engine, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_codegen_c::{Options, emit};
+use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
 use frugl_sched::{KernelProgram, Target, schedule_for};
@@ -26,7 +27,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct COptions {
     /// Use the portable GEMM even on macOS, where Accelerate's is the
-    /// default. With it the losses match the f32 interpreter exactly.
+    /// default. With it the losses match the f32 interpreter exactly. Metal
+    /// steps then also run the GPU's reference GEMM, which adds products in
+    /// the same order, instead of the tiled one.
     pub portable_gemm: bool,
     /// A directory to keep compiled steps in. A step whose C source and
     /// compiler flags match a kept one is loaded without compiling.
@@ -111,6 +114,11 @@ impl Trainer {
             return Err("internal error: the step and forward params differ".into());
         }
         let mut files = Vec::new();
+        let gemm = if opts.portable_gemm {
+            GemmKernel::Reference
+        } else {
+            GemmKernel::Tiled
+        };
         for (name, p) in [(STEP, &step), (FWD, &fwd)] {
             let plan = frugl_plan::plan(p);
             frugl_plan::verify(p, &plan.layout)
@@ -120,7 +128,7 @@ impl Trainer {
                 emit_main: false,
             };
             let src = if metal {
-                frugl_codegen_gpu::emit(p, &plan.layout, &opts)
+                frugl_codegen_gpu::emit_with(p, &plan.layout, &opts, gemm)
             } else {
                 emit(p, &plan.layout, &opts)
             };

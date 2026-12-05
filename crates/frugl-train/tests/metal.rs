@@ -66,10 +66,12 @@ fn interp<F: Float>(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<F>) {
     (logs, run)
 }
 
-/// Trains with the C step, or with `metal` on the GPU.
+/// Trains with the C step and its portable GEMM, or with `metal` on the
+/// GPU with the tiled GEMM. Only the GEMMs of the 3.2M GPT have enough
+/// tiles to run tiled.
 fn native(t: &Trainer, o: &RunOptions, metal: bool) -> (Vec<Log>, Run<f32>) {
     let opts = COptions {
-        portable_gemm: true,
+        portable_gemm: !metal,
         cache: None,
     };
     let c = if metal {
