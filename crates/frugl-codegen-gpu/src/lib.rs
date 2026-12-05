@@ -27,7 +27,10 @@
 //! element of C instead, which adds the products in order of k as the
 //! portable C GEMM does. Kernels too large to index with 32 bits run as
 //! their C function between GPU command buffers. When all kernels run on
-//! the GPU, a step is one command buffer.
+//! the GPU, a step is one command buffer. A kernel waits for the kernels
+//! before it only if it touches memory that one of them writes, or writes
+//! memory that one of them reads, so independent kernels, such as the
+//! updates of different params, run at the same time.
 
 mod metal;
 

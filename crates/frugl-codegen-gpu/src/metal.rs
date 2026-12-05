@@ -26,9 +26,10 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut offsets: Vec<i64> = Vec::new();
     let mut table = Vec::new();
-    for (k, launch) in p.kernels.iter().zip(launches) {
+    let waits = barriers(p, addr);
+    for ((k, launch), wait) in p.kernels.iter().zip(launches).zip(waits) {
         let Some(launch) = launch else {
-            table.push("{-1, 0, 0, 0}".to_string());
+            table.push("{-1, 0, 0, 0, 0}".to_string());
             continue;
         };
         let (text, offs) = match &k.body {
@@ -41,10 +42,11 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
             fns.len() - 1
         });
         table.push(format!(
-            "{{{f}, {}, {}, {}}}",
+            "{{{f}, {}, {}, {}, {}}}",
             offsets.len(),
             offs.len(),
-            launch.groups(&k.body)
+            launch.groups(&k.body),
+            wait as u8
         ));
         offsets.extend(offs);
     }
@@ -87,7 +89,7 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
     writeln!(w, "}};\n").unwrap();
     writeln!(
         w,
-        "/* Function, first offset, offset count and threadgroups of each\n   kernel, function -1 for kernels that run in C. */"
+        "/* Function, first offset, offset count and threadgroups of each\n   kernel, function -1 for kernels that run in C, and 1 if it must wait\n   for the kernels before it. */"
     )
     .unwrap();
     writeln!(
@@ -113,6 +115,37 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
     )
     .unwrap();
     s
+}
+
+/// Whether each kernel of `p` must wait for the kernels before it, because
+/// it reads or writes arena bytes that a kernel since the last wait writes,
+/// or writes bytes that one of them reads. Kernels between two waits touch
+/// no common bytes that any of them writes, so they may run at the same
+/// time, in any order, and give the same bits. Kernels that index check
+/// their indices and may all write the same error code to the step status,
+/// which no kernel reads.
+fn barriers(p: &KernelProgram, addr: &[usize]) -> Vec<bool> {
+    let range = |b: BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
+    let hits = |set: &[(usize, usize)], (lo, hi): (usize, usize)| {
+        set.iter().any(|&(a, b)| a < hi && lo < b)
+    };
+    let (mut read, mut written) = (Vec::new(), Vec::new());
+    p.kernels
+        .iter()
+        .map(|k| {
+            let reads: Vec<_> = k.reads().into_iter().map(range).collect();
+            let writes: Vec<_> = k.writes().into_iter().map(range).collect();
+            let wait = reads.iter().any(|&r| hits(&written, r))
+                || writes.iter().any(|&w| hits(&written, w) || hits(&read, w));
+            if wait {
+                read.clear();
+                written.clear();
+            }
+            read.extend(reads);
+            written.extend(writes);
+            wait
+        })
+        .collect()
 }
 
 /// The memory a kernel reads and writes: one pointer `b{k}` per pair of

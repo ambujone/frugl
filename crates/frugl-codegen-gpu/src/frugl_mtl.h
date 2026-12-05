@@ -10,9 +10,12 @@
  * share one function and pipeline. The first call on an arena wraps its
  * memory pages in one shared MTLBuffer without copying, which later calls
  * reuse until <model>_release frees it. Each call encodes its kernels in
- * order in a serial compute encoder, so that each one finishes before the
- * next starts, and waits for them. The C kernels between calls then see
- * their results. A failed setup or command buffer sets the step status to
+ * order in one concurrent compute encoder, with a barrier before each
+ * kernel that touches memory a kernel since the last barrier writes, or
+ * writes memory one of them reads, and waits for them. Kernels between
+ * barriers touch no common memory that any of them writes, so they give
+ * the same bits in any order. The C kernels between calls then see their
+ * results. A failed setup or command buffer sets the step status to
  * FRUGL_ERR_GPU and prints why.
  */
 #ifndef FRUGL_MTL_H
@@ -33,12 +36,14 @@ enum { FRUGL_ERR_GPU = 2 };
 
 /* How the step runs a kernel: Metal function `fn`, or -1 for a kernel
  * that runs in C, with `count` byte offsets of its buffers in the arena
- * from offsets[first] on, in `groups` threadgroups. */
+ * from offsets[first] on, in `groups` threadgroups, after a barrier if
+ * `wait` is 1. */
 typedef struct {
     int fn;
     int first;
     int count;
     unsigned long groups;
+    int wait;
 } frugl_mtl_kernel;
 
 typedef struct {
@@ -146,10 +151,12 @@ static void frugl_mtl_run(frugl_mtl *m, const char *src, int fns, const frugl_mt
             return;
         }
         cb = [m->queue commandBuffer];
-        enc = [cb computeCommandEncoder];
+        enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
         [enc setBuffer:buf offset:(uintptr_t)A - (uintptr_t)buf.contents atIndex:0];
         for (i = first; i < end; i++) {
             const frugl_mtl_kernel *k = &ks[i];
+            if (k->wait && i > first)
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
             if (k->fn != last)
                 [enc setComputePipelineState:m->pipes[k->fn]];
             last = k->fn;
