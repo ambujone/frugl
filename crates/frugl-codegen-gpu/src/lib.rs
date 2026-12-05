@@ -19,10 +19,15 @@
 //! passes in order as C does. A kernel whose outer iterations may depend on
 //! each other runs on one thread. Programs for the GPU should be scheduled
 //! for [`frugl_sched::Target::Gpu`], so that few kernels need one thread.
-//! A GEMM runs one thread per element of C, which adds the products in
-//! order of k as the portable C GEMM does. Kernels too large to index with
-//! 32 bits run as their C function between GPU command buffers. When all
-//! kernels run on the GPU, a step is one command buffer.
+//! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
+//! GPU's 8x8 matrix multiply units on tiles of A and B staged in
+//! threadgroup memory. Each element of C sums its products in a fixed order,
+//! so runs give the same bits. A GEMM with too few tiles to keep the GPU
+//! busy, or every GEMM with [`GemmKernel::Reference`], runs one thread per
+//! element of C instead, which adds the products in order of k as the
+//! portable C GEMM does. Kernels too large to index with 32 bits run as
+//! their C function between GPU command buffers. When all kernels run on
+//! the GPU, a step is one command buffer.
 
 mod metal;
 
@@ -48,10 +53,33 @@ const GROUP: usize = 256;
 /// Threads per simdgroup. The host fails if a device runs another width.
 const SIMD: usize = 32;
 
-/// Emits the model for `p` with buffers placed by `layout`.
+/// Which kernel runs the GEMMs.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum GemmKernel {
+    /// Tiles on the matrix multiply units, for GEMMs with enough tiles,
+    /// and the reference kernel for the others.
+    #[default]
+    Tiled,
+    /// One thread per element of C, adding the products in order of k.
+    Reference,
+}
+
+/// Emits the model for `p` with buffers placed by `layout`, with the
+/// tiled GEMM.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
+    emit_with(p, layout, opts, GemmKernel::Tiled)
+}
+
+/// Emits the model for `p` with buffers placed by `layout` and GEMMs run
+/// by `gemm`.
+pub fn emit_with(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    gemm: GemmKernel,
+) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
-    let launches = launches(p, &addr);
+    let launches = launches(p, &addr, gemm);
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
     let mut src = emit_external(p, layout, opts, &gpu)?;
     let host = metal::host(p, &addr, &opts.name, &launches);
@@ -73,7 +101,7 @@ pub enum Place {
 
 /// Where each kernel of `p` runs.
 pub fn placement(p: &KernelProgram, layout: &Layout) -> Vec<Place> {
-    launches(p, &addresses(p, layout))
+    launches(p, &addresses(p, layout), GemmKernel::Tiled)
         .iter()
         .map(|l| match l {
             Some(Launch::Serial) => Place::Serial,
@@ -98,12 +126,18 @@ enum Launch {
     Serial,
     /// One thread per element of the GEMM's C.
     Gemm,
+    /// One threadgroup per [`metal::TILE`] by `TILE` tile of the GEMM's C.
+    TiledGemm,
 }
 
 impl Launch {
     /// Threadgroups to dispatch for `body`.
     fn groups(self, body: &KernelBody) -> usize {
         let threads = match body {
+            KernelBody::Gemm(g) if self == Launch::TiledGemm => {
+                let t = metal::TILE;
+                return g.batch * g.m.div_ceil(t) * g.n.div_ceil(t);
+            }
             KernelBody::Gemm(g) => g.batch * g.m * g.n,
             KernelBody::Loop(l) => {
                 let rows: usize = l.outer.iter().product();
@@ -111,7 +145,7 @@ impl Launch {
                     Launch::Elementwise => rows * inner(l, 0),
                     Launch::Rows { threads } => rows * threads,
                     Launch::Threads => rows,
-                    Launch::Serial | Launch::Gemm => 1,
+                    Launch::Serial | Launch::Gemm | Launch::TiledGemm => 1,
                 }
             }
         };
@@ -119,8 +153,8 @@ impl Launch {
     }
 }
 
-fn launches(p: &KernelProgram, addr: &[usize]) -> Vec<Option<Launch>> {
-    p.kernels.iter().map(|k| launch(p, addr, k)).collect()
+fn launches(p: &KernelProgram, addr: &[usize], gemm: GemmKernel) -> Vec<Option<Launch>> {
+    p.kernels.iter().map(|k| launch(p, addr, k, gemm)).collect()
 }
 
 /// Iterations of pass `i` of `l` per outer iteration.
@@ -139,12 +173,24 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// iteration wait for each other between passes, so a pass may read
 /// anything earlier passes stored. A runtime index is checked, but a load
 /// through one must not read memory the kernel stores.
-fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel) -> Option<Launch> {
+fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
     let max = u32::MAX as usize;
     let l = match &k.body {
         KernelBody::Loop(l) => l,
         KernelBody::Gemm(Gemm { batch, m, n, .. }) => {
-            return (batch.checked_mul(*m)?.checked_mul(*n)? <= max).then_some(Launch::Gemm);
+            if batch.checked_mul(*m)?.checked_mul(*n)? > max {
+                return None;
+            }
+            // With few tiles, few of the GPU's cores would work, and one
+            // thread per element is faster.
+            let t = metal::TILE;
+            let tiles = batch * m.div_ceil(t) * n.div_ceil(t);
+            let tiled = gemm == GemmKernel::Tiled && *m >= 16 && *n >= 16 && tiles >= 8;
+            return Some(if tiled {
+                Launch::TiledGemm
+            } else {
+                Launch::Gemm
+            });
         }
     };
     let bytes = |a: &Access| {

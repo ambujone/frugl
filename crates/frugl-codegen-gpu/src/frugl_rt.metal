@@ -21,7 +21,7 @@ static inline float powf(float x, float y) { return pow(x, y); }
 
 static inline int32_t frugl_f2i(float x)
 {
-    if (x != x)
+    if (isnan(x))
         return 0;
     if (x >= 2147483648.0f)
         return 2147483647;
@@ -32,7 +32,7 @@ static inline int32_t frugl_f2i(float x)
 
 static inline int8_t frugl_i8_store(float x)
 {
-    if (x != x)
+    if (isnan(x))
         return 0;
     if (x >= 127.0f)
         return 127;

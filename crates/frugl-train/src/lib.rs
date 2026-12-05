@@ -23,7 +23,7 @@ mod tokenizer;
 
 pub use checkpoint::{Checkpoint, Saved};
 pub use data::{Batch, Data, Rng, Vocab, batch, read_data};
-pub use native::{COptions, Compiled, default_cache};
+pub use native::{COptions, Compiled, check_metal, default_cache};
 pub use sample::Sampling;
 pub use tokenizer::Tokenizer;
 
