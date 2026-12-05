@@ -15,7 +15,7 @@ You can give a training step a memory budget. If the step does not fit, the
 compiler recomputes activations in the backward pass instead of keeping them
 from the forward pass. It tries its plans in order of extra work and picks
 the first one that fits. The recomputed step gives the same losses and params, bit for bit.
-GPT-2 124M at batch 4x64 fits in 1.68 GiB with 5% more FLOPs, and at
+GPT-2 124M at batch 4x64 fits in 1.59 GiB with 15% more FLOPs, and at
 batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. A
 program may also allow the activations kept for the backward pass to be
 stored in bf16 (bfloat16, a 16-bit float with the range of f32) or f16.
@@ -25,7 +25,7 @@ at batch 16x256 then fits in 2.62 GiB, and a 4 GiB budget costs 0.18% more
 work instead of 11%. If no plan fits, the compiler rejects the program with
 an itemised report of the smallest plan it found. A program may also allow
 optimizer state in int8, with one scale for each block of 256 values. GPT-2
-at batch 4x64 then fits in 1014 MiB, and at batch 16x256 in 1.93 GiB with
+at batch 4x64 then fits in 924 MiB, and at batch 16x256 in 1.93 GiB with
 bf16 activations as well.
 
 A train block sets its budget with a line such as `budget 64 MiB;`, and
@@ -135,21 +135,23 @@ still searching.
 
 ```
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
-error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.68 GiB, over by 184.01 MiB
-  recomputing cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
+error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
+  recomputing cheap ops outside the layers, every op in layers 0-11
   persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
-  transient planned  295.50 MiB
-  peak live          295.50 MiB  at k1701 (scatter_add f32[50304,768], bwd/forward)
+  transient planned  207.75 MiB
+  peak live          207.75 MiB  at k404 (matmul f32[50304,768], bwd/forward)
   live at the peak:
-    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k412..k1702
-    147.38 MiB  n8350 f32[38633472]  bwd/forward  live k1701..k1702
+    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k404..k1855
+     49.12 MiB  n3659 f32[12877824]  bwd  live k399..k404
 ...
 ```
 
-GPT-2 at batch 4x64 cannot go below 1.68 GiB this way. The two 147 MiB
-buffers are the gradient of the tied embedding `wte`: the LM head's part is
-live for the whole backward pass and is added to the embedding's part at
-the end. With `const B = 16;` and `const T = 256;` in `gpt2.frugl`,
+GPT-2 at batch 4x64 cannot go below 1.59 GiB this way. The peak is where
+the LM head's GEMM computes its part of the gradient of the tied embedding
+`wte`, 147 MiB, from the 49 MiB gradient of the logits. The 147 MiB buffer
+stays live for the whole backward pass. At the end, the gradient of the
+embedding's gather is added into the same buffer, so `wte` needs only one
+gradient buffer. With `const B = 16;` and `const T = 256;` in `gpt2.frugl`,
 activations dominate and recomputation matters more:
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs |
@@ -187,22 +189,21 @@ would give. At `--budget 3GiB`:
   with `allow store int8 for optimizer` it fits: 2.98 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
 ```
 
-At batch 4x64, bf16 does not lower the 1.68 GiB floor, which the f32
-gradient of `wte` sets, but the planner reaches it with 0.16% more work
-instead of 5%. Going lower needs the 950 MiB of optimizer state in lower
-precision. The failure report at `--budget 1.5GiB` above ends with what
-int8 would give:
+At batch 4x64, bf16 barely lowers the floor. Its smallest plan stores 14
+values in bf16 and is 4.88 MiB smaller, still 1.59 GiB. Going lower needs
+the 950 MiB of optimizer state in lower precision. The failure report at
+`--budget 1.5GiB` above ends with what int8 would give:
 
 ```
-  with `allow store bf16 for activations` the smallest plan is 1.68 GiB, still over by 184.01 MiB
+  with `allow store bf16 for activations` the smallest plan is 1.59 GiB, still over by 91.39 MiB
   with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
 ```
 
 With `allow store int8 for optimizer;` the state takes 241 MiB instead of
-950 MiB. The step needs no recomputation down to 1.24 GiB, at 8.84% more
+950 MiB. The step needs no recomputation down to 1.24 GiB, at 8.85% more
 work: at batch 4x64 the step does little work per param, and the int8
-update reads each state value several times. The smallest plan is 1014 MiB,
-which also recomputes every op in layers 0-3, and a 1 GiB budget fits in
+update reads each state value several times. The smallest plan is 924 MiB,
+which also recomputes every op in layers 0-11, and a 1 GiB budget fits in
 1018 MiB.
 
 ## Does int8 state train as well?
@@ -216,7 +217,7 @@ on 8 batches:
 
 | | f32 state | int8 state |
 |---|---|---|
-| tiny GPT, step 200 | 2.4419, val 2.5016 | 2.4418, val 2.5011 |
+| tiny GPT, step 200 | 2.4419, val 2.5016 | 2.4421, val 2.5014 |
 | 3.2M GPT, step 200 | 1.5337, val 2.4775 | 1.5355, val 2.4250 |
 | 3.2M GPT, step 1000 | 0.1281, val 4.5482 | 0.1553, val 4.4896 |
 

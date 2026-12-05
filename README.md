@@ -14,13 +14,13 @@ running anything:
 
 ```
 $ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
-error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.68 GiB, over by 184.01 MiB
-  recomputing cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
+error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
+  recomputing cheap ops outside the layers, every op in layers 0-11
   persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
-  transient planned  295.50 MiB
-  peak live          295.50 MiB  at k1701 (scatter_add f32[50304,768], bwd/forward)
+  transient planned  207.75 MiB
+  peak live          207.75 MiB  at k404 (matmul f32[50304,768], bwd/forward)
   ...
-  with `allow store bf16 for activations` the smallest plan is 1.68 GiB, still over by 184.01 MiB
+  with `allow store bf16 for activations` the smallest plan is 1.59 GiB, still over by 91.39 MiB
   with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
 ```
 
@@ -140,7 +140,7 @@ For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
 in 1.93 GiB of planned memory. Planned memory counts the params, the
 optimizer state and the temporary buffers of the step, not the whole
 process. Here that is 1.39 GiB of params and optimizer state and 551 MiB of
-temporary buffers, which would need 1.83 GiB without reuse. Loaded with the
+temporary buffers, which would need 1.54 GiB without reuse. Loaded with the
 GPT-2 124M weights, frugl's GPT-2 matches the logits, loss, gradients and 10
 training losses that llm.c checks its own CPU trainer against, as closely
 as llm.c does. See [Checked against llm.c](#checked-against-llmc).
