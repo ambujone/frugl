@@ -218,3 +218,59 @@ fn metal_backend_trains_or_says_why_not() {
     assert!(stdout.contains("Metal step compiled"), "{stdout}");
     assert!(stdout.contains("\n   3  "), "{stdout}");
 }
+
+/// `frugl export` writes a checkpoint's params to a safetensors file, and
+/// `frugl sample` gives the same text from either file.
+#[test]
+fn export_writes_params_that_sample_reads() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (ck, st) = (path("tiny.ck"), path("tiny.safetensors"));
+    let out = frugl(&[
+        "train",
+        tiny,
+        "--steps",
+        "2",
+        "--sample",
+        "0",
+        "--backend",
+        "interp",
+        "--save",
+        &ck,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let out = frugl(&["export", tiny, "--load", &ck, "-o", &st]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("wrote {st}\n")
+    );
+    let sample = |file: &str| {
+        let args = ["sample", tiny, "--load", file, "--backend", "interp"];
+        let out = frugl(&[&args[..], &["--tokens", "20"]].concat());
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
+    };
+    assert_eq!(sample(&ck), sample(&st));
+
+    let err = |args: &[&str]| {
+        let out = frugl(args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let e = err(&["export", tiny, "--load", &ck, "-o", &st, "--hf-gpt2"]);
+    assert_eq!(
+        e,
+        "error: a Hugging Face GPT-2 model reads GPT-2 tokens, the data is text\n"
+    );
+    let e = err(&["export", tiny, "--load", &ck]);
+    assert_eq!(e, "error: export needs -o FILE\n");
+    let e = err(&["train", tiny, "--load", &st]);
+    assert!(e.contains("has params but no optimizer state"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
