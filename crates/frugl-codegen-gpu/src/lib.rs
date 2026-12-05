@@ -19,13 +19,15 @@
 //! passes in order as C does. A kernel whose outer iterations may depend on
 //! each other runs on one thread. Programs for the GPU should be scheduled
 //! for [`frugl_sched::Target::Gpu`], so that few kernels need one thread.
-//! Kernels too large to index with 32 bits run as their C function between
-//! GPU command buffers.
+//! A GEMM runs one thread per element of C, which adds the products in
+//! order of k as the portable C GEMM does. Kernels too large to index with
+//! 32 bits run as their C function between GPU command buffers. When all
+//! kernels run on the GPU, a step is one command buffer.
 
 mod metal;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
-use frugl_sched::{Access, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest};
+use frugl_sched::{Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest};
 
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
@@ -94,19 +96,26 @@ enum Launch {
     Threads,
     /// One thread runs the whole kernel.
     Serial,
+    /// One thread per element of the GEMM's C.
+    Gemm,
 }
 
 impl Launch {
-    /// Threadgroups to dispatch for `l`.
-    fn groups(self, l: &LoopNest) -> usize {
-        let rows: usize = l.outer.iter().product();
-        match self {
-            Launch::Elementwise => (rows * inner(l, 0)).div_ceil(GROUP),
-            Launch::Rows { threads } => rows.div_ceil(GROUP / threads),
-            Launch::Threads => rows.div_ceil(GROUP),
-            Launch::Serial => 1,
-        }
-        .max(1)
+    /// Threadgroups to dispatch for `body`.
+    fn groups(self, body: &KernelBody) -> usize {
+        let threads = match body {
+            KernelBody::Gemm(g) => g.batch * g.m * g.n,
+            KernelBody::Loop(l) => {
+                let rows: usize = l.outer.iter().product();
+                match self {
+                    Launch::Elementwise => rows * inner(l, 0),
+                    Launch::Rows { threads } => rows * threads,
+                    Launch::Threads => rows,
+                    Launch::Serial | Launch::Gemm => 1,
+                }
+            }
+        };
+        threads.div_ceil(GROUP).max(1)
     }
 }
 
@@ -131,8 +140,12 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// anything earlier passes stored. A runtime index is checked, but a load
 /// through one must not read memory the kernel stores.
 fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel) -> Option<Launch> {
-    let KernelBody::Loop(l) = &k.body else {
-        return None;
+    let max = u32::MAX as usize;
+    let l = match &k.body {
+        KernelBody::Loop(l) => l,
+        KernelBody::Gemm(Gemm { batch, m, n, .. }) => {
+            return (batch.checked_mul(*m)?.checked_mul(*n)? <= max).then_some(Launch::Gemm);
+        }
     };
     let bytes = |a: &Access| {
         let b = p.buffer(a.buf);
@@ -167,7 +180,6 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel) -> Option<Launch> {
                 })
             })
         });
-    let max = u32::MAX as usize;
     if !ok {
         return match (l.parallel && rows > 1, rows <= max) {
             (true, true) => Some(Launch::Threads),

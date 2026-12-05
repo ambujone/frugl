@@ -2,8 +2,9 @@
 //! interpreter: test inputs, the interpreter's reference values and the
 //! driver's dumps.
 
+use frugl_autodiff::build_template_step;
 use frugl_interp::{Env, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf};
+use frugl_ir::{DType, Graph, Leaf, Op};
 use frugl_sched::KernelProgram;
 use std::process::Command;
 
@@ -183,6 +184,31 @@ pub fn run(cmd: &mut Command) {
     );
 }
 
+/// `steps` driver `--feed` records of random inputs, with every i32 input
+/// below `int_bound`, and the values of `scalars`.
+pub fn random_feed(g: &Graph, steps: usize, int_bound: u64, scalars: &[(&str, f64)]) -> Vec<u8> {
+    let mut rng = Rng(0x5EED_0000 ^ steps as u64);
+    let mut feed = Vec::new();
+    for _ in 0..steps {
+        for inp in &g.inputs {
+            let vals: Vec<f64> = (0..inp.ty.elems())
+                .map(|_| match inp.ty.dtype {
+                    DType::F32 => rng.uniform(),
+                    DType::I32 => rng.below(int_bound),
+                    DType::Bool => rng.below(2),
+                    d => panic!("unsupported input dtype {d}"),
+                })
+                .collect();
+            push_values(&mut feed, inp.ty.dtype, &vals);
+        }
+        for s in &g.scalars {
+            let v = scalars.iter().find(|(n, _)| *n == s.name).unwrap().1;
+            push_values(&mut feed, DType::F32, &[v]);
+        }
+    }
+    feed
+}
+
 /// The driver's `--feed` records for `feeds`, with the case's scalars.
 pub fn feed_bytes(g: &Graph, case: &Case, feeds: &[Feed]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -233,4 +259,91 @@ pub fn errors(
         }
     }
     max
+}
+
+/// The training step of examples/tiny and its number of classes.
+pub fn tiny_step() -> (Graph, u64) {
+    let m = frugl_front::compile(include_str!("../../../../examples/tiny/tiny.frugl")).unwrap();
+    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    let classes = step
+        .graph
+        .nodes
+        .iter()
+        .find_map(|n| match n.op {
+            Op::SoftmaxXent { classes } => Some(classes as u64),
+            _ => None,
+        })
+        .unwrap();
+    (step.graph, classes)
+}
+
+/// A graph that stores f32 inputs to bf16, f16 and i8 and loads them back,
+/// also through a transposed bf16 view, and its input: ties, values just
+/// past a tie, the largest finite values, infinities, NaN, signed zeros and
+/// subnormals of f32, bf16 and f16, then random bit patterns.
+pub fn round_trip() -> (String, Vec<u32>) {
+    const N: usize = 4096;
+    let src = format!(
+        "input x: f32[{N}]\n\
+         %x = input(x) : f32[{N}]\n\
+         %b = cast(%x) : bf16[{N}]\n\
+         %y = cast(%b) : f32[{N}]\n\
+         %b2 = reshape(%b) : bf16[64,64]\n\
+         %bt = permute(%b2, perm=[1,0]) : bf16[64,64]\n\
+         %yt = cast(%bt) : f32[64,64]\n\
+         %h = cast(%x) : f16[{N}]\n\
+         %z = cast(%h) : f32[{N}]\n\
+         %c = cast(%x) : i8[{N}]\n\
+         %i = cast(%c) : f32[{N}]\n\
+         output y = %y\n\
+         output yt = %yt\n\
+         output z = %z\n\
+         output i = %i\n"
+    );
+    let mut bits: Vec<u32> = vec![
+        0x0000_0000, // 0
+        0x8000_0000, // -0
+        0x3F80_0000, // 1
+        0x3F80_8000, // 1 + 2^-8, a bf16 tie that rounds down to even
+        0x3F81_8000, // 1 + 3 * 2^-8, a bf16 tie that rounds up to even
+        0x3F80_8001, // just past a bf16 tie
+        0x3F7F_FFFF, // just below 1
+        0x3F80_1000, // 1 + 2^-11, an f16 tie that rounds down to even
+        0x3F80_3000, // 1 + 3 * 2^-11, an f16 tie that rounds up to even
+        0x7F7F_FFFF, // largest f32, bf16 infinity
+        0xFF7F_FFFF,
+        0x7F7F_7FFF, // largest f32 that rounds to a finite bf16
+        0x7F80_0000, // infinity
+        0xFF80_0000,
+        0x7FC0_0000, // quiet NaN
+        0xFFC0_0001,
+        0x7F80_0001, // signalling NaN
+        0x0000_0001, // smallest f32 subnormal
+        0x0000_8000, // an f32 subnormal on a bf16 tie, rounds down
+        0x0001_8000, // an f32 subnormal on a bf16 tie, rounds up
+        0x007F_FFFF, // largest f32 subnormal, rounds up to a normal bf16
+        0x8000_8001,
+        0x477F_E000, // 65504, the largest f16
+        0x477F_EFFF, // just below 65520
+        0x477F_F000, // 65520, f16 infinity
+        0x3880_0000, // 2^-14, the smallest normal f16
+        0x387F_F000, // just below 2^-14, rounds up to it
+        0x3380_0000, // 2^-24, the smallest f16 subnormal
+        0x3300_0000, // 2^-25, an f16 tie that rounds to 0
+        0x3300_0001, // just past it
+        0x3340_0000, // 0.75 * 2^-24, rounds up to 2^-24
+        0x33C0_0000, // 1.5 * 2^-24, a tie that rounds up to 2^-23
+        0x3500_0000, // 2^-21, a multiple of 2^-24
+        0x3501_0000, // between two f16 subnormals
+        0xC02C_CCCD, // -2.7
+        0x42FE_0000, // 127
+        0x4300_0000, // 128, past the largest i8
+        0xC300_0000, // -128, the smallest i8
+        0xC301_0000, // -129
+    ];
+    let mut rng = Rng(0xB16);
+    while bits.len() < N {
+        bits.push(rng.next() as u32);
+    }
+    (src, bits)
 }

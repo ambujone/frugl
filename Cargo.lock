@@ -41,7 +41,9 @@ dependencies = [
 name = "frugl-codegen-gpu"
 version = "0.0.0"
 dependencies = [
+ "frugl-autodiff",
  "frugl-codegen-c",
+ "frugl-front",
  "frugl-interp",
  "frugl-ir",
  "frugl-plan",

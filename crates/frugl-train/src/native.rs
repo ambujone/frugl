@@ -3,7 +3,7 @@
 //! [`Trainer::build_c`] schedules the training step and the forward graph,
 //! plans their memory, emits both as C and compiles them into one shared
 //! library with the system `cc`, which is then loaded. [`Trainer::build_metal`]
-//! does the same with the kernels Metal supports on the GPU. With a cache
+//! does the same with the step's kernels on the GPU. With a cache
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
@@ -65,9 +65,9 @@ impl Trainer {
         self.build_native(opts, false)
     }
 
-    /// As [`Trainer::build_c`], but the kernels that `frugl_codegen_gpu`
-    /// supports run on the GPU with Metal, and the others in C. Runs with
-    /// [`Trainer::run_c`] like a C step.
+    /// As [`Trainer::build_c`], but scheduled for a GPU, and the kernels
+    /// run on the GPU with Metal. Runs with [`Trainer::run_c`] like a C
+    /// step.
     pub fn build_metal(&self, opts: &COptions) -> Result<Compiled, String> {
         self.build_native(opts, true)
     }

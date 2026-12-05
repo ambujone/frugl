@@ -6,9 +6,11 @@
 //! have the same text and share one Metal function and pipeline.
 
 use crate::{GROUP, Launch, SIMD, inner};
-use frugl_codegen_c::expr::{element, inst, reg_ty, storage_ty, store};
-use frugl_ir::ReduceOp;
-use frugl_sched::{Access, BufferId, Inst, KernelBody, KernelProgram, LoopNest, Pass};
+use frugl_codegen_c::expr::{element, inst, literal, reg_ty, storage_ty, store};
+use frugl_ir::{DType, ReduceOp};
+use frugl_sched::{
+    Access, BufferId, Gemm, Inst, KernelBody, KernelProgram, LoopNest, Matrix, Pass,
+};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -25,11 +27,14 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
     let mut offsets: Vec<i64> = Vec::new();
     let mut table = Vec::new();
     for (k, launch) in p.kernels.iter().zip(launches) {
-        let (Some(launch), KernelBody::Loop(l)) = (launch, &k.body) else {
+        let Some(launch) = launch else {
             table.push("{-1, 0, 0, 0}".to_string());
             continue;
         };
-        let (text, offs) = kernel(p, addr, l, *launch);
+        let (text, offs) = match &k.body {
+            KernelBody::Loop(l) => kernel(p, addr, l, *launch),
+            KernelBody::Gemm(g) => gemm(addr, g),
+        };
         let f = *seen.entry(text).or_insert_with_key(|text| {
             fns.push(text.clone());
             fns.len() - 1
@@ -38,7 +43,7 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
             "{{{f}, {}, {}, {}}}",
             offsets.len(),
             offs.len(),
-            launch.groups(l)
+            launch.groups(&k.body)
         ));
         offsets.extend(offs);
     }
@@ -180,6 +185,7 @@ fn kernel(p: &KernelProgram, addr: &[usize], l: &LoopNest, launch: Launch) -> (S
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads),
         Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
+        Launch::Gemm => unreachable!("a loop kernel is not a GEMM"),
     }
     (w, ptrs.offsets(p, addr))
 }
@@ -499,4 +505,61 @@ fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, launch
         writeln!(w, "{}}}", ind(depth)).unwrap();
     }
     writeln!(w, "}}").unwrap();
+}
+
+/// The reference GEMM: one thread per element of C, which adds the products
+/// in order of k, with `alpha` applied to each element of A and `beta` to
+/// the old element of C, as the portable C GEMM does element by element.
+/// Returns the text after the kernel's name and the offsets of A, B and C.
+fn gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
+    let offset = |m: &Matrix| addr[m.buf.index()] as i64 + m.offset as i64 * 4;
+    let mut w = String::new();
+    let threads = g.batch * g.m * g.n;
+    writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
+    writeln!(w, "    if (t_ >= {threads}u)\n        return;").unwrap();
+    digits(&mut w, "    ", "t_", &[g.batch, g.m, g.n], 0);
+    let operands = [
+        ("a", "device const ", &g.a),
+        ("b", "device const ", &g.b),
+        ("c", "device ", &g.c),
+    ];
+    for (k, (name, q, m)) in operands.into_iter().enumerate() {
+        let batch = match m.batch_stride {
+            0 => String::new(),
+            s => format!(" + i0 * {s}"),
+        };
+        writeln!(
+            w,
+            "    {q}float *{name} = ({q}float *)(A_ + o_[{k}]){batch};"
+        )
+        .unwrap();
+    }
+    let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
+    let x = if g.ta {
+        format!("a[l * {lda} + i1]")
+    } else {
+        format!("a[i1 * {lda} + l]")
+    };
+    let y = if g.tb {
+        format!("b[i2 * {ldb} + l]")
+    } else {
+        format!("b[l * {ldb} + i2]")
+    };
+    let f32 = |v: f32| literal(v as f64, DType::F32);
+    let acc = if g.beta == 0.0 {
+        "0.0f".to_string()
+    } else {
+        format!("{} * c[i1 * {ldc} + i2]", f32(g.beta))
+    };
+    let ax = if g.alpha == 1.0 {
+        "x".to_string()
+    } else {
+        format!("{} * x", f32(g.alpha))
+    };
+    writeln!(w, "    float acc = {acc};").unwrap();
+    writeln!(w, "    for (long l = 0; l < {}; l++) {{", g.k).unwrap();
+    writeln!(w, "        float x = {x};\n        float y = {y};").unwrap();
+    writeln!(w, "        acc = acc + {ax} * y;\n    }}").unwrap();
+    writeln!(w, "    c[i1 * {ldc} + i2] = acc;\n}}").unwrap();
+    (w, vec![offset(&g.a), offset(&g.b), offset(&g.c)])
 }
