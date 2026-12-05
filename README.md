@@ -209,6 +209,7 @@ cargo build --release
 ./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
 ./target/release/frugl train examples/tiny/tiny.frugl
 ./target/release/frugl train examples/tiny/tiny.frugl --backend c --save tiny.bin
+./target/release/frugl train examples/tiny/tiny.frugl --backend metal
 ./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 cargo test --release
 ```

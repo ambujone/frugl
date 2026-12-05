@@ -57,11 +57,13 @@ options for train:
   --data FILE                  train on this file instead of the first data
                                source: .txt text or .bin llm.c tokens
   --f32                        evaluate in f32 (default: f64)
-  --backend interp|c           run the step in the interpreter (default) or
-                               compile it to C with `cc` and run that (f32).
-                               Compiled steps are kept in ~/.cache/frugl
-  --portable-gemm              with --backend c, use the portable GEMM
-                               instead of Accelerate on macOS
+  --backend interp|c|metal     run the step in the interpreter (default),
+                               compile it to C with `cc` and run that (f32),
+                               or with metal also run its kernels on the
+                               GPU (f32, macOS only). Compiled steps are
+                               kept in ~/.cache/frugl
+  --portable-gemm              with --backend c or metal, use the portable
+                               GEMM instead of Accelerate on macOS
   --threads N                  with --backend c, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)
@@ -94,8 +96,8 @@ options for sample:
   --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
   --seed N                     seed for the draws (default: 0)
-  --backend c|interp           run the forward model in C (default) or in
-                               the interpreter, both in f32
+  --backend c|interp|metal     run the forward model in C (default), in
+                               the interpreter or on the GPU, all in f32
   --portable-gemm, --threads N as for train
 ";
 
@@ -385,7 +387,7 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
 struct Common<'a> {
     seed: u64,
     data: Option<&'a Path>,
-    c: bool,
+    backend: Backend,
     portable: bool,
     threads: Option<u64>,
     load: Option<&'a Path>,
@@ -399,7 +401,7 @@ impl<'a> Common<'a> {
         Common {
             seed: 0,
             data: None,
-            c: false,
+            backend: Backend::Interp,
             portable: false,
             threads: None,
             load: None,
@@ -429,10 +431,11 @@ impl<'a> Common<'a> {
                     .ok_or_else(|| format!("bad --temperature `{v}`"))?;
             }
             "--backend" => {
-                self.c = match rest.next().map(String::as_str) {
-                    Some("interp") => false,
-                    Some("c") => true,
-                    _ => return Err("--backend needs interp or c".into()),
+                self.backend = match rest.next().map(String::as_str) {
+                    Some("interp") => Backend::Interp,
+                    Some("c") => Backend::C,
+                    Some("metal") => Backend::Metal,
+                    _ => return Err("--backend needs interp, c or metal".into()),
                 }
             }
             "--portable-gemm" => self.portable = true,
@@ -446,11 +449,14 @@ impl<'a> Common<'a> {
     }
 
     fn trainer(&self, path: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
-        if self.portable && !self.c {
-            return Err("--portable-gemm needs --backend c".into());
+        if self.portable && self.backend == Backend::Interp {
+            return Err("--portable-gemm needs --backend c or metal".into());
+        }
+        if self.backend == Backend::Metal {
+            frugl_train::check_metal().map_err(|e| format!("--backend metal: {e}"))?;
         }
         if let Some(n) = self.threads {
-            if !self.c {
+            if self.backend != Backend::C {
                 return Err("--threads needs --backend c".into());
             }
             // The generated C reads FRUGL_THREADS when it starts its threads.
@@ -475,6 +481,15 @@ impl<'a> Common<'a> {
         }
     }
 
+    /// Generates the step for the C or Metal backend and compiles it.
+    fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
+        let opts = self.c_options();
+        match self.backend {
+            Backend::Metal => t.build_metal(&opts),
+            _ => t.build_c(&opts),
+        }
+    }
+
     /// The sampling settings, with the first character of the training
     /// text as the default prompt.
     fn sampling(&self, t: &frugl_train::Trainer, tokens: usize) -> frugl_train::Sampling {
@@ -489,6 +504,14 @@ impl<'a> Common<'a> {
             seed: self.seed,
         }
     }
+}
+
+/// Where `train` runs the step and `sample` the forward model.
+#[derive(Copy, Clone, PartialEq, Debug)]
+enum Backend {
+    Interp,
+    C,
+    Metal,
 }
 
 /// The directory that a program's file names are relative to.
@@ -524,8 +547,8 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unknown option `{a}`")),
         }
     }
-    if o.c && f64 {
-        return Err("the C backend computes in f32, --f64 is for the interpreter".into());
+    if o.backend != Backend::Interp && f64 {
+        return Err("the C and Metal backends compute in f32, --f64 is for the interpreter".into());
     }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let mut t = o.trainer(path, m)?;
@@ -561,8 +584,8 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         }
         _ => None,
     };
-    let engine = if o.c {
-        Engine::C(o.c_options())
+    let engine = if o.backend != Backend::Interp {
+        Engine::Native(&o)
     } else if f32 {
         Engine::F32
     } else {
@@ -584,17 +607,18 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-enum Engine {
+enum Engine<'a> {
     F32,
     F64,
-    C(frugl_train::COptions),
+    /// The C or Metal backend.
+    Native(&'a Common<'a>),
 }
 
 /// Trains and prints the losses, the time and a sample of `s.tokens`
 /// tokens. Returns the checkpoint of the trained model.
 fn train_with(
     t: &frugl_train::Trainer,
-    engine: &Engine,
+    engine: &Engine<'_>,
     o: &frugl_train::RunOptions,
     warmup: u64,
     s: &frugl_train::Sampling,
@@ -613,12 +637,17 @@ fn train_with(
         println!("resuming after step {done}");
     }
     let compiled = match engine {
-        Engine::C(opts) => {
+        Engine::Native(o) => {
             let start = Instant::now();
-            let c = t.build_c(opts)?;
+            let c = o.build(t)?;
             let how = if c.cached { "loaded" } else { "compiled" };
+            let what = if o.backend == Backend::Metal {
+                "Metal"
+            } else {
+                "C"
+            };
             println!(
-                "C step {how} in {:.2} s, arena {}",
+                "{what} step {how} in {:.2} s, arena {}",
                 start.elapsed().as_secs_f64(),
                 frugl_plan::fmt_bytes(c.step_arena_bytes)
             );
@@ -648,7 +677,7 @@ fn train_with(
     let sampled_last = o.sample.is_some() && t.eval.as_ref().is_some_and(|e| last % e.every == 0);
     let sample = s.tokens > 0 && !sampled_last;
     let (times, wall, ck, sampled) = match (engine, &compiled) {
-        (Engine::C(_), Some(c)) => {
+        (Engine::Native(_), Some(c)) => {
             let run = t.run_c(c, o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample_c(c, &run.env, s)).transpose()?;
@@ -692,7 +721,7 @@ fn train_with(
 
 fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
-    o.c = true;
+    o.backend = Backend::C;
     let mut tokens = 200;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -709,8 +738,8 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
     let env = t.restore::<f32>(&ck)?;
-    let text = if o.c {
-        t.sample_c(&t.build_c(&o.c_options())?, &env, &s)?
+    let text = if o.backend != Backend::Interp {
+        t.sample_c(&o.build(&t)?, &env, &s)?
     } else {
         t.sample(&env, &s)?
     };

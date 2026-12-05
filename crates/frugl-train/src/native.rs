@@ -43,6 +43,29 @@ pub fn default_cache() -> Option<PathBuf> {
     Some(base.join("frugl"))
 }
 
+/// Checks that this machine can run the steps of [`Trainer::build_metal`]:
+/// it must run macOS and have a Metal GPU.
+pub fn check_metal() -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Metal needs macOS and a Metal GPU".into());
+    }
+    let path = c"/System/Library/Frameworks/Metal.framework/Metal";
+    // The handle stays open: the step loads the same framework.
+    let h = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+    if h.is_null() {
+        return Err(format!("cannot load the Metal framework: {}", dl_error()));
+    }
+    let f = unsafe { dlsym(h, c"MTLCreateSystemDefaultDevice".as_ptr()) };
+    if f.is_null() {
+        return Err(format!("the Metal framework has no device: {}", dl_error()));
+    }
+    let create: unsafe extern "C" fn() -> *mut c_void = unsafe { std::mem::transmute(f) };
+    if unsafe { create() }.is_null() {
+        return Err("this Mac has no Metal device".into());
+    }
+    Ok(())
+}
+
 /// The compiled step and forward models, loaded and ready to train.
 pub struct Compiled {
     step: KernelProgram,
@@ -69,6 +92,7 @@ impl Trainer {
     /// run on the GPU with Metal. Runs with [`Trainer::run_c`] like a C
     /// step.
     pub fn build_metal(&self, opts: &COptions) -> Result<Compiled, String> {
+        check_metal()?;
         self.build_native(opts, true)
     }
 
