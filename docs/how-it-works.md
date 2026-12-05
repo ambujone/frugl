@@ -115,32 +115,32 @@ scalar. It is copied for every param at that param's shape:
 
 ```
 ...
-%580 = sub(%576, %579) : f32[] loc("update", phase=update, span=0:3013..3028)
+%579 = sub(%575, %578) : f32[] loc("update", phase=update, span=0:3013..3028)
 ...
-%797 = state(m.qkv_w.0) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2731..2732)
+%796 = state(m.qkv_w.0) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2731..2732)
 ...
-%801 = const(0.09999999999999998) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2943..2953)
-%802 = mul(%801, %529) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2943..2957)
-%803 = add(%800, %802) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2934..2957)
+%800 = const(0.09999999999999998) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2943..2953)
+%801 = mul(%800, %529) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2943..2957)
+%802 = add(%799, %801) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:2934..2957)
 ...
-%810 = broadcast(%580) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:3013..3028)
-%811 = div(%803, %810) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:3009..3028)
+%809 = broadcast(%579) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:3013..3028)
+%810 = div(%802, %809) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:3009..3028)
 ...
-%823 = sub(%796, %822) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:3072..3113)
+%822 = sub(%795, %821) : f32[96,32] loc("update/qkv_w.0", phase=update, span=0:3072..3113)
 ...
-update qkv_w.0 = %823
-update m.qkv_w.0 = %803
-update v.qkv_w.0 = %809
+update qkv_w.0 = %822
+update m.qkv_w.0 = %802
+update v.qkv_w.0 = %808
 ```
 
 `%529` is the weight gradient `%525` reshaped back to `[96,32]`, and
-`%803` is the new `m`. Values that depend only on runtime scalars and
-constants, such as the bias correction `1 - b1 ** t` (`%580`), are
+`%802` is the new `m`. Values that depend only on runtime scalars and
+constants, such as the bias correction `1 - b1 ** t` (`%579`), are
 computed once per step and broadcast where an update reads them. The
 front end folds compile-time numbers in f64, which is why `1.0 - b1`
-prints as `0.09999999999999998`. The step graph has 1356 nodes. 794 of
+prints as `0.09999999999999998`. The step graph has 1355 nodes. 794 of
 them are the update, about 28 for each of the 28 params after the split,
-and 298 are the backward pass.
+and 297 are the backward pass.
 
 Source: [split.rs](../crates/frugl-autodiff/src/split.rs),
 [sweep.rs](../crates/frugl-autodiff/src/sweep.rs),
@@ -154,9 +154,9 @@ checked against central differences) and
 ./target/release/frugl plan examples/tiny/tiny.frugl
 examples/tiny/tiny.frugl: training step with AdamW
 updates in place: 84 of 84
-302 kernels, 294 buffers
+301 kernels, 292 buffers
 persistent           316.50 KiB  (324096 bytes)  params 105.50 KiB, optimizer state 211.00 KiB
-transient no reuse     3.99 MiB  (4188096 bytes)
+transient no reuse     3.99 MiB  (4179904 bytes)
 transient planned      1.35 MiB  (1418112 bytes)
 peak live              1.35 MiB  (1418112 bytes)  at k119 (matmul f32[32,128], bwd/forward/l1/linear)
 total planned          1.66 MiB  (1742208 bytes)
@@ -234,7 +234,7 @@ the GEMM:
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny_1.5 --budget 1.5MiB
 ...
-build/tiny_1.5: 305 kernels, persistent 324096 bytes, transient 1022848 bytes
+build/tiny_1.5: 304 kernels, persistent 324096 bytes, transient 1022848 bytes
 ```
 
 ```
@@ -280,7 +280,7 @@ block's budget, to C:
 
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny
-build/tiny: 302 kernels, persistent 324096 bytes, transient 1418112 bytes
+build/tiny: 301 kernels, persistent 324096 bytes, transient 1418112 bytes
 ```
 
 The scheduler makes one kernel per computing op, with two exceptions. An
@@ -356,7 +356,7 @@ param update (k277) run in one loop that writes `A_ + 6720` in place.
 k272 to k277 update the bias and the weight right after the two GEMMs,
 and after k270, the last kernel that reads the old weight. The step
 function copies the inputs and scalars into the arena and calls `k0` to
-`k301` in order.
+`k300` in order.
 
 Source: [schedule.rs](../crates/frugl-sched/src/schedule.rs) (fusion,
 strides and GEMM batch folding), [kir.rs](../crates/frugl-sched/src/kir.rs)
