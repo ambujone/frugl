@@ -48,6 +48,41 @@ fn have_cc() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// `frugl train` runs the C step when there is a C compiler, and falls back
+/// to the interpreter with a note when there is none.
+#[test]
+fn train_runs_the_c_step_by_default() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let cache = std::env::temp_dir().join(format!("frugl-cli-cache-{}", std::process::id()));
+    let train = |path: &str| {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--steps", "2", "--sample", "0"])
+            .env("PATH", path)
+            .env("XDG_CACHE_HOME", &cache)
+            .output()
+            .unwrap()
+    };
+    let out = train("");
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains("C step"), "{stdout}");
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "note: no C compiler (`cc`) found, so this runs in the slower interpreter\n"
+    );
+    if have_cc() {
+        let out = train(&std::env::var("PATH").unwrap());
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("C step compiled"), "{stdout}");
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
 /// `frugl build` of a program emits its training step, planned within the
 /// train block's budget. With the portable GEMM the driver's losses are
 /// the f32 interpreter's.
