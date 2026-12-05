@@ -19,7 +19,11 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Fail instead of skipping the tests that need `cc`, or on macOS a
+      # Metal device, if the runner lacks them.
       - run: cargo test --workspace
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
       - name: Check that the web demo's copy of the tiny example is current
         run: |
           for f in tiny.frugl rhymes.txt rhymes_val.txt; do

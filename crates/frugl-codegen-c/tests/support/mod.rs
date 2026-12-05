@@ -8,12 +8,8 @@ use frugl_ir::{DType, Graph, Leaf, Op};
 use frugl_sched::KernelProgram;
 use std::process::Command;
 
-pub fn have_cc() -> bool {
-    Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
+mod tools;
+pub use tools::*;
 
 /// xorshift64*, for test inputs.
 pub struct Rng(pub u64);

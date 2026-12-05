@@ -2,7 +2,8 @@
 //! the others in C, runs them for several steps and compares every output and
 //! persistent tensor with the f32 interpreter, relative to each tensor's
 //! largest value. Each build runs twice and must give the same bits both
-//! times. Tests pass with a note when there is no `cc` or no Metal device.
+//! times. Tests pass with a note when there is no `cc` or no Metal device,
+//! unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
 #[path = "../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
@@ -23,20 +24,6 @@ const TOL: f64 = 1e-6;
 
 /// Builds and runs one at a time, to keep the machine's load low.
 static BUILD: Mutex<()> = Mutex::new(());
-
-#[cfg(target_os = "macos")]
-fn have_metal() -> bool {
-    #[link(name = "Metal", kind = "framework")]
-    unsafe extern "C" {
-        fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
-    }
-    !unsafe { MTLCreateSystemDefaultDevice() }.is_null()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn have_metal() -> bool {
-    false
-}
 
 /// A new directory for the files of `name`.
 fn scratch(name: &str) -> PathBuf {

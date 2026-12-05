@@ -1,5 +1,9 @@
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use std::path::Path;
 use std::process::{Command, Output};
+use tools::have_cc;
 
 fn frugl(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -39,13 +43,6 @@ fn no_command_is_an_error() {
         stderr.ends_with("error: missing command or file\n"),
         "{stderr}"
     );
-}
-
-fn have_cc() -> bool {
-    Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 /// `frugl train` runs the C step when there is a C compiler, and falls back

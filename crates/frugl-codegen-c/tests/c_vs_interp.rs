@@ -3,7 +3,7 @@
 //! state, including their initial values) with the f32 interpreter. Each
 //! graph is built with in-place updates, the planned memory layout and both GEMM
 //! implementations where both exist. Tests pass with a note when no `cc` is
-//! found.
+//! found, unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
 mod support;
 

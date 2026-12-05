@@ -1,7 +1,11 @@
 //! Training the tiny example on its nursery rhymes.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Trainer};
 use std::path::{Path, PathBuf};
+use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -103,13 +107,6 @@ fn too_many_characters_are_rejected() {
     );
 }
 
-fn have_cc() -> bool {
-    std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 /// With the portable GEMM the C step computes exactly what the f32
 /// interpreter does, so every loss, evaluation and trained value is equal.
 #[test]
@@ -182,20 +179,6 @@ fn c_step_with_accelerate_is_close_to_the_interpreter() {
             k + 1
         );
     }
-}
-
-#[cfg(target_os = "macos")]
-fn have_metal() -> bool {
-    #[link(name = "Metal", kind = "framework")]
-    unsafe extern "C" {
-        fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
-    }
-    !unsafe { MTLCreateSystemDefaultDevice() }.is_null()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn have_metal() -> bool {
-    false
 }
 
 /// With the whole step on the GPU, the losses stay close to the
