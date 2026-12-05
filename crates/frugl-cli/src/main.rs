@@ -29,13 +29,14 @@ usage:
                                sizes and what is live at the peak, and fit
                                the program's budget, or SIZE, by
                                recomputing values in the backward pass
-  frugl build FILE.fgir -o DIR [--name NAME] [--emit-main] [--no-reuse]
-                     [--budget SIZE]
-                               compile the step to C99 in DIR: NAME.c, NAME.h
-                               and frugl_rt.h, plus NAME_main.c with
-                               --emit-main (NAME defaults to the file stem),
-                               with planned memory and in-place updates
-                               unless --no-reuse, within SIZE if given
+  frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
+                [--budget SIZE]
+                               compile a step graph, or a program's training
+                               step, to C99 in DIR: NAME.c, NAME.h and
+                               frugl_rt.h, plus NAME_main.c with --emit-main
+                               (NAME defaults to the file stem), with planned
+                               memory and in-place updates unless --no-reuse,
+                               within SIZE, or the program's budget, if given
   frugl train FILE.frugl [options]
                                train a program on its data in the
                                interpreter or with the generated C step,
@@ -144,6 +145,19 @@ fn run(args: &[String]) -> Result<(), String> {
             return Ok(compile()?.graph);
         }
         text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
+    };
+    // The training step of a program, its train block and its optimizer.
+    let train_step = || -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
+        let m = compile()?;
+        let t = m
+            .train
+            .ok_or_else(|| format!("`{path}` has no train block"))?;
+        let s = m
+            .step
+            .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
+        let step =
+            build_template_step(&m.graph, "loss", &s.graph).map_err(|e| format!("{path}: {e}"))?;
+        Ok((step.graph, t, s))
     };
     match cmd {
         "check" if frugl => {
@@ -268,18 +282,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             let (g, own, allow) = if frugl {
-                let m = compile()?;
-                if m.train.is_none() {
-                    return Err(format!("`{path}` has no train block to plan"));
-                }
-                let s = m
-                    .step
-                    .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-                let step = build_template_step(&m.graph, "loss", &s.graph)
-                    .map_err(|e| format!("{path}: {e}"))?;
+                let (g, t, s) = train_step()?;
                 println!("{path}: training step with {}", s.optimizer);
-                let t = m.train.unwrap();
-                (step.graph, t.budget, t.allow)
+                (g, t.budget, t.allow)
             } else {
                 (load()?, None, Vec::new())
             };
@@ -308,7 +313,17 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        "build" => build(path, &load()?, &args[2..]),
+        "build" if frugl => {
+            let (g, t, s) = train_step()?;
+            build(path, &g, t.budget, &t.allow, &args[2..])?;
+            let mut note = format!("scalars: {} is the step number", s.graph.scalars[0].name);
+            for (name, v) in &s.values {
+                note += &format!(", {name} = {v}");
+            }
+            println!("{note}");
+            Ok(())
+        }
+        "build" => build(path, &load()?, None, &[], &args[2..]),
         "train" if frugl => train(path, &compile()?, &args[2..]),
         "sample" if frugl => sample(path, &compile()?, &args[2..]),
         _ => {
@@ -318,7 +333,15 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
+/// Compiles step `g` to C. `budget` and `allow` are the program's, which
+/// `--budget` overrides.
+fn build(
+    path: &str,
+    g: &Graph,
+    budget: Option<u64>,
+    allow: &[(frugl_ir::DType, String)],
+    args: &[String],
+) -> Result<(), String> {
     let stem = std::path::Path::new(path)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -327,12 +350,12 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         name: frugl_codegen_c::c_ident(stem),
         emit_main: false,
     };
-    let (mut out, mut no_reuse, mut budget) = (None, false, None);
+    let (mut out, mut no_reuse, mut given) = (None, false, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
-            "--budget" => budget = parse_budget(rest.next())?,
+            "--budget" => given = Some(parse_budget(rest.next())?),
             "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
             "--emit-main" => opts.emit_main = true,
             "--no-reuse" => no_reuse = true,
@@ -340,7 +363,7 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or("build needs -o DIR")?;
-    if no_reuse && budget.is_some() {
+    if no_reuse && given.flatten().is_some() {
         return Err("--no-reuse and --budget do not go together".into());
     }
     let (prog, layout) = if no_reuse {
@@ -348,10 +371,13 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         let layout = frugl_sched::Layout::no_reuse(&prog);
         (prog, layout)
     } else {
-        let fit = noting_slow_plan(budget, || {
-            frugl_plan::fit(g, budget, frugl_plan::Allow::default())
-        })
-        .map_err(|e| format!("{path}: {e}"))?;
+        let budget = given.unwrap_or(budget);
+        let (allow, notes) = frugl_plan::Allow::of(allow);
+        for n in notes {
+            println!("{n}");
+        }
+        let fit = noting_slow_plan(budget, || frugl_plan::fit(g, budget, allow))
+            .map_err(|e| format!("{path}: {e}"))?;
         if let Some(d) = fit.describe() {
             println!("{d}");
         }

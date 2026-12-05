@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::process::{Command, Output};
 
 fn frugl(args: &[&str]) -> Output {
@@ -38,4 +39,91 @@ fn no_command_is_an_error() {
         stderr.ends_with("error: missing command or file\n"),
         "{stderr}"
     );
+}
+
+fn have_cc() -> bool {
+    Command::new("cc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// `frugl build` of a program emits its training step, planned within the
+/// train block's budget. With the portable GEMM the driver's losses are
+/// the f32 interpreter's.
+#[test]
+fn build_of_a_program_emits_its_training_step() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-build-{}", std::process::id()));
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["build", tiny, "-o", dir.to_str().unwrap(), "--emit-main"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.ends_with("scalars: t is the step number, lr = 0.003\n"),
+        "{stdout}"
+    );
+    let header = std::fs::read_to_string(dir.join("tiny.h")).unwrap();
+    assert!(header.contains("#define TINY_NUM_SCALARS 2\n"), "{header}");
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+
+    let m = frugl_front::compile(&std::fs::read_to_string(tiny).unwrap()).unwrap();
+    let mut t = frugl_train::Trainer::new(&m, Path::new(tiny).parent().unwrap(), None).unwrap();
+    t.fit(m.train.as_ref().unwrap().budget).unwrap();
+    let [_, bt] = t.shape;
+    let b = frugl_train::batch(&t.sources[0].1, bt, &[0, 7, 50, 99, 130, 400, 777, 1000]);
+    let steps = 5;
+    let mut feed = Vec::new();
+    for k in 1..=steps {
+        for v in b.idx.iter().chain(&b.tgt) {
+            feed.extend((*v as i32).to_ne_bytes());
+        }
+        for v in [k as f32, 0.003] {
+            feed.extend(v.to_ne_bytes());
+        }
+    }
+    std::fs::write(dir.join("feed.bin"), feed).unwrap();
+    let cc = Command::new("cc")
+        .current_dir(&dir)
+        .args([
+            "-std=c99",
+            "-O2",
+            "-ffp-contract=off",
+            "-DFRUGL_GEMM_PORTABLE",
+        ])
+        .args(["tiny.c", "tiny_main.c", "-o", "tiny", "-lm", "-pthread"])
+        .output()
+        .unwrap();
+    assert!(cc.status.success(), "{cc:?}");
+    let run = Command::new(dir.join("tiny"))
+        .args(["-n", &steps.to_string(), "--feed"])
+        .arg(dir.join("feed.bin"))
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let got: Vec<f32> = String::from_utf8(run.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.rsplit(' ').next().unwrap().parse().unwrap())
+        .collect();
+
+    let o = frugl_train::RunOptions {
+        batch: Some(&b),
+        ..frugl_train::RunOptions::new(steps, 0)
+    };
+    let want: Vec<f32> = t
+        .run::<f32>(&o, |_| {})
+        .unwrap()
+        .losses
+        .iter()
+        .map(|&l| l as f32)
+        .collect();
+    assert_eq!(got, want);
+    assert!(want[steps as usize - 1] < want[0], "{want:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
