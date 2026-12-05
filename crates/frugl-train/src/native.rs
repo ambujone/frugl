@@ -15,7 +15,7 @@ use frugl_codegen_c::{Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
-use frugl_sched::{KernelProgram, Target, schedule_for};
+use frugl_sched::{KernelProgram, Target};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -82,6 +82,8 @@ pub struct Compiled {
     pub step_arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
+    /// True if kernels run on the GPU.
+    gpu: bool,
     lib: Library,
 }
 
@@ -90,7 +92,7 @@ const FWD: &str = "frugl_train_fwd";
 
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
-    /// from the cache.
+    /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
         self.build_native(opts, false)
     }
@@ -105,8 +107,23 @@ impl Trainer {
 
     fn build_native(&self, opts: &COptions, metal: bool) -> Result<Compiled, String> {
         let target = if metal { Target::Gpu } else { Target::Cpu };
-        let step = program(&self.step, target)?;
-        let fwd = program(&self.fwd, target)?;
+        if let Some(fitted) = self.fitted
+            && fitted != target
+        {
+            let name = |t| match t {
+                Target::Cpu => "the C backend",
+                Target::Gpu => "Metal",
+            };
+            return Err(format!(
+                "the step was fitted to its budget for {}, not for {}",
+                name(fitted),
+                name(target)
+            ));
+        }
+        // The same function made the program that `fit_for` sized.
+        let program = |g| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
+        let (step, _, step_plan) = program(&self.step)?;
+        let (fwd, _, fwd_plan) = program(&self.fwd)?;
         // Evaluation copies the step's params into the forward model.
         let same = |(&a, &b)| {
             let (a, b) = (step.buffer(a), fwd.buffer(b));
@@ -123,10 +140,7 @@ impl Trainer {
         } else {
             GemmKernel::Tiled
         };
-        for (name, p) in [(STEP, &step), (FWD, &fwd)] {
-            let plan = frugl_plan::plan(p);
-            frugl_plan::verify(p, &plan.layout)
-                .map_err(|e| format!("internal error: bad memory plan: {e}"))?;
+        for (name, p, plan) in [(STEP, &step, step_plan), (FWD, &fwd, fwd_plan)] {
             let opts = Options {
                 name: name.to_string(),
                 emit_main: false,
@@ -195,6 +209,7 @@ impl Trainer {
             fwd,
             step_arena_bytes,
             cached,
+            gpu: metal,
             lib,
         })
     }
@@ -246,7 +261,7 @@ impl Trainer {
     /// Generates text with the compiled forward model, like
     /// [`Trainer::sample`] does in the interpreter.
     pub fn sample_c(&self, c: &Compiled, env: &Env<f32>, s: &Sampling) -> Result<String, String> {
-        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, None)?;
+        let mut fwd = Model::new(c, FWD, &c.fwd, None)?;
         let params = env.params.iter().flatten();
         for (i, t) in params.take(fwd.persistent_count()).enumerate() {
             fwd.write(&c.fwd, i, &t.data)?;
@@ -264,7 +279,7 @@ impl Trainer {
         batch: &Batch,
     ) -> Result<(f64, Vec<f32>), String> {
         self.check_batch(batch)?;
-        let mut fwd = Model::new(&c.lib, FWD, &c.fwd, None)?;
+        let mut fwd = Model::new(c, FWD, &c.fwd, None)?;
         let params = env.params.iter().flatten();
         for (i, t) in params.take(fwd.persistent_count()).enumerate() {
             fwd.write(&c.fwd, i, &t.data)?;
@@ -280,19 +295,12 @@ impl Trainer {
     fn native<'a>(&'a self, c: &'a Compiled, seed: Option<u64>) -> Result<Native<'a>, String> {
         Ok(Native {
             t: self,
-            step: Model::new(&c.lib, STEP, &c.step, seed)?,
-            fwd: Model::new(&c.lib, FWD, &c.fwd, None)?,
+            step: Model::new(c, STEP, &c.step, seed)?,
+            fwd: Model::new(c, FWD, &c.fwd, None)?,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
         })
     }
-}
-
-/// The kernel program of `g` for `target`, with updates in place.
-fn program(g: &frugl_ir::Graph, target: Target) -> Result<KernelProgram, String> {
-    let mut p = schedule_for(g, target).map_err(|e| e.0)?;
-    frugl_plan::update_in_place(&mut p);
-    Ok(p)
 }
 
 /// Compiles the C `files` into one shared library and loads it. The
@@ -469,6 +477,7 @@ type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32
 type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
 type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
+type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 
 /// One generated model in its own arena.
 struct Model<'a> {
@@ -477,6 +486,8 @@ struct Model<'a> {
     error: ErrorFn,
     data: DataFn,
     output: OutputFn,
+    /// Frees what the GPU holds of the arena, for a model with GPU kernels.
+    release: Option<ReleaseFn>,
     /// Sizes of the persistent tensors.
     persistent: Vec<usize>,
     /// Names, dtypes and sizes of the outputs.
@@ -489,11 +500,11 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    /// The model `name` of `lib`, with params and state initialized from
+    /// The model `name` of `c`, with params and state initialized from
     /// `seed`. With `None` they are left unset, for a caller that writes
     /// them all before the first step.
     fn new(
-        lib: &'a Library,
+        c: &'a Compiled,
         name: &str,
         p: &KernelProgram,
         seed: Option<u64>,
@@ -507,6 +518,7 @@ impl<'a> Model<'a> {
         if p.inputs.len() != 2 {
             return Err("internal error: the C step must have the inputs idx and tgt".into());
         }
+        let lib = &c.lib;
         unsafe {
             let bytes = lib.sym::<unsafe extern "C" fn() -> usize>(name, "arena_bytes")?();
             let arena = Arena::new(bytes)?;
@@ -520,6 +532,11 @@ impl<'a> Model<'a> {
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
                 output: lib.sym(name, "output")?,
+                release: if c.gpu {
+                    Some(lib.sym(name, "release")?)
+                } else {
+                    None
+                },
                 persistent: p.persistent.iter().map(|&b| p.buffer(b).bytes()).collect(),
                 outputs: p
                     .outputs
@@ -619,6 +636,14 @@ impl<'a> Model<'a> {
                 2 => Err("the C step failed on the GPU".into()),
                 e => Err(format!("the C step failed with error {e}")),
             }
+        }
+    }
+}
+
+impl Drop for Model<'_> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            unsafe { release(self.arena.ptr.cast()) };
         }
     }
 }

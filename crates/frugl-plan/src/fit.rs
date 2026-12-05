@@ -7,7 +7,7 @@ use crate::remat::{flops, forward, rewrite};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan, update_in_place, verify};
 use frugl_ir::{DType, Graph, Phase};
-use frugl_sched::{KernelProgram, schedule};
+use frugl_sched::{KernelProgram, Target, schedule_for};
 use std::fmt;
 
 /// What a step recomputes, by group of forward nodes: each unrolled layer,
@@ -176,10 +176,11 @@ pub struct Quantized {
 pub struct Fit {
     /// The step graph, with recomputation and with updates moved up.
     pub graph: Graph,
-    /// The scheduled step, with updates in place.
+    /// The step scheduled for `target`, with updates in place.
     pub program: KernelProgram,
     pub plan: Plan,
     pub in_place: InPlace,
+    pub target: Target,
     pub recompute: Recompute,
     /// Forward values stored in lower precision, if any.
     pub lowered: Option<Lowered>,
@@ -364,11 +365,22 @@ impl std::error::Error for FitError {}
 /// when they tie, then bf16 activations, then int8 state, so lower
 /// precision is used only when no plan that is as cheap fits.
 ///
-/// Each plan is scheduled and packed, and its real planned size is what
-/// counts. If none fits, the error holds the smallest plan and what each
+/// Each plan is scheduled for the CPU and packed, and its real planned size
+/// is what counts. If none fits, the error holds the smallest plan and what each
 /// permission the program does not have would give.
 pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
-    let (budget, best) = match search(g, budget, allow)? {
+    fit_for(g, budget, allow, Target::Cpu)
+}
+
+/// As [`fit`], with the step scheduled for `target`, so that the planned
+/// sizes are those of the program that `target` runs.
+pub fn fit_for(
+    g: &Graph,
+    budget: Option<u64>,
+    allow: Allow,
+    target: Target,
+) -> Result<Fit, FitError> {
+    let (budget, best) = match search(g, budget, allow, target)? {
         Ok(fit) => return Ok(fit),
         Err(smallest) => smallest,
     };
@@ -377,7 +389,7 @@ pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError
             activations: allow.activations.or(add.activations),
             optimizer: allow.optimizer.or(add.optimizer),
         };
-        let r = search(g, Some(budget), with)?.map_err(|(budget, best)| FitError::TooBig {
+        let r = search(g, Some(budget), with, target)?.map_err(|(budget, best)| FitError::TooBig {
             budget,
             best: Box::new(best),
             more: Vec::new(),
@@ -425,6 +437,7 @@ fn search(
     g: &Graph,
     budget: Option<u64>,
     allow: Allow,
+    target: Target,
 ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
     let fwd = forward(g);
     let mut layers: Vec<u16> = g
@@ -511,14 +524,14 @@ fn search(
             break;
         };
         next[v] += 1;
-        let mut fit = make(g, &plans[k], stores[v])?;
+        let mut fit = make(g, &plans[k], stores[v], target)?;
         fit.base_flops = work[0][0];
         bytes[k][v] = Some(fit.total_bytes());
         if k == 0 && v == 0 {
             base_bytes = fit.total_bytes();
         }
         if budget.is_none_or(|b| fit.total_bytes() as u64 <= b) {
-            compare(g, &mut fit, &plans[k], &stores, v, &mut bytes[k])?;
+            compare(g, &mut fit, &plans[k], &stores, v, &mut bytes[k], target)?;
             fit.base_bytes = base_bytes;
             return Ok(Ok(fit));
         }
@@ -530,7 +543,7 @@ fn search(
         }
     }
     let (mut best, k, v) = best.unwrap();
-    compare(g, &mut best, &plans[k], &stores, v, &mut bytes[k])?;
+    compare(g, &mut best, &plans[k], &stores, v, &mut bytes[k], target)?;
     best.base_bytes = base_bytes;
     Ok(Err((budget.unwrap(), best)))
 }
@@ -545,6 +558,7 @@ fn compare(
     stores: &[Store],
     v: usize,
     bytes: &mut [Option<usize>],
+    target: Target,
 ) -> Result<(), FitError> {
     let s = stores[v];
     let mut bytes_of = |s: Store| -> Result<usize, FitError> {
@@ -552,7 +566,7 @@ fn compare(
         if let Some(b) = bytes[w] {
             return Ok(b);
         }
-        let b = make(g, plan, s)?.total_bytes();
+        let b = make(g, plan, s, target)?.total_bytes();
         bytes[w] = Some(b);
         Ok(b)
     };
@@ -586,7 +600,12 @@ fn store(graph: &Graph, s: Store) -> (Graph, Vec<usize>, Vec<Int8State>) {
 
 /// The planned step that recomputes what `marks` marks and stores what
 /// `s` says in lower precision.
-fn make(g: &Graph, (recompute, marks): &(Recompute, Vec<bool>), s: Store) -> Result<Fit, FitError> {
+fn make(
+    g: &Graph,
+    (recompute, marks): &(Recompute, Vec<bool>),
+    s: Store,
+    target: Target,
+) -> Result<Fit, FitError> {
     let graph = rewrite(g, marks);
     let recomputed = graph
         .nodes
@@ -621,10 +640,7 @@ fn make(g: &Graph, (recompute, marks): &(Recompute, Vec<bool>), s: Store) -> Res
         }
         false => (low, None),
     };
-    let mut program = schedule(&graph).map_err(|e| FitError::Schedule(e.0))?;
-    let in_place = update_in_place(&mut program);
-    let plan = plan(&program);
-    verify(&program, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    let (program, in_place, plan) = prepare(&graph, target)?;
     Ok(Fit {
         recomputed,
         flops: flops(&graph),
@@ -632,10 +648,22 @@ fn make(g: &Graph, (recompute, marks): &(Recompute, Vec<bool>), s: Store) -> Res
         program,
         plan,
         in_place,
+        target,
         recompute: recompute.clone(),
         lowered,
         quantized,
         base_flops: 0,
         base_bytes: 0,
     })
+}
+
+/// Schedules `g` for `target`, moves its updates in place and plans and
+/// checks its memory. This makes the program that a backend runs, and the
+/// one whose planned size [`fit`] compares with the budget.
+pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
+    let mut program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
+    let in_place = update_in_place(&mut program);
+    let plan = plan(&program);
+    verify(&program, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    Ok((program, in_place, plan))
 }

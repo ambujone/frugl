@@ -33,6 +33,7 @@ use frugl_autodiff::build_template_step;
 use frugl_front::{Eval, Module};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Output};
+use frugl_sched::Target;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -63,6 +64,8 @@ pub struct Trainer {
     pub allow: frugl_plan::Allow,
     /// Optimizer states that the planned step stores in int8.
     stored: Vec<frugl_plan::Int8State>,
+    /// The target the step was fitted to a budget for, if it was.
+    fitted: Option<Target>,
 }
 
 /// The script in `dir` that downloads a program's data, such as an
@@ -290,6 +293,7 @@ impl Trainer {
             classes,
             allow: frugl_plan::Allow::of(&train.allow).0,
             stored: Vec::new(),
+            fitted: None,
         })
     }
 
@@ -299,8 +303,23 @@ impl Trainer {
     /// results, and with the lower-precision storage it needs if
     /// [`Trainer::allow`] permits it. Checkpoints hold optimizer state in
     /// f32 either way. Fails with an itemised report if no plan fits.
+    /// The budget is checked for the C step: [`Trainer::fit_for`] checks
+    /// it for the step of another target.
     pub fn fit(&mut self, budget: Option<u64>) -> Result<frugl_plan::Fit, String> {
-        let fit = frugl_plan::fit(&self.step, budget, self.allow).map_err(|e| e.to_string())?;
+        self.fit_for(budget, Target::Cpu)
+    }
+
+    /// As [`Trainer::fit`], with the budget checked for the step scheduled
+    /// for `target`: [`Target::Gpu`] for [`Trainer::build_metal`]. Only a
+    /// step built for the same target is then built.
+    pub fn fit_for(
+        &mut self,
+        budget: Option<u64>,
+        target: Target,
+    ) -> Result<frugl_plan::Fit, String> {
+        let fit = frugl_plan::fit_for(&self.step, budget, self.allow, target)
+            .map_err(|e| e.to_string())?;
+        self.fitted = Some(target);
         self.step = fit.graph.clone();
         if let Some(q) = &fit.quantized {
             self.stored.extend(q.states.iter().cloned());

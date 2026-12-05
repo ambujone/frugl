@@ -7,18 +7,23 @@
  *
  * The first call compiles the kernels in safe math mode. Kernels receive
  * the arena offsets of their buffers as arguments, so identical kernels
- * share one function and pipeline. Each call wraps the memory pages of the
- * arena in one shared MTLBuffer without copying, encodes its kernels in
- * order in a serial compute encoder, so that each one finishes before the
- * next starts, and waits for them. The C kernels
- * between calls then see their results. A failed setup or command buffer
- * sets the step status to FRUGL_ERR_GPU and prints why.
+ * share one function and pipeline. The first call on an arena wraps its
+ * memory pages in one shared MTLBuffer without copying, which later calls
+ * reuse until <model>_release frees it. Each call encodes its kernels in
+ * order in one concurrent compute encoder, with a barrier before each
+ * kernel that touches memory a kernel since the last barrier writes, or
+ * writes memory one of them reads, and waits for them. Kernels between
+ * barriers touch no common memory that any of them writes, so they give
+ * the same bits in any order. The C kernels between calls then see their
+ * results. A failed setup or command buffer sets the step status to
+ * FRUGL_ERR_GPU and prints why.
  */
 #ifndef FRUGL_MTL_H
 #define FRUGL_MTL_H
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <os/lock.h>
 #include <unistd.h>
 
 /* Threads per threadgroup and per simdgroup. They are fixed, so that a
@@ -31,12 +36,14 @@ enum { FRUGL_ERR_GPU = 2 };
 
 /* How the step runs a kernel: Metal function `fn`, or -1 for a kernel
  * that runs in C, with `count` byte offsets of its buffers in the arena
- * from offsets[first] on, in `groups` threadgroups. */
+ * from offsets[first] on, in `groups` threadgroups, after a barrier if
+ * `wait` is 1. */
 typedef struct {
     int fn;
     int first;
     int count;
     unsigned long groups;
+    int wait;
 } frugl_mtl_kernel;
 
 typedef struct {
@@ -44,6 +51,8 @@ typedef struct {
     int status;
     id<MTLCommandQueue> queue;
     NSArray *pipes; /* one per function */
+    os_unfair_lock lock; /* guards bufs */
+    NSMutableDictionary *bufs; /* the MTLBuffer of each arena, by address */
 } frugl_mtl;
 
 static int frugl_mtl_fail(const char *what, NSError *err)
@@ -84,14 +93,47 @@ static int frugl_mtl_init(frugl_mtl *m, const char *src, int fns)
     return FRUGL_OK;
 }
 
+/* The MTLBuffer that holds the memory pages of the arena A of `bytes`
+ * bytes, made on the first call for A. Wrapping the pages costs time in
+ * proportion to their number, so it is done once per arena. */
+static id<MTLBuffer> frugl_mtl_buffer(frugl_mtl *m, uint8_t *A, size_t bytes)
+{
+    uintptr_t page = (uintptr_t)getpagesize();
+    uintptr_t lo = (uintptr_t)A & ~(page - 1);
+    uintptr_t hi = ((uintptr_t)A + bytes + page - 1) & ~(page - 1);
+    NSNumber *key = @((uintptr_t)A);
+    id<MTLBuffer> buf;
+    os_unfair_lock_lock(&m->lock);
+    if (!m->bufs)
+        m->bufs = [NSMutableDictionary new];
+    buf = m->bufs[key];
+    if (!buf) {
+        buf = [m->queue.device newBufferWithBytesNoCopy:(void *)lo
+                                                 length:hi - lo
+                                                options:MTLResourceStorageModeShared
+                                            deallocator:nil];
+        if (buf)
+            m->bufs[key] = buf;
+    }
+    os_unfair_lock_unlock(&m->lock);
+    return buf;
+}
+
+/* Frees the MTLBuffer of the arena A, if a call made one. The caller must
+ * call it before it frees or reuses an arena that ran a step, since the
+ * buffer holds the arena's pages. */
+static void frugl_mtl_release(frugl_mtl *m, uint8_t *A)
+{
+    os_unfair_lock_lock(&m->lock);
+    [m->bufs removeObjectForKey:@((uintptr_t)A)];
+    os_unfair_lock_unlock(&m->lock);
+}
+
 /* Runs kernels first to end - 1 of `ks` on the arena A of `bytes` bytes. */
 static void frugl_mtl_run(frugl_mtl *m, const char *src, int fns, const frugl_mtl_kernel *ks,
                           const long *offsets, uint8_t *A, size_t bytes, int first, int end)
 {
     @autoreleasepool {
-        uintptr_t page = (uintptr_t)getpagesize();
-        uintptr_t lo = (uintptr_t)A & ~(page - 1);
-        uintptr_t hi = ((uintptr_t)A + bytes + page - 1) & ~(page - 1);
         id<MTLBuffer> buf;
         id<MTLCommandBuffer> cb;
         id<MTLComputeCommandEncoder> enc;
@@ -103,19 +145,18 @@ static void frugl_mtl_run(frugl_mtl *m, const char *src, int fns, const frugl_mt
             *(int *)A = m->status;
             return;
         }
-        buf = [m->queue.device newBufferWithBytesNoCopy:(void *)lo
-                                                 length:hi - lo
-                                                options:MTLResourceStorageModeShared
-                                            deallocator:nil];
+        buf = frugl_mtl_buffer(m, A, bytes);
         if (!buf) {
             *(int *)A = frugl_mtl_fail("cannot share the arena with the GPU", nil);
             return;
         }
         cb = [m->queue commandBuffer];
-        enc = [cb computeCommandEncoder];
-        [enc setBuffer:buf offset:(uintptr_t)A - lo atIndex:0];
+        enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+        [enc setBuffer:buf offset:(uintptr_t)A - (uintptr_t)buf.contents atIndex:0];
         for (i = first; i < end; i++) {
             const frugl_mtl_kernel *k = &ks[i];
+            if (k->wait && i > first)
+                [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
             if (k->fn != last)
                 [enc setComputePipelineState:m->pipes[k->fn]];
             last = k->fn;

@@ -169,6 +169,20 @@ fn elementwise_broadcast_cast_iota() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// tanh of inputs up to 200 is finite and close to the CPU's.
+#[test]
+fn tanh_of_large_inputs() {
+    let n = check(Case {
+        name: "tanh",
+        src: include_str!("graphs/tanh.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
 #[test]
 fn slice_pad_permute_reshape() {
     let n = check(Case {

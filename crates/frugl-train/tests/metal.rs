@@ -11,6 +11,7 @@ mod tools;
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
+use frugl_sched::Target;
 use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
 use tools::{have_cc, have_metal};
 
@@ -163,12 +164,33 @@ fn resuming_continues_the_run_exactly() {
     assert_eq!(rest.1.env.states, whole.1.env.states);
 }
 
-/// The smallest budget any plan of `t` fits.
-fn smallest(t: &Trainer) -> u64 {
-    match frugl_plan::fit(&t.step, Some(1), t.allow) {
+/// The smallest budget any plan of `t` fits on `target`.
+fn smallest(t: &Trainer, target: Target) -> u64 {
+    match frugl_plan::fit_for(&t.step, Some(1), t.allow, target) {
         Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     }
+}
+
+/// A step fitted for the GPU runs the program and memory plan that were
+/// fitted, and is not built as C, whose program has another size.
+#[test]
+fn steps_run_on_the_target_they_were_fitted_for() {
+    if !can_run() {
+        return;
+    }
+    let mut t = trainer(TINY, Allow::default());
+    let gpu = Target::Gpu;
+    let f = t.fit_for(Some(smallest(&t, gpu)), gpu).unwrap();
+    let opts = COptions {
+        portable_gemm: false,
+        cache: None,
+    };
+    let c = t.build_metal(&opts).unwrap();
+    // The arena holds a 64-byte header before the planned memory.
+    assert_eq!(c.step_arena_bytes, f.total_bytes() + 64);
+    let e = t.build_c(&opts).err().unwrap();
+    assert!(e.contains("fitted to its budget for Metal"), "{e}");
 }
 
 /// A step that recomputes forward values gives the bits of the step that
@@ -178,13 +200,16 @@ fn recomputed_steps_give_the_same_bits() {
     if !can_run() {
         return;
     }
+    let gpu = Target::Gpu;
     let mut base = trainer(TINY, Allow::default());
-    let plain = base.fit(None).unwrap();
+    let plain = base.fit_for(None, gpu).unwrap();
     let mut first = trainer(TINY, Allow::default());
-    let f = first.fit(Some(plain.total_bytes() as u64 - 1)).unwrap();
+    let f = first
+        .fit_for(Some(plain.total_bytes() as u64 - 1), gpu)
+        .unwrap();
     assert_eq!(f.recompute.to_string(), "cheap ops in layer 0");
     let mut least = trainer(TINY, Allow::default());
-    let f = least.fit(Some(smallest(&least))).unwrap();
+    let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
     let o = RunOptions::new(30, 1);
     let want = metal(&base, &o);
@@ -210,10 +235,20 @@ fn lower_precision_steps_are_close_to_c() {
             activations,
             optimizer,
         };
+        // Each is fitted for the target it runs on, which plans the same
+        // lower-precision storage.
+        let mut c = trainer(TINY, allow);
+        let fc = c.fit(Some(smallest(&c, Target::Cpu))).unwrap();
         let mut t = trainer(TINY, allow);
-        let f = t.fit(Some(smallest(&t))).unwrap();
+        let f = t
+            .fit_for(Some(smallest(&t, Target::Gpu)), Target::Gpu)
+            .unwrap();
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
-        let want = native(&t, &o, false).0;
+        let lowered = |f: &frugl_plan::Fit| f.lowered.as_ref().map(|l| (l.dtype, l.values));
+        let quantized = |f: &frugl_plan::Fit| f.quantized.as_ref().map(|q| q.states.len());
+        assert_eq!(lowered(&f), lowered(&fc), "{name}");
+        assert_eq!(quantized(&f), quantized(&fc), "{name}");
+        let want = native(&c, &o, false).0;
         let got = metal(&t, &o);
         let worst = close(name, &got.0, &want, 1e-3);
         eprintln!("{name}: 20 steps, max relative loss error {worst:.1e}");
