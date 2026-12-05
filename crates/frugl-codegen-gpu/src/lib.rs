@@ -12,7 +12,9 @@
 //! Loop kernels run on the GPU in one of four ways. A parallel kernel
 //! whose passes store each element at most once, never accumulate into
 //! memory and never store through a runtime index runs one thread per
-//! element if it has one pass and no reductions. Otherwise it runs a fixed
+//! element if it has one pass and no reductions, or if no pass has inner
+//! loops or reductions, as after consecutive such kernels over the same
+//! loops are merged into one (see `merge.rs`). Otherwise it runs a fixed
 //! number of threads per outer iteration, which split the inner iterations
 //! of each pass and combine their reductions in a fixed order. Any other
 //! parallel kernel runs one thread per outer iteration, which runs the
