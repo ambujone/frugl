@@ -46,12 +46,14 @@ static inline float frugl_bf16_load(uint16_t h)
     return as_type<float>((uint)h << 16);
 }
 
+// extract_bits rather than (uint16_t)(v >> 16): the paravirtual Metal device
+// on GitHub's macOS runners compiles that to the low half of v.
 static inline uint16_t frugl_bf16_store(float x)
 {
     uint u = as_type<uint>(x);
     if (x != x)
-        return (uint16_t)((u >> 16) | 0x40);
-    return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
+        return (uint16_t)(extract_bits(u, 16, 16) | 0x40);
+    return (uint16_t)extract_bits(u + 0x7FFF + extract_bits(u, 16, 1), 16, 16);
 }
 
 static inline float frugl_f16_load(uint16_t h)
