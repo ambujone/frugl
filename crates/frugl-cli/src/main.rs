@@ -4,10 +4,13 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage:
+  frugl help, frugl --help     print this help
+  frugl --version              print the version
   frugl check FILE             check a .frugl program or a .fgir graph,
                                print a summary
   frugl lower FILE.frugl [--step]
@@ -108,6 +111,17 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    match args.iter().take(2).map(String::as_str).collect::<Vec<_>>()[..] {
+        ["help" | "--help" | "-h", ..] | [_, "--help" | "-h"] => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        ["--version" | "-V", ..] => {
+            println!("frugl {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
+    }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
         _ => {
@@ -274,7 +288,8 @@ fn run(args: &[String]) -> Result<(), String> {
             for n in notes {
                 println!("{n}");
             }
-            let fit = frugl_plan::fit(&g, budget, allow).map_err(|e| format!("{path}: {e}"))?;
+            let fit = noting_slow_plan(budget, || frugl_plan::fit(&g, budget, allow))
+                .map_err(|e| format!("{path}: {e}"))?;
             println!(
                 "updates in place: {} of {}",
                 fit.in_place.done, fit.in_place.total
@@ -333,8 +348,10 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         let layout = frugl_sched::Layout::no_reuse(&prog);
         (prog, layout)
     } else {
-        let fit = frugl_plan::fit(g, budget, frugl_plan::Allow::default())
-            .map_err(|e| format!("{path}: {e}"))?;
+        let fit = noting_slow_plan(budget, || {
+            frugl_plan::fit(g, budget, frugl_plan::Allow::default())
+        })
+        .map_err(|e| format!("{path}: {e}"))?;
         if let Some(d) = fit.describe() {
             println!("{d}");
         }
@@ -518,7 +535,7 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
             println!("{n}");
         }
     }
-    let fit = t.fit(budget).map_err(|e| format!("{path}: {e}"))?;
+    let fit = noting_slow_plan(budget, || t.fit(budget)).map_err(|e| format!("{path}: {e}"))?;
     if let Some(b) = budget {
         println!(
             "budget {}: planned {}",
@@ -703,6 +720,29 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
 
 /// Reads a `--budget` value: a size such as `1.5GiB` or `800MiB`, or
 /// `none`.
+/// Runs `plan`, which fits a step in `budget`. The search can take a
+/// minute when few plans fit, so if it is still running after 2 seconds,
+/// this says so on stderr.
+fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
+    let Some(b) = budget else {
+        return plan();
+    };
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            if let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_secs(2)) {
+                eprintln!(
+                    "searching for a plan that fits {}, which can take a minute...",
+                    frugl_plan::fmt_bytes(b as usize)
+                );
+            }
+        });
+        let r = plan();
+        drop(done);
+        r
+    })
+}
+
 fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
     let v = v.ok_or("--budget needs a size such as 1.5GiB, or none")?;
     if v == "none" {
