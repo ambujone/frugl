@@ -56,14 +56,20 @@ pub enum Data {
 /// `.bin` file of GPT-2 tokens as llm.c writes them.
 pub fn read_data(path: &Path) -> Result<Data, String> {
     let err = |e: String| format!("{}: {e}", path.display());
-    match path.extension().and_then(|e| e.to_str()) {
+    let ext = path.extension().and_then(|e| e.to_str());
+    if !matches!(ext, Some("txt" | "bin")) {
+        return Err(err(
+            "unknown data file, use .txt for text or .bin for llm.c tokens".into(),
+        ));
+    }
+    if !path.exists() {
+        return Err(format!("cannot find the data file {}", path.display()));
+    }
+    match ext {
         Some("txt") => std::fs::read_to_string(path)
             .map(Data::Text)
             .map_err(|e| err(e.to_string())),
-        Some("bin") => read_tokens(path).map(Data::Tokens).map_err(err),
-        _ => Err(err(
-            "unknown data file, use .txt for text or .bin for llm.c tokens".into(),
-        )),
+        _ => read_tokens(path).map(Data::Tokens).map_err(err),
     }
 }
 

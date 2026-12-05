@@ -65,6 +65,28 @@ pub struct Trainer {
     stored: Vec<frugl_plan::Int8State>,
 }
 
+/// The script in `dir` that downloads a program's data, such as an
+/// example's `fetch.sh`, if there is one.
+fn fetch_script(dir: &Path) -> Option<std::path::PathBuf> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let mut found: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("fetch") && n.ends_with(".sh"))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
 /// The loss after one training step, and the evaluation loss and sample
 /// if the step was evaluated.
 #[derive(Clone, PartialEq, Debug)]
@@ -123,7 +145,15 @@ impl Trainer {
                 Some(p) if k == 0 => p.to_path_buf(),
                 _ => dir.join(file),
             };
-            Ok((path.display().to_string(), read_data(&path)?))
+            let d = read_data(&path).map_err(|e| {
+                // Point a missing file of the program at its fetch script.
+                let ours = data.is_none() || k > 0;
+                match fetch_script(dir).filter(|_| ours && !path.exists()) {
+                    Some(f) => format!("{e}, run {} to download it", f.display()),
+                    None => e,
+                }
+            })?;
+            Ok((path.display().to_string(), d))
         })
     }
 
