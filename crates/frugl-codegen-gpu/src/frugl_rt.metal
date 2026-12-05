@@ -12,7 +12,9 @@ static inline float fabsf(float x) { return fabs(x); }
 static inline float expf(float x) { return exp(x); }
 static inline float logf(float x) { return log(x); }
 static inline float sqrtf(float x) { return sqrt(x); }
-static inline float tanhf(float x) { return tanh(x); }
+/* Metal's default tanh gives 0 at 44 and NaN from 45 on, even in safe
+ * math mode. GPT-2's GELU reaches such inputs. */
+static inline float tanhf(float x) { return precise::tanh(x); }
 static inline float sinf(float x) { return sin(x); }
 static inline float cosf(float x) { return cos(x); }
 static inline float fmaxf(float x, float y) { return fmax(x, y); }

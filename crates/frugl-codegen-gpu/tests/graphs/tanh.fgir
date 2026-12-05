@@ -1,0 +1,12 @@
+// tanh over the whole f32 range, where Metal's default tanh gives 0 at 44
+// and NaN from 45 on.
+input x: f32[4,64]
+
+%x = input(x) : f32[4,64]
+%k = const(200.0) : f32[4,64]
+%big = mul(%x, %k) : f32[4,64]
+%t = tanh(%big) : f32[4,64]
+%t0 = tanh(%x) : f32[4,64]
+
+output t = %t
+output t0 = %t0
