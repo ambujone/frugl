@@ -14,7 +14,7 @@ use crate::{Batch, Engine, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_codegen_c::{Options, emit};
 use frugl_interp::{Env, Tensor};
 use frugl_ir::DType;
-use frugl_sched::{KernelProgram, schedule};
+use frugl_sched::{KernelProgram, Target, schedule_for};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -73,8 +73,9 @@ impl Trainer {
     }
 
     fn build_native(&self, opts: &COptions, metal: bool) -> Result<Compiled, String> {
-        let step = program(&self.step)?;
-        let fwd = program(&self.fwd)?;
+        let target = if metal { Target::Gpu } else { Target::Cpu };
+        let step = program(&self.step, target)?;
+        let fwd = program(&self.fwd, target)?;
         // Evaluation copies the step's params into the forward model.
         let same = |(&a, &b)| {
             let (a, b) = (step.buffer(a), fwd.buffer(b));
@@ -238,9 +239,9 @@ impl Trainer {
     }
 }
 
-/// The kernel program of `g`, with updates in place.
-fn program(g: &frugl_ir::Graph) -> Result<KernelProgram, String> {
-    let mut p = schedule(g).map_err(|e| e.0)?;
+/// The kernel program of `g` for `target`, with updates in place.
+fn program(g: &frugl_ir::Graph, target: Target) -> Result<KernelProgram, String> {
+    let mut p = schedule_for(g, target).map_err(|e| e.0)?;
     frugl_plan::update_in_place(&mut p);
     Ok(p)
 }

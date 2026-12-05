@@ -9,13 +9,18 @@
 //! layout, and its params start with the same bits. Build all `.c` and `.m`
 //! files with `cc` and [`FLAGS`].
 //!
-//! The GPU runs parallel loop kernels whose passes store each element at
-//! most once, never accumulate into memory and never store through a
-//! runtime index. A kernel with one pass and no reductions runs one thread
-//! per element. Any other runs a fixed number of threads per outer
-//! iteration, which split the inner iterations of each pass and combine
-//! their reductions in a fixed order. Every other kernel runs as its C
-//! function between GPU command buffers.
+//! Loop kernels run on the GPU in one of four ways. A parallel kernel
+//! whose passes store each element at most once, never accumulate into
+//! memory and never store through a runtime index runs one thread per
+//! element if it has one pass and no reductions. Otherwise it runs a fixed
+//! number of threads per outer iteration, which split the inner iterations
+//! of each pass and combine their reductions in a fixed order. Any other
+//! parallel kernel runs one thread per outer iteration, which runs the
+//! passes in order as C does. A kernel whose outer iterations may depend on
+//! each other runs on one thread. Programs for the GPU should be scheduled
+//! for [`frugl_sched::Target::Gpu`], so that few kernels need one thread.
+//! Kernels too large to index with 32 bits run as their C function between
+//! GPU command buffers.
 
 mod metal;
 
@@ -53,11 +58,26 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
     Ok(src)
 }
 
-/// Whether each kernel of `p` runs on the GPU.
-pub fn on_gpu(p: &KernelProgram, layout: &Layout) -> Vec<bool> {
+/// Where a kernel runs.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Place {
+    /// On the GPU, with many threads.
+    Gpu,
+    /// On the GPU, on one thread.
+    Serial,
+    /// As a C function, between GPU command buffers.
+    C,
+}
+
+/// Where each kernel of `p` runs.
+pub fn placement(p: &KernelProgram, layout: &Layout) -> Vec<Place> {
     launches(p, &addresses(p, layout))
         .iter()
-        .map(Option::is_some)
+        .map(|l| match l {
+            Some(Launch::Serial) => Place::Serial,
+            Some(_) => Place::Gpu,
+            None => Place::C,
+        })
         .collect()
 }
 
@@ -70,6 +90,10 @@ enum Launch {
     /// 256. They split the inner iterations of each pass, thread `j`
     /// running iterations `j`, `j + threads`, ... in order.
     Rows { threads: usize },
+    /// One thread per outer iteration, which runs its passes in order.
+    Threads,
+    /// One thread runs the whole kernel.
+    Serial,
 }
 
 impl Launch {
@@ -79,6 +103,8 @@ impl Launch {
         match self {
             Launch::Elementwise => (rows * inner(l, 0)).div_ceil(GROUP),
             Launch::Rows { threads } => rows.div_ceil(GROUP / threads),
+            Launch::Threads => rows.div_ceil(GROUP),
+            Launch::Serial => 1,
         }
         .max(1)
     }
@@ -95,15 +121,15 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 
 /// How `k` runs on the GPU, or `None` if it runs in C.
 ///
-/// Outer iterations must be independent, which a parallel kernel promises
-/// and a kernel with one outer iteration is. Inner iterations of a pass
-/// run on different threads, so each store of a pass must reach a
-/// different element on every iteration, without a runtime index or
-/// accumulation, and a load of memory that the same pass stores must read
-/// the element its own iteration writes. Threads of an outer iteration
-/// wait for each other between passes, so a pass may read anything
-/// earlier passes stored. A runtime index is checked, but a load through
-/// one must not read memory the kernel stores.
+/// Threads may split outer iterations if they are independent, which a
+/// parallel kernel promises and a kernel with one outer iteration is.
+/// They may split the inner iterations of a pass only if each store of the
+/// pass reaches a different element on every iteration, without a runtime
+/// index or accumulation, and a load of memory that the same pass stores
+/// reads the element its own iteration writes. Threads of an outer
+/// iteration wait for each other between passes, so a pass may read
+/// anything earlier passes stored. A runtime index is checked, but a load
+/// through one must not read memory the kernel stores.
 fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel) -> Option<Launch> {
     let KernelBody::Loop(l) = &k.body else {
         return None;
@@ -141,10 +167,14 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel) -> Option<Launch> {
                 })
             })
         });
-    if !ok {
-        return None;
-    }
     let max = u32::MAX as usize;
+    if !ok {
+        return match (l.parallel && rows > 1, rows <= max) {
+            (true, true) => Some(Launch::Threads),
+            (true, false) => None,
+            (false, _) => Some(Launch::Serial),
+        };
+    }
     let widest = (0..l.passes.len()).map(|i| inner(l, i)).max().unwrap_or(1);
     if let [pass] = &l.passes[..]
         && pass.reductions.is_empty()

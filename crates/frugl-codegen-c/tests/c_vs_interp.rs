@@ -10,7 +10,7 @@ mod support;
 use frugl_autodiff::build_template_step;
 use frugl_codegen_c::{Options, emit};
 use frugl_ir::{DType, Graph, Op, text};
-use frugl_sched::{KernelProgram, Layout, schedule};
+use frugl_sched::{KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -356,57 +356,23 @@ fn bad_index_fails_the_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Builds `g` with in-place updates and the planned layout, and as
-/// scheduled with [`Layout::no_reuse`], runs both with the portable GEMM on
-/// the same inputs and requires identical dumps. Every i32 input takes values below `int_bound`.
-fn planned_matches_no_reuse(
+/// Runs both `builds`, programs of `g` with their layouts, with the
+/// portable GEMM on the same inputs and requires identical dumps. Every
+/// i32 input takes values below `int_bound`.
+fn same_dumps(
     name: &str,
     g: &Graph,
     steps: usize,
     int_bound: u64,
     scalars: &[(&str, f64)],
+    builds: [(&str, &KernelProgram, &Layout); 2],
 ) {
-    if !have_cc() {
-        eprintln!("{name}: skipped, no `cc` found");
-        return;
-    }
-    let p = schedule(g).unwrap();
-    let mut in_place = p.clone();
-    let updates = frugl_plan::update_in_place(&mut in_place);
-    assert_eq!(updates.done, updates.total);
-    let planned = frugl_plan::plan(&in_place).layout;
-    frugl_plan::verify(&in_place, &planned).unwrap();
-    let no_reuse = Layout::no_reuse(&p);
-    assert!(planned.transient_bytes < no_reuse.transient_bytes);
-
-    let mut rng = Rng(0x5EED_0000 ^ steps as u64);
-    let mut feed = Vec::new();
-    for _ in 0..steps {
-        for inp in &g.inputs {
-            let vals: Vec<f64> = (0..inp.ty.elems())
-                .map(|_| match inp.ty.dtype {
-                    DType::F32 => rng.uniform(),
-                    DType::I32 => rng.below(int_bound),
-                    DType::Bool => rng.below(2),
-                    d => panic!("unsupported input dtype {d}"),
-                })
-                .collect();
-            push_values(&mut feed, inp.ty.dtype, &vals);
-        }
-        for s in &g.scalars {
-            let v = scalars.iter().find(|(n, _)| *n == s.name).unwrap().1;
-            push_values(&mut feed, DType::F32, &[v]);
-        }
-    }
-    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}-reuse", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let feed_path = dir.join("feed.bin");
-    std::fs::write(&feed_path, &feed).unwrap();
+    std::fs::write(&feed_path, random_feed(g, steps, int_bound, scalars)).unwrap();
     let mut dumps = Vec::new();
-    for (tag, p, layout) in [
-        ("planned", &in_place, &planned),
-        ("no_reuse", &p, &no_reuse),
-    ] {
+    for (tag, p, layout) in builds {
         let n = format!("{name}_{tag}");
         let opts = Options {
             name: n.clone(),
@@ -428,13 +394,74 @@ fn planned_matches_no_reuse(
     }
     assert!(
         dumps[0] == dumps[1],
-        "{name}: planned and no_reuse layouts give different results"
+        "{name}: {} and {} give different results",
+        builds[0].0,
+        builds[1].0
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `steps` driver `--feed` records of random inputs, with every i32 input
+/// below `int_bound`, and the values of `scalars`.
+fn random_feed(g: &Graph, steps: usize, int_bound: u64, scalars: &[(&str, f64)]) -> Vec<u8> {
+    let mut rng = Rng(0x5EED_0000 ^ steps as u64);
+    let mut feed = Vec::new();
+    for _ in 0..steps {
+        for inp in &g.inputs {
+            let vals: Vec<f64> = (0..inp.ty.elems())
+                .map(|_| match inp.ty.dtype {
+                    DType::F32 => rng.uniform(),
+                    DType::I32 => rng.below(int_bound),
+                    DType::Bool => rng.below(2),
+                    d => panic!("unsupported input dtype {d}"),
+                })
+                .collect();
+            push_values(&mut feed, inp.ty.dtype, &vals);
+        }
+        for s in &g.scalars {
+            let v = scalars.iter().find(|(n, _)| *n == s.name).unwrap().1;
+            push_values(&mut feed, DType::F32, &[v]);
+        }
+    }
+    feed
+}
+
+/// Builds `g` with in-place updates and the planned layout, and as
+/// scheduled with [`Layout::no_reuse`], and requires identical dumps.
+fn planned_matches_no_reuse(
+    name: &str,
+    g: &Graph,
+    steps: usize,
+    int_bound: u64,
+    scalars: &[(&str, f64)],
+) {
+    if !have_cc() {
+        eprintln!("{name}: skipped, no `cc` found");
+        return;
+    }
+    let p = schedule(g).unwrap();
+    let mut in_place = p.clone();
+    let updates = frugl_plan::update_in_place(&mut in_place);
+    assert_eq!(updates.done, updates.total);
+    let planned = frugl_plan::plan(&in_place).layout;
+    frugl_plan::verify(&in_place, &planned).unwrap();
+    let no_reuse = Layout::no_reuse(&p);
+    assert!(planned.transient_bytes < no_reuse.transient_bytes);
+    same_dumps(
+        name,
+        g,
+        steps,
+        int_bound,
+        scalars,
+        [
+            ("planned", &in_place, &planned),
+            ("no_reuse", &p, &no_reuse),
+        ],
     );
     eprintln!(
         "{name}: {steps} steps bit-identical, transient {} bytes planned, {} without reuse",
         planned.transient_bytes, no_reuse.transient_bytes
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -446,6 +473,18 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     let split = text::parse(include_str!("graphs/split_momentum.fgir")).unwrap();
     planned_matches_no_reuse("split_plan", &split, 3, 1, &[("lr", 0.1), ("mu", 0.9)]);
 
+    let (tiny, classes) = tiny_step();
+    planned_matches_no_reuse(
+        "tiny_gpt_plan",
+        &tiny,
+        3,
+        classes,
+        &[("lr", 1e-3), ("t", 1.0)],
+    );
+}
+
+/// The training step of examples/tiny and its number of classes.
+fn tiny_step() -> (Graph, u64) {
     let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
     let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
     let classes = step
@@ -457,13 +496,70 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
             _ => None,
         })
         .unwrap();
-    planned_matches_no_reuse(
-        "tiny_gpt_plan",
-        &step.graph,
-        3,
-        classes,
-        &[("lr", 1e-3), ("t", 1.0)],
-    );
+    (step.graph, classes)
+}
+
+/// A pad of the first and last axes. Only a GPU schedule makes the middle
+/// axis, which is copied whole, the outer loop.
+const PAD: &str = "input x: f32[2,3,4]\n\
+     %x = input(x) : f32[2,3,4]\n\
+     %p = pad(%x, start=[1,0,1]) : f32[4,3,6]\n\
+     output p = %p\n";
+
+/// Scheduled for a GPU, the kernels that accumulate into memory give each
+/// element to one outer iteration, and the C step gives the same bits as
+/// when scheduled for a CPU.
+#[test]
+fn gpu_schedule_gives_the_same_bits() {
+    let reduce = text::parse(include_str!("graphs/reduce.fgir")).unwrap();
+    let gather = text::parse(include_str!("graphs/gather.fgir")).unwrap();
+    let pad = text::parse(PAD).unwrap();
+    let (tiny, classes) = tiny_step();
+    let tiny_scalars = [("lr", 1e-3), ("t", 1.0)];
+    for (name, g, steps, int_bound, scalars) in [
+        ("reduce_gpu", reduce, 2, 1, &[][..]),
+        ("gather_gpu", gather, 3, 4, &[("lr", 0.25)]),
+        ("pad_gpu", pad, 1, 1, &[]),
+        ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
+    ] {
+        let program = |target| {
+            let mut p = schedule_for(&g, target).unwrap();
+            frugl_plan::update_in_place(&mut p);
+            let layout = frugl_plan::plan(&p).layout;
+            frugl_plan::verify(&p, &layout).unwrap();
+            (p, layout)
+        };
+        let (cpu, cpu_layout) = program(Target::Cpu);
+        let (gpu, gpu_layout) = program(Target::Gpu);
+        assert!(cpu != gpu, "{name}: the GPU schedule is the CPU one");
+        for k in &gpu.kernels {
+            if let KernelBody::Loop(l) = &k.body {
+                let accumulates = l
+                    .passes
+                    .iter()
+                    .flat_map(|p| &p.stores)
+                    .any(|s| s.accumulate);
+                assert!(
+                    !accumulates || l.parallel && !l.outer.is_empty(),
+                    "{name}: {} accumulates on one thread",
+                    k.label
+                );
+            }
+        }
+        if !have_cc() {
+            eprintln!("{name}: skipped, no `cc` found");
+            continue;
+        }
+        same_dumps(
+            name,
+            &g,
+            steps,
+            int_bound,
+            scalars,
+            [("cpu", &cpu, &cpu_layout), ("gpu", &gpu, &gpu_layout)],
+        );
+        eprintln!("{name}: {steps} steps bit-identical scheduled for a CPU and a GPU");
+    }
 }
 
 /// A GPT step large enough for the thread pool, which also splits single
