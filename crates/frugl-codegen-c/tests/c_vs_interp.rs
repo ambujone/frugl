@@ -307,8 +307,30 @@ fn slice_pad_permute_reshape() {
     });
 }
 
+/// Runs a step of `badidx` with an out-of-range index and exits with 0 if
+/// it failed and left the table as it was, as the interpreter does.
+const BAD_STEP: &str = r#"#include "badidx.h"
+#include <stdlib.h>
+
+int main(void)
+{
+    static float before[20], src[24];
+    int32_t idx[6] = {0, 1, 2, 3, 4, 5}, idx1[3] = {0, 1, 2};
+    const void *inputs[] = {idx, idx1, src};
+    float lr = 0.1f;
+    int i;
+    badidx_model *m = badidx_create(malloc(badidx_arena_bytes()), 0);
+    for (i = 0; i < 24; i++)
+        src[i] = 1.0f;
+    memcpy(before, badidx_persistent_data(m, 0), sizeof before);
+    badidx_step_v(m, inputs, &lr);
+    return badidx_error(m) != FRUGL_ERR_INDEX ||
+           memcmp(before, badidx_persistent_data(m, 0), sizeof before) != 0;
+}
+"#;
+
 /// An out-of-range gather index fails the step instead of reading outside
-/// the table.
+/// the table, and the step stops before it updates the table.
 #[test]
 fn bad_index_fails_the_step() {
     if !have_cc() {
@@ -353,6 +375,19 @@ fn bad_index_fails_the_step() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
+    std::fs::write(dir.join("bad_step.c"), BAD_STEP).unwrap();
+    run(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
+        .args([
+            "badidx.c",
+            "bad_step.c",
+            "-o",
+            "bad_step",
+            "-lm",
+            "-pthread",
+        ]));
+    run(&mut Command::new(dir.join("bad_step")));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
