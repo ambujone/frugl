@@ -16,8 +16,12 @@
 //! ```text
 //! FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test llmc -- --ignored --nocapture
 //! ```
+//!
+//! With `FRUGL_LLMC_BACKEND=metal` the compiled steps run on the GPU
+//! instead of in C.
 
-use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer, default_cache};
+use frugl_sched::Target;
+use frugl_train::{Batch, COptions, Compiled, RunOptions, Saved, Trainer, default_cache};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -37,6 +41,15 @@ const LOSSES: [f64; 10] = [
     0.37651097774505615,
 ];
 
+/// True if the compiled steps run on the GPU.
+fn metal() -> bool {
+    match std::env::var("FRUGL_LLMC_BACKEND").as_deref() {
+        Ok("metal") => true,
+        Ok("c") | Err(_) => false,
+        Ok(b) => panic!("FRUGL_LLMC_BACKEND must be c or metal, not `{b}`"),
+    }
+}
+
 fn llmc_dir() -> PathBuf {
     let dir = std::env::var_os("FRUGL_LLMC_DIR").expect(
         "set FRUGL_LLMC_DIR to a directory with gpt2_124M.bin and gpt2_124M_debug_state.bin",
@@ -53,7 +66,8 @@ fn trainer(adamw: &str, dir: &Path) -> Trainer {
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "gpt2.frugl", &src)));
     let mut t = Trainer::new(&m, dir, None).unwrap();
-    t.fit(None).unwrap();
+    let target = if metal() { Target::Gpu } else { Target::Cpu };
+    t.fit_for(None, target).unwrap();
     t
 }
 
@@ -169,7 +183,15 @@ fn gpt2_124m_matches_llmc() {
         portable_gemm: false,
         cache: default_cache(),
     };
-    let c = tr.build_c(&opts).unwrap();
+    let build = |t: &Trainer| -> Compiled {
+        if metal() {
+            t.build_metal(&opts).unwrap()
+        } else {
+            t.build_c(&opts).unwrap()
+        }
+    };
+    let backend = if metal() { "Metal" } else { "C backend" };
+    let c = build(&tr);
     let start = RunOptions {
         from: Some(&params),
         batch: Some(&state.batch),
@@ -181,7 +203,7 @@ fn gpt2_124m_matches_llmc() {
     let (c_loss, c_logits) = tr.forward_c(&c, &env, &state.batch).unwrap();
     let width = c_logits.len() / (b * t);
     let d = max_diff(&state.logits, &c_logits, v, width);
-    println!("logits, C backend: max abs diff {d:.3e}");
+    println!("logits, {backend}: max abs diff {d:.3e}");
     ok &= d < 1e-2;
     let (i_loss, i_logits) = tr.forward(&env, &state.batch).unwrap();
     let d = max_diff(&state.logits, &i_logits, v, width);
@@ -189,7 +211,7 @@ fn gpt2_124m_matches_llmc() {
     ok &= d < 1e-2;
     drop((env, c_logits, i_logits));
     let want = state.loss as f64;
-    for (what, loss) in [("C backend", c_loss), ("interpreter", i_loss)] {
+    for (what, loss) in [(backend, c_loss), ("interpreter", i_loss)] {
         let d = (loss - want).abs();
         println!("loss, {what}: {loss:.6}, PyTorch {want:.6}, diff {d:.2e}");
         ok &= d < 1e-2;
@@ -204,7 +226,7 @@ fn gpt2_124m_matches_llmc() {
     }
     drop((run, c));
 
-    let c = grads_tr.build_c(&opts).unwrap();
+    let c = build(&grads_tr);
     let one = RunOptions { steps: 1, ..start };
     let run = grads_tr.run_c(&c, &one, |_| {}).unwrap();
     drop(c);
