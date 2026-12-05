@@ -41,7 +41,7 @@ fn dtype_enum(d: DType) -> &'static str {
 }
 
 /// Text safe to put inside a C comment or string literal.
-fn comment_safe(s: &str) -> String {
+pub(crate) fn comment_safe(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_graphic() && c != '\\' && c != '"' || c == ' ' {
@@ -462,17 +462,14 @@ impl<'a> Model<'a> {
     fn loop_nest(&self, w: &mut String, l: &LoopNest, rows: bool) {
         // One pointer per buffer, writable if any store targets it.
         let mut bufs: BTreeMap<BufferId, bool> = BTreeMap::new();
-        let mut indexed = false;
         for pass in &l.passes {
             for (_, inst) in &pass.insts {
                 if let Inst::Load(a) = inst {
                     bufs.entry(a.buf).or_insert(false);
-                    indexed |= a.index.is_some();
                 }
             }
             for st in &pass.stores {
                 bufs.insert(st.access.buf, true);
-                indexed |= st.access.index.is_some();
             }
         }
         // A kernel may write a buffer over the memory of one it reads, so
@@ -496,7 +493,7 @@ impl<'a> Model<'a> {
             )
             .unwrap();
         }
-        match (rows, indexed) {
+        match (rows, indexed(l)) {
             (false, true) => writeln!(w, "    int *status = (int *)A_;").unwrap(),
             (true, false) => writeln!(w, "    (void)status;").unwrap(),
             _ => {}
@@ -791,6 +788,10 @@ impl<'a> Model<'a> {
                 i = end;
             } else {
                 writeln!(w, "    k{i}(A_);").unwrap();
+                // Stop before any later kernel writes params or state.
+                if matches!(&self.p.kernels[i].body, KernelBody::Loop(l) if indexed(l)) {
+                    writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
+                }
                 i += 1;
             }
         }
@@ -859,6 +860,17 @@ impl<'a> Model<'a> {
 /// The number of rows of `k` to split over the thread pool, if it has enough
 /// work: the first outer iterations of a loop kernel whose outer iterations
 /// are independent, or the batches of a GEMM.
+/// True if loop nest `l` loads or stores at a runtime index, which it
+/// checks and reports in the step status.
+fn indexed(l: &LoopNest) -> bool {
+    l.passes.iter().any(|p| {
+        p.insts
+            .iter()
+            .any(|(_, i)| matches!(i, Inst::Load(a) if a.index.is_some()))
+            || p.stores.iter().any(|st| st.access.index.is_some())
+    })
+}
+
 fn parallel_rows(k: &Kernel) -> Option<usize> {
     match &k.body {
         KernelBody::Loop(l) => {

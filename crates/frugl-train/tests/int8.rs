@@ -2,9 +2,13 @@
 //! same bits in the interpreter and in C with the portable GEMM, resumes
 //! from a checkpoint exactly, and still trains about as well as in f32.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Checkpoint, Log, Run, RunOptions, Trainer};
+use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -54,13 +58,6 @@ fn native(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<f32>) {
     let mut logs = Vec::new();
     let run = t.run_c(&c, o, |l| logs.push(l.clone())).unwrap();
     (logs, run)
-}
-
-fn have_cc() -> bool {
-    std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 #[test]

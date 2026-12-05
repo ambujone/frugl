@@ -2,7 +2,8 @@
 //! the others in C, runs them for several steps and compares every output and
 //! persistent tensor with the f32 interpreter, relative to each tensor's
 //! largest value. Each build runs twice and must give the same bits both
-//! times. Tests pass with a note when there is no `cc` or no Metal device.
+//! times. Tests pass with a note when there is no `cc` or no Metal device,
+//! unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
 #[path = "../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
@@ -26,20 +27,6 @@ const TOL: f64 = 1e-6;
 
 /// Builds and runs one at a time, to keep the machine's load low.
 static BUILD: Mutex<()> = Mutex::new(());
-
-#[cfg(target_os = "macos")]
-fn have_metal() -> bool {
-    #[link(name = "Metal", kind = "framework")]
-    unsafe extern "C" {
-        fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
-    }
-    !unsafe { MTLCreateSystemDefaultDevice() }.is_null()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn have_metal() -> bool {
-    false
-}
 
 /// A new directory for the files of `name`.
 fn scratch(name: &str) -> PathBuf {
@@ -123,6 +110,7 @@ fn check_for(case: Case, target: Target) -> Counts {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let src = emit(&p, &layout, &opts).unwrap();
     let place = placement(&p, &layout);
@@ -302,6 +290,7 @@ fn bad_index_fails_the_step() {
         let opts = Options {
             name: n.into(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         let src = emit(&p, &layout, &opts).unwrap();
         let dir = std::env::temp_dir().join(format!("frugl-mtl-{}-{n}", std::process::id()));
@@ -467,6 +456,7 @@ fn planned_matches_no_reuse(
         let opts = Options {
             name: n.clone(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         build(&dir, &n, &emit(p, layout, &opts).unwrap().files);
@@ -538,6 +528,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let got = {
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
@@ -781,6 +772,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         let opts = Options {
             name: n.clone(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;

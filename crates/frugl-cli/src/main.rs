@@ -1,4 +1,5 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_codegen_c::DriverScalar;
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
@@ -29,16 +30,17 @@ usage:
                                sizes and what is live at the peak, and fit
                                the program's budget, or SIZE, by
                                recomputing values in the backward pass
-  frugl build FILE.fgir -o DIR [--name NAME] [--emit-main] [--no-reuse]
-                     [--budget SIZE]
-                               compile the step to C99 in DIR: NAME.c, NAME.h
-                               and frugl_rt.h, plus NAME_main.c with
-                               --emit-main (NAME defaults to the file stem),
-                               with planned memory and in-place updates
-                               unless --no-reuse, within SIZE if given
+  frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
+                [--budget SIZE]
+                               compile a step graph, or a program's training
+                               step, to C99 in DIR: NAME.c, NAME.h and
+                               frugl_rt.h, plus NAME_main.c with --emit-main
+                               (NAME defaults to the file stem), with planned
+                               memory and in-place updates unless --no-reuse,
+                               within SIZE, or the program's budget, if given
   frugl train FILE.frugl [options]
-                               train a program on its data in the
-                               interpreter or with the generated C step,
+                               train a program on its data with the
+                               generated C step, or in the interpreter,
                                print the loss and a sample
   frugl sample FILE.frugl --load FILE [options]
                                generate text with a trained checkpoint
@@ -56,17 +58,19 @@ options for train:
                                (default: 0)
   --data FILE                  train on this file instead of the first data
                                source: .txt text or .bin llm.c tokens
-  --f32                        evaluate in f32 (default: f64)
-  --backend interp|c|metal     run the step in the interpreter (default),
-                               compile it to C with `cc` and run that (f32),
-                               or with metal also run its kernels on the
-                               GPU (f32, macOS only). Compiled steps are
-                               kept in ~/.cache/frugl
+  --backend c|interp|metal     compile the step to C with `cc` and run
+                               that in f32 (default), run it in the
+                               interpreter (default without `cc`, or with
+                               --f32 or --f64), or with metal also run its
+                               kernels on the GPU (f32, macOS only).
+                               Compiled steps are kept in ~/.cache/frugl
+  --f32, --f64                 evaluate in the interpreter in f32 or f64
+                               (default: f64)
   --portable-gemm              with --backend c or metal, use the portable
                                GEMM instead of Accelerate on macOS, and
                                with metal the GPU's reference GEMM instead
                                of the tiled one
-  --threads N                  with --backend c, threads for large kernels
+  --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)
   --warmup N                   also report the time of the steps after the
@@ -99,7 +103,8 @@ options for sample:
                                as for train
   --seed N                     seed for the draws (default: 0)
   --backend c|interp|metal     run the forward model in C (default), in
-                               the interpreter or on the GPU, all in f32
+                               the interpreter (default without `cc`) or
+                               on the GPU, all in f32
   --portable-gemm, --threads N as for train
 ";
 
@@ -148,6 +153,19 @@ fn run(args: &[String]) -> Result<(), String> {
             return Ok(compile()?.graph);
         }
         text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
+    };
+    // The training step of a program, its train block and its optimizer.
+    let train_step = || -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
+        let m = compile()?;
+        let t = m
+            .train
+            .ok_or_else(|| format!("`{path}` has no train block"))?;
+        let s = m
+            .step
+            .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
+        let step =
+            build_template_step(&m.graph, "loss", &s.graph).map_err(|e| format!("{path}: {e}"))?;
+        Ok((step.graph, t, s))
     };
     match cmd {
         "check" if frugl => {
@@ -272,18 +290,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
             }
             let (g, own, allow) = if frugl {
-                let m = compile()?;
-                if m.train.is_none() {
-                    return Err(format!("`{path}` has no train block to plan"));
-                }
-                let s = m
-                    .step
-                    .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-                let step = build_template_step(&m.graph, "loss", &s.graph)
-                    .map_err(|e| format!("{path}: {e}"))?;
+                let (g, t, s) = train_step()?;
                 println!("{path}: training step with {}", s.optimizer);
-                let t = m.train.unwrap();
-                (step.graph, t.budget, t.allow)
+                (g, t.budget, t.allow)
             } else {
                 (load()?, None, Vec::new())
             };
@@ -312,7 +321,19 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        "build" => build(path, &load()?, &args[2..]),
+        "build" if frugl => {
+            let (g, t, s) = train_step()?;
+            // The driver counts the steps in the optimizer's step number and
+            // gives the other scalars the train block's values.
+            let step = (s.graph.scalars[0].name.clone(), DriverScalar::Step);
+            let values = s
+                .values
+                .iter()
+                .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
+            let scalars = std::iter::once(step).chain(values).collect();
+            build(path, &g, t.budget, &t.allow, scalars, &args[2..])
+        }
+        "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
         "train" if frugl => train(path, &compile()?, &args[2..]),
         "sample" if frugl => sample(path, &compile()?, &args[2..]),
         _ => {
@@ -322,7 +343,16 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
+/// Compiles step `g` to C. `budget` and `allow` are the program's, which
+/// `--budget` overrides, and `scalars` the driver's scalar values.
+fn build(
+    path: &str,
+    g: &Graph,
+    budget: Option<u64>,
+    allow: &[(frugl_ir::DType, String)],
+    scalars: Vec<(String, DriverScalar)>,
+    args: &[String],
+) -> Result<(), String> {
     let stem = std::path::Path::new(path)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -330,13 +360,14 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
     let mut opts = frugl_codegen_c::Options {
         name: frugl_codegen_c::c_ident(stem),
         emit_main: false,
+        driver_scalars: scalars,
     };
-    let (mut out, mut no_reuse, mut budget) = (None, false, None);
+    let (mut out, mut no_reuse, mut given) = (None, false, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
-            "--budget" => budget = parse_budget(rest.next())?,
+            "--budget" => given = Some(parse_budget(rest.next())?),
             "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
             "--emit-main" => opts.emit_main = true,
             "--no-reuse" => no_reuse = true,
@@ -344,7 +375,7 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         }
     }
     let out = out.ok_or("build needs -o DIR")?;
-    if no_reuse && budget.is_some() {
+    if no_reuse && given.flatten().is_some() {
         return Err("--no-reuse and --budget do not go together".into());
     }
     let (prog, layout) = if no_reuse {
@@ -352,10 +383,13 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
         let layout = frugl_sched::Layout::no_reuse(&prog);
         (prog, layout)
     } else {
-        let fit = noting_slow_plan(budget, || {
-            frugl_plan::fit(g, budget, frugl_plan::Allow::default())
-        })
-        .map_err(|e| format!("{path}: {e}"))?;
+        let budget = given.unwrap_or(budget);
+        let (allow, notes) = frugl_plan::Allow::of(allow);
+        for n in notes {
+            println!("{n}");
+        }
+        let fit = noting_slow_plan(budget, || frugl_plan::fit(g, budget, allow))
+            .map_err(|e| format!("{path}: {e}"))?;
         if let Some(d) = fit.describe() {
             println!("{d}");
         }
@@ -389,7 +423,8 @@ fn build(path: &str, g: &Graph, args: &[String]) -> Result<(), String> {
 struct Common<'a> {
     seed: u64,
     data: Option<&'a Path>,
-    backend: Backend,
+    /// `None` until `--backend` or [`Common::pick_backend`] chooses.
+    backend: Option<Backend>,
     portable: bool,
     threads: Option<u64>,
     load: Option<&'a Path>,
@@ -403,7 +438,7 @@ impl<'a> Common<'a> {
         Common {
             seed: 0,
             data: None,
-            backend: Backend::Interp,
+            backend: None,
             portable: false,
             threads: None,
             load: None,
@@ -434,9 +469,9 @@ impl<'a> Common<'a> {
             }
             "--backend" => {
                 self.backend = match rest.next().map(String::as_str) {
-                    Some("interp") => Backend::Interp,
-                    Some("c") => Backend::C,
-                    Some("metal") => Backend::Metal,
+                    Some("interp") => Some(Backend::Interp),
+                    Some("c") => Some(Backend::C),
+                    Some("metal") => Some(Backend::Metal),
                     _ => return Err("--backend needs interp, c or metal".into()),
                 }
             }
@@ -450,15 +485,30 @@ impl<'a> Common<'a> {
         Ok(true)
     }
 
+    /// Chooses the C backend if `--backend` did not, unless `interp` asks
+    /// for the interpreter. Without `cc` it falls back to the interpreter
+    /// with a note.
+    fn pick_backend(&mut self, interp: bool) {
+        if self.backend.is_none() {
+            let cc = !interp && have_cc();
+            if !interp && !cc {
+                eprintln!(
+                    "note: no C compiler (`cc`) found, so this runs in the slower interpreter"
+                );
+            }
+            self.backend = Some(if cc { Backend::C } else { Backend::Interp });
+        }
+    }
+
     fn trainer(&self, path: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
-        if self.portable && self.backend == Backend::Interp {
+        if self.portable && self.backend == Some(Backend::Interp) {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
-        if self.backend == Backend::Metal {
+        if self.backend == Some(Backend::Metal) {
             frugl_train::check_metal().map_err(|e| format!("--backend metal: {e}"))?;
         }
         if let Some(n) = self.threads {
-            if self.backend != Backend::C {
+            if self.backend != Some(Backend::C) {
                 return Err("--threads needs --backend c".into());
             }
             // The generated C reads FRUGL_THREADS when it starts its threads.
@@ -487,7 +537,7 @@ impl<'a> Common<'a> {
     fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
         let opts = self.c_options();
         match self.backend {
-            Backend::Metal => t.build_metal(&opts),
+            Some(Backend::Metal) => t.build_metal(&opts),
             _ => t.build_c(&opts),
         }
     }
@@ -521,6 +571,13 @@ fn program_dir(path: &str) -> &Path {
     Path::new(path).parent().unwrap_or(Path::new("."))
 }
 
+fn have_cc() -> bool {
+    std::process::Command::new("cc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
     let v = v.ok_or_else(|| format!("{name} needs a value"))?;
     v.parse().map_err(|_| format!("bad {name} `{v}`"))
@@ -549,9 +606,10 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unknown option `{a}`")),
         }
     }
-    if o.backend != Backend::Interp && f64 {
+    if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
         return Err("the C and Metal backends compute in f32, --f64 is for the interpreter".into());
     }
+    o.pick_backend(f32 || f64);
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let mut t = o.trainer(path, m)?;
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
@@ -586,7 +644,7 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         }
         _ => None,
     };
-    let engine = if o.backend != Backend::Interp {
+    let engine = if o.backend != Some(Backend::Interp) {
         Engine::Native(&o)
     } else if f32 {
         Engine::F32
@@ -643,7 +701,7 @@ fn train_with(
             let start = Instant::now();
             let c = o.build(t)?;
             let how = if c.cached { "loaded" } else { "compiled" };
-            let what = if o.backend == Backend::Metal {
+            let what = if o.backend == Some(Backend::Metal) {
                 "Metal"
             } else {
                 "C"
@@ -723,7 +781,6 @@ fn train_with(
 
 fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
-    o.backend = Backend::C;
     let mut tokens = 200;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -736,11 +793,12 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
         }
     }
     let ck = o.checkpoint()?.ok_or("sample needs --load FILE")?;
+    o.pick_backend(false);
     let t = o.trainer(path, m)?;
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
     let env = t.restore::<f32>(&ck)?;
-    let text = if o.backend != Backend::Interp {
+    let text = if o.backend != Some(Backend::Interp) {
         t.sample_c(&o.build(&t)?, &env, &s)?
     } else {
         t.sample(&env, &s)?

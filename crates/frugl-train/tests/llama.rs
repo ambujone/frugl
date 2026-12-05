@@ -1,8 +1,12 @@
 //! The Llama example at toy size, trained on the tiny example's nursery
 //! rhymes.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_train::{COptions, RunOptions, Sampling, Trainer};
 use std::path::Path;
+use tools::have_cc;
 
 const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
 
@@ -35,13 +39,6 @@ fn small() -> Trainer {
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "llama.frugl", &src)));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     Trainer::new(&m, &dir, None).unwrap()
-}
-
-fn have_cc() -> bool {
-    std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 /// With seed 0 the loss ends 0.60 below a uniform guess, ln(30), for

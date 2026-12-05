@@ -1,7 +1,11 @@
 //! Training on token files in llm.c's format, written by the tests.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
 use std::path::{Path, PathBuf};
+use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -155,11 +159,7 @@ fn samples_token_models_with_a_tokenizer() {
 /// does on token files.
 #[test]
 fn c_step_matches_the_interpreter_on_token_files() {
-    let have_cc = std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !have_cc {
+    if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }

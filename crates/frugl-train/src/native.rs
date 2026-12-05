@@ -126,6 +126,7 @@ impl Trainer {
             let opts = Options {
                 name: name.to_string(),
                 emit_main: false,
+                driver_scalars: Vec::new(),
             };
             let src = if metal {
                 frugl_codegen_gpu::emit_with(p, &plan.layout, &opts, gemm)

@@ -1,10 +1,27 @@
 # frugl
 
-frugl is a small language and compiler for training tiny GPT models on a CPU.
+frugl is a small language and compiler for training GPT models on a CPU.
 You write the model, the loss and the optimizer in about 80 lines. The
-compiler derives the backward pass, plans every byte of memory the training
-step needs and emits one C99 source file. It is about 17,000 lines of Rust
-with no third-party crates.
+compiler derives the backward pass and plans every buffer of the training
+step ahead of time. Give it a memory budget and it recomputes activations
+to fit, or tells you exactly why the step does not fit and what would make
+it fit. Then it emits C99. It is about 18,000 lines of Rust with no
+third-party crates, and runs on macOS and Linux.
+
+Here it plans one GPT-2 124M training step for a 1.5 GiB budget, without
+running anything:
+
+```
+$ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
+error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.68 GiB, over by 184.01 MiB
+  recomputing cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
+  persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
+  transient planned  295.50 MiB
+  peak live          295.50 MiB  at k1701 (scatter_add f32[50304,768], bwd/forward)
+  ...
+  with `allow store bf16 for activations` the smallest plan is 1.68 GiB, still over by 184.01 MiB
+  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
+```
 
 <img src="assets/frugl-tinystories.svg" width="860" alt="frugl training a 7.6M-parameter GPT on TinyStories: the loss falls from 10.85 to 2.10 over 12,000 steps and the model writes a short story. Real log of an 85-minute run, sped up.">
 
@@ -16,13 +33,25 @@ with it:
 
 ```
 cargo build --release
-./target/release/frugl train examples/tiny/tiny.frugl --backend c --save tiny.bin
+./target/release/frugl train examples/tiny/tiny.frugl --save tiny.bin
 ./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
 You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
 with nothing to install. The page runs frugl's interpreter compiled to
 WebAssembly.
+
+## Why frugl
+
+nanoGPT and llm.c are hand-written trainers for one model. PyTorch, MLX and
+tinygrad are frameworks that run on GPUs and are much faster on big models.
+frugl is a compiler for the training step itself. The whole step is known
+before it runs, so the compiler can plan its memory, check the plan and
+reject a program that will not fit before any data is loaded. Every stage
+prints its output (`frugl lower`, `grad`, `plan` and `build`), so you can
+follow a program from source to the generated C.
+[How it works](docs/how-it-works.md) follows one line of the tiny model
+through every stage.
 
 ## TinyStories
 
@@ -62,17 +91,19 @@ run peaked at 3.5 GB.
 ## Against PyTorch
 
 On an Apple M4 with one thread, the tiny example trains about 2x faster
-than PyTorch and uses 21 MB of memory instead of about 315 MB:
+than PyTorch and uses 21 MB of memory instead of about 330 MB:
 
 | Model | frugl, C backend | PyTorch 2.15 |
 |---|---|---|
-| tiny GPT, 27k params, batch 8x16 | 0.46 ms/step, 21 MB | 0.93 ms/step, 315 MB |
-| GPT, 3.2M params, batch 16x64 | 59 ms/step, 324 MB | 57 ms/step, 445 MB |
+| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 21 MB | 0.94 ms/step, 332 MB |
+| GPT, 3.2M params, batch 16x64 | 61 ms/step, 282 MB | 58 ms/step, 451 MB |
 
 At 27k params most of PyTorch's memory is its own runtime, not the model.
-At 3.2M params PyTorch is about 3% faster on one thread, and the two tie
-with 4 threads each, at about 40 ms/step. frugl runs large kernels on a
-thread pool, with the same bits for any thread count.
+At 3.2M params PyTorch is about 5% faster on one thread. With 4 threads
+each, frugl is about 5% faster: 38 against 40 ms/step. frugl runs large kernels on a
+thread pool. With the portable GEMM the results are the same bits for any
+thread count. Accelerate's GEMM, the default on macOS, does not promise
+that.
 
 Both use one thread, float32 and the same data, with the median of 3 runs
 after 10 warmup steps. Memory is the max RSS (resident set size: the most
@@ -122,6 +153,18 @@ of the smallest plan it found. [docs/memory-planning.md](docs/memory-planning.md
 explains how the planner works, with more examples and what int8 state does
 to training.
 
+## How it is checked
+
+- Each op's backward rule is checked against central differences.
+- The generated C matches the interpreter bit for bit on every test graph,
+  with the portable GEMM. Functions such as `expf` come from the system's C
+  library, so the bits can differ between machines.
+- Plans that reuse memory or recompute activations give the same bits as a
+  plan with no reuse.
+- Loaded with the GPT-2 124M weights, frugl matches llm.c's reference
+  check (see [Checked against llm.c](#checked-against-llmc)).
+- CI runs the tests on macOS and Linux.
+
 ## Status
 
 Pre-alpha. The language front end, the intermediate representation, a
@@ -130,8 +173,9 @@ planner exist today. The C backend fuses single-use elementwise ops into the
 op that reads them and updates params and optimizer state in place. The
 planner reuses memory, recomputes activations and, where a program allows
 it, stores activations in bf16 or f16 and optimizer state in int8 to fit
-a budget. `frugl train` runs in the interpreter or, with `--backend c`,
-through the generated C.
+a budget. `frugl train` runs the generated C by default, the interpreter
+with `--backend interp` and, on Apple silicon, the GPU with
+`--backend metal`.
 
 What works:
 
@@ -194,9 +238,9 @@ What works:
 
 ## Quickstart
 
-Requires Rust 1.88 or newer. `frugl build` output and
-`frugl train --backend c` also need a C99 compiler. There are no other
-dependencies.
+Requires Rust 1.88 or newer. `frugl build` output and the default
+`frugl train` also need a C99 compiler. Without one, `train` and `sample`
+run in the slower interpreter. There are no other dependencies.
 
 ```
 cargo build --release
@@ -207,8 +251,9 @@ cargo build --release
 ./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl
 ./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
-./target/release/frugl train examples/tiny/tiny.frugl
-./target/release/frugl train examples/tiny/tiny.frugl --backend c --save tiny.bin
+./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
+./target/release/frugl train examples/tiny/tiny.frugl --save tiny.bin
+./target/release/frugl train examples/tiny/tiny.frugl --backend interp
 ./target/release/frugl train examples/tiny/tiny.frugl --backend metal
 ./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 cargo test --release
@@ -299,7 +344,9 @@ gives the same model as training 400. That holds with int8 optimizer
 state too. The format is a short text header
 with the step, the vocabulary and each tensor's name and shape, then the
 values as little-endian f32. It is documented in
-`crates/frugl-train/src/checkpoint.rs`.
+`crates/frugl-train/src/checkpoint.rs`. A C program from `frugl build
+--emit-main` saves and loads its own raw format instead, and each side
+says so when given the other's file.
 
 `sample` generates text with a checkpoint. It runs the forward model in C
 by default or in the interpreter with `--backend interp`. `--tokens`,
@@ -497,6 +544,9 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
    numbers (done).
 6. The memory planner: liveness, buffer packing, in-place updates,
    recomputation and lower-precision storage under a byte budget (done).
+7. A Metal GPU backend for Apple silicon (in progress), then training
+   GPT-2 124M on the GPU.
+8. A CUDA backend.
 
 ## License
 

@@ -2,38 +2,30 @@
 //! interpreter's and the C step's, two runs give the same bits, resuming
 //! continues a run exactly, and steps that recompute, store activations in
 //! bf16 or f16 or store optimizer state in int8 train as they do in C. Tests
-//! pass with a note when there is no `cc` or no Metal device.
+//! pass with a note when there is no `cc` or no Metal device, unless
+//! `FRUGL_REQUIRE_TOOLS=1` is set.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
 
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
+use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const GPT_3M: &str = include_str!("../../../bench/gpt_3m.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
-fn have_cc() -> bool {
-    std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
 /// True if the tests can build and run Metal steps, or else says why not.
 fn can_run() -> bool {
-    match (have_cc(), frugl_train::check_metal()) {
-        (true, Ok(())) => true,
-        (false, _) => {
-            eprintln!("skipped, no `cc` found");
-            false
-        }
-        (_, Err(e)) => {
-            eprintln!("skipped: {e}");
-            false
-        }
+    if have_cc() && have_metal() {
+        return true;
     }
+    eprintln!("skipped, needs `cc` and a Metal device");
+    false
 }
 
 /// A program trained on the nursery rhymes, with the given storage `allow`.

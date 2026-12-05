@@ -1,9 +1,13 @@
 //! A step that recomputes forward values to fit a budget trains exactly
 //! like the step that keeps them, in the interpreter and in C.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_interp::Float;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
+use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
@@ -67,13 +71,6 @@ fn native(t: &Trainer, steps: u64, portable_gemm: bool) -> (Vec<Log>, Run<f32>) 
         .run_c(&c, &RunOptions::new(steps, 1), |l| logs.push(l.clone()))
         .unwrap();
     (logs, run)
-}
-
-fn have_cc() -> bool {
-    std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! state, including their initial values) with the f32 interpreter. Each
 //! graph is built with in-place updates, the planned memory layout and both GEMM
 //! implementations where both exist. Tests pass with a note when no `cc` is
-//! found.
+//! found, unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
 mod support;
 
@@ -121,6 +121,7 @@ fn check(case: Case) {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let src = emit(&p, &layout, &opts).unwrap();
 
@@ -307,8 +308,30 @@ fn slice_pad_permute_reshape() {
     });
 }
 
+/// Runs a step of `badidx` with an out-of-range index and exits with 0 if
+/// it failed and left the table as it was, as the interpreter does.
+const BAD_STEP: &str = r#"#include "badidx.h"
+#include <stdlib.h>
+
+int main(void)
+{
+    static float before[20], src[24];
+    int32_t idx[6] = {0, 1, 2, 3, 4, 5}, idx1[3] = {0, 1, 2};
+    const void *inputs[] = {idx, idx1, src};
+    float lr = 0.1f;
+    int i;
+    badidx_model *m = badidx_create(malloc(badidx_arena_bytes()), 0);
+    for (i = 0; i < 24; i++)
+        src[i] = 1.0f;
+    memcpy(before, badidx_persistent_data(m, 0), sizeof before);
+    badidx_step_v(m, inputs, &lr);
+    return badidx_error(m) != FRUGL_ERR_INDEX ||
+           memcmp(before, badidx_persistent_data(m, 0), sizeof before) != 0;
+}
+"#;
+
 /// An out-of-range gather index fails the step instead of reading outside
-/// the table.
+/// the table, and the step stops before it updates the table.
 #[test]
 fn bad_index_fails_the_step() {
     if !have_cc() {
@@ -320,6 +343,7 @@ fn bad_index_fails_the_step() {
     let opts = Options {
         name: "badidx".into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-badidx", std::process::id()));
@@ -353,6 +377,19 @@ fn bad_index_fails_the_step() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
+    std::fs::write(dir.join("bad_step.c"), BAD_STEP).unwrap();
+    run(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
+        .args([
+            "badidx.c",
+            "bad_step.c",
+            "-o",
+            "bad_step",
+            "-lm",
+            "-pthread",
+        ]));
+    run(&mut Command::new(dir.join("bad_step")));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -377,6 +414,7 @@ fn same_dumps(
         let opts = Options {
             name: n.clone(),
             emit_main: true,
+            driver_scalars: Vec::new(),
         };
         for (file, text) in &emit(p, layout, &opts).unwrap().files {
             std::fs::write(dir.join(file), text).unwrap();
@@ -549,6 +587,7 @@ fn thread_count_does_not_change_results() {
     let opts = Options {
         name: "threads".into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
@@ -663,6 +702,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     let opts = Options {
         name: case.name.into(),
         emit_main: true,
+        driver_scalars: Vec::new(),
     };
     let layout = frugl_plan::plan(&p).layout;
     let files = emit(&p, &layout, &opts).unwrap().files;

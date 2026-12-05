@@ -1,7 +1,11 @@
 //! Training the tiny example on its nursery rhymes.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Trainer};
 use std::path::{Path, PathBuf};
+use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -101,13 +105,6 @@ fn too_many_characters_are_rejected() {
         e,
         "the data has 65537 distinct characters, frugl supports at most 65536"
     );
-}
-
-fn have_cc() -> bool {
-    std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success())
 }
 
 /// With the portable GEMM the C step computes exactly what the f32

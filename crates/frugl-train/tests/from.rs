@@ -1,8 +1,12 @@
 //! Starting a run from the params of a `model ... from "file"` clause: a
 //! frugl checkpoint or an llm.c GPT-2 model file.
 
-use frugl_train::{COptions, RunOptions, Saved, Trainer, batch};
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_train::{COptions, Checkpoint, RunOptions, Saved, Trainer, batch};
 use std::path::{Path, PathBuf};
+use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -146,6 +150,11 @@ fn bad_model_files_are_rejected() {
             "{e}"
         );
     }
+    std::fs::write(&path, b"FRUGLP01\0\0\0\0\0\0\0\0").unwrap();
+    let e = t.load_from(&path).unwrap_err();
+    assert!(e.contains("saved by a generated C program"), "{e}");
+    let e = Checkpoint::read(&path).unwrap_err();
+    assert!(e.contains("saved by a generated C program"), "{e}");
 
     write_llmc(&path, 3, DIMS, &p);
     let text = trainer(&dir, true);
@@ -198,11 +207,7 @@ fn runs_start_from_loaded_params() {
     let falls = interp.losses.windows(2).all(|w| w[1] < w[0]);
     assert!(falls, "{:?}", interp.losses);
 
-    let have_cc = std::process::Command::new("cc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !have_cc {
+    if !have_cc() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
