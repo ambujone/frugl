@@ -419,3 +419,60 @@ fn export_writes_params_that_sample_reads() {
     assert!(e.contains("has params but no optimizer state"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `sample` says when a model has no KV cache and still samples with the
+/// whole forward model.
+#[test]
+fn sample_notes_a_model_without_a_cache() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-nocache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
+    }
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    let mask = "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)";
+    assert!(src.contains(mask));
+    let programs = [
+        ("masked.frugl", src.clone()),
+        (
+            "unmasked.frugl",
+            src.replace(mask, "softmax(q @ k.T * (1.0 / sqrt(HS)), -1)"),
+        ),
+    ];
+    for (name, text) in programs {
+        let (prog, ck) = (dir.join(name), dir.join(format!("{name}.ck")));
+        std::fs::write(&prog, text).unwrap();
+        let (prog, ck) = (prog.to_str().unwrap(), ck.to_str().unwrap());
+        let out = frugl(&[
+            "train",
+            prog,
+            "--backend",
+            "interp",
+            "--f32",
+            "--steps",
+            "1",
+            "--sample",
+            "0",
+            "--save",
+            ck,
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        let out = frugl(&[
+            "sample",
+            prog,
+            "--load",
+            ck,
+            "--backend",
+            "interp",
+            "--tokens",
+            "20",
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let noted = stderr.contains("note: this model has no KV cache");
+        assert_eq!(noted, name == "unmasked.frugl", "{stderr}");
+        assert!(out.stdout.len() > 20, "{:?}", out.stdout);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
