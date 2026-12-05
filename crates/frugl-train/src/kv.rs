@@ -1,0 +1,666 @@
+//! Graphs that generate text one token at a time.
+//!
+//! The forward graph computes the logits at every position of a `[B, T]`
+//! batch, but sampling needs only those after one position of one row.
+//! [`Kv::new`] derives two graphs from it that compute row 0 only:
+//!
+//! - `prefill` reads up to `T` tokens, `idx: i32[1, T]`, and returns the
+//!   logits after the token at position `pos: i32[1]`. Attention needs its
+//!   keys and values at every position, but the rest of the last layer and
+//!   the LM head run at `pos` only.
+//! - `step` reads one token, `idx: i32[1, 1]`, at position `pos`, and
+//!   returns the logits after it. The keys and values of the positions
+//!   before it come from states, the KV cache, and it writes those of `pos`
+//!   into them.
+//!
+//! `prefill` writes the whole cache, so `step` can continue from the next
+//! position. Both graphs have the forward graph's params and the same
+//! states, in the same order. Each value is computed by the same ops on the
+//! same operands as in the forward graph, so with a GEMM whose sums do not
+//! depend on the matrix sizes, such as the portable one, the logits are the
+//! same bits.
+//!
+//! A value may come from the cache only if no position reads a later one.
+//! An analysis checks this on the forward graph: it follows the row and
+//! position axes of `idx` through every op, and lets a sum run over
+//! positions only as the keys of an attention whose scores are causally
+//! masked before their softmax. A graph that does anything else gets no
+//! [`Kv`], and sampling runs the whole forward graph instead.
+
+use crate::LOGITS;
+use frugl_ir::{BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, TensorType};
+use std::collections::HashMap;
+
+/// The prefill and step graphs of a forward graph.
+#[derive(Clone, Debug)]
+pub struct Kv {
+    pub prefill: Graph,
+    pub step: Graph,
+}
+
+impl Kv {
+    /// Derives the graphs from `fwd`, whose node `logits` holds the
+    /// `[B, T, V]` logits of its input `idx: i32[B, T]`.
+    pub fn new(fwd: &Graph, logits: NodeId) -> Result<Kv, String> {
+        let axes = axes(fwd, logits)?;
+        let step = build(fwd, &axes, logits, Mode::Step, &[])?;
+        let prefill = build(fwd, &axes, logits, Mode::Prefill, &step.1)?;
+        Ok(Kv {
+            prefill: prefill.0,
+            step: step.0,
+        })
+    }
+}
+
+/// What an axis of a forward value stands for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Ax {
+    Free,
+    /// The batch row.
+    Row,
+    /// The position of the token, as in `idx`.
+    Pos,
+    /// The position of a key that a query position reads.
+    Key(Key),
+}
+
+/// What a key axis holds after the query's position.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Key {
+    /// Values computed from later tokens.
+    Raw,
+    /// `-inf`, from a causal mask.
+    Masked,
+    /// Exact zeros, from a softmax of masked values.
+    Zero,
+}
+
+/// The nodes that `out` depends on.
+fn needed(g: &Graph, out: NodeId) -> Vec<bool> {
+    let mut need = vec![false; g.nodes.len()];
+    need[out.index()] = true;
+    for i in (0..g.nodes.len()).rev() {
+        if need[i] {
+            for a in &g.nodes[i].args {
+                need[a.index()] = true;
+            }
+        }
+    }
+    need
+}
+
+/// The axis of `to` that holds the same index as axis `k` of `from` when a
+/// row-major tensor of shape `from` is reshaped to `to`: one with the same
+/// length and the same number of elements after it.
+fn reshape_axis(from: &[usize], to: &[usize], k: usize) -> Option<usize> {
+    let inner = |s: &[usize], k: usize| s[k + 1..].iter().product::<usize>();
+    (0..to.len()).find(|&j| to[j] == from[k] && inner(to, j) == inner(from, k))
+}
+
+/// After an elementwise op, masked or zero keys are just values.
+fn raw(x: Ax) -> Ax {
+    match x {
+        Ax::Key(_) => Ax::Key(Key::Raw),
+        x => x,
+    }
+}
+
+fn join(x: Ax, y: Ax) -> Option<Ax> {
+    match (x, y) {
+        (Ax::Free, a) | (a, Ax::Free) => Some(raw(a)),
+        (Ax::Key(_), Ax::Key(_)) => Some(Ax::Key(Key::Raw)),
+        (a, b) => (a == b).then_some(a),
+    }
+}
+
+/// The axes of every node that `logits` depends on. Fails if a position
+/// reads a later one other than through a masked attention.
+fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
+    let need = needed(g, logits);
+    let mut ax: Vec<Vec<Ax>> = Vec::with_capacity(g.nodes.len());
+    for (i, n) in g.nodes.iter().enumerate() {
+        let rank = n.ty.rank();
+        let free = vec![Ax::Free; rank];
+        if !need[i] {
+            ax.push(free);
+            continue;
+        }
+        let a = |k: usize| &ax[n.args[k].index()];
+        let fail = |what: &str| Err(format!("%{i} ({}) {what}", n.op.name()));
+        let mut out = match &n.op {
+            Op::Input(k) => {
+                if g.inputs[*k as usize].name != "idx" || rank != 2 {
+                    return fail("is not the token input `idx: i32[B, T]`");
+                }
+                vec![Ax::Row, Ax::Pos]
+            }
+            Op::Param(_) | Op::Const(_) | Op::Iota { .. } => free,
+            Op::Unary(_) | Op::Cast => a(0).iter().map(|&x| raw(x)).collect(),
+            Op::Binary(_) | Op::Where => {
+                let mut out = free;
+                for k in 0..n.args.len() {
+                    for (o, &x) in out.iter_mut().zip(a(k)) {
+                        match join(*o, x) {
+                            Some(j) => *o = j,
+                            None => return fail("mixes rows, positions or keys"),
+                        }
+                    }
+                }
+                out
+            }
+            Op::Reshape => {
+                let from = &g.ty(n.args[0]).shape;
+                let mut out = free;
+                for (k, &x) in a(0).iter().enumerate() {
+                    if x != Ax::Free {
+                        match reshape_axis(from, &n.ty.shape, k) {
+                            Some(j) => out[j] = x,
+                            None => return fail("merges or splits a row or position axis"),
+                        }
+                    }
+                }
+                out
+            }
+            Op::Permute(p) => p.iter().map(|&k| a(0)[k]).collect(),
+            Op::Broadcast => {
+                let from = &g.ty(n.args[0]).shape;
+                let off = rank - from.len();
+                let mut out = free;
+                for (k, &x) in a(0).iter().enumerate() {
+                    if from[k] == n.ty.shape[k + off] {
+                        out[k + off] = x;
+                    }
+                }
+                out
+            }
+            Op::Slice { start, end } => {
+                let from = &g.ty(n.args[0]).shape;
+                for (k, &x) in a(0).iter().enumerate() {
+                    if x != Ax::Free && (start[k] != 0 || end[k] != from[k]) {
+                        return fail("slices a row or position axis");
+                    }
+                }
+                a(0).clone()
+            }
+            Op::Reduce { axes, keep, .. } => {
+                if axes.iter().any(|&k| a(0)[k] != Ax::Free) {
+                    return fail("sums over rows or positions");
+                }
+                let kept = a(0).iter().enumerate();
+                match keep {
+                    true => kept
+                        .map(|(k, &x)| if axes.contains(&k) { Ax::Free } else { x })
+                        .collect(),
+                    false => kept
+                        .filter(|(k, _)| !axes.contains(k))
+                        .map(|x| *x.1)
+                        .collect(),
+                }
+            }
+            Op::MatMul { ta, tb } => {
+                let (ra, rb) = (g.ty(n.args[0]).rank(), g.ty(n.args[1]).rank());
+                let (am, ak) = if *ta {
+                    (ra - 1, ra - 2)
+                } else {
+                    (ra - 2, ra - 1)
+                };
+                let (bk, bn) = if *tb {
+                    (rb - 1, rb - 2)
+                } else {
+                    (rb - 2, rb - 1)
+                };
+                let mut out = free;
+                for (k, o) in out[..rank - 2].iter_mut().enumerate() {
+                    let x = if ra > 2 { a(0)[k] } else { Ax::Free };
+                    let y = if rb > 2 { a(1)[k] } else { Ax::Free };
+                    match join(x, y) {
+                        Some(j) => *o = j,
+                        None => return fail("mixes rows, positions or keys"),
+                    }
+                }
+                out[rank - 2] = raw(a(0)[am]);
+                out[rank - 1] = match a(1)[bn] {
+                    Ax::Free => Ax::Free,
+                    Ax::Pos => Ax::Key(Key::Raw),
+                    _ => return fail("has rows or keys as columns"),
+                };
+                match (a(0)[ak], a(1)[bk]) {
+                    (Ax::Free, Ax::Free) | (Ax::Key(Key::Zero), Ax::Pos) => {}
+                    _ => return fail("sums over rows, positions or unmasked keys"),
+                }
+                out
+            }
+            Op::Gather { axis } => {
+                if a(0)[*axis] != Ax::Free {
+                    return fail("looks up rows or positions");
+                }
+                let mut out = a(0)[..*axis].to_vec();
+                out.extend(a(1));
+                out.extend(&a(0)[axis + 1..]);
+                out
+            }
+            Op::Softmax => {
+                let mut out: Vec<Ax> = a(0).iter().map(|&x| raw(x)).collect();
+                out[rank - 1] = match a(0)[rank - 1] {
+                    Ax::Free => Ax::Free,
+                    Ax::Key(Key::Masked) => Ax::Key(Key::Zero),
+                    _ => return fail("normalizes over rows, positions or unmasked keys"),
+                };
+                out
+            }
+            Op::CausalMask { fill } => {
+                let mut out: Vec<Ax> = a(0).iter().map(|&x| raw(x)).collect();
+                match (a(0)[rank - 2], a(0)[rank - 1]) {
+                    (Ax::Free, Ax::Free) => {}
+                    (Ax::Pos, Ax::Key(_)) if *fill == f64::NEG_INFINITY => {
+                        out[rank - 1] = Ax::Key(Key::Masked)
+                    }
+                    _ => return fail("masks something other than query and key positions"),
+                }
+                out
+            }
+            _ => {
+                if n.args
+                    .iter()
+                    .any(|x| ax[x.index()].iter().any(|&x| x != Ax::Free))
+                {
+                    return fail("is not supported on rows or positions");
+                }
+                free
+            }
+        };
+        // An axis of length 1 has one row and one position.
+        for (x, &d) in out.iter_mut().zip(&n.ty.shape) {
+            if d == 1 {
+                *x = Ax::Free;
+            }
+        }
+        if out.iter().filter(|&&x| x == Ax::Pos).count() > 1 {
+            return fail("has two position axes");
+        }
+        ax.push(out);
+    }
+    let out = &ax[logits.index()];
+    if out.contains(&Ax::Key(Key::Raw)) || !out.contains(&Ax::Pos) {
+        return Err("the logits are not one row per position".into());
+    }
+    Ok(ax)
+}
+
+/// Which part of an axis a derived graph computes.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+enum Sel {
+    All,
+    /// The index given.
+    At(usize),
+    /// The index `pos`.
+    Pos,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Mode {
+    Prefill,
+    Step,
+}
+
+/// A node of the forward graph and the part of it that is computed.
+type Part = (NodeId, Vec<Sel>);
+
+struct Build<'a> {
+    g: &'a Graph,
+    axes: &'a [Vec<Ax>],
+    mode: Mode,
+    out: Graph,
+    memo: HashMap<Part, NodeId>,
+    /// The values held in the cache, in the order of the states.
+    caches: Vec<Part>,
+    idx: NodeId,
+    pos: NodeId,
+}
+
+/// Builds the graph of `mode`. A prefill graph writes the cache values
+/// `caches` that the step graph found.
+fn build(
+    g: &Graph,
+    axes: &[Vec<Ax>],
+    logits: NodeId,
+    mode: Mode,
+    caches: &[Part],
+) -> Result<(Graph, Vec<Part>), String> {
+    let mut out = Graph {
+        params: g.params.clone(),
+        ..Graph::default()
+    };
+    let Some(Leaf::Input(i)) = g.lookup("idx") else {
+        return Err("the forward graph has no input `idx`".into());
+    };
+    let t = g.inputs[i as usize].ty.shape[1];
+    let width = if mode == Mode::Step { 1 } else { t };
+    let i32_ = |shape: &[usize]| TensorType::new(DType::I32, shape);
+    let idx = out.add_input("idx", i32_(&[1, width]));
+    let pos = out.add_input("pos", i32_(&[1]));
+    let idx = out.push(Op::Input(idx), &[], None, Origin::default())?;
+    let pos = out.push(Op::Input(pos), &[], None, Origin::default())?;
+    for (k, (n, sel)) in caches.iter().enumerate() {
+        let ty = restrict(g.ty(*n), sel);
+        out.add_state(&format!("kv{k}"), ty, Init::Zeros, None);
+    }
+    let mut b = Build {
+        g,
+        axes,
+        mode,
+        out,
+        memo: HashMap::new(),
+        caches: caches.to_vec(),
+        idx,
+        pos,
+    };
+    let sel = axes[logits.index()]
+        .iter()
+        .map(|x| match x {
+            Ax::Row => Sel::At(0),
+            Ax::Pos => Sel::Pos,
+            _ => Sel::All,
+        })
+        .collect();
+    let l = b.emit(logits, sel)?;
+    b.out.add_output(LOGITS, l);
+    if b.out.updates.len() != b.out.states.len() {
+        return Err("internal error: the prefill graph does not fill the cache".into());
+    }
+    b.out.validate().map_err(|e| {
+        let e: Vec<String> = e.iter().map(|e| e.to_string()).collect();
+        format!("internal error: bad {mode:?} graph: {}", e.join("; "))
+    })?;
+    Ok((b.out, b.caches))
+}
+
+/// `ty` with the selected axes of length 1.
+fn restrict(ty: &TensorType, sel: &[Sel]) -> TensorType {
+    let shape: Vec<usize> = ty
+        .shape
+        .iter()
+        .zip(sel)
+        .map(|(&d, s)| if *s == Sel::All { d } else { 1 })
+        .collect();
+    ty.with_shape(shape)
+}
+
+impl Build<'_> {
+    fn push(
+        &mut self,
+        op: Op,
+        args: &[NodeId],
+        ty: Option<TensorType>,
+        o: &Origin,
+    ) -> Result<NodeId, String> {
+        self.out.push(op, args, ty, o.clone())
+    }
+
+    /// The part `sel` of forward node `n`.
+    fn emit(&mut self, n: NodeId, mut sel: Vec<Sel>) -> Result<NodeId, String> {
+        let ty = self.g.ty(n);
+        for (s, &d) in sel.iter_mut().zip(&ty.shape) {
+            if d == 1 {
+                *s = Sel::All;
+            }
+        }
+        let key = (n, sel);
+        if let Some(&v) = self.memo.get(&key) {
+            return Ok(v);
+        }
+        let sel = &key.1;
+        let pos_axis =
+            (0..sel.len()).find(|&k| self.axes[n.index()][k] == Ax::Pos && sel[k] == Sel::All);
+        let v = match (self.mode, pos_axis) {
+            (Mode::Step, Some(k)) => self.cached(n, sel, k)?,
+            _ => {
+                let v = self.compute(n, sel)?;
+                if let Some(s) = self.caches.iter().position(|c| *c == key) {
+                    self.out.add_update(Persistent::State(s as u32), v);
+                }
+                v
+            }
+        };
+        self.memo.insert(key, v);
+        Ok(v)
+    }
+
+    /// Forward node `n` at every position from the cache, with position
+    /// `pos` computed now and written into it. `k` is the position axis.
+    fn cached(&mut self, n: NodeId, sel: &[Sel], k: usize) -> Result<NodeId, String> {
+        let o = self.g.node(n).origin.clone();
+        let ty = restrict(self.g.ty(n), sel);
+        let s = self.caches.len() as u32;
+        self.caches.push((n, sel.to_vec()));
+        let id = self
+            .out
+            .add_state(&format!("kv{s}"), ty.clone(), Init::Zeros, None);
+        let mut row = sel.to_vec();
+        row[k] = Sel::Pos;
+        let row = self.emit(n, row)?;
+        let old = self.push(Op::State(id), &[], None, &o)?;
+        let ity = ty.with_dtype(DType::I32);
+        let iota = self.push(Op::Iota { axis: k }, &[], Some(ity.clone()), &o)?;
+        let at = self.push(Op::Broadcast, &[self.pos], Some(ity), &o)?;
+        let here = self.push(Op::Binary(BinaryOp::Eq), &[iota, at], None, &o)?;
+        let row = self.push(Op::Broadcast, &[row], Some(ty), &o)?;
+        let new = self.push(Op::Where, &[here, row, old], None, &o)?;
+        self.out.add_update(Persistent::State(s), new);
+        Ok(new)
+    }
+
+    /// Selects `sel` of `x`, a node of the new graph whose selected axes
+    /// are whole: a slice for a given index and a gather for `pos`.
+    fn select(&mut self, mut x: NodeId, sel: &[Sel], o: &Origin) -> Result<NodeId, String> {
+        for (k, s) in sel.iter().enumerate() {
+            x = match *s {
+                Sel::All => x,
+                Sel::At(i) => {
+                    let shape = &self.out.ty(x).shape;
+                    let mut start = vec![0; shape.len()];
+                    let mut end = shape.clone();
+                    start[k] = i;
+                    end[k] = i + 1;
+                    self.push(Op::Slice { start, end }, &[x], None, o)?
+                }
+                Sel::Pos => self.push(Op::Gather { axis: k }, &[x, self.pos], None, o)?,
+            };
+        }
+        Ok(x)
+    }
+
+    fn compute(&mut self, n: NodeId, sel: &[Sel]) -> Result<NodeId, String> {
+        let g = self.g;
+        let node = g.node(n);
+        let o = &node.origin;
+        let ty = restrict(&node.ty, sel);
+        let all = vec![Sel::All; node.ty.rank()];
+        let arg = |k: usize| node.args[k];
+        let aty = |k: usize| g.ty(node.args[k]);
+        let unsupported = || {
+            Err(format!(
+                "%{} ({}) cannot be computed at one position",
+                n.0,
+                node.op.name()
+            ))
+        };
+        Ok(match &node.op {
+            Op::Input(_) => match (self.mode, sel[1]) {
+                (Mode::Step, Sel::Pos) | (Mode::Prefill, Sel::All) => self.idx,
+                (Mode::Prefill, Sel::Pos) => {
+                    let all = self.idx;
+                    self.select(all, &[Sel::All, Sel::Pos], o)?
+                }
+                _ => return unsupported(),
+            },
+            Op::Param(_) => {
+                let p = if *sel == all[..] {
+                    self.push(node.op.clone(), &[], None, o)?
+                } else {
+                    self.emit(n, all)?
+                };
+                self.select(p, sel, o)?
+            }
+            Op::Const(_) => self.push(node.op.clone(), &[], Some(ty), o)?,
+            Op::Iota { axis } => match sel[*axis] {
+                Sel::All => self.push(node.op.clone(), &[], Some(ty), o)?,
+                Sel::At(i) => self.push(Op::Const(i as f64), &[], Some(ty), o)?,
+                Sel::Pos => {
+                    let ity = ty.with_dtype(DType::I32);
+                    let p = self.push(Op::Broadcast, &[self.pos], Some(ity), o)?;
+                    match ty.dtype {
+                        DType::I32 => p,
+                        _ => self.push(Op::Cast, &[p], Some(ty), o)?,
+                    }
+                }
+            },
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
+                let mut args = Vec::new();
+                for k in 0..node.args.len() {
+                    args.push(self.emit(arg(k), sel.to_vec())?);
+                }
+                let declared = (node.op == Op::Cast).then_some(ty);
+                self.push(node.op.clone(), &args, declared, o)?
+            }
+            Op::Reshape => {
+                let from = &aty(0).shape;
+                let mut s = vec![Sel::All; from.len()];
+                for (k, &x) in sel.iter().enumerate() {
+                    if x != Sel::All {
+                        match reshape_axis(&node.ty.shape, from, k) {
+                            Some(j) => s[j] = x,
+                            None => return unsupported(),
+                        }
+                    }
+                }
+                let x = self.emit(arg(0), s)?;
+                self.push(Op::Reshape, &[x], Some(ty), o)?
+            }
+            Op::Permute(p) => {
+                let mut s = vec![Sel::All; p.len()];
+                for (k, &j) in p.iter().enumerate() {
+                    s[j] = sel[k];
+                }
+                let x = self.emit(arg(0), s)?;
+                self.push(node.op.clone(), &[x], None, o)?
+            }
+            Op::Broadcast => {
+                let from = &aty(0).shape;
+                let off = sel.len() - from.len();
+                let s = (0..from.len())
+                    .map(|k| match from[k] == node.ty.shape[k + off] {
+                        true => sel[k + off],
+                        false => Sel::All,
+                    })
+                    .collect();
+                let x = self.emit(arg(0), s)?;
+                self.push(Op::Broadcast, &[x], Some(ty), o)?
+            }
+            Op::Slice { start, end } => {
+                // Position `pos` of a slice that does not start at 0 is
+                // gathered after slicing.
+                let s: Vec<Sel> = sel
+                    .iter()
+                    .zip(start)
+                    .map(|(&x, &st)| match x {
+                        Sel::At(i) => Sel::At(i + st),
+                        Sel::Pos if st != 0 => Sel::All,
+                        x => x,
+                    })
+                    .collect();
+                let x = self.emit(arg(0), s.clone())?;
+                let (mut start, mut end) = (start.clone(), end.clone());
+                for k in 0..s.len() {
+                    if s[k] != Sel::All {
+                        (start[k], end[k]) = (0, 1);
+                    }
+                }
+                let x = if self.out.ty(x).shape == end && start.iter().all(|&st| st == 0) {
+                    x
+                } else {
+                    self.push(Op::Slice { start, end }, &[x], None, o)?
+                };
+                let after: Vec<Sel> = sel
+                    .iter()
+                    .zip(&s)
+                    .map(|(&x, &y)| {
+                        if x == Sel::Pos && y == Sel::All {
+                            Sel::Pos
+                        } else {
+                            Sel::All
+                        }
+                    })
+                    .collect();
+                self.select(x, &after, o)?
+            }
+            Op::Reduce { axes, keep, .. } => {
+                let rank = aty(0).rank();
+                let mut s = vec![Sel::All; rank];
+                let kept = (0..rank).filter(|k| !axes.contains(k));
+                for (j, k) in kept.enumerate() {
+                    s[k] = sel[if *keep { k } else { j }];
+                }
+                let x = self.emit(arg(0), s)?;
+                self.push(node.op.clone(), &[x], None, o)?
+            }
+            Op::MatMul { ta, tb } => {
+                let (ra, rb, r) = (aty(0).rank(), aty(1).rank(), sel.len());
+                let am = if *ta { ra - 1 } else { ra - 2 };
+                let bn = if *tb { rb - 2 } else { rb - 1 };
+                let mut sa = vec![Sel::All; ra];
+                let mut sb = vec![Sel::All; rb];
+                if ra > 2 {
+                    sa[..r - 2].copy_from_slice(&sel[..r - 2]);
+                }
+                if rb > 2 {
+                    sb[..r - 2].copy_from_slice(&sel[..r - 2]);
+                }
+                sa[am] = sel[r - 2];
+                sb[bn] = sel[r - 1];
+                let a = self.emit(arg(0), sa)?;
+                let b = self.emit(arg(1), sb)?;
+                self.push(node.op.clone(), &[a, b], None, o)?
+            }
+            Op::Gather { axis } => {
+                let (rt, q) = (aty(0).rank(), aty(1).rank());
+                let mut st = vec![Sel::All; rt];
+                st[..*axis].copy_from_slice(&sel[..*axis]);
+                st[axis + 1..].copy_from_slice(&sel[axis + q..]);
+                let si = sel[*axis..axis + q].to_vec();
+                let t = self.emit(arg(0), st)?;
+                let i = self.emit(arg(1), si)?;
+                self.push(node.op.clone(), &[t, i], None, o)?
+            }
+            Op::Softmax if sel[sel.len() - 1] == Sel::All => {
+                let x = self.emit(arg(0), sel.to_vec())?;
+                self.push(Op::Softmax, &[x], None, o)?
+            }
+            Op::CausalMask { fill } if sel[sel.len() - 1] == Sel::All => {
+                let r = sel.len();
+                let x = self.emit(arg(0), sel.to_vec())?;
+                let ity = ty.with_dtype(DType::I32);
+                let row = match sel[r - 2] {
+                    Sel::All => return self.push(node.op.clone(), &[x], None, o),
+                    Sel::At(i) => self.push(Op::Const(i as f64), &[], Some(ity.clone()), o)?,
+                    Sel::Pos => self.push(Op::Broadcast, &[self.pos], Some(ity.clone()), o)?,
+                };
+                // Keys after the query's position get the fill.
+                let col = self.push(Op::Iota { axis: r - 1 }, &[], Some(ity), o)?;
+                let keep = self.push(Op::Binary(BinaryOp::Le), &[col, row], None, o)?;
+                let fill = self.push(Op::Const(*fill), &[], Some(ty), o)?;
+                self.push(Op::Where, &[keep, x, fill], None, o)?
+            }
+            op if *sel == all[..] && op.leaf().is_none() => {
+                let mut args = Vec::new();
+                for k in 0..node.args.len() {
+                    let a = vec![Sel::All; aty(k).rank()];
+                    args.push(self.emit(arg(k), a)?);
+                }
+                let declared = op.is_declared().then_some(ty);
+                self.push(op.clone(), &args, declared, o)?
+            }
+            _ => return unsupported(),
+        })
+    }
+}

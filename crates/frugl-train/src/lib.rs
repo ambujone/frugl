@@ -18,6 +18,7 @@
 mod checkpoint;
 mod data;
 mod json;
+mod kv;
 mod native;
 pub mod safetensors;
 mod sample;
@@ -25,6 +26,7 @@ mod tokenizer;
 
 pub use checkpoint::{Checkpoint, Saved};
 pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data};
+pub use kv::Kv;
 pub use native::{COptions, Compiled, check_metal, default_cache};
 pub use sample::Sampling;
 pub use tokenizer::Tokenizer;
@@ -60,6 +62,9 @@ pub struct Trainer {
     loss: usize,
     /// The number of classes of the loss.
     classes: usize,
+    /// The graphs that generate text with a KV cache, or why the forward
+    /// graph has none.
+    pub kv: Result<Kv, String>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
     /// Optimizer states that the planned step stores in int8.
@@ -224,6 +229,7 @@ impl Trainer {
             name: LOGITS.into(),
             node: logits,
         });
+        let kv = Kv::new(&fwd, logits);
 
         let mut data = Vec::new();
         for (k, (name, file)) in train.data.iter().enumerate() {
@@ -291,6 +297,7 @@ impl Trainer {
             values: opt.values.clone(),
             loss,
             classes,
+            kv,
             allow: frugl_plan::Allow::of(&train.allow).0,
             stored: Vec::new(),
             fitted: None,
