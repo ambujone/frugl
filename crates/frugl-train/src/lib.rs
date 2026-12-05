@@ -28,6 +28,7 @@ pub use checkpoint::{Checkpoint, Saved};
 pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data};
 pub use kv::Kv;
 pub use native::{COptions, Compiled, check_metal, default_cache};
+use sample::Feed;
 pub use sample::Sampling;
 pub use tokenizer::Tokenizer;
 
@@ -63,7 +64,8 @@ pub struct Trainer {
     /// The number of classes of the loss.
     classes: usize,
     /// The graphs that generate text with a KV cache, or why the forward
-    /// graph has none.
+    /// graph has none, in which case sampling runs the whole forward graph
+    /// for every token.
     pub kv: Result<Kv, String>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
@@ -523,16 +525,65 @@ impl Trainer {
     /// Generates text in the interpreter with the trained params of `env`,
     /// the environment of the training step or of the forward graph.
     pub fn sample<F: Float>(&self, env: &Env<F>, s: &Sampling) -> Result<String, String> {
+        match &self.kv {
+            Ok(kv) => self.sample_kv(kv, env, s),
+            Err(_) => self.sample_full(env, s),
+        }
+    }
+
+    /// Generates text with the KV-cache graphs. Both graphs have the same
+    /// params and states, so they share one environment.
+    fn sample_kv<F: Float>(&self, kv: &Kv, env: &Env<F>, s: &Sampling) -> Result<String, String> {
+        let mut kenv = self.forward_env(env);
+        kenv.inputs = vec![None; kv.step.inputs.len()];
+        let zero = F::from_f64(0.0);
+        kenv.states = kv
+            .step
+            .states
+            .iter()
+            .map(|st| Tensor::full(st.ty.shape.clone(), zero))
+            .collect();
+        let t = self.shape[1];
+        self.decode(s, true, |feed| {
+            let (g, idx, pos) = match feed {
+                Feed::Window(ctx) => {
+                    let mut idx = vec![0.0; t];
+                    for (d, &k) in idx.iter_mut().zip(ctx) {
+                        *d = k as f64;
+                    }
+                    (&kv.prefill, idx, ctx.len() - 1)
+                }
+                Feed::Next(k, pos) => (&kv.step, vec![k as f64], pos),
+            };
+            set(g, &mut kenv, "idx", vec![1, idx.len()], &idx)?;
+            set(g, &mut kenv, "pos", vec![1], &[pos as f64])?;
+            let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
+            Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
+        })
+    }
+
+    /// Generates text by running the whole forward graph for every token.
+    fn sample_full<F: Float>(&self, env: &Env<F>, s: &Sampling) -> Result<String, String> {
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
         let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
-        self.decode(s, |batch, pos| {
+        let mut batch = Batch {
+            idx: vec![0.0; shape[0] * shape[1]],
+            tgt: vec![0.0; shape[0] * shape[1]],
+        };
+        self.decode(s, false, |feed| {
+            let Feed::Window(ctx) = feed else {
+                unreachable!("the forward graph keeps no cache")
+            };
+            for (d, &k) in batch.idx.iter_mut().zip(ctx) {
+                *d = k as f64;
+            }
             set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
             set(g, &mut fenv, "tgt", shape.clone(), &batch.tgt)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             let width = *outs[out].shape.last().unwrap();
-            Ok(outs[out].data[pos * width..][..width]
+            Ok(outs[out].data[(ctx.len() - 1) * width..][..width]
                 .iter()
                 .map(|v| v.to_f64())
                 .collect())

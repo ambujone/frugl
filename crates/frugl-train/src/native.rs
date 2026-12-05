@@ -7,10 +7,12 @@
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
-//! a given seed. Evaluation and sampling copy the trained params into the
-//! forward model's arena and run its step, which also outputs the logits.
+//! a given seed. Evaluation copies the trained params into the forward
+//! model's arena and runs its step, which also outputs the logits. Sampling
+//! copies them into the prefill and step models of [`Kv`], if the forward
+//! graph has them, and into the forward model if not.
 
-use crate::{Batch, Engine, LOGITS, Run, RunOptions, Sampling, Trainer};
+use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_codegen_c::{Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
@@ -77,6 +79,8 @@ pub fn check_metal() -> Result<(), String> {
 pub struct Compiled {
     step: KernelProgram,
     fwd: KernelProgram,
+    /// The prefill and step models of [`Kv`].
+    kv: Option<[KernelProgram; 2]>,
     /// Bytes of the step's arena: a header, the params and optimizer state,
     /// and the planned transient memory.
     pub step_arena_bytes: usize,
@@ -89,6 +93,11 @@ pub struct Compiled {
 
 const STEP: &str = "frugl_train_step";
 const FWD: &str = "frugl_train_fwd";
+const PREFILL: &str = "frugl_train_prefill";
+const NEXT: &str = "frugl_train_next";
+/// The inputs of the forward model, and of the models of [`Kv`].
+const BATCH: [&str; 2] = ["idx", "tgt"];
+const TOKENS: [&str; 2] = ["idx", "pos"];
 
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
@@ -124,6 +133,10 @@ impl Trainer {
         let program = |g| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
         let (step, _, step_plan) = program(&self.step)?;
         let (fwd, _, fwd_plan) = program(&self.fwd)?;
+        let kv = match &self.kv {
+            Ok(Kv { prefill, step }) => Some([program(prefill)?, program(step)?]),
+            Err(_) => None,
+        };
         // Evaluation copies the step's params into the forward model.
         let same = |(&a, &b)| {
             let (a, b) = (step.buffer(a), fwd.buffer(b));
@@ -140,7 +153,11 @@ impl Trainer {
         } else {
             GemmKernel::Tiled
         };
-        for (name, p, plan) in [(STEP, &step, step_plan), (FWD, &fwd, fwd_plan)] {
+        let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
+        let kv_models = kv
+            .iter()
+            .flat_map(|[(a, _, pa), (b, _, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
+        for (name, p, plan) in models.chain(kv_models) {
             let opts = Options {
                 name: name.to_string(),
                 emit_main: false,
@@ -207,6 +224,7 @@ impl Trainer {
         Ok(Compiled {
             step,
             fwd,
+            kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             step_arena_bytes,
             cached,
             gpu: metal,
@@ -261,12 +279,13 @@ impl Trainer {
     /// Generates text with the compiled forward model, like
     /// [`Trainer::sample`] does in the interpreter.
     pub fn sample_c(&self, c: &Compiled, env: &Env<f32>, s: &Sampling) -> Result<String, String> {
-        let mut fwd = Model::new(c, FWD, &c.fwd, None)?;
-        let params = env.params.iter().flatten();
-        for (i, t) in params.take(fwd.persistent_count()).enumerate() {
-            fwd.write(&c.fwd, i, &t.data)?;
-        }
-        fwd.decode(self, s)
+        c.sample(self, s, |m, p| {
+            let params = env.params.iter().flatten();
+            for (i, t) in params.take(c.fwd.persistent.len()).enumerate() {
+                m.write(p, i, &t.data)?;
+            }
+            Ok(())
+        })
     }
 
     /// The loss and the logits of the compiled forward model on `batch`,
@@ -279,7 +298,7 @@ impl Trainer {
         batch: &Batch,
     ) -> Result<(f64, Vec<f32>), String> {
         self.check_batch(batch)?;
-        let mut fwd = Model::new(c, FWD, &c.fwd, None)?;
+        let mut fwd = Model::new(c, FWD, &c.fwd, None, BATCH)?;
         let params = env.params.iter().flatten();
         for (i, t) in params.take(fwd.persistent_count()).enumerate() {
             fwd.write(&c.fwd, i, &t.data)?;
@@ -295,10 +314,59 @@ impl Trainer {
     fn native<'a>(&'a self, c: &'a Compiled, seed: Option<u64>) -> Result<Native<'a>, String> {
         Ok(Native {
             t: self,
-            step: Model::new(c, STEP, &c.step, seed)?,
-            fwd: Model::new(c, FWD, &c.fwd, None)?,
+            c,
+            step: Model::new(c, STEP, &c.step, seed, BATCH)?,
+            fwd: Model::new(c, FWD, &c.fwd, None, BATCH)?,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
+        })
+    }
+}
+
+impl Compiled {
+    /// Generates text with the models of [`Kv`], or with the forward model
+    /// if there are none, after `load` has set the params of each.
+    fn sample(
+        &self,
+        t: &Trainer,
+        s: &Sampling,
+        mut load: impl FnMut(&mut Model, &KernelProgram) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let Some([pre, next]) = &self.kv else {
+            let mut fwd = Model::new(self, FWD, &self.fwd, None, BATCH)?;
+            load(&mut fwd, &self.fwd)?;
+            return fwd.decode(t, s);
+        };
+        let mut a = Model::new(self, PREFILL, pre, None, TOKENS)?;
+        let mut b = Model::new(self, NEXT, next, None, TOKENS)?;
+        load(&mut a, pre)?;
+        load(&mut b, next)?;
+        let (outs, params) = ([a.logits()?, b.logits()?], self.fwd.persistent.len());
+        let mut idx = vec![0; t.shape[1]];
+        t.decode(s, true, |feed| {
+            let m = match feed {
+                Feed::Window(ctx) => {
+                    idx.fill(0);
+                    for (d, &k) in idx.iter_mut().zip(ctx) {
+                        *d = k as i32;
+                    }
+                    a.run(&idx, &[ctx.len() as i32 - 1])?;
+                    // The step model continues from the cache that the
+                    // prefill model wrote.
+                    for i in params..a.persistent_count() {
+                        let src = a.persistent(i).as_ptr();
+                        let dst = b.persistent(i);
+                        unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
+                    }
+                    0
+                }
+                Feed::Next(k, pos) => {
+                    b.run(&[k as i32], &[pos as i32])?;
+                    1
+                }
+            };
+            let out = [&a, &b][m].output_data(outs[m]);
+            Ok(out.iter().map(|&v| v as f64).collect())
         })
     }
 }
@@ -418,6 +486,7 @@ fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
 
 struct Native<'a> {
     t: &'a Trainer,
+    c: &'a Compiled,
     step: Model<'a>,
     fwd: Model<'a>,
     idx: Vec<i32>,
@@ -466,8 +535,15 @@ impl Engine for Native<'_> {
     }
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
-        self.sync();
-        self.fwd.decode(self.t, s)
+        let (step, c) = (&mut self.step, self.c);
+        c.sample(self.t, s, |m, _| {
+            for i in 0..c.fwd.persistent.len() {
+                let (src, dst) = (step.persistent(i).as_ptr(), m.persistent(i));
+                // Distinct arenas, and both tensors have the same size.
+                unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
+            }
+            Ok(())
+        })
     }
 }
 
@@ -492,7 +568,7 @@ struct Model<'a> {
     persistent: Vec<usize>,
     /// Names, dtypes and sizes of the outputs.
     outputs: Vec<(String, DType, usize)>,
-    /// Positions of `idx` and `tgt` among the inputs.
+    /// Positions of the two inputs among the inputs.
     inputs: [usize; 2],
     scalar_names: Vec<String>,
     scalars: Vec<f32>,
@@ -502,12 +578,14 @@ struct Model<'a> {
 impl<'a> Model<'a> {
     /// The model `name` of `c`, with params and state initialized from
     /// `seed`. With `None` they are left unset, for a caller that writes
-    /// them all before the first step.
+    /// them all before the first step. [`Model::run`] takes the inputs
+    /// named `inputs`, in that order.
     fn new(
         c: &'a Compiled,
         name: &str,
         p: &KernelProgram,
         seed: Option<u64>,
+        inputs: [&str; 2],
     ) -> Result<Model<'a>, String> {
         let input = |n: &str| {
             p.inputs
@@ -516,7 +594,9 @@ impl<'a> Model<'a> {
                 .ok_or_else(|| format!("internal error: the C step has no input `{n}`"))
         };
         if p.inputs.len() != 2 {
-            return Err("internal error: the C step must have the inputs idx and tgt".into());
+            return Err(format!(
+                "internal error: the C step must have the inputs {inputs:?}"
+            ));
         }
         let lib = &c.lib;
         unsafe {
@@ -543,7 +623,7 @@ impl<'a> Model<'a> {
                     .iter()
                     .map(|(n, b)| (n.clone(), p.buffer(*b).dtype, p.buffer(*b).bytes()))
                     .collect(),
-                inputs: [input("idx")?, input("tgt")?],
+                inputs: [input(inputs[0])?, input(inputs[1])?],
                 scalar_names: p
                     .scalars
                     .iter()
@@ -598,15 +678,23 @@ impl<'a> Model<'a> {
             .ok_or_else(|| format!("internal error: the C model has no f32 `{LOGITS}`"))
     }
 
-    /// Generates text with this forward model of `t` and its params.
+    /// Generates text with this forward model of `t` and its params,
+    /// running the whole model for every token.
     fn decode(&mut self, t: &Trainer, s: &Sampling) -> Result<String, String> {
         let out = self.logits()?;
-        let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
-        t.decode(s, |batch, pos| {
-            self.run(&int(&batch.idx), &int(&batch.tgt))?;
+        let [rows, cols] = t.shape;
+        let (mut idx, tgt) = (vec![0; rows * cols], vec![0; rows * cols]);
+        t.decode(s, false, |feed| {
+            let Feed::Window(ctx) = feed else {
+                unreachable!("the forward model keeps no cache")
+            };
+            for (d, &k) in idx.iter_mut().zip(ctx) {
+                *d = k as i32;
+            }
+            self.run(&idx, &tgt)?;
             let logits = self.output_data(out);
-            let width = logits.len() / (t.shape[0] * t.shape[1]);
-            Ok(logits[pos * width..][..width]
+            let width = logits.len() / (rows * cols);
+            Ok(logits[(ctx.len() - 1) * width..][..width]
                 .iter()
                 .map(|&v| v as f64)
                 .collect())
@@ -622,11 +710,11 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Runs one step and returns its loss.
-    fn run(&mut self, idx: &[i32], tgt: &[i32]) -> Result<f64, String> {
+    /// Runs one step on the two inputs and returns its loss.
+    fn run(&mut self, a: &[i32], b: &[i32]) -> Result<f64, String> {
         let mut inputs = [std::ptr::null::<c_void>(); 2];
-        inputs[self.inputs[0]] = idx.as_ptr().cast();
-        inputs[self.inputs[1]] = tgt.as_ptr().cast();
+        inputs[self.inputs[0]] = a.as_ptr().cast();
+        inputs[self.inputs[1]] = b.as_ptr().cast();
         unsafe {
             let m = self.arena.ptr.cast();
             let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());

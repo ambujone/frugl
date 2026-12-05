@@ -1,6 +1,6 @@
 //! Generating text with a trained model.
 
-use crate::{Batch, Rng, Trainer};
+use crate::{Rng, Trainer};
 
 /// What to generate.
 #[derive(Clone, PartialEq, Debug)]
@@ -54,28 +54,33 @@ impl Trainer {
     }
 
     /// Generates `s.tokens` tokens after `s.prompt`. `logits` runs the
-    /// forward model on a batch whose first row holds the context and
-    /// returns the logits that follow the token at the given position of
-    /// that row. The model sees at most the last `T` tokens.
+    /// model and returns the logits that follow the tokens it was fed. The
+    /// model sees at most the last `T` tokens, from position 0. With
+    /// `cache`, the model keeps what it computed for the tokens of the
+    /// previous call, so while the context still fits, each new token is
+    /// fed alone.
     pub(crate) fn decode(
         &self,
         s: &Sampling,
-        mut logits: impl FnMut(&Batch, usize) -> Result<Vec<f64>, String>,
+        cache: bool,
+        mut logits: impl FnMut(Feed) -> Result<Vec<f64>, String>,
     ) -> Result<String, String> {
         let (mut tokens, n) = self.start(s)?;
-        let [b, t] = self.shape;
-        let mut batch = Batch {
-            idx: vec![0.0; b * t],
-            tgt: vec![0.0; b * t],
-        };
+        let t = self.shape[1];
         let mut rng = Rng(s.seed);
         let start = tokens.len();
+        // How many tokens, from position 0, the model has seen.
+        let mut seen = 0;
         for _ in 0..s.tokens {
-            let ctx = &tokens[tokens.len().saturating_sub(t)..];
-            for (d, &k) in batch.idx.iter_mut().zip(ctx) {
-                *d = k as f64;
-            }
-            let row = logits(&batch, ctx.len() - 1)?;
+            let len = tokens.len();
+            let row = if cache && len <= t && seen + 1 == len {
+                logits(Feed::Next(tokens[len - 1], len - 1))?
+            } else {
+                logits(Feed::Window(&tokens[len.saturating_sub(t)..]))?
+            };
+            // Once the context is longer than T, every token moves the
+            // window and so the position of every token in it.
+            seen = if len <= t { len } else { 0 };
             tokens.push(pick(&row[..n], s.temperature, &mut rng) as u16);
         }
         let new = &tokens[start..];
@@ -84,6 +89,14 @@ impl Trainer {
             (None, tk) => tk.as_ref().unwrap().decode(new),
         })
     }
+}
+
+/// What the model is fed to compute the logits of the next token.
+pub(crate) enum Feed<'a> {
+    /// At most `T` tokens, from position 0.
+    Window(&'a [u16]),
+    /// One token and its position, after the tokens fed before.
+    Next(u16, usize),
 }
 
 /// Draws a token from the softmax of `logits / temperature`, or takes the

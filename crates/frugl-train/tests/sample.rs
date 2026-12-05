@@ -1,10 +1,15 @@
 //! Sampling with the KV-cache graphs of `Kv`, checked against running the
 //! whole forward graph for every token.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_train::{Batch, Sampling, Trainer};
+use frugl_train::{Batch, COptions, RunOptions, Sampling, Trainer};
+use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
 const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
@@ -25,6 +30,11 @@ fn tiny() -> Trainer {
     trainer(TINY, &[])
 }
 
+/// The Shakespeare model at full size, 0.8M params with a context of 64.
+fn shakespeare() -> Trainer {
+    trainer(SHAKESPEARE, &[])
+}
+
 /// The Llama example with 2 layers, 16 channels and a context of 8.
 fn llama() -> Trainer {
     trainer(
@@ -43,6 +53,12 @@ fn llama() -> Trainer {
             ("\"TinyStories_val.bin\"", "\"rhymes_val.txt\""),
         ],
     )
+}
+
+/// The same program, sampling with the whole forward graph.
+fn without_kv(mut t: Trainer) -> Trainer {
+    t.kv = Err("turned off".into());
+    t
 }
 
 fn bits<F: Float>(v: &[F]) -> Vec<u64> {
@@ -127,6 +143,44 @@ fn sampling(tokens: usize, temperature: f64, seed: u64) -> Sampling {
     }
 }
 
+/// The interpreter generates the same text as with the whole forward
+/// graph, past the end of the context.
+#[test]
+fn interpreter_samples_match_the_forward_graph() {
+    for (t, full) in [(tiny(), without_kv(tiny())), (llama(), without_kv(llama()))] {
+        assert!(t.kv.is_ok());
+        let env = Env::<f32>::new(&t.step, 1);
+        for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+            assert_eq!(t.sample(&env, &s).unwrap(), full.sample(&env, &s).unwrap());
+        }
+    }
+}
+
+/// With the portable GEMM, the compiled models generate the same text as
+/// the compiled forward model, for the tiny and the Shakespeare model.
+#[test]
+fn compiled_samples_match_the_forward_model() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    for (t, full, tokens) in [
+        (tiny(), without_kv(tiny()), 40),
+        (shakespeare(), without_kv(shakespeare()), 100),
+    ] {
+        let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
+        let env = Env::<f32>::new(&t.step, 1);
+        for s in [sampling(tokens, 0.0, 0), sampling(tokens, 0.8, 5)] {
+            let text = t.sample_c(&c, &env, &s).unwrap();
+            assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap());
+        }
+    }
+}
+
 /// Without a causal mask, every position reads later ones, so a cache
 /// cannot give the same logits. Such a model samples with the whole
 /// forward graph.
@@ -139,4 +193,47 @@ fn models_that_read_later_tokens_have_no_cache() {
     let env = Env::<f32>::new(&t.step, 1);
     let text = t.sample(&env, &sampling(20, 0.0, 0)).unwrap();
     assert_eq!(text.chars().count(), 20);
+}
+
+/// A sample at an evaluation during C training uses the params of that
+/// step, like `sample_c` with the trained params after it.
+#[test]
+fn compiled_training_samples_at_evaluations() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = tiny();
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_c(&opts).unwrap();
+    let s = sampling(40, 0.8, 2);
+    let o = RunOptions {
+        sample: Some(&s),
+        ..RunOptions::new(50, 0)
+    };
+    let mut samples = Vec::new();
+    let run = t
+        .run_c(&c, &o, |l| samples.extend(l.sample.clone()))
+        .unwrap();
+    assert_eq!(samples, [t.sample_c(&c, &run.env, &s).unwrap()]);
+}
+
+/// Every shipped example samples with a KV cache.
+#[test]
+fn examples_have_a_cache() {
+    let examples = [
+        TINY,
+        SHAKESPEARE,
+        LLAMA,
+        include_str!("../../../examples/tinystories/stories.frugl"),
+        include_str!("../../../examples/gpt2-124m/gpt2.frugl"),
+    ];
+    for src in examples {
+        let m = frugl_front::compile(src).unwrap();
+        let t = Trainer::from_texts(&m, &[RHYMES, RHYMES]).unwrap();
+        assert!(t.kv.is_ok(), "{:?}", t.kv.err());
+    }
 }
