@@ -61,6 +61,12 @@ pub struct Saved {
 
 const MAGIC: &str = "frugl checkpoint 1";
 
+/// The start of the files that a generated C model saves, which hold its
+/// raw arena and are not checkpoints.
+const C_MAGIC: &[u8] = b"FRUGLP01";
+const C_SAVE: &str = "this file was saved by a generated C program (its --save or \
+                      _save), and frugl reads only checkpoints written by `frugl train --save`";
+
 impl Checkpoint {
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let mut out = format!("{MAGIC}\nstep {}\n", self.step);
@@ -97,6 +103,9 @@ impl Checkpoint {
     }
 
     fn parse(bytes: &[u8]) -> Result<Checkpoint, String> {
+        if bytes.starts_with(C_MAGIC) {
+            return Err(C_SAVE.into());
+        }
         const END: &[u8] = b"\nend\n";
         let head = bytes
             .windows(END.len())
@@ -320,6 +329,9 @@ impl Trainer {
         if head == LLMC_MAGIC.to_le_bytes() {
             let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
             return self.read_llmc(&mut file, len).map_err(at);
+        }
+        if head.len() == 4 && C_MAGIC.starts_with(&head) {
+            return Err(at(C_SAVE.into()));
         }
         if head.len() < 4 || !MAGIC.as_bytes().starts_with(&head) {
             return Err(at(

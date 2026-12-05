@@ -4,7 +4,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_train::{COptions, RunOptions, Saved, Trainer, batch};
+use frugl_train::{COptions, Checkpoint, RunOptions, Saved, Trainer, batch};
 use std::path::{Path, PathBuf};
 use tools::have_cc;
 
@@ -150,6 +150,11 @@ fn bad_model_files_are_rejected() {
             "{e}"
         );
     }
+    std::fs::write(&path, b"FRUGLP01\0\0\0\0\0\0\0\0").unwrap();
+    let e = t.load_from(&path).unwrap_err();
+    assert!(e.contains("saved by a generated C program"), "{e}");
+    let e = Checkpoint::read(&path).unwrap_err();
+    assert!(e.contains("saved by a generated C program"), "{e}");
 
     write_llmc(&path, 3, DIMS, &p);
     let text = trainer(&dir, true);

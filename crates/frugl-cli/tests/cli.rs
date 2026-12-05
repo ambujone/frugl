@@ -162,6 +162,27 @@ fn build_of_a_program_emits_its_training_step() {
     let losses = got(&[]);
     assert_eq!(losses, want(&zeros));
     assert!(losses.windows(2).all(|w| w[1] < w[0]), "{losses:?}");
+
+    // The driver's saves and frugl's checkpoints are different formats, and
+    // each side says so when given the other.
+    got(&["--save", "c.ck"]);
+    let out = frugl(&["sample", tiny, "--load", dir.join("c.ck").to_str().unwrap()]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("saved by a generated C program"),
+        "{stderr}"
+    );
+    std::fs::write(dir.join("frugl.ck"), "frugl checkpoint 1\nstep 0\nend\n").unwrap();
+    let out = Command::new(dir.join("tiny"))
+        .args(["--load", "frugl.ck"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("checkpoint from `frugl train --save`"),
+        "{stderr}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

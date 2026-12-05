@@ -66,6 +66,18 @@ static const void *get_persistent(MODEL_model *m, int i)
     return MODEL_persistent_data(m, i);
 }
 
+/* True if the file at `path` starts with `prefix`. */
+static int starts_with(const char *path, const char *prefix)
+{
+    char head[32];
+    size_t n = strlen(prefix);
+    FILE *f = fopen(path, "rb");
+    int ok = f && fread(head, 1, n, f) == n && !memcmp(head, prefix, n);
+    if (f)
+        fclose(f);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     long steps = 1, step, nrec = 1;
@@ -160,7 +172,11 @@ int main(int argc, char **argv)
     }
     m = MODEL_create(arena, seed);
     if (load && MODEL_load(m, load)) {
-        fprintf(stderr, "cannot load %s\n", load);
+        if (starts_with(load, "frugl checkpoint"))
+            fprintf(stderr, "cannot load %s: it is a checkpoint from `frugl train --save`, and this "
+                            "program loads only files written by its own --save\n", load);
+        else
+            fprintf(stderr, "cannot load %s\n", load);
         return 1;
     }
     if (dump) {
