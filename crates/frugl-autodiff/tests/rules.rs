@@ -4,7 +4,7 @@
 use frugl_autodiff::{grad, vjp};
 use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Tensor, eval_nodes};
-use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Phase, UnaryOp, text};
+use frugl_ir::{BinaryOp, DType, Graph, Leaf, NodeId, Op, Phase, UnaryOp, text};
 
 /// SplitMix64, for reproducible test values.
 struct Rng(u64);
@@ -320,6 +320,33 @@ fn gather_and_scatter_add() {
     let src = "input s: f32[6,3]\ninput i: i32[6]\n%s = input(s) : f32[6,3]\n%i = input(i) : i32[6]\n\
                %y = scatter_add(%s, %i, axis=0) : f32[4,3]\noutput y = %y\n";
     check("scatter_add", src, &[("i", 0.0, 4.0)]);
+    let src = "input s: f32[6,3]\ninput i: i32[6]\ninput a: f32[4,3]\n%s = input(s) : f32[6,3]\n\
+               %i = input(i) : i32[6]\n%a = input(a) : f32[4,3]\n\
+               %y = scatter_add(%s, %i, %a, axis=0) : f32[4,3]\noutput y = %y\n";
+    check("scatter_add into an accumulator", src, &[("i", 0.0, 4.0)]);
+}
+
+/// A table read by a gather and by a matmul, as a tied embedding is, gets
+/// one gradient: the gather's scatter_add adds to the matmul's part.
+#[test]
+fn tied_table_gradient_is_one_scatter_add() {
+    let src = "input t: f32[5,3]\ninput i: i32[4]\n%t = input(t) : f32[5,3]\n%i = input(i) : i32[4]\n\
+               %e = gather(%t, %i, axis=0) : f32[4,3]\n%y = matmul(%e, %t, tb) : f32[4,5]\n\
+               output y = %y\n";
+    check("tied table", src, &[("i", 0.0, 5.0)]);
+    let mut g = text::parse(src).unwrap();
+    let y = g.output("y").unwrap();
+    let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let d = vjp(&mut g, y, seed, &[Leaf::Input(0)]).unwrap()[0].unwrap();
+    let n = g.node(d);
+    assert_eq!(n.op, Op::ScatterAdd { axis: 0, acc: true });
+    assert!(matches!(g.node(n.args[2]).op, Op::MatMul { .. }));
+    let big = g.ty(d).clone();
+    assert!(
+        !g.nodes
+            .iter()
+            .any(|n| n.op == Op::Binary(BinaryOp::Add) && n.ty == big)
+    );
 }
 
 #[test]

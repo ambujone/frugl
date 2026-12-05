@@ -173,7 +173,8 @@ fn gather_and_scatter_add() {
     let table = [0.0, 1.0, 10.0, 11.0, 20.0, 21.0];
     let src = "input t: f32[3,2]\ninput i: i32[4]\n%t = input(t) : f32[3,2]\n%i = input(i) : i32[4]\n\
                %g = gather(%t, %i, axis=0) : f32[4,2]\n%s = scatter_add(%g, %i, axis=0) : f32[3,2]\n\
-               output g = %g\noutput s = %s\n";
+               %a = scatter_add(%g, %i, %t, axis=0) : f32[3,2]\n\
+               output g = %g\noutput s = %s\noutput a = %a\n";
     let g = text::parse(src).unwrap();
     let mut env = Env::<f64>::new(&g, 0);
     env.set(&g, "t", Tensor::from_f64([3, 2], &table)).unwrap();
@@ -185,6 +186,7 @@ fn gather_and_scatter_add() {
         [20.0, 21.0, 0.0, 1.0, 20.0, 21.0, 10.0, 11.0]
     );
     assert_eq!(outs[1].to_f64(), [0.0, 1.0, 10.0, 11.0, 40.0, 42.0]);
+    assert_eq!(outs[2].to_f64(), [0.0, 2.0, 20.0, 22.0, 60.0, 63.0]);
     env.set(&g, "i", Tensor::from_f64([4], &[0.0, 3.0, 0.0, 0.0]))
         .unwrap();
     let e = eval_graph(&g, &mut env).unwrap_err();

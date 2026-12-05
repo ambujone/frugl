@@ -260,8 +260,14 @@ pub fn infer_type(
             }
             table.with_shape(take_shape(&table.shape, &idx.shape, *ax))
         }
-        Op::ScatterAdd { axis: ax } => {
+        Op::ScatterAdd { axis: ax, acc } => {
             let (src, idx, t) = (args[0], args[1], need(op, declared)?);
+            if *acc && args[2] != t {
+                return Err(format!(
+                    "scatter_add accumulator {} does not match the table {t}",
+                    args[2]
+                ));
+            }
             axis(op, *ax, t.rank())?;
             float(op, src)?;
             if idx.dtype != DType::I32 {

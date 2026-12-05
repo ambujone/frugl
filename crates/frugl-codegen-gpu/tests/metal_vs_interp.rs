@@ -262,6 +262,19 @@ fn gather_and_scatter_add() {
     assert_eq!(n.gpu, n.all());
 }
 
+#[test]
+fn scatter_add_into_an_accumulator() {
+    let n = check(Case {
+        name: "scatter_acc",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/scatter_acc.fgir"),
+        steps: 4,
+        seed: 8,
+        int_bounds: &[("idx", 5), ("idx1", 4)],
+        scalars: &[("lr", 0.25)],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
 /// An out-of-range index on the GPU fails the step instead of reading or
 /// writing outside the table, in gather and in scatter_add.
 #[test]

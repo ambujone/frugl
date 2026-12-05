@@ -2,8 +2,8 @@
 //! take over the memory of dying inputs, and recomputation.
 
 use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_plan::{Allow, FitError, Tier, choose, fit, liveness, plan, rewrite, verify};
-use frugl_sched::schedule;
+use frugl_plan::{Allow, FitError, Tier, choose, fit, liveness, rewrite, verify};
+use frugl_sched::{BufKind, KernelProgram, schedule};
 
 fn step(src: &str) -> Graph {
     let m = frugl_front::compile(src).unwrap();
@@ -16,10 +16,20 @@ fn tiny() -> Graph {
     step(include_str!("../../../examples/tiny/tiny.frugl"))
 }
 
-fn transient_bytes(g: &Graph) -> usize {
-    let mut p = schedule(g).unwrap();
-    frugl_plan::update_in_place(&mut p);
-    plan(&p).layout.transient_bytes
+/// Transient bytes live while the last backward kernel of `p` runs.
+fn live_at_backward_end(p: &KernelProgram) -> usize {
+    let t = 1 + p
+        .kernels
+        .iter()
+        .rposition(|k| k.origin.phase == Phase::Backward)
+        .unwrap();
+    let l = liveness(p);
+    p.buffers
+        .iter()
+        .zip(&l.live)
+        .filter(|(_, iv)| iv.is_some_and(|iv| iv.first <= t && t <= iv.last))
+        .map(|(b, _)| b.bytes())
+        .sum()
 }
 
 /// Each update runs as soon as its gradient is complete, so gradients no
@@ -33,8 +43,20 @@ fn moving_updates_up_frees_the_gradients() {
     assert!(f.recompute.is_empty());
     assert_eq!(f.graph.updates.len(), g.updates.len());
     assert_eq!((f.in_place.done, f.in_place.total), (444, 444));
-    // 551 MiB instead of 623 MiB.
-    assert!(f.plan.layout.transient_bytes * 10 < transient_bytes(&g) * 9);
+    // When the backward pass ends, 148 MiB is live instead of 476 MiB.
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    assert!(live_at_backward_end(&f.program) * 3 < live_at_backward_end(&p));
+    // The gradient of the tied `wte` takes one buffer: the embedding's
+    // scatter_add adds to the LM head's part in place.
+    let l = liveness(&f.program);
+    let wte = f
+        .program
+        .buffers
+        .iter()
+        .zip(&l.live)
+        .filter(|(b, iv)| b.kind == BufKind::Temp && b.elems == 50304 * 768 && iv.is_some());
+    assert_eq!(wte.count(), 1);
     // Updates that run before the backward pass ends.
     let early = |g: &Graph| {
         let end = g

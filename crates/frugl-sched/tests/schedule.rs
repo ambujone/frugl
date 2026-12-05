@@ -1,5 +1,5 @@
 use frugl_ir::{DType, text};
-use frugl_sched::{Arena, BufKind, KernelBody, Layout, schedule};
+use frugl_sched::{Arena, BufKind, Kernel, KernelBody, Layout, Target, schedule, schedule_for};
 
 const GRAPH: &str = r#"
 param w: f32[4,3] = zeros
@@ -169,4 +169,38 @@ fn i8_is_only_stored_in_state() {
     let input = "input x: i8[2]\n%x = input(x) : i8[2]\n%y = cast(%x) : f32[2]\noutput y = %y\n";
     let e = schedule(&text::parse(input).unwrap()).unwrap_err();
     assert!(e.0.contains("i8 storage is not supported"), "{e}");
+}
+
+/// A scatter_add adds to its accumulator in place when it is the only
+/// reader of a value its own node computed, and starts from a copy
+/// otherwise, on either target.
+#[test]
+fn scatter_add_accumulates_in_place_when_it_can() {
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/scatter_acc.fgir"
+    ))
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let ops = |op: &str| -> Vec<&Kernel> {
+            p.kernels
+                .iter()
+                .filter(|k| k.label.starts_with(op))
+                .collect()
+        };
+        let passes = |k: &Kernel| match &k.body {
+            KernelBody::Loop(l) => l.passes.len(),
+            KernelBody::Gemm(_) => unreachable!(),
+        };
+        let (scatters, matmuls) = (ops("scatter_add"), ops("matmul"));
+        // `sa` adds to the buffer of the matmul before it.
+        assert_eq!(passes(scatters[0]), 1, "{target:?}");
+        assert_eq!(scatters[0].writes(), matmuls[0].writes(), "{target:?}");
+        // `sa1`, `sa2` and `sa3` copy their accumulator first. `sa3` reads
+        // a view of a matmul result that is also an output.
+        for k in &scatters[1..] {
+            assert_eq!(passes(k), 2, "{target:?}");
+        }
+        assert_ne!(scatters[3].writes(), matmuls[1].writes(), "{target:?}");
+    }
 }

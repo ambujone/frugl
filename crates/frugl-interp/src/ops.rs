@@ -235,11 +235,15 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             Tensor::new(shape, out)
         }
-        Op::ScatterAdd { axis } => {
+        Op::ScatterAdd { axis, acc } => {
             let (src, idx) = (a[0], a[1]);
             let outer: usize = shape[..*axis].iter().product();
             let (r, inner) = (shape[*axis], shape[axis + 1..].iter().product::<usize>());
-            let mut out = Tensor::full(shape.clone(), F::ZERO);
+            let mut out = if *acc {
+                a[2].clone()
+            } else {
+                Tensor::full(shape.clone(), F::ZERO)
+            };
             let j = idx.data.len();
             for p in 0..outer {
                 for (jj, &iv) in idx.data.iter().enumerate() {

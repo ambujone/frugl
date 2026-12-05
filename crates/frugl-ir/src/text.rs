@@ -116,7 +116,7 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                 write_f64(&mut t, *v);
                 parts.push(t);
             }
-            Op::Iota { axis } | Op::Gather { axis } | Op::ScatterAdd { axis } => {
+            Op::Iota { axis } | Op::Gather { axis } | Op::ScatterAdd { axis, .. } => {
                 parts.push(format!("axis={axis}"))
             }
             Op::Permute(p) => parts.push(format!("perm={}", list(p))),
@@ -747,7 +747,10 @@ fn node_op(
                 match name.as_str() {
                     "iota" => Op::Iota { axis },
                     "gather" => Op::Gather { axis },
-                    _ => Op::ScatterAdd { axis },
+                    _ => Op::ScatterAdd {
+                        axis,
+                        acc: args.len() == 3,
+                    },
                 }
             }
             "where" => Op::Where,

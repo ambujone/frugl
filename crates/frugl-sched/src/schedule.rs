@@ -280,6 +280,11 @@ struct Sched<'g> {
     vals: Vec<Val>,
     /// Whether each node is fused into its only consumer.
     fuse: Vec<bool>,
+    /// Uses of each node, as [`Graph::use_counts`] counts them.
+    uses: Vec<usize>,
+    /// The number of buffers before each node was scheduled, so node `i`
+    /// made buffers `made[i]..made[i + 1]`.
+    made: Vec<u32>,
     /// Buffer of each root param.
     param_buf: Vec<Option<BufferId>>,
     state_buf: Vec<BufferId>,
@@ -302,11 +307,14 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
         fuse: fusable(g),
+        uses: g.use_counts(),
+        made: Vec::with_capacity(g.nodes.len() + 1),
         param_buf: Vec::new(),
         state_buf: Vec::new(),
     };
     s.declare();
     for (i, n) in g.nodes.iter().enumerate() {
+        s.made.push(s.p.buffers.len() as u32);
         let v = s.node(NodeId(i as u32), n);
         s.vals.push(v);
     }
@@ -557,6 +565,15 @@ impl Sched<'_> {
             Val::Const(_) => View::whole(self.materialize(v, ty, src, why), &ty.shape),
             Val::Fused(_) => unreachable!("{FUSED_READERS}"),
         }
+    }
+
+    /// The buffer that holds the value `v` of node `a`, if `a` made it as a
+    /// whole contiguous temp and the node being scheduled is the only reader
+    /// of `a`. That node may then write over it.
+    fn dying_temp(&self, a: NodeId, v: &Val) -> Option<BufferId> {
+        let b = self.whole_temp(v, self.g.ty(a).dtype)?;
+        let made = self.made[a.index()]..self.made[a.index() + 1];
+        (self.uses[a.index()] == 1 && made.contains(&b.0)).then_some(b)
     }
 
     /// The buffer of `v` if it is a whole contiguous temp buffer of
@@ -837,12 +854,20 @@ impl Sched<'_> {
                     lb.def(out_dt, Inst::Load(acc))
                 }))
             }
-            Op::ScatterAdd { axis } => {
+            Op::ScatterAdd { axis, acc: has_acc } => {
                 let axis = *axis;
                 let (sty, ity) = (aty(0), aty(1));
                 let (x, idx) = (arg(0), arg(1));
                 let (q, suffix) = (ity.rank(), ty.rank() - axis - 1);
-                let out = self.temp(name, ty, &src.origin);
+                // The sum starts from 0 or from the accumulator, which it
+                // adds to in place when nothing else reads it.
+                let (out, init) = match *has_acc {
+                    false => (self.temp(name, ty, &src.origin), Some(Val::Const(0.0))),
+                    true => match self.dying_temp(n.args[2], &args[2]) {
+                        Some(b) => (b, None),
+                        None => (self.temp(name, ty, &src.origin), Some(arg(2))),
+                    },
+                };
                 let os = contiguous(&ty.shape);
                 let mut lb = Lb::default();
                 if self.target == Target::Gpu {
@@ -853,11 +878,18 @@ impl Sched<'_> {
                     let outer: Vec<usize> = around.iter().map(|&k| sty.shape[k]).collect();
                     let mut ost = os[..axis].to_vec();
                     ost.extend(&os[axis + 1..]);
-                    lb.pass(vec![ty.shape[axis]]);
-                    let z = lb.def(out_dt, Inst::Const(0.0));
-                    let mut st = ost.clone();
-                    st.push(os[axis]);
-                    lb.store(access(out, 0, st), z, false);
+                    if let Some(init) = &init {
+                        lb.pass(vec![ty.shape[axis]]);
+                        let z = lb.load(init, ty.dtype, |w| {
+                            let mut s = w.strides[..axis].to_vec();
+                            s.extend(&w.strides[axis + 1..]);
+                            s.push(w.strides[axis]);
+                            s
+                        });
+                        let mut st = ost.clone();
+                        st.push(os[axis]);
+                        lb.store(access(out, 0, st), z, false);
+                    }
                     lb.pass(ity.shape.clone());
                     let order: Vec<usize> = around.iter().copied().chain(axis..axis + q).collect();
                     let v = lb.load(&x, sty.dtype, |w| {
@@ -883,9 +915,11 @@ impl Sched<'_> {
                     self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
                     return ew_view(out);
                 }
-                lb.pass(ty.shape.clone());
-                let z = lb.def(out_dt, Inst::Const(0.0));
-                lb.store(access(out, 0, os.clone()), z, false);
+                if let Some(init) = &init {
+                    lb.pass(ty.shape.clone());
+                    let z = lb.load_same(init, ty.dtype);
+                    lb.store(access(out, 0, os.clone()), z, false);
+                }
                 lb.pass(sty.shape.clone());
                 let v = lb.load_same(&x, sty.dtype);
                 let i = lb.load(&idx, DType::I32, |w| {

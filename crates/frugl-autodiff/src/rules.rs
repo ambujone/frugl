@@ -13,7 +13,7 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
     match op {
         Op::Binary(b) => !b.is_comparison(),
         Op::Where => k > 0,
-        Op::Gather { .. } | Op::ScatterAdd { .. } | Op::SoftmaxXent { .. } => k == 0,
+        Op::Gather { .. } | Op::ScatterAdd { .. } | Op::SoftmaxXent { .. } => k != 1,
         Op::Cast
         | Op::Unary(_)
         | Op::Reshape
@@ -111,9 +111,18 @@ pub(crate) fn vjp(
         Op::MatMul { ta, tb } => matmul(e, a[0], a[1], *ta, *tb, dy, want, &mut out),
         Op::Gather { axis } => {
             let table = e.ty(a[0]);
-            out[0] = Some(e.typed(Op::ScatterAdd { axis: *axis }, &[dy, a[1]], &table));
+            let op = Op::ScatterAdd {
+                axis: *axis,
+                acc: false,
+            };
+            out[0] = Some(e.typed(op, &[dy, a[1]], &table));
         }
-        Op::ScatterAdd { axis } => out[0] = Some(e.op(Op::Gather { axis: *axis }, &[dy, a[1]])),
+        Op::ScatterAdd { axis, acc } => {
+            out[0] = Some(e.op(Op::Gather { axis: *axis }, &[dy, a[1]]));
+            if *acc {
+                out[2] = Some(dy);
+            }
+        }
         Op::Softmax => out[0] = Some(e.op(Op::SoftmaxBwd, &[y, dy])),
         Op::CausalMask { .. } => out[0] = Some(e.op(Op::CausalMask { fill: 0.0 }, &[dy])),
         Op::SoftmaxXent { classes } => {
