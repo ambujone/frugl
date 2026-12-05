@@ -49,7 +49,54 @@ pub enum Data {
     /// Text, read as one token per character.
     Text(String),
     /// Token ids, used as they are.
-    Tokens(Vec<u16>),
+    Tokens(Tokens),
+}
+
+/// Token ids, in memory or mapped from a token file. Mapping a large
+/// token file lets the system page it in as batches read it, and drop it
+/// again, instead of holding all of it in memory.
+pub struct Tokens(Store);
+
+enum Store {
+    Owned(Vec<u16>),
+    #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+    Mapped(map::Map),
+}
+
+impl std::ops::Deref for Tokens {
+    type Target = [u16];
+
+    fn deref(&self) -> &[u16] {
+        match &self.0 {
+            Store::Owned(v) => v,
+            #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+            Store::Mapped(m) => m.tokens(),
+        }
+    }
+}
+
+impl From<Vec<u16>> for Tokens {
+    fn from(v: Vec<u16>) -> Tokens {
+        Tokens(Store::Owned(v))
+    }
+}
+
+impl Clone for Tokens {
+    fn clone(&self) -> Tokens {
+        self.to_vec().into()
+    }
+}
+
+impl PartialEq for Tokens {
+    fn eq(&self, other: &Tokens) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 /// Reads a data file named in a `train` block: a `.txt` file as text, or a
@@ -73,13 +120,15 @@ pub fn read_data(path: &Path) -> Result<Data, String> {
     }
 }
 
+const HEADER: usize = 256 * 4;
+
 /// Reads a token file in the format of `write_datafile` in llm.c's
 /// `dev/data/data_common.py`: a header of 256 little-endian `i32` holding
 /// the magic number 20240520, the version 1 and the number of tokens, then
-/// the tokens as little-endian `u16`. The tokens are read in chunks, so
-/// reading takes little more memory than the tokens.
-fn read_tokens(path: &Path) -> Result<Vec<u16>, String> {
-    const HEADER: usize = 256 * 4;
+/// the tokens as little-endian `u16`. The tokens are mapped into memory
+/// where the system allows it, and otherwise read in chunks, so reading
+/// takes little more memory than the tokens.
+fn read_tokens(path: &Path) -> Result<Tokens, String> {
     let io = |e: std::io::Error| e.to_string();
     let mut file = std::fs::File::open(path).map_err(io)?;
     let len = file.metadata().map_err(io)?.len();
@@ -105,6 +154,10 @@ fn read_tokens(path: &Path) -> Result<Vec<u16>, String> {
             2 * n as u64
         ));
     }
+    #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+    if let Some(m) = map::Map::new(&file, n) {
+        return Ok(Tokens(Store::Mapped(m)));
+    }
     let mut tokens = Vec::with_capacity(n);
     let mut buf = vec![0; 1 << 16];
     while tokens.len() < n {
@@ -118,7 +171,67 @@ fn read_tokens(path: &Path) -> Result<Vec<u16>, String> {
                 .map(|&c| u16::from_le_bytes(c)),
         );
     }
-    Ok(tokens)
+    Ok(tokens.into())
+}
+
+/// A read-only `mmap` of a token file. The file's little-endian tokens are
+/// used in place, so this needs a little-endian machine.
+#[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+mod map {
+    use std::ffi::{c_int, c_void};
+    use std::os::fd::AsRawFd;
+
+    const PROT_READ: c_int = 1;
+    const MAP_PRIVATE: c_int = 2;
+
+    unsafe extern "C" {
+        fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            off: i64,
+        ) -> *mut c_void;
+        fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    }
+
+    pub struct Map {
+        ptr: *mut c_void,
+        bytes: usize,
+        tokens: usize,
+    }
+
+    // The mapping is read-only, so it can be shared between threads.
+    unsafe impl Send for Map {}
+    unsafe impl Sync for Map {}
+
+    impl Map {
+        /// Maps the header and `tokens` tokens of `file`, or returns `None`
+        /// if the system cannot map it.
+        pub fn new(file: &std::fs::File, tokens: usize) -> Option<Map> {
+            let bytes = super::HEADER + 2 * tokens;
+            let fd = file.as_raw_fd();
+            let ptr = unsafe { mmap(std::ptr::null_mut(), bytes, PROT_READ, MAP_PRIVATE, fd, 0) };
+            // MAP_FAILED is -1.
+            (ptr as isize != -1).then_some(Map { ptr, bytes, tokens })
+        }
+
+        pub fn tokens(&self) -> &[u16] {
+            // The header is 1024 bytes and mappings start on a page, so the
+            // tokens are aligned.
+            unsafe {
+                let start = self.ptr.cast::<u8>().add(super::HEADER).cast::<u16>();
+                std::slice::from_raw_parts(start, self.tokens)
+            }
+        }
+    }
+
+    impl Drop for Map {
+        fn drop(&mut self) {
+            unsafe { munmap(self.ptr, self.bytes) };
+        }
+    }
 }
 
 /// A batch: `b` rows of `t` tokens and the tokens that follow them.
