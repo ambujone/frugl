@@ -44,6 +44,10 @@ usage:
                                print the loss and a sample
   frugl sample FILE.frugl --load FILE [options]
                                generate text with a trained checkpoint
+  frugl export FILE.frugl --load FILE -o OUT.safetensors [--hf-gpt2]
+                               write a program's params to a safetensors
+                               file, named as in the program, or with
+                               --hf-gpt2 as a Hugging Face GPT-2 model
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -83,7 +87,8 @@ options for train:
                                with the batches continuing from its step.
                                Without it, training starts from the params
                                in the file of `model M from FILE`, a frugl
-                               checkpoint or an llm.c GPT-2 model file
+                               checkpoint, an llm.c GPT-2 model file or a
+                               safetensors file
   --sample N                   generate N tokens at the end, characters
                                for text (default: 100, or 0 for token
                                files without --tokenizer)
@@ -97,7 +102,9 @@ options for train:
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
 options for sample:
-  --load FILE                  the checkpoint to use (required)
+  --load FILE                  the params to use (required): a frugl
+                               checkpoint, an llm.c GPT-2 model file or a
+                               safetensors file
   --tokens N                   number of tokens (default: 200)
   --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
@@ -106,6 +113,14 @@ options for sample:
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
   --portable-gemm, --threads N as for train
+options for export:
+  --load FILE                  the params to write (required), read as
+                               by sample
+  -o FILE                      the safetensors file to write (required)
+  --hf-gpt2                    name and lay out the params as Hugging
+                               Face's GPT-2 does, for a program whose
+                               params are GPT-2's in llm.c's order
+  --data FILE                  as for train
 ";
 
 fn main() -> ExitCode {
@@ -336,6 +351,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
         "train" if frugl => train(path, &compile()?, &args[2..]),
         "sample" if frugl => sample(path, &compile()?, &args[2..]),
+        "export" if frugl => export(path, &compile()?, &args[2..]),
         _ => {
             eprint!("{USAGE}");
             Err(format!("unknown command `{cmd}`"))
@@ -792,18 +808,46 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
             _ => return Err(format!("unknown option `{a}`")),
         }
     }
-    let ck = o.checkpoint()?.ok_or("sample needs --load FILE")?;
+    let load = o.load.ok_or("sample needs --load FILE")?;
     o.pick_backend(false);
     let t = o.trainer(path, m)?;
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
-    let env = t.restore::<f32>(&ck)?;
+    let params = t.load_from(load)?;
+    let start = frugl_train::RunOptions {
+        from: Some(&params),
+        ..Default::default()
+    };
+    let env = t.start_env::<f32>(&start)?;
     let text = if o.backend != Some(Backend::Interp) {
         t.sample_c(&o.build(&t)?, &env, &s)?
     } else {
         t.sample(&env, &s)?
     };
     println!("{}{text}", s.prompt);
+    Ok(())
+}
+
+fn export(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    let (mut out, mut hf) = (None, false);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--load" | "--data" => {
+                o.parse(a, &mut rest)?;
+            }
+            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
+            "--hf-gpt2" => hf = true,
+            _ => return Err(format!("unknown option `{a}`")),
+        }
+    }
+    let load = o.load.ok_or("export needs --load FILE")?;
+    let out = out.ok_or("export needs -o FILE")?;
+    let t = o.trainer(path, m)?;
+    let params = t.load_from(load)?;
+    t.write_safetensors(&params, out, hf)?;
+    println!("wrote {}", out.display());
     Ok(())
 }
 

@@ -32,10 +32,23 @@
 //! NH, C and Vp, then the 16 GPT-2 tensors in llm.c's order, each
 //! row-major. The program's root params must be those 16 tensors, in that
 //! order and with the same shapes.
+//!
+//! The file can also be a safetensors file. One that
+//! [`Trainer::write_safetensors`] wrote with frugl's names holds a tensor
+//! for each root param, under the param's name, and a model trained on
+//! text keeps its characters in the metadata `frugl.vocab`, as code
+//! points. A Hugging Face GPT-2 model file, such as `model.safetensors` of
+//! `openai-community/gpt2`, names its tensors `wte.weight`,
+//! `h.0.attn.c_attn.weight` and so on, maybe after `transformer.`, and
+//! stores each linear weight as `[in, out]`, the transpose of frugl's
+//! `[out, in]`. Its root params must be GPT-2's as for llm.c. The rows of
+//! `wte` up to Vp are zeros, as in llm.c.
 
+use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
 use crate::{Trainer, Vocab};
 use frugl_interp::{Env, Float, Tensor, round_to};
 use frugl_ir::{DType, Init, Persistent, TensorType};
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 
@@ -105,6 +118,11 @@ impl Checkpoint {
     fn parse(bytes: &[u8]) -> Result<Checkpoint, String> {
         if bytes.starts_with(C_MAGIC) {
             return Err(C_SAVE.into());
+        }
+        if is_safetensors(bytes) {
+            return Err("this safetensors file has params but no optimizer state: \
+                        start a run from it with `model M from \"FILE\"`"
+                .into());
         }
         const END: &[u8] = b"\nend\n";
         let head = bytes
@@ -316,31 +334,83 @@ impl Trainer {
     }
 
     /// Reads the params that a `model ... from "file"` clause names: a
-    /// frugl checkpoint or an llm.c GPT-2 model file. The params of an
-    /// llm.c file take the names of the program's params.
+    /// frugl checkpoint, an llm.c GPT-2 model file or a safetensors file.
+    /// The params of an llm.c file or a Hugging Face GPT-2 file take the
+    /// names of the program's params.
     pub fn load_from(&self, path: &Path) -> Result<Vec<Saved>, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let mut file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
         let mut head = Vec::new();
         (&mut file)
-            .take(4)
+            .take(9)
             .read_to_end(&mut head)
             .map_err(|e| at(e.to_string()))?;
-        if head == LLMC_MAGIC.to_le_bytes() {
+        if head.starts_with(&LLMC_MAGIC.to_le_bytes()) {
             let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(4))
+                .map_err(|e| at(e.to_string()))?;
             return self.read_llmc(&mut file, len).map_err(at);
         }
-        if head.len() == 4 && C_MAGIC.starts_with(&head) {
+        if is_safetensors(&head) {
+            let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
+            let mut st = SafeTensors::new(file, len).map_err(at)?;
+            return self.read_safetensors(&mut st).map_err(at);
+        }
+        if head.starts_with(&C_MAGIC[..4]) {
             return Err(at(C_SAVE.into()));
         }
         if head.len() < 4 || !MAGIC.as_bytes().starts_with(&head) {
             return Err(at(
-                "not a frugl checkpoint or an llm.c GPT-2 model file".into()
+                "not a frugl checkpoint, an llm.c GPT-2 model file or a safetensors file".into(),
             ));
         }
         let ck = Checkpoint::read(path)?;
         self.same_data(&ck.vocab).map_err(at)?;
         Ok(ck.params)
+    }
+
+    /// The shapes of GPT-2's 16 tensors in llm.c's order, for the dims
+    /// `[maxT, L, C, Vp]`, after checking that the program's root params
+    /// have them. `who` names the layout in errors.
+    fn check_gpt2(&self, dims: [usize; 4], who: &str) -> Result<[Vec<usize>; 16], String> {
+        let [max_t, l, c, vp] = dims;
+        let shapes: [Vec<usize>; 16] = [
+            vec![vp, c],
+            vec![max_t, c],
+            vec![l, c],
+            vec![l, c],
+            vec![l, 3 * c, c],
+            vec![l, 3 * c],
+            vec![l, c, c],
+            vec![l, c],
+            vec![l, c],
+            vec![l, c],
+            vec![l, 4 * c, c],
+            vec![l, 4 * c],
+            vec![l, c, 4 * c],
+            vec![l, c],
+            vec![c],
+            vec![c],
+        ];
+        let params = &self.fwd.params;
+        if params.len() != shapes.len() {
+            return Err(format!(
+                "the program has {} params, a GPT-2 model of {who} has {}",
+                params.len(),
+                shapes.len()
+            ));
+        }
+        for ((p, shape), name) in params.iter().zip(&shapes).zip(LLMC_NAMES) {
+            let want = TensorType::new(DType::F32, shape.clone());
+            if p.ty != want {
+                return Err(format!(
+                    "{who}'s `{name}` is {want} for maxT {max_t}, L {l}, C {c} and Vp {vp}, \
+                     the program's param `{}` is {}",
+                    p.name, p.ty
+                ));
+            }
+        }
+        Ok(shapes)
     }
 
     /// Reads the params of an llm.c GPT-2 model file of `len` bytes from
@@ -367,43 +437,9 @@ impl Trainer {
                 .ok_or("bad llm.c model header")?;
         }
         let [max_t, _, l, _, c, vp] = dims;
-        let shapes: [Vec<usize>; 16] = [
-            vec![vp, c],
-            vec![max_t, c],
-            vec![l, c],
-            vec![l, c],
-            vec![l, 3 * c, c],
-            vec![l, 3 * c],
-            vec![l, c, c],
-            vec![l, c],
-            vec![l, c],
-            vec![l, c],
-            vec![l, 4 * c, c],
-            vec![l, 4 * c],
-            vec![l, c, 4 * c],
-            vec![l, c],
-            vec![c],
-            vec![c],
-        ];
         self.same_data(&None)?;
+        let shapes = self.check_gpt2([max_t, l, c, vp], "llm.c")?;
         let params = &self.fwd.params;
-        if params.len() != shapes.len() {
-            return Err(format!(
-                "the program has {} params, an llm.c GPT-2 model has {}",
-                params.len(),
-                shapes.len()
-            ));
-        }
-        for ((p, shape), name) in params.iter().zip(&shapes).zip(LLMC_NAMES) {
-            let want = TensorType::new(DType::F32, shape.clone());
-            if p.ty != want {
-                return Err(format!(
-                    "llm.c's `{name}` is {want} for maxT {max_t}, L {l}, C {c} and Vp {vp}, \
-                     the program's param `{}` is {}",
-                    p.name, p.ty
-                ));
-            }
-        }
         let values: usize = shapes.iter().map(|s| s.iter().product::<usize>()).sum();
         let want = (LLMC_HEADER + values * elem) as u64;
         if len != want {
@@ -446,6 +482,228 @@ impl Trainer {
         }
         Ok(out)
     }
+
+    /// The GPT-2 dims `[maxT, L, C, Vp]` of the program's root params, or
+    /// why they are not GPT-2's in llm.c's order with at most Vp classes.
+    fn gpt2_dims(&self, who: &str) -> Result<[usize; 4], String> {
+        let shape = |i: usize| self.fwd.params.get(i).map(|p| &p.ty.shape[..]);
+        let dims = match (shape(0), shape(1), shape(2)) {
+            (Some(&[vp, c]), Some(&[max_t, _]), Some(&[l, _])) => [max_t, l, c, vp],
+            _ => {
+                return Err(format!(
+                    "the program's params are not GPT-2's in the order of {who}"
+                ));
+            }
+        };
+        self.check_gpt2(dims, who)?;
+        if self.classes > dims[3] {
+            return Err(format!(
+                "the loss has {} classes, more than the {} rows of `wte`",
+                self.classes, dims[3]
+            ));
+        }
+        Ok(dims)
+    }
+
+    /// Reads the params of a safetensors file: a Hugging Face GPT-2 model
+    /// if it has `wte.weight`, or else tensors named as the program's
+    /// params.
+    fn read_safetensors<R: Read + std::io::Seek>(
+        &self,
+        st: &mut SafeTensors<R>,
+    ) -> Result<Vec<Saved>, String> {
+        for prefix in ["", "transformer."] {
+            if st.get(&format!("{prefix}wte.weight")).is_some() {
+                return self.read_hf_gpt2(st, prefix);
+            }
+        }
+        let vocab = match st.meta(VOCAB_KEY) {
+            Some(v) => Some(parse_vocab(v)?),
+            None => None,
+        };
+        self.same_data(&vocab)?;
+        let mut out = Vec::with_capacity(st.tensors.len());
+        for t in st.tensors.clone() {
+            out.push(Saved {
+                data: st.read(&t)?,
+                name: t.name,
+                shape: t.shape,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Reads the params of a Hugging Face GPT-2 model file whose tensor
+    /// names start with `prefix`.
+    fn read_hf_gpt2<R: Read + std::io::Seek>(
+        &self,
+        st: &mut SafeTensors<R>,
+        prefix: &str,
+    ) -> Result<Vec<Saved>, String> {
+        let who = "Hugging Face";
+        self.same_data(&None)?;
+        let [_, l, c, vp] = self.gpt2_dims(who)?;
+        let v = self.classes;
+        let names = hf_names(l);
+        for t in &st.tensors {
+            // The head is outside the `transformer.` of GPT2LMHeadModel.
+            let name = t.name.strip_prefix(prefix).unwrap_or("");
+            let known = t.name == HEAD
+                || names.iter().flatten().any(|n| n == name)
+                || name.strip_prefix("h.").is_some_and(|n| {
+                    let n = n.split_once('.').map_or("", |x| x.1);
+                    n == "attn.bias" || n == "attn.masked_bias"
+                });
+            if !known {
+                return Err(format!(
+                    "`{}` is not a tensor of a GPT-2 model with L {l}",
+                    t.name
+                ));
+            }
+        }
+        let mut out = Vec::with_capacity(names.len());
+        for (k, p) in self.fwd.params.iter().enumerate() {
+            let shape = &p.ty.shape;
+            let transposed = HF_GPT2[k].1;
+            let mut data = Vec::with_capacity(shape.iter().product());
+            for name in &names[k] {
+                // The shape in the file: one layer, transposed for a weight.
+                let mut want = if layered(k) {
+                    shape[1..].to_vec()
+                } else {
+                    shape.clone()
+                };
+                if k == 0 {
+                    want[0] = v;
+                }
+                if transposed {
+                    want.reverse();
+                }
+                let full = format!("{prefix}{name}");
+                let t = st
+                    .get(&full)
+                    .ok_or_else(|| format!("the file has no `{full}`"))?
+                    .clone();
+                if t.shape != want {
+                    let hint = if k == 0 {
+                        format!(" for a vocabulary of {v}, the classes of the loss")
+                    } else {
+                        String::new()
+                    };
+                    return Err(format!(
+                        "`{full}` is {:?} in the file, GPT-2 with L {l} and C {c} needs {want:?}{hint}",
+                        t.shape
+                    ));
+                }
+                let values = st.read(&t)?;
+                if transposed {
+                    data.extend(transpose(&values, want[0]));
+                } else {
+                    data.extend(values);
+                }
+            }
+            if k == 0 {
+                // llm.c pads the vocabulary to Vp with rows of zeros.
+                data.resize(vp * c, 0.0);
+            }
+            out.push(Saved {
+                name: p.name.clone(),
+                shape: shape.clone(),
+                data,
+            });
+        }
+        if let Some(t) = st.get(HEAD).cloned() {
+            let tied = t.shape == [v, c] && st.read(&t)? == out[0].data[..v * c];
+            if !tied {
+                return Err(format!(
+                    "`{HEAD}` is not `wte.weight`, and frugl's GPT-2 ties the two"
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the root params of `params`, which must be the program's, to
+    /// a safetensors file: under their names, or with `hf_gpt2` as a
+    /// Hugging Face GPT-2 model file without the padded rows of `wte`.
+    pub fn write_safetensors(
+        &self,
+        params: &[Saved],
+        path: &Path,
+        hf_gpt2: bool,
+    ) -> Result<(), String> {
+        let mut mine = Vec::with_capacity(self.fwd.params.len());
+        for p in &self.fwd.params {
+            let s = params
+                .iter()
+                .find(|s| s.name == p.name)
+                .ok_or_else(|| format!("the checkpoint has no param `{}`", p.name))?;
+            if s.shape != p.ty.shape {
+                return Err(format!(
+                    "param `{}` has shape {:?} in the checkpoint, {:?} in the program",
+                    p.name, s.shape, p.ty.shape
+                ));
+            }
+            mine.push(s);
+        }
+        if params.len() != mine.len() {
+            return Err("the checkpoint has params the program does not".into());
+        }
+        let mut tensors = Vec::new();
+        let vocab = self.vocab.as_ref().map(|v| {
+            let codes: Vec<String> = v.chars.iter().map(|&c| (c as u32).to_string()).collect();
+            codes.join(" ")
+        });
+        let mut meta = vec![("format", "pt")];
+        if hf_gpt2 {
+            if self.vocab.is_some() {
+                return Err("a Hugging Face GPT-2 model reads GPT-2 tokens, \
+                            the data is text"
+                    .into());
+            }
+            let [_, l, c, _] = self.gpt2_dims("Hugging Face")?;
+            let v = self.classes;
+            for (k, names) in hf_names(l).into_iter().enumerate() {
+                let p = mine[k];
+                let n = p.data.len() / names.len();
+                for (i, name) in names.into_iter().enumerate() {
+                    let layer = &p.data[i * n..][..n];
+                    let mut shape = if layered(k) {
+                        p.shape[1..].to_vec()
+                    } else {
+                        p.shape.clone()
+                    };
+                    let data: Values = if k == 0 {
+                        shape[0] = v;
+                        Box::new(move || Cow::Borrowed(&layer[..v * c]))
+                    } else if HF_GPT2[k].1 {
+                        let rows = shape[0];
+                        shape.reverse();
+                        Box::new(move || Cow::Owned(transpose(layer, rows)))
+                    } else {
+                        Box::new(move || Cow::Borrowed(layer))
+                    };
+                    tensors.push(Out { name, shape, data });
+                }
+            }
+        } else {
+            if let Some(v) = &vocab {
+                meta.push((VOCAB_KEY, v));
+            }
+            for p in &mine {
+                tensors.push(Out {
+                    name: p.name.clone(),
+                    shape: p.shape.clone(),
+                    data: Box::new(|| Cow::Borrowed(&p.data)),
+                });
+            }
+        }
+        let at = |e: std::io::Error| format!("{}: {e}", path.display());
+        let file = std::fs::File::create(path).map_err(at)?;
+        let mut w = std::io::BufWriter::new(file);
+        safetensors::write(&mut w, &meta, &tensors).map_err(at)?;
+        std::io::Write::flush(&mut w).map_err(at)
+    }
 }
 
 fn floats<F: Float>(v: &[f32]) -> Vec<F> {
@@ -463,6 +721,75 @@ const LLMC_NAMES: [&str; 16] = [
     "wte", "wpe", "ln1w", "ln1b", "qkvw", "qkvb", "attprojw", "attprojb", "ln2w", "ln2b", "fcw",
     "fcb", "fcprojw", "fcprojb", "lnfw", "lnfb",
 ];
+
+/// The metadata key of the characters of a model trained on text, in a
+/// safetensors file with frugl's names.
+const VOCAB_KEY: &str = "frugl.vocab";
+
+/// For each of GPT-2's tensors in llm.c's order, its name in a Hugging Face
+/// GPT-2 model, after `h.<layer>.` for the tensors of a layer, and whether
+/// it is stored transposed, as a Conv1D weight `[in, out]`.
+const HF_GPT2: [(&str, bool); 16] = [
+    ("wte.weight", false),
+    ("wpe.weight", false),
+    ("ln_1.weight", false),
+    ("ln_1.bias", false),
+    ("attn.c_attn.weight", true),
+    ("attn.c_attn.bias", false),
+    ("attn.c_proj.weight", true),
+    ("attn.c_proj.bias", false),
+    ("ln_2.weight", false),
+    ("ln_2.bias", false),
+    ("mlp.c_fc.weight", true),
+    ("mlp.c_fc.bias", false),
+    ("mlp.c_proj.weight", true),
+    ("mlp.c_proj.bias", false),
+    ("ln_f.weight", false),
+    ("ln_f.bias", false),
+];
+
+/// The Hugging Face name of GPT-2's output layer, whose weight is `wte`'s.
+const HEAD: &str = "lm_head.weight";
+
+/// The Hugging Face names of each of GPT-2's tensors in llm.c's order, one
+/// per layer for the tensors of the layers.
+fn hf_names(layers: usize) -> Vec<Vec<String>> {
+    HF_GPT2
+        .iter()
+        .enumerate()
+        .map(|(k, (name, _))| match layered(k) {
+            true => (0..layers).map(|l| format!("h.{l}.{name}")).collect(),
+            false => vec![name.to_string()],
+        })
+        .collect()
+}
+
+/// Whether GPT-2's `k`th tensor in llm.c's order has one row per layer.
+fn layered(k: usize) -> bool {
+    (2..14).contains(&k)
+}
+
+/// The transpose of the row-major matrix `m` of `rows` rows.
+fn transpose(m: &[f32], rows: usize) -> Vec<f32> {
+    let cols = m.len() / rows;
+    (0..cols)
+        .flat_map(|j| (0..rows).map(move |i| m[i * cols + j]))
+        .collect()
+}
+
+/// The characters of the metadata `frugl.vocab`.
+fn parse_vocab(v: &str) -> Result<Vocab, String> {
+    let chars = v
+        .split(' ')
+        .map(|c| {
+            c.parse()
+                .ok()
+                .and_then(char::from_u32)
+                .ok_or_else(|| format!("bad character `{c}` in the metadata `{VOCAB_KEY}`"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Vocab { chars })
+}
 
 /// The initial value of optimizer state `name` in a run that starts from
 /// given params. Such a run draws no random values.

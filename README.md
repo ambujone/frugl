@@ -450,11 +450,22 @@ and run it with `--backend c`. The training file has 926M tokens, which
 frugl holds in about 1.9 GB of memory.
 
 `model GPT2 from "gpt2_124M.bin"` sets the params training starts from,
-with fresh optimizer state. The file is a frugl checkpoint or a GPT-2
-model file as llm.c's `train_gpt2.py` writes it, in f32 or bf16. llm.c
-stores its 16 tensors in a fixed order, so the program declares its
-params in that order, and frugl checks every shape against the file's
-header. `--load` resumes a checkpoint instead.
+with fresh optimizer state. The file is a frugl checkpoint, a GPT-2 model
+file as llm.c's `train_gpt2.py` writes it (f32 or bf16), or a safetensors
+file. That includes Hugging Face's GPT-2 `model.safetensors`, so
+`model GPT2 from "model.safetensors"` starts from
+[openai-community/gpt2](https://huggingface.co/openai-community/gpt2)
+directly. The program declares its params in llm.c's order, and frugl
+checks every shape against the file. `--load` resumes a checkpoint
+instead.
+
+`frugl export gpt2.frugl --load ck.bin -o model.safetensors --hf-gpt2`
+writes trained params as a Hugging Face GPT-2 model. Put GPT-2's
+`config.json` next to it and `GPT2LMHeadModel.from_pretrained(dir)` loads
+it. Without `--hf-gpt2` the file keeps frugl's names. On a batch of 4x64
+tokens, frugl's GPT-2 logits from the Hugging Face weights match
+transformers' to within 2.2e-4 (the largest logit is 128), and exporting
+the downloaded file gives back every tensor bit for bit.
 
 ## Checked against llm.c
 
