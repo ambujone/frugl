@@ -6,6 +6,8 @@ compiler derives the backward pass, plans every byte of memory the training
 step needs and emits one C99 source file. It is about 17,000 lines of Rust
 with no third-party crates.
 
+<img src="assets/frugl-tinystories.svg" width="860" alt="frugl training a 7.6M-parameter GPT on TinyStories: the loss falls from 10.85 to 2.10 over 12,000 steps and the model writes a short story. Real log of an 85-minute run, sped up.">
+
 ## Try it
 
 You need Rust 1.88 or newer and a C compiler. These commands build frugl,
@@ -65,10 +67,10 @@ than PyTorch and uses 21 MB of memory instead of about 315 MB:
 | Model | frugl, C backend | PyTorch 2.15 |
 |---|---|---|
 | tiny GPT, 27k params, batch 8x16 | 0.46 ms/step, 21 MB | 0.93 ms/step, 315 MB |
-| GPT, 3.2M params, batch 16x64 | 60 ms/step, 324 MB | 57 ms/step, 445 MB |
+| GPT, 3.2M params, batch 16x64 | 59 ms/step, 324 MB | 57 ms/step, 445 MB |
 
 At 27k params most of PyTorch's memory is its own runtime, not the model.
-At 3.2M params PyTorch is about 5% faster on one thread, and the two tie
+At 3.2M params PyTorch is about 3% faster on one thread, and the two tie
 with 4 threads each, at about 40 ms/step. frugl runs large kernels on a
 thread pool, with the same bits for any thread count.
 
@@ -275,7 +277,7 @@ step  loss
   10  3.0799
 ...
  200  2.4419  val 2.5016
-200 steps in 3.97 s (4.09 s with evaluation), 6446 tokens/s
+200 steps in 1.80 s (1.85 s with evaluation), 14238 tokens/s
 sample at temperature 0.8:
 mpe wamen whe.
 and cours the puve athe ilg

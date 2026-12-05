@@ -243,6 +243,6 @@ RSS (resident set size) is the most memory the whole process held:
 
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
 `--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. Other jobs
-were running on the machine, so every time is higher than the 60 ms/step in
+were running on the machine, so every time is higher than the 59 ms/step in
 the README, and the 2% for cheap ops is within the noise. To rerun:
 `frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB`.
