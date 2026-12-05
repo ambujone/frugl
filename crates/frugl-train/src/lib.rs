@@ -24,7 +24,7 @@ mod sample;
 mod tokenizer;
 
 pub use checkpoint::{Checkpoint, Saved};
-pub use data::{Batch, Data, Rng, Vocab, batch, read_data};
+pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data};
 pub use native::{COptions, Compiled, check_metal, default_cache};
 pub use sample::Sampling;
 pub use tokenizer::Tokenizer;
@@ -50,7 +50,7 @@ pub struct Trainer {
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
     /// Name and tokens of each data source, the training source first.
-    pub sources: Vec<(String, Vec<u16>)>,
+    pub sources: Vec<(String, Tokens)>,
     pub eval: Option<Eval>,
     /// The runtime scalar holding the 1-based step number.
     t: String,
@@ -256,7 +256,10 @@ impl Trainer {
         let mut sources = Vec::new();
         for (name, label, d) in data {
             let (tokens, what) = match d {
-                Data::Text(text) => (vocab.as_ref().unwrap().encode(&text).unwrap(), "characters"),
+                Data::Text(text) => {
+                    let tokens = vocab.as_ref().unwrap().encode(&text).unwrap();
+                    (tokens.into(), "characters")
+                }
                 Data::Tokens(tokens) => (tokens, "tokens"),
             };
             if let Some(i) = tokens.iter().position(|&k| k as usize >= classes) {

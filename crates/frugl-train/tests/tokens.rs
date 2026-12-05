@@ -78,7 +78,7 @@ fn trains_and_evaluates_on_token_files() {
     let dir = data("train");
     let t = Trainer::new(&program(), &dir, None).unwrap();
     assert_eq!(t.vocab, None);
-    assert_eq!(t.sources[0].1, pattern(2000));
+    assert_eq!(t.sources[0].1[..], pattern(2000));
     let mut vals = Vec::new();
     let run = t
         .run::<f32>(&RunOptions::new(100, 0), |l| vals.extend(l.val))
