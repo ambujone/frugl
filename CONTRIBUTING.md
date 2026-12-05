@@ -1,0 +1,130 @@
+# Contributing to frugl
+
+Thanks for your interest in frugl. Bug reports, examples, fixes and new
+backends are all welcome. frugl has one maintainer for now, so this page
+explains what makes a change easy to review and merge.
+
+## Ways to help
+
+- **Report a bug.** A small `.frugl` program or `.fgir` graph that shows
+  the problem is the most useful thing you can send. Wrong numbers, a
+  crash, a plan that uses more memory than it reports and a confusing
+  error message are all bugs.
+- **Try it on your machine.** Speed has only been measured on Apple
+  silicon. Results from Linux, x86-64 or other GPUs help, even when
+  everything works.
+- **Add an example.** A model or dataset that frugl cannot handle yet is a
+  good issue, and one it can handle is a good example.
+- **Fix something.** Issues labeled `good first issue` are small and
+  self-contained. Leave a comment on the issue before you start, so two
+  people don't do the same work.
+
+For anything bigger, such as a new op, a language change, a new backend or
+a change to the planner, open an issue first and describe what you want to
+do. That way we can agree on the design before you write the code.
+
+## Building and testing
+
+You need a stable Rust toolchain (1.88 or newer) and a C compiler (`cc`).
+frugl has no third-party crates, so a build needs nothing else.
+
+```sh
+cargo build --release
+cargo test --release
+```
+
+The tests take about 2 minutes on an Apple M4. Before you open a pull
+request, run what CI runs:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+FRUGL_REQUIRE_TOOLS=1 cargo test --workspace --release
+```
+
+`FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc` or a Metal device
+fail instead of skipping when the tool is missing. On Linux the Metal tests
+are skipped.
+
+The syntax tests in `crates/frugl-front/tests/syntax.rs` compare against
+golden files. If you change what the parser or printer outputs on purpose,
+rerun them with `FRUGL_BLESS=1` and check the diff of the golden files.
+
+The llm.c check needs llm.c's GPT-2 files and is not part of the normal
+run. The README section "Checked against llm.c" shows how to run it.
+
+If you change `examples/tiny`, copy the changed files to `docs/tiny` too,
+since the web demo reads them from there. CI checks that the two match.
+
+## Where things live
+
+| Crate | What it does |
+|---|---|
+| `frugl-front` | the `.frugl` language: parsing and lowering to Graph IR |
+| `frugl-ir` | Graph IR and its text format (`.fgir`) |
+| `frugl-autodiff` | reverse-mode autodiff on Graph IR |
+| `frugl-interp` | the reference interpreter |
+| `frugl-sched` | scheduling and fusing Graph IR into Kernel IR |
+| `frugl-plan` | memory planning: liveness, packing, recomputation, budgets |
+| `frugl-codegen-c` | the C99 backend |
+| `frugl-codegen-gpu` | the Metal backend |
+| `frugl-train` | training and sampling with the interpreter, C or Metal |
+| `frugl-cli` | the `frugl` command |
+| `frugl-web` | the interpreter compiled to WebAssembly for the web demo |
+
+[docs/how-it-works.md](docs/how-it-works.md) follows one program through
+every stage, and [docs/memory-planning.md](docs/memory-planning.md)
+explains the planner.
+
+## What a good pull request looks like
+
+- **One change per pull request.** A fix and an unrelated cleanup are two
+  pull requests.
+- **A test.** A bug fix comes with a test that fails without the fix. A new
+  op needs a gradient check and a test that the C backend matches the
+  interpreter.
+- **The same bits.** The generated C must match the interpreter bit for bit
+  with the portable GEMM, and a plan that reuses or recomputes memory must
+  give the same bits as one that doesn't. If your change moves a number on
+  purpose, say why in the description.
+- **No new dependencies.** frugl uses only the Rust standard library. If you
+  think a crate is worth it, ask in an issue first.
+- **Docs that match.** If you change output that the README or `docs/`
+  quotes, update those numbers in the same pull request.
+- **Code in the style of the file.** Comments say why, not what, and there
+  is no dead code.
+
+## Commit messages
+
+Commits follow the style in `git log`: a type, the crate without the
+`frugl-` prefix and a short summary in the imperative.
+
+```
+fix(train): keep at most 32 compiled steps in the cache
+feat(front): accept SI units in memory budgets
+docs: describe mapped token files and the driver's notes
+```
+
+Common types are `fix`, `feat`, `perf`, `docs`, `test` and `chore`. Pull
+requests are squash-merged, so the title of the pull request becomes the
+commit on `main`. Write it in the same style.
+
+## AI tools
+
+You may use AI tools. You are responsible for every line you submit: you
+should understand it, be able to explain it in review and have run the
+tests. Pull requests that look generated and untested will be closed.
+
+## Review
+
+I try to reply to issues and pull requests within a few days. If a pull
+request has had no reply for a week, a comment on it is welcome. When a
+review asks for changes, push new commits to the same branch instead of
+opening a new pull request.
+
+## License
+
+frugl is licensed under either the MIT license or the Apache License 2.0,
+at your option. Unless you say otherwise, any contribution you submit for
+inclusion in frugl is licensed the same way, with no additional terms or
+conditions.

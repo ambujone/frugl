@@ -581,6 +581,12 @@ The exact rules are documented on `Op` in `crates/frugl-ir/src/graph.rs`.
    GPT-2 124M on the GPU.
 8. A CUDA backend.
 
+## Contributing
+
+Bug reports, examples and fixes are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
+request.
+
 ## License
 
 Licensed under either the [MIT license](LICENSE-MIT) or the
