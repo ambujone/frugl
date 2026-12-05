@@ -250,6 +250,15 @@ fn build_of_a_program_emits_its_training_step() {
     };
     let losses = got(&[]);
     assert_eq!(losses, want(&zeros));
+    // It says where those zeros come from.
+    let run = Command::new(dir.join("tiny"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(run.stderr).unwrap(),
+        "note: no --feed, so every step uses all-zero inputs (see the top of tiny_main.c)\n"
+    );
     assert!(losses.windows(2).all(|w| w[1] < w[0]), "{losses:?}");
 
     // The driver's saves and frugl's checkpoints are different formats, and
@@ -272,6 +281,45 @@ fn build_of_a_program_emits_its_training_step() {
         stderr.contains("checkpoint from `frugl train --save`"),
         "{stderr}"
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The driver of a graph whose scalars have no values says how to set
+/// them, so that a loss that does not move is not taken for a bug.
+#[test]
+fn driver_names_the_scalars_it_sets_to_zero() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-mlp-{}", std::process::id()));
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    let out = frugl(&["build", mlp, "-o", dir.to_str().unwrap(), "--emit-main"]);
+    assert!(out.status.success(), "{out:?}");
+    let cc = Command::new("cc")
+        .current_dir(&dir)
+        .args([
+            "-std=c99",
+            "-O2",
+            "-ffp-contract=off",
+            "-DFRUGL_GEMM_PORTABLE",
+        ])
+        .args(["mlp.c", "mlp_main.c", "-o", "mlp", "-lm", "-pthread"])
+        .output()
+        .unwrap();
+    assert!(cc.status.success(), "{cc:?}");
+    let run = |args: &[&str]| {
+        let out = Command::new(dir.join("mlp")).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let zeros = "note: no --feed, so every step uses all-zero inputs (see the top of mlp_main.c)\n";
+    assert_eq!(
+        run(&[]),
+        format!("{zeros}note: scalar lr is 0, set it with --scalar lr=V\n")
+    );
+    assert_eq!(run(&["--scalar", "lr=0.5"]), zeros);
+    assert_eq!(run(&["-q"]), "");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

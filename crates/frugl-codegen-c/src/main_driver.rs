@@ -130,13 +130,24 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Without a feed, say where the data comes from, so that a loss that
+       does not move is not taken for a broken step. */
+    if (MODEL_NUM_INPUTS > 0 && !feed && !quiet)
+        fprintf(stderr, "note: no --feed, so every step uses all-zero inputs "
+                        "(see the top of MODEL_main.c)\n");
     if (!feed)
-        for (i = 0; i < MODEL_NUM_SCALARS; i++)
+        for (i = 0; i < MODEL_NUM_SCALARS; i++) {
+            int found = set[i];
             for (j = 0; !set[i] && defaults[j].name; j++)
                 if (!strcmp(MODEL_scalars[i], defaults[j].name)) {
                     scalars[i] = defaults[j].value;
                     count[i] = defaults[j].step;
+                    found = 1;
                 }
+            if (!found && !quiet)
+                fprintf(stderr, "note: scalar %s is 0, set it with --scalar %s=V\n",
+                        MODEL_scalars[i], MODEL_scalars[i]);
+        }
 
     if (feed) {
         FILE *f = fopen(feed, "rb");
