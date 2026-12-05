@@ -1,0 +1,248 @@
+# Memory planning
+
+frugl plans every byte of memory a training step needs before the step
+runs. This page explains how the planner packs buffers, how it fits a step
+in a memory budget and what lower-precision storage does. The
+[README](../README.md) has a summary.
+
+Sizes here are planned memory: the params, the optimizer state and the
+temporary buffers of one training step. They do not count the rest of the
+process, such as the training data or the program itself.
+
+## Budgets
+
+You can give a training step a memory budget. If the step does not fit, the
+compiler recomputes activations in the backward pass instead of keeping them
+from the forward pass, and picks the plan with the least extra work that
+fits. The recomputed step gives the same losses and params, bit for bit.
+GPT-2 124M at batch 4x64 fits in 1.68 GiB with 5% more FLOPs, and at
+batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. A
+program may also allow the activations kept for the backward pass to be
+stored in bf16 (bfloat16, a 16-bit float with the range of f32) or f16.
+That changes results a little, so the compiler does it only where the
+program allows it and when no plan with as little extra work fits. GPT-2
+at batch 16x256 then fits in 2.62 GiB, and a 4 GiB budget costs 0.18% more
+work instead of 11%. If no plan fits, the compiler rejects the program with
+an itemised report of the smallest plan it found. A program may also allow
+optimizer state in int8, with one scale for each block of 256 values. GPT-2
+at batch 4x64 then fits in 1014 MiB, and at batch 16x256 in 1.93 GiB with
+bf16 activations as well.
+
+A train block sets its budget with a line such as `budget 64 MiB;`, and
+`frugl plan`, `frugl build` and `frugl train` take `--budget SIZE` to
+override it.
+
+## Packing buffers
+
+`frugl-plan` runs each optimizer update as soon as its gradient is
+complete, so gradients do not wait for the end of the backward pass. It
+finds when each transient buffer is live in the kernel order and packs the
+buffers into one arena (a single block of memory that holds every buffer)
+with greedy-by-size best fit, so buffers that are never live at the same
+time share memory. An elementwise kernel may write its output over an input
+that dies in it, such as a gradient sum over one of its terms. A verifier
+checks every layout for overlap, alignment and arena bounds. With the
+portable GEMM (general matrix multiply), the planned build gives
+bit-identical results to a build without reuse.
+
+## Recomputation
+
+Which values the backward pass recomputes is a minimum cut between the
+forward and the backward pass: the cheapest set of values to keep, by
+bytes, from which the backward pass can recompute everything else with the
+ops it may repeat. The budget search tries plans in order of extra work.
+First it recomputes cheap ops in layer 0, then layers 0 and 1 and so on.
+Cheap ops are elementwise arithmetic, reductions such as a layernorm's mean
+and variance, masks and views: everything but matmuls, softmax and ops like
+`exp` and `tanh`. Then it recomputes whole layers from their input, which
+keeps only the residual stream at layer boundaries. Each plan is scheduled
+and packed, and the first one whose real planned size fits is used. A short
+chain of arithmetic ops is recomputed inside each kernel that reads it, so
+it needs no memory of its own. Tests check that the recomputed step gives
+bit-identical losses and params on the tiny and Shakespeare models, in the
+interpreter and in C with either GEMM.
+
+## Lower-precision activations
+
+With `allow store bf16 for activations;` (or `f16`) in the train block, the
+planner may store the forward values the backward pass reads in that format
+instead of f32. Arithmetic stays f32: a store rounds to nearest, ties to
+even, and a load widens exactly. The generated C converts with plain bit
+operations. Each value is rounded once, right after the forward pass
+computes it. Matmuls in the backward pass read an f32 copy that lives only
+while they run, and other ops read the narrow copy directly. The budget
+search counts one FLOP per element converted and merges these plans into
+its list by extra work, with the f32 plan first on a tie, so a step that
+fits without them keeps every value in f32. Params and gradients stay f32,
+and `allow` items for them are ignored with a note. Tests check that a
+lowered step gives the same bits in the interpreter and in C with the
+portable GEMM, and that the tiny model trained for 200 steps with bf16
+activations ends with a loss of 2.250, against 2.247 in f32.
+
+## int8 optimizer state
+
+With `allow store int8 for optimizer;`, the planner may store each
+optimizer state that starts at zero, such as AdamW's `m` and `v`, as one
+signed byte per value. Each block of 256 values (or fewer, if 256 does not
+divide the state) keeps its largest magnitude as an f32 scale. A value is
+stored as the fourth root of its ratio to the scale, times 127 and rounded,
+and read back as the code over 127 to the fourth power, times the scale.
+
+A linear map would round small values to zero, and that hurts Adam's second
+moment `v` most: it is a mean of squared gradients, so its values in one
+block can differ by many orders of magnitude, and Adam divides by its
+square root. 8-bit Adam in bitsandbytes uses a nonlinear map for this
+reason, with more codes near zero. The fourth root is a simple map of that
+kind: it needs no table, only square roots and products, which give the
+same bits in Rust and C. Its smallest code is 4*10^-9 of the scale, against
+8*10^-3 for a linear map. A value within a factor of 10 of the scale is off
+by at most 3%, and one at 10^-4 of it by at most 17%. A value that is not
+zero never gets the code 0, so `sqrt(v)` stays above zero wherever `m` is
+not zero.
+
+The step reads the codes back and computes each new state value again for
+each op that stores it, so no f32 copy of a whole state is kept. The budget
+search counts these ops as extra work, so a step that fits without int8
+keeps its state in f32. Checkpoints still hold the f32 values: storing them
+again gives the same codes, so an int8 run resumes exactly, and old
+checkpoints load either way. Tests check that an int8 step gives the same
+bits in the interpreter and in C with the portable GEMM, and that the tiny
+model trained for 200 steps ends within 1% of the f32 training and
+validation losses.
+
+## Examples with `frugl plan`
+
+`frugl plan` builds a program's training step with its optimizer, plans its
+memory and prints the arena sizes and the largest buffers live at the peak.
+It fits the step in the program's `budget`, or in the one `--budget` gives.
+When the step needs recomputation to fit, `plan` says what it recomputes
+and what that costs:
+
+```
+./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
+...
+total planned          1.74 GiB  (1863341312 bytes)
+...
+budget 1.75 GiB: fits, 14.98 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-10
+  759 values, 95.20 MFLOP more per step (+0.05%), 1.93 GiB planned without recomputation
+```
+
+If no plan fits, `plan` fails with the smallest plan it found, what that
+plan recomputes and what is live at its peak. This search tries every plan,
+so it can take a minute. After 2 seconds, frugl says on stderr that it is
+still searching.
+
+```
+./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
+error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.68 GiB, over by 184.01 MiB
+  recomputing cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
+  persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
+  transient planned  295.50 MiB
+  peak live          295.50 MiB  at k1701 (scatter_add f32[50304,768], bwd/forward)
+  live at the peak:
+    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k412..k1702
+    147.38 MiB  n8350 f32[38633472]  bwd/forward  live k1701..k1702
+...
+```
+
+GPT-2 at batch 4x64 cannot go below 1.68 GiB this way. The two 147 MiB
+buffers are the gradient of the tied embedding `wte`: the LM head's part is
+live for the whole backward pass and is added to the embedding's part at
+the end. With `const B = 16;` and `const T = 256;` in `gpt2.frugl`,
+activations dominate and recomputation matters more:
+
+| GPT-2 124M, batch 16x256 | planned | extra FLOPs |
+|---|---|---|
+| no recomputation | 8.87 GiB | 0 |
+| cheap ops in every layer | 5.47 GiB | 0.05% |
+| also every op in every layer | 3.08 GiB | 16% |
+| also activations in bf16 | 2.62 GiB | 16% |
+| also optimizer state in int8 | 1.93 GiB | 17% |
+
+The last two rows need `allow store bf16 for activations;` and
+`allow store int8 for optimizer;` in the train block. With int8 state and
+f32 activations, the smallest plan is 2.39 GiB. With the bf16 line, the
+planner can trade precision for work as well as for memory. At
+`--budget 4GiB` it recomputes cheap ops in layers 0-10 and stores 103
+values in bf16, 3.97 GiB with 0.18% more work. The f32 plan also recomputes
+every op in layers 0-7, 3.88 GiB with 10.75% more. Here `gpt2_16x256.frugl`
+is `gpt2.frugl` with `const B = 16;`, `const T = 256;` and the `allow`
+line:
+
+```
+./target/release/frugl plan gpt2_16x256.frugl --budget 4GiB
+...
+recomputed in the backward pass: cheap ops in layers 0-10
+  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+stored in bf16 for the backward pass: 103 values in layers 0-11 and outside the layers
+  1.81 GiB less than in f32, 4.01 GFLOP of conversions per step (+0.13%)
+```
+
+Without the `allow` line, the failure report ends with what bf16 and int8
+would give. At `--budget 3GiB`:
+
+```
+  with `allow store bf16 for activations` it fits: 2.92 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+  with `allow store int8 for optimizer` it fits: 2.98 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+```
+
+At batch 4x64, bf16 does not lower the 1.68 GiB floor, which the f32
+gradient of `wte` sets, but the planner reaches it with 0.16% more work
+instead of 5%. Going lower needs the 950 MiB of optimizer state in lower
+precision. The failure report at `--budget 1.5GiB` above ends with what
+int8 would give:
+
+```
+  with `allow store bf16 for activations` the smallest plan is 1.68 GiB, still over by 184.01 MiB
+  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
+```
+
+With `allow store int8 for optimizer;` the state takes 241 MiB instead of
+950 MiB. The step needs no recomputation down to 1.24 GiB, at 8.84% more
+work: at batch 4x64 the step does little work per param, and the int8
+update reads each state value several times. The smallest plan is 1014 MiB,
+which also recomputes every op in layers 0-3, and a 1 GiB budget fits in
+1018 MiB.
+
+## Does int8 state train as well?
+
+The table compares the tiny model and the 3.2M-param GPT, each trained with
+the C backend from the same seed, once with f32 state and once within a
+budget that needs int8 state. Neither budget changes anything else, since
+recomputation gives the same bits. Losses are on the training batch. The
+3.2M runs were 1,000 steps on 4 threads, with an evaluation every 100 steps
+on 8 batches:
+
+| | f32 state | int8 state |
+|---|---|---|
+| tiny GPT, step 200 | 2.4419, val 2.5016 | 2.4418, val 2.5011 |
+| 3.2M GPT, step 200 | 1.5337, val 2.4775 | 1.5355, val 2.4250 |
+| 3.2M GPT, step 1000 | 0.1281, val 4.5482 | 0.1553, val 4.4896 |
+
+The 3.2M GPT learns the 3.6 KB of rhymes by heart after about 200 steps, so
+its validation loss then rises in both runs. To rerun, use only
+`allow store int8 for optimizer;` in `tiny.frugl`, or add it to
+`bench/gpt_3m.frugl` with `eval every 100 on val batches 8;`, and train with
+`--backend c --budget 800KiB` or `--budget 60MiB --steps 1000`, against a
+run without a budget.
+
+## What recomputation costs in time
+
+`train` and `build` take `--budget` too and use the planned step, with the
+recomputation the budget needs. `build` with `--no-reuse` gives every
+buffer its own memory instead. What recomputation costs on the 3.2M-param
+GPT (`bench/gpt_3m.frugl`), trained with the C backend on one M4 core. Max
+RSS (resident set size) is the most memory the whole process held:
+
+| `--budget` | planned | recomputed | extra FLOPs | ms/step | max RSS |
+|---|---|---|---|---|---|
+| none | 198.5 MiB | nothing | 0 | 101 | 322 MB |
+| `110MiB` | 109.5 MiB | cheap ops in every layer | 0.23% | 103 | 231 MB |
+| `68MiB` | 67.5 MiB | also every op in layers 0-2 | 17.5% | 141 | 186 MB |
+
+These are medians of 5 runs of 200 steps after 10 warmup steps, with
+`--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. Other jobs
+were running on the machine, so every time is higher than the 60 ms/step in
+the README, and the 2% for cheap ops is within the noise. To rerun:
+`frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB`.
