@@ -1,0 +1,239 @@
+//! Sampling with the KV-cache graphs of `Kv`, checked against running the
+//! whole forward graph for every token.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_interp::{Env, Float, Tensor, eval_graph};
+use frugl_train::{Batch, COptions, RunOptions, Sampling, Trainer};
+use tools::have_cc;
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
+const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
+const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
+const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
+
+/// `src` with `edits`, trained on the nursery rhymes.
+fn trainer(src: &str, edits: &[(&str, &str)]) -> Trainer {
+    let mut src = src.to_string();
+    for (from, to) in edits {
+        assert!(src.contains(from), "the program no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "test.frugl", &src)));
+    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+}
+
+fn tiny() -> Trainer {
+    trainer(TINY, &[])
+}
+
+/// The Shakespeare model at full size, 0.8M params with a context of 64.
+fn shakespeare() -> Trainer {
+    trainer(SHAKESPEARE, &[])
+}
+
+/// The Llama example with 2 layers, 16 channels and a context of 8.
+fn llama() -> Trainer {
+    trainer(
+        LLAMA,
+        &[
+            (
+                "const V = 50257;  const Vp = 50304;",
+                "const V = 30;  const Vp = 32;",
+            ),
+            ("const C = 128;", "const C = 16;"),
+            ("const L = 6; ", "const L = 2; "),
+            ("const H = 352;", "const H = 44;"),
+            ("const B = 16; ", "const B = 4; "),
+            ("const T = 128;", "const T = 8;"),
+            ("\"TinyStories_train.bin\"", "\"rhymes.txt\""),
+            ("\"TinyStories_val.bin\"", "\"rhymes_val.txt\""),
+        ],
+    )
+}
+
+/// The same program, sampling with the whole forward graph.
+fn without_kv(mut t: Trainer) -> Trainer {
+    t.kv = Err("turned off".into());
+    t
+}
+
+fn bits<F: Float>(v: &[F]) -> Vec<u64> {
+    v.iter().map(|x| x.to_f64().to_bits()).collect()
+}
+
+/// The prefill and step graphs give the forward graph's logits for row 0,
+/// bit for bit: prefill at every position, steps from an empty cache, and
+/// steps that continue a prefill of the first 3 tokens.
+fn same_logits<F: Float>(t: &Trainer) {
+    let kv = t.kv.as_ref().unwrap();
+    let env = Env::<F>::new(&t.step, 3);
+    let [rows, cols] = t.shape;
+    let idx: Vec<f64> = (0..rows * cols)
+        .map(|i| ((i * 7 + 3) % 30) as f64)
+        .collect();
+    let batch = Batch {
+        idx: idx.clone(),
+        tgt: vec![0.0; rows * cols],
+    };
+    let (_, want) = t.forward(&env, &batch).unwrap();
+    let width = want.len() / (rows * cols);
+    let want = |p: usize| bits(&want[p * width..][..width]);
+
+    let n = t.fwd.params.len();
+    let mut kenv = Env {
+        params: env.params[..n].to_vec(),
+        states: Vec::new(),
+        inputs: vec![None; 2],
+        scalars: Vec::new(),
+    };
+    let clear = |kenv: &mut Env<F>| {
+        kenv.states = (kv.step.states.iter())
+            .map(|s| Tensor::full(s.ty.shape.clone(), F::from_f64(0.0)))
+            .collect();
+    };
+    let run = |kenv: &mut Env<F>, prefill: bool, p: usize, len: usize| {
+        let (g, idx) = match prefill {
+            true => {
+                let mut w = idx[..len].to_vec();
+                w.resize(cols, 0.0);
+                (&kv.prefill, w)
+            }
+            false => (&kv.step, vec![idx[p]]),
+        };
+        kenv.set(g, "idx", Tensor::from_f64(vec![1, idx.len()], &idx))
+            .unwrap();
+        kenv.set(g, "pos", Tensor::from_f64(vec![1], &[p as f64]))
+            .unwrap();
+        let out = eval_graph(g, kenv).unwrap();
+        bits(&out[0].data)
+    };
+    clear(&mut kenv);
+    for p in 0..cols {
+        assert_eq!(run(&mut kenv, true, p, p + 1), want(p), "prefill at {p}");
+    }
+    clear(&mut kenv);
+    for p in 0..cols {
+        assert_eq!(run(&mut kenv, false, p, p + 1), want(p), "step at {p}");
+    }
+    clear(&mut kenv);
+    assert_eq!(run(&mut kenv, true, 2, 3), want(2), "prefill of 3");
+    for p in 3..cols {
+        assert_eq!(run(&mut kenv, false, p, p + 1), want(p), "step at {p}");
+    }
+}
+
+#[test]
+fn kv_graphs_give_the_forward_logits() {
+    for t in [tiny(), llama()] {
+        same_logits::<f32>(&t);
+        same_logits::<f64>(&t);
+    }
+}
+
+fn sampling(tokens: usize, temperature: f64, seed: u64) -> Sampling {
+    Sampling {
+        prompt: "ma".into(),
+        tokens,
+        temperature,
+        seed,
+    }
+}
+
+/// The interpreter generates the same text as with the whole forward
+/// graph, past the end of the context.
+#[test]
+fn interpreter_samples_match_the_forward_graph() {
+    for (t, full) in [(tiny(), without_kv(tiny())), (llama(), without_kv(llama()))] {
+        assert!(t.kv.is_ok());
+        let env = Env::<f32>::new(&t.step, 1);
+        for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+            assert_eq!(t.sample(&env, &s).unwrap(), full.sample(&env, &s).unwrap());
+        }
+    }
+}
+
+/// With the portable GEMM, the compiled models generate the same text as
+/// the compiled forward model, for the tiny and the Shakespeare model.
+#[test]
+fn compiled_samples_match_the_forward_model() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    for (t, full, tokens) in [
+        (tiny(), without_kv(tiny()), 40),
+        (shakespeare(), without_kv(shakespeare()), 100),
+    ] {
+        let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
+        let env = Env::<f32>::new(&t.step, 1);
+        for s in [sampling(tokens, 0.0, 0), sampling(tokens, 0.8, 5)] {
+            let text = t.sample_c(&c, &env, &s).unwrap();
+            assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap());
+        }
+    }
+}
+
+/// Without a causal mask, every position reads later ones, so a cache
+/// cannot give the same logits. Such a model samples with the whole
+/// forward graph.
+#[test]
+fn models_that_read_later_tokens_have_no_cache() {
+    let mask = "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)";
+    let t = trainer(TINY, &[(mask, "softmax(q @ k.T * (1.0 / sqrt(HS)), -1)")]);
+    let e = t.kv.as_ref().unwrap_err();
+    assert!(e.contains("normalizes over"), "{e}");
+    let env = Env::<f32>::new(&t.step, 1);
+    let text = t.sample(&env, &sampling(20, 0.0, 0)).unwrap();
+    assert_eq!(text.chars().count(), 20);
+}
+
+/// A sample at an evaluation during C training uses the params of that
+/// step, like `sample_c` with the trained params after it.
+#[test]
+fn compiled_training_samples_at_evaluations() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = tiny();
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let c = t.build_c(&opts).unwrap();
+    let s = sampling(40, 0.8, 2);
+    let o = RunOptions {
+        sample: Some(&s),
+        ..RunOptions::new(50, 0)
+    };
+    let mut samples = Vec::new();
+    let run = t
+        .run_c(&c, &o, |l| samples.extend(l.sample.clone()))
+        .unwrap();
+    assert_eq!(samples, [t.sample_c(&c, &run.env, &s).unwrap()]);
+}
+
+/// Every shipped example samples with a KV cache.
+#[test]
+fn examples_have_a_cache() {
+    let examples = [
+        TINY,
+        SHAKESPEARE,
+        LLAMA,
+        include_str!("../../../examples/tinystories/stories.frugl"),
+        include_str!("../../../examples/gpt2-124m/gpt2.frugl"),
+    ];
+    for src in examples {
+        let m = frugl_front::compile(src).unwrap();
+        let t = Trainer::from_texts(&m, &[RHYMES, RHYMES]).unwrap();
+        assert!(t.kv.is_ok(), "{:?}", t.kv.err());
+    }
+}

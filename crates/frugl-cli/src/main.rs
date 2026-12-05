@@ -855,6 +855,11 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let t = o.trainer(path, m)?;
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
+    if let Err(e) = &t.kv {
+        eprintln!(
+            "note: this model has no KV cache, so every token runs the whole forward model: {e}"
+        );
+    }
     let params = t.load_from(load)?;
     let start = frugl_train::RunOptions {
         from: Some(&params),
