@@ -107,6 +107,7 @@ indices, slice bounds and constants are compile-time numbers.
 - A dim or a loop bound must be an integer. `sqrt(16)` is the float `4.0`
   and cannot be a dim.
 - Comparisons need a tensor on one side. `1 < 2` is an error.
+- `pi` is the float 3.141592653589793.
 
 ## Types and shapes
 
@@ -301,17 +302,23 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
 fn stats(x: f32[4, 6]) -> f32[4, 1] {
   let total = sum(x);               // f32: every axis
   let rows  = sum(x, 1);            // f32[4]
-  let top   = max(x, 0);            // f32[6]
+  let top   = max(x, axis = 0);     // f32[6]
   let all   = mean(x, keep);        // f32[1, 1]
   return mean(x, -1, keep);         // f32[4, 1]
 }
 ```
 
-`sum`, `mean` and `max` take a float tensor. With no axis they reduce every
-axis. With one axis they reduce that axis, and a negative axis counts from
-the end. The word `keep` as the last argument keeps each reduced axis with
-size 1, like `keepdim=True` in PyTorch. A reduction takes one axis or all
-of them: to reduce two axes of three, reduce twice.
+`sum`, `mean`, `max` and `min` take a float tensor. With no axis they
+reduce every axis. With one axis, written `sum(x, 1)` or `sum(x, axis = 1)`,
+they reduce that axis, and a negative axis counts from the end. The word
+`keep` as the last argument keeps each reduced axis with size 1, like
+`keepdim=True` in PyTorch. A reduction takes one axis or all of them: to
+reduce two axes of three, reduce twice.
+
+`max` and `min` take the axis only as `axis = n`. With a float or a tensor
+as the second argument they are elementwise: `max(x, 0.0)` is a ReLU and
+`max(a, b)` broadcasts like `+`. `max(x, 0)` is an error, since it could
+mean either.
 
 ### Comparisons, `where` and `as`
 
@@ -347,7 +354,9 @@ This is the full list, taken from `BUILTINS` in
 | --- | --- |
 | `exp(x)` `log(x)` `sqrt(x)` `tanh(x)` `abs(x)` `sin(x)` `cos(x)` | Elementwise, on a float tensor or a compile-time number. `log` is the natural logarithm. |
 | `rsqrt(x)` `recip(x)` | `1 / sqrt(x)` and `1 / x`, elementwise. |
-| `sum(x, axis, keep)` `mean(x, axis, keep)` `max(x, axis, keep)` | Reductions. `axis` and `keep` are optional. `max` is a reduction only, not an elementwise maximum of two tensors. |
+| `sum(x, axis, keep)` `mean(x, axis, keep)` | Reductions. `axis` and `keep` are optional, and the axis may be written `axis = n`. |
+| `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. |
+| `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
 | `causal_mask(x)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
@@ -358,8 +367,8 @@ This is the full list, taken from `BUILTINS` in
 | `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
 | `tokens("file", B, T)` | A data source. Allowed only in a `data` clause. |
 
-There is no `sigmoid`, `relu`, `gelu`, `min` or `concat`. Write the first
-three as functions, as the examples do:
+There is no `sigmoid`, `relu`, `gelu` or `concat`. `relu(x)` is
+`max(x, 0.0)`. Write the other two as functions, as the examples do:
 
 ```
 fn gelu[..S](x: f32[..S]) -> f32[..S] {
@@ -560,7 +569,6 @@ Language:
 - No `if`, `while`, recursion or `+=`.
 - No `and`, `or`, `not` or `%`.
 - No integer arithmetic on tensors.
-- No elementwise `max` or `min` and no `min` reduction.
 - No `concat` or `stack`. The examples avoid them, for instance by keeping
   the two halves of a RoPE rotation apart.
 - Reductions take one axis or all axes. `softmax` takes the last axis only.

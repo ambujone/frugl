@@ -510,3 +510,33 @@ fn programs_without_train_check_their_functions() {
     let m = compile(src).unwrap();
     assert!(m.graph.nodes.is_empty() && m.train.is_none() && m.step.is_none());
 }
+
+#[test]
+fn max_and_min_take_a_value_or_a_named_axis() {
+    let src = "\
+model M { param w: f32[2, 3] = zeros; }
+optimizer Clip(lr: f32) { step(p, g, t) { p = p - lr * max(min(g, 1.0), -1.0); } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss sum(max(model.w, 0.0)) + 10.0 * sum(min(model.w, axis = 1))
+    + 100.0 * sum(max(model.w, axis = 0, keep)) + 1000.0 * sum(min(model.w, 0.5))
+    + 10000.0 * max(pi, 3);
+  optimizer Clip(lr = 0.1);
+}
+";
+    let m = compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let g = &m.graph;
+    let mut env = Env::<f64>::new(g, 0);
+    let w = [-1.0, 2.0, 0.5, 3.0, -4.0, 1.0];
+    env.set(g, "w", Tensor::from_f64([2, 3], &w)).unwrap();
+    env.set(g, "idx", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    env.set(g, "tgt", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    let loss = eval_graph(g, &mut env).unwrap()[0].data[0];
+    // 6.5 from the ReLU, -1 + -4 row minimums, 3 + 2 + 1 column maximums,
+    // -3 from clamping at 0.5 and pi.
+    let want = 6.5 - 50.0 + 600.0 - 3000.0 + 10000.0 * std::f64::consts::PI;
+    assert!((loss - want).abs() < 1e-9, "{loss} vs {want}");
+}

@@ -278,6 +278,16 @@ fn views_and_axes() {
         "axis 2 is out of range for f32[2,3]",
     );
     fails(
+        "fn f(x: f32[2, 3]) -> f32[2, 3] { return max(x, 0); }",
+        "0); }",
+        "`max` with an integer is ambiguous: write `0.0` for an elementwise max, or `axis = 0` to reduce over an axis",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2] { return sum(x, 1, axis = 1); }",
+        "1, axis",
+        "the axis is given twice",
+    );
+    fails(
         "fn f(x: f32[2]) -> f32[2] { return x * arange(0); }",
         "0); }",
         "dimension `0` is 0, must be at least 1",

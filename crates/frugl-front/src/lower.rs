@@ -272,6 +272,9 @@ impl<'a> Lowerer<'a> {
         if let Some(n) = self.cx.consts.get(name) {
             return Ok(Val::Num(*n));
         }
+        if name == "pi" {
+            return Ok(Val::Num(Num::Float(std::f64::consts::PI)));
+        }
         if self.cx.fns.contains_key(name) {
             return err(span, format!("`{name}` is a function, not a value"));
         }
@@ -351,49 +354,12 @@ impl<'a> Lowerer<'a> {
         (b, sb): (Val, Span),
         span: Span,
     ) -> R<Val> {
-        let (x, y) = match (a, b) {
-            (Val::Num(x), Val::Num(y)) => {
-                let (l, r) = (self.cx.text(sa), self.cx.text(sb));
-                return fold_binary(op, x, y, l, r)
-                    .map(Val::Num)
-                    .map_err(|m| Diagnostic::new(span, m));
-            }
-            (Val::Tensor(x), Val::Num(n)) => (x, self.constant(n, self.ty(x).clone(), sb)?),
-            (Val::Num(n), Val::Tensor(y)) => (self.constant(n, self.ty(y).clone(), sa)?, y),
-            (Val::Tensor(x), Val::Tensor(y)) => (x, y),
-            (a, b) => {
-                let bad = if matches!(a, Val::Model(_) | Val::Batch(_)) {
-                    a
-                } else {
-                    b
-                };
-                return err(
-                    span,
-                    format!("`{}` cannot take {}", op.symbol(), self.describe(&bad)),
-                );
-            }
-        };
-        let (tx, ty) = (self.ty(x).clone(), self.ty(y).clone());
-        if tx.dtype != ty.dtype {
-            return err(
-                span,
-                format!(
-                    "dtype mismatch in `{}`: {tx} and {ty}, convert one side with `as`",
-                    op.symbol()
-                ),
-            );
+        if let (Val::Num(x), Val::Num(y)) = (&a, &b) {
+            let (l, r) = (self.cx.text(sa), self.cx.text(sb));
+            return fold_binary(op, *x, *y, l, r)
+                .map(Val::Num)
+                .map_err(|m| Diagnostic::new(span, m));
         }
-        let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, p, q)| {
-            Diagnostic::new(
-                span,
-                format!(
-                    "shape mismatch in `{}`: {tx} and {ty} differ at axis {axis} ({p} vs {q})",
-                    op.symbol()
-                ),
-            )
-        })?;
-        let x = self.broadcast_to(x, &shape, span)?;
-        let y = self.broadcast_to(y, &shape, span)?;
         let ir = match op {
             BinOp::Add => BinaryOp::Add,
             BinOp::Sub => BinaryOp::Sub,
@@ -408,7 +374,50 @@ impl<'a> Lowerer<'a> {
             BinOp::Ge => BinaryOp::Ge,
             BinOp::MatMul => unreachable!("matmul is lowered separately"),
         };
-        self.emit(Op::Binary(ir), &[x, y], None, span)
+        self.elementwise(ir, op.symbol(), (a, sa), (b, sb), span)
+    }
+
+    /// An elementwise binary op on tensors, or on a tensor and a number,
+    /// with broadcasting. `sym` names the op in messages.
+    fn elementwise(
+        &mut self,
+        op: BinaryOp,
+        sym: &str,
+        (a, sa): (Val, Span),
+        (b, sb): (Val, Span),
+        span: Span,
+    ) -> R<Val> {
+        let (x, y) = match (a, b) {
+            (Val::Tensor(x), Val::Num(n)) => (x, self.constant(n, self.ty(x).clone(), sb)?),
+            (Val::Num(n), Val::Tensor(y)) => (self.constant(n, self.ty(y).clone(), sa)?, y),
+            (Val::Tensor(x), Val::Tensor(y)) => (x, y),
+            (a, b) => {
+                let bad = if matches!(a, Val::Model(_) | Val::Batch(_)) {
+                    a
+                } else {
+                    b
+                };
+                return err(span, format!("`{sym}` cannot take {}", self.describe(&bad)));
+            }
+        };
+        let (tx, ty) = (self.ty(x).clone(), self.ty(y).clone());
+        if tx.dtype != ty.dtype {
+            return err(
+                span,
+                format!("dtype mismatch in `{sym}`: {tx} and {ty}, convert one side with `as`"),
+            );
+        }
+        let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, p, q)| {
+            Diagnostic::new(
+                span,
+                format!(
+                    "shape mismatch in `{sym}`: {tx} and {ty} differ at axis {axis} ({p} vs {q})"
+                ),
+            )
+        })?;
+        let x = self.broadcast_to(x, &shape, span)?;
+        let y = self.broadcast_to(y, &shape, span)?;
+        self.emit(Op::Binary(op), &[x, y], None, span)
             .map(Val::Tensor)
     }
 
@@ -722,48 +731,33 @@ impl<'a> Lowerer<'a> {
             };
         }
         match name {
-            "sum" | "mean" | "max" => {
-                // `step` is lowered on one element, so a reduction there
-                // would see a single number and silently do nothing.
-                if self.phase == Phase::Update {
-                    return err(
-                        f.span,
+            "max" | "min" if pos.get(1).is_some_and(|e| !is_keep(e)) => {
+                self.arity(f, args, 2, 2, &[])?;
+                let (a, b) = (self.expr(pos[0])?, self.expr(pos[1])?);
+                let max = name == "max";
+                match (a, b) {
+                    (Val::Num(x), Val::Num(y)) => Ok(Val::Num(match (x, y) {
+                        (Num::Int(x), Num::Int(y)) => {
+                            Num::Int(if max { x.max(y) } else { x.min(y) })
+                        }
+                        _ => {
+                            let (x, y) = (x.to_f64(), y.to_f64());
+                            Num::Float(if max { x.max(y) } else { x.min(y) })
+                        }
+                    })),
+                    (_, Val::Num(Num::Int(n))) => err(
+                        pos[1].span,
                         format!(
-                            "`{name}` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)"
+                            "`{name}` with an integer is ambiguous: write `{n}.0` for an elementwise {name}, or `axis = {n}` to reduce over an axis"
                         ),
-                    );
+                    ),
+                    (a, b) => {
+                        let op = if max { BinaryOp::Max } else { BinaryOp::Min };
+                        self.elementwise(op, name, (a, pos[0].span), (b, pos[1].span), span)
+                    }
                 }
-                self.arity(f, args, 1, 3, &[])?;
-                let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
-                let ty = self.ty(x).clone();
-                let mut rest = &pos[1..];
-                let keep = matches!(rest.last(), Some(e) if matches!(&e.kind, ExprKind::Name(k) if k == "keep"));
-                if keep {
-                    rest = &rest[..rest.len() - 1];
-                }
-                let axes: Vec<usize> = match rest {
-                    [] => (0..ty.rank()).collect(),
-                    [a] => vec![self.axis(a, &ty)?],
-                    [_, extra] => return err(extra.span, "expected `keep` as the last argument"),
-                    _ => unreachable!(),
-                };
-                if axes.is_empty() {
-                    return Ok(Val::Tensor(x));
-                }
-                let op = if name == "max" {
-                    ReduceOp::Max
-                } else {
-                    ReduceOp::Sum
-                };
-                let n: usize = axes.iter().map(|&a| ty.shape[a]).product();
-                let r = self.emit(Op::Reduce { op, axes, keep }, &[x], None, span)?;
-                if name != "mean" {
-                    return Ok(Val::Tensor(r));
-                }
-                let c = self.constant(Num::Int(n as i64), self.ty(r).clone(), span)?;
-                self.emit(Op::Binary(BinaryOp::Div), &[r, c], None, span)
-                    .map(Val::Tensor)
             }
+            "sum" | "mean" | "max" | "min" => self.reduce(f, args, span),
             "softmax" => {
                 self.arity(f, args, 1, 2, &[])?;
                 let x = self.float_tensor(pos[0], "`softmax`")?;
@@ -942,6 +936,71 @@ impl<'a> Lowerer<'a> {
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
             _ => err(f.span, format!("unknown function `{name}`")),
         }
+    }
+
+    /// `sum`, `mean`, `max` or `min` over every axis, or over one axis given
+    /// as `sum(x, 1)` or `sum(x, axis = 1)`. A final `keep` keeps the
+    /// reduced axes with size 1. `max` and `min` take the axis only by name,
+    /// since `max(x, 0)` reads as an elementwise max.
+    fn reduce(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
+        let name = f.name.as_str();
+        // `step` is lowered on one element, so a reduction there would see
+        // a single number and silently do nothing.
+        if self.phase == Phase::Update {
+            return err(
+                f.span,
+                format!(
+                    "`{name}` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)"
+                ),
+            );
+        }
+        self.arity(f, args, 1, 3, &["axis"])?;
+        let pos: Vec<&Expr> = args
+            .iter()
+            .filter(|a| a.name.is_none())
+            .map(|a| a.value)
+            .collect();
+        let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
+        let ty = self.ty(x).clone();
+        let mut rest = &pos[1..];
+        let keep = rest.last().is_some_and(|e| is_keep(e));
+        if keep {
+            rest = &rest[..rest.len() - 1];
+        }
+        let named = args.iter().find(|a| a.name.is_some()).map(|a| a.value);
+        let axis = match (rest, named) {
+            ([], a) => a,
+            ([a], None) => Some(*a),
+            ([a], Some(_)) => return err(a.span, "the axis is given twice"),
+            ([_, extra, ..], _) => return err(extra.span, "expected `keep` as the last argument"),
+        };
+        let axes: Vec<usize> = match axis {
+            None => (0..ty.rank()).collect(),
+            Some(a) => vec![self.axis(a, &ty)?],
+        };
+        if axes.is_empty() {
+            return Ok(Val::Tensor(x));
+        }
+        let n: usize = axes.iter().map(|&a| ty.shape[a]).product();
+        // `min` is `-max(-x)`: negation is exact, so the result is too.
+        let (op, src) = match name {
+            "max" => (ReduceOp::Max, x),
+            "min" => (
+                ReduceOp::Max,
+                self.emit(Op::Unary(UnaryOp::Neg), &[x], None, span)?,
+            ),
+            _ => (ReduceOp::Sum, x),
+        };
+        let r = self.emit(Op::Reduce { op, axes, keep }, &[src], None, span)?;
+        match name {
+            "mean" => {
+                let c = self.constant(Num::Int(n as i64), self.ty(r).clone(), span)?;
+                self.emit(Op::Binary(BinaryOp::Div), &[r, c], None, span)
+            }
+            "min" => self.emit(Op::Unary(UnaryOp::Neg), &[r], None, span),
+            _ => Ok(r),
+        }
+        .map(Val::Tensor)
     }
 
     /// Inlines a call of `f`: binds its shape variables from the argument
@@ -1281,6 +1340,11 @@ impl<'a> Lowerer<'a> {
         self.locals[i].val = v;
         Ok(())
     }
+}
+
+/// The `keep` flag of a reduction.
+fn is_keep(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Name(k) if k == "keep")
 }
 
 /// NumPy broadcasting of two shapes, aligned from the right. On failure
