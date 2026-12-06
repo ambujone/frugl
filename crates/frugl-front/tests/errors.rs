@@ -180,9 +180,59 @@ fn hints_for_functions_from_other_frameworks() {
         "unknown function `transpose`, use `x.T` to swap the last two axes, or `permute`",
     );
     fails(
-        &f("dropout(x, 0.1)"),
+        &f("concat(x, x)"),
+        "concat",
+        "unknown function `concat`, it is not supported yet",
+    );
+}
+
+#[test]
+fn dropout_arguments() {
+    let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ return {body}; }}");
+    compile(&f("dropout(x, 0.1)")).unwrap();
+    compile(&f("x.dropout(0)")).unwrap();
+    fails(
+        &f("dropout(x, 1.0)"),
+        "1.0",
+        "the drop probability of `dropout` must be at least 0 and below 1, got 1",
+    );
+    fails(
+        &f("dropout(x, -0.5)"),
+        "-0.5",
+        "the drop probability of `dropout` must be at least 0 and below 1, got -0.5",
+    );
+    fails(
+        &f("dropout(x, x)"),
+        "x)",
+        "the drop probability of `dropout` must be a compile-time number, got f32[2,3]",
+    );
+    fails(
+        &f("dropout(x)"),
         "dropout",
-        "unknown function `dropout`, it is not supported yet",
+        "`dropout` takes 2 arguments, got 1",
+    );
+    fails(
+        &f("dropout(x, p = 0.1)"),
+        "p =",
+        "`dropout` has no argument named `p`",
+    );
+    fails(
+        "fn f(x: i32[2]) -> i32[2] { return dropout(x, 0.1); }",
+        "x, 0.1",
+        "`dropout` needs a float tensor, got i32[2]",
+    );
+    fails(
+        &train("p = p - lr", "p = dropout(p, 0.1) - lr"),
+        "dropout",
+        "`dropout` cannot be used in `step`",
+    );
+    // The forward graph reads the step number under the optimizer's name
+    // for it, so no param may have that name.
+    let src = train("param w:", "param t: f32[V] = zeros; param w:");
+    fails(
+        &src.replace("model.w[batch.idx]", "dropout(model.w[batch.idx], 0.5)"),
+        "dropout",
+        "`dropout` reads the step number, which the optimizer names `t`, but `t` is already a param or an input: rename one of them",
     );
 }
 

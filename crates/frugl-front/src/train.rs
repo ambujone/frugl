@@ -252,6 +252,15 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         Binding::Train,
     );
 
+    // A dropout in the loss reads the step number under the name the
+    // optimizer gives it.
+    lw.step_name = find("optimizer").and_then(|c| match &c.kind {
+        ClauseKind::Optimizer { name, .. } => {
+            let o = cx.opts.get(name.name.as_str())?;
+            Some(o.step_params.get(2)?.name.clone())
+        }
+        _ => None,
+    });
     let ClauseKind::Loss(e) = &need("loss")?.kind else {
         unreachable!()
     };

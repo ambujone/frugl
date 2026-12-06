@@ -691,3 +691,92 @@ train run {
     // row 0 without its last 3 columns is 0.
     assert_eq!(loss, 38.0 + 390.0);
 }
+
+/// Which elements of each dropout of `g`, in node order, are kept at step
+/// `step`. The params are all ones.
+fn dropout_masks(g: &Graph, step: f64) -> Vec<Vec<bool>> {
+    let mut env = Env::<f32>::new(g, 0);
+    env.set(g, "idx", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    env.set(g, "tgt", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    env.set(g, "n", Tensor::from_f64([], &[step])).unwrap();
+    let vals = frugl_interp::eval_nodes(g, &env).unwrap();
+    let dropouts = (0..g.nodes.len()).filter(|&i| matches!(g.nodes[i].op, Op::Dropout { .. }));
+    dropouts
+        .map(|i| vals[i].data.iter().map(|&v| v != 0.0).collect())
+        .collect()
+}
+
+/// Every dropout that ends up in the graph has its own seed, also when one
+/// call is inlined for several layers, so the layers drop different
+/// elements. All of them read the step number under the optimizer's name
+/// for it. A dropout with probability 0 leaves no node.
+#[test]
+fn every_dropout_site_has_its_own_seed() {
+    let src = "\
+model M { param w: f32[8, 64] = ones; }
+fn layer(x: f32[8, 64]) -> f32[8, 64] { return dropout(x, 0.5); }
+fn f(m: M) -> f32[8, 64] {
+  var y = dropout(m.w, 0.0);
+  for l in 0..2 { y = y + layer(m.w); }
+  return y + m.w.dropout(0.25);
+}
+optimizer SGD(lr: f32) { step(p, g, n) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss mean(f(model));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let m = compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let g = &m.graph;
+    let drops: Vec<&frugl_ir::Node> = g
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.op, Op::Dropout { .. }))
+        .collect();
+    let ops: Vec<Op> = drops.iter().map(|n| n.op.clone()).collect();
+    let d = |p, seed| Op::Dropout { p, seed };
+    assert_eq!(ops, [d(0.5, 0), d(0.5, 1), d(0.25, 2)]);
+    assert_eq!(
+        (drops[0].origin.layer, drops[1].origin.layer),
+        (Some(0), Some(1))
+    );
+
+    // One read of the step number, named as the optimizer names it.
+    assert_eq!(m.step.unwrap().graph.scalars[0].name, "n");
+    assert_eq!(g.scalars.len(), 1);
+    assert_eq!(g.scalars[0].name, "n");
+    let step = drops[0].args[1];
+    assert_eq!(g.node(step).op, Op::Scalar(0));
+    assert!(drops.iter().all(|n| n.args[1] == step));
+
+    // The two layers get the same input and drop different elements of it,
+    // and each of them drops other elements at the next step.
+    let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    let (now, next) = (dropout_masks(g, 1.0), dropout_masks(g, 2.0));
+    assert_eq!(now, dropout_masks(g, 1.0));
+    for (a, b) in [(&now[0], &now[1]), (&now[0], &next[0]), (&now[1], &next[1])] {
+        let n = differ(a, b);
+        assert!((200..312).contains(&n), "{n} of 512 elements differ");
+    }
+
+    // For evaluation the graph has no dropout and does not read the step.
+    let eval = g.eval_mode();
+    let mut env = Env::<f32>::new(&eval, 0);
+    for name in ["idx", "tgt"] {
+        env.set(&eval, name, Tensor::from_f64([1, 2], &[0.0, 0.0]))
+            .unwrap();
+    }
+    assert_eq!(eval_graph(&eval, &mut env).unwrap()[0].data, [4.0]);
+}
+
+/// A function checked on its own, with no optimizer to name the step
+/// number, may use dropout, also when a parameter is named `t`.
+#[test]
+fn dropout_checks_without_an_optimizer() {
+    let src = "fn f(t: f32[2, 3]) -> f32[2, 3] { return dropout(t, 0.1); }\n";
+    compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+}
