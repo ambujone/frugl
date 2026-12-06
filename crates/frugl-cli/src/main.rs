@@ -47,8 +47,12 @@ usage:
                                generate text with a trained checkpoint
   frugl export FILE.frugl --load FILE -o OUT.safetensors [--hf-gpt2]
                                write a program's params to a safetensors
-                               file, named as in the program, or with
-                               --hf-gpt2 as a Hugging Face GPT-2 model
+                               file, named as in the program or as its
+                               params say with `from`, or with --hf-gpt2
+                               as a Hugging Face GPT-2 model
+  frugl encode FILE.txt --tokenizer FILE -o OUT.bin
+                               write the tokens of a text to a token file
+                               that a program's `tokens` reads
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -109,9 +113,10 @@ options for train:
                                character of the training text, or for
                                token files nothing: sampling starts after
                                the end-of-text token)
-  --tokenizer FILE             llm.c's gpt2_tokenizer.bin, which turns the
-                               tokens of token files into text and a
-                               prompt into GPT-2 tokens
+  --tokenizer FILE             llm.c's gpt2_tokenizer.bin or a Hugging Face
+                               tokenizer.json with a byte-level BPE model,
+                               which turns the tokens of token files into
+                               text and a prompt into tokens
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
 options for sample:
@@ -127,6 +132,13 @@ options for sample:
                                on the GPU, all in f32
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
+options for encode:
+  --tokenizer FILE             the tokenizer (required): a Hugging Face
+                               tokenizer.json with a byte-level BPE model,
+                               or llm.c's gpt2_tokenizer.bin
+  -o FILE                      the token file to write (required): the
+                               end-of-text token, then the tokens of the
+                               text
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
@@ -146,7 +158,7 @@ commands:
   sample   generate text with a trained checkpoint
   plan     plan the memory of a training step
   build    compile a training step to C
-  lower, print, grad, run, export
+  lower, print, grad, run, export, encode
 Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
 
@@ -206,6 +218,9 @@ fn run(args: &[String]) -> Result<(), String> {
         _ => return Err(format!("`{}` needs a file, see `frugl --help`", args[0])),
     };
     std::fs::metadata(path).map_err(|e| file_error(Path::new(path), &e))?;
+    if cmd == "encode" {
+        return encode(path, &args[2..]);
+    }
     let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
     let compile_source = || -> Result<(String, Module), String> {
         let src = source()?;
@@ -423,9 +438,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 12] = [
+const COMMANDS: [&str; 13] = [
     "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "export",
+    "sample", "export", "encode",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -1163,6 +1178,29 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     let params = t.load_from(load)?;
     t.write_safetensors(&params, out, hf)?;
     println!("wrote {}", out.display());
+    Ok(())
+}
+
+fn encode(path: &str, args: &[String]) -> Result<(), String> {
+    let (mut tokenizer, mut out) = (None, None);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--tokenizer" => tokenizer = Some(rest.next().ok_or("--tokenizer needs a file")?),
+            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
+            _ => return Err(unknown_option("encode", a)),
+        }
+    }
+    let tokenizer = tokenizer.ok_or("encode needs --tokenizer FILE")?;
+    let out = out.ok_or("encode needs -o FILE")?;
+    let text = std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e))?;
+    let tk = frugl_train::Tokenizer::read(Path::new(tokenizer))?;
+    let mut tokens = vec![tk.eot];
+    tokens.extend(tk.encoder().encode(&text).map_err(|c| {
+        format!("{path}: the text has {c:?}, which the tokenizer has no token for")
+    })?);
+    frugl_train::write_tokens(out, &tokens)?;
+    println!("wrote {}: {} tokens", out.display(), tokens.len());
     Ok(())
 }
 

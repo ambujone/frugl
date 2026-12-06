@@ -26,7 +26,7 @@ mod tokenizer;
 
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Saved};
-pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data};
+pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use kv::Kv;

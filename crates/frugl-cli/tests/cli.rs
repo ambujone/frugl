@@ -35,6 +35,7 @@ fn command_help_prints_its_options() {
     );
     for cmd in [
         "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
+        "encode",
     ] {
         let out = frugl(&["help", cmd]);
         assert!(out.status.success(), "{cmd}: {out:?}");
@@ -797,6 +798,73 @@ fn sample_notes_a_model_without_a_cache() {
         let noted = stderr.contains("note: this model has no KV cache");
         assert_eq!(noted, name == "unmasked.frugl", "{stderr}");
         assert!(out.stdout.len() > 20, "{:?}", out.stdout);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A Hugging Face `tokenizer.json` with a byte-level BPE model over a few
+/// bytes.
+const TOKENIZER_JSON: &str = r#"{
+  "added_tokens": [{"id": 0, "content": "<|endoftext|>", "special": true}],
+  "normalizer": null,
+  "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+  "decoder": {"type": "ByteLevel"},
+  "model": {
+    "type": "BPE",
+    "vocab": {"<|endoftext|>": 0, "a": 1, "b": 2, "c": 3, "\u0120": 4, "ab": 5, "bc": 6,
+              "\u0120a": 7, "\u010a": 8},
+    "merges": ["b c", "a b", "\u0120 a"]
+  }
+}"#;
+
+#[test]
+fn encode_writes_a_token_file() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-encode-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (text, tk, out) = (path("text.txt"), path("tokenizer.json"), path("text.bin"));
+    std::fs::write(&tk, TOKENIZER_JSON).unwrap();
+    std::fs::write(&text, "ab abc\n").unwrap();
+    let run = frugl(&["encode", &text, "--tokenizer", &tk, "-o", &out]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        format!("wrote {out}: 5 tokens\n")
+    );
+    // llm.c's header of 256 words, then the end-of-text token and the
+    // tokens of `ab`, ` a`, `bc` and the newline.
+    let bytes = std::fs::read(&out).unwrap();
+    let head: Vec<u8> = [20240520, 1, 5]
+        .iter()
+        .flat_map(|w: &i32| w.to_le_bytes())
+        .collect();
+    assert_eq!(bytes[..12], head[..]);
+    assert_eq!(bytes[12..1024], [0; 1012]);
+    assert_eq!(bytes[1024..], [0, 0, 5, 0, 7, 0, 6, 0, 8, 0]);
+
+    std::fs::write(&text, "ab d").unwrap();
+    for (args, want) in [
+        (
+            &["encode", &text, "--tokenizer", &tk, "-o", &out][..],
+            "the text has 'd', which the tokenizer has no token for",
+        ),
+        (
+            &["encode", &text, "-o", &out],
+            "encode needs --tokenizer FILE",
+        ),
+        (
+            &["encode", &text, "--tokenizer", &tk],
+            "encode needs -o FILE",
+        ),
+        (
+            &["encode", &text, "--tokenizer", &text, "-o", &out],
+            "too short for the header of an llm.c tokenizer file",
+        ),
+    ] {
+        let run = frugl(args);
+        assert!(!run.status.success(), "{args:?}");
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains(want), "{args:?}: {err}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

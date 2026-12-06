@@ -189,6 +189,19 @@ fn read_tokens(path: &Path) -> Result<Tokens, String> {
     Ok(tokens.into())
 }
 
+/// Writes `tokens` to `path` as a token file in the format that
+/// `read_data` reads.
+pub fn write_tokens(path: &Path, tokens: &[u16]) -> Result<(), String> {
+    let n = i32::try_from(tokens.len()).map_err(|_| "too many tokens for a token file")?;
+    let mut bytes = Vec::with_capacity(HEADER + 2 * tokens.len());
+    for word in [20240520, 1, n].into_iter().chain([0; 253]) {
+        bytes.extend(word.to_le_bytes());
+    }
+    bytes.extend(tokens.iter().flat_map(|t| t.to_le_bytes()));
+    std::fs::write(path, bytes)
+        .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))
+}
+
 /// A read-only `mmap` of a token file. The file's little-endian tokens are
 /// used in place, so this needs a little-endian machine.
 #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
