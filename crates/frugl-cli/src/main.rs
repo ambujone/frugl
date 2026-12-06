@@ -167,7 +167,23 @@ Run `frugl help` for all options, or `frugl help COMMAND` for one command
 #[global_allocator]
 static ALLOC: frugl_train::MapLarge = frugl_train::MapLarge;
 
+/// Rust ignores SIGPIPE, so printing to a closed pipe, as in
+/// `frugl train ... | head`, would panic. With the default action the
+/// process stops quietly instead.
+#[cfg(unix)]
+fn stop_on_closed_pipe() {
+    const SIGPIPE: std::ffi::c_int = 13;
+    const SIG_DFL: usize = 0;
+    unsafe extern "C" {
+        fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
+    }
+    // SAFETY: `signal` is the C library's, and SIG_DFL is a valid handler.
+    unsafe { signal(SIGPIPE, SIG_DFL) };
+}
+
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    stop_on_closed_pipe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprint!("{SHORT_USAGE}");
