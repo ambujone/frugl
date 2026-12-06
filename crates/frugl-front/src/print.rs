@@ -102,7 +102,7 @@ fn clause(c: &ClauseKind) -> String {
             expr(batches)
         ),
         ClauseKind::Budget(None) => "budget none".into(),
-        ClauseKind::Budget(Some((n, unit))) => format!("budget {} {}", prec(n, UNARY), unit.name),
+        ClauseKind::Budget(Some((n, unit))) => format!("budget {} {}", prec(n, ADD), unit.name),
         ClauseKind::Allow(items) => {
             let s: Vec<String> = items
                 .iter()

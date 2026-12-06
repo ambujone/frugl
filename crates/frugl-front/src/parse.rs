@@ -335,7 +335,7 @@ impl Parser {
                     if self.eat_kw("none") {
                         ClauseKind::Budget(None)
                     } else {
-                        let n = self.unary()?;
+                        let n = self.additive()?;
                         ClauseKind::Budget(Some((n, self.ident()?)))
                     }
                 }

@@ -507,12 +507,15 @@ batches of `SOURCE` after every `N`th step. The batches are spread evenly
 over the source and are the same each time.
 
 **`budget 64 MiB;`** limits the memory of one training step: params,
-optimizer state, activations and gradients. The size is a number or a
-constant, then a unit: `B`, `KB`, `MB`, `GB`, `KiB`, `MiB` or `GiB`.
+optimizer state, activations and gradients. The size is a number, a
+constant or an expression such as `2 * 8`, then a unit: `B`, `KB`, `MB`,
+`GB`, `KiB`, `MiB` or `GiB`. The space before the unit is optional and
+case does not matter, so `64MiB` and `64 mib` mean the same.
 `budget none;` and no `budget` clause both mean no limit. If the step does
 not fit, the compiler recomputes activations in the backward pass to make
 it fit, and if no plan fits it rejects the program with a report.
-`--budget SIZE` on the command line overrides the clause.
+`--budget SIZE` on the command line overrides the clause, and it reads
+sizes the same way, as in `--budget 64MiB` or `--budget "64 MiB"`.
 
 **`allow store DTYPE for CLASS, ...;`** lets the planner store some
 buffers in lower precision when the budget needs it. This changes results
