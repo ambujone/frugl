@@ -156,15 +156,15 @@ checked against central differences) and
 ./target/release/frugl plan examples/tiny/tiny.frugl
 examples/tiny/tiny.frugl: training step with AdamW
 param and optimizer state updates: 84 of 84 written in place
-301 kernels, 292 buffers
+297 kernels, 288 buffers
 persistent           316.50 KiB  (324096 bytes)  params 105.50 KiB, optimizer state 211.00 KiB
-transient no reuse     3.99 MiB  (4179904 bytes)
+transient no reuse     3.74 MiB  (3917760 bytes)
 transient planned      1.35 MiB  (1418112 bytes)
 peak live              1.35 MiB  (1418112 bytes)  at k119 (matmul f32[32,128], bwd/forward/l1/linear)
 total planned          1.66 MiB  (1742208 bytes)
 largest live at the peak:
-     64.00 KiB  n529 f32[16384]  fwd/forward/l0/linear  live k36..k216
-     64.00 KiB  n531 f32[16384]  fwd/forward/l0/gelu  live k37..k214
+     64.00 KiB  n529 f32[16384]  fwd/forward/l0/linear  live k36..k212
+     64.00 KiB  n531 f32[16384]  fwd/forward/l0/gelu  live k37..k212
 ...
 budget 64.00 MiB: fits, 62.34 MiB to spare
 ```
@@ -240,14 +240,14 @@ the GEMM:
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny_1.5 --budget 1.5MiB
 ...
-build/tiny_1.5: 304 kernels, persistent 324096 bytes, transient 1022848 bytes
+build/tiny_1.5: 300 kernels, persistent 324096 bytes, transient 1022848 bytes
 ```
 
 ```
-/* k271 recompute/forward/l0/layernorm (recompute) layer 0: reduce_sum f32[8,16,1], node %1288 */
-/* k272 recompute/forward/l0/layernorm (recompute) layer 0: div+add+rsqrt f32[8,16,1], node %1289 %1290 %1291 */
-/* k273 recompute/forward/l0/layernorm (recompute) layer 0: mul+mul+add f32[8,16,32], node %1293 %1297 %1301 */
-/* k274 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1304 */
+/* k267 recompute/forward/l0/layernorm (recompute) layer 0: reduce_sum f32[8,16,1], node %1288 */
+/* k268 recompute/forward/l0/layernorm (recompute) layer 0: div+add+rsqrt f32[8,16,1], node %1289 %1290 %1291 */
+/* k269 recompute/forward/l0/layernorm (recompute) layer 0: mul+mul+add f32[8,16,32], node %1293 %1297 %1301 */
+/* k270 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1304 */
 ```
 
 The backward pass no longer reads the forward `rsqrt` or
@@ -264,12 +264,12 @@ program allows it and no plan with as little extra work fits. From
 |---|---|---|
 | 64 MiB (the program's) | 1.66 MiB | nothing |
 | `1.5MiB` | 1.28 MiB | recomputes cheap ops in layer 0 (+0.78% FLOPs) |
-| `1.2MiB` | 1.02 MiB | recomputes cheap ops in layers 0-1 (+1.56%) |
-| `1MiB` | 914.38 KiB | cheap ops in layer 0 and 33 values stored in bf16 (+3.42% for conversions) |
-| `700KiB` | 632.25 KiB | cheap ops in layers 0-1, 20 values in bf16 and AdamW's 56 states in int8 (+15.91% to read and store them) |
-| `600KiB` | does not fit | smallest plan 628.50 KiB |
+| `1.2MiB` | 993.38 KiB | recomputes cheap ops in layers 0-1 (+1.56%) |
+| `900KiB` | 737.38 KiB | cheap ops in layers 0-1 and 20 values stored in bf16 (+3.27% for conversions) |
+| `700KiB` | 584.25 KiB | cheap ops in layers 0-1, 20 values in bf16 and AdamW's 56 states in int8 (+15.91% to read and store them) |
+| `560KiB` | does not fit | smallest plan 580.38 KiB |
 
-At 600 KiB, `plan` fails with an itemised report of the smallest plan.
+At 560 KiB, `plan` fails with an itemised report of the smallest plan.
 [memory-planning.md](memory-planning.md) explains the budget search, bf16
 storage and int8 state in more detail. Source:
 [remat.rs](../crates/frugl-plan/src/remat.rs) (order and recomputation),
@@ -286,12 +286,12 @@ block's budget, to C:
 
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny
-build/tiny: 301 kernels, persistent 324096 bytes, transient 1418112 bytes
+build/tiny: 297 kernels, persistent 324096 bytes, transient 1418112 bytes
 ```
 
 The scheduler makes one kernel per computing op, with two exceptions. An
-elementwise op that is read once, by another elementwise op, a reduction
-or a causal mask, is fused into its reader's loop. Views (reshape,
+elementwise op whose readers are elementwise ops, reductions or causal
+masks that all end up in one kernel is computed in that kernel's loop. Views (reshape,
 permute, broadcast and slice) cost nothing: they become strides in the
 kernel that reads them. Each kernel has a comment with its scope and the
 ops it runs. These are the kernels of our piece in `build/tiny/tiny.c`:
@@ -301,11 +301,11 @@ ops it runs. These are the kernels of our piece in `build/tiny/tiny.c`:
 /* k12 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
 /* k13 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
 ...
-/* k268 bwd/forward/l0/linear (bwd) layer 0: add+add f32[8,16,96], node %1232 %1236 */
-/* k270 bwd/forward/l0/linear (bwd) layer 0: matmul f32[8,16,32], node %1238 */
-/* k271 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1241 */
+/* k264 bwd/forward/l0/linear (bwd) layer 0: add+add f32[8,16,96], node %1232 %1236 */
+/* k266 bwd/forward/l0/linear (bwd) layer 0: matmul f32[8,16,32], node %1238 */
+/* k267 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1241 */
 ...
-/* k277 update/qkv_w.0 (update): div+div+sqrt+add+div+mul+add+mul+sub f32[96,32], node %1264 %1265 %1266 %1267 %1268 %143 %1269 %1270 %1271 */
+/* k273 update/qkv_w.0 (update): div+div+sqrt+add+div+mul+add+mul+sub f32[96,32], node %1264 %1265 %1266 %1267 %1268 %143 %1269 %1270 %1271 */
 ```
 
 The forward pass of the projection is a GEMM and a loop:
@@ -354,15 +354,15 @@ it, so `b88` and `b89` are the same memory and the emitter leaves out
 
 Fusion shows in the other kernels. k11 is the layernorm's `* w + b` in one
 loop, but `xc * rsqrt(...)` before it gets its own kernel, because the
-backward pass reads that value too. k268 adds the three padded gradients
+backward pass reads that value too. k264 adds the three padded gradients
 of q, k and v in one pass. The update of `qkv_w.0` takes three loops: new
 `m`, new `v`, then the param. The new `m` and `v` are stored as well as
 read, so they cannot fuse into the param update, but the nine ops of the
-param update (k277) run in one loop that writes `A_ + 6720` in place.
-k272 to k277 update the bias and the weight right after the two GEMMs,
-and after k270, the last kernel that reads the old weight. The step
+param update (k273) run in one loop that writes `A_ + 6720` in place.
+k268 to k273 update the bias and the weight right after the two GEMMs,
+and after k266, the last kernel that reads the old weight. The step
 function copies the inputs and scalars into the arena and calls `k0` to
-`k300` in order.
+`k296` in order.
 
 Source: [schedule.rs](../crates/frugl-sched/src/schedule.rs) (fusion,
 strides and GEMM batch folding), [kir.rs](../crates/frugl-sched/src/kir.rs)

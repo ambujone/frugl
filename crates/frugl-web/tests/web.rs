@@ -108,11 +108,11 @@ fn plan_reports_the_budget() {
     let (status, report) = plan(TINY, &data, "1 MiB");
     assert_eq!(status, 0, "{report}");
     assert!(
-        report.contains("budget 1.00 MiB: fits, 109.62 KiB to spare\n"),
+        report.contains("budget 1.00 MiB: fits, 30.62 KiB to spare\n"),
         "{report}"
     );
     assert!(
-        report.contains("recomputed in the backward pass: cheap ops in layer 0\n"),
+        report.contains("recomputed in the backward pass: cheap ops in layers 0-1\n"),
         "{report}"
     );
 
@@ -120,15 +120,15 @@ fn plan_reports_the_budget() {
     assert_eq!(status, 0, "{report}");
     assert!(
         report.contains(
-            "training step does not fit: budget 97.66 KiB, smallest plan 628.50 KiB, \
-             over by 530.84 KiB"
+            "training step does not fit: budget 97.66 KiB, smallest plan 580.38 KiB, \
+             over by 482.72 KiB"
         ),
         "{report}"
     );
-    let (status, report) = plan(TINY, &data, "643584");
+    let (status, report) = plan(TINY, &data, "594304");
     assert_eq!(status, 0, "{report}");
     assert!(
-        report.contains("budget 628.50 KiB: fits, 0 B to spare\n"),
+        report.contains("budget 580.38 KiB: fits, 0 B to spare\n"),
         "{report}"
     );
 

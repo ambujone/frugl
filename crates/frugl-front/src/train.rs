@@ -386,7 +386,7 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
 }
 
 /// Reads a budget given outside the program, as `--budget` is: `none`, a
-/// whole number of bytes such as `643584`, as the plan report prints it,
+/// whole number of bytes such as `594304`, as the plan report prints it,
 /// or a size that [`parse_size`] reads.
 pub fn parse_budget(text: &str) -> Result<Option<u64>, String> {
     let text = text.trim();
@@ -405,7 +405,7 @@ pub fn parse_budget(text: &str) -> Result<Option<u64>, String> {
         // The parser's message is about the number or the unit.
         Err(e) if text.starts_with(|c: char| c.is_ascii_digit()) => Err(e),
         Err(_) => {
-            Err("expected a size such as 1.5GiB or 64MiB, a byte count like 643584 or none".into())
+            Err("expected a size such as 1.5GiB or 64MiB, a byte count like 594304 or none".into())
         }
     }
 }
