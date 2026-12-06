@@ -159,6 +159,10 @@ pub enum ClauseKind {
     Loss(Expr),
     /// `optimizer AdamW(lr = 1e-4);`
     Optimizer { name: Ident, args: Vec<Arg> },
+    /// `clip_grad_norm 1.0;`
+    ClipGradNorm(Expr),
+    /// `accumulate 4;`
+    Accumulate(Expr),
     /// `steps 40;`
     Steps(Expr),
     /// `eval every 10 on val batches 5;`

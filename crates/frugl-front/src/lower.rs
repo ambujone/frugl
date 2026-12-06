@@ -1221,7 +1221,7 @@ impl<'a> Lowerer<'a> {
             return err(
                 f.span,
                 format!(
-                    "`{name}` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)"
+                    "`{name}` cannot be used in `step`: step runs once per element, so there is nothing to reduce (to clip by the global norm, add `clip_grad_norm 1.0;` to the train block)"
                 ),
             );
         }

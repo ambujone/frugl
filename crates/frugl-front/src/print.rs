@@ -98,6 +98,8 @@ fn clause(c: &ClauseKind) -> String {
         }
         ClauseKind::Loss(e) => format!("loss {}", expr(e)),
         ClauseKind::Optimizer { name, args: a } => format!("optimizer {}{}", name.name, args(a)),
+        ClauseKind::ClipGradNorm(e) => format!("clip_grad_norm {}", expr(e)),
+        ClauseKind::Accumulate(e) => format!("accumulate {}", expr(e)),
         ClauseKind::Steps(e) => format!("steps {}", expr(e)),
         ClauseKind::Eval { every, on, batches } => format!(
             "eval every {} on {} batches {}",

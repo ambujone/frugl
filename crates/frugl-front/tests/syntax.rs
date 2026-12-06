@@ -79,6 +79,12 @@ fn ranges_and_member_access_lex_apart() {
 }
 
 #[test]
+fn gradient_clauses_round_trip() {
+    let src = "train t {\n  clip_grad_norm 1.0;\n  accumulate 4;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+}
+
+#[test]
 fn tensor_names_of_params_round_trip() {
     let src = "model M {\n  param w: f32[2, 3] = normal(0.02) from \"layers.{}.w\";\n  param b: f32[3] = zeros;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);
