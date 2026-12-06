@@ -49,8 +49,9 @@ function check(status) {
 }
 
 // Runs f and reports its error. `stopped` tells the page whether training
-// has stopped: a failed sample leaves a run going, a trap ends it.
-async function guard(f) {
+// has stopped: a failed sample leaves a run going, a trap ends it. A failed
+// plan says nothing about training, so it passes `training` as false.
+async function guard(f, training = true) {
   try {
     f();
   } catch (e) {
@@ -60,11 +61,12 @@ async function guard(f) {
       const t = text();
       message = t.startsWith("internal error: ") ? t : "the WebAssembly module trapped: " + e.message;
       run = null;
+      training = true;
       await reset();
     } else if (!(e instanceof Failure)) {
       throw e;
     }
-    postMessage({ type: "error", message, stopped: run === null });
+    postMessage({ type: "error", message, stopped: training && run === null });
   }
 }
 
@@ -114,6 +116,21 @@ function sample(m) {
   postMessage({ type: "sample", text: text() });
 }
 
+// Posts the plan, or an empty one before the error of a program that
+// does not compile, so that the page stops waiting either way.
+function plan(m) {
+  let report = "";
+  try {
+    const status = withStrings([m.src, m.data.join("\0"), m.budget], (src, data, budget) =>
+      x.frugl_plan(src[0], src[1], data[0], data[1], budget[0], budget[1]),
+    );
+    check(status);
+    report = text();
+  } finally {
+    postMessage({ type: "plan", text: report });
+  }
+}
+
 onmessage = (e) => {
   const m = e.data;
   if (m.type === "train") guard(() => start(m));
@@ -121,6 +138,7 @@ onmessage = (e) => {
     if (run) postMessage({ type: "stopped" });
     run = null;
   } else if (m.type === "sample") guard(() => sample(m));
+  else if (m.type === "plan") guard(() => plan(m), false);
 };
 
 load().catch((e) => postMessage({ type: "error", message: "cannot load frugl.wasm: " + e.message }));

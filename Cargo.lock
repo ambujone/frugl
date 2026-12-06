@@ -107,5 +107,6 @@ name = "frugl-web"
 version = "0.1.0"
 dependencies = [
  "frugl-front",
+ "frugl-plan",
  "frugl-train",
 ]

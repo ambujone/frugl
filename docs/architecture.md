@@ -74,8 +74,8 @@ with `--backend interp` and, on Apple silicon, the GPU with
   `frugl plan`, compiles a step to C with `frugl build`, trains a program
   with `frugl train` and generates text from a checkpoint with
   `frugl sample`. `frugl help` lists the commands and options.
-- `frugl-web`: the interpreter compiled to WebAssembly for the
-  [browser demo](https://ambujone.github.io/frugl/) in `docs/`.
+- `frugl-web`: the interpreter and the planner compiled to WebAssembly for
+  the [browser demo](https://ambujone.github.io/frugl/) in `docs/`.
   `scripts/build-web.sh` rebuilds it.
 
 ## How it is checked

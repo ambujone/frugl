@@ -375,19 +375,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             let fit = noting_slow_plan(budget, || frugl_plan::fit(&g, budget, allow))
                 .map_err(|e| format!("{path}: {e}"))?;
-            println!("{}", fit.in_place);
-            print!("{}", fit.report().summary(5));
-            match budget {
-                Some(b) => println!(
-                    "budget {}: fits, {} to spare",
-                    frugl_plan::fmt_bytes(b as usize),
-                    frugl_plan::fmt_bytes(b as usize - fit.total_bytes())
-                ),
-                None => println!("no budget"),
-            }
-            if let Some(d) = fit.describe() {
-                println!("{d}");
-            }
+            print!("{}", fit.plan_text(budget));
             Ok(())
         }
         "build" if frugl => {

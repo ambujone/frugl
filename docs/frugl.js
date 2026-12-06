@@ -9,10 +9,11 @@ let total = 0;
 let samples = 0;
 let loading = 2;
 
-// Enables Train once both the module and the example have loaded.
+// Enables Train and Plan once both the module and the example have loaded.
 function loaded() {
   if (--loading === 0) {
     $("train").disabled = false;
+    $("plan").disabled = false;
     status("Ready.");
   }
 }
@@ -67,6 +68,9 @@ worker.onmessage = (e) => {
     status(`Stopped at step ${train.length}.`);
   } else if (m.type === "sample") {
     $("output").textContent = $("prompt").value + m.text;
+  } else if (m.type === "plan") {
+    $("plan-output").textContent = m.text;
+    $("plan").disabled = false;
   } else if (m.type === "error") {
     $("error").textContent = m.message;
     if (loading > 0) {
@@ -86,6 +90,7 @@ worker.onerror = (e) => {
   setTraining(false);
   $("train").disabled = true;
   $("sample").disabled = true;
+  $("plan").disabled = true;
 };
 
 $("train").onclick = () => {
@@ -121,6 +126,20 @@ $("sample").onclick = () => {
     tokens: Math.max(1, Math.floor(Number($("length").value)) || 1),
     temperature: Number($("temperature").value),
     seed: samples++,
+  });
+};
+
+// Training waits while the worker plans, so the button is off until the
+// report is back.
+$("plan").onclick = () => {
+  $("error").textContent = "";
+  $("plan-output").textContent = "Planning...";
+  $("plan").disabled = true;
+  worker.postMessage({
+    type: "plan",
+    src: $("src").value,
+    data: [$("data").value, $("val").value],
+    budget: $("budget").value,
   });
 };
 

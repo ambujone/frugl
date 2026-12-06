@@ -135,7 +135,7 @@ stored in bf16 for the backward pass: 33 values in layers 0-1 and outside the la
 with a report like the one above: the smallest plan is 628.50 KiB.
 
 You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
-with nothing to install. [docs/guide.md](docs/guide.md) covers every
+and see its memory plan, with nothing to install. [docs/guide.md](docs/guide.md) covers every
 command, the other examples, checkpoints and the data formats.
 
 ## Limits

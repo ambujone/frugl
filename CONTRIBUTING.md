@@ -70,7 +70,7 @@ since the web demo reads them from there. CI checks that the two match.
 | `frugl-codegen-gpu` | the Metal backend |
 | `frugl-train` | training and sampling with the interpreter, C or Metal |
 | `frugl-cli` | the `frugl` command |
-| `frugl-web` | the interpreter compiled to WebAssembly for the web demo |
+| `frugl-web` | the interpreter and the planner compiled to WebAssembly for the web demo |
 
 [docs/how-it-works.md](docs/how-it-works.md) follows one program through
 every stage, [docs/memory-planning.md](docs/memory-planning.md)

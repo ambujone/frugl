@@ -212,6 +212,26 @@ impl Fit {
         self.flops - self.base_flops
     }
 
+    /// The report of a plan that fits `budget`, as `frugl plan` prints it:
+    /// the updates in place, the sizes, the largest buffers at the peak,
+    /// what the budget leaves to spare and what fitting it cost.
+    pub fn plan_text(&self, budget: Option<u64>) -> String {
+        let mut s = format!("{}\n{}", self.in_place, self.report().summary(5));
+        match budget {
+            Some(b) => s.push_str(&format!(
+                "budget {}: fits, {} to spare\n",
+                fmt_bytes(b as usize),
+                fmt_bytes(b as usize - self.total_bytes())
+            )),
+            None => s.push_str("no budget\n"),
+        }
+        if let Some(d) = self.describe() {
+            s.push_str(&d);
+            s.push('\n');
+        }
+        s
+    }
+
     /// What was recomputed or stored in lower precision and what it cost,
     /// or `None` if nothing was.
     pub fn describe(&self) -> Option<String> {

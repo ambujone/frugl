@@ -29,10 +29,13 @@
   label { display: inline-flex; gap: 6px; align-items: center; }
   input[type=number] { width: 80px; }
   input[type=text] { width: 140px; }
+  #budget { width: 100px; }
   button { font: inherit; padding: 4px 16px; min-width: 96px; }
   canvas { width: 100%; height: 280px; display: block; background: var(--panel); border-radius: 6px; }
   pre { background: var(--panel); padding: 12px; border-radius: 6px; white-space: pre-wrap; margin: 8px 0; }
   pre:empty { display: none; }
+  /* The plan is a table of long lines, so it scrolls sideways. */
+  #plan-output { white-space: pre; overflow-x: auto; }
   #error { color: var(--error); }
   textarea { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--fg);
     border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
@@ -49,7 +52,9 @@
 <main>
 <h1>Train a tiny GPT in your browser</h1>
 <p>Press Train to train a small GPT on nursery rhymes, then press Sample to
-read what it writes. Nothing is installed and nothing is sent to a server.</p>
+read what it writes. Press Plan to see how the compiler fits the training
+step in a memory budget. Nothing is installed and nothing is sent to a
+server.</p>
 <p class="muted">This page runs the interpreter of
 <a href="https://github.com/ambujone/frugl">frugl</a>, a compiler for
 training GPT models, compiled from Rust to WebAssembly. Training runs in a
@@ -79,14 +84,28 @@ core of an Apple M4.</p>
 </div>
 <pre id="output"></pre>
 
+<h2>Memory plan</h2>
+<p class="muted">frugl plans every buffer of the training step before it
+runs. Plan prints that plan for the program below. Leave Budget empty to
+use the program's <code>budget</code> line, or try <code>1 MiB</code>: the
+compiler then recomputes some values in the backward pass to fit. At
+<code>100 KB</code> nothing fits, and the report says why.</p>
+<div class="row">
+  <label>Budget <input id="budget" type="text" placeholder="64 MiB" autocapitalize="off"
+    autocomplete="off" spellcheck="false"></label>
+  <button id="plan" disabled>Plan</button>
+</div>
+<pre id="plan-output"></pre>
+
 <h2>The program</h2>
 <p class="muted">This is <code>examples/tiny/tiny.frugl</code>: 2 layers, 32
 channels and 27,008 params. You can edit it. Changes apply at the next
 Train, and the Steps field above replaces the program's <code>steps</code>.
-The interpreter does not plan memory, so the <code>budget</code> and
-<code>allow</code> lines do nothing on this page. To see the memory planner,
-run <code>frugl plan</code> from the
-<a href="https://github.com/ambujone/frugl#the-memory-planner">README</a>.</p>
+Training on this page runs in the interpreter, which does not use the
+plan, so the <code>budget</code> and <code>allow</code> lines only change
+what Plan prints. The
+<a href="https://github.com/ambujone/frugl#the-memory-planner">README</a>
+shows the planner on GPT-2.</p>
 <textarea id="src" rows="24" spellcheck="false" wrap="off"></textarea>
 <details>
   <summary>Training text and held-out text</summary>

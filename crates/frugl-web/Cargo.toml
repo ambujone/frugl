@@ -13,4 +13,5 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 frugl-front.workspace = true
+frugl-plan.workspace = true
 frugl-train.workspace = true

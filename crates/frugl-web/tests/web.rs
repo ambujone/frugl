@@ -75,6 +75,75 @@ fn steps_match_the_native_interpreter() {
     unsafe { frugl_drop(w) };
 }
 
+fn plan(src: &str, data: &str, budget: &str) -> (i32, String) {
+    let status = unsafe {
+        frugl_plan(
+            src.as_ptr(),
+            src.len(),
+            data.as_ptr(),
+            data.len(),
+            budget.as_ptr(),
+            budget.len(),
+        )
+    };
+    (status, text())
+}
+
+/// The page's plan is the report that `frugl plan` prints for the shipped
+/// program: one that fits, and the one that says why 100 KB is too small.
+#[test]
+fn plan_reports_the_budget() {
+    let data = format!("{RHYMES}\0{VAL}");
+    let (status, report) = plan(TINY, &data, "");
+    assert_eq!(status, 0, "{report}");
+    for line in [
+        "training step with AdamW\n",
+        "param and optimizer state updates: 84 of 84 written in place\n",
+        "total planned          1.66 MiB  (1742208 bytes)\n",
+        "budget 64.00 MiB: fits, 62.34 MiB to spare\n",
+    ] {
+        assert!(report.contains(line), "no `{line}` in {report}");
+    }
+
+    let (status, report) = plan(TINY, &data, "1 MiB");
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        report.contains("budget 1.00 MiB: fits, 109.62 KiB to spare\n"),
+        "{report}"
+    );
+    assert!(
+        report.contains("recomputed in the backward pass: cheap ops in layer 0\n"),
+        "{report}"
+    );
+
+    let (status, report) = plan(TINY, &data, "100KB");
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        report.contains(
+            "training step does not fit: budget 97.66 KiB, smallest plan 628.50 KiB, \
+             over by 530.84 KiB"
+        ),
+        "{report}"
+    );
+    let (status, report) = plan(TINY, &data, "643584");
+    assert_eq!(status, 0, "{report}");
+    assert!(
+        report.contains("budget 628.50 KiB: fits, 0 B to spare\n"),
+        "{report}"
+    );
+
+    assert_eq!(
+        plan(TINY, &data, "2G"),
+        (
+            1,
+            "bad budget `2G`: unit `G` is ambiguous, use GiB (binary) or GB (SI)".into()
+        )
+    );
+    let (status, error) = plan("model {", &data, "");
+    assert_eq!(status, 1);
+    assert!(error.contains("program.frugl:1:"), "{error}");
+}
+
 #[test]
 fn errors_come_back_as_text() {
     let w = new("model {", "", 0);
