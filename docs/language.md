@@ -388,7 +388,7 @@ This is the full list, taken from `BUILTINS` in
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
 | `causal_mask(x)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. |
-| `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
+| `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. Evaluation and sampling run without dropout. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
@@ -410,12 +410,13 @@ fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
 }
 ```
 
-`dropout` draws no random numbers while the program runs. Which elements
-a call drops follows from three numbers: the step number, the position of
-the element, and a number the compiler gives each call after loops are
-unrolled and functions are inlined. So every layer of a loop drops
-different elements, and two runs of a program drop the same ones. The
-backward pass computes the mask again instead of storing it.
+`dropout` keeps no random state while the program runs. Which elements a
+call drops follows from four numbers: the seed of the run, the step
+number, the position of the element, and a number the compiler gives each
+call after loops are unrolled and functions are inlined. So every layer of
+a loop drops different elements, two runs with the same `--seed` drop the
+same ones, and another seed drops others. Only the low 24 bits of the seed
+count. The backward pass computes the mask again instead of storing it.
 
 ```
 fn hidden[..S, I, O](x: f32[..S, I], w: f32[O, I]) -> f32[..S, O] {
@@ -607,9 +608,8 @@ Data and training:
 - Next-token data only. `tokens` is the only data source, and a batch has
   only `idx` and `tgt`. There are no labels, masks or other inputs.
 - One model, one loss and one `train` block for each program.
-- `dropout` is the only random op in the graph, and `--seed` does not
-  change its masks. Other randomness is limited to initializers and to
-  the choice of training windows.
+- `dropout` is the only random op in the graph. Other randomness is
+  limited to initializers and to the choice of training windows.
 - One `step` rule for all params. There are no param groups, so weight
   decay and the learning rate apply to every param, biases and norm
   weights included.
