@@ -346,6 +346,8 @@ impl Parser {
                     let args = self.args()?;
                     ClauseKind::Optimizer { name, args }
                 }
+                "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
+                "accumulate" => ClauseKind::Accumulate(self.expr()?),
                 "steps" => ClauseKind::Steps(self.expr()?),
                 "eval" => {
                     self.expect_kw("every")?;
@@ -386,7 +388,7 @@ impl Parser {
                 _ => {
                     self.pos -= 1;
                     return self.error(
-                        "a train clause (`model`, `data`, `loss`, `optimizer`, `steps`, `eval`, `budget` or `allow`)",
+                        "a train clause (`model`, `data`, `loss`, `optimizer`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget` or `allow`)",
                     );
                 }
             };

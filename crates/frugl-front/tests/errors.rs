@@ -738,9 +738,32 @@ fn train_blocks() {
         "unknown unit `gigs`, use B, KB, MB, GB, KiB, MiB or GiB",
     );
     fails(
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  clip_grad_norm 0;"),
+        "0;",
+        "`clip_grad_norm` must be a positive number",
+    );
+    fails(
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  accumulate 0;"),
+        "0;",
+        "`accumulate` must be a positive integer",
+    );
+    fails(
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  accumulate 2.5;"),
+        "2.5;",
+        "`accumulate` must be a positive integer",
+    );
+    fails(
+        &train(
+            "SGD(lr = 0.1);",
+            "SGD(lr = 0.1);\n  accumulate 2;\n  accumulate 4;",
+        ),
+        "accumulate 4;",
+        "duplicate `accumulate` clause",
+    );
+    fails(
         &train("p = p - lr", "let n = sqrt(sum(g * g));\n p = p / n - lr"),
         "sum(g",
-        "`sum` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)",
+        "`sum` cannot be used in `step`: step runs once per element, so there is nothing to reduce (to clip by the global norm, add `clip_grad_norm 1.0;` to the train block)",
     );
     fails(
         &train("step(p, g, t)", "step(g, p, t)"),

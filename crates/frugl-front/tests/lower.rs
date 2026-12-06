@@ -407,6 +407,11 @@ fn train_settings_are_recorded() {
     assert_eq!(t.checkpoint, None);
     assert_eq!(t.data[1], ("val".to_string(), "rhymes_val.txt".to_string()));
     assert_eq!(t.steps, Some(200));
+    assert_eq!((t.clip_grad_norm, t.accumulate), (None, 1));
+    let grads = "  clip_grad_norm 0.5 * 2;\n  accumulate 2 * 2;\n  steps";
+    let src = TINY.replacen("  steps", grads, 1);
+    let t = frugl_front::compile(&src).unwrap().train.unwrap();
+    assert_eq!((t.clip_grad_norm, t.accumulate), (Some(1.0), 4));
     assert_eq!(t.eval.as_ref().unwrap().every, 50);
     assert_eq!(t.budget, Some(64 << 20));
     // GB and the other SI units count in powers of 10.

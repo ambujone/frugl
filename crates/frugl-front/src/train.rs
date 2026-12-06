@@ -34,6 +34,13 @@ pub struct Train {
     /// Token files by data source name. Every source yields batches of
     /// shape `[B, T]`, the shape of the `idx` and `tgt` inputs.
     pub data: Vec<(String, String)>,
+    /// The largest global norm of the gradients (`clip_grad_norm 1.0`).
+    /// Larger gradients are scaled down to it before the optimizer step.
+    pub clip_grad_norm: Option<f64>,
+    /// The batches whose gradients are averaged for one optimizer step
+    /// (`accumulate 4`). 1 without the clause.
+    pub accumulate: u64,
+    /// The number of optimizer steps.
     pub steps: Option<u64>,
     pub eval: Option<Eval>,
     /// Memory budget in bytes. `None` means no budget.
@@ -300,10 +307,24 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let step = Some(lower_step(cx, o, Some((args, name.span)))?);
 
+    let clip_grad_norm = match find("clip_grad_norm").map(|c| &c.kind) {
+        Some(ClauseKind::ClipGradNorm(e)) => {
+            let v = lw.num(e)?.to_f64();
+            if !(v > 0.0 && v.is_finite()) {
+                return err(e.span, "`clip_grad_norm` must be a positive number");
+            }
+            Some(v)
+        }
+        _ => None,
+    };
     let mut count = |e: &Expr, what: &str| -> R<u64> {
         lw.num(e)?
             .positive_int()
             .ok_or_else(|| Diagnostic::new(e.span, format!("{what} must be a positive integer")))
+    };
+    let accumulate = match find("accumulate").map(|c| &c.kind) {
+        Some(ClauseKind::Accumulate(e)) => count(e, "`accumulate`")?,
+        _ => 1,
     };
     let steps = match find("steps").map(|c| &c.kind) {
         Some(ClauseKind::Steps(e)) => Some(count(e, "`steps`")?),
@@ -367,6 +388,8 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 .filter_map(|p| Some((p.name.name.clone(), p.from.as_ref()?.0.clone())))
                 .collect(),
             data: files,
+            clip_grad_norm,
+            accumulate,
             steps,
             eval,
             budget,
@@ -469,6 +492,8 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Data(_) => "data",
         ClauseKind::Loss(_) => "loss",
         ClauseKind::Optimizer { .. } => "optimizer",
+        ClauseKind::ClipGradNorm(_) => "clip_grad_norm",
+        ClauseKind::Accumulate(_) => "accumulate",
         ClauseKind::Steps(_) => "steps",
         ClauseKind::Eval { .. } => "eval",
         ClauseKind::Budget(_) => "budget",
