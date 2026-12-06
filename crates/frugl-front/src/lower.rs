@@ -248,7 +248,7 @@ impl<'a> Lowerer<'a> {
             ExprKind::Neg(x) => match self.expr(x)? {
                 Val::Num(n) => Ok(Val::Num(fold_unary(UnaryOp::Neg, n))),
                 v => {
-                    let t = self.want_tensor(v, x.span)?;
+                    let t = self.want_float(v, x.span, "`-`")?;
                     self.emit(Op::Unary(UnaryOp::Neg), &[t], None, e.span)
                         .map(Val::Tensor)
                 }
@@ -326,6 +326,17 @@ impl<'a> Lowerer<'a> {
                 format!("expected a tensor, got {}", self.describe(&v)),
             ),
         }
+    }
+
+    fn want_float(&self, v: Val, span: Span, what: &str) -> R<NodeId> {
+        let t = self.want_tensor(v, span)?;
+        if !self.ty(t).dtype.is_float() {
+            return err(
+                span,
+                format!("{what} needs a float tensor, got {}", self.ty(t)),
+            );
+        }
+        Ok(t)
     }
 
     pub fn tensor(&mut self, e: &Expr) -> R<NodeId> {
@@ -442,6 +453,17 @@ impl<'a> Lowerer<'a> {
             return err(
                 span,
                 format!("dtype mismatch in `{sym}`: {tx} and {ty}, convert one side with `as`"),
+            );
+        }
+        if op.is_comparison() && tx.dtype == DType::Bool {
+            return err(span, format!("`{sym}` cannot compare bool tensors"));
+        }
+        if !op.is_comparison() && !tx.dtype.is_float() {
+            return err(
+                span,
+                format!(
+                    "`{sym}` needs float tensors, got {tx}, there is no integer arithmetic on tensors"
+                ),
             );
         }
         let shape = broadcast_shapes(&tx.shape, &ty.shape).map_err(|(axis, p, q)| {
@@ -569,9 +591,13 @@ impl<'a> Lowerer<'a> {
                         }
                         _ => names.join(""),
                     };
+                    let ty = self.ty(fields[0].1);
                     err(
                         name.span,
-                        format!("a batch has no field `{}`, it has {}", name.name, names),
+                        format!(
+                            "a batch has no field `{}`, it has {names} (the input tokens and the token after each), both {ty}",
+                            name.name
+                        ),
                     )
                 }
             },
@@ -747,14 +773,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn float_tensor(&mut self, e: &Expr, what: &str) -> R<NodeId> {
-        let t = self.tensor(e)?;
-        if !self.ty(t).dtype.is_float() {
-            return err(
-                e.span,
-                format!("{what} needs a float tensor, got {}", self.ty(t)),
-            );
-        }
-        Ok(t)
+        let v = self.expr(e)?;
+        self.want_float(v, e.span, what)
     }
 
     /// A signed axis of a rank-`rank` tensor, resolved to `0..rank`.
@@ -780,7 +800,7 @@ impl<'a> Lowerer<'a> {
             return match self.expr(pos[0])? {
                 Val::Num(n) => Ok(Val::Num(fold_unary(u, n))),
                 v => {
-                    let t = self.want_tensor(v, pos[0].span)?;
+                    let t = self.want_float(v, pos[0].span, &format!("`{name}`"))?;
                     self.emit(Op::Unary(u), &[t], None, span).map(Val::Tensor)
                 }
             };
@@ -941,11 +961,28 @@ impl<'a> Lowerer<'a> {
             "reshape" => {
                 self.arity(f, args, 1, usize::MAX, &[])?;
                 let x = self.tensor(pos[0])?;
+                let ty = self.ty(x).clone();
+                let mut given = Vec::new();
+                for e in &pos[1..] {
+                    given.push(self.int(e)?);
+                }
+                if let Some(k) = given.iter().position(|&d| d == -1) {
+                    let rest: i64 = given.iter().filter(|&&d| d != -1).product();
+                    let n = ty.elems() as i64;
+                    let hint = if rest > 0 && n % rest == 0 {
+                        format!(", write {} here", n / rest)
+                    } else {
+                        String::new()
+                    };
+                    return err(
+                        pos[1 + k].span,
+                        format!("`reshape` does not infer -1{hint}"),
+                    );
+                }
                 let mut shape = Vec::new();
                 for e in &pos[1..] {
                     shape.push(self.dim(e)?);
                 }
-                let ty = self.ty(x).clone();
                 if shape == ty.shape {
                     return Ok(Val::Tensor(x));
                 }
@@ -1042,7 +1079,12 @@ impl<'a> Lowerer<'a> {
             ([], a) => a,
             ([a], None) => Some(*a),
             ([a], Some(_)) => return err(a.span, "the axis is given twice"),
-            ([_, extra, ..], _) => return err(extra.span, "expected `keep` as the last argument"),
+            ([_, extra, ..], _) => {
+                return err(
+                    extra.span,
+                    format!("`{name}` takes one axis, call it once for each axis to reduce"),
+                );
+            }
         };
         let axes: Vec<usize> = match axis {
             None => (0..ty.rank()).collect(),
@@ -1163,10 +1205,10 @@ impl<'a> Lowerer<'a> {
             return Err(in_call(Diagnostic::new(
                 vspan,
                 format!(
-                    "`{}` returns {} but its signature says {} = {want}",
+                    "`{}` returns {} but its signature says {}",
                     f.name.name,
                     self.ty(got),
-                    print::ty(ret)
+                    says(ret, &want)
                 ),
             )));
         }
@@ -1421,10 +1463,10 @@ impl<'a> Lowerer<'a> {
             return err(
                 vspan,
                 format!(
-                    "`{}` is {} but its annotation says {} = {want}",
+                    "`{}` is {} but its annotation says {}",
                     name.name,
                     self.ty(got),
-                    print::ty(ty)
+                    says(ty, &want)
                 ),
             );
         }
@@ -1481,6 +1523,17 @@ impl<'a> Lowerer<'a> {
         };
         self.locals[i].val = v;
         Ok(())
+    }
+}
+
+/// A type as written, followed by its value when that reads differently:
+/// `f32[B, T] = f32[2,3]`, but just `f32[4]`.
+fn says(t: &TypeExpr, want: &TensorType) -> String {
+    let written = print::ty(t);
+    if written.replace(' ', "") == want.to_string() {
+        written
+    } else {
+        format!("{written} = {want}")
     }
 }
 

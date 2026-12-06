@@ -480,7 +480,8 @@ train tiny {
 ```
 
 A program has at most one `train` block. Its clauses may come in any
-order, each at most once. `model`, `data` and `loss` are required.
+order, each at most once. `model`, `data`, `loss` and `optimizer` are
+required.
 
 **`model NAME;`** picks the model to train. `model NAME from "file";`
 starts from the params in a file instead of the initializers: a frugl
@@ -534,9 +535,8 @@ a little, so it is off unless the program allows it. The planner uses
 accepts the classes `params` and `grads` too, but ignores them with a
 note. [Memory planning](memory-planning.md) explains both formats.
 
-`frugl check` reads no files. A missing data file, a missing optimizer or
-`steps` clause and a loss without `cross_entropy` are reported by
-`frugl train`.
+`frugl check` reads no files. A missing data file, a missing `steps`
+clause and a loss without `cross_entropy` are reported by `frugl train`.
 
 ## What the planner sees
 
