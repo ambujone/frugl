@@ -207,7 +207,7 @@ impl<'a> Model<'a> {
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed);").unwrap();
         writeln!(
             w,
-            "/* As {n}_create, but leaves params and optimizer state as they are\n   in the arena, for a caller that sets them all before the first step. */"
+            "/* As {n}_create, but leaves params and optimizer state as they are\n   in the arena, for a caller that sets them all before the first step\n   or for a model that shares the arena with another one. Only the step\n   status is cleared: the rest of the arena's header is the backend's. */"
         )
         .unwrap();
         writeln!(w, "{n}_model *{n}_create_uninit(void *arena);").unwrap();
@@ -745,7 +745,7 @@ impl<'a> Model<'a> {
         }
         writeln!(
             w,
-            "{n}_model *{n}_create_uninit(void *arena)\n{{\n    memset(arena, 0, {HEADER_BYTES});\n    return ({n}_model *)arena;\n}}\n"
+            "{n}_model *{n}_create_uninit(void *arena)\n{{\n    *(int *)arena = 0;\n    return ({n}_model *)arena;\n}}\n"
         )
         .unwrap();
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed)\n{{").unwrap();

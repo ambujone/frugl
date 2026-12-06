@@ -228,7 +228,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
     )
     .unwrap();
     let data = format!(
-        "frugl_cuda_persistent((uint8_t *)model, i, persistent_offset[i],\n                                 {n}_persistent[i].bytes, "
+        "frugl_cuda_persistent((uint8_t *)model, persistent_offset[i],\n                                 {n}_persistent[i].bytes, "
     );
     writeln!(
         w,

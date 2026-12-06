@@ -3,7 +3,9 @@
 //! [`Trainer::build_c`] schedules the training step and the forward graph,
 //! plans their memory, emits both as C and compiles them into one shared
 //! library with the system `cc`, which is then loaded. [`Trainer::build_metal`]
-//! does the same with the step's kernels on the GPU. With a cache
+//! does the same with the step's kernels on the GPU of a Mac, and
+//! [`Trainer::build_native`] with [`Device::Cuda`] on an NVIDIA GPU, where
+//! `nvcc` compiles the library. With a cache
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
@@ -21,6 +23,7 @@ use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor, persistents};
 use frugl_ir::{DType, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
+use std::cell::Cell;
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -83,6 +86,72 @@ pub fn check_metal() -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that this machine can build and run the steps of
+/// [`Device::Cuda`]: it needs `nvcc` from the CUDA toolkit on the `PATH`,
+/// the NVIDIA driver and a CUDA GPU.
+pub fn check_cuda() -> Result<(), String> {
+    let nvcc = Command::new("nvcc").arg("--version").output();
+    if !nvcc.is_ok_and(|o| o.status.success()) {
+        return Err(
+            "CUDA needs an NVIDIA GPU and the CUDA toolkit, and `nvcc` was not found on the PATH"
+                .into(),
+        );
+    }
+    // The handle stays open: the step loads the same driver.
+    let h = unsafe { dlopen(c"libcuda.so.1".as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+    if h.is_null() {
+        return Err(format!("cannot load the NVIDIA driver: {}", dl_error()));
+    }
+    let (init, count) = unsafe {
+        (
+            dlsym(h, c"cuInit".as_ptr()),
+            dlsym(h, c"cuDeviceGetCount".as_ptr()),
+        )
+    };
+    if init.is_null() || count.is_null() {
+        return Err(format!("the NVIDIA driver has no CUDA: {}", dl_error()));
+    }
+    let init: unsafe extern "C" fn(u32) -> c_int = unsafe { std::mem::transmute(init) };
+    let count: unsafe extern "C" fn(*mut c_int) -> c_int = unsafe { std::mem::transmute(count) };
+    let mut gpus = 0;
+    let e = match unsafe { init(0) } {
+        0 => unsafe { count(&mut gpus) },
+        e => e,
+    };
+    match (e, gpus) {
+        (0, 1..) => Ok(()),
+        (0, _) => Err("the NVIDIA driver finds no CUDA GPU".into()),
+        _ => Err(format!(
+            "the NVIDIA driver finds no CUDA GPU (CUDA error {e})"
+        )),
+    }
+}
+
+/// Where the kernels of a compiled step run.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Device {
+    /// On the CPU, as C.
+    Cpu,
+    /// On the GPU of a Mac, with Metal.
+    Metal,
+    /// On an NVIDIA GPU, with CUDA. `nvcc` compiles the step.
+    Cuda,
+    /// The CUDA step compiled as C, which runs the threads of every kernel
+    /// one after another on the CPU. It tests the CUDA backend on a machine
+    /// without CUDA.
+    CudaEmulated,
+}
+
+impl Device {
+    /// The target the step is scheduled for.
+    pub fn target(self) -> Target {
+        match self {
+            Device::Cpu => Target::Cpu,
+            _ => Target::Gpu,
+        }
+    }
+}
+
 /// The compiled step and forward models, loaded and ready to train.
 pub struct Compiled {
     step: KernelProgram,
@@ -98,10 +167,11 @@ pub struct Compiled {
     pub arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
-    /// The GEMM the library was built with.
+    /// The GEMM of the C in the library. A step of [`Device::Cuda`] calls
+    /// cuBLAS instead.
     pub gemm: GemmLib,
-    /// True if kernels run on the GPU.
-    gpu: bool,
+    /// Where the kernels run.
+    pub device: Device,
     lib: Library,
 }
 
@@ -117,35 +187,37 @@ impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
-        self.build_native(opts, false, || {})
+        self.build_native(opts, Device::Cpu, || {})
     }
 
     /// As [`Trainer::build_c`], but scheduled for a GPU, and the kernels
     /// run on the GPU with Metal. Runs with [`Trainer::run_c`] like a C
     /// step.
     pub fn build_metal(&self, opts: &COptions) -> Result<Compiled, String> {
-        self.build_native(opts, true, || {})
+        self.build_native(opts, Device::Metal, || {})
     }
 
-    /// As [`Trainer::build_metal`] if `metal`, else as
-    /// [`Trainer::build_c`]. Calls `compiling` just before it compiles a
-    /// step that is not in the cache, which takes seconds.
+    /// As [`Trainer::build_c`], with the kernels of every model running on
+    /// `device`. Calls `compiling` just before it compiles a step that is
+    /// not in the cache, which takes seconds.
     pub fn build_native(
         &self,
         opts: &COptions,
-        metal: bool,
+        device: Device,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
-        if metal {
-            check_metal()?;
+        match device {
+            Device::Metal => check_metal()?,
+            Device::Cuda => check_cuda()?,
+            Device::Cpu | Device::CudaEmulated => {}
         }
-        let target = if metal { Target::Gpu } else { Target::Cpu };
+        let target = device.target();
         if let Some(fitted) = self.fitted
             && fitted != target
         {
             let name = |t| match t {
                 Target::Cpu => "the C backend",
-                Target::Gpu => "Metal",
+                Target::Gpu => "a GPU",
             };
             return Err(format!(
                 "the step was fitted to its budget for {}, not for {}",
@@ -174,7 +246,8 @@ impl Trainer {
             }
         }
         let mut files = Vec::new();
-        let gemm_lib = if opts.portable_gemm {
+        // The C of a CUDA step runs no GEMM.
+        let gemm_lib = if opts.portable_gemm || device == Device::Cuda {
             GemmLib::Portable
         } else {
             GemmLib::from_env()?
@@ -194,10 +267,12 @@ impl Trainer {
                 emit_main: false,
                 driver_scalars: Vec::new(),
             };
-            let src = if metal {
-                frugl_codegen_gpu::emit_with(p, &plan.layout, &opts, gemm)
-            } else {
-                emit(p, &plan.layout, &opts)
+            let src = match device {
+                Device::Cpu => emit(p, &plan.layout, &opts),
+                Device::Metal => frugl_codegen_gpu::emit_with(p, &plan.layout, &opts, gemm),
+                Device::Cuda | Device::CudaEmulated => {
+                    frugl_codegen_cuda::emit(p, &plan.layout, &opts)
+                }
             };
             for f in src.map_err(|e| e.0)?.files {
                 if !files.contains(&f) {
@@ -205,22 +280,46 @@ impl Trainer {
                 }
             }
         }
-        let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC", "-ffp-contract=off"];
-        // The step is compiled on the machine that runs it, so it may use
-        // that CPU's vector units. Contraction stays off, so the bits do not
-        // change. arm64 always has NEON, so only x86-64 needs the flag.
-        if cfg!(target_arch = "x86_64") {
-            flags.push("-march=native");
-        }
         let gemm_flags = gemm_lib.flags();
-        flags.extend(gemm_flags.iter().map(String::as_str));
-        if metal {
-            flags.extend(frugl_codegen_gpu::FLAGS);
-        }
-        flags.push("-lm");
+        // The compiler, and the flags after the sources.
+        let (cc, flags) = if device == Device::Cuda {
+            let cc = Compiler {
+                program: "nvcc",
+                first: &[],
+            };
+            let flags = [
+                frugl_codegen_cuda::NVCC_FLAGS,
+                frugl_codegen_cuda::NVCC_LIBS,
+            ];
+            (cc, flags.concat())
+        } else {
+            let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC", "-ffp-contract=off"];
+            // The step is compiled on the machine that runs it, so it may
+            // use that CPU's vector units. Contraction stays off, so the
+            // bits do not change. arm64 always has NEON, so only x86-64
+            // needs the flag.
+            if cfg!(target_arch = "x86_64") {
+                flags.push("-march=native");
+            }
+            flags.extend(gemm_flags.iter().map(String::as_str));
+            if device == Device::Metal {
+                flags.extend(frugl_codegen_gpu::FLAGS);
+            }
+            flags.push("-lm");
+            let first: &[&str] = match device {
+                Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
+                _ => &[],
+            };
+            let cc = Compiler {
+                program: "cc",
+                first,
+            };
+            (cc, flags)
+        };
 
         let mut key = Fnv::default();
-        for f in &flags {
+        key.write(cc.program.as_bytes());
+        for f in cc.first.iter().chain(&flags) {
             key.write(f.as_bytes());
         }
         for (name, text) in &files {
@@ -241,7 +340,7 @@ impl Trainer {
             }
             kept => {
                 compiling();
-                let lib = compile(&files, &flags, kept.as_deref())?;
+                let lib = compile(&files, &cc, &flags, kept.as_deref())?;
                 if let Some(dir) = &opts.cache {
                     prune(dir, CACHE_KEEP);
                 }
@@ -262,7 +361,7 @@ impl Trainer {
             arena_bytes,
             cached,
             gemm: gemm_lib,
-            gpu: metal,
+            device,
             lib,
         })
     }
@@ -438,10 +537,18 @@ fn share(
     frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
 }
 
-/// Compiles the C `files` into one shared library and loads it. The
+/// The program that compiles a step, and its flags that go before the
+/// source files.
+struct Compiler {
+    program: &'static str,
+    first: &'static [&'static str],
+}
+
+/// Compiles the source `files` into one shared library and loads it. The
 /// library is kept at `keep` if that is given.
 fn compile(
     files: &[(String, String)],
+    cc: &Compiler,
     flags: &[&str],
     keep: Option<&Path>,
 ) -> Result<Library, String> {
@@ -451,7 +558,7 @@ fn compile(
         std::process::id(),
         BUILDS.fetch_add(1, Ordering::Relaxed)
     ));
-    let lib = compile_in(&dir, files, flags, keep);
+    let lib = compile_in(&dir, files, cc, flags, keep);
     // A loaded library no longer needs its files.
     let _ = std::fs::remove_dir_all(&dir);
     lib
@@ -460,17 +567,18 @@ fn compile(
 fn compile_in(
     dir: &Path,
     files: &[(String, String)],
+    compiler: &Compiler,
     flags: &[&str],
     keep: Option<&Path>,
 ) -> Result<Library, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let mut cc = Command::new("cc");
-    cc.current_dir(dir);
+    let mut cc = Command::new(compiler.program);
+    cc.current_dir(dir).args(compiler.first);
     for (name, text) in files {
         let path = dir.join(name);
         std::fs::write(&path, text).map_err(|e| io(&path, e))?;
-        if name.ends_with(".c") || name.ends_with(".m") {
+        if [".c", ".m", ".cu"].iter().any(|ext| name.ends_with(ext)) {
             cc.arg(name);
         }
     }
@@ -478,7 +586,8 @@ fn compile_in(
     cc.arg("-o").arg(&lib).args(flags);
     let out = cc.output().map_err(|e| {
         format!(
-            "cannot run `cc` to compile the C step: {}",
+            "cannot run `{}` to compile the C step: {}",
+            compiler.program,
             crate::io_message(&e)
         )
     })?;
@@ -624,7 +733,8 @@ struct Model<'a> {
     error: ErrorFn,
     data: DataFn,
     output: OutputFn,
-    /// Frees what the GPU holds of the arena, for a model with GPU kernels.
+    /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
+    /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
     /// Sizes of the persistent tensors.
     persistent: Vec<usize>,
@@ -673,16 +783,18 @@ impl<'a> Model<'a> {
                 Some(seed) => lib.sym::<CreateFn>(name, "create")?(arena.ptr.cast(), seed),
                 None => lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast()),
             };
+            if matches!(c.device, Device::Cuda | Device::CudaEmulated) {
+                arena.device_copy.set(Some(lib.sym(name, "release")?));
+            }
             Ok(Model {
                 arena: Rc::clone(arena),
                 step_v: lib.sym(name, "step_v")?,
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
                 output: lib.sym(name, "output")?,
-                release: if c.gpu {
-                    Some(lib.sym(name, "release")?)
-                } else {
-                    None
+                release: match c.device {
+                    Device::Metal => Some(lib.sym(name, "release")?),
+                    _ => None,
                 },
                 persistent: p.persistent.iter().map(|&b| p.buffer(b).bytes()).collect(),
                 outputs: p
@@ -719,7 +831,16 @@ impl<'a> Model<'a> {
     /// memory once it is copied, so this takes little more memory than the
     /// persistent tensors. No other model may use the arena then.
     fn into_values(mut self, p: &KernelProgram) -> Vec<Vec<f32>> {
-        if let Some(release) = self.release {
+        if self.arena.device_copy.get().is_some() {
+            // A CUDA step keeps the tensors in device memory. Reading each
+            // one copies it to the arena, which must happen before the
+            // device memory is freed.
+            for i in 0..self.persistent.len() {
+                self.persistent(i);
+            }
+            self.arena.release_device_copy();
+        }
+        if let Some(release) = self.release.take() {
             // The GPU must let go of the pages before they are replaced.
             unsafe { release(self.arena.ptr.cast()) };
         }
@@ -856,6 +977,9 @@ const PAGE: usize = 1 << 14;
 struct Arena {
     ptr: *mut u8,
     bytes: usize,
+    /// Frees the copy of the arena in CUDA device memory, which every model
+    /// in the arena shares, so the arena frees it and not a model.
+    device_copy: Cell<Option<ReleaseFn>>,
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
@@ -886,7 +1010,17 @@ impl Arena {
         if ptr.is_null() {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
         }
-        Ok(Arena { ptr, bytes })
+        Ok(Arena {
+            ptr,
+            bytes,
+            device_copy: Cell::new(None),
+        })
+    }
+
+    fn release_device_copy(&self) {
+        if let Some(release) = self.device_copy.take() {
+            unsafe { release(self.ptr.cast()) };
+        }
     }
 
     /// Gives back the memory of the whole pages within `len` bytes at
@@ -913,6 +1047,7 @@ impl Arena {
 
 impl Drop for Arena {
     fn drop(&mut self) {
+        self.release_device_copy();
         unsafe { munmap(self.ptr.cast(), self.bytes) };
     }
 }

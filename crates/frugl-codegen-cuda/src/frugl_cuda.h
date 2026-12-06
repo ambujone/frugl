@@ -13,11 +13,13 @@
  *       if both orders give the same bits.
  *
  * The caller's arena has the C backend's layout, but the kernels run on a
- * copy of it in device memory, made by the first step. The host arena
- * holds the params and optimizer state the caller reads and writes, and
- * the outputs it asks for:
+ * copy of it in device memory, made by the first step. Models that share
+ * an arena share the copy, so a persistent tensor at the same place in two
+ * models is the same tensor on the device too. The host arena holds the
+ * params and optimizer state the caller reads and writes, and the outputs
+ * it asks for:
  *
- *   <model>_persistent_data downloads the tensor if a step changed it,
+ *   <model>_persistent_data downloads the tensor if the device holds it,
  *       and the next step uploads it again, since the caller may write it.
  *   <model>_step_v uploads the inputs and scalars, and downloads only the
  *       step status and the loss.
@@ -104,15 +106,32 @@ static int frugl_cuda_phase;
 
 #endif
 
-/* What the device holds of one arena. The host arena keeps a pointer to
- * it in its header, after the step status. */
+/* The place of a persistent tensor in the arena. */
+typedef struct {
+    size_t at, bytes;
+} frugl_cuda_range;
+
+/* A growing list of tensors. */
+typedef struct {
+    frugl_cuda_range *at;
+    int len, cap;
+} frugl_cuda_ranges;
+
+/* What the device holds of one arena, for every model in it. The host
+ * arena keeps a pointer to it in its header, after the step status. */
 typedef struct {
     uint8_t *dev; /* the arena in device memory */
-    int count;    /* persistent tensors */
+    size_t bytes; /* its size: the most any model in the arena needs */
     int err;      /* FRUGL_ERR_GPU after a failed call */
-    /* Per persistent tensor: 1 if the host copy may be newer, so the next
-     * step uploads it, and 1 if the device copy is newer. */
-    uint8_t *host_new, *dev_new;
+    /* The persistent tensors the device holds. Its copy is the newer one. */
+    frugl_cuda_ranges on_dev;
+    /* Tensors the caller may have written since, which the next step
+     * uploads. */
+    frugl_cuda_ranges written;
+    /* The models whose persistent tensors are all on the device, known by
+     * their tables of offsets. */
+    const size_t *synced[8];
+    int n_synced;
 } frugl_cuda_model;
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
@@ -146,6 +165,11 @@ static inline void frugl_cuda_upload(frugl_cuda_model *m, size_t at, const void 
 static inline void frugl_cuda_download(frugl_cuda_model *m, void *dst, size_t at, size_t bytes)
 {
     memcpy(dst, m->dev + at, bytes);
+}
+
+static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t bytes)
+{
+    memcpy(dst, m->dev, bytes);
 }
 
 /* Reports a failed launch, if any. */
@@ -205,6 +229,14 @@ static inline void frugl_cuda_download(frugl_cuda_model *m, void *dst, size_t at
     e = cudaMemcpy(dst, m->dev + at, bytes, cudaMemcpyDeviceToHost);
     if (e != cudaSuccess)
         frugl_cuda_fail(m, "copy from the GPU failed", cudaGetErrorString(e));
+}
+
+/* Copies the first `bytes` of the device arena to `dst` on the device. */
+static inline void frugl_cuda_copy(frugl_cuda_model *m, uint8_t *dst, size_t bytes)
+{
+    cudaError_t e = cudaMemcpy(dst, m->dev, bytes, cudaMemcpyDeviceToDevice);
+    if (e != cudaSuccess)
+        frugl_cuda_fail(m, "copy on the GPU failed", cudaGetErrorString(e));
 }
 
 static inline void frugl_cuda_check(frugl_cuda_model *m)
@@ -279,9 +311,38 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
                          pc + p * sc, ldc);
 }
 
+/* The index of the tensor at `at` in `r`, or -1. */
+static inline int frugl_cuda_find(const frugl_cuda_ranges *r, size_t at)
+{
+    int i;
+    for (i = 0; i < r->len; i++)
+        if (r->at[i].at == at)
+            return i;
+    return -1;
+}
+
+/* Adds a tensor to `r`. Returns 0 if there is no memory for it. */
+static inline int frugl_cuda_push(frugl_cuda_ranges *r, size_t at, size_t bytes)
+{
+    if (r->len == r->cap) {
+        int cap = r->cap ? 2 * r->cap : 64;
+        frugl_cuda_range *p = (frugl_cuda_range *)realloc(r->at, (size_t)cap * sizeof *p);
+        if (!p)
+            return 0;
+        r->at = p;
+        r->cap = cap;
+    }
+    r->at[r->len].at = at;
+    r->at[r->len].bytes = bytes;
+    r->len++;
+    return 1;
+}
+
 /* Starts a step on the host arena H: makes the device arena on the first
- * step, clears the step status and uploads the persistent tensors the
- * caller may have written. Returns NULL if the GPU has no room. */
+ * step, or grows it for a model that needs more memory, clears the step
+ * status and uploads the tensors the caller may have written and the
+ * persistent tensors of this model the device does not hold yet. Returns
+ * NULL if the GPU has no room. */
 static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int count,
                                                  const size_t *offset,
                                                  const frugl_tensor_info *info)
@@ -290,33 +351,48 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
     int i, zero = FRUGL_OK;
     if (!m) {
         m = (frugl_cuda_model *)calloc(1, sizeof *m);
-        if (m) {
-            m->dev = frugl_cuda_alloc(bytes);
-            m->host_new = (uint8_t *)malloc(2 * (size_t)count + 1);
-        }
-        if (!m || !m->dev || !m->host_new) {
-            if (m) {
-                if (m->dev)
-                    frugl_cuda_free(m->dev);
-                free(m->host_new);
-                free(m);
-            }
+        if (!m) {
             *(int *)H = FRUGL_ERR_GPU;
             return NULL;
         }
-        m->count = count;
-        m->dev_new = m->host_new + count;
-        memset(m->host_new, 1, (size_t)count);
-        memset(m->dev_new, 0, (size_t)count);
         FRUGL_CUDA_SLOT(H) = m;
     }
     m->err = FRUGL_OK;
-    frugl_cuda_upload(m, 0, &zero, sizeof zero);
-    for (i = 0; i < count; i++)
-        if (m->host_new[i]) {
-            frugl_cuda_upload(m, offset[i], H + offset[i], info[i].bytes);
-            m->host_new[i] = 0;
+    if (bytes > m->bytes) {
+        uint8_t *dev = frugl_cuda_alloc(bytes);
+        if (dev && m->dev)
+            frugl_cuda_copy(m, dev, m->bytes);
+        if (!dev || m->err != FRUGL_OK) {
+            if (dev)
+                frugl_cuda_free(dev);
+            *(int *)H = FRUGL_ERR_GPU;
+            return NULL;
         }
+        if (m->dev)
+            frugl_cuda_free(m->dev);
+        m->dev = dev;
+        m->bytes = bytes;
+    }
+    frugl_cuda_upload(m, 0, &zero, sizeof zero);
+    for (i = 0; i < m->written.len; i++) {
+        frugl_cuda_range r = m->written.at[i];
+        frugl_cuda_upload(m, r.at, H + r.at, r.bytes);
+        if (frugl_cuda_find(&m->on_dev, r.at) < 0 && !frugl_cuda_push(&m->on_dev, r.at, r.bytes))
+            frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
+    }
+    m->written.len = 0;
+    for (i = 0; i < m->n_synced && m->synced[i] != offset; i++)
+        ;
+    if (i == m->n_synced) {
+        for (i = 0; i < count; i++)
+            if (frugl_cuda_find(&m->on_dev, offset[i]) < 0) {
+                frugl_cuda_upload(m, offset[i], H + offset[i], info[i].bytes);
+                if (!frugl_cuda_push(&m->on_dev, offset[i], info[i].bytes))
+                    frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
+            }
+        if (m->n_synced < (int)(sizeof m->synced / sizeof m->synced[0]))
+            m->synced[m->n_synced++] = offset;
+    }
     return m;
 }
 
@@ -332,8 +408,7 @@ static inline int frugl_cuda_status(frugl_cuda_model *m)
 
 /* Ends a step: stores its status in the host arena and returns the f32 at
  * byte offset `loss` of the arena, 0 if `loss` is 0, or NAN if the step
- * failed. A step that fails early may still have changed nothing, but the
- * device copies count as newer either way. */
+ * failed. */
 static inline float frugl_cuda_end(frugl_cuda_model *m, uint8_t *H, size_t loss)
 {
     float v = 0.0f;
@@ -342,28 +417,26 @@ static inline float frugl_cuda_end(frugl_cuda_model *m, uint8_t *H, size_t loss)
         frugl_cuda_download(m, &v, loss, sizeof v);
     if (m->err != FRUGL_OK)
         status = m->err;
-    memset(m->dev_new, 1, (size_t)m->count);
     *(int *)H = status;
     return status == FRUGL_OK ? v : NAN;
 }
 
-/* The host copy of `bytes` bytes at offset `at` of the arena, which
- * persistent tensor i holds, made current. With `write` the caller may
- * change it, so the next step uploads it. NULL if the download failed. */
-static inline void *frugl_cuda_persistent(uint8_t *H, int i, size_t at, size_t bytes, int write)
+/* The host copy of the persistent tensor of `bytes` bytes at offset `at`
+ * of the arena, made current. With `write` the caller may change it, so
+ * the next step uploads it. NULL if the download failed. */
+static inline void *frugl_cuda_persistent(uint8_t *H, size_t at, size_t bytes, int write)
 {
     frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
-    if (m) {
-        if (m->dev_new[i]) {
-            m->err = FRUGL_OK;
-            frugl_cuda_download(m, H + at, at, bytes);
-            if (m->err != FRUGL_OK)
-                return NULL;
-            m->dev_new[i] = 0;
-        }
-        if (write)
-            m->host_new[i] = 1;
+    if (!m || frugl_cuda_find(&m->written, at) >= 0)
+        return H + at;
+    if (frugl_cuda_find(&m->on_dev, at) >= 0) {
+        m->err = FRUGL_OK;
+        frugl_cuda_download(m, H + at, at, bytes);
+        if (m->err != FRUGL_OK)
+            return NULL;
     }
+    if (write && !frugl_cuda_push(&m->written, at, bytes))
+        return NULL;
     return H + at;
 }
 
@@ -387,7 +460,8 @@ static inline void frugl_cuda_release(uint8_t *H)
     if (!m)
         return;
     frugl_cuda_free(m->dev);
-    free(m->host_new);
+    free(m->on_dev.at);
+    free(m->written.at);
     free(m);
     FRUGL_CUDA_SLOT(H) = NULL;
 }
