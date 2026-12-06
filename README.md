@@ -127,19 +127,19 @@ text is shaped like the rhymes but is not real words. Now give the step a
 budget below the 1.66 MiB it plans by default:
 
 ```
-$ ./target/release/frugl train examples/tiny/tiny.frugl --budget 1MiB
-budget 1.00 MiB: planned 914.38 KiB
-recomputed in the backward pass: cheap ops in layer 0
-  69 values, 182.27 kFLOP more per step (+0.78%), 1.66 MiB planned without recomputation
-stored in bf16 for the backward pass: 33 values in layers 0-1 and outside the layers
-  401.00 KiB less than in f32, 800.26 kFLOP of conversions per step (+3.42%)
+$ ./target/release/frugl train examples/tiny/tiny.frugl --budget 900KiB
+budget 900.00 KiB: planned 737.38 KiB
+recomputed in the backward pass: cheap ops in layers 0-1
+  138 values, 364.54 kFLOP more per step (+1.56%), 1.66 MiB planned without recomputation
+stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the layers
+  256.00 KiB less than in f32, 766.46 kFLOP of conversions per step (+3.27%)
 ...
- 200  2.4412  val 2.5014
+ 200  2.4415  val 2.5013
 ```
 
 `tiny.frugl` allows bf16, so the loss at step 200 moves from 2.4419 to
-2.4412. With `--budget 100KB` nothing fits, and the same command fails
-with a report like the one above: the smallest plan is 628.50 KiB.
+2.4415. With `--budget 100KB` nothing fits, and the same command fails
+with a report like the one above: the smallest plan is 580.38 KiB.
 
 You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
 and see its memory plan, with nothing to install.

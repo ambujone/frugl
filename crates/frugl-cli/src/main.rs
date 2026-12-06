@@ -84,7 +84,7 @@ options for train:
   --save FILE                  write the trained params and optimizer state
                                to a checkpoint
   --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB,
-                               a byte count like 643584 or none)
+                               a byte count like 594304 or none)
                                instead of the train block's budget
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step.
@@ -1123,7 +1123,7 @@ fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
 }
 
 /// Reads a `--budget` value: a size such as `1.5GiB`, `800 MiB` or `2GB`,
-/// a byte count such as `643584` or `none`.
+/// a byte count such as `594304` or `none`.
 fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
     let v = v.ok_or("--budget needs a size such as 1.5GiB, a byte count or none")?;
     frugl_front::parse_budget(v).map_err(|e| format!("bad --budget `{v}`: {e}"))

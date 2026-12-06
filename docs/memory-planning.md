@@ -85,7 +85,7 @@ and `allow` items for them are ignored with a note. Tests check that a
 lowered step gives the same bits in the interpreter and in C with the
 portable GEMM, and that the tiny model trained for 200 steps with bf16
 activations ends within 1% of the f32 training and validation losses. With
-the C backend and `--budget 1MiB`, the loss at step 200 is 2.4412 against
+the C backend and `--budget 900KiB`, the loss at step 200 is 2.4415 against
 2.4419 in f32.
 
 ## int8 optimizer state
@@ -148,10 +148,10 @@ error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 Gi
   recomputing cheap ops outside the layers, every op in layers 0-11
   persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
   transient planned  207.75 MiB
-  peak live          207.75 MiB  at k404 (matmul f32[50304,768], bwd/forward)
+  peak live          207.75 MiB  at k392 (matmul f32[50304,768], bwd/forward)
   live at the peak:
-    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k404..k1855
-     49.12 MiB  n3659 f32[12877824]  bwd  live k399..k404
+    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k392..k1819
+     49.12 MiB  n3659 f32[12877824]  bwd  live k387..k392
 ...
 ```
 
@@ -260,7 +260,7 @@ The 3.2M GPT learns the 3.6 KB of rhymes by heart after about 200 steps, so
 its validation loss then rises in both runs. To rerun, use only
 `allow store int8 for optimizer;` in `tiny.frugl`, or add it to
 `bench/gpt_3m.frugl` with `eval every 100 on val batches 8;`, and train with
-`--backend c --budget 800KiB` or `--budget 60MiB --steps 1000`, against a
+`--backend c --budget 700KiB` or `--budget 60MiB --steps 1000`, against a
 run without a budget.
 
 ## What recomputation costs in time

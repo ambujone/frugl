@@ -261,14 +261,14 @@ fn budget_takes_bytes_without_a_unit() {
     );
     let out = frugl(&["plan", tiny, "--budget", "100KB"]);
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let smallest = "the smallest budget that fits is 628.50 KiB (643584 bytes)";
+    let smallest = "the smallest budget that fits is 580.38 KiB (594304 bytes)";
     assert!(stderr.contains(smallest), "{stderr}");
 
-    let out = frugl(&["plan", tiny, "--budget", "643584"]);
+    let out = frugl(&["plan", tiny, "--budget", "594304"]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("budget 628.50 KiB: fits, 0 B to spare"),
+        stdout.contains("budget 580.38 KiB: fits, 0 B to spare"),
         "{stdout}"
     );
     // This plan stores optimizer state in int8, whose updates are copied.
@@ -280,7 +280,7 @@ fn budget_takes_bytes_without_a_unit() {
     let updates = "param and optimizer state updates: 84 of 84 written in place\n";
     assert!(stdout.contains(updates), "{stdout}");
 
-    let expected = "expected a size such as 1.5GiB or 64MiB, a byte count like 643584 or none";
+    let expected = "expected a size such as 1.5GiB or 64MiB, a byte count like 594304 or none";
     for (budget, why) in [
         ("abc", expected),
         ("", expected),
