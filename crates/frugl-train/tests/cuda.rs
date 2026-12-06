@@ -1,0 +1,332 @@
+//! Training with the CUDA step. The losses stay close to the interpreter's
+//! and the C step's, two runs give the same bits, resuming continues a run
+//! exactly, and steps with dropout, steps that recompute and steps that
+//! store activations in bf16 or f16 or optimizer state in int8 train as
+//! they do in C.
+//!
+//! Without a GPU the step is compiled as C, which runs the threads of
+//! every kernel one after another on the CPU. With `FRUGL_CUDA_NVCC=1` it
+//! is built with `nvcc` and runs on the GPU. Tests pass with a note when
+//! there is no `cc`, unless `FRUGL_REQUIRE_TOOLS=1` is set.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_ir::DType;
+use frugl_plan::{Allow, FitError};
+use frugl_sched::Target;
+use frugl_train::{Batch, COptions, Device, Log, Run, RunOptions, Sampling, Trainer};
+use tools::have_cc;
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const GPT_3M: &str = include_str!("../../../bench/gpt_3m.frugl");
+const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
+const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
+
+/// One layer, 16 channels and smaller batches, as in train.rs.
+const SIZES: [(&str, &str); 4] = [
+    ("const C = 32;", "const C = 16;"),
+    ("const L = 2; ", "const L = 1; "),
+    ("const B = 8; ", "const B = 4; "),
+    ("const T = 16;", "const T = 8;"),
+];
+
+/// Dropout where GPT-2 has it, as in dropout.rs.
+const DROPOUT: [(&str, &str); 4] = [
+    (
+        "var x = m.wte[idx] + m.wpe[0:T];",
+        "var x = dropout(m.wte[idx] + m.wpe[0:T], 0.1);",
+    ),
+    (
+        "let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);",
+        "let p = dropout(softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1), 0.1);",
+    ),
+    (
+        "m.attn_w[l], m.attn_b[l]);",
+        "m.attn_w[l], m.attn_b[l]).dropout(0.1);",
+    ),
+    (
+        "m.proj_w[l], m.proj_b[l]);",
+        "m.proj_w[l], m.proj_b[l]).dropout(0.1);",
+    ),
+];
+
+/// True if the tests build with `nvcc` and run on the GPU.
+fn on_gpu() -> bool {
+    std::env::var_os("FRUGL_CUDA_NVCC").is_some_and(|v| v == "1")
+}
+
+fn device() -> Device {
+    if on_gpu() {
+        Device::Cuda
+    } else {
+        Device::CudaEmulated
+    }
+}
+
+/// `src` with `edits`, trained on the nursery rhymes with the given
+/// storage `allow`.
+fn trainer(src: &str, edits: &[(&str, &str)], allow: Allow) -> Trainer {
+    let mut src = src.to_string();
+    for &(from, to) in edits {
+        assert!(src.contains(from), "the program no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
+    t.allow = allow;
+    t
+}
+
+fn tiny(allow: Allow) -> Trainer {
+    trainer(TINY, &[], allow)
+}
+
+fn small() -> Trainer {
+    trainer(TINY, &SIZES, Allow::default())
+}
+
+/// The portable GEMM, which the CUDA step compiled as C also runs.
+fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
+
+fn native(t: &Trainer, o: &RunOptions, device: Device) -> (Vec<Log>, Run<f32>) {
+    let c = t.build_native(&portable(), device, || {}).unwrap();
+    let mut logs = Vec::new();
+    let run = t.run_c(&c, o.clone(), |l| logs.push(l.clone())).unwrap();
+    (logs, run)
+}
+
+fn cuda(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<f32>) {
+    native(t, o, device())
+}
+
+fn c_step(t: &Trainer, o: &RunOptions) -> Vec<Log> {
+    native(t, o, Device::Cpu).0
+}
+
+fn same(a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
+    assert_eq!(a.0, b.0);
+    assert_eq!(a.1.env.params, b.1.env.params);
+    assert_eq!(a.1.env.states, b.1.env.states);
+}
+
+/// Requires every training and evaluation loss of `got` within `tol` of
+/// `want`, relative to it, and returns the largest such error.
+fn close(what: &str, got: &[Log], want: &[Log], tol: f64) -> f64 {
+    assert_eq!(got.len(), want.len());
+    let mut worst = 0f64;
+    for (g, w) in got.iter().zip(want) {
+        let pairs = [(Some(g.loss), Some(w.loss)), (g.val, w.val)];
+        for (gv, wv) in pairs.into_iter().filter_map(|(g, w)| Some((g?, w?))) {
+            let e = (gv - wv).abs() / wv.abs();
+            assert!(e < tol, "{what} step {}: CUDA {gv}, reference {wv}", g.step);
+            worst = worst.max(e);
+        }
+        assert_eq!(g.val.is_some(), w.val.is_some());
+    }
+    worst
+}
+
+/// The losses of the tiny example stay close to the interpreter's and the
+/// C step's, with evaluations, and two runs give the same bits.
+#[test]
+fn tiny_is_close_to_the_interpreter_and_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = tiny(Allow::default());
+    let o = RunOptions::new(50, 2);
+    let got = cuda(&t, &o);
+    same(&got, &cuda(&t, &o));
+    assert!(got.0.iter().any(|l| l.val.is_some()));
+    let mut interp = Vec::new();
+    t.run::<f32>(o.clone(), |l| interp.push(l.clone())).unwrap();
+    let a = close("tiny against the interpreter", &got.0, &interp, 1e-4);
+    let b = close("tiny against C", &got.0, &c_step(&t, &o), 1e-4);
+    eprintln!(
+        "tiny, 50 steps, two runs identical: largest loss error {a:.1e} against the interpreter, {b:.1e} against C"
+    );
+}
+
+/// The 3.2M-param GPT of bench/ stays close to the C step.
+#[test]
+fn gpt_3m_is_close_to_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = trainer(GPT_3M, &[], Allow::default());
+    let o = RunOptions::new(4, 0);
+    let worst = close("gpt_3m", &cuda(&t, &o).0, &c_step(&t, &o), 1e-4);
+    eprintln!("gpt_3m, 4 steps: largest loss error {worst:.1e} against C");
+}
+
+/// Training 30 steps, saving and resuming for 20 more gives exactly the
+/// losses and values of training 50 steps. The trained values come from
+/// device memory, and a resumed run uploads them again.
+#[test]
+fn resuming_continues_the_run_exactly() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small();
+    let whole = cuda(&t, &RunOptions::new(50, 4));
+    let first = cuda(&t, &RunOptions::new(30, 4));
+    let ck = t.checkpoint(first.1.env, 30).unwrap();
+    let o = RunOptions {
+        resume: Some(ck),
+        ..RunOptions::new(20, 4)
+    };
+    let rest = cuda(&t, &o);
+    assert_eq!(rest.0[..], whole.0[30..]);
+    assert_eq!(rest.1.env.params, whole.1.env.params);
+    assert_eq!(rest.1.env.states, whole.1.env.states);
+}
+
+/// A step with dropout drops the elements the C step drops, evaluates
+/// without dropout, and its forward model gives the C model's loss, logits
+/// and, with the KV cache, text.
+#[test]
+fn dropout_trains_like_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let edits = [&SIZES[..], &DROPOUT[..]].concat();
+    let t = trainer(TINY, &edits, Allow::default());
+    let o = RunOptions::new(50, 2);
+    let got = cuda(&t, &o);
+    assert!(got.0.iter().any(|l| l.val.is_some()));
+    // A wrong mask bit changes a loss by far more than rounding does.
+    let worst = close("dropout", &got.0, &c_step(&t, &o), 1e-4);
+    eprintln!("dropout, 50 steps: largest loss error {worst:.1e} against C");
+
+    let tokens: Vec<f64> = (0..33).map(|i| (i * 7 % 30) as f64).collect();
+    let batch = Batch {
+        idx: tokens[..32].to_vec(),
+        tgt: tokens[1..].to_vec(),
+    };
+    let c = t.build_c(&portable()).unwrap();
+    let g = t.build_native(&portable(), device(), || {}).unwrap();
+    let env = &got.1.env;
+    let (want_loss, want) = t.forward_c(&c, env, &batch).unwrap();
+    let (loss, logits) = t.forward_c(&g, env, &batch).unwrap();
+    assert!((loss - want_loss).abs() < 1e-4 * want_loss.abs());
+    let max = want.iter().fold(0f32, |m, v| m.max(v.abs()));
+    for (a, b) in logits.iter().zip(&want) {
+        assert!((a - b).abs() <= 1e-4 * max, "logit {a}, C {b}");
+    }
+    assert!(t.kv.is_ok());
+    let s = Sampling {
+        prompt: "mary ".into(),
+        tokens: 24,
+        temperature: 0.0,
+        seed: 5,
+    };
+    let text = t.sample_c(&g, env, &s).unwrap();
+    assert_eq!(text, t.sample_c(&c, env, &s).unwrap());
+}
+
+/// Sampling at each evaluation runs the KV models in the step's arena on
+/// the trained params, gives C's text, and leaves the run as it was.
+#[test]
+fn sampling_during_training_leaves_the_run_unchanged() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small();
+    assert!(t.kv.is_ok());
+    let s = Sampling {
+        prompt: "mary ".into(),
+        tokens: 24,
+        temperature: 0.0,
+        seed: 5,
+    };
+    let o = RunOptions {
+        sample: Some(&s),
+        ..RunOptions::new(50, 4)
+    };
+    let got = cuda(&t, &o);
+    let texts =
+        |logs: &[Log]| -> Vec<String> { logs.iter().filter_map(|l| l.sample.clone()).collect() };
+    assert!(!texts(&got.0).is_empty());
+    assert_eq!(texts(&got.0), texts(&c_step(&t, &o)));
+    let plain = cuda(&t, &RunOptions::new(50, 4));
+    let losses = |logs: &[Log]| -> Vec<(f64, Option<f64>)> {
+        logs.iter().map(|l| (l.loss, l.val)).collect()
+    };
+    assert_eq!(losses(&got.0), losses(&plain.0));
+    assert_eq!(got.1.env.params, plain.1.env.params);
+    assert_eq!(got.1.env.states, plain.1.env.states);
+}
+
+/// The smallest budget any plan of `t` fits on `target`.
+fn smallest(t: &Trainer, target: Target) -> u64 {
+    match frugl_plan::fit_for(&t.step, Some(1), t.allow, target) {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+    }
+}
+
+/// A step fitted for the GPU runs the program and memory plan that were
+/// fitted, recomputing forward values, with the bits of the step that
+/// keeps them. It is not built as C, whose program has another size.
+#[test]
+fn fitted_steps_run_as_planned_and_give_the_same_bits() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let gpu = Target::Gpu;
+    let mut base = tiny(Allow::default());
+    base.fit_for(None, gpu).unwrap();
+    let mut least = tiny(Allow::default());
+    let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
+    assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    let c = least.build_native(&portable(), device(), || {}).unwrap();
+    // The arena holds a 64-byte header before the planned memory.
+    assert_eq!(c.step_arena_bytes, f.total_bytes() + 64);
+    let e = least.build_c(&portable()).err().unwrap();
+    assert!(e.contains("fitted to its budget for a GPU"), "{e}");
+    let o = RunOptions::new(30, 1);
+    same(&cuda(&base, &o), &cuda(&least, &o));
+}
+
+/// Steps planned within the smallest budget that stores activations in
+/// bf16 or f16, or optimizer state in int8, stay close to the C step.
+#[test]
+fn lower_precision_steps_are_close_to_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let o = RunOptions::new(20, 1);
+    for (name, activations, optimizer) in [
+        ("bf16", Some(DType::BF16), None),
+        ("f16", Some(DType::F16), None),
+        ("int8", None, Some(DType::I8)),
+    ] {
+        let allow = Allow {
+            activations,
+            optimizer,
+        };
+        // Each is fitted for the target it runs on.
+        let mut c = tiny(allow);
+        c.fit(Some(smallest(&c, Target::Cpu))).unwrap();
+        let mut t = tiny(allow);
+        let f = t
+            .fit_for(Some(smallest(&t, Target::Gpu)), Target::Gpu)
+            .unwrap();
+        assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
+        let worst = close(name, &cuda(&t, &o).0, &c_step(&c, &o), 1e-3);
+        eprintln!("{name}: 20 steps, largest loss error {worst:.1e} against C");
+    }
+}

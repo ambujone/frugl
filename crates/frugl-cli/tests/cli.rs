@@ -688,6 +688,36 @@ fn gemm_mps_trains_on_metal() {
     assert!((tiled - mps).abs() < 1e-3, "tiled {tiled}, MPS {mps}");
 }
 
+/// `--backend cuda` trains and samples on a machine with `nvcc` and a CUDA
+/// GPU, and elsewhere fails and says what is missing.
+#[test]
+fn cuda_backend_trains_or_says_why_not() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let cache = std::env::temp_dir().join(format!("frugl-cli-cuda-{}", std::process::id()));
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", tiny, "--backend", "cuda", "--steps", "3"])
+        .args(["--sample", "20"])
+        .env("XDG_CACHE_HOME", &cache)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    if let Err(e) = frugl_train::check_cuda() {
+        assert!(e.contains("`nvcc`") || e.contains("NVIDIA driver"), "{e}");
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(stderr, format!("error: --backend cuda: {e}\n"));
+        return;
+    }
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("CUDA step compiled"), "{stdout}");
+    assert!(stdout.contains("GEMM: cuBLAS"), "{stdout}");
+    assert!(stdout.contains("\n   3  "), "{stdout}");
+}
+
 /// `frugl export` writes a checkpoint's params to a safetensors file, and
 /// `frugl sample` gives the same text from either file.
 #[test]

@@ -192,7 +192,7 @@ fn steps_run_on_the_target_they_were_fitted_for() {
     // The arena holds a 64-byte header before the planned memory.
     assert_eq!(c.step_arena_bytes, f.total_bytes() + 64);
     let e = t.build_c(&opts).err().unwrap();
-    assert!(e.contains("fitted to its budget for Metal"), "{e}");
+    assert!(e.contains("fitted to its budget for a GPU"), "{e}");
 }
 
 /// A step that recomputes forward values gives the bits of the step that
