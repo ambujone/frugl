@@ -457,6 +457,16 @@ fn assignments() {
         "assignment changes the type of `y` from f32[2,2] to f32[2]",
     );
     fails(
+        "fn f(x: f32[2]) -> f32[2] { x = x * 2.0; return x; }",
+        "x = x",
+        "cannot assign to `x`: it is a function parameter, copy it with `var` to change it",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { for l in 0..2 { l = 3; } return x; }",
+        "l = 3",
+        "cannot assign to `l`: it is the loop variable",
+    );
+    fails(
         "const K = 2;\nfn f(x: f32[2]) -> f32[2] { K = 3; return x; }",
         "K = 3",
         "cannot assign to constant `K`",

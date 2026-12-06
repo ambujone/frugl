@@ -50,7 +50,24 @@ pub(crate) enum Val {
 struct Local {
     name: String,
     val: Val,
-    mutable: bool,
+    kind: Binding,
+}
+
+/// What introduced a local, which decides whether it can be assigned and
+/// what an error says when it cannot.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub(crate) enum Binding {
+    /// `var`, an optimizer's param or a state: assignable.
+    Var,
+    Let,
+    Param,
+    Loop,
+    Shape,
+    Gradient,
+    StepNumber,
+    Hyper,
+    /// `model` and `batch` in the loss.
+    Train,
 }
 
 /// A call argument with its receiver folded in: `x.f(a)` has args `x, a`.
@@ -194,11 +211,11 @@ impl<'a> Lowerer<'a> {
         Ok(self.leaf(Op::Scalar(i), span))
     }
 
-    pub fn bind(&mut self, name: &str, val: Val, mutable: bool) {
+    pub fn bind(&mut self, name: &str, val: Val, kind: Binding) {
         self.locals.push(Local {
             name: name.into(),
             val,
-            mutable,
+            kind,
         });
     }
 
@@ -1099,7 +1116,7 @@ impl<'a> Lowerer<'a> {
         let mut packs = HashMap::new();
         for (p, (v, vspan)) in f.params.iter().zip(args) {
             let v = self.match_param(f, p, v, vspan, &mut packs)?;
-            self.bind(&p.name.name, v, false);
+            self.bind(&p.name.name, v, Binding::Param);
         }
         let bindings = self.describe_bindings(f, &packs);
         let in_call = |d: Diagnostic| {
@@ -1253,7 +1270,7 @@ impl<'a> Lowerer<'a> {
                 && f.generics.iter().any(|g| g.name.name == *var)
                 && self.local(var).is_none()
             {
-                self.bind(var, Val::Num(Num::Int(actual as i64)), false);
+                self.bind(var, Val::Num(Num::Int(actual as i64)), Binding::Shape);
                 continue;
             }
             let want = self.int(e)?;
@@ -1346,7 +1363,8 @@ impl<'a> Lowerer<'a> {
                     if let Some(ty) = ty {
                         v = self.annotated(name, ty, v, value.span)?;
                     }
-                    self.bind(&name.name, v, *mutable);
+                    let kind = if *mutable { Binding::Var } else { Binding::Let };
+                    self.bind(&name.name, v, kind);
                 }
                 StmtKind::Assign { name, value } => {
                     let v = self.expr(value)?;
@@ -1370,7 +1388,7 @@ impl<'a> Lowerer<'a> {
                             self.next_layer = l.saturating_add(1);
                         }
                         self.scope.push(format!("{}{i}", var.name));
-                        self.bind(&var.name, Val::Num(Num::Int(i)), false);
+                        self.bind(&var.name, Val::Num(Num::Int(i)), Binding::Loop);
                         let r = self.block(&body.stmts);
                         self.locals.pop();
                         self.scope.pop();
@@ -1421,13 +1439,24 @@ impl<'a> Lowerer<'a> {
             }
             return err(name.span, format!("unknown name `{}`", name.name));
         };
-        if !self.locals[i].mutable {
+        let order = "`step` takes the param, its gradient and the step number, in that order";
+        let why = match self.locals[i].kind {
+            Binding::Var => None,
+            Binding::Let => Some("it is declared with `let`, use `var` to make it mutable".into()),
+            Binding::Param => {
+                Some("it is a function parameter, copy it with `var` to change it".into())
+            }
+            Binding::Loop => Some("it is the loop variable".into()),
+            Binding::Shape => Some("it is a shape variable".into()),
+            Binding::Gradient => Some(format!("it is the gradient. {order}")),
+            Binding::StepNumber => Some(format!("it is the step number. {order}")),
+            Binding::Hyper => Some("it is a hyperparameter of the optimizer".into()),
+            Binding::Train => Some("the train block provides it".into()),
+        };
+        if let Some(why) = why {
             return err(
                 name.span,
-                format!(
-                    "cannot assign to `{}`: it is declared with `let`, use `var` to make it mutable",
-                    name.name
-                ),
+                format!("cannot assign to `{}`: {why}", name.name),
             );
         }
         let old = self.locals[i].val.clone();
