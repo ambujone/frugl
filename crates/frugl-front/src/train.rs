@@ -262,15 +262,30 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     }
     lw.g.add_output("loss", loss);
 
-    let step = match find("optimizer").map(|c| &c.kind) {
-        Some(ClauseKind::Optimizer { name, args }) => {
-            let Some(o) = cx.opts.get(name.name.as_str()) else {
-                return err(name.span, format!("unknown optimizer `{}`", name.name));
-            };
-            Some(lower_step(cx, o, Some((args, name.span)))?)
-        }
-        _ => None,
+    let defined_here =
+        "optimizers are defined in the program, examples/tiny/tiny.frugl defines AdamW";
+    let ClauseKind::Optimizer { name, args } = &find("optimizer")
+        .ok_or_else(|| {
+            Diagnostic::new(
+                t.name.span,
+                format!(
+                    "train block `{}` needs an `optimizer` clause, such as `optimizer SGD(lr = 0.1);`",
+                    t.name.name
+                ),
+            )
+            .with_note(None, defined_here)
+        })?
+        .kind
+    else {
+        unreachable!()
     };
+    let Some(o) = cx.opts.get(name.name.as_str()) else {
+        return Err(
+            Diagnostic::new(name.span, format!("unknown optimizer `{}`", name.name))
+                .with_note(None, defined_here),
+        );
+    };
+    let step = Some(lower_step(cx, o, Some((args, name.span)))?);
 
     let mut count = |e: &Expr, what: &str| -> R<u64> {
         lw.num(e)?
@@ -419,7 +434,12 @@ fn clause_name(c: &ClauseKind) -> &'static str {
 
 /// `tokens("file.bin", B, T)`: returns the path and the batch shape.
 fn tokens(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>)> {
-    let bad = || err(e.span, "a data source must be `tokens(\"file\", B, T)`");
+    let bad = || {
+        err(
+            e.span,
+            "a data source must be `tokens(\"file\", B, T)`, frugl reads token streams only",
+        )
+    };
     let ExprKind::Call(f, args) = &e.kind else {
         return bad();
     };

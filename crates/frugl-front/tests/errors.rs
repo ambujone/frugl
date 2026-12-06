@@ -344,6 +344,21 @@ fn views_and_axes() {
         "index 2 is out of bounds for axis 0 of size 2",
     );
     fails(
+        "fn f(x: f32[2, 3]) -> f32[3] { return x[-3]; }",
+        "-3]",
+        "index -3 is out of bounds for axis 0 of size 2",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[2] { return sum(x, 0, 1); }",
+        "1); }",
+        "`sum` takes one axis, call it once for each axis to reduce",
+    );
+    fails(
+        "fn f(x: f32[2, 6]) -> f32[2, 3, 2] { return x.reshape(2, -1, 2); }",
+        "-1, 2",
+        "`reshape` does not infer -1, write 3 here",
+    );
+    fails(
         "fn f(x: f32[2, 3]) -> f32[2, 2] { return x[:, 2:4]; }",
         "x[:",
         "slice 2:4 is empty or out of bounds for axis 1 of size 3",
@@ -445,6 +460,32 @@ fn constants() {
 }
 
 #[test]
+fn operators_name_themselves() {
+    fails(
+        "fn f(i: i32[2]) -> i32[2] { return i + 1; }",
+        "i + 1",
+        "`+` needs float tensors, got i32[2], there is no integer arithmetic on tensors",
+    );
+    fails(
+        "fn f(a: f32[2]) -> f32[2] { return where((a > 0.0) == (a < 1.0), a, a); }",
+        "(a > 0.0) ==",
+        "`==` cannot compare bool tensors",
+    );
+    fails(
+        "fn f(i: i32[2]) -> i32[2] { return -i; }",
+        "i; }",
+        "`-` needs a float tensor, got i32[2]",
+    );
+    // The signature is not repeated when it reads the same as its value.
+    let src = "fn f(x: f32[2]) -> f32[3] { return x; }";
+    let out = render_all(&compile(src).unwrap_err(), "t.frugl", src);
+    assert_eq!(
+        out.lines().next().unwrap(),
+        "t.frugl:1:36: error: `f` returns f32[2] but its signature says f32[3]"
+    );
+}
+
+#[test]
 fn assignments() {
     fails(
         "fn f(x: f32[2]) -> f32[2] { let y = x; y = x * 2.0; return y; }",
@@ -507,7 +548,7 @@ fn train_blocks() {
     fails(
         &train("batch.tgt", "batch.y"),
         "y))",
-        "a batch has no field `y`, it has idx and tgt",
+        "a batch has no field `y`, it has idx and tgt (the input tokens and the token after each), both i32[2,3]",
     );
     fails(
         &train("model.w[", "model.u["),
@@ -550,7 +591,7 @@ fn train_blocks() {
     fails(
         &train("tokens(\"d.bin\", B, T)", "load(\"d.bin\")"),
         "load",
-        "a data source must be `tokens(\"file\", B, T)`",
+        "a data source must be `tokens(\"file\", B, T)`, frugl reads token streams only",
     );
     fails(
         &format!("{TRAIN}train again {{ model M; }}"),
@@ -571,6 +612,21 @@ fn train_blocks() {
         &train("p = p - lr", "let n = sqrt(sum(g * g));\n p = p / n - lr"),
         "sum(g",
         "`sum` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)",
+    );
+    fails(
+        &train("step(p, g, t)", "step(g, p, t)"),
+        "p = p",
+        "cannot assign to `p`: it is the gradient. `step` takes the param, its gradient and the step number, in that order",
+    );
+    fails(
+        &train("  optimizer SGD(lr = 0.1);\n", ""),
+        "run {",
+        "train block `run` needs an `optimizer` clause, such as `optimizer SGD(lr = 0.1);`",
+    );
+    fails(
+        &train("SGD(lr = 0.1);", "AdamW(lr = 0.1);"),
+        "AdamW",
+        "unknown optimizer `AdamW`",
     );
     fails(
         &train("step(p, g, t)", "step(p, g)"),
