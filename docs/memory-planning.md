@@ -241,6 +241,74 @@ update reads each state value several times. The smallest plan is 924 MiB,
 which also recomputes every op in layers 0-11, and a 1 GiB budget fits in
 1018 MiB.
 
+## Measured against PyTorch
+
+These runs check the plans against real processes and against PyTorch. Each
+trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on the CPU
+of an Apple M4 with 16 GB, from random weights and without evaluation.
+PyTorch is 2.15 in eager mode with the same model and AdamW settings
+(`bench/torch_gpt.py --config gpt2-124m`). Its checkpointed run wraps each
+layer in `torch.utils.checkpoint`, which keeps only the layer's input for
+the backward pass and runs the layer again there. Memory is that of the
+whole process as `/usr/bin/time -l` reports it, so it includes the runtime
+and, for frugl, the compiled step. Max RSS (resident set size) is the most
+memory the process held in RAM. The peak memory footprint also counts
+pages that macOS compressed.
+
+| GPT-2 124M, batch 16x256 | planned | max RSS | peak footprint |
+|---|---|---|---|
+| PyTorch eager | | 6.90 GiB | 7.12 GiB |
+| PyTorch, checkpointing each layer | | 5.32 GiB | 5.26 GiB |
+| frugl, no budget | 8.87 GiB | 8.91 GiB | 8.92 GiB |
+| frugl, `--budget 5.5GiB` | 5.49 GiB | 5.56 GiB | 5.55 GiB |
+| frugl, `--budget 4GiB` | 3.88 GiB | 3.95 GiB | 3.94 GiB |
+| frugl, `--budget 3.1GiB` | 3.08 GiB | 3.13 GiB | 3.14 GiB |
+
+Each frugl process peaks at most 0.07 GiB above its plan. With
+`--budget 5.5GiB` frugl recomputes cheap ops in every layer, for 0.05% more
+FLOPs, and peaks below PyTorch eager. With `--budget 3.1GiB`, the smallest
+budget that fits, it recomputes every op in every layer, for 16% more FLOPs,
+and its max RSS is 2.19 GiB below PyTorch's with checkpointing. Part of
+that gap does not depend on the plan: PyTorch's process holds about 0.3 GiB besides the params
+before training starts, and PyTorch keeps every gradient, 0.46 GiB, until
+`opt.step()`. frugl applies each update as soon as its gradient is
+complete.
+
+Without a budget frugl plans 8.87 GiB and peaks at 8.91 GiB, more than
+PyTorch eager. The plan keeps every value the backward pass reads, such as
+the 48 MiB attention matrix of each layer and the steps of each gelu.
+PyTorch's fused attention and gelu kernels do not keep them.
+
+Recomputation changes no result here either. Every frugl row in the table
+gives the same loss at each step, 10.9791 at step 1 and 10.9743 at step 5,
+and the params and AdamW state saved after the `5.5GiB` and `4GiB` runs are
+the same bytes. PyTorch gives 10.9781 and 10.9716, with and without
+checkpointing. Started from PyTorch's initial weights, frugl gives 10.9781
+and 10.9716 too, to the four decimals both print. That run reads the
+weights from a file and, at `--budget 3.1GiB`, peaks at 3.14 GiB like the
+run from random weights. The Mac ran on battery in Low Power Mode, so these
+runs do not compare time.
+
+To rerun, put an llm.c token file in `TOKENS.bin`. The runs above used 2^20
+random tokens below 50257, and the memory does not depend on the tokens.
+Run one process at a time on an otherwise idle machine. When memory is
+short, macOS compresses or swaps pages and the max RSS comes out too low.
+`gpt2_rand.frugl` is `examples/gpt2-124m/gpt2_16x256.frugl` with
+`model GPT2;`, `data train = tokens("TOKENS.bin", B, T);` and no `eval`
+line. Run each command under `VECLIB_MAXIMUM_THREADS=4 /usr/bin/time -l`:
+
+```
+python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4
+python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4 --checkpoint
+frugl train gpt2_rand.frugl --backend c --threads 4 --steps 5 --warmup 1 --budget 3.1GiB
+```
+
+The other frugl rows change `--budget` or leave it out.
+
+For the same initial weights, add `--init-out init.bin` to the PyTorch
+command and train a copy of `gpt2_rand.frugl` with
+`model GPT2 from "init.bin";`.
+
 ## Does int8 state train as well?
 
 The table compares the tiny model and the 3.2M-param GPT, each trained with

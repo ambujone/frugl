@@ -365,3 +365,7 @@ process held) that `/usr/bin/time -l` reports. To rerun:
 `python bench/torch_gpt.py --config <tiny|3m> --threads 1`, both under
 `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. The programs are
 `examples/tiny/tiny.frugl` and `bench/gpt_3m.frugl`.
+
+For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-against-pytorch)
+compares the peak memory of frugl's plans with PyTorch's, with and without
+activation checkpointing.
