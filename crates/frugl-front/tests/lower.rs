@@ -637,3 +637,9 @@ train run {
     layers.dedup();
     assert_eq!(layers, [0, 1, 2, 3, 4, 5]);
 }
+
+#[test]
+fn a_local_named_keep_is_an_axis() {
+    let src = "fn f(x: f32[2, 3]) -> f32[2] { let keep = 1; return sum(x, keep); }\n";
+    compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+}

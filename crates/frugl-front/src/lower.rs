@@ -748,7 +748,7 @@ impl<'a> Lowerer<'a> {
             };
         }
         match name {
-            "max" | "min" if pos.get(1).is_some_and(|e| !is_keep(e)) => {
+            "max" | "min" if pos.get(1).is_some_and(|e| !self.is_keep(e)) => {
                 self.arity(f, args, 2, 2, &[])?;
                 let (a, b) = (self.expr(pos[0])?, self.expr(pos[1])?);
                 let max = name == "max";
@@ -955,6 +955,14 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether `e` is the `keep` flag of a reduction, rather than a value
+    /// that a local or a constant named `keep` holds.
+    fn is_keep(&self, e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Name(k) if k == "keep")
+            && self.local("keep").is_none()
+            && !self.cx.consts.contains_key("keep")
+    }
+
     /// `sum`, `mean`, `max` or `min` over every axis, or over one axis given
     /// as `sum(x, 1)` or `sum(x, axis = 1)`. A final `keep` keeps the
     /// reduced axes with size 1. `max` and `min` take the axis only by name,
@@ -980,7 +988,7 @@ impl<'a> Lowerer<'a> {
         let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
         let ty = self.ty(x).clone();
         let mut rest = &pos[1..];
-        let keep = rest.last().is_some_and(|e| is_keep(e));
+        let keep = rest.last().is_some_and(|e| self.is_keep(e));
         if keep {
             rest = &rest[..rest.len() - 1];
         }
@@ -1417,11 +1425,6 @@ impl<'a> Lowerer<'a> {
         self.locals[i].val = v;
         Ok(())
     }
-}
-
-/// The `keep` flag of a reduction.
-fn is_keep(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Name(k) if k == "keep")
 }
 
 /// NumPy broadcasting of two shapes, aligned from the right. On failure
