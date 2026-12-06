@@ -1,0 +1,290 @@
+//! Gradient accumulation on the tiny example: several small batches for
+//! each optimizer step train like one large batch.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_autodiff::ACCUM;
+use frugl_interp::Float;
+use frugl_ir::DType;
+use frugl_plan::{Allow, FitError};
+use frugl_train::{Batch, COptions, Log, Run, RunOptions, Session, Trainer};
+use tools::have_cc;
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
+const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
+
+/// One layer, 16 channels and a short context, so that runs stay fast in
+/// debug builds.
+const SIZES: [(&str, &str); 3] = [
+    ("const C = 32;", "const C = 16;"),
+    ("const L = 2; ", "const L = 1; "),
+    ("const T = 16;", "const T = 8;"),
+];
+const STEPS: &str = "  steps     200;";
+
+/// The small tiny example with batches of `b` rows and the train clauses
+/// `grads`, and with `edits`.
+fn trainer(b: usize, grads: &str, edits: &[(&str, &str)]) -> Trainer {
+    let batch = format!("const B = {b}; ");
+    let clauses = format!("  {grads}\n{STEPS}");
+    let own = [("const B = 8; ", batch.as_str()), (STEPS, clauses.as_str())];
+    let mut src = TINY.to_string();
+    for &(from, to) in SIZES.iter().chain(&own).chain(edits) {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)));
+    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+}
+
+fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
+
+fn interp<F: Float>(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<F>) {
+    let mut logs = Vec::new();
+    let run = t.run::<F>(o.clone(), |l| logs.push(l.clone())).unwrap();
+    (logs, run)
+}
+
+/// The largest difference between the losses of two runs, and between
+/// their params.
+fn gap<F: Float, G: Float>(a: &Run<F>, b: &Run<G>) -> [f64; 2] {
+    let max = |x: &[f64], y: &[f64]| {
+        assert_eq!(x.len(), y.len());
+        let d = x.iter().zip(y).map(|(x, y)| (x - y).abs());
+        d.fold(0.0, f64::max)
+    };
+    let (pa, pb): (Vec<f64>, Vec<f64>) = (
+        (a.env.params.iter().flatten())
+            .flat_map(|t| t.to_f64())
+            .collect(),
+        (b.env.params.iter().flatten())
+            .flat_map(|t| t.to_f64())
+            .collect(),
+    );
+    [max(&a.losses, &b.losses), max(&pa, &pb)]
+}
+
+/// 12 windows of the rhymes, the rows of one batch of 12 or of 4 batches
+/// of 3.
+fn rows() -> Batch {
+    let t = trainer(12, "", &[]);
+    let starts: Vec<usize> = (0..12).map(|r| 5 + 97 * r).collect();
+    frugl_train::batch(&t.sources[0].1, 8, &starts)
+}
+
+/// Four batches of 3 rows give the loss and, after 5 AdamW steps, the
+/// params of one batch of the same 12 rows: to rounding in f64, and to f32
+/// rounding in f32 and in C.
+#[test]
+fn small_batches_match_one_large_batch() {
+    let (big, small) = (trainer(12, "", &[]), trainer(3, "accumulate 4;", &[]));
+    let batch = rows();
+    let o = RunOptions {
+        batch: Some(&batch),
+        ..RunOptions::new(5, 3)
+    };
+    let wide = gap(&interp::<f64>(&big, &o).1, &interp::<f64>(&small, &o).1);
+    println!(
+        "f64: losses differ by {:e}, params by {:e}",
+        wide[0], wide[1]
+    );
+    assert!(wide[0] < 1e-13 && wide[1] < 1e-12, "{wide:?}");
+    let reference = interp::<f32>(&big, &o).1;
+    let narrow = gap(&reference, &interp::<f32>(&small, &o).1);
+    println!(
+        "f32: losses differ by {:e}, params by {:e}",
+        narrow[0], narrow[1]
+    );
+    assert!(narrow[0] < 2e-6 && narrow[1] < 2e-4, "{narrow:?}");
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let c = small.build_c(&COptions::default()).unwrap();
+    let native = gap(&reference, &small.run_c(&c, o, |_| {}).unwrap());
+    println!(
+        "C: losses differ by {:e}, params by {:e}",
+        native[0], native[1]
+    );
+    assert!(native[0] < 2e-6 && native[1] < 2e-4, "{native:?}");
+}
+
+/// Each optimizer step draws its batches one after the other, so with the
+/// same seed, two batches of 4 rows are the rows of one batch of 8. Steps
+/// and evaluations are counted in optimizer steps.
+#[test]
+fn a_step_draws_all_its_batches() {
+    let every = [("eval      every 50", "eval      every 3")];
+    let (big, small) = (trainer(8, "", &every), trainer(4, "accumulate 2;", &every));
+    let o = RunOptions::new(6, 9);
+    let (a, b) = (interp::<f64>(&big, &o), interp::<f64>(&small, &o));
+    let d = gap(&a.1, &b.1);
+    assert!(d[0] < 1e-13 && d[1] < 1e-12, "{d:?}");
+    let steps: Vec<(u64, bool)> = b.0.iter().map(|l| (l.step, l.val.is_some())).collect();
+    let evaluated = [false, false, true, false, false, true];
+    assert_eq!(steps, (1..=6).zip(evaluated).collect::<Vec<_>>());
+
+    // A session steps the same way.
+    let mut s = Session::<f64>::new(trainer(4, "accumulate 2;", &every), 9).unwrap();
+    let losses: Vec<f64> = (0..6).map(|_| s.step().unwrap().loss).collect();
+    assert_eq!(losses, b.1.losses);
+    assert_eq!(s.steps(), 6);
+}
+
+/// The gradient sums are f32 state the size of the params, and the plan
+/// and the budget count them.
+#[test]
+fn the_budget_counts_the_gradient_sums() {
+    let (mut plain, mut acc) = (trainer(4, "", &[]), trainer(4, "accumulate 2;", &[]));
+    let params: usize = plain.fwd.params.iter().map(|p| p.ty.bytes()).sum();
+    let sums: Vec<_> = (acc.step.states.iter())
+        .filter(|s| s.name.starts_with(ACCUM))
+        .collect();
+    assert_eq!(sums.iter().map(|s| s.ty.bytes()).sum::<usize>(), params);
+    assert!(sums.iter().all(|s| s.ty.dtype == DType::F32));
+
+    let (a, b) = (plain.fit(None).unwrap(), acc.fit(None).unwrap());
+    let (ra, rb) = (a.report(), b.report());
+    assert_eq!(rb.persistent_bytes(), ra.persistent_bytes() + params);
+    // The sums are written in place, so the step needs no more transient
+    // memory than the two kernels that read the batch number.
+    assert_eq!(b.in_place.done, b.in_place.total);
+    assert!(rb.transient_bytes() <= ra.transient_bytes() + 256);
+
+    let total = b.total_bytes() as u64;
+    let mut exact = trainer(4, "accumulate 2;", &[]);
+    exact.allow = Allow::default();
+    let smallest = match frugl_plan::fit(&exact.step, Some(1), Allow::default()) {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+    };
+    assert!(smallest <= total);
+    assert!(exact.fit(Some(smallest)).is_ok());
+    let e = trainer(4, "accumulate 2;", &[])
+        .fit(Some(a.report().persistent_bytes() as u64))
+        .unwrap_err();
+    assert!(e.contains("does not fit"), "{e}");
+}
+
+/// With accumulation and clipping, a budget that needs int8 optimizer
+/// state keeps the gradient sums in f32, and the interpreter and C give
+/// the same bits.
+#[test]
+fn int8_state_goes_with_accumulation_and_clipping() {
+    let grads = "accumulate 2; clip_grad_norm 1.0;";
+    let mut t = trainer(4, grads, &[]);
+    t.allow = Allow {
+        activations: None,
+        optimizer: Some(DType::I8),
+    };
+    let smallest = match frugl_plan::fit(&t.step, Some(1), Allow::default()) {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+    };
+    let f = t.fit(Some(smallest - 1)).unwrap();
+    let stored = f.quantized.unwrap().states;
+    let sums: Vec<_> = (t.step.states.iter())
+        .filter(|s| s.name.starts_with(ACCUM))
+        .collect();
+    // Both AdamW states of every param, and no sum.
+    assert_eq!(stored.len(), 2 * sums.len());
+    assert!(stored.iter().all(|s| !s.name.starts_with(ACCUM)));
+    assert!(sums.iter().all(|s| s.ty.dtype == DType::F32));
+    // Only the int8 codes go through a temporary buffer, as without
+    // accumulation. The sums are written in place.
+    assert_eq!(f.in_place.total - f.in_place.done, stored.len());
+
+    let o = RunOptions::new(60, 1);
+    let (logs, run) = interp::<f32>(&t, &o);
+    let mean = |l: &[Log]| l.iter().map(|l| l.loss).sum::<f64>() / l.len() as f64;
+    assert!(mean(&logs[50..]) < mean(&logs[..10]) - 0.3, "{logs:?}");
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let c = t.build_c(&portable()).unwrap();
+    let mut native = Vec::new();
+    let c_run = t.run_c(&c, o, |l| native.push(l.clone())).unwrap();
+    assert_eq!(native, logs);
+    assert_eq!(c_run.env.params, run.env.params);
+    assert_eq!(c_run.env.states, run.env.states);
+}
+
+/// A checkpoint holds no gradient sums, and resuming one continues the
+/// run exactly: 4 steps and 3 more give the losses and params of 7, in
+/// the interpreter and in C.
+#[test]
+fn resuming_continues_a_run_that_accumulates() {
+    let grads = "accumulate 3; clip_grad_norm 1.0;";
+    let t = trainer(4, grads, &[]);
+    let whole = t.run::<f32>(RunOptions::new(7, 4), |_| {}).unwrap();
+    let first = t.run::<f32>(RunOptions::new(4, 4), |_| {}).unwrap();
+    let ck = t.checkpoint(first.env, 4).unwrap();
+    let plain = trainer(4, "", &[]);
+    let names = |t: &Trainer| -> Vec<String> {
+        let ck = t.checkpoint(t.start_env::<f32>(RunOptions::new(0, 4)).unwrap(), 0);
+        ck.unwrap().states.into_iter().map(|s| s.name).collect()
+    };
+    let saved: Vec<String> = ck.states.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(saved, names(&plain));
+
+    let o = RunOptions {
+        resume: Some(ck),
+        ..RunOptions::new(3, 4)
+    };
+    let rest = t.run::<f32>(o.clone(), |_| {}).unwrap();
+    assert_eq!(rest.losses, whole.losses[4..]);
+    assert_eq!(rest.env.params, whole.env.params);
+    assert_eq!(rest.env.states, whole.env.states);
+    // The program without accumulation loads the checkpoint too.
+    assert!(plain.run::<f32>(o.clone(), |_| {}).is_ok());
+
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let c = t.build_c(&portable()).unwrap();
+    let native = t.run_c(&c, o, |_| {}).unwrap();
+    assert_eq!(native.losses, whole.losses[4..]);
+    assert_eq!(native.env.params, whole.env.params);
+    assert_eq!(native.env.states, whole.env.states);
+}
+
+/// The batches of one step get different dropout masks. With a learning
+/// rate of 0, a step on the same rows twice has the loss of one batch
+/// only if both drop the same elements.
+#[test]
+fn each_batch_of_a_step_has_its_own_dropout_masks() {
+    let edits = [
+        (
+            "var x = m.wte[idx] + m.wpe[0:T];",
+            "var x = dropout(m.wte[idx] + m.wpe[0:T], 0.2);",
+        ),
+        ("AdamW(lr = 3e-3, wd = 0.1);", "AdamW(lr = 0.0, wd = 0.1);"),
+    ];
+    let (one, two) = (trainer(4, "", &edits), trainer(4, "accumulate 2;", &edits));
+    let starts = [3, 40, 77, 110];
+    let rows = frugl_train::batch(&one.sources[0].1, 8, &starts);
+    let twice = Batch {
+        idx: [&rows.idx[..], &rows.idx[..]].concat(),
+        tgt: [&rows.tgt[..], &rows.tgt[..]].concat(),
+    };
+    let run = |t: &Trainer, batch: &Batch| {
+        let o = RunOptions {
+            batch: Some(batch),
+            ..RunOptions::new(1, 2)
+        };
+        t.run::<f64>(o, |_| {}).unwrap().losses[0]
+    };
+    let (a, b) = (run(&one, &rows), run(&two, &twice));
+    assert!((a - b).abs() > 1e-4, "{a} {b}");
+    assert!((a - b).abs() < 0.2, "{a} {b}");
+}

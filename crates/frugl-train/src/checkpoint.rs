@@ -21,7 +21,9 @@
 //! `param` and `state` line gives a tensor's name, its dtype (always `f32`)
 //! and its shape, which is empty for a scalar. The params are the program's
 //! root params and the states its optimizer state, in the order of the
-//! training step. Right after the `end` line come the values of every
+//! training step. The gradient sums of a program that accumulates gradients
+//! are not saved: the first batch of the next step starts them again. Right
+//! after the `end` line come the values of every
 //! tensor in header order, each row-major, as raw little-endian f32.
 //!
 //! The file in a `model ... from "file"` clause holds the params a run
@@ -54,6 +56,7 @@
 
 use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
 use crate::{Trainer, Vocab, io_message};
+use frugl_autodiff::ACCUM;
 use frugl_interp::{Env, Float, Tensor, round_to};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
@@ -257,7 +260,7 @@ impl Trainer {
         let mut left: Vec<_> = env.states.into_iter().map(Some).collect();
         let mut states = Vec::new();
         for (i, s) in g.states.iter().enumerate() {
-            if self.stored.iter().any(|q| q.scales as usize == i) {
+            if self.stored.iter().any(|q| q.scales as usize == i) || s.name.starts_with(ACCUM) {
                 continue;
             }
             let t = left[i].take().unwrap();
@@ -333,9 +336,12 @@ impl Trainer {
         let g = &self.step;
         let (kind, saved, name) = match (p, &mut start.states) {
             (Persistent::Param(i), _) => ("param", &mut start.params, &g.params[i as usize].name),
-            (Persistent::State(i), Some(s)) => ("state", s, &g.states[i as usize].name),
-            (Persistent::State(i), None) => {
-                return initial(&g.states[i as usize].name, ty, init);
+            (Persistent::State(i), states) => {
+                let name = &g.states[i as usize].name;
+                match states {
+                    Some(s) if !name.starts_with(ACCUM) => ("state", s, name),
+                    _ => return initial(name, ty, init),
+                }
             }
         };
         // The int8 state whose codes or scales this is.
@@ -386,8 +392,13 @@ impl Trainer {
         if start.params.len() != start.params_used {
             return Err("the checkpoint has params the program does not".into());
         }
+        let sums = self
+            .step
+            .states
+            .iter()
+            .filter(|s| s.name.starts_with(ACCUM));
         if let Some(states) = &start.states
-            && states.len() != self.step.states.len() - self.stored.len()
+            && states.len() != self.step.states.len() - self.stored.len() - sums.count()
         {
             return Err("the checkpoint has params or state the program does not".into());
         }

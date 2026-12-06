@@ -15,6 +15,7 @@
 //! the step's transient memory, which holds nothing between steps.
 
 use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer};
+use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor, persistents};
@@ -281,7 +282,7 @@ impl Trainer {
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
         let start = self.take_start(&mut o)?;
-        let mut engine = self.native(c, start.is_none().then_some(o.seed))?;
+        let mut engine = self.native(c, o.seed, start.is_none())?;
         if let Some(mut start) = start {
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
                 let t = self.start_value::<f32>(&mut start, p, ty, init)?;
@@ -299,6 +300,7 @@ impl Trainer {
                 Some(x) => *v = x.1 as f32,
                 None if *name == self.t => {}
                 None if name == dropout::SEED => *v = dropout::run_seed(o.seed),
+                None if name == MICRO => {}
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
         }
@@ -332,7 +334,7 @@ impl Trainer {
         env: &Env<f32>,
         batch: &Batch,
     ) -> Result<(f64, Vec<f32>), String> {
-        self.check_batch(batch)?;
+        self.check_batch(batch, 1)?;
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
         let mut fwd = Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?;
         fwd.write_params(&c.fwd, env)?;
@@ -342,18 +344,20 @@ impl Trainer {
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
-    /// The step model, with params drawn from `seed` or unset without one,
-    /// and the forward model, which runs in the same arena on its params.
-    fn native<'a>(&'a self, c: &'a Compiled, seed: Option<u64>) -> Result<Native<'a>, String> {
+    /// The models of a run with `seed`: the step model, with params drawn
+    /// from `seed` if `init` or else unset, and the forward model, which
+    /// runs in the same arena on its params.
+    fn native<'a>(&'a self, c: &'a Compiled, seed: u64, init: bool) -> Result<Native<'a>, String> {
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
         Ok(Native {
             t: self,
             c,
-            step: Model::new(c, STEP, &c.step, &arena, seed, BATCH)?,
+            step: Model::new(c, STEP, &c.step, &arena, init.then_some(seed), BATCH)?,
             fwd: Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?,
             arena,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
+            seed,
         })
     }
 }
@@ -559,6 +563,8 @@ struct Native<'a> {
     arena: Rc<Arena>,
     idx: Vec<i32>,
     tgt: Vec<i32>,
+    /// The seed of the run.
+    seed: u64,
 }
 
 impl Native<'_> {
@@ -573,11 +579,17 @@ impl Native<'_> {
 }
 
 impl Engine for Native<'_> {
-    fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String> {
+    fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
         self.load(batch);
-        let t = self.t.t.as_str();
-        if let Some(i) = self.step.scalar_names.iter().position(|n| n == t) {
-            self.step.scalars[i] = k as f32;
+        let mut set = |name: &str, v: f32| {
+            if let Some(i) = self.step.scalar_names.iter().position(|n| n == name) {
+                self.step.scalars[i] = v;
+            }
+        };
+        set(&self.t.t, k as f32);
+        if self.t.accumulate > 1 {
+            set(MICRO, j as f32);
+            set(dropout::SEED, Trainer::batch_seed(self.seed, j));
         }
         self.step.run(&self.idx, &self.tgt)
     }
