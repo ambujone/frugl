@@ -206,10 +206,27 @@ tinyshakespeare files that llm.c's `dev/data/tinyshakespeare.py` writes:
 a small GPT trains on them in both backends.
 
 To turn tokens into text, `train` and `sample` take `--tokenizer` with the
-`gpt2_tokenizer.bin` that llm.c's `train_gpt2.py` writes. frugl only
-decodes: it cannot split text into GPT-2 tokens, so these models take no
-`--prompt`. Like llm.c, sampling starts after the end-of-text token 50256,
-which also separates the stories in TinyStories.
+`gpt2_tokenizer.bin` that llm.c's `train_gpt2.py` writes. Like llm.c,
+sampling starts after the end-of-text token 50256, which also separates the
+stories in TinyStories.
+
+With the tokenizer, `--prompt` gives the text to continue. frugl splits it
+into GPT-2 tokens with GPT-2's byte-pair encoding and puts them after the
+end-of-text token. The tokenizer file lists no merges and frugl needs none:
+GPT-2 numbers its tokens in merge order, so the pair of neighbors that
+forms the token with the lowest id is the next merge.
+
+The tokens are the ones tiktoken's `gpt2` encoding gives. That was checked
+on 1.28 million strings: every Unicode character in several contexts, every
+token of the vocabulary, random token sequences and mixed text with
+contractions, numbers, whitespace runs and several scripts. All of them
+matched tiktoken 0.14 and OpenAI's `encoder.py`, except strings with a
+character newer than the Unicode version of the reference (16 for tiktoken,
+17 for `encoder.py` with the `regex` module). Whether such a character
+counts as a letter or a number follows the Unicode version of the Rust
+toolchain that built frugl, so it can split words differently there.
+GPT-2's byte-pair encoding is the only one: frugl has no SentencePiece or
+other tokenizer.
 
 ## TinyStories
 
@@ -243,7 +260,14 @@ to `examples/tinystories/` and run:
 ```
 ./target/release/frugl train examples/tinystories/stories.frugl --backend c --warmup 10 --tokenizer examples/tinystories/gpt2_tokenizer.bin --save stories.ck
 ./target/release/frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin
+./target/release/frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
+
+The last command continues the prompt. The model of that run wrote, with
+`--seed 1`:
+
+> The little dragon didn't want to stop playing inside. He felt scared and
+> didn't know what to do. He knew he had to be inside the house.
 
 frugl maps the token files from disk instead of reading them into memory.
 That run predates the change and peaked at 3.8 GB. The same program now

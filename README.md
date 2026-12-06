@@ -164,8 +164,9 @@ checkpoints and the data formats.
 - Pre-alpha, with one author.
 - Static shapes, GPT-style models (the examples are GPT-2 and a small
   Llama) and next-token data only.
-- No tokenizer for text input. Models read characters, or llm.c token
-  files, and models trained on token files take no prompt.
+- Two tokenizers for text input, and no others: one token per character,
+  and GPT-2's byte-pair encoding for models trained on llm.c token files.
+  Token files are made outside frugl.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
@@ -198,14 +199,19 @@ The trained model is on the
 [v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1). To
 read its stories without training, download it (87 MB) with the tokenizer
 and sample. The first run compiles the model in about 10 seconds, and
-after that a story takes under a second. The model was trained on token
-files, so it takes no prompt and starts each story fresh:
+after that a story takes under a second:
 
 ```
 cd examples/tinystories
 curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck
 curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin
 frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin
+```
+
+Add `--prompt` to start the story yourself:
+
+```
+frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
 
 ## Speed

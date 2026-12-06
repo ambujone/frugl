@@ -46,9 +46,10 @@ with `--backend interp` and, on Apple silicon, the GPU with
   params, so they add no copy of them. It starts from the
   params of a `model ... from` file, a frugl checkpoint or an llm.c GPT-2
   model file. It saves and resumes checkpoints, and generates text with a
-  temperature and a seed in either backend: from a prompt for models
-  trained on text, and with llm.c's tokenizer file for models trained on
-  GPT-2 tokens.
+  temperature and a seed in either backend, from a prompt. Models trained
+  on text read it as characters. Models trained on GPT-2 tokens need
+  llm.c's tokenizer file, which turns tokens into text, and frugl encodes
+  the prompt with GPT-2's byte-pair encoding from the same file.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena (a single block of memory that holds
