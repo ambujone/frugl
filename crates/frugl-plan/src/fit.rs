@@ -333,9 +333,13 @@ impl fmt::Display for FitError {
                     }
                 }
                 if more.iter().all(|m| m.1.is_err()) {
+                    let lead = match more.is_empty() {
+                        true => "the",
+                        false => "without a new `allow` line, the",
+                    };
                     write!(
                         f,
-                        "\n  the smallest budget that fits is {} ({total} bytes)",
+                        "\n  {lead} smallest budget that fits is {} ({total} bytes)",
                         fmt_bytes(total)
                     )?;
                 }

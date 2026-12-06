@@ -220,6 +220,27 @@ fn the_smallest_budget_that_fits_is_reported() {
     assert!(msg.contains(&split), "{msg}");
 }
 
+/// When the `allow` lines the program lacks would lower the smallest plan
+/// but not enough, the last line says that its budget is the one without
+/// them.
+#[test]
+fn the_smallest_budget_without_new_allow_lines_is_reported() {
+    let e = fit(&tiny(), Some(1), Allow::default()).unwrap_err();
+    let FitError::TooBig { best, more, .. } = &e else {
+        panic!("{e}")
+    };
+    assert_eq!(more.len(), 3);
+    let n = best.total_bytes();
+    let msg = e.to_string();
+    assert!(
+        msg.ends_with(&format!(
+            "\n  without a new `allow` line, the smallest budget that fits is {} ({n} bytes)",
+            fmt_bytes(n)
+        )),
+        "{msg}"
+    );
+}
+
 /// A step with no recomputation and its updates moved up computes what
 /// the original graph does, and recomputing everything only adds nodes in
 /// the recompute phase.
