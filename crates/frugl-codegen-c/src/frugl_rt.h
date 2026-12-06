@@ -80,6 +80,12 @@ void bli_thread_set_num_threads(long n);
 #include <Accelerate/Accelerate.h>
 #endif
 
+/* The helpers that kernels call. A backend whose kernels run on another
+ * device, such as CUDA, defines FRUGL_FN before it includes this header. */
+#if !defined(FRUGL_FN)
+#define FRUGL_FN static inline
+#endif
+
 /* Storage dtypes, in the order of the Graph IR. */
 enum { FRUGL_F32, FRUGL_BF16, FRUGL_F16, FRUGL_I32, FRUGL_I8, FRUGL_BOOL };
 
@@ -94,7 +100,7 @@ typedef struct {
 } frugl_tensor_info;
 
 /* Float to i32 with Rust `as` semantics: truncate, saturate, NaN to 0. */
-static inline int32_t frugl_f2i(float x)
+FRUGL_FN int32_t frugl_f2i(float x)
 {
     if (x != x)
         return 0;
@@ -108,19 +114,19 @@ static inline int32_t frugl_f2i(float x)
 /* The IR's max and min: a NaN operand gives the other one, and -0 is below
  * +0, as in IEEE 754-2019 maximumNumber and minimumNumber. On arm64 fmaxf
  * and fminf already order the zeros so, and loops of them vectorize.
- * Elsewhere they may return either zero, as x86-64 does. */
-#if defined(__aarch64__)
+ * Elsewhere they may return either zero, as x86-64 and CUDA do. */
+#if defined(__aarch64__) && !defined(__CUDACC__)
 #define frugl_maxf fmaxf
 #define frugl_minf fminf
 #else
-static inline float frugl_maxf(float x, float y)
+FRUGL_FN float frugl_maxf(float x, float y)
 {
     if (x == y)
         return signbit(x) ? y : x;
     return fmaxf(x, y);
 }
 
-static inline float frugl_minf(float x, float y)
+FRUGL_FN float frugl_minf(float x, float y)
 {
     if (x == y)
         return signbit(x) ? x : y;
@@ -131,7 +137,7 @@ static inline float frugl_minf(float x, float y)
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
  * the top bits of Philox2x32 with 10 rounds, the counter (index, step) and
  * the key made of seed and the run's seed. */
-static inline int32_t frugl_random(uint32_t seed, int32_t run, int32_t step, uint32_t index)
+FRUGL_FN int32_t frugl_random(uint32_t seed, int32_t run, int32_t step, uint32_t index)
 {
     uint32_t x0 = index, x1 = (uint32_t)step, k = seed ^ (uint32_t)run * 0x85EBCA6Bu;
     int r;
@@ -145,7 +151,7 @@ static inline int32_t frugl_random(uint32_t seed, int32_t run, int32_t step, uin
 }
 
 /* Float to i8 with Rust `as` semantics, for values stored as i8. */
-static inline int8_t frugl_i8_store(float x)
+FRUGL_FN int8_t frugl_i8_store(float x)
 {
     if (x != x)
         return 0;
@@ -158,27 +164,27 @@ static inline int8_t frugl_i8_store(float x)
 
 /* bf16 and f16 are storage formats. A load widens to f32 exactly, and a
  * store rounds to nearest, ties to even, with portable bit operations. */
-static inline uint32_t frugl_bits(float x)
+FRUGL_FN uint32_t frugl_bits(float x)
 {
     uint32_t u;
     memcpy(&u, &x, 4);
     return u;
 }
 
-static inline float frugl_float(uint32_t u)
+FRUGL_FN float frugl_float(uint32_t u)
 {
     float x;
     memcpy(&x, &u, 4);
     return x;
 }
 
-static inline float frugl_bf16_load(uint16_t h)
+FRUGL_FN float frugl_bf16_load(uint16_t h)
 {
     return frugl_float((uint32_t)h << 16);
 }
 
 /* NaN stays NaN with its sign and top payload bits, and made quiet. */
-static inline uint16_t frugl_bf16_store(float x)
+FRUGL_FN uint16_t frugl_bf16_store(float x)
 {
     uint32_t u = frugl_bits(x);
     if (x != x)
@@ -186,7 +192,7 @@ static inline uint16_t frugl_bf16_store(float x)
     return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
 }
 
-static inline float frugl_f16_load(uint16_t h)
+FRUGL_FN float frugl_f16_load(uint16_t h)
 {
     uint32_t s = (uint32_t)(h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;
     if (e == 0x1F)
@@ -200,7 +206,7 @@ static inline float frugl_f16_load(uint16_t h)
 }
 
 /* Values from 65520 up become infinity, as in IEEE 754. */
-static inline uint16_t frugl_f16_store(float x)
+FRUGL_FN uint16_t frugl_f16_store(float x)
 {
     uint32_t u = frugl_bits(x), s = (u >> 16) & 0x8000, a = u & 0x7FFFFFFF;
     if (a > 0x7F800000)
@@ -227,7 +233,7 @@ static inline uint16_t frugl_f16_store(float x)
 
 /* Checks a runtime index. Out-of-range values set the step error and read
  * element 0 instead. */
-static inline long frugl_index(int *status, int32_t i, long bound)
+FRUGL_FN long frugl_index(int *status, int32_t i, long bound)
 {
     if (i < 0 || (long)i >= bound) {
         *status = FRUGL_ERR_INDEX;
