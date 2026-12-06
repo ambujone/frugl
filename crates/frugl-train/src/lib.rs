@@ -55,7 +55,10 @@ pub struct Trainer {
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
     /// Name and tokens of each data source, the training source first.
+    /// Empty for token files that were not read.
     pub sources: Vec<(String, Tokens)>,
+    /// Whether every data source was read, so the trainer can train.
+    has_data: bool,
     pub eval: Option<Eval>,
     /// The runtime scalar holding the 1-based step number.
     t: String,
@@ -230,7 +233,19 @@ impl Trainer {
     pub fn new(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
         Trainer::build(module, |k, file| {
             let path = data_path(dir, data, k, file);
-            Ok((path.display().to_string(), read_data(&path)?))
+            Ok((path.display().to_string(), Some(read_data(&path)?)))
+        })
+    }
+
+    /// Prepares `module` for sampling and export, which need no tokens: a
+    /// token file that does not exist is not read, and the trainer cannot
+    /// train. Text files are read, since they give the vocabulary.
+    pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
+        Trainer::build(module, |k, file| {
+            let path = data_path(dir, data, k, file);
+            let skip = !path.exists() && path.extension().is_some_and(|e| e == "bin");
+            let d = if skip { None } else { Some(read_data(&path)?) };
+            Ok((path.display().to_string(), d))
         })
     }
 
@@ -245,15 +260,16 @@ impl Trainer {
             ));
         }
         Trainer::build(module, |k, file| {
-            Ok((file.to_string(), Data::Text(texts[k].to_string())))
+            Ok((file.to_string(), Some(Data::Text(texts[k].to_string()))))
         })
     }
 
     /// Prepares `module` for training. `read` gives a label for errors and
-    /// the data of the `k`th data source, named `file` in the program.
+    /// the data of the `k`th data source, named `file` in the program, or
+    /// `None` if it was not read.
     fn build(
         module: &Module,
-        mut read: impl FnMut(usize, &str) -> Result<(String, Data), String>,
+        mut read: impl FnMut(usize, &str) -> Result<(String, Option<Data>), String>,
     ) -> Result<Trainer, String> {
         let train = module
             .train
@@ -310,8 +326,8 @@ impl Trainer {
         let texts: Vec<&str> = data
             .iter()
             .filter_map(|x| match &x.2 {
-                Data::Text(text) => Some(text.as_str()),
-                Data::Tokens(_) => None,
+                Some(Data::Text(text)) => Some(text.as_str()),
+                _ => None,
             })
             .collect();
         let vocab = match texts.len() {
@@ -334,13 +350,19 @@ impl Trainer {
             }
         }
         let mut sources = Vec::new();
+        let mut has_data = true;
         for (name, label, d) in data {
             let (tokens, what) = match d {
-                Data::Text(text) => {
+                Some(Data::Text(text)) => {
                     let tokens = vocab.as_ref().unwrap().encode(&text).unwrap();
                     (tokens.into(), "characters")
                 }
-                Data::Tokens(tokens) => (tokens, "tokens"),
+                Some(Data::Tokens(tokens)) => (tokens, "tokens"),
+                None => {
+                    has_data = false;
+                    sources.push((name, Vec::new().into()));
+                    continue;
+                }
             };
             let bad = tokens.first_at_least(classes);
             if let Some(i) = bad.map_err(|e| format!("{label}: {e}"))? {
@@ -364,6 +386,7 @@ impl Trainer {
             tokenizer: None,
             shape: [b, bt],
             sources,
+            has_data,
             eval: train.eval.clone(),
             t,
             values: opt.values.clone(),
@@ -451,6 +474,7 @@ impl Trainer {
         o: &RunOptions,
         mut log: impl FnMut(&Log),
     ) -> Result<(Vec<f64>, Vec<Duration>), String> {
+        self.need_data()?;
         let done = o.resume.map_or(0, |ck| ck.step);
         let mut rng = self.windows(o.seed, done);
         let mut losses = Vec::new();
@@ -500,6 +524,14 @@ impl Trainer {
             ));
         }
         Ok(())
+    }
+
+    /// Fails unless every data source was read.
+    fn need_data(&self) -> Result<(), String> {
+        match self.has_data {
+            true => Ok(()),
+            false => Err("training needs the data files, which were not read".into()),
+        }
     }
 
     /// The next batch of random windows of the training text.
@@ -693,6 +725,7 @@ impl<F: Float> Session<F> {
     /// Starts a run with params initialized with `seed`, which also seeds
     /// the batches.
     pub fn new(trainer: Trainer, seed: u64) -> Result<Session<F>, String> {
+        trainer.need_data()?;
         let mut env = Env::<F>::new(&trainer.step, seed);
         trainer.set_values(&mut env, seed)?;
         let rng = trainer.windows(seed, 0);

@@ -119,6 +119,36 @@ fn trains_and_evaluates_on_token_files() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Sampling needs no token files: a trainer for the model alone samples
+/// what one with the data does, and cannot train. Text files are still
+/// read, since they give the vocabulary.
+#[test]
+fn samples_without_token_files() {
+    let dir = data("model");
+    let mut t = Trainer::new(&program(), &dir, None).unwrap();
+    t.set_tokenizer(letters(30)).unwrap();
+    let run = t.run::<f32>(&RunOptions::new(100, 0), |_| {}).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let empty = temp_dir("model-empty");
+    let mut m = Trainer::for_model(&program(), &empty, None).unwrap();
+    m.set_tokenizer(letters(30)).unwrap();
+    let s = Sampling {
+        prompt: String::new(),
+        tokens: 6,
+        temperature: 0.0,
+        seed: 0,
+    };
+    assert_eq!(m.sample(&run.env, &s).unwrap(), "hov}fm");
+    let e = m.run::<f32>(&RunOptions::new(1, 0), |_| {}).err().unwrap();
+    assert_eq!(e, "training needs the data files, which were not read");
+
+    let tiny = frugl_front::compile(TINY).unwrap();
+    let e = Trainer::for_model(&tiny, &empty, None).err().unwrap();
+    assert!(e.starts_with("cannot find the data file"), "{e}");
+    std::fs::remove_dir_all(&empty).unwrap();
+}
+
 /// With a tokenizer, a model trained on token files samples text that
 /// starts after the end-of-text token.
 #[test]

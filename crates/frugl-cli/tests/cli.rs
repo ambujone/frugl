@@ -384,6 +384,22 @@ fn missing_files_are_all_named_in_their_source() {
             at(&from, data[0].1, "the data file", data[0].0)
         )
     );
+
+    // Sampling needs the text files, which give the vocabulary, but no
+    // token files.
+    let sample = || {
+        let out = frugl(&["sample", p, "--load", "x.ck", "--backend", "interp"]);
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    std::fs::write(&prog, tiny).unwrap();
+    let text = at(tiny, data[0].1, "the data file", data[0].0);
+    assert_eq!(sample(), format!("{text}error: 1 file is missing\n"));
+    let tokens = tiny
+        .replace("\"rhymes.txt\"", "\"train.bin\"")
+        .replace("\"rhymes_val.txt\"", "\"val.bin\"");
+    std::fs::write(&prog, tokens).unwrap();
+    assert!(sample().contains("has no tokenizer"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
