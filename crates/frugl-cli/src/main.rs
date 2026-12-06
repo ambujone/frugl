@@ -927,8 +927,8 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
-    let ck = train_with(&t, &engine, &run, warmup, &s)?;
-    if let Some(path) = save {
+    let ck = train_with(&t, &engine, &run, warmup, &s, save.is_some())?;
+    if let (Some(path), Some(ck)) = (save, ck) {
         ck.write(path)?;
         println!("saved step {} to {}", ck.step, path.display());
     }
@@ -943,14 +943,16 @@ enum Engine<'a> {
 }
 
 /// Trains and prints the losses, the time and a sample of `s.tokens`
-/// tokens. Returns the checkpoint of the trained model.
+/// tokens. Returns the checkpoint of the trained model if `save` asks
+/// for it.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
     o: &frugl_train::RunOptions,
     warmup: u64,
     s: &frugl_train::Sampling,
-) -> Result<frugl_train::Checkpoint, String> {
+    save: bool,
+) -> Result<Option<frugl_train::Checkpoint>, String> {
     let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
     let [b, bt] = t.shape;
     let data = t.vocab.as_ref().map_or("token files".into(), |v| {
@@ -1009,19 +1011,22 @@ fn train_with(
             let run = t.run_c(c, o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample_c(c, &run.env, s)).transpose()?;
-            (run.times, wall, t.checkpoint(run.env, last)?, text)
+            let ck = save.then(|| t.checkpoint(run.env, last)).transpose()?;
+            (run.times, wall, ck, text)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, t.checkpoint(run.env, last)?, text)
+            let ck = save.then(|| t.checkpoint(run.env, last)).transpose()?;
+            (run.times, wall, ck, text)
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, t.checkpoint(run.env, last)?, text)
+            let ck = save.then(|| t.checkpoint(run.env, last)).transpose()?;
+            (run.times, wall, ck, text)
         }
     };
     let secs = times.iter().sum::<Duration>().as_secs_f64();
