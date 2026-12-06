@@ -219,6 +219,9 @@ fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
 }
 ```
 
+An `int` parameter can also size the parameters after it, as in
+`fn rows(n: int, x: f32[n, C])`.
+
 Calls take positional arguments only. `x.f(a)` is another way to write
 `f(x, a)`, for builtins and for your own functions. A number can be passed
 where the parameter is a scalar such as `s: f32`.

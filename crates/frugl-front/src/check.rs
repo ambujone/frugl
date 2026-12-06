@@ -353,7 +353,13 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
                                 ),
                             )),
                             Some(_) => {}
-                            None if cx.consts.contains_key(v) => {}
+                            None if cx.consts.contains_key(v) || bound.contains(v) => {}
+                            None if f.params.iter().any(|p| is_int(p) && p.name.name == v) => {
+                                errs.push(Diagnostic::new(
+                                    sp,
+                                    format!("`{v}` is used before it is declared, put the `{v}: int` parameter first"),
+                                ))
+                            }
                             None => errs.push(Diagnostic::new(sp, format!("unknown name `{v}`"))),
                         }
                     }
@@ -370,6 +376,10 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
             ));
         }
         check_dims(&p.ty, false, &mut bound, errs);
+        // An `int` parameter can size the parameters after it.
+        if is_int(p) {
+            bound.insert(p.name.name.clone());
+        }
     }
     for g in &f.generics {
         if !bound.contains(g.name.name.as_str()) {
