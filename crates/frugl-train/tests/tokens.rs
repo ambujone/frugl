@@ -217,6 +217,15 @@ fn bad_token_files_are_rejected() {
         e.ends_with("bad.bin: token 30 at position 10, but the loss has 30 classes"),
         "{e}"
     );
+    // Past the first 4 MiB, which the scan of a mapped file reads at once.
+    let mut long = pattern(2_200_000);
+    long[2_100_000] = 31;
+    gpt2_tokens(&file, &long);
+    let e = Trainer::new(&m, &dir, Some(&file)).err().unwrap();
+    assert!(
+        e.ends_with("bad.bin: token 31 at position 2100000, but the loss has 30 classes"),
+        "{e}"
+    );
 
     std::fs::write(&file, [0u8; 100]).unwrap();
     let e = Trainer::new(&m, &dir, Some(&file)).err().unwrap();
