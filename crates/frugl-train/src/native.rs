@@ -750,31 +750,46 @@ impl Drop for Model<'_> {
     }
 }
 
-/// Alignment and size granule of an arena: a memory page on Apple
-/// silicon, so that a GPU can use the arena's pages without copying them.
+/// Size granule of an arena: a memory page on Apple silicon, and a whole
+/// number of pages elsewhere, so that a GPU can use the arena's pages
+/// without copying them.
 const PAGE: usize = 1 << 14;
 
-/// A zeroed, page-aligned allocation.
+/// A zeroed, page-aligned mapping. Its pages take memory only once a step
+/// touches them, so a model that never runs, or memory that a step never
+/// reaches, costs nothing.
 struct Arena {
     ptr: *mut u8,
-    layout: std::alloc::Layout,
+    bytes: usize,
 }
 
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
-        let layout = std::alloc::Layout::from_size_align(bytes.max(1).next_multiple_of(PAGE), PAGE)
-            .map_err(|e| format!("arena of {bytes} bytes: {e}"))?;
-        let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
-        if ptr.is_null() {
+        let bytes = bytes.max(1).next_multiple_of(PAGE);
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                bytes,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        // MAP_FAILED is -1.
+        if ptr as isize == -1 {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
         }
-        Ok(Arena { ptr, layout })
+        Ok(Arena {
+            ptr: ptr.cast(),
+            bytes,
+        })
     }
 }
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        unsafe { std::alloc::dealloc(self.ptr, self.layout) }
+        unsafe { munmap(self.ptr.cast(), self.bytes) };
     }
 }
 
@@ -787,7 +802,24 @@ const RTLD_LOCAL: c_int = 4;
 const RTLD_LOCAL: c_int = 0;
 const RTLD_NOW: c_int = 2;
 
+const PROT_READ: c_int = 1;
+const PROT_WRITE: c_int = 2;
+const MAP_PRIVATE: c_int = 2;
+#[cfg(target_os = "macos")]
+const MAP_ANON: c_int = 0x1000;
+#[cfg(not(target_os = "macos"))]
+const MAP_ANON: c_int = 0x20;
+
 unsafe extern "C" {
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        off: i64,
+    ) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
