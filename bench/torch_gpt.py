@@ -1,6 +1,8 @@
 """The GPT-2 of examples/tiny/tiny.frugl and bench/gpt_3m.frugl in PyTorch,
 trained on CPU on the same characters, windows and evaluation batches as
-`frugl train`, to compare speed and memory.
+`frugl train`, to compare speed and memory. The gpt2-124m config is the
+GPT-2 124M of examples/gpt2-124m/gpt2_16x256.frugl, trained on the windows
+of an llm.c token file that `frugl train --data` picks.
 
 The model, AdamW settings and data match the .frugl programs. Only the
 initial weights differ, since PyTorch draws them with its own generator.
@@ -13,6 +15,12 @@ and the same runs with frugl:
 
     frugl train examples/tiny/tiny.frugl --backend c --warmup 10 --threads 1
     frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1
+
+For GPT-2 124M, docs/memory-planning.md has the commands. With
+--checkpoint, each layer keeps only its input for the backward pass and
+runs again there (torch.utils.checkpoint). --init-out writes the initial
+weights as an llm.c GPT-2 model file, which `model GPT2 from` in a .frugl
+program reads, so both start from the same weights.
 
 Timing covers forward, backward and the optimizer step of each step after
 the 10 warmup steps, without evaluation. Run it under `/usr/bin/time -l` for
@@ -32,10 +40,14 @@ import torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "examples", "tiny")
 
-# V, Vp, C, L, NH, B, T, lr, eval batches, as in the .frugl programs.
+# V, Vp, maxT, C, L, NH, B, T, lr, weight decay, eval batches, as in the
+# .frugl programs.
 CONFIGS = {
-    "tiny": dict(V=30, Vp=32, C=32, L=2, NH=4, B=8, T=16, lr=3e-3, eval_batches=4, steps=200),
-    "3m": dict(V=30, Vp=32, C=256, L=4, NH=4, B=16, T=64, lr=1e-3, eval_batches=1, steps=200),
+    "tiny": dict(V=30, Vp=32, maxT=16, C=32, L=2, NH=4, B=8, T=16, lr=3e-3, wd=0.1, eval_batches=4, steps=200),
+    "3m": dict(V=30, Vp=32, maxT=64, C=256, L=4, NH=4, B=16, T=64, lr=1e-3, wd=0.1, eval_batches=1, steps=200),
+    "gpt2-124m": dict(
+        V=50257, Vp=50304, maxT=1024, C=768, L=12, NH=12, B=16, T=256, lr=1e-4, wd=0.0, eval_batches=0, steps=5
+    ),
 }
 
 
@@ -55,17 +67,17 @@ class Rng:
 
 
 def batch(tokens, t, starts):
-    idx = torch.tensor([tokens[s : s + t] for s in starts], dtype=torch.long)
-    tgt = torch.tensor([tokens[s + 1 : s + 1 + t] for s in starts], dtype=torch.long)
-    return idx, tgt
+    rows = lambda o: torch.stack([torch.as_tensor(tokens[s + o : s + o + t]) for s in starts]).long()
+    return rows(0), rows(1)
 
 
 class GPT(torch.nn.Module):
-    def __init__(self, Vp, C, L, NH, T):
+    def __init__(self, V, Vp, maxT, C, L, NH, checkpoint=False):
         super().__init__()
-        self.NH = NH
+        self.V, self.NH = V, NH
+        self.checkpoint = checkpoint
         p = lambda *shape: torch.nn.Parameter(torch.empty(*shape))
-        self.wte, self.wpe = p(Vp, C), p(T, C)
+        self.wte, self.wpe = p(Vp, C), p(maxT, C)
         self.ln1_w, self.ln1_b = p(L, C), p(L, C)
         self.qkv_w, self.qkv_b = p(L, 3 * C, C), p(L, 3 * C)
         self.attn_w, self.attn_b = p(L, C, C), p(L, C)
@@ -83,21 +95,42 @@ class GPT(torch.nn.Module):
             for b in (self.ln1_b, self.qkv_b, self.attn_b, self.ln2_b, self.fc_b, self.proj_b, self.lnf_b):
                 b.zero_()
 
+    def layer(self, x, l):
+        B, T, C = x.shape
+        h = F.layer_norm(x, (C,), self.ln1_w[l], self.ln1_b[l], 1e-5)
+        q, k, v = F.linear(h, self.qkv_w[l], self.qkv_b[l]).split(C, dim=2)
+        q, k, v = (z.view(B, T, self.NH, C // self.NH).transpose(1, 2) for z in (q, k, v))
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        y = y.transpose(1, 2).reshape(B, T, C)
+        x = x + F.linear(y, self.attn_w[l], self.attn_b[l])
+        h = F.layer_norm(x, (C,), self.ln2_w[l], self.ln2_b[l], 1e-5)
+        h = F.gelu(F.linear(h, self.fc_w[l], self.fc_b[l]), approximate="tanh")
+        return x + F.linear(h, self.proj_w[l], self.proj_b[l])
+
     def forward(self, idx):
-        B, T = idx.shape
+        T = idx.shape[1]
         C = self.wte.shape[1]
         x = self.wte[idx] + self.wpe[:T]
         for l in range(self.qkv_w.shape[0]):
-            h = F.layer_norm(x, (C,), self.ln1_w[l], self.ln1_b[l], 1e-5)
-            q, k, v = F.linear(h, self.qkv_w[l], self.qkv_b[l]).split(C, dim=2)
-            q, k, v = (z.view(B, T, self.NH, C // self.NH).transpose(1, 2) for z in (q, k, v))
-            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-            y = y.transpose(1, 2).reshape(B, T, C)
-            x = x + F.linear(y, self.attn_w[l], self.attn_b[l])
-            h = F.layer_norm(x, (C,), self.ln2_w[l], self.ln2_b[l], 1e-5)
-            h = F.gelu(F.linear(h, self.fc_w[l], self.fc_b[l]), approximate="tanh")
-            x = x + F.linear(h, self.proj_w[l], self.proj_b[l])
-        return F.layer_norm(x, (C,), self.lnf_w, self.lnf_b, 1e-5) @ self.wte.T
+            if self.checkpoint:
+                x = torch.utils.checkpoint.checkpoint(self.layer, x, l, use_reentrant=False)
+            else:
+                x = self.layer(x, l)
+        # Logits for the V real tokens only. Slicing Vp logits instead would
+        # copy them in the loss and its gradient.
+        return F.layer_norm(x, (C,), self.lnf_w, self.lnf_b, 1e-5) @ self.wte[: self.V].T
+
+    def save_llmc(self, path):
+        """Writes the params as llm.c's train_gpt2.py writes a GPT-2 model
+        file in f32: a header of 256 int32, then the tensors in llm.c's order."""
+        maxT, C = self.wpe.shape
+        L = self.qkv_w.shape[0]
+        header = torch.zeros(256, dtype=torch.int32)
+        header[:8] = torch.tensor([20240326, 3, maxT, self.V, L, self.NH, C, self.wte.shape[0]])
+        with open(path, "wb") as f:
+            f.write(header.numpy().tobytes())
+            for p in self.parameters():
+                f.write(p.detach().numpy().tobytes())
 
 
 def main():
@@ -108,6 +141,9 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--threads", type=int, help="torch.set_num_threads")
     ap.add_argument("--eval-every", type=int, default=50)
+    ap.add_argument("--data", help="llm.c token file, for gpt2-124m")
+    ap.add_argument("--checkpoint", action="store_true", help="recompute each layer in the backward pass")
+    ap.add_argument("--init-out", help="write the initial weights as an llm.c GPT-2 model file")
     args = ap.parse_args()
     cfg = CONFIGS[args.config]
     steps = args.steps or cfg["steps"]
@@ -115,20 +151,30 @@ def main():
         torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
 
-    texts = [open(os.path.join(DATA, f), encoding="utf-8").read() for f in ("rhymes.txt", "rhymes_val.txt")]
-    chars = sorted(set("".join(texts)))
-    train, val = ([chars.index(c) for c in s] for s in texts)
     V, B, T = cfg["V"], cfg["B"], cfg["T"]
-    assert len(chars) <= V
+    if args.data:
+        # llm.c's token file: a header of 256 int32 with the token count at
+        # index 2, then the tokens as uint16.
+        with open(args.data, "rb") as f:
+            header = torch.frombuffer(bytearray(f.read(1024)), dtype=torch.int32)
+            assert header[0] == 20240520, "not an llm.c token file"
+            train = torch.frombuffer(bytearray(f.read()), dtype=torch.uint16).int()
+        assert len(train) == header[2]
+    else:
+        texts = [open(os.path.join(DATA, f), encoding="utf-8").read() for f in ("rhymes.txt", "rhymes_val.txt")]
+        chars = sorted(set("".join(texts)))
+        train, val = ([chars.index(c) for c in s] for s in texts)
+        assert len(chars) <= V
 
-    model = GPT(cfg["Vp"], cfg["C"], cfg["L"], cfg["NH"], T)
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=0.1)
+    model = GPT(V, cfg["Vp"], cfg["maxT"], cfg["C"], cfg["L"], cfg["NH"], args.checkpoint)
+    if args.init_out:
+        model.save_llmc(args.init_out)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=cfg["wd"])
     n_params = sum(p.numel() for p in model.parameters())
     print(f"{n_params} params, batch {B}x{T}, {torch.get_num_threads()} threads, torch {torch.__version__}")
 
     def loss_of(idx, tgt):
-        logits = model(idx)[..., :V]
-        return F.cross_entropy(logits.reshape(-1, V), tgt.reshape(-1))
+        return F.cross_entropy(model(idx).reshape(-1, V), tgt.reshape(-1))
 
     def evaluate():
         rows = cfg["eval_batches"] * B
@@ -151,7 +197,7 @@ def main():
         loss = loss.item()
         if k > args.warmup:
             timed += time.perf_counter() - start
-        val_loss = f"  val {evaluate():.4f}" if k % args.eval_every == 0 else ""
+        val_loss = f"  val {evaluate():.4f}" if cfg["eval_batches"] and k % args.eval_every == 0 else ""
         if k == 1 or k == steps or val_loss:
             print(f"{k:4}  {loss:.4f}{val_loss}")
     n = steps - args.warmup
