@@ -6,6 +6,10 @@
 //! elsewhere the first CBLAS library that a probe program links and runs
 //! with, and the portable GEMM if there is none. The environment variable
 //! `FRUGL_BLAS` overrides the choice.
+//!
+//! The generated C runs GEMMs on its own thread pool, so a CBLAS library
+//! must not start threads under it. The probe also finds the function
+//! that sets the library to one thread, which the pool then calls.
 
 use std::path::Path;
 use std::process::Command;
@@ -23,20 +27,47 @@ pub const BLAS_VAR: &str = "FRUGL_BLAS";
 const CANDIDATES: [&str; 3] = ["openblasp", "openblas", "blis"];
 
 /// Calls `cblas_sgemm` as `frugl_sgemm` does, with both transpose flags
-/// and a nonzero beta, and fails unless the product is right.
+/// and a nonzero beta, and fails unless the product is right. With the
+/// macro of a [`LibThreads`] it first sets the library to one thread, as
+/// `frugl_rt.h` does.
 const PROBE: &str = "\
 void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
                  int lda, const float *b, int ldb, float beta, float *c, int ldc);
+void openblas_set_num_threads(int n);
+void bli_thread_set_num_threads(long n);
 int main(void)
 {
     float a[6] = {1, 2, 3, 4, 5, 6}, b[6] = {1, 0, 2, 1, 0, 3}, c[4] = {1, 1, 1, 1};
     float d[4] = {0, 0, 0, 0};
+#if defined(FRUGL_CBLAS_OPENBLAS)
+    openblas_set_num_threads(1);
+#elif defined(FRUGL_CBLAS_BLIS)
+    bli_thread_set_num_threads(1);
+#endif
     cblas_sgemm(101, 111, 112, 2, 2, 3, 2.0f, a, 3, b, 3, 1.0f, c, 2);
     cblas_sgemm(101, 112, 111, 2, 2, 2, 1.0f, a, 3, b, 3, 0.0f, d, 2);
     return !(c[0] == 15 && c[1] == 21 && c[2] == 33 && c[3] == 45 && d[0] == 5 && d[1] == 0 &&
              d[2] == 7 && d[3] == 0);
 }
 ";
+
+/// How to set a CBLAS library to one thread.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum LibThreads {
+    /// With OpenBLAS's `openblas_set_num_threads`.
+    OpenBlas,
+    /// With BLIS's `bli_thread_set_num_threads`.
+    Blis,
+}
+
+impl LibThreads {
+    fn flag(self) -> &'static str {
+        match self {
+            LibThreads::OpenBlas => "-DFRUGL_CBLAS_OPENBLAS",
+            LibThreads::Blis => "-DFRUGL_CBLAS_BLIS",
+        }
+    }
+}
 
 /// A CBLAS library that the probe linked and ran with.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -45,6 +76,9 @@ pub struct Cblas {
     pub name: String,
     /// The directory it was found in, if `cc` does not search it itself.
     pub dir: Option<String>,
+    /// How the thread pool sets it to one thread. `None` if it has neither
+    /// function: it then must not run threads of its own.
+    pub threads: Option<LibThreads>,
 }
 
 /// The GEMM of a generated model.
@@ -102,6 +136,7 @@ impl GemmLib {
             GemmLib::Accelerate => vec!["-framework".into(), "Accelerate".into()],
             GemmLib::Cblas(lib) => {
                 let mut flags = vec!["-DFRUGL_GEMM_CBLAS".to_string()];
+                flags.extend(lib.threads.map(|t| t.flag().to_string()));
                 flags.extend(lib.dir.iter().map(|d| format!("-L{d}")));
                 flags.push(format!("-l{}", lib.name));
                 flags
@@ -114,7 +149,7 @@ impl GemmLib {
         match self {
             GemmLib::Portable => "portable".into(),
             GemmLib::Accelerate => "Accelerate".into(),
-            GemmLib::Cblas(lib) if lib.name.starts_with("openblas") => "OpenBLAS".into(),
+            GemmLib::Cblas(lib) if lib.threads == Some(LibThreads::OpenBlas) => "OpenBLAS".into(),
             GemmLib::Cblas(lib) => format!("lib{}", lib.name),
         }
     }
@@ -140,12 +175,23 @@ fn probe(name: &str) -> Result<Cblas, String> {
         if lib_dir.as_ref().is_some_and(|d| !Path::new(d).is_dir()) {
             continue;
         }
-        let lib = Cblas {
+        let mut lib = Cblas {
             name: name.to_string(),
             dir: lib_dir,
+            threads: None,
         };
         match probe_in(&dir, &lib) {
             Ok(()) => {
+                // Only the library's own function links and runs.
+                lib.threads = [LibThreads::OpenBlas, LibThreads::Blis]
+                    .into_iter()
+                    .find(|&t| {
+                        let with = Cblas {
+                            threads: Some(t),
+                            ..lib.clone()
+                        };
+                        probe_in(&dir, &with).is_ok()
+                    });
                 first = Some(Ok(lib));
                 break;
             }
@@ -201,10 +247,16 @@ mod tests {
         let lib = Cblas {
             name: "openblas".into(),
             dir: Some("/opt/lib".into()),
+            threads: Some(LibThreads::OpenBlas),
         };
         assert_eq!(
             GemmLib::Cblas(lib).flags(),
-            ["-DFRUGL_GEMM_CBLAS", "-L/opt/lib", "-lopenblas"]
+            [
+                "-DFRUGL_GEMM_CBLAS",
+                "-DFRUGL_CBLAS_OPENBLAS",
+                "-L/opt/lib",
+                "-lopenblas"
+            ]
         );
     }
 

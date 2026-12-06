@@ -7,6 +7,11 @@
  *   FRUGL_GEMM_CBLAS     call the cblas_sgemm of a CBLAS library such as
  *                        OpenBLAS (link with -lopenblas). The library must
  *                        take 32-bit ints. FRUGL_GEMM_PORTABLE wins over it.
+ *                        Large GEMMs split their rows of C over the thread
+ *                        pool, one call per block, so the library must not
+ *                        start threads of its own. With FRUGL_CBLAS_OPENBLAS
+ *                        or FRUGL_CBLAS_BLIS the pool sets that library to
+ *                        one thread when it starts.
  *   FRUGL_NO_THREADS     run every kernel on the calling thread. Otherwise,
  *                        with GCC or Clang on a POSIX system, large
  *                        parallel kernels split their outer loop, and large
@@ -62,6 +67,13 @@
 enum { CblasRowMajor = 101, CblasNoTrans = 111, CblasTrans = 112 };
 void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
                  int lda, const float *b, int ldb, float beta, float *c, int ldc);
+#if defined(FRUGL_CBLAS_OPENBLAS)
+void openblas_set_num_threads(int n);
+#define FRUGL_CBLAS_ONE_THREAD() openblas_set_num_threads(1)
+#elif defined(FRUGL_CBLAS_BLIS)
+void bli_thread_set_num_threads(long n);
+#define FRUGL_CBLAS_ONE_THREAD() bli_thread_set_num_threads(1)
+#endif
 #elif defined(__APPLE__)
 #define FRUGL_GEMM_BLAS 1
 #define ACCELERATE_NEW_LAPACK
@@ -331,6 +343,11 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, l
     pthread_mutex_lock(&p->mu);
     if (p->threads == 0) {
         int i, want = frugl_default_threads();
+#if defined(FRUGL_CBLAS_ONE_THREAD)
+        /* The pool's threads each call the library, which must not start
+         * more threads under them. */
+        FRUGL_CBLAS_ONE_THREAD();
+#endif
         p->threads = 1;
         for (i = 1; i < want; i++) {
             if (pthread_create(&p->tid[i], NULL, frugl_worker_main, p) != 0)
@@ -369,6 +386,13 @@ static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, l
     pthread_mutex_unlock(&p->busy);
 }
 
+/* The pool's threads, or before its first job those it will start. */
+static inline int frugl_pool_threads(frugl_pool *p)
+{
+    int n = __atomic_load_n(&p->threads, __ATOMIC_RELAXED);
+    return n > 0 ? n : frugl_default_threads();
+}
+
 /* Joins the workers, when the program exits or the library is unloaded.
  * Later jobs run on the calling thread. */
 static inline void frugl_pool_stop(frugl_pool *p)
@@ -400,6 +424,12 @@ static inline void frugl_pool_stop(frugl_pool *p)
 typedef int frugl_pool;
 
 #define FRUGL_POOL(name) static frugl_pool name;
+
+static inline int frugl_pool_threads(frugl_pool *p)
+{
+    (void)p;
+    return 1;
+}
 
 static inline void frugl_parallel(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, long count)
 {
@@ -471,7 +501,7 @@ typedef struct {
     float alpha, beta;
     const float *a, *b;
     float *c;
-    long tiles_m; /* tiles in a column of tiles */
+    long tiles_m; /* tiles in a column of tiles, or row blocks for a library */
 } frugl_gemm;
 
 /* Packs rows [i0, i0 + mc) and k values [k0, k0 + kc) of alpha * op(A) in
@@ -643,12 +673,39 @@ static inline void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
 #endif
 }
 
-/* frugl_sgemm with the tiles of C split over the pool's threads. */
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+/* Fewer rows of C than this are not worth a block of their own. */
+#define FRUGL_CBLAS_MIN_ROWS 16
+
+/* Row blocks [lo, hi) of C, of g->tiles_m contiguous blocks, in one call
+ * of the library. */
+static inline void frugl_cblas_rows(uint8_t *args, long lo, long hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    long r0 = g->m * lo / g->tiles_m, r1 = g->m * hi / g->tiles_m;
+    /* Rows of op(A) are columns of a transposed A. */
+    const float *a = g->ta ? g->a + r0 : g->a + r0 * g->lda;
+    (void)status;
+    cblas_sgemm(CblasRowMajor, g->ta ? CblasTrans : CblasNoTrans,
+                g->tb ? CblasTrans : CblasNoTrans, (int)(r1 - r0), g->n, g->k, g->alpha, a,
+                g->lda, g->b, g->ldb, g->beta, g->c + r0 * g->ldc, g->ldc);
+}
+#endif
+
+/* frugl_sgemm with the tiles of C split over the pool's threads. Accelerate
+ * runs its own threads. Another library gets one block of rows of C per
+ * thread, each in one call. */
 static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
                                      float alpha, const float *a, int lda, const float *b,
                                      int ldb, float beta, float *c, int ldc)
 {
-#if defined(FRUGL_GEMM_BLAS)
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
+    frugl_gemm g;
+    long blocks = m / FRUGL_CBLAS_MIN_ROWS, threads = frugl_pool_threads(pool);
+    frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    g.tiles_m = blocks < 1 ? 1 : blocks > threads ? threads : blocks;
+    frugl_parallel(pool, frugl_cblas_rows, (uint8_t *)&g, g.tiles_m);
+#elif defined(FRUGL_GEMM_BLAS)
     (void)pool;
     frugl_sgemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #else

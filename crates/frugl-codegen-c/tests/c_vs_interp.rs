@@ -830,7 +830,10 @@ fn gpu_schedule_gives_the_same_bits() {
 
 /// A GPT step large enough for the thread pool, which also splits single
 /// GEMMs by tiles, gives the same bytes with 1 to 4 threads as a build
-/// without threads.
+/// without threads. With a CBLAS library the pool splits single GEMMs by
+/// rows, one call per block. Homebrew's OpenBLAS on Apple silicon then
+/// gives the same bytes with 1 to 4 threads. No library promises that, so
+/// elsewhere a difference is only noted.
 #[test]
 fn thread_count_does_not_change_results() {
     if !have_cc() {
@@ -886,19 +889,26 @@ fn thread_count_does_not_change_results() {
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let portable = frugl_codegen_c::GemmLib::Portable;
+    let mut builds = vec![
+        ("serial", None, &portable),
+        ("pool", Some(1), &portable),
+        ("pool", Some(2), &portable),
+        ("pool", Some(3), &portable),
+        ("pool", Some(4), &portable),
+    ];
+    let lib = cblas();
+    if let Some(lib) = &lib {
+        builds.extend((1..=4).map(|n| ("cblas", Some(n), lib)));
+    }
     let mut dumps = Vec::new();
-    for (exe, threads) in [
-        ("serial", None),
-        ("pool", Some(1)),
-        ("pool", Some(2)),
-        ("pool", Some(3)),
-        ("pool", Some(4)),
-    ] {
+    for &(exe, threads, gemm) in &builds {
         if !dir.join(exe).exists() {
             let mut cc = Command::new("cc");
             cc.current_dir(&dir)
-                .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
-                .args(["threads.c", "threads_main.c", "-o", exe, "-lm", "-pthread"]);
+                .args(["-std=c99", "-O2"])
+                .args(["threads.c", "threads_main.c", "-o", exe, "-lm", "-pthread"])
+                .args(gemm.flags());
             if threads.is_none() {
                 cc.arg("-DFRUGL_NO_THREADS");
             }
@@ -922,11 +932,18 @@ fn thread_count_does_not_change_results() {
         run(&mut prog);
         dumps.push((threads, std::fs::read(&dump).unwrap()));
     }
-    for (threads, d) in &dumps[1..] {
+    for (threads, d) in &dumps[1..5] {
         assert!(
             *d == dumps[0].1,
             "{threads:?} threads give different results than a build without threads"
         );
+    }
+    for (threads, d) in dumps.iter().skip(6) {
+        let same = *d == dumps[5].1;
+        if !same {
+            eprintln!("{threads:?} threads give different results than 1 thread with {lib:?}");
+        }
+        assert!(same || !cfg!(target_os = "macos"));
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

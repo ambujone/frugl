@@ -14,7 +14,7 @@ pub mod expr;
 mod gemm;
 mod main_driver;
 
-pub use gemm::{BLAS_VAR, Cblas, GemmLib};
+pub use gemm::{BLAS_VAR, Cblas, GemmLib, LibThreads};
 
 use frugl_sched::{KernelProgram, Layout};
 use std::fmt;
