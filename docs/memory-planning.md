@@ -273,9 +273,9 @@ RSS (resident set size) is the most memory the whole process held:
 
 | `--budget` | planned | recomputed | extra FLOPs | ms/step | max RSS |
 |---|---|---|---|---|---|
-| none | 198.5 MiB | nothing | 0 | 101 | 253 MB |
-| `110MiB` | 109.5 MiB | cheap ops in every layer | 0.23% | 103 | 160 MB |
-| `68MiB` | 67.5 MiB | also every op in layers 0-2 | 17.5% | 141 | 116 MB |
+| none | 198.5 MiB | nothing | 0 | 101 | 233 MB |
+| `110MiB` | 109.5 MiB | cheap ops in every layer | 0.23% | 103 | 137 MB |
+| `68MiB` | 67.5 MiB | also every op in layers 0-2 | 17.5% | 141 | 93 MB |
 
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
 `--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. Other jobs

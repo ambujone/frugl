@@ -247,8 +247,8 @@ to `examples/tinystories/` and run:
 
 frugl maps the token files from disk instead of reading them into memory.
 That run predates the change and peaked at 3.8 GB. The same program now
-peaks at a 1.7 GB memory footprint, with evaluation, sampling and
-`--save`.
+peaks at a 1.21 GB memory footprint, with evaluation, sampling and
+`--save`. Its step plans 1.10 GiB, which is 1.18 GB.
 
 ## A small Llama
 
@@ -315,14 +315,14 @@ Measured on an Apple M4 against PyTorch 2.15 in eager mode (no
 
 | Model | frugl, C backend | PyTorch 2.15, eager |
 |---|---|---|
-| GPT, 3.2M params, batch 16x64 | 61 ms/step, 282 MB | 58 ms/step, 451 MB |
+| GPT, 3.2M params, batch 16x64 | 61 ms/step, 233 MB | 58 ms/step, 451 MB |
 | tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 21 MB | 0.94 ms/step, 332 MB |
 
 The 3.2M-param GPT is the fair comparison. There PyTorch is about 5% faster
 on one thread. With 4 threads each, frugl is about 5% faster: 38 against 40
 ms/step. On the tiny example frugl is about 2x faster, which mostly
 measures PyTorch's overhead per op. At 27k params most of PyTorch's memory
-is its own runtime, not the model, so the 282 MB against 451 MB at 3.2M
+is its own runtime, not the model, so the 233 MB against 451 MB at 3.2M
 params shows a smaller footprint, not a better plan. frugl runs large
 kernels on a thread pool. With the portable GEMM the results are the same
 bits for any thread count. Accelerate's GEMM, the default on macOS, does
