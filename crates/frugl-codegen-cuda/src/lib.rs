@@ -1,0 +1,387 @@
+//! CUDA backend: emits a [`KernelProgram`] placed by a [`Layout`] as one
+//! `<name>.cu` file, with the C backend's `<name>.h` and `frugl_rt.h` and
+//! the fixed host header `frugl_cuda.h`.
+//!
+//! The model has the C backend's API and arena layout, and its params start
+//! with the same bits, so the code that loads a C step can load this one.
+//! The kernels run on a copy of the arena in device memory. The host arena
+//! holds what the caller reads and writes: `frugl_cuda.h` says what is
+//! copied when. Build the file with `nvcc` and [`NVCC_FLAGS`], then
+//! [`NVCC_LIBS`].
+//!
+//! Loop kernels run in one of four ways, chosen as the Metal backend
+//! chooses them. A parallel kernel whose passes store each element at most
+//! once, never accumulate into memory and never store through a runtime
+//! index runs one thread per element if it has one pass and no reductions,
+//! or if no pass has inner loops or reductions, as after consecutive such
+//! kernels over the same loops are merged into one (see `merge.rs`). With
+//! inner loops and more passes or reductions it runs one block per outer
+//! iteration, whose threads split the inner iterations of each pass and
+//! combine their reductions in a fixed order. Any other parallel kernel runs one thread
+//! per outer iteration, which runs the passes in order as C does. A kernel
+//! whose outer iterations may depend on each other runs on one thread.
+//! Programs for this backend should be scheduled for
+//! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
+//! GEMM is a cuBLAS call.
+//!
+//! Kernels receive the arena offsets of their buffers as arguments, so
+//! kernels that differ only in where their buffers live, such as the same
+//! op in each layer, share one function.
+//!
+//! The same file compiles as plain C with [`EMULATE_FLAGS`]. Each launch
+//! then runs the blocks and threads of its kernel one after another on the
+//! CPU, which tests everything but the GPU's arithmetic and cuBLAS without
+//! a GPU.
+
+mod kernel;
+mod merge;
+
+use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
+use frugl_ir::DType;
+use frugl_sched::{Access, Gemm, Inst, KernelBody, KernelProgram, Layout, LoopNest};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// The fixed host header included by every generated `<name>.cu`.
+pub const HOST: &str = include_str!("frugl_cuda.h");
+
+/// `nvcc` flags that build a `<name>.cu` as a shared library. Without
+/// fused multiply-adds the kernels round like the C backend's.
+pub const NVCC_FLAGS: &[&str] = &["-O2", "-shared", "-Xcompiler", "-fPIC", "--fmad=false"];
+
+/// Libraries for `nvcc`, after the source files.
+pub const NVCC_LIBS: &[&str] = &["-lcublas"];
+
+/// `cc` flags that compile a `<name>.cu` as C that runs on the CPU. Add
+/// the C backend's flags for its GEMM.
+pub const EMULATE_FLAGS: &[&str] = &["-x", "c", "-std=c99", "-DFRUGL_CUDA_EMULATE"];
+
+/// Threads per block of kernels that run one thread per element or per
+/// outer iteration, `FRUGL_CUDA_BLOCK` in the host.
+const BLOCK: usize = 256;
+
+/// The fewest threads of a block that splits the inner iterations of an
+/// outer iteration. The most is [`BLOCK`].
+const MIN_ROW: usize = 32;
+
+/// The most blocks of one launch.
+const MAX_GRID: usize = i32::MAX as usize;
+
+/// How a loop kernel maps its iterations to threads.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Launch {
+    /// One thread per iteration of its only pass.
+    Elementwise,
+    /// One block of `threads` threads per outer iteration, a power of two
+    /// from 32 to 256. They split the inner iterations of each pass,
+    /// thread `j` running iterations `j`, `j + threads`, ... in order.
+    Rows { threads: usize },
+    /// One thread per outer iteration, which runs its passes in order.
+    Threads,
+    /// One thread runs the whole kernel.
+    Serial,
+}
+
+/// How each loop kernel of `p` runs, and `None` for each GEMM, after
+/// consecutive kernels that run one thread per element over the same loops
+/// are merged into one.
+pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
+    let addr = addresses(p, layout);
+    let p = &merge::merge(p, &addr);
+    p.kernels
+        .iter()
+        .map(|k| match &k.body {
+            KernelBody::Loop(l) => Some(launch(p, &addr, l)),
+            KernelBody::Gemm(_) => None,
+        })
+        .collect()
+}
+
+/// Emits the model for `p` with buffers placed by `layout`.
+pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
+    let addr = addresses(p, layout);
+    let host = emit_host(p, layout, opts)?;
+    let p = &merge::merge(p, &addr);
+    let n = &opts.name;
+    let up = n.to_ascii_uppercase();
+
+    // The functions, and the lines of the step that run the kernels.
+    let mut fns: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut body = String::new();
+    let (mut gemms, mut serial) = (0, 0);
+    for (i, k) in p.kernels.iter().enumerate() {
+        writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
+        let l = match &k.body {
+            KernelBody::Loop(l) => l,
+            KernelBody::Gemm(g) => {
+                gemms += 1;
+                writeln!(body, "    {}", gemm(&addr, g)?).unwrap();
+                continue;
+            }
+        };
+        let launch = launch(p, &addr, l);
+        serial += (launch == Launch::Serial) as usize;
+        let k = kernel::kernel(p, &addr, l, launch)?;
+        let f = *seen.entry(k.text).or_insert_with_key(|text| {
+            fns.push(text.clone());
+            fns.len() - 1
+        });
+        let offsets: String = k.offsets.iter().map(|o| format!(", {o}L")).collect();
+        writeln!(
+            body,
+            "    FRUGL_LAUNCH(m_, {n}_f{f}, {}, {}, {}, (A_{offsets}));",
+            k.grid, k.block, k.phases
+        )
+        .unwrap();
+        // Stop before any later kernel writes params or state.
+        if kernel::indexed(l) {
+            writeln!(
+                body,
+                "    if (frugl_cuda_status(m_) != FRUGL_OK)\n        return frugl_cuda_end(m_, H_, 0);"
+            )
+            .unwrap();
+        }
+    }
+
+    let mut s = String::new();
+    let w = &mut s;
+    writeln!(
+        w,
+        "/* {n}.cu: generated by frugl. Do not edit.\n   {} kernels: {gemms} GEMMs, and {} loop kernels in {} functions, {serial} of them\n   on one thread. frugl_cuda.h says how to build this file. */\n",
+        p.kernels.len(),
+        p.kernels.len() - gemms,
+        fns.len()
+    )
+    .unwrap();
+    writeln!(w, "#include \"frugl_cuda.h\"\n").unwrap();
+    writeln!(w, "#if defined(__cplusplus)\nextern \"C\" {{\n#endif\n").unwrap();
+    writeln!(w, "#include \"{n}.h\"\n").unwrap();
+    writeln!(
+        w,
+        "/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n"
+    )
+    .unwrap();
+    w.push_str(&host.source);
+    writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
+    for (f, text) in fns.iter().enumerate() {
+        writeln!(w, "__global__ void {n}_f{f}{text}").unwrap();
+    }
+
+    writeln!(
+        w,
+        "float {n}_step_v({n}_model *model, const void *const *inputs, const float *scalars)\n{{"
+    )
+    .unwrap();
+    writeln!(w, "    uint8_t *H_ = (uint8_t *)model;").unwrap();
+    writeln!(
+        w,
+        "    frugl_cuda_model *m_ = frugl_cuda_begin(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent);"
+    )
+    .unwrap();
+    writeln!(w, "    uint8_t *A_;").unwrap();
+    if p.inputs.is_empty() {
+        writeln!(w, "    (void)inputs;").unwrap();
+    }
+    if p.scalars.is_empty() {
+        writeln!(w, "    (void)scalars;").unwrap();
+    }
+    writeln!(w, "    if (!m_)\n        return NAN;").unwrap();
+    writeln!(w, "    A_ = m_->dev;\n    (void)A_;").unwrap();
+    for (i, &b) in p.inputs.iter().enumerate() {
+        writeln!(
+            w,
+            "    frugl_cuda_upload(m_, {}, inputs[{i}], {});",
+            addr[b.index()],
+            p.buffer(b).bytes()
+        )
+        .unwrap();
+    }
+    for (i, &b) in p.scalars.iter().enumerate() {
+        writeln!(
+            w,
+            "    frugl_cuda_upload(m_, {}, &scalars[{i}], sizeof(float));",
+            addr[b.index()]
+        )
+        .unwrap();
+    }
+    w.push_str(&body);
+    // The output returned by the step: one named `loss` holding one f32.
+    let loss = p
+        .outputs
+        .iter()
+        .find(|(name, b)| {
+            let b = p.buffer(*b);
+            name == "loss" && b.dtype == DType::F32 && b.elems == 1
+        })
+        .map_or(0, |(_, b)| addr[b.index()]);
+    writeln!(w, "    return frugl_cuda_end(m_, H_, {loss});\n}}\n").unwrap();
+
+    writeln!(
+        w,
+        "int {n}_error(const {n}_model *model)\n{{\n    return *(const int *)model;\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "const void *{n}_output(const {n}_model *model, int i)\n{{\n    if (i < 0 || i >= {up}_NUM_OUTPUTS)\n        return NULL;\n    return frugl_cuda_output((uint8_t *)model, output_offset[i], {n}_outputs[i].bytes);\n}}\n"
+    )
+    .unwrap();
+    let data = format!(
+        "frugl_cuda_persistent((uint8_t *)model, i, persistent_offset[i],\n                                 {n}_persistent[i].bytes, "
+    );
+    writeln!(
+        w,
+        "void *{n}_persistent_data({n}_model *model, int i)\n{{\n    if (i < 0 || i >= {up}_NUM_PERSISTENT)\n        return NULL;\n    return {data}1);\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "int {n}_save(const {n}_model *model, const char *path)\n{{\n    const uint8_t *data[{up}_NUM_PERSISTENT + 1];\n    int i;\n    for (i = 0; i < {up}_NUM_PERSISTENT; i++) {{\n        data[i] = (const uint8_t *){data}0);\n        if (!data[i])\n            return -1;\n    }}\n    return frugl_save(path, {n}_persistent, {up}_NUM_PERSISTENT, data);\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "int {n}_load({n}_model *model, const char *path)\n{{\n    uint8_t *data[{up}_NUM_PERSISTENT + 1];\n    int i;\n    for (i = 0; i < {up}_NUM_PERSISTENT; i++) {{\n        data[i] = (uint8_t *){data}1);\n        if (!data[i])\n            return -1;\n    }}\n    return frugl_load(path, {n}_persistent, {up}_NUM_PERSISTENT, data);\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "void {n}_release(void *arena)\n{{\n    frugl_cuda_release((uint8_t *)arena);\n}}"
+    )
+    .unwrap();
+
+    let mut files = host.files;
+    files.push(("frugl_cuda.h".into(), HOST.into()));
+    files.push((format!("{n}.cu"), s));
+    Ok(CSource { files })
+}
+
+/// The call that runs `g`, with its operands as byte offsets in the arena.
+fn gemm(addr: &[usize], g: &Gemm) -> Result<String, CgError> {
+    let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
+    if dims.iter().any(|&d| d > i32::MAX as usize) {
+        return Err(CgError(format!(
+            "a GEMM of {} x {}x{}x{} is too large for cuBLAS",
+            g.batch, g.m, g.n, g.k
+        )));
+    }
+    let operand = |m: &frugl_sched::Matrix| {
+        format!(
+            "{}, {}, {}",
+            addr[m.buf.index()] + m.offset * 4,
+            m.ld,
+            m.batch_stride
+        )
+    };
+    let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
+    Ok(format!(
+        "frugl_cuda_gemm(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        g.ta as u8,
+        g.tb as u8,
+        g.batch,
+        g.m,
+        g.n,
+        g.k,
+        float(g.alpha),
+        operand(&g.a),
+        operand(&g.b),
+        float(g.beta),
+        operand(&g.c)
+    ))
+}
+
+/// Iterations of pass `i` of `l` per outer iteration.
+fn inner(l: &LoopNest, i: usize) -> usize {
+    l.passes[i].inner.iter().product()
+}
+
+/// How `l` runs.
+///
+/// Threads may split outer iterations if they are independent, which a
+/// parallel kernel promises and a kernel with one outer iteration is.
+/// They may split the inner iterations of a pass only if each store of the
+/// pass reaches a different element on every iteration, without a runtime
+/// index or accumulation, and a load of memory that the same pass stores
+/// reads the element its own iteration writes. Threads of an outer
+/// iteration wait for each other between passes, so a pass may read
+/// anything earlier passes stored. A runtime index is checked, but a load
+/// through one must not read memory the kernel stores.
+fn launch(p: &KernelProgram, addr: &[usize], l: &LoopNest) -> Launch {
+    let bytes = |a: &Access| {
+        let b = p.buffer(a.buf);
+        (addr[a.buf.index()], addr[a.buf.index()] + b.bytes())
+    };
+    let overlap = |a: &Access, b: &Access| {
+        let ((lo, hi), (blo, bhi)) = (bytes(a), bytes(b));
+        lo < bhi && blo < hi
+    };
+    let stores: Vec<(usize, &Access)> = l
+        .passes
+        .iter()
+        .enumerate()
+        .flat_map(|(i, pass)| pass.stores.iter().map(move |s| (i, &s.access)))
+        .collect();
+    let rows: usize = l.outer.iter().product();
+    let ok = (l.parallel || rows == 1)
+        && l.passes.iter().enumerate().all(|(i, pass)| {
+            let extents = [&l.outer[..], &pass.inner[..]].concat();
+            pass.stores.iter().all(|s| {
+                !s.accumulate && s.access.index.is_none() && one_to_one(&s.access.strides, &extents)
+            }) && pass.insts.iter().all(|(_, inst)| {
+                let Inst::Load(a) = inst else { return true };
+                stores.iter().all(|&(j, s)| {
+                    !overlap(a, s)
+                        || a.index.is_none() && (j != i || affine(p, addr, a) == affine(p, addr, s))
+                })
+            })
+        });
+    if !ok {
+        return if l.parallel && rows > 1 {
+            Launch::Threads
+        } else {
+            Launch::Serial
+        };
+    }
+    let widest = (0..l.passes.len()).map(|i| inner(l, i)).max().unwrap_or(1);
+    let reduces = l.passes.iter().any(|pass| !pass.reductions.is_empty());
+    if let [_] = &l.passes[..]
+        && !reduces
+    {
+        return Launch::Elementwise;
+    }
+    // Passes without inner loops would leave all but one thread of a row
+    // idle.
+    if widest == 1 && !reduces {
+        return Launch::Threads;
+    }
+    Launch::Rows {
+        threads: widest.next_power_of_two().clamp(MIN_ROW, BLOCK),
+    }
+}
+
+/// The byte address in the arena of the element `a` reaches, as an offset
+/// and a stride per loop index.
+fn affine(p: &KernelProgram, addr: &[usize], a: &Access) -> (isize, Vec<isize>) {
+    let size = p.buffer(a.buf).dtype.size() as isize;
+    let base = addr[a.buf.index()] as isize + a.offset * size;
+    (base, a.strides.iter().map(|s| s * size).collect())
+}
+
+/// True if no two iterations over `extents` reach the same element with
+/// `strides`.
+fn one_to_one(strides: &[isize], extents: &[usize]) -> bool {
+    let mut dims: Vec<(usize, usize)> = strides
+        .iter()
+        .zip(extents)
+        .filter(|(_, e)| **e > 1)
+        .map(|(s, e)| (s.unsigned_abs(), *e))
+        .collect();
+    dims.sort();
+    let mut span = 0;
+    dims.iter().all(|&(s, e)| {
+        let ok = s > span;
+        span += s * (e - 1);
+        ok
+    })
+}
