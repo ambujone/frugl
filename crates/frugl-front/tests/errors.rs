@@ -118,6 +118,12 @@ fn duplicate_and_builtin_names() {
         "`X` is defined twice",
     );
     fails(
+        "model A { param w: f32[2] = zeros; }\nmodel B { param w: f32[2] = zeros; }\n\
+         fn f(a: A, b: B) -> f32[2] { return a.w + b.w; }",
+        "w: f32[2] = zeros; }\nfn",
+        "models `A` and `B` both have a param `w`, rename one to use both in one function",
+    );
+    fails(
         "fn mean(x: f32[2]) -> f32[2] { return x; }",
         "mean",
         "`mean` is the name of a builtin function",
@@ -143,6 +149,40 @@ fn unknown_names() {
         "fn f(x: f32[Q]) -> f32[2] { return x; }",
         "Q]",
         "unknown name `Q`",
+    );
+}
+
+#[test]
+fn signature_names_are_reported_once() {
+    let src = "fn f(x: f32[N, D]) -> f32[N, D] { return x; }";
+    fails(
+        src,
+        "N, D]) ->",
+        "unknown name `N`, declare shape variables in brackets: `fn f[N, D](...)`",
+    );
+    assert_eq!(compile(src).unwrap_err().len(), 2);
+    let src = "fn half[D](x: f32[2*D]) -> f32[D] { return x[0:D]; }";
+    fails(src, "D]) ->", "shape variable `D` must first appear alone");
+    assert_eq!(compile(src).unwrap_err().len(), 1);
+}
+
+#[test]
+fn hints_for_functions_from_other_frameworks() {
+    let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ return {body}; }}");
+    fails(
+        &f("relu(x)"),
+        "relu",
+        "unknown function `relu`, write `max(x, 0.0)`",
+    );
+    fails(
+        &f("x.transpose(0, 1)"),
+        "transpose",
+        "unknown function `transpose`, use `x.T` to swap the last two axes, or `permute`",
+    );
+    fails(
+        &f("dropout(x, 0.1)"),
+        "dropout",
+        "unknown function `dropout`, it is not supported yet",
     );
 }
 

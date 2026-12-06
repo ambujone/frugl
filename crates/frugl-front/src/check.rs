@@ -165,15 +165,17 @@ fn tables<'a>(
     };
     for item in &prog.items {
         let id = item.name();
+        // Nothing refers to a train block by name, so it may share one.
+        if let Item::Train(_) = item {
+            continue;
+        }
         if let Some(first) = seen.insert(&id.name, id.span) {
             errs.push(
                 Diagnostic::new(id.span, format!("`{}` is defined twice", id.name))
                     .with_note(Some(first), "first defined here"),
             );
         }
-        if !matches!(item, Item::Train(_) | Item::Model(_) | Item::Optimizer(_))
-            && is_builtin(&id.name)
-        {
+        if !matches!(item, Item::Model(_) | Item::Optimizer(_)) && is_builtin(&id.name) {
             errs.push(Diagnostic::new(
                 id.span,
                 format!("`{}` is the name of a builtin function", id.name),
@@ -285,10 +287,45 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
             }
         }
     }
+    // Names in the signature that are neither shape variables nor
+    // constants, for a hint that declares them all.
+    let mut unknown: Vec<&str> = Vec::new();
+    for ty in f.params.iter().map(|p| &p.ty).chain(&f.ret) {
+        if let TypeKind::Tensor { dims, .. } = &ty.kind {
+            for d in dims {
+                let mut used = Vec::new();
+                if let Dim::Expr(e) = d {
+                    names_in(e, &mut used);
+                }
+                for (v, _) in used {
+                    let int = f.params.iter().any(|p| is_int(p) && p.name.name == v);
+                    if generic(v).is_none()
+                        && !int
+                        && !cx.consts.contains_key(v)
+                        && !unknown.contains(&v)
+                    {
+                        unknown.push(v);
+                    }
+                }
+            }
+        }
+    }
+    let declare = {
+        let all: Vec<String> = f
+            .generics
+            .iter()
+            .map(|g| format!("{}{}", if g.pack { ".." } else { "" }, g.name.name))
+            .chain(unknown.iter().map(|v| v.to_string()))
+            .collect();
+        format!("fn {}[{}](...)", f.name.name, all.join(", "))
+    };
     let mut bound: HashSet<String> = HashSet::new();
+    // Names already reported, so each gets one error.
+    let mut reported: HashSet<String> = HashSet::new();
     let check_dims = |ty: &TypeExpr,
                       is_ret: bool,
                       bound: &mut HashSet<String>,
+                      reported: &mut HashSet<String>,
                       errs: &mut Vec<Diagnostic>| {
         let dims = match &ty.kind {
             TypeKind::Tensor { dims, .. } => dims,
@@ -340,27 +377,42 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
                     let mut used = Vec::new();
                     names_in(e, &mut used);
                     for (v, sp) in used {
+                        if reported.contains(v) {
+                            continue;
+                        }
                         match generic(v) {
                             Some(g) if g.pack => errs.push(Diagnostic::new(
                                 sp,
                                 format!("`{v}` is a pack, write `..{v}` as the first dim"),
                             )),
-                            Some(_) if !bound.contains(v) => errs.push(Diagnostic::new(
-                                sp,
-                                format!(
-                                    "shape variable `{v}` must first appear alone, as in `[{v}]`, before it is used in `{}`",
-                                    cx.text(e.span)
-                                ),
-                            )),
+                            Some(_) if !bound.contains(v) => {
+                                reported.insert(v.to_string());
+                                errs.push(Diagnostic::new(
+                                    sp,
+                                    format!(
+                                        "shape variable `{v}` must first appear alone, as in `[{v}]`, before it is used in `{}`",
+                                        cx.text(e.span)
+                                    ),
+                                ));
+                            }
                             Some(_) => {}
                             None if cx.consts.contains_key(v) || bound.contains(v) => {}
                             None if f.params.iter().any(|p| is_int(p) && p.name.name == v) => {
+                                reported.insert(v.to_string());
                                 errs.push(Diagnostic::new(
                                     sp,
                                     format!("`{v}` is used before it is declared, put the `{v}: int` parameter first"),
                                 ))
                             }
-                            None => errs.push(Diagnostic::new(sp, format!("unknown name `{v}`"))),
+                            None => {
+                                reported.insert(v.to_string());
+                                errs.push(Diagnostic::new(
+                                    sp,
+                                    format!(
+                                        "unknown name `{v}`, declare shape variables in brackets: `{declare}`"
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
@@ -375,14 +427,14 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
                 format!("`{}` is declared twice", p.name.name),
             ));
         }
-        check_dims(&p.ty, false, &mut bound, errs);
+        check_dims(&p.ty, false, &mut bound, &mut reported, errs);
         // An `int` parameter can size the parameters after it.
         if is_int(p) {
             bound.insert(p.name.name.clone());
         }
     }
     for g in &f.generics {
-        if !bound.contains(g.name.name.as_str()) {
+        if !bound.contains(g.name.name.as_str()) && !reported.contains(&g.name.name) {
             errs.push(Diagnostic::new(
                 g.name.span,
                 format!(
@@ -393,7 +445,7 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
         }
     }
     if let Some(r) = &f.ret {
-        check_dims(r, true, &mut bound, errs);
+        check_dims(r, true, &mut bound, &mut reported, errs);
     }
     let mut scope: Vec<String> = f
         .generics
@@ -472,6 +524,22 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
     let scope = names.into_iter().cloned().collect();
     Resolver::new(cx, scope, Vec::new()).block(&o.body.stmts, errs);
     returns(&o.body.stmts, errs);
+}
+
+/// The message for a call of an unknown function, with a hint for common
+/// functions from other frameworks.
+pub(crate) fn unknown_fn(name: &str) -> String {
+    let hint = match name {
+        "relu" => ", write `max(x, 0.0)`",
+        "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
+        "silu" => ", write `x / (1.0 + exp(-x))`",
+        "gelu" => ", write it with `tanh` as in examples/tiny/tiny.frugl",
+        "transpose" => ", use `x.T` to swap the last two axes, or `permute`",
+        "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
+        "concat" | "cat" | "stack" | "dropout" => ", it is not supported yet",
+        _ => "",
+    };
+    format!("unknown function `{name}`{hint}")
 }
 
 /// Names in `e`, with their spans, in source order.
@@ -554,10 +622,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
 
     fn callee(&self, f: &Ident, errs: &mut Vec<Diagnostic>) {
         if !self.cx.fns.contains_key(f.name.as_str()) && !is_builtin(&f.name) {
-            errs.push(Diagnostic::new(
-                f.span,
-                format!("unknown function `{}`", f.name),
-            ));
+            errs.push(Diagnostic::new(f.span, unknown_fn(&f.name)));
         }
     }
 
