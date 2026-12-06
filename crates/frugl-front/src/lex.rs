@@ -42,6 +42,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Diagnostic> {
             i = src[i..].find('\n').map_or(b.len(), |n| i + n);
             continue;
         }
+        if src[i..].starts_with("/*") || c == b'#' {
+            let n = if c == b'#' { 1 } else { 2 };
+            return Err(Diagnostic::new(
+                Span::new(i, i + n),
+                "comments start with `//` and run to the end of the line",
+            ));
+        }
+        if c == b'&' || c == b'|' {
+            return Err(Diagnostic::new(
+                Span::new(i, i + 1),
+                "there is no `&&` or `||`, nest `where` instead, as in `where(a, where(b, p, q), q)`",
+            ));
+        }
         let start = i;
         let tok = if c.is_ascii_alphabetic() || c == b'_' {
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
