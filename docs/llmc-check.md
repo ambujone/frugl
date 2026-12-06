@@ -60,10 +60,23 @@ the median of 3 runs, and the other numbers are one run each. Other jobs
 were running on the machine, so treat these as rough. Most of the gap is
 the matrix multiply: frugl calls
 Accelerate's `cblas_sgemm`, while llm.c's CPU trainer is a readable
-reference written in plain C loops. The frugl numbers come from
-`VECLIB_MAXIMUM_THREADS=N frugl train gpt2.frugl --backend c --threads N --steps 20 --warmup 5`,
-with `--portable-gemm` for the second row, and llm.c's from
+reference written in plain C loops. llm.c's numbers come from
 `OMP_NUM_THREADS=N ./train_gpt2` at the same commit.
+
+To rerun the frugl rows, put three files in `examples/gpt2-124m`:
+`gpt2_124M.bin` and `tiny_shakespeare_train.bin` from the starter pack, and
+`TinyStories_val.bin`, which the program evaluates on (the
+[guide](guide.md#tinystories) shows how to get it). Then run this with N
+set to 4 or 1, and add `--portable-gemm` for the second row:
+
+```
+cd examples/gpt2-124m
+VECLIB_MAXIMUM_THREADS=N ../../target/release/frugl train gpt2.frugl \
+  --data tiny_shakespeare_train.bin --backend c --threads N --steps 20 --warmup 5
+```
+
+The line that starts with `after 5 warmup steps` gives the time per step.
+It does not count the evaluations.
 
 Without Accelerate, which means everywhere but macOS, frugl takes about as
 long as llm.c and about 10 times as long as with Accelerate. The portable
