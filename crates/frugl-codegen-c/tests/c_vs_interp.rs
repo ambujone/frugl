@@ -319,7 +319,7 @@ fn dropout_at_one_step() {
         steps: 2,
         seed: 10,
         int_bounds: &[],
-        scalars: &[("t", 5.0)],
+        scalars: &[("t", 5.0), ("r", 3.0)],
     });
 }
 
@@ -615,17 +615,19 @@ fn kept(outputs: &[(String, Vec<f64>)], name: &str) -> Vec<bool> {
 }
 
 /// The C step drops the elements the interpreter drops, at every rank and
-/// step. The mask changes with the step, and it follows the row-major
-/// index of the output, whatever the strides of the operand.
+/// step. The mask changes with the step and with the run's seed, and it
+/// follows the row-major index of the output, whatever the strides of the
+/// operand.
 #[test]
 fn dropout_has_the_interpreters_bits() {
     let g = text::parse(include_str!("graphs/dropout.fgir")).unwrap();
-    let outs = same_bits_each_step("dropout", &g, 3, &[]);
+    let outs = same_bits_each_step("dropout", &g, 3, &[("r", 9.0)]);
     for step in &outs {
         assert!(kept(step, "d0").iter().all(|&k| k));
         // The transposed operand gets the mask of `d`, element for element.
         assert_eq!(kept(step, "dt"), kept(step, "d"));
         assert_ne!(kept(step, "d2"), kept(step, "d"));
+        assert_ne!(kept(step, "dr"), kept(step, "d"));
     }
     for w in outs.windows(2) {
         assert_ne!(kept(&w[0], "d"), kept(&w[1], "d"));
@@ -634,7 +636,7 @@ fn dropout_has_the_interpreters_bits() {
     }
 }
 
-/// The evaluation form has no random kernel and reads no step. In C, as in
+/// The evaluation form has no random kernel and reads no scalar. In C, as in
 /// the interpreter, every dropout output has the bits of its operand.
 #[test]
 fn eval_mode_is_identity() {
@@ -644,17 +646,19 @@ fn eval_mode_is_identity() {
     g.validate().unwrap();
     let p = schedule(&g).unwrap();
     for k in &p.kernels {
-        assert!(!k.reads().contains(&p.scalars[0]), "{} reads t", k.label);
+        for s in &p.scalars {
+            assert!(!k.reads().contains(s), "{} reads a scalar", k.label);
+        }
         assert!(!k.label.contains("dropout"), "{}", k.label);
     }
-    let outs = same_bits_each_step("dropout_eval", &g, 2, &[]);
+    let outs = same_bits_each_step("dropout_eval", &g, 2, &[("r", 9.0)]);
     let value = |step: &[(String, Vec<f64>)], name: &str| {
         let o = step.iter().find(|o| o.0 == name).unwrap();
         o.1.clone()
     };
     for step in &outs {
         let x = value(step, "d0");
-        for name in ["d", "d2", "dd", "dn"] {
+        for name in ["d", "d2", "dd", "dn", "dr"] {
             assert_eq!(value(step, name), x, "{name}");
         }
         // `dt` is the transposed operand: 8 rows of 6.
@@ -685,7 +689,7 @@ fn dropout_trains_like_the_interpreter() {
         (dropouts(Phase::Forward), dropouts(Phase::Backward)),
         (2, 1)
     );
-    let outs = same_bits_each_step("dropout_mlp", &g, 4, &[("lr", 0.01)]);
+    let outs = same_bits_each_step("dropout_mlp", &g, 4, &[("lr", 0.01), ("r", 9.0)]);
     for w in outs.windows(2) {
         assert_ne!(kept(&w[0], "hd"), kept(&w[1], "hd"));
         assert!(w[0][0].1[0].is_finite());
@@ -705,7 +709,7 @@ fn recomputed_dropout_gives_the_same_bits() {
     };
     assert_eq!(r.nodes.iter().filter(again).count(), 1);
 
-    let scalars = [("lr", 0.01), ("t", 3.0)];
+    let scalars = [("lr", 0.01), ("t", 3.0), ("r", 9.0)];
     let run = |g: &Graph| {
         let mut env = Env::<f32>::new(g, 1);
         let mut rng = Rng(0xD809);

@@ -147,10 +147,12 @@ fn append(merged: &mut Kernel, k: &Kernel) {
             Inst::Cast(x) => Inst::Cast(r(x)),
             Inst::Random {
                 seed,
+                run,
                 step,
                 strides,
             } => Inst::Random {
                 seed: *seed,
+                run: r(run),
                 step: r(step),
                 strides: strides.clone(),
             },

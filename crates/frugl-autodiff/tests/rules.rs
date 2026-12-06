@@ -115,24 +115,25 @@ fn unary_ops() {
 
 /// Dropout scales the kept elements and zeroes the others, and so does its
 /// gradient, which is the same op on `dy`: it makes the mask again from
-/// the seed and the step and reads no forward value.
+/// the seeds and the step and reads no forward value.
 #[test]
 fn dropout() {
     let src = "input x: f32[4,6]\n\
         %x = input(x) : f32[4,6]\n\
         %t = const(3.0) : f32[]\n\
-        %y = dropout(%x, %t, p=0.4, seed=11) : f32[4,6]\n\
+        %r = const(5.0) : f32[]\n\
+        %y = dropout(%x, %t, %r, p=0.4, seed=11) : f32[4,6]\n\
         output y = %y\n";
     check("dropout", src, &[]);
 
     let mut g = text::parse(src).unwrap();
-    let (y, t) = (g.output("y").unwrap(), NodeId(1));
+    let (y, t, r) = (g.output("y").unwrap(), NodeId(1), NodeId(2));
     let forward = g.nodes.len();
     let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
     let d = vjp(&mut g, y, seed, &[Leaf::Input(0)]).unwrap()[0].unwrap();
     assert_eq!(d.index(), forward + 1);
     assert_eq!(g.node(d).op, g.node(y).op);
-    assert_eq!(g.node(d).args, [seed, t]);
+    assert_eq!(g.node(d).args, [seed, t, r]);
     // The gradient is 1 / (1 - p) where the output is kept and 0 elsewhere,
     // and both happen.
     let env = random_env(&g, &[], 2);

@@ -232,7 +232,7 @@ fn dropout_masks_like_the_interpreter() {
         steps: 3,
         seed: 10,
         int_bounds: &[],
-        scalars: &[("t", 5.0)],
+        scalars: &[("t", 5.0), ("r", 3.0)],
     });
     assert_eq!(n.gpu, n.all());
 }

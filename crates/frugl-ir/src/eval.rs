@@ -6,7 +6,7 @@ impl Graph {
     /// The graph for evaluation: every dropout is replaced by its operand,
     /// so it passes values through unchanged. A node that was only read
     /// for a dropout, such as the read of the step number, is removed, so
-    /// evaluation does not need the step. Declarations, outputs and
+    /// evaluation needs neither the step nor the run's seed. Declarations, outputs and
     /// updates stay as they are.
     pub fn eval_mode(&self) -> Graph {
         let before = self.use_counts();

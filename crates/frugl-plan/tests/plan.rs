@@ -282,10 +282,10 @@ fn only_updates_whose_old_value_is_dead_are_in_place() {
 /// transient memory than the same step without the dropout.
 #[test]
 fn dropout_adds_no_memory_when_its_operand_dies() {
-    let with = "input x: f32[64,64]\nscalar t\n\
-        %x = input(x) : f32[64,64]\n%t = scalar(t) : f32[]\n\
+    let with = "input x: f32[64,64]\nscalar t\nscalar r\n\
+        %x = input(x) : f32[64,64]\n%t = scalar(t) : f32[]\n%r = scalar(r) : f32[]\n\
         %h = matmul(%x, %x) : f32[64,64]\n\
-        %d = dropout(%h, %t, p=0.1, seed=1) : f32[64,64]\n\
+        %d = dropout(%h, %t, %r, p=0.1, seed=1) : f32[64,64]\n\
         %y = matmul(%d, %x) : f32[64,64]\n\
         output y = %y\n";
     let p = schedule(&text::parse(with).unwrap()).unwrap();
@@ -297,7 +297,7 @@ fn dropout_adds_no_memory_when_its_operand_dies() {
     verify(&p, &layout).unwrap();
     assert_eq!(layout.of(d), layout.of(h));
 
-    let dropout = "%d = dropout(%h, %t, p=0.1, seed=1) : f32[64,64]\n";
+    let dropout = "%d = dropout(%h, %t, %r, p=0.1, seed=1) : f32[64,64]\n";
     let without = with
         .replace(dropout, "")
         .replace("matmul(%d,", "matmul(%h,");

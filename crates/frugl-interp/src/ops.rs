@@ -313,10 +313,10 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             Tensor::new(shape, out)
         }
         Op::Dropout { p, seed } => {
-            let step = a[1].data[0].to_f64() as i32;
+            let (step, run) = (a[1].data[0].to_f64() as i32, a[2].data[0].to_f64() as i32);
             let (min, scale) = (dropout::threshold(*p), F::from_f64(dropout::scale(*p)));
             let data = a[0].data.iter().enumerate().map(|(i, &x)| {
-                if dropout::bits(*seed, step, i as u32) >= min {
+                if dropout::bits(*seed, run, step, i as u32) >= min {
                     x * scale
                 } else {
                     F::ZERO

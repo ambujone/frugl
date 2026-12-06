@@ -1,10 +1,10 @@
 //! The random bits of [`Op::Dropout`](crate::Op::Dropout).
 //!
-//! A dropout mask is a pure function of the op's seed, the step number and
-//! the element index. It is computed with a counter-based generator, so no
-//! state is carried from one element or step to the next. The interpreter
-//! calls these functions, and the C and Metal backends emit the same
-//! integer arithmetic, so all of them drop the same elements.
+//! A dropout mask is a pure function of the op's seed, the run's seed, the
+//! step number and the element index. It is computed with a counter-based
+//! generator, so no state is carried from one element or step to the next.
+//! The interpreter calls these functions, and the C and Metal backends emit
+//! the same integer arithmetic, so all of them drop the same elements.
 
 /// Philox2x32 with 10 rounds (Salmon, Moraes, Dror and Shaw, "Parallel
 /// random numbers: as easy as 1, 2, 3", 2011).
@@ -20,11 +20,28 @@ pub fn philox2x32(counter: [u32; 2], key: u32) -> [u32; 2] {
     [x0, x1]
 }
 
+/// The name of the runtime scalar that holds the run's seed in a graph
+/// lowered from a program. No name in a program has a dot.
+pub const SEED: &str = "dropout.seed";
+
+/// The value of the run seed scalar for a run with `seed`: its low 24
+/// bits, which an `f32` holds exactly.
+pub fn run_seed(seed: u64) -> f32 {
+    (seed & 0xFF_FFFF) as f32
+}
+
+/// The Philox key of the dropout with `seed` in a run with the seed `run`.
+/// Two dropouts of one run have different keys, and so does one dropout in
+/// two runs.
+pub fn key(seed: u32, run: i32) -> u32 {
+    seed ^ (run as u32).wrapping_mul(0x85EB_CA6B)
+}
+
 /// 24 random bits for element `index` of the dropout with `seed` at step
-/// `step`: the top bits of Philox2x32 with the counter `(index, step)` and
-/// the key `seed`.
-pub fn bits(seed: u32, step: i32, index: u32) -> u32 {
-    philox2x32([index, step as u32], seed)[0] >> 8
+/// `step` of a run with the seed `run`: the top bits of Philox2x32 with
+/// the counter `(index, step)` and the key [`key`]`(seed, run)`.
+pub fn bits(seed: u32, run: i32, step: i32, index: u32) -> u32 {
+    philox2x32([index, step as u32], key(seed, run))[0] >> 8
 }
 
 /// The smallest value of [`bits`] that keeps an element when the drop
@@ -56,6 +73,20 @@ mod tests {
             philox2x32([0x243f_6a88, 0x85a3_08d3], 0x1319_8a2e),
             [0xdd7c_e038, 0xf62a_4c12]
         );
+    }
+
+    #[test]
+    fn keys_differ_by_seed_and_by_run() {
+        assert_eq!(key(7, 0), 7);
+        assert_eq!(bits(7, 0, 3, 5), philox2x32([5, 3], 7)[0] >> 8);
+        let keys: Vec<u32> = (0..4)
+            .flat_map(|run| (0..4).map(move |seed| key(seed, run)))
+            .collect();
+        for (i, a) in keys.iter().enumerate() {
+            assert!(!keys[..i].contains(a));
+        }
+        assert_eq!(run_seed(5), 5.0);
+        assert_eq!(run_seed((1 << 24) + 5), 5.0);
     }
 
     #[test]

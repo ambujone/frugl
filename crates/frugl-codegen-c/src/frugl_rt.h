@@ -82,10 +82,10 @@ static inline int32_t frugl_f2i(float x)
 
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
  * the top bits of Philox2x32 with 10 rounds, the counter (index, step) and
- * the key seed. */
-static inline int32_t frugl_random(uint32_t seed, int32_t step, uint32_t index)
+ * the key made of seed and the run's seed. */
+static inline int32_t frugl_random(uint32_t seed, int32_t run, int32_t step, uint32_t index)
 {
-    uint32_t x0 = index, x1 = (uint32_t)step, k = seed;
+    uint32_t x0 = index, x1 = (uint32_t)step, k = seed ^ (uint32_t)run * 0x85EBCA6Bu;
     int r;
     for (r = 0; r < 10; r++) {
         uint64_t m = (uint64_t)x0 * 0xD256D193u;
