@@ -33,7 +33,7 @@ pub use kv::Kv;
 pub use native::{COptions, Compiled, MapLarge, check_metal, default_cache};
 use sample::Feed;
 pub use sample::Sampling;
-pub use tokenizer::Tokenizer;
+pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::build_template_step;
 use frugl_front::{Eval, Module};
