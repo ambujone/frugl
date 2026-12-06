@@ -1,4 +1,4 @@
-use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_autodiff::{Optimizer, build_step, build_template_step_with};
 use frugl_codegen_c::{DriverScalar, GemmLib};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
@@ -283,7 +283,8 @@ fn run(args: &[String]) -> Result<(), String> {
             .step
             .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
         let step =
-            build_template_step(&m.graph, "loss", &s.graph).map_err(|e| format!("{path}: {e}"))?;
+            build_template_step_with(&m.graph, "loss", &s.graph, &frugl_train::step_options(&t))
+                .map_err(|e| format!("{path}: {e}"))?;
         Ok((step.graph, t, s))
     };
     match cmd {
@@ -363,7 +364,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 let s = m
                     .step
                     .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-                build_template_step(&m.graph, loss, &s.graph)
+                let o = m
+                    .train
+                    .as_ref()
+                    .map(frugl_train::step_options)
+                    .unwrap_or_default();
+                build_template_step_with(&m.graph, loss, &s.graph, &o)
             } else {
                 build_step(&load()?, loss, opt.unwrap_or_else(Optimizer::adamw))
             };
@@ -437,6 +443,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 .iter()
                 .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
             let scalars = [step, seed].into_iter().chain(values).collect();
+            if t.accumulate > 1 && args[2..].iter().any(|a| a == "--emit-main") {
+                return Err(format!(
+                    "{path}: --emit-main does not support `accumulate` yet: its driver runs \
+                     one batch for each step. Build without it and set the scalar `{}` \
+                     to the number of the batch, from 1 to {}",
+                    frugl_autodiff::MICRO,
+                    t.accumulate
+                ));
+            }
             build(path, &g, t.budget, &t.allow, scalars, &args[2..])
         }
         "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
@@ -1027,10 +1042,15 @@ fn train_with(
     let data = t.vocab.as_ref().map_or("token files".into(), |v| {
         format!("{} characters in the vocabulary", v.len())
     });
+    let batches = match t.accumulate {
+        1 => String::new(),
+        n => format!(", {n} batches for each step"),
+    };
     println!(
-        "{elems} params, {data}, {} training tokens, batch {b}x{bt}",
+        "{elems} params, {data}, {} training tokens, batch {b}x{bt}{batches}",
         t.sources[0].1.len()
     );
+    let step_tokens = t.accumulate * b * bt;
     let done = o.done();
     if done > 0 {
         println!("resuming after step {done}");
@@ -1117,7 +1137,7 @@ fn train_with(
     println!(
         "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
         wall.as_secs_f64(),
-        (steps as usize * b * bt) as f64 / secs
+        (steps as usize * step_tokens) as f64 / secs
     );
     let timed = times.get(warmup as usize..).unwrap_or_default();
     if warmup > 0 && !timed.is_empty() {
@@ -1126,7 +1146,7 @@ fn train_with(
             "after {warmup} warmup steps: {} steps in {secs:.3} s, {:.3} ms/step, {:.0} tokens/s",
             timed.len(),
             1000.0 * secs / timed.len() as f64,
-            (timed.len() * b * bt) as f64 / secs
+            (timed.len() * step_tokens) as f64 / secs
         );
     }
     if let Some(text) = sampled {

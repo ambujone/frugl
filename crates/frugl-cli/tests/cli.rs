@@ -475,6 +475,41 @@ fn train_runs_the_c_step_by_default() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// The driver of `--emit-main` runs one batch for each step, so `build`
+/// rejects it for a program that accumulates gradients, and builds the
+/// step without it.
+#[test]
+fn build_rejects_a_driver_for_accumulated_gradients() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-accumulate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = include_str!("../../../examples/tiny/tiny.frugl");
+    let path = dir.join("acc.frugl");
+    std::fs::write(
+        &path,
+        tiny.replacen("  steps", "  accumulate 4;\n  steps", 1),
+    )
+    .unwrap();
+    let (path, out_dir) = (path.to_str().unwrap(), dir.join("out"));
+    let out = frugl(&[
+        "build",
+        path,
+        "-o",
+        out_dir.to_str().unwrap(),
+        "--emit-main",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("--emit-main does not support `accumulate` yet"),
+        "{stderr}"
+    );
+    let out = frugl(&["build", path, "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let header = std::fs::read_to_string(out_dir.join("acc.h")).unwrap();
+    assert!(header.contains("#define ACC_NUM_SCALARS 3\n"), "{header}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl build` of a program emits its training step, planned within the
 /// train block's budget. With the portable GEMM the driver's losses are
 /// the f32 interpreter's, both on a fed batch and without a feed, where the
