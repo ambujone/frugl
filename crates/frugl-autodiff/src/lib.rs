@@ -15,16 +15,18 @@
 //! example `fwd/l0/mlp` becomes `bwd/l0/mlp`.
 
 mod emit;
+mod gather;
 mod optim;
 mod rules;
 mod split;
 mod sweep;
 mod template;
 
+pub use gather::{ACCUM, MICRO, StepOptions};
 pub use optim::{Optimizer, Step, build_step};
 pub use split::split_params;
 pub use sweep::{grad, vjp};
-pub use template::build_template_step;
+pub use template::{build_template_step, build_template_step_with};
 
 use frugl_ir::NodeId;
 use std::fmt;

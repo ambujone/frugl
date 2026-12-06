@@ -1,6 +1,7 @@
 //! Instantiation of a program's own optimizer step.
 
 use crate::emit::Emit;
+use crate::gather::{StepOptions, gather};
 use crate::optim::{differentiate, scalar, state, update_origin};
 use crate::{AdError, Step};
 use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
@@ -20,18 +21,37 @@ use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
 /// correction `1 - b1 ** t`, are computed once for all parameters and
 /// broadcast where an update reads them.
 pub fn build_template_step(fwd: &Graph, loss: &str, template: &Graph) -> Result<Step, AdError> {
+    build_template_step_with(fwd, loss, template, &StepOptions::default())
+}
+
+/// As [`build_template_step`], with the gradient that each update reads
+/// accumulated over batches and clipped as `o` says.
+///
+/// A step that accumulates runs once for each batch, with the runtime
+/// scalar [`MICRO`](crate::MICRO) counting the batches from 1. Every run
+/// adds its gradients to their sums. Only the last one changes the params
+/// and the optimizer state: on the others each update writes back the old
+/// value.
+pub fn build_template_step_with(
+    fwd: &Graph,
+    loss: &str,
+    template: &Graph,
+    o: &StepOptions,
+) -> Result<Step, AdError> {
     check(template)?;
-    let Step { mut graph, grads } = differentiate(fwd, loss)?;
+    let mut step = differentiate(fwd, loss)?;
+    let (ds, last) = gather(&mut step, o)?;
     let mut inst = Instance {
-        g: &mut graph,
+        g: &mut step.graph,
         t: template,
         uniform: uniform(template),
         shared: vec![None; template.nodes.len()],
+        last,
     };
-    for &(p, d) in &grads {
+    for (&(p, _), d) in step.grads.iter().zip(ds) {
         inst.param(p, d)?;
     }
-    Ok(Step { graph, grads })
+    Ok(step)
 }
 
 fn check(t: &Graph) -> Result<(), AdError> {
@@ -72,6 +92,9 @@ struct Instance<'a> {
     uniform: Vec<bool>,
     /// The step graph's node for each uniform template node, once built.
     shared: Vec<Option<NodeId>>,
+    /// The bool scalar that is true when the step applies its updates, for
+    /// a step that accumulates gradients.
+    last: Option<NodeId>,
 }
 
 /// The type of a template value of type `t` in the update of a parameter of
@@ -176,7 +199,7 @@ impl Instance<'_> {
             .iter()
             .map(|s| {
                 let sname = format!("{}.{name}", s.name);
-                state(self.g, &sname, &at(&ty, &s.ty), s.init.clone(), p)
+                state(self.g, &sname, &at(&ty, &s.ty), s.init.clone(), Some(p))
             })
             .collect::<Result<Vec<u32>, _>>()?;
         let mut vals: Vec<Option<NodeId>> = vec![None; t.nodes.len()];
@@ -215,6 +238,20 @@ impl Instance<'_> {
             let target = match u.target {
                 Persistent::Param(_) => Persistent::Param(p),
                 Persistent::State(s) => Persistent::State(states[s as usize]),
+            };
+            let v = match self.last {
+                Some(last) => {
+                    let origin = self.origin(u.value.index(), &scope);
+                    let old = match target {
+                        Persistent::Param(p) => Op::Param(p),
+                        Persistent::State(s) => Op::State(s),
+                    };
+                    let old = self.push(old, &[], None, origin.clone())?;
+                    let mut e = Emit { g: self.g, origin };
+                    let last = e.broadcast(last, &e.ty(v).with_dtype(DType::Bool));
+                    e.select(last, v, old)
+                }
+                None => v,
             };
             self.g.add_update(target, v);
         }
