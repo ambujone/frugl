@@ -57,15 +57,17 @@ projection gives `f32[8,16,96]`: q, k and v side by side.
 ```
 
 The front end checks the program and evaluates it with concrete shapes.
-Each call is monomorphised and inlined, and the `for` loop is unrolled, so
-the graph has no calls and no loops. `%30` is the layernorm output `h`.
+Each call to a generic function gets its own copy for the shapes it is
+called with (monomorphising) and is inlined, and the `for` loop is
+unrolled, so the graph has no calls and no loops. `%30` is the layernorm output `h`.
 `m.qkv_w[l]` becomes a slice and a reshape, `w.T` becomes the `tb` flag of
 the matmul instead of a permute, and `+ b` becomes an explicit `broadcast`,
 because elementwise ops in the IR never broadcast on their own. Every node
 keeps where it came from: a scope path, the layer and the byte span in
 the source (`1211..1218` is `x @ w.T`). Later stages use these to name
 kernels, report memory and group layers for recomputation. The whole
-forward graph has 252 nodes in SSA form, with static shapes.
+forward graph has 252 nodes in SSA form (each value is assigned once),
+with static shapes.
 
 Source: [lower.rs](../crates/frugl-front/src/lower.rs) does the lowering, [graph.rs](../crates/frugl-ir/src/graph.rs) documents every op,
 and [text.rs](../crates/frugl-ir/src/text.rs) defines the `.fgir` format.
@@ -178,8 +180,8 @@ touches it to the last. The planner packs the buffers into one arena,
 largest first, each into the smallest gap among the buffers whose
 intervals overlap its own. Buffers that are never live at the same time
 share memory, which takes the step from 3.99 MiB of temporary buffers to
-1.35 MiB. A verifier then checks the layout
-for overlap, alignment and bounds.
+1.35 MiB. A verifier then checks the layout for overlap, alignment and
+bounds.
 
 The buffer table at the top of the generated C shows this for our piece.
 The projection's output and its gradient start at the same offset, and
