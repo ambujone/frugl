@@ -109,6 +109,14 @@ report at `2GiB`, a search that takes over a minute. FLOPs are not time: on
 a 3.2M-param GPT, 17.5% more FLOPs made a step 40% slower (101 to 141 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 
+Training the `3.1GiB` row on the CPU of the M4, the whole frugl process
+peaks at 3.13 GiB. PyTorch 2.15 in eager mode peaks at 6.90 GiB, and at
+5.32 GiB with activation checkpointing in every layer. Without a budget
+frugl peaks at 8.91 GiB, more than PyTorch, because it keeps values that
+PyTorch's fused kernels do not. The
+[method and commands](docs/memory-planning.md#measured-against-pytorch)
+are in the planner's docs.
+
 ## Try it in 5 minutes
 
 Take the tarball for macOS arm64 or Linux x86_64 from the
