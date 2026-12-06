@@ -69,6 +69,10 @@ pub enum TypeKind {
     Tensor { dtype: DType, dims: Vec<Dim> },
     /// A model type such as `GPT2`.
     Named(Ident),
+    /// `int`: a compile-time integer, such as a layer index. Only function
+    /// parameters can have it, and the argument stays a number, so
+    /// `w[l]` is a slice rather than a gather.
+    Int,
 }
 
 #[derive(Clone, PartialEq, Debug)]

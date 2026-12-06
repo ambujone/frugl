@@ -148,6 +148,7 @@ fn stmt(out: &mut String, s: &Stmt, depth: usize) {
 pub(crate) fn ty(t: &TypeExpr) -> String {
     match &t.kind {
         TypeKind::Named(n) => n.name.clone(),
+        TypeKind::Int => "int".into(),
         TypeKind::Tensor { dtype, dims } if dims.is_empty() => dtype.name().into(),
         TypeKind::Tensor { dtype, dims } => {
             let d: Vec<String> = dims
