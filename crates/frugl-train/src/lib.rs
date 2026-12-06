@@ -24,11 +24,13 @@ pub mod safetensors;
 mod sample;
 mod tokenizer;
 
+use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Saved};
 pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
+pub use frugl_codegen_gpu::GemmKernel;
 pub use kv::Kv;
-pub use native::{COptions, Compiled, check_metal, default_cache};
+pub use native::{COptions, Compiled, MapLarge, check_metal, default_cache};
 use sample::Feed;
 pub use sample::Sampling;
 pub use tokenizer::Tokenizer;
@@ -197,11 +199,13 @@ pub struct RunOptions<'a> {
     /// Start from these params, optimizer state and step instead of the
     /// initial params. The batches continue where that run stopped, so in
     /// f32, training `n` steps and resuming for `m` trains the same as
-    /// `n + m`. Checkpoints hold f32, so an f64 run resumes rounded.
-    pub resume: Option<&'a Checkpoint>,
+    /// `n + m`. Checkpoints hold f32, so an f64 run resumes rounded. The
+    /// run takes the values, and their memory goes back as they are used.
+    pub resume: Option<Checkpoint>,
     /// Start from these params, as [`Trainer::load_from`] reads them, with
-    /// fresh optimizer state at step 0. Not used with `resume`.
-    pub from: Option<&'a [Saved]>,
+    /// fresh optimizer state at step 0. Not used with `resume`. The run
+    /// takes them as it does those of `resume`.
+    pub from: Option<Vec<Saved>>,
     /// Train on this batch at every step instead of on random windows.
     pub batch: Option<&'a Batch>,
     /// Generate text at every evaluation.
@@ -215,6 +219,12 @@ impl RunOptions<'_> {
             seed,
             ..RunOptions::default()
         }
+    }
+
+    /// The number of steps trained before the run: those of the checkpoint
+    /// it resumes.
+    pub fn done(&self) -> u64 {
+        self.resume.as_ref().map_or(0, |ck| ck.step)
     }
 }
 
@@ -433,26 +443,43 @@ impl Trainer {
     /// [`Trainer::start_env`], calling `log` after every step. Batches are
     /// `o.batch` or random windows of the training text, drawn from a
     /// generator seeded with `o.seed`.
-    pub fn run<F: Float>(&self, o: &RunOptions, log: impl FnMut(&Log)) -> Result<Run<F>, String> {
-        let mut env = self.start_env(o)?;
+    pub fn run<F: Float>(
+        &self,
+        mut o: RunOptions,
+        log: impl FnMut(&Log),
+    ) -> Result<Run<F>, String> {
+        let done = o.done();
+        let mut env = match self.take_start(&mut o)? {
+            Some(start) => self.start_env_of(start)?,
+            None => Env::new(&self.step, o.seed),
+        };
         self.set_values(&mut env, o.seed)?;
         let mut engine = Interp {
             t: self,
             env: &mut env,
         };
-        let (losses, times) = self.train(&mut engine, o, log)?;
+        let (losses, times) = self.train(&mut engine, &o, done, log)?;
         Ok(Run { losses, env, times })
     }
 
     /// The params and optimizer state a run with `o` starts from: those of
     /// the checkpoint it resumes, the params of `o.from` with fresh
     /// optimizer state, or values drawn from `o.seed`.
-    pub fn start_env<F: Float>(&self, o: &RunOptions) -> Result<Env<F>, String> {
-        match (o.resume, o.from) {
-            (Some(ck), _) => self.restore(ck),
-            (None, Some(params)) => self.env_from(params, None),
-            (None, None) => Ok(Env::new(&self.step, o.seed)),
+    pub fn start_env<F: Float>(&self, mut o: RunOptions) -> Result<Env<F>, String> {
+        match self.take_start(&mut o)? {
+            Some(start) => self.start_env_of(start),
+            None => Ok(Env::new(&self.step, o.seed)),
         }
+    }
+
+    /// Takes the params and optimizer state that a run with `o` starts
+    /// from, if `o` gives them.
+    fn take_start(&self, o: &mut RunOptions) -> Result<Option<Start>, String> {
+        Ok(match (o.resume.take(), o.from.take()) {
+            (Some(ck), _) => Some(self.resume_start(ck)?),
+            (None, Some(params)) => Some(Start::new(params, None, self.stored.len())),
+            (None, None) => None,
+        })
     }
 
     /// Binds the runtime scalars that keep one value for the whole run:
@@ -467,15 +494,15 @@ impl Trainer {
     }
 
     /// The training loop shared by every engine: the same windows, step
-    /// numbers and evaluations for a given seed.
+    /// numbers and evaluations for a given seed, after `done` steps.
     fn train(
         &self,
         engine: &mut impl Engine,
         o: &RunOptions,
+        done: u64,
         mut log: impl FnMut(&Log),
     ) -> Result<(Vec<f64>, Vec<Duration>), String> {
         self.need_data()?;
-        let done = o.resume.map_or(0, |ck| ck.step);
         let mut rng = self.windows(o.seed, done);
         let mut losses = Vec::new();
         let mut times = Vec::new();

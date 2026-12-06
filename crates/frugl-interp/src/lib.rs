@@ -112,19 +112,15 @@ impl<F: Float> Env<F> {
         g: &Graph,
         mut value: impl FnMut(Persistent, &TensorType, &Init) -> Result<Tensor<F>, E>,
     ) -> Result<Env<F>, E> {
-        let mut params = Vec::with_capacity(g.params.len());
-        for (i, p) in g.params.iter().enumerate() {
-            params.push(match &p.source {
-                ParamSource::Init(init) => Some(value(Persistent::Param(i as u32), &p.ty, init)?),
-                ParamSource::Slice { .. } => None,
-            });
+        let mut params: Vec<_> = g.params.iter().map(|_| None).collect();
+        let mut states = Vec::with_capacity(g.states.len());
+        for (p, ty, init) in persistents(g) {
+            let t = value(p, ty, init)?;
+            match p {
+                Persistent::Param(i) => params[i as usize] = Some(t),
+                Persistent::State(_) => states.push(t),
+            }
         }
-        let states = g
-            .states
-            .iter()
-            .enumerate()
-            .map(|(i, s)| value(Persistent::State(i as u32), &s.ty, &s.init))
-            .collect::<Result<_, _>>()?;
         Ok(Env {
             params,
             states,
@@ -201,6 +197,22 @@ fn write_param<F: Float>(g: &Graph, env: &mut Env<F>, target: Persistent, t: Ten
             }
         },
     }
+}
+
+/// The root params of `g` with an initializer, then its states, with the
+/// type and init of each: the tensors of an [`Env`], in order.
+pub fn persistents(g: &Graph) -> impl Iterator<Item = (Persistent, &TensorType, &Init)> {
+    let params = g
+        .params
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| match &p.source {
+            ParamSource::Init(init) => Some((Persistent::Param(i as u32), &p.ty, init)),
+            ParamSource::Slice { .. } => None,
+        });
+    let states =
+        (g.states.iter().enumerate()).map(|(i, s)| (Persistent::State(i as u32), &s.ty, &s.init));
+    params.chain(states)
 }
 
 /// Evaluates every node and returns the values indexed by node id. The

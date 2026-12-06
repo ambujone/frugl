@@ -43,7 +43,7 @@ fn steps_match_the_native_interpreter() {
     let t = Trainer::new(&m, &dir, None).unwrap();
     let mut logs = Vec::new();
     let run = t
-        .run::<f32>(&RunOptions::new(12, 3), |l| logs.push((l.loss, l.val)))
+        .run::<f32>(RunOptions::new(12, 3), |l| logs.push((l.loss, l.val)))
         .unwrap();
 
     let w = new(&src, &format!("{RHYMES}\0{VAL}"), 3);

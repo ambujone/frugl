@@ -89,7 +89,7 @@ fn write_llmc(path: &Path, version: i32, dims: [i32; 6], params: &[Saved]) {
 
 /// Params drawn from `seed`, named as the program names them.
 fn params(t: &Trainer, seed: u64) -> Vec<Saved> {
-    let env = t.start_env::<f32>(&RunOptions::new(0, seed)).unwrap();
+    let env = t.start_env::<f32>(RunOptions::new(0, seed)).unwrap();
     t.checkpoint(env, 0).unwrap().params
 }
 
@@ -170,10 +170,10 @@ fn bad_model_files_are_rejected() {
     let mut missing = p.clone();
     missing.remove(1);
     let o = RunOptions {
-        from: Some(&missing),
+        from: Some(missing.clone()),
         ..RunOptions::new(1, 0)
     };
-    let e = t.run::<f32>(&o, |_| {}).err().unwrap();
+    let e = t.run::<f32>(o.clone(), |_| {}).err().unwrap();
     assert_eq!(e, "the checkpoint has no param `wpe`");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -184,7 +184,7 @@ fn bad_model_files_are_rejected() {
 fn runs_start_from_loaded_params() {
     let dir = temp_dir("run");
     let t = trainer(&dir, false);
-    let trained = t.run::<f32>(&RunOptions::new(30, 5), |_| {}).unwrap();
+    let trained = t.run::<f32>(RunOptions::new(30, 5), |_| {}).unwrap();
     let ck = t.checkpoint(trained.env.clone(), 30).unwrap();
     let path = dir.join("ck.bin");
     ck.write(&path).unwrap();
@@ -194,17 +194,17 @@ fn runs_start_from_loaded_params() {
     let tokens = pattern(100);
     let fixed = batch(&tokens, 8, &[0, 9, 20, 41]);
     let o = RunOptions {
-        from: Some(&params),
+        from: Some(params.clone()),
         batch: Some(&fixed),
         ..RunOptions::new(10, 2)
     };
-    let env = t.start_env::<f32>(&o).unwrap();
+    let env = t.start_env::<f32>(o.clone()).unwrap();
     assert_eq!(env.params, trained.env.params);
     assert!(env.states.iter().all(|s| s.data.iter().all(|&v| v == 0.0)));
     let (loss, logits) = t.forward(&env, &fixed).unwrap();
     assert_eq!(logits.len(), 4 * 8 * 32);
 
-    let interp = t.run::<f32>(&o, |_| {}).unwrap();
+    let interp = t.run::<f32>(o.clone(), |_| {}).unwrap();
     assert_eq!(interp.losses[0], loss);
     // Every step on the same batch lowers its loss.
     let falls = interp.losses.windows(2).all(|w| w[1] < w[0]);
@@ -216,11 +216,11 @@ fn runs_start_from_loaded_params() {
     }
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     assert_eq!(t.forward_c(&c, &env, &fixed).unwrap(), (loss, logits));
-    let native = t.run_c(&c, &o, |_| {}).unwrap();
+    let native = t.run_c(&c, o.clone(), |_| {}).unwrap();
     assert_eq!(native.losses, interp.losses);
     assert_eq!(native.env.params, interp.env.params);
     assert_eq!(native.env.states, interp.env.states);

@@ -45,18 +45,18 @@ fn f32() -> Trainer {
 
 fn interp(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<f32>) {
     let mut logs = Vec::new();
-    let run = t.run::<f32>(o, |l| logs.push(l.clone())).unwrap();
+    let run = t.run::<f32>(o.clone(), |l| logs.push(l.clone())).unwrap();
     (logs, run)
 }
 
 fn native(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<f32>) {
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let mut logs = Vec::new();
-    let run = t.run_c(&c, o, |l| logs.push(l.clone())).unwrap();
+    let run = t.run_c(&c, o.clone(), |l| logs.push(l.clone())).unwrap();
     (logs, run)
 }
 
@@ -98,7 +98,7 @@ fn int8_checkpoints_resume_exactly() {
     assert_eq!(names(&ck), names(&plain));
 
     let resume = RunOptions {
-        resume: Some(&ck),
+        resume: Some(ck.clone()),
         ..RunOptions::new(10, 1)
     };
     let all = RunOptions::new(20, 1);
@@ -114,9 +114,9 @@ fn int8_checkpoints_resume_exactly() {
         assert_eq!(c.1.env.states, b.1.env.states);
     }
 
-    base.restore::<f32>(&ck).unwrap();
+    base.restore::<f32>(ck).unwrap();
     let from_f32 = RunOptions {
-        resume: Some(&plain),
+        resume: Some(plain.clone()),
         ..RunOptions::new(1, 1)
     };
     interp(&t, &from_f32);

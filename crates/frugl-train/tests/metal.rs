@@ -55,7 +55,7 @@ fn small() -> Trainer {
 
 fn interp<F: Float>(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<F>) {
     let mut logs = Vec::new();
-    let run = t.run::<F>(o, |l| logs.push(l.clone())).unwrap();
+    let run = t.run::<F>(o.clone(), |l| logs.push(l.clone())).unwrap();
     (logs, run)
 }
 
@@ -65,7 +65,7 @@ fn interp<F: Float>(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<F>) {
 fn native(t: &Trainer, o: &RunOptions, metal: bool) -> (Vec<Log>, Run<f32>) {
     let opts = COptions {
         portable_gemm: !metal,
-        cache: None,
+        ..COptions::default()
     };
     let c = if metal {
         t.build_metal(&opts)
@@ -73,7 +73,9 @@ fn native(t: &Trainer, o: &RunOptions, metal: bool) -> (Vec<Log>, Run<f32>) {
         t.build_c(&opts)
     };
     let mut logs = Vec::new();
-    let run = t.run_c(&c.unwrap(), o, |l| logs.push(l.clone())).unwrap();
+    let run = t
+        .run_c(&c.unwrap(), o.clone(), |l| logs.push(l.clone()))
+        .unwrap();
     (logs, run)
 }
 
@@ -155,7 +157,7 @@ fn resuming_continues_the_run_exactly() {
     let first = metal(&t, &RunOptions::new(30, 4));
     let ck = t.checkpoint(first.1.env, 30).unwrap();
     let o = RunOptions {
-        resume: Some(&ck),
+        resume: Some(ck.clone()),
         ..RunOptions::new(20, 4)
     };
     let rest = metal(&t, &o);
@@ -184,7 +186,7 @@ fn steps_run_on_the_target_they_were_fitted_for() {
     let f = t.fit_for(Some(smallest(&t, gpu)), gpu).unwrap();
     let opts = COptions {
         portable_gemm: false,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_metal(&opts).unwrap();
     // The arena holds a 64-byte header before the planned memory.
@@ -256,7 +258,7 @@ fn lower_precision_steps_are_close_to_c() {
             let first = metal(&t, &RunOptions::new(10, 1));
             let ck = t.checkpoint(first.1.env, 10).unwrap();
             let resume = RunOptions {
-                resume: Some(&ck),
+                resume: Some(ck.clone()),
                 ..RunOptions::new(10, 1)
             };
             let rest = metal(&t, &resume);

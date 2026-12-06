@@ -79,6 +79,12 @@ options for train:
                                one. $FRUGL_BLAS picks the library: auto
                                (default), portable, accelerate or a name
                                to link, such as openblas
+  --gemm tiled|mps             with --backend metal, run the GPU's GEMMs
+                               with frugl's tiled kernel (default) or with
+                               Metal Performance Shaders (MPS). MPS adds
+                               the products in its own order, so its losses
+                               are close to the tiled kernel's but not the
+                               same bits
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)
@@ -118,7 +124,8 @@ options for sample:
   --backend c|interp|metal     run the forward model in C (default), in
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
-  --portable-gemm, --threads N as for train
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for train
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
@@ -141,6 +148,11 @@ commands:
   lower, print, grad, run, export
 Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
+
+/// Training frees the params it starts from once they are in the step's
+/// arena, and this gives their memory back to the system.
+#[global_allocator]
+static ALLOC: frugl_train::MapLarge = frugl_train::MapLarge;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -572,6 +584,8 @@ struct Common<'a> {
     /// `None` until `--backend` or [`Common::pick_backend`] chooses.
     backend: Option<Backend>,
     portable: bool,
+    /// `--gemm`, the kernel of the Metal step's GEMMs.
+    gemm: Option<frugl_train::GemmKernel>,
     threads: Option<u64>,
     load: Option<&'a Path>,
     prompt: Option<&'a str>,
@@ -586,6 +600,7 @@ impl<'a> Common<'a> {
             data: None,
             backend: None,
             portable: false,
+            gemm: None,
             threads: None,
             load: None,
             prompt: None,
@@ -622,6 +637,13 @@ impl<'a> Common<'a> {
                 }
             }
             "--portable-gemm" => self.portable = true,
+            "--gemm" => {
+                self.gemm = match rest.next().map(String::as_str) {
+                    Some("tiled") => Some(frugl_train::GemmKernel::Tiled),
+                    Some("mps") => Some(frugl_train::GemmKernel::Mps),
+                    _ => return Err("--gemm needs tiled or mps".into()),
+                }
+            }
             "--threads" => match num("--threads", rest.next())? {
                 0 => return Err("--threads needs at least 1".into()),
                 n => self.threads = Some(n),
@@ -659,6 +681,14 @@ impl<'a> Common<'a> {
         if self.portable && self.backend == Some(Backend::Interp) {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
+        if self.gemm.is_some() {
+            if self.backend != Some(Backend::Metal) {
+                return Err("--gemm needs --backend metal".into());
+            }
+            if self.portable {
+                return Err("--gemm and --portable-gemm both pick the GPU's GEMM, use one".into());
+            }
+        }
         if self.backend == Some(Backend::Metal) {
             frugl_train::check_metal().map_err(|e| format!("--backend metal: {e}"))?;
         }
@@ -691,6 +721,7 @@ impl<'a> Common<'a> {
     fn c_options(&self) -> frugl_train::COptions {
         frugl_train::COptions {
             portable_gemm: self.portable,
+            gpu_gemm: self.gemm.unwrap_or_default(),
             cache: frugl_train::default_cache(),
         }
     }
@@ -907,6 +938,8 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         t.check_sampling(&s)?;
     }
     let resume = o.checkpoint()?;
+    // The run takes the params it starts from, so their memory goes back
+    // once they are in the step.
     let from = match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
         Some(file) if resume.is_none() => {
             let file = program_dir(path).join(file);
@@ -926,12 +959,12 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let run = frugl_train::RunOptions {
         steps,
         seed: o.seed,
-        resume: resume.as_ref(),
-        from: from.as_deref(),
+        resume,
+        from,
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
-    let ck = train_with(&t, &engine, &run, warmup, &s, save.is_some())?;
+    let ck = train_with(&t, &engine, run, warmup, &s, save.is_some())?;
     if let (Some(path), Some(ck)) = (save, ck) {
         ck.write(path)?;
         println!("saved step {} to {}", ck.step, path.display());
@@ -952,7 +985,7 @@ enum Engine<'a> {
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
-    o: &frugl_train::RunOptions,
+    o: frugl_train::RunOptions,
     warmup: u64,
     s: &frugl_train::Sampling,
     save: bool,
@@ -966,7 +999,7 @@ fn train_with(
         "{elems} params, {data}, {} training tokens, batch {b}x{bt}",
         t.sources[0].1.len()
     );
-    let done = o.resume.map_or(0, |ck| ck.step);
+    let done = o.done();
     if done > 0 {
         println!("resuming after step {done}");
     }
@@ -980,10 +1013,15 @@ fn train_with(
             } else {
                 "C"
             };
+            // Evaluation and sampling run in the step's arena, and may need
+            // more memory than the step.
+            let mut arena = frugl_plan::fmt_bytes(c.step_arena_bytes);
+            if c.arena_bytes > c.step_arena_bytes {
+                arena += &format!(", {} with evaluation", frugl_plan::fmt_bytes(c.arena_bytes));
+            }
             println!(
-                "{what} step {how} in {:.2} s, arena {}, GEMM: {}",
+                "{what} step {how} in {:.2} s, arena {arena}, GEMM: {}",
                 start.elapsed().as_secs_f64(),
-                frugl_plan::fmt_bytes(c.step_arena_bytes),
                 c.gemm.describe()
             );
             if c.gemm == GemmLib::Portable && !o.portable && !cfg!(target_os = "macos") {
@@ -1091,10 +1129,10 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     let params = t.load_from(load)?;
     let start = frugl_train::RunOptions {
-        from: Some(&params),
+        from: Some(params),
         ..Default::default()
     };
-    let env = t.start_env::<f32>(&start)?;
+    let env = t.start_env::<f32>(start)?;
     let text = if o.backend != Some(Backend::Interp) {
         t.sample_c(&o.build(&t)?, &env, &s)?
     } else {

@@ -55,7 +55,7 @@ fn same<F: Float>(a: &(Vec<Log>, Run<F>), b: &(Vec<Log>, Run<F>)) {
 fn interp<F: Float>(t: &Trainer, steps: u64) -> (Vec<Log>, Run<F>) {
     let mut logs = Vec::new();
     let run = t
-        .run::<F>(&RunOptions::new(steps, 1), |l| logs.push(l.clone()))
+        .run::<F>(RunOptions::new(steps, 1), |l| logs.push(l.clone()))
         .unwrap();
     (logs, run)
 }
@@ -63,12 +63,12 @@ fn interp<F: Float>(t: &Trainer, steps: u64) -> (Vec<Log>, Run<F>) {
 fn native(t: &Trainer, steps: u64, portable_gemm: bool) -> (Vec<Log>, Run<f32>) {
     let opts = COptions {
         portable_gemm,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let mut logs = Vec::new();
     let run = t
-        .run_c(&c, &RunOptions::new(steps, 1), |l| logs.push(l.clone()))
+        .run_c(&c, RunOptions::new(steps, 1), |l| logs.push(l.clone()))
         .unwrap();
     (logs, run)
 }

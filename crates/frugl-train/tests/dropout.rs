@@ -63,7 +63,7 @@ fn trainer(dropout: bool, edits: &[(&str, &str)]) -> Trainer {
 
 fn logs<F: Float>(t: &Trainer, o: &RunOptions) -> Vec<Log> {
     let mut logs = Vec::new();
-    t.run::<F>(o, |l| logs.push(l.clone())).unwrap();
+    t.run::<F>(o.clone(), |l| logs.push(l.clone())).unwrap();
     logs
 }
 
@@ -74,7 +74,7 @@ fn bits<F: Float>(v: &[F]) -> Vec<u64> {
 fn portable() -> COptions {
     COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     }
 }
 
@@ -102,10 +102,7 @@ fn sampling(temperature: f64) -> Sampling {
 #[test]
 fn the_forward_model_has_no_dropout() {
     let (plain, drop) = (trainer(false, &[]), trainer(true, &[]));
-    let env = drop
-        .run::<f32>(&RunOptions::new(30, 0), |_| {})
-        .unwrap()
-        .env;
+    let env = drop.run::<f32>(RunOptions::new(30, 0), |_| {}).unwrap().env;
     let (loss, logits) = drop.forward(&env, &batch()).unwrap();
     let (want_loss, want) = plain.forward(&env, &batch()).unwrap();
     assert_eq!(loss.to_bits(), want_loss.to_bits());
@@ -145,7 +142,8 @@ fn evaluation_runs_without_dropout() {
     }
     let c = drop.build_c(&portable()).unwrap();
     let mut native = Vec::new();
-    drop.run_c(&c, &o, |l| native.push(l.clone())).unwrap();
+    drop.run_c(&c, o.clone(), |l| native.push(l.clone()))
+        .unwrap();
     assert_eq!(native, got);
 }
 
@@ -161,9 +159,9 @@ fn c_step_with_dropout_matches_the_interpreter_exactly() {
     let t = trainer(true, &[]);
     let o = RunOptions::new(50, 2);
     let (mut want, mut got) = (Vec::new(), Vec::new());
-    let interp = t.run::<f32>(&o, |l| want.push(l.clone())).unwrap();
+    let interp = t.run::<f32>(o.clone(), |l| want.push(l.clone())).unwrap();
     let c = t.build_c(&portable()).unwrap();
-    let native = t.run_c(&c, &o, |l| got.push(l.clone())).unwrap();
+    let native = t.run_c(&c, o.clone(), |l| got.push(l.clone())).unwrap();
     assert_eq!(got, want);
     assert!(got.iter().any(|l| l.val.is_some()));
     assert_eq!(native.env.params, interp.env.params);
@@ -184,12 +182,12 @@ fn c_step_with_dropout_matches_the_interpreter_exactly() {
     let b = batch();
     for seed in [1, 2] {
         let o = RunOptions {
-            resume: Some(&ck),
+            resume: Some(ck.clone()),
             batch: Some(&b),
             ..RunOptions::new(3, seed)
         };
-        let want = t.run::<f32>(&o, |_| {}).unwrap().losses;
-        assert_eq!(t.run_c(&c, &o, |_| {}).unwrap().losses, want);
+        let want = t.run::<f32>(o.clone(), |_| {}).unwrap().losses;
+        assert_eq!(t.run_c(&c, o.clone(), |_| {}).unwrap().losses, want);
     }
 }
 
@@ -199,14 +197,14 @@ fn c_step_with_dropout_matches_the_interpreter_exactly() {
 fn the_seed_changes_the_masks() {
     let b = batch();
     let losses = |t: &Trainer, seed| {
-        let start = t.run::<f32>(&RunOptions::new(0, 0), |_| {}).unwrap();
+        let start = t.run::<f32>(RunOptions::new(0, 0), |_| {}).unwrap();
         let ck = t.checkpoint(start.env, 0).unwrap();
         let o = RunOptions {
-            resume: Some(&ck),
+            resume: Some(ck.clone()),
             batch: Some(&b),
             ..RunOptions::new(3, seed)
         };
-        t.run::<f32>(&o, |_| {}).unwrap().losses
+        t.run::<f32>(o.clone(), |_| {}).unwrap().losses
     };
     let (plain, drop) = (trainer(false, &[]), trainer(true, &[]));
     assert_eq!(losses(&plain, 1), losses(&plain, 2));
@@ -225,7 +223,7 @@ fn loss_falls_with_dropout() {
     let t = trainer(true, &[]);
     let mut vals = Vec::new();
     let run = t
-        .run::<f64>(&RunOptions::new(200, 0), |l| vals.extend(l.val))
+        .run::<f64>(RunOptions::new(200, 0), |l| vals.extend(l.val))
         .unwrap();
     let uniform = 30f64.ln();
     let last = run.losses[180..].iter().sum::<f64>() / 20.0;

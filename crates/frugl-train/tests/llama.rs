@@ -49,7 +49,7 @@ fn loss_falls_well_below_a_uniform_guess() {
     let t = small();
     let mut vals = Vec::new();
     let run = t
-        .run::<f64>(&RunOptions::new(200, 0), |l| {
+        .run::<f64>(RunOptions::new(200, 0), |l| {
             vals.extend(l.val.map(|v| (l.step, v)))
         })
         .unwrap();
@@ -75,15 +75,15 @@ fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
     let steps = 50;
     let (mut want, mut got) = (Vec::new(), Vec::new());
     let interp = t
-        .run::<f32>(&RunOptions::new(steps, 2), |l| want.push(l.clone()))
+        .run::<f32>(RunOptions::new(steps, 2), |l| want.push(l.clone()))
         .unwrap();
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let native = t
-        .run_c(&c, &RunOptions::new(steps, 2), |l| got.push(l.clone()))
+        .run_c(&c, RunOptions::new(steps, 2), |l| got.push(l.clone()))
         .unwrap();
     assert_eq!(got, want);
     assert!(got.iter().any(|l| l.val.is_some()));

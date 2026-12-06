@@ -41,7 +41,9 @@ with `--backend interp` and, on Apple silicon, the GPU with
   generated C step loaded as a shared library. It reads a train
   block's `.txt` data as one token per character and its `.bin` data as
   GPT-2 tokens in llm.c's format, draws random windows from a seed and
-  evaluates on the source the `eval` clause names. It starts from the
+  evaluates on the source the `eval` clause names. Evaluation and
+  sampling with the generated C step run in the step's arena, on its
+  params, so they add no copy of them. It starts from the
   params of a `model ... from` file, a frugl checkpoint or an llm.c GPT-2
   model file. It saves and resumes checkpoints, and generates text with a
   temperature and a seed in either backend: from a prompt for models

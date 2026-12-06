@@ -32,11 +32,11 @@ fn c_step_with_a_cblas_library_is_close_to_the_portable_gemm() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let t = Trainer::new(&m, &dir, None).unwrap();
     let o = RunOptions::new(30, 3);
-    let want = t.run::<f32>(&o, |_| {}).unwrap().losses;
+    let want = t.run::<f32>(o.clone(), |_| {}).unwrap().losses;
     let losses = |portable_gemm: bool| {
         let opts = COptions {
             portable_gemm,
-            cache: None,
+            ..COptions::default()
         };
         let c = t.build_c(&opts).unwrap();
         let gemm = if portable_gemm {
@@ -45,7 +45,7 @@ fn c_step_with_a_cblas_library_is_close_to_the_portable_gemm() {
             lib.clone()
         };
         assert_eq!(c.gemm, gemm);
-        t.run_c(&c, &o, |_| {}).unwrap().losses
+        t.run_c(&c, o.clone(), |_| {}).unwrap().losses
     };
     assert_eq!(losses(true), want);
     let got = losses(false);
