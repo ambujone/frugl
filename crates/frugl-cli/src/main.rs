@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "\
 usage:
   frugl help, frugl --help     print this help
-  frugl --version              print the version
+  frugl version, frugl --version
+                               print the version
   frugl check FILE             check a .frugl program or a .fgir graph,
                                print a summary
   frugl lower FILE.frugl [--step]
@@ -124,8 +125,25 @@ options for export:
   --data FILE                  as for train
 ";
 
+/// What plain `frugl` prints.
+const SHORT_USAGE: &str = "\
+usage: frugl COMMAND FILE [options]
+commands:
+  check    check a .frugl program or a .fgir graph
+  train    train a program and print a sample
+  sample   generate text with a trained checkpoint
+  plan     plan the memory of a training step
+  build    compile a training step to C
+  lower, print, grad, run, export
+Run `frugl help` for all options, or `frugl help COMMAND` for one command
+";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprint!("{SHORT_USAGE}");
+        return ExitCode::FAILURE;
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
@@ -136,12 +154,21 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    match args.iter().take(2).map(String::as_str).collect::<Vec<_>>()[..] {
-        ["help" | "--help" | "-h", ..] | [_, "--help" | "-h"] => {
+    let help = |a: &String| a == "--help" || a == "-h";
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["help", c] if COMMANDS.contains(&c) => {
+            print!("{}", command_usage(c));
+            return Ok(());
+        }
+        ["help" | "--help" | "-h", ..] => {
             print!("{USAGE}");
             return Ok(());
         }
-        ["--version" | "-V", ..] => {
+        [c, ..] if COMMANDS.contains(&c) && args[1..].iter().any(help) => {
+            print!("{}", command_usage(c));
+            return Ok(());
+        }
+        ["--version" | "-V" | "version", ..] => {
             println!("frugl {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
@@ -159,12 +186,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
-        [c] => return Err(format!("`{c}` needs a file, see `frugl --help`")),
-        [] => {
-            eprint!("{USAGE}");
-            return Err("missing command or file".into());
-        }
+        _ => return Err(format!("`{}` needs a file, see `frugl --help`", args[0])),
     };
+    std::fs::metadata(path).map_err(|e| file_error(Path::new(path), &e))?;
     let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
     let compile_source = || -> Result<(String, Module), String> {
         let src = source()?;
@@ -181,10 +205,23 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     };
     let compile = || compile_source().map(|(_, m)| m);
+    // A program to train, sample or export, which needs a train block.
+    let program = || -> Result<(String, Module), String> {
+        let (src, m) = compile_source()?;
+        match m.train {
+            Some(_) => Ok((src, m)),
+            None => Err(format!("`{path}` has no train block")),
+        }
+    };
     let frugl = path.ends_with(".frugl");
     let load = || -> Result<Graph, String> {
         if frugl {
             return Ok(compile()?.graph);
+        }
+        if !path.ends_with(".fgir") {
+            return Err(format!(
+                "`{cmd}` needs a .frugl program or a .fgir graph, got `{path}`"
+            ));
         }
         text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
     };
@@ -265,7 +302,7 @@ fn run(args: &[String]) -> Result<(), String> {
                             _ => return Err("--opt needs sgd or adamw".into()),
                         }
                     }
-                    _ => return Err(format!("unknown option `{a}`")),
+                    _ => return Err(unknown_option("grad", a)),
                 }
             }
             let step = if frugl {
@@ -305,7 +342,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     "--set" => opts
                         .sets
                         .push(parse_set(rest.next().ok_or("--set needs NAME=VALUES")?)?),
-                    _ => return Err(format!("unknown option `{a}`")),
+                    _ => return Err(unknown_option("run", a)),
                 }
             }
             if opts.f32 {
@@ -320,7 +357,7 @@ fn run(args: &[String]) -> Result<(), String> {
             while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--budget" => budget = Some(parse_budget(rest.next())?),
-                    _ => return Err(format!("unknown option `{a}`")),
+                    _ => return Err(unknown_option("plan", a)),
                 }
             }
             let (g, own, allow) = if frugl {
@@ -369,7 +406,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
         "train" | "sample" | "export" if frugl => {
-            let (src, m) = compile_source()?;
+            let (src, m) = program()?;
             let run = match cmd {
                 "train" => train,
                 "sample" => sample,
@@ -382,9 +419,62 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 11] = [
-    "help", "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
+const COMMANDS: [&str; 12] = [
+    "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
+    "sample", "export",
 ];
+
+/// The lines of [`USAGE`] about `cmd`: its own lines and its options.
+fn usage_lines(cmd: &str) -> Vec<&'static str> {
+    let options = format!("options for {cmd}:");
+    let own = |line: &str| {
+        let rest = line
+            .strip_prefix("  frugl ")
+            .and_then(|l| l.strip_prefix(cmd));
+        rest.is_some_and(|r| r.starts_with([' ', ',']))
+    };
+    let mut inside = false;
+    USAGE
+        .lines()
+        .filter(|line| {
+            // Each entry starts with `  frugl` and each list of options
+            // with an unindented line. Longer indents continue them.
+            if line.starts_with("  frugl ") || !line.starts_with(' ') {
+                inside = own(line) || *line == options;
+            }
+            inside
+        })
+        .collect()
+}
+
+/// The usage of `cmd` alone, for `frugl help CMD` and `frugl CMD --help`.
+fn command_usage(cmd: &str) -> String {
+    let mut s = String::from("usage:\n");
+    for line in usage_lines(cmd) {
+        s.push_str(line);
+        s.push('\n');
+    }
+    s
+}
+
+/// The error for option `a`, which `cmd` does not take, with the closest
+/// option that the usage of `cmd` names.
+fn unknown_option(cmd: &str, a: &str) -> String {
+    let name = |o: &str| o.trim_start_matches('-').to_string();
+    let a_name = name(a);
+    let near = usage_lines(cmd)
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .map(|w| w.trim_matches(|c| matches!(c, '[' | ']' | '(' | ')' | ',' | '.')))
+        .filter(|w| w.len() > 1 && w.starts_with('-'))
+        .min_by_key(|o| edit_distance(&a_name, &name(o)))
+        .filter(|o| edit_distance(&a_name, &name(o)) <= (a_name.len() / 2).min(2));
+    let hint = match near {
+        Some(o) => format!("did you mean `{o}`? "),
+        None => String::new(),
+    };
+    format!("unknown option `{a}`\n{hint}Run `frugl help {cmd}` for its options")
+}
 
 /// `path` and what went wrong reading or writing it.
 fn file_error(path: &Path, e: &std::io::Error) -> String {
@@ -438,7 +528,7 @@ fn build(
             "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
             "--emit-main" => opts.emit_main = true,
             "--no-reuse" => no_reuse = true,
-            _ => return Err(format!("unknown option `{a}`")),
+            _ => return Err(unknown_option("build", a)),
         }
     }
     let out = out.ok_or("build needs -o DIR")?;
@@ -763,7 +853,10 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             continue;
         }
         match a.as_str() {
-            "--steps" => steps = Some(num("--steps", rest.next())?),
+            "--steps" => match num("--steps", rest.next())? {
+                0 => return Err("--steps must be a positive integer".into()),
+                n => steps = Some(n),
+            },
             "--warmup" => warmup = num("--warmup", rest.next())?,
             "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
@@ -771,7 +864,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
-            _ => return Err(format!("unknown option `{a}`")),
+            _ => return Err(unknown_option("train", a)),
         }
     }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
@@ -964,7 +1057,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         }
         match a.as_str() {
             "--tokens" => tokens = num("--tokens", rest.next())? as usize,
-            _ => return Err(format!("unknown option `{a}`")),
+            _ => return Err(unknown_option("sample", a)),
         }
     }
     let load = o.load.ok_or("sample needs --load FILE")?;
@@ -1003,7 +1096,7 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             }
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
-            _ => return Err(format!("unknown option `{a}`")),
+            _ => return Err(unknown_option("export", a)),
         }
     }
     let load = o.load.ok_or("export needs --load FILE")?;
