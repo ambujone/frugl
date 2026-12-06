@@ -346,8 +346,8 @@ transient buffers from offset 324160. `A_ + 1405504` is `h`, and
 became an offset. The GEMM folds the 8x16 batch into 128 rows, because
 every row uses the same weight, and the second argument, `1`, is the `tb`
 flag. `frugl_sgemm` in [frugl_rt.h](../crates/frugl-codegen-c/src/frugl_rt.h)
-calls Accelerate's `cblas_sgemm` on macOS and a portable blocked GEMM
-elsewhere. In k13 the bias broadcast is `b5[i2]`, an access with stride 0
+calls Accelerate's `cblas_sgemm` on macOS, OpenBLAS's on Linux when it is
+installed, and otherwise a portable blocked GEMM. In k13 the bias broadcast is `b5[i2]`, an access with stride 0
 on the outer loops. The add writes over the GEMM's output, which dies in
 it, so `b88` and `b89` are the same memory and the emitter leaves out
 `restrict` for them.

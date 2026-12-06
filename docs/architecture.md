@@ -50,8 +50,9 @@ with `--backend interp` and, on Apple silicon, the GPU with
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena (a single block of memory that holds
-  every buffer) and uses Accelerate's `cblas_sgemm` on macOS or a portable
-  GEMM (general matrix multiply) elsewhere. The portable GEMM splits large
+  every buffer) and uses Accelerate's `cblas_sgemm` on macOS, that of
+  OpenBLAS on Linux when it is installed, or a portable GEMM (general
+  matrix multiply) otherwise. The portable GEMM splits large
   products over the thread pool by tiles of the output, so its results do
   not depend on the thread count. With it the C backend matches the
   interpreter bit for bit on every test graph.
