@@ -325,7 +325,7 @@ impl Trainer {
             }
             if v.len() > classes {
                 return Err(format!(
-                    "the data has {} distinct characters, but the loss has {classes} classes",
+                    "the data has {0} distinct characters, but the loss has {classes} classes, set V to at least {0}",
                     v.len()
                 ));
             }
