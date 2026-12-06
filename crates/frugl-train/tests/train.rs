@@ -281,7 +281,7 @@ fn temp_file(name: &str) -> std::path::PathBuf {
 fn checkpoints_round_trip() {
     let t = small();
     let run = t.run::<f32>(&RunOptions::new(20, 1), |_| {}).unwrap();
-    let ck = t.checkpoint(&run.env, 20).unwrap();
+    let ck = t.checkpoint(run.env.clone(), 20).unwrap();
     assert_eq!(ck.params.len(), 16);
     assert_eq!(ck.states.len(), t.step.states.len());
     let path = temp_file("ck");
@@ -298,7 +298,7 @@ fn checkpoints_round_trip() {
 fn bad_checkpoints_are_rejected() {
     let t = small();
     let run = t.run::<f32>(&RunOptions::new(1, 0), |_| {}).unwrap();
-    let ck = t.checkpoint(&run.env, 1).unwrap();
+    let ck = t.checkpoint(run.env, 1).unwrap();
 
     let path = temp_file("bad");
     ck.write(&path).unwrap();
@@ -335,7 +335,7 @@ fn resuming_from_a_checkpoint_continues_the_run() {
     let t = small();
     let whole = t.run::<f32>(&RunOptions::new(50, 4), |_| {}).unwrap();
     let first = t.run::<f32>(&RunOptions::new(30, 4), |_| {}).unwrap();
-    let ck = t.checkpoint(&first.env, 30).unwrap();
+    let ck = t.checkpoint(first.env, 30).unwrap();
     let o = RunOptions {
         resume: Some(&ck),
         ..RunOptions::new(20, 4)

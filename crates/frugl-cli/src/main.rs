@@ -1009,19 +1009,19 @@ fn train_with(
             let run = t.run_c(c, o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample_c(c, &run.env, s)).transpose()?;
-            (run.times, wall, t.checkpoint(&run.env, last)?, text)
+            (run.times, wall, t.checkpoint(run.env, last)?, text)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, t.checkpoint(&run.env, last)?, text)
+            (run.times, wall, t.checkpoint(run.env, last)?, text)
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, t.checkpoint(&run.env, last)?, text)
+            (run.times, wall, t.checkpoint(run.env, last)?, text)
         }
     };
     let secs = times.iter().sum::<Duration>().as_secs_f64();

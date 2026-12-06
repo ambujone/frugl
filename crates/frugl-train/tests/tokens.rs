@@ -97,7 +97,7 @@ fn trains_and_evaluates_on_token_files() {
     assert_eq!(vals.len(), 2);
     assert!(vals[1] < uniform - 1.0, "val loss {}", vals[1]);
 
-    let ck = t.checkpoint(&run.env, 100).unwrap();
+    let ck = t.checkpoint(run.env.clone(), 100).unwrap();
     let path = dir.join("ck.bin");
     ck.write(&path).unwrap();
     let back = Checkpoint::read(&path).unwrap();
