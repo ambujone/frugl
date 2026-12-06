@@ -13,9 +13,10 @@ op that reads them and updates params and optimizer state in place. The
 planner reuses memory, recomputes activations and, where a program allows
 it, stores activations in bf16 or f16 and optimizer state in int8 to fit
 a budget. `frugl train` runs the generated C by default, the interpreter
-with `--backend interp` and, on Apple silicon, the GPU with
-`--backend metal`. Metal runs every example. It is faster than the C
-backend on the 3.2M-param GPT and GPT-2 124M and slower on the tiny model.
+with `--backend interp`, on Apple silicon the GPU with
+`--backend metal`, and an NVIDIA GPU with `--backend cuda`. Metal runs
+every example. It is faster than the C backend on the 3.2M-param GPT and
+GPT-2 124M and slower on the tiny model.
 
 ## The crates
 
@@ -65,6 +66,11 @@ backend on the 3.2M-param GPT and GPT-2 124M and slower on the tiny model.
 - `frugl-codegen-gpu`: the Metal backend for Apple silicon. It runs the
   kernels the GPU supports with Metal and the others with the C backend,
   on the same arena, so a model has the C backend's API and layout.
+- `frugl-codegen-cuda`: the CUDA backend for NVIDIA GPUs. It emits one
+  `.cu` file per model, which `nvcc` compiles. Every kernel runs on the
+  GPU, on a copy of the arena in device memory, and a GEMM is a cuBLAS
+  call. The same file also compiles as C that runs the kernels on the
+  CPU, which is how the tests run without a GPU.
 - `frugl-plan`: a memory planner for the generated step. It packs buffers
   that are never live at the same time into the same memory, runs each
   optimizer update as soon as its gradient is complete and lets elementwise
@@ -97,7 +103,9 @@ backend on the 3.2M-param GPT and GPT-2 124M and slower on the tiny model.
   check (see [Checked against llm.c](llmc-check.md)).
 - CI runs the tests on macOS and Linux. On macOS that includes the Metal
   tests: the tiny model and the 3.2M-param GPT train on the GPU with losses
-  close to the interpreter's and the C step's.
+  close to the interpreter's and the C step's. The CUDA tests run on both
+  with the step compiled as C. `scripts/kaggle-cuda.sh` runs them with
+  `nvcc` on a Kaggle GPU. That is done by hand, not in CI.
 
 ## Built so far
 
@@ -115,5 +123,7 @@ The roadmap items that are done, in order:
    recomputation and lower-precision storage under a byte budget.
 7. A Metal GPU backend for Apple silicon that runs every example,
    GPT-2 124M included.
+8. A CUDA backend for NVIDIA GPUs, checked on a Tesla T4 with the tiny
+   model, the 3.2M-param GPT and a GPT-2 124M step.
 
 The [README](../README.md#docs-and-roadmap) lists what is next.

@@ -50,6 +50,9 @@ C backend. A tiny-model step takes 0.95 ms with the tiled kernel, 2.2 ms
 with MPS and 0.47 ms with the C backend. The README's
 [Speed](../README.md#speed) section has the 3.2M-param GPT too.
 
+With an NVIDIA GPU and `nvcc` from the CUDA toolkit, `--backend cuda`
+runs the kernels on that GPU. See [CUDA](#cuda).
+
 The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
 on macOS and Linux, and about 12 minutes on a busy laptop.
 
@@ -524,3 +527,39 @@ the tiny model. The programs are
 For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-against-pytorch)
 compares the peak memory of frugl's plans with PyTorch's, with and without
 activation checkpointing.
+
+## CUDA
+
+On a machine with an NVIDIA GPU, `--backend cuda` runs the step's kernels
+on the GPU and its matrix products in cuBLAS:
+
+```
+./target/release/frugl train examples/tiny/tiny.frugl --backend cuda
+```
+
+It needs `nvcc` from the CUDA toolkit on the `PATH`, which compiles the
+step, and the NVIDIA driver. Without them the command stops and says what
+is missing. `frugl sample --backend cuda` runs the forward model the same
+way. `--portable-gemm` and `--threads` do not apply.
+
+Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
+against the C backend on the same machine:
+
+| Model | CUDA | C backend | Largest loss difference |
+|---|---|---|---|
+| tiny GPT, 27k params, batch 8x16, 200 steps | 1.18 ms/step | 5.08 ms/step | 4.9e-7 |
+| GPT, 3.2M params, batch 16x64, 200 steps | 11.0 ms/step | 239 ms/step | 1.6e-2 |
+| GPT-2 124M, batch 4x64, 8 steps | 81 ms/step | 1,932 ms/step | 5.7e-7 |
+
+The times are the median step after 2 warmup steps. The loss difference is
+relative to the C backend's loss, over every training and evaluation loss
+of the run. The losses of the 3.2M-param GPT are sensitive to rounding:
+the two backends agree to 5.4e-7 for the first 6 steps and then drift apart.
+The GPT-2 run starts from random params and reads the nursery rhymes as
+characters, so it measures the step, not training.
+
+The same tests run in two ways. In CI the generated CUDA file is compiled
+as C, which runs the threads of every kernel one after another on the
+CPU, so no GPU is needed. `scripts/kaggle-cuda.sh` builds them with `nvcc`
+and runs them on a Kaggle GPU, then trains the three models above with
+`cargo run --release -p frugl-codegen-cuda --example cuda_train`.
