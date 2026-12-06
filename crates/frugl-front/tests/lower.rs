@@ -665,3 +665,29 @@ fn a_train_block_may_share_a_function_name() {
     let src = TINY.replace("train tiny", "train gelu");
     assert_eq!(compile(&src).unwrap().train.unwrap().name, "gelu");
 }
+
+#[test]
+fn negative_indices_count_from_the_end() {
+    let src = "\
+model M { param w: f32[3, 4] = zeros; }
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss sum(model.w[-1]) + 10.0 * sum(model.w[:, -2:]) + 100.0 * sum(model.w[-3, :-3]);
+  optimizer SGD(lr = 0.1);
+}
+";
+    let g = compile(src).unwrap().graph;
+    let mut env = Env::<f64>::new(&g, 0);
+    let w: Vec<f64> = (0..12).map(f64::from).collect();
+    env.set(&g, "w", Tensor::from_f64([3, 4], &w)).unwrap();
+    env.set(&g, "idx", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    env.set(&g, "tgt", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    let loss = eval_graph(&g, &mut env).unwrap()[0].data[0];
+    // Row 2 sums to 38, the last two columns to 2+3+6+7+10+11 = 39 and
+    // row 0 without its last 3 columns is 0.
+    assert_eq!(loss, 38.0 + 390.0);
+}

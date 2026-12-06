@@ -649,28 +649,30 @@ impl<'a> Lowerer<'a> {
                             );
                         }
                     };
-                    if i < 0 || i as usize >= n {
+                    let j = if i < 0 { i + n as i64 } else { i };
+                    if j < 0 || j as usize >= n {
                         return err(
                             *ispan,
                             format!("index {i} is out of bounds for axis {k} of size {n}"),
                         );
                     }
-                    (start[k], end[k]) = (i as usize, i as usize + 1);
+                    (start[k], end[k]) = (j as usize, j as usize + 1);
                 }
                 (Some(IndexItem::Range(lo, hi)), _) => {
-                    let a = match lo {
-                        Some(e) => self.int(e)?,
-                        None => 0,
+                    // A negative bound counts from the end, as in Python.
+                    let mut bound = |e: &Option<Expr>, none: i64| -> R<(i64, i64)> {
+                        let v = match e {
+                            Some(e) => self.int(e)?,
+                            None => none,
+                        };
+                        Ok((v, if v < 0 { v + n as i64 } else { v }))
                     };
-                    let b = match hi {
-                        Some(e) => self.int(e)?,
-                        None => n as i64,
-                    };
+                    let ((sa, a), (sb, b)) = (bound(lo, 0)?, bound(hi, n as i64)?);
                     if a < 0 || a >= b || b as usize > n {
                         return err(
                             span,
                             format!(
-                                "slice {a}:{b} is empty or out of bounds for axis {k} of size {n}"
+                                "slice {sa}:{sb} is empty or out of bounds for axis {k} of size {n}"
                             ),
                         );
                     }
