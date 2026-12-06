@@ -204,3 +204,42 @@ fn scatter_add_accumulates_in_place_when_it_can() {
         assert_ne!(scatters[3].writes(), matmuls[1].writes(), "{target:?}");
     }
 }
+
+/// A value read more than once is fused when every use ends up in the same
+/// kernel, which then computes it once. A value that two kernels read
+/// keeps its buffer.
+#[test]
+fn values_used_twice_in_one_kernel_are_fused() {
+    let g = text::parse(
+        r#"
+input x: f32[2,3]
+%x = input(x) : f32[2,3]
+%t = tanh(%x) : f32[2,3]
+%s = mul(%t, %t) : f32[2,3]
+%u = add(%s, %t) : f32[2,3]
+%e = exp(%u) : f32[2,3]
+%m = reduce_sum(%u, axes=[1]) : f32[2]
+output e = %e
+output m = %m
+"#,
+    )
+    .unwrap();
+    let p = schedule(&g).unwrap();
+    // `t` and `s` are computed in the kernel of `u`, which exp and the sum
+    // both read.
+    let labels: Vec<&str> = p.kernels.iter().map(|k| k.label.as_str()).collect();
+    assert_eq!(labels[0], "tanh+mul+add f32[2,3]");
+    assert_eq!(p.kernels.len(), 3);
+    let temps = p.buffers.iter().filter(|b| b.kind == BufKind::Temp);
+    assert_eq!(temps.count(), 3);
+    let KernelBody::Loop(l) = &p.kernels[0].body else {
+        panic!("a loop kernel")
+    };
+    let tanhs = l.passes[0]
+        .insts
+        .iter()
+        .filter(|(_, i)| matches!(i, frugl_sched::Inst::Unary(frugl_ir::UnaryOp::Tanh, _)));
+    assert_eq!(tanhs.count(), 1);
+    assert_eq!(l.passes[0].stores.len(), 1);
+    assert_eq!(p.kernels[0].nodes.len(), 3);
+}
