@@ -48,6 +48,7 @@ jobs:
         run: |
           mkdir "$NAME"
           cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE README.md "$NAME/"
+          cp -R examples "$NAME/"
           tar -czf "$NAME.tar.gz" "$NAME"
       # The binary runs from the tarball. Training compiles the step with
       # `cc`, plus Accelerate on macOS, as it does for a user.
@@ -58,8 +59,9 @@ jobs:
           frugl="try/$NAME/frugl"
           file "$frugl"
           "$frugl" --help
-          "$frugl" check examples/tiny/tiny.frugl
-          "$frugl" train examples/tiny/tiny.frugl --steps 20
+          cd "try/$NAME"
+          ./frugl check examples/tiny/tiny.frugl
+          ./frugl train examples/tiny/tiny.frugl --steps 20
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
