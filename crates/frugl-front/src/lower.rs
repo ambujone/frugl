@@ -680,15 +680,20 @@ impl<'a> Lowerer<'a> {
     /// Checks that `args` has between `min` and `max` positional arguments
     /// and no named ones other than `named`.
     fn arity(&self, f: &Ident, args: &[CallArg], min: usize, max: usize, named: &[&str]) -> R<()> {
-        if let Some(n) = args
-            .iter()
-            .filter_map(|a| a.name)
-            .find(|n| !named.contains(&n.name.as_str()))
-        {
+        let names: Vec<&Ident> = args.iter().filter_map(|a| a.name).collect();
+        if let Some(n) = names.iter().find(|n| !named.contains(&n.name.as_str())) {
             return err(
                 n.span,
                 format!("`{}` has no argument named `{}`", f.name, n.name),
             );
+        }
+        for (i, n) in names.iter().enumerate() {
+            if names[..i].iter().any(|m| m.name == n.name) {
+                return err(
+                    n.span,
+                    format!("`{}` is given twice in this call to `{}`", n.name, f.name),
+                );
+            }
         }
         let n = args.iter().filter(|a| a.name.is_none()).count();
         if n < min || n > max {
@@ -749,9 +754,16 @@ impl<'a> Lowerer<'a> {
         }
         match name {
             "max" | "min" if pos.get(1).is_some_and(|e| !self.is_keep(e)) => {
-                self.arity(f, args, 2, 2, &[])?;
+                self.arity(f, args, 2, 3, &[])?;
                 let (a, b) = (self.expr(pos[0])?, self.expr(pos[1])?);
                 let max = name == "max";
+                if let (Val::Tensor(_), Val::Num(Num::Int(n)), true) = (&a, &b, pos.len() == 3) {
+                    return err(
+                        pos[1].span,
+                        format!("`{name}` takes its axis as `axis = {n}`"),
+                    );
+                }
+                self.arity(f, args, 2, 2, &[])?;
                 match (a, b) {
                     (Val::Num(x), Val::Num(y)) => Ok(Val::Num(match (x, y) {
                         (Num::Int(x), Num::Int(y)) => {
