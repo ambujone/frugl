@@ -277,12 +277,11 @@ impl Trainer {
         }
         let (losses, times) = self.train(&mut engine, o, log)?;
 
-        let mut i = 0;
+        let Native { step, fwd, .. } = engine;
+        drop(fwd);
+        let mut values = step.into_values(&c.step).into_iter();
         let Ok(env) = Env::try_from_fn(&self.step, |_, ty, _| {
-            let b = c.step.buffer(c.step.persistent[i]);
-            let t = Tensor::new(ty.shape.clone(), values(engine.step.persistent(i), b.dtype));
-            i += 1;
-            Ok::<_, Infallible>(t)
+            Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), values.next().unwrap()))
         });
         Ok(Run { losses, env, times })
     }
@@ -661,6 +660,29 @@ impl<'a> Model<'a> {
         }
     }
 
+    /// The values of the persistent tensors of program `p`, as f32. Each
+    /// tensor's memory goes back to the system once it is copied, so this
+    /// takes little more memory than the model.
+    fn into_values(mut self, p: &KernelProgram) -> Vec<Vec<f32>> {
+        if let Some(release) = self.release {
+            // The GPU must let go of the pages before they are replaced.
+            unsafe { release(self.arena.ptr.cast()) };
+        }
+        (0..self.persistent.len())
+            .map(|i| {
+                let base = self.arena.ptr as usize;
+                let t = self.persistent(i);
+                let (v, offset, len) = (
+                    values(t, p.buffer(p.persistent[i]).dtype),
+                    t.as_ptr() as usize - base,
+                    t.len(),
+                );
+                self.arena.discard(offset, len);
+                v
+            })
+            .collect()
+    }
+
     /// Sets persistent tensor `i` of program `p`, stored as f32 or i8, to
     /// `vals`.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
@@ -785,6 +807,27 @@ impl Arena {
             bytes,
         })
     }
+
+    /// Gives back the memory of the whole pages within `len` bytes at
+    /// `offset`, which then read as zeros. Bytes outside the range keep
+    /// their values.
+    fn discard(&mut self, offset: usize, len: usize) {
+        let (start, end) = (offset.next_multiple_of(PAGE), (offset + len) / PAGE * PAGE);
+        if start < end {
+            // Fresh pages mapped over the old ones replace them. If that
+            // fails, the old pages stay until the arena is dropped.
+            unsafe {
+                mmap(
+                    self.ptr.add(start).cast(),
+                    end - start,
+                    PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON | MAP_FIXED,
+                    -1,
+                    0,
+                )
+            };
+        }
+    }
 }
 
 impl Drop for Arena {
@@ -805,6 +848,7 @@ const RTLD_NOW: c_int = 2;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
+const MAP_FIXED: c_int = 0x10;
 #[cfg(target_os = "macos")]
 const MAP_ANON: c_int = 0x1000;
 #[cfg(not(target_os = "macos"))]
