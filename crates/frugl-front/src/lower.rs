@@ -73,6 +73,8 @@ pub(crate) struct Lowerer<'a> {
     root: String,
     phase: Phase,
     layer: Option<u16>,
+    /// The smallest layer number not yet used by an outermost loop.
+    next_layer: u16,
     /// Graph param of each declared model param, keyed by (model, param).
     model_params: HashMap<(usize, usize), u32>,
     param_nodes: HashMap<u32, NodeId>,
@@ -95,6 +97,7 @@ impl<'a> Lowerer<'a> {
             root: root.into(),
             phase,
             layer: None,
+            next_layer: 0,
             model_params: HashMap::new(),
             param_nodes: HashMap::new(),
             packs: HashMap::new(),
@@ -1320,8 +1323,17 @@ impl<'a> Lowerer<'a> {
                     let (a, b) = (self.int(lo)?, self.int(hi)?);
                     for i in a..b {
                         let outer = self.layer;
+                        // An outermost iteration is a layer, numbered by its
+                        // index where it can be. A later loop, or one that
+                        // starts below 0, continues after the numbers used,
+                        // so unrelated loops never share a layer.
                         if outer.is_none() {
-                            self.layer = u16::try_from(i).ok();
+                            let l = u16::try_from(i)
+                                .ok()
+                                .filter(|&l| l >= self.next_layer)
+                                .unwrap_or(self.next_layer);
+                            self.layer = Some(l);
+                            self.next_layer = l.saturating_add(1);
                         }
                         self.scope.push(format!("{}{i}", var.name));
                         self.bind(&var.name, Val::Num(Num::Int(i)), false);

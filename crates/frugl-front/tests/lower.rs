@@ -608,3 +608,32 @@ fn g(x: f32[2, 3]) -> f32[2, 3] { return f(x); }
     assert!(printed.contains("  let s: f32[..N, 1] = sum(x, -1, keep);\n"));
     assert!(printed.contains("  var y: f32[..N, D] = x * k + s;\n"));
 }
+
+/// Each outermost loop iteration is a layer of its own, even across
+/// sibling loops and loops that start below 0, so the planner never groups
+/// unrelated code.
+#[test]
+fn sibling_loops_get_their_own_layers() {
+    let src = "\
+model M { param w: f32[4, 4] = normal(0.1); }
+fn f(m: M, x: f32[2, 4]) -> f32[2, 4] {
+  var y = x;
+  for h in 0..2 { y = tanh(y @ m.w); }
+  for l in 0..2 { y = tanh(y @ m.w.T); }
+  for k in -1..1 { y = y * 2.0; }
+  return y;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 2, 4);
+  loss mean(f(model, model.w[0:2]));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let g = compile(src).unwrap().graph;
+    let mut layers: Vec<u16> = g.nodes.iter().filter_map(|n| n.origin.layer).collect();
+    layers.sort_unstable();
+    layers.dedup();
+    assert_eq!(layers, [0, 1, 2, 3, 4, 5]);
+}
