@@ -114,6 +114,42 @@ fn every_planned_layout_verifies() {
     }
 }
 
+/// The buffers listed as live at the peak are the ones the peak counts:
+/// their sizes, each rounded up to the alignment, add up to the peak.
+#[test]
+fn the_buffers_live_at_the_peak_add_up_to_it() {
+    for (name, p) in programs() {
+        let plan = plan(&p);
+        let peak = plan.liveness.peak(&p);
+        let sum: usize = peak
+            .live
+            .iter()
+            .map(|&b| p.buffer(b).bytes().div_ceil(ALIGN) * ALIGN)
+            .sum();
+        assert_eq!(sum, peak.bytes, "{name}");
+    }
+}
+
+/// The lines under `largest live at the peak:` add up to the peak. The
+/// buffers of the MLP are smaller than the alignment, so the padding gets
+/// its own line.
+#[test]
+fn the_summary_of_the_peak_adds_up() {
+    let mut p = schedule(&text::parse(GRAPHS[0].1).unwrap()).unwrap();
+    update_in_place(&mut p);
+    let plan = plan(&p);
+    let r = Report::new(&p, &plan);
+    let s = r.summary(5);
+    let (_, items) = s.split_once("largest live at the peak:\n").unwrap();
+    let bytes = |l: &str| -> usize {
+        let (n, rest) = l.trim_start().split_once(' ').unwrap();
+        assert!(rest.starts_with("B  "), "{l}");
+        n.parse().unwrap()
+    };
+    assert_eq!(items.lines().map(bytes).sum::<usize>(), r.peak.bytes, "{s}");
+    assert!(s.ends_with("         408 B  alignment padding\n"), "{s}");
+}
+
 /// Every access of a transient buffer lies in its interval, inputs and
 /// scalars are live from the entry and outputs until the exit.
 #[test]

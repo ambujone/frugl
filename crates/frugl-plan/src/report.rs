@@ -50,7 +50,9 @@ impl<'a> Report<'a> {
     }
 
     /// Persistent and transient bytes, the peak, and the `top` largest
-    /// buffers live at the peak.
+    /// buffers live at the peak. The lines for the peak add up to it: the
+    /// peak counts each buffer rounded up to the alignment, so the padding
+    /// gets a line of its own.
     pub fn summary(&self, top: usize) -> String {
         let mut s = String::new();
         let line = |s: &mut String, what: &str, n: usize, rest: &str| {
@@ -132,6 +134,16 @@ impl<'a> Report<'a> {
                 rest.len()
             )
             .unwrap();
+        }
+        let live: usize = self
+            .peak
+            .live
+            .iter()
+            .map(|&b| self.p.buffer(b).bytes())
+            .sum();
+        let padding = self.peak.bytes.saturating_sub(live);
+        if padding > 0 {
+            writeln!(s, "    {:>10}  alignment padding", fmt_bytes(padding)).unwrap();
         }
     }
 
