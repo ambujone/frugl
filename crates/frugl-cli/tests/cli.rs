@@ -739,6 +739,11 @@ fn gemm_mps_trains_on_metal() {
     let loss = |args: &[&str]| {
         let (ok, out, e) = train(&[&["--backend", "metal"], args].concat());
         assert!(ok, "{e}");
+        let gemm = format!(
+            "GEMM: Metal {}\n",
+            if args[1] == "mps" { "MPS" } else { "tiled" }
+        );
+        assert!(out.contains(&gemm), "{out}");
         let line = out.lines().find(|l| l.starts_with("   3  ")).unwrap();
         line[6..].parse::<f64>().unwrap()
     };
