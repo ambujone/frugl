@@ -419,10 +419,7 @@ impl Parser {
         }
         let Some(dtype) = DType::from_name(&id.name) else {
             if self.is("[") {
-                return Err(Diagnostic::new(
-                    id.span,
-                    format!("unknown dtype `{}`", id.name),
-                ));
+                return Err(unknown_dtype(&id));
             }
             return Ok(TypeExpr {
                 span: id.span,
@@ -498,8 +495,32 @@ impl Parser {
             let value = self.expr()?;
             self.expect(";")?;
             StmtKind::Assign { name, value }
+        } else if let (Tok::Ident(x), Tok::Punct(op @ ("+" | "-" | "*" | "/")), Tok::Punct("=")) =
+            (self.peek(), self.peek_at(1), self.peek_at(2))
+        {
+            let sp = self.toks[self.pos + 1]
+                .span
+                .to(self.toks[self.pos + 2].span);
+            return Err(Diagnostic::new(
+                sp,
+                format!("`{op}=` is not supported, write `{x} = {x} {op} ...`"),
+            ));
         } else {
-            return self.error("a statement (`let`, `var`, `return`, `for` or an assignment)");
+            let want = "a statement (`let`, `var`, `return`, `for` or an assignment)";
+            // A function body that ends in a bare expression usually
+            // means a missing `return`.
+            let start = self.pos;
+            if let Ok(e) = self.expr()
+                && (self.is("}") || self.is(";"))
+            {
+                let e = crate::print::expr(&e);
+                return Err(Diagnostic::new(
+                    self.toks[start].span.to(self.last()),
+                    format!("expected a statement, found `{e}`, write `return {e};` to return it"),
+                ));
+            }
+            self.pos = start;
+            return self.error(want);
         };
         Ok(Stmt {
             kind,
@@ -514,10 +535,19 @@ impl Parser {
         };
         self.bump();
         let rhs = self.additive()?;
-        if self.comparison().is_some() {
+        if let Some(op2) = self.comparison() {
+            let at = self.span();
+            self.bump();
+            let rhs2 = self.additive()?;
+            let (a, b) = (
+                crate::print::expr(&binary(op, lhs, rhs.clone())),
+                crate::print::expr(&binary(op2, rhs, rhs2)),
+            );
             return Err(Diagnostic::new(
-                self.span(),
-                "comparisons cannot be chained, use parentheses",
+                at,
+                format!(
+                    "comparisons cannot be chained and there is no `and`, nest `where` instead, as in `where({a}, where({b}, p, q), q)`"
+                ),
             ));
         }
         Ok(binary(op, lhs, rhs))
@@ -567,10 +597,7 @@ impl Parser {
         while self.eat_kw("as") {
             let id = self.ident()?;
             let Some(d) = DType::from_name(&id.name) else {
-                return Err(Diagnostic::new(
-                    id.span,
-                    format!("unknown dtype `{}`", id.name),
-                ));
+                return Err(unknown_dtype(&id));
             };
             e = Expr {
                 span: e.span.to(id.span),
@@ -705,4 +732,17 @@ fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
         span: l.span.to(r.span),
         kind: ExprKind::Binary(op, Box::new(l), Box::new(r)),
     }
+}
+
+fn unknown_dtype(id: &Ident) -> Diagnostic {
+    let names: Vec<&str> = DType::ALL.iter().map(|d| d.name()).collect();
+    let (last, rest) = names.split_last().unwrap();
+    Diagnostic::new(
+        id.span,
+        format!(
+            "unknown dtype `{}`, use {} or {last}",
+            id.name,
+            rest.join(", ")
+        ),
+    )
 }

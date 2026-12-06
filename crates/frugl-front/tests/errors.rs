@@ -55,11 +55,6 @@ fn parsing() {
         "expected `;`, found `const`",
     );
     fails(
-        "const X = 1 < 2 < 3;",
-        "< 3",
-        "comparisons cannot be chained",
-    );
-    fails(
         "fn f(x: f32[2]) -> f32[2] { let for = x; return x; }",
         "for =",
         "`for` is a reserved word",
@@ -73,6 +68,45 @@ fn parsing() {
         "fn f(x: f32[2]) -> f32[2] { x + 1; return x; }",
         "x + 1",
         "expected a statement",
+    );
+}
+
+#[test]
+fn syntax_from_other_languages() {
+    fails(
+        "/* note */\nconst X = 1;",
+        "/*",
+        "comments start with `//` and run to the end of the line",
+    );
+    fails(
+        "# note\nconst X = 1;",
+        "#",
+        "comments start with `//` and run to the end of the line",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { var y = x; y += x; return y; }",
+        "+=",
+        "`+=` is not supported, write `y = y + ...`",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { x * 2.0 }",
+        "x * 2.0",
+        "expected a statement, found `x * 2.0`, write `return x * 2.0;` to return it",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { return where(x > 0.0 && x < 1.0, x, 0.0); }",
+        "&&",
+        "there is no `&&` or `||`, nest `where` instead, as in `where(a, where(b, p, q), q)`",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { return where(0.0 < x < 1.0, x, 0.0); }",
+        "< 1.0",
+        "comparisons cannot be chained and there is no `and`, nest `where` instead, as in `where(0.0 < x, where(x < 1.0, p, q), q)`",
+    );
+    fails(
+        "fn f(x: f64[2]) -> f32[2] { return x; }",
+        "f64",
+        "unknown dtype `f64`, use f32, bf16, f16, i32, i8 or bool",
     );
 }
 
