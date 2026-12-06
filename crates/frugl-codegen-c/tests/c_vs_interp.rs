@@ -959,6 +959,73 @@ fn thread_count_does_not_change_results() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Max and min give the interpreter's bits on NaN, signed zeros and
+/// infinities: a NaN operand gives the other one, and -0 is below +0 in
+/// either order.
+#[test]
+fn max_and_min_of_nan_zeros_and_infinities() {
+    if !have_cc() {
+        eprintln!("max_min: skipped, no `cc` found");
+        return;
+    }
+    let (src, feed) = max_min_pairs();
+    let g = text::parse(&src).unwrap();
+    let p = schedule(&g).unwrap();
+    let case = Case {
+        name: "max_min",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let opts = Options {
+        name: case.name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+    };
+    let layout = frugl_plan::plan(&p).layout;
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-max-min", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let mut feed_bytes = Vec::new();
+    for v in &feed {
+        push_values(&mut feed_bytes, DType::F32, v);
+    }
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed_bytes).unwrap();
+    let dump = {
+        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        build_and_dump(&dir, case.name, 1, 0, &[], &feed_path, GemmImpl::Portable)
+    };
+    let got = parse_dump(&p, &dump, 1);
+    assert_eq!(got.len(), expect.len());
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            let (a, b) = (feed[0][i], feed[1][i]);
+            assert!(
+                cb == rb || cv.is_nan() && rv.is_nan(),
+                "{what} of {a} and {b}: C {cb:#010x} vs interpreter {rb:#010x}"
+            );
+        }
+    }
+    // The pairs are (a, b) = (v[i / 7], v[i % 7]) with NaN, 0 and -0 first.
+    let bits = |o: usize, i: usize| (got[o][i] as f32).to_bits();
+    assert!(got[0][0].is_nan() && got[1][0].is_nan());
+    assert_eq!((got[0][3], got[0][3 * 7]), (1.0, 1.0));
+    let neg = 0x8000_0000;
+    let (zero_neg, neg_zero) = (7 + 2, 2 * 7 + 1);
+    assert_eq!((bits(0, zero_neg), bits(0, neg_zero)), (0, 0));
+    assert_eq!((bits(1, zero_neg), bits(1, neg_zero)), (neg, neg));
+    let rz: Vec<u32> = (0..4).map(|i| bits(2, i)).collect();
+    assert_eq!(rz, [0, 0, neg, neg]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Storing to bf16 and f16 rounds to nearest, ties to even, and loading
 /// widens exactly, in C as in the interpreter: on ties, values just past a
 /// tie, the largest finite values, infinities, NaN, signed zeros and

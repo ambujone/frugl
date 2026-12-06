@@ -97,10 +97,10 @@ pub enum BinaryOp {
     Sub,
     Mul,
     Div,
-    /// IEEE maxNum: if exactly one operand is NaN, the other is returned
-    /// (C `fmaxf`).
+    /// IEEE 754-2019 maximumNumber: if exactly one operand is NaN, the
+    /// other is returned, and -0 is below +0.
     Max,
-    /// IEEE minNum, as for `Max` (C `fminf`).
+    /// IEEE 754-2019 minimumNumber, as for `Max`.
     Min,
     /// `a` raised to the power `b` (C `powf`).
     Pow,
@@ -160,8 +160,8 @@ impl BinaryOp {
 }
 
 /// Reduction operator, shared by Graph IR and Kernel IR. Identities: 0 for
-/// `Sum`, negative infinity for `Max`. `Max` follows the maxNum NaN rule of
-/// [`BinaryOp::Max`].
+/// `Sum`, negative infinity for `Max`. `Max` follows the NaN and zero
+/// rules of [`BinaryOp::Max`].
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ReduceOp {
     Sum,
