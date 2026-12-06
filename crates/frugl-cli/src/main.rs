@@ -647,7 +647,15 @@ impl<'a> Common<'a> {
     }
 
     /// The trainer of program `m`, read from `src` at `path`.
-    fn trainer(&self, path: &str, src: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
+    /// The trainer of program `m`. Unless `train` is set, it is for sampling
+    /// or export, and token files may be missing.
+    fn trainer(
+        &self,
+        path: &str,
+        src: &str,
+        m: &Module,
+        train: bool,
+    ) -> Result<frugl_train::Trainer, String> {
         if self.portable && self.backend == Some(Backend::Interp) {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
@@ -664,8 +672,12 @@ impl<'a> Common<'a> {
         }
         // Without --load, training starts from the checkpoint of
         // `model M from FILE`.
-        check_files(path, src, m, self.data, self.load.is_none())?;
-        let mut t = frugl_train::Trainer::new(m, program_dir(path), self.data)?;
+        check_files(path, src, m, self.data, self.load.is_none(), train)?;
+        let dir = program_dir(path);
+        let mut t = match train {
+            true => frugl_train::Trainer::new(m, dir, self.data)?,
+            false => frugl_train::Trainer::for_model(m, dir, self.data)?,
+        };
         if let Some(p) = self.tokenizer {
             t.set_tokenizer(frugl_train::Tokenizer::read(p)?)?;
         }
@@ -735,16 +747,21 @@ fn home_relative(path: &Path) -> String {
 /// Fails if any file that program `m`, read from `src` at `path`, needs
 /// does not exist, and names them all: the data files, with `data` in
 /// place of the first, and with `from` the checkpoint its model starts
-/// from. Each file the program names is shown in its source.
+/// from. Without `tokens`, missing token files are fine. Each file the
+/// program names is shown in its source.
 fn check_files(
     path: &str,
     src: &str,
     m: &Module,
     data: Option<&Path>,
     from: bool,
+    tokens: bool,
 ) -> Result<(), String> {
     let dir = program_dir(path);
-    let missing = frugl_train::missing_files(m, dir, data, from);
+    let mut missing = frugl_train::missing_files(m, dir, data, from);
+    if !tokens {
+        missing.retain(|f| f.source.is_none() || f.path.extension().is_none_or(|e| e != "bin"));
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -859,7 +876,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     }
     o.pick_backend(f32 || f64);
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
-    let mut t = o.trainer(path, src, m)?;
+    let mut t = o.trainer(path, src, m, true)?;
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
     if let Some(train) = &m.train {
         for n in frugl_plan::Allow::of(&train.allow).1 {
@@ -1064,7 +1081,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     let load = o.load.ok_or("sample needs --load FILE")?;
     o.pick_backend(false);
-    let t = o.trainer(path, src, m)?;
+    let t = o.trainer(path, src, m, false)?;
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
     if let Err(e) = &t.kv {
@@ -1103,7 +1120,7 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     let load = o.load.ok_or("export needs --load FILE")?;
     let out = out.ok_or("export needs -o FILE")?;
-    let t = o.trainer(path, src, m)?;
+    let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
     t.write_safetensors(&params, out, hf)?;
     println!("wrote {}", out.display());
