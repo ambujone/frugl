@@ -186,6 +186,17 @@ fn argument_binding() {
         "`g` takes 1 argument, got 2",
     );
     fails(
+        "fn g(x: f32[2], k: int) -> f32[2] { return x[k:2]; }\n\
+         fn f(x: f32[2]) -> f32[2] { return g(x, x); }",
+        "x); }",
+        "argument `k` of `g` must be a compile-time integer, got f32[2]",
+    );
+    fails(
+        "fn g(x: f32[2]) -> int { return 1; }",
+        "int {",
+        "a function cannot return `int`",
+    );
+    fails(
         "fn g(x: f32[2]) -> f32[2] { return g(x); }",
         "g(x)",
         "recursive call to `g`",

@@ -540,3 +540,39 @@ train run {
     let want = 6.5 - 50.0 + 600.0 - 3000.0 + 10000.0 * std::f64::consts::PI;
     assert!((loss - want).abs() < 1e-9, "{loss} vs {want}");
 }
+
+/// A layer index passed into a function stays a number, so `w[l]` is a
+/// slice of the stacked param, as when the loop body is written inline.
+#[test]
+fn layer_index_arguments_slice_stacked_params() {
+    let src = "\
+const L = 3;
+model M { param w: f32[L, 4, 4] = normal(0.02); }
+fn blk(m: M, x: f32[4, 4], l: TY) -> f32[4, 4] { return tanh(x @ m.w[l].T); }
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 2, 4);
+  loss mean(cross_entropy(blk(model, blk(model, model.w[0], 1), 2), batch.idx[0]));
+  optimizer SGD(lr = 0.1);
+}
+";
+    for ty in ["int", "i32"] {
+        let s = src.replace("TY", ty);
+        let g = compile(&s)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", &s)))
+            .graph;
+        let gathers = g
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.op, Op::Gather { .. }))
+            .count();
+        let slices = g
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.op, Op::Slice { .. }))
+            .count();
+        // w[0], w[1], w[2] and idx[0].
+        assert_eq!((gathers, slices), (0, 4), "{ty}");
+    }
+}

@@ -381,9 +381,15 @@ impl Parser {
         }
     }
 
-    /// `f32[..N, D]`, a bare dtype `f32`, or a model name.
+    /// `f32[..N, D]`, a bare dtype `f32`, `int`, or a model name.
     fn ty(&mut self) -> Result<TypeExpr, Diagnostic> {
         let id = self.ident()?;
+        if id.name == "int" && !self.is("[") {
+            return Ok(TypeExpr {
+                span: id.span,
+                kind: TypeKind::Int,
+            });
+        }
         let Some(dtype) = DType::from_name(&id.name) else {
             if self.is("[") {
                 return Err(Diagnostic::new(

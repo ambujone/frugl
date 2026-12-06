@@ -183,8 +183,8 @@ fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
 }
 ```
 
-A parameter's type is a tensor type or a model name. The return type is
-optional, and it is checked when given. The body must end with `return`,
+A parameter's type is a tensor type, a model name or `int`. The return
+type is optional, and it is checked when given. The body must end with `return`,
 and that is the only `return` allowed.
 
 The names in brackets are shape variables. Each call binds them from the
@@ -198,6 +198,25 @@ shapes of its arguments, left to right:
   the first dim of a type, and a function may have one. This is how
   `linear` above takes `[B, T, I]`, `[B, NH, T, I]` or `[T, I]`.
 - Dims may also be constants or literals: `fn attention(qkv: f32[B, T, 3*C])`.
+
+A parameter of type `int` takes a compile-time integer, such as a loop
+index, and stays one in the body. Pass the layer index this way, so that
+`m.w[l]` in the function reads one layer of a stacked param:
+
+```
+const L = 4;  const C = 64;
+model M { param w: f32[L, C, C] = normal(0.02); }
+
+fn block(m: M, x: f32[8, C], l: int) -> f32[8, C] {
+  return x + tanh(x @ m.w[l].T);
+}
+
+fn forward(m: M, x: f32[8, C]) -> f32[8, C] {
+  var h = x;
+  for l in 0..L { h = block(m, h, l); }
+  return h;
+}
+```
 
 Calls take positional arguments only. `x.f(a)` is another way to write
 `f(x, a)`, for builtins and for your own functions. A number can be passed

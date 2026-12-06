@@ -568,6 +568,17 @@ impl<'a> Lowerer<'a> {
                 IndexItem::Range(..) => None,
             });
         }
+        // An i32 scalar constant, such as a loop index passed to an `i32`
+        // parameter, indexes like the number it holds. A gather there
+        // would hide that only one slice of a stacked param is used.
+        for (v, _) in at.iter_mut().flatten() {
+            if let Val::Tensor(t) = *v
+                && let Op::Const(c) = self.g.node(t).op
+                && *self.ty(t) == TensorType::scalar(DType::I32)
+            {
+                *v = Val::Num(Num::Int(c as i64));
+            }
+        }
         if let [Some((Val::Tensor(idx), ispan))] = at[..] {
             if self.ty(idx).dtype != DType::I32 {
                 return err(
@@ -1132,6 +1143,15 @@ impl<'a> Lowerer<'a> {
                     ))),
                 };
             }
+            TypeKind::Int => {
+                return match v {
+                    Val::Num(Num::Int(_)) => Ok(v),
+                    v => Err(mismatch(format!(
+                        "must be a compile-time integer, got {}",
+                        self.describe(&v)
+                    ))),
+                };
+            }
             TypeKind::Tensor { dtype, dims } => (*dtype, dims),
         };
         let t = match v {
@@ -1210,13 +1230,20 @@ impl<'a> Lowerer<'a> {
         Ok(Val::Tensor(t))
     }
 
+    /// Shape variables and `int` parameters of a call, as `D = 4, l = 2`.
     fn describe_bindings(&self, f: &FnDecl, packs: &HashMap<String, Vec<usize>>) -> String {
+        let ints = f
+            .params
+            .iter()
+            .filter(|p| p.ty.kind == TypeKind::Int)
+            .map(|p| (&p.name.name, false));
         let parts: Vec<String> = f
             .generics
             .iter()
-            .filter_map(|g| {
-                let n = &g.name.name;
-                if g.pack {
+            .map(|g| (&g.name.name, g.pack))
+            .chain(ints)
+            .filter_map(|(n, pack)| {
+                if pack {
                     packs.get(n).map(|p| format!("..{n} = {p:?}"))
                 } else {
                     match self.local(n) {

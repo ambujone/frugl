@@ -92,7 +92,9 @@ pub fn compile(src: &str, prog: &Program) -> Result<Module, Vec<Diagnostic>> {
     };
     for item in &prog.items {
         let r = match item {
-            Item::Fn(f) if f.generics.is_empty() => lower_fn(&cx, f),
+            Item::Fn(f) if f.generics.is_empty() && !f.params.iter().any(is_int) => {
+                lower_fn(&cx, f)
+            }
             Item::Optimizer(o) => train::lower_step(&cx, o, None).map(|_| ()),
             _ => Ok(()),
         };
@@ -136,10 +138,15 @@ fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<(), Diagnostic> {
                 let ty = lw.eval_type(&p.ty, &HashMap::new())?;
                 Val::Tensor(lw.input(&p.name.name, ty, p.name.span)?)
             }
+            TypeKind::Int => unreachable!("checked per call"),
         };
         args.push((v, p.name.span));
     }
     lw.check_fn(f, args)
+}
+
+fn is_int(p: &FnParam) -> bool {
+    p.ty.kind == TypeKind::Int
 }
 
 /// Collects items, evaluates constants and model params.
@@ -277,6 +284,12 @@ fn check_fn(cx: &Ctx, f: &FnDecl, errs: &mut Vec<Diagnostic>) {
                       errs: &mut Vec<Diagnostic>| {
         let dims = match &ty.kind {
             TypeKind::Tensor { dims, .. } => dims,
+            TypeKind::Int => {
+                if is_ret {
+                    errs.push(Diagnostic::new(ty.span, "a function cannot return `int`"));
+                }
+                return;
+            }
             TypeKind::Named(m) => {
                 if is_ret || !cx.models.iter().any(|x| x.decl.name.name == m.name) {
                     errs.push(Diagnostic::new(
