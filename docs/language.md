@@ -509,7 +509,9 @@ param of the model, at that param's shape.
 
 The body is elementwise. The compiler checks it with every value as a
 scalar, so `g[0]` is an error, and so is a reduction such as `sum(g * g)`:
-`step` sees one element at a time and cannot compute a norm.
+`step` sees one element at a time and cannot compute a norm. To clip by
+the norm of all gradients, use the `clip_grad_norm` clause of the
+[train block](#the-train-block). `g` is then the clipped gradient.
 
 A value that depends only on `t` and the hyperparameters is computed once
 in a step and shared by all params. That is how a program writes a
@@ -542,6 +544,13 @@ train tiny {
   budget    64 MiB;
   allow     store bf16 for activations, store int8 for optimizer;
 }
+```
+
+Two more clauses change the gradient that the optimizer reads:
+
+```
+  clip_grad_norm 1.0;
+  accumulate     4;
 ```
 
 A program has at most one `train` block. Its clauses may come in any
@@ -577,8 +586,28 @@ from its `classes`, and every token in the data must be below it.
 **`optimizer NAME(lr = 1e-4, ...);`** picks the optimizer. The arguments
 are named, and their values are compile-time numbers.
 
-**`steps N;`** is the number of training steps. `frugl train --steps N`
-overrides it.
+**`clip_grad_norm MAX;`** clips the gradients by their global norm, as
+`torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the
+sum of squares over the gradients of all params. If it is above `MAX`,
+every gradient is multiplied by `MAX / (norm + 1e-6)` before `step` reads
+it. `MAX` is a positive compile-time number. nanoGPT uses 1.0. The norm
+needs every gradient at once, so the step keeps them all until the last
+one is done, and the plan counts that memory.
+
+**`accumulate N;`** makes each optimizer step read `N` batches instead of
+one. The step graph runs once for each batch and adds the gradients into a
+sum for each param. On the last batch, `step` reads the sum divided by
+`N`. That is the gradient of the mean loss over all `N * B` rows, so `N`
+batches of `B` rows train like one batch of `N * B` rows, in the memory of
+a batch of `B`. With `clip_grad_norm`, the norm is that of the averaged
+gradient. The sums are f32 and take as many bytes as the params. They
+count against the `budget`, and a plan report lists them with the
+optimizer state. Checkpoints do not hold them.
+
+**`steps N;`** is the number of optimizer steps. `frugl train --steps N`
+overrides it. With `accumulate`, each step reads all its batches. The loss
+printed for a step is the mean over them, the step number `t` and `eval`
+count optimizer steps, and each batch has its own dropout masks.
 
 **`eval every N on SOURCE batches K;`** prints the mean loss of `K`
 batches of `SOURCE` after every `N`th step. The batches are spread evenly
@@ -662,10 +691,8 @@ Data and training:
 - One `step` rule for all params. There are no param groups, so weight
   decay and the learning rate apply to every param, biases and norm
   weights included.
-- No clipping by global norm. `step` sees one element at a time, so it can
-  clip each element with `where`, and it cannot compute a norm.
 - No learning rate schedule beyond what `step` can compute from `t`.
-- No gradient accumulation and no metrics other than the loss.
+- No metrics other than the loss.
 - Initializers are `zeros`, `ones` and `normal(std)`.
 
 Language:
