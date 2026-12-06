@@ -102,8 +102,8 @@ pub fn build_step(fwd: &Graph, loss: &str, opt: Optimizer) -> Result<Step, AdErr
                 weight_decay,
             } => {
                 let (bc1, bc2) = corrections.expect("computed for AdamW");
-                let m = state(e.g, &format!("m.{name}"), &ty, Init::Zeros, p)?;
-                let v = state(e.g, &format!("v.{name}"), &ty, Init::Zeros, p)?;
+                let m = state(e.g, &format!("m.{name}"), &ty, Init::Zeros, Some(p))?;
+                let v = state(e.g, &format!("v.{name}"), &ty, Init::Zeros, Some(p))?;
                 let (mv, vv) = (e.op(Op::State(m), &[]), e.op(Op::State(v), &[]));
                 let m2 = lerp(&mut e, beta1, mv, d);
                 let d2 = e.mul(d, d);
@@ -194,18 +194,18 @@ pub(crate) fn scalar(e: &mut Emit, name: &str) -> Result<NodeId, AdError> {
     Ok(e.op(Op::Scalar(s), &[]))
 }
 
-/// Declares an optimizer state of `ty` for param `p`.
+/// Declares a state of `ty`, an optimizer state of param `p` if given.
 pub(crate) fn state(
     g: &mut Graph,
     name: &str,
     ty: &TensorType,
     init: Init,
-    p: u32,
+    p: Option<u32>,
 ) -> Result<u32, AdError> {
     if g.lookup(name).is_some() {
         return Err(AdError::new(None, format!("`{name}` is already declared")));
     }
-    Ok(g.add_state(name, ty.clone(), init, Some(p)))
+    Ok(g.add_state(name, ty.clone(), init, p))
 }
 
 /// An f32 scalar node converted to the dtype of `ty` and broadcast to it.
