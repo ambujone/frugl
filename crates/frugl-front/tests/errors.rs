@@ -39,7 +39,7 @@ fn with_linear(src: &str) -> String {
 fn lexing() {
     fails("const X = 3 $ 4;", "$", "unexpected character `$`");
     fails("const X = 3x;", "3x", "invalid number `3x`");
-    fails("const X = 3MiBs;", "3M", "invalid number `3M`");
+    fails("const X = 3MiBs;", "3M", "invalid number `3MiBs`");
     fails(
         "train t { model M from \"a.bin; }",
         "\"a",

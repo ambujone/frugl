@@ -107,9 +107,10 @@ fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .map_or(&src[*i..], |n| &src[*i..*i + n]);
     if !word.is_empty() && crate::train::size_unit(word).is_err_and(|e| e.starts_with("unknown")) {
+        let end = *i + word.len();
         return Err(Diagnostic::new(
-            Span::new(start, *i + 1),
-            format!("invalid number `{}`", &src[start..=*i]),
+            Span::new(start, end),
+            format!("invalid number `{}`", &src[start..end]),
         ));
     }
     let text = &src[start..*i];
