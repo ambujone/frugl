@@ -49,7 +49,7 @@ use crate::{Trainer, Vocab, io_message};
 use frugl_interp::{Env, Float, Tensor, round_to};
 use frugl_ir::{DType, Init, Persistent, TensorType};
 use std::borrow::Cow;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 /// Trained params and optimizer state, and the step and vocabulary they
@@ -101,13 +101,17 @@ impl Checkpoint {
             }
         }
         out += "end\n";
-        let mut bytes = out.into_bytes();
+        // The values go out in pieces, so writing takes no second copy of
+        // them.
+        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path).map_err(io)?);
+        file.write_all(out.as_bytes()).map_err(io)?;
         for s in self.params.iter().chain(&self.states) {
             for v in &s.data {
-                bytes.extend(v.to_le_bytes());
+                file.write_all(&v.to_le_bytes()).map_err(io)?;
             }
         }
-        std::fs::write(path, bytes).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
+        file.flush().map_err(io)
     }
 
     pub fn read(path: &Path) -> Result<Checkpoint, String> {
@@ -197,38 +201,43 @@ impl Checkpoint {
 impl Trainer {
     /// The checkpoint of a training step environment after `step` steps.
     /// Optimizer state stored in int8 is saved as the f32 values it holds.
-    pub fn checkpoint<F: Float>(&self, env: &Env<F>, step: u64) -> Result<Checkpoint, String> {
+    /// An f32 environment's values move into the checkpoint without a copy.
+    pub fn checkpoint<F: Float>(&self, env: Env<F>, step: u64) -> Result<Checkpoint, String> {
         let g = &self.step;
-        let saved = |name: &str, dtype: DType, t: &Tensor<F>| {
+        let saved = |name: &str, dtype: DType, t: Tensor<F>| {
             if dtype != DType::F32 {
                 return Err(format!("`{name}` is {dtype}, checkpoints hold only f32"));
             }
             Ok(Saved {
                 name: name.to_string(),
-                shape: t.shape.clone(),
-                data: t.data.iter().map(|v| v.to_f64() as f32).collect(),
+                shape: t.shape,
+                data: t.data.into_iter().map(|v| v.to_f64() as f32).collect(),
             })
         };
         let mut params = Vec::new();
-        for (p, t) in g.params.iter().zip(&env.params) {
+        for (p, t) in g.params.iter().zip(env.params) {
             if let Some(t) = t {
                 params.push(saved(&p.name, p.ty.dtype, t)?);
             }
         }
+        let mut left: Vec<_> = env.states.into_iter().map(Some).collect();
         let mut states = Vec::new();
-        for (i, (s, t)) in g.states.iter().zip(&env.states).enumerate() {
+        for (i, s) in g.states.iter().enumerate() {
+            if self.stored.iter().any(|q| q.scales as usize == i) {
+                continue;
+            }
+            let t = left[i].take().unwrap();
             match self.stored.iter().find(|q| q.codes as usize == i) {
                 Some(q) => {
                     let codes: Vec<i8> = t.data.iter().map(|v| v.to_f64() as i8).collect();
-                    let scales = env.states[q.scales as usize].data.iter();
-                    let scales: Vec<f32> = scales.map(|v| v.to_f64() as f32).collect();
+                    let scales = left[q.scales as usize].take().unwrap().data;
+                    let scales: Vec<f32> = scales.iter().map(|v| v.to_f64() as f32).collect();
                     states.push(Saved {
                         name: q.name.clone(),
                         shape: q.shape.clone(),
                         data: q.dequantize(&codes, &scales),
                     });
                 }
-                None if self.stored.iter().any(|q| q.scales as usize == i) => {}
                 None => states.push(saved(&s.name, s.ty.dtype, t)?),
             }
         }

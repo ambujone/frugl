@@ -82,12 +82,12 @@ fn int8_steps_match_between_interpreter_and_c() {
 fn int8_checkpoints_resume_exactly() {
     let (t, base) = (int8(), f32());
     let first = interp(&t, &RunOptions::new(10, 1)).1;
-    let ck = t.checkpoint(&first.env, 10).unwrap();
+    let ck = t.checkpoint(first.env, 10).unwrap();
     let path = std::env::temp_dir().join(format!("frugl-int8-{}.ck", std::process::id()));
     ck.write(&path).unwrap();
     let ck = Checkpoint::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    let plain = base.checkpoint(&interp(&base, &RunOptions::new(1, 1)).1.env, 1);
+    let plain = base.checkpoint(interp(&base, &RunOptions::new(1, 1)).1.env, 1);
     let names = |c: &Checkpoint| -> Vec<(String, Vec<usize>)> {
         c.states
             .iter()

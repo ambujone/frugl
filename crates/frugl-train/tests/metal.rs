@@ -153,7 +153,7 @@ fn resuming_continues_the_run_exactly() {
     let t = small();
     let whole = metal(&t, &RunOptions::new(50, 4));
     let first = metal(&t, &RunOptions::new(30, 4));
-    let ck = t.checkpoint(&first.1.env, 30).unwrap();
+    let ck = t.checkpoint(first.1.env, 30).unwrap();
     let o = RunOptions {
         resume: Some(&ck),
         ..RunOptions::new(20, 4)
@@ -254,7 +254,7 @@ fn lower_precision_steps_are_close_to_c() {
         eprintln!("{name}: 20 steps, max relative loss error {worst:.1e}");
         if name == "int8" {
             let first = metal(&t, &RunOptions::new(10, 1));
-            let ck = t.checkpoint(&first.1.env, 10).unwrap();
+            let ck = t.checkpoint(first.1.env, 10).unwrap();
             let resume = RunOptions {
                 resume: Some(&ck),
                 ..RunOptions::new(10, 1)

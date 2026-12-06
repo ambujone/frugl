@@ -90,7 +90,7 @@ fn write_llmc(path: &Path, version: i32, dims: [i32; 6], params: &[Saved]) {
 /// Params drawn from `seed`, named as the program names them.
 fn params(t: &Trainer, seed: u64) -> Vec<Saved> {
     let env = t.start_env::<f32>(&RunOptions::new(0, seed)).unwrap();
-    t.checkpoint(&env, 0).unwrap().params
+    t.checkpoint(env, 0).unwrap().params
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn runs_start_from_loaded_params() {
     let dir = temp_dir("run");
     let t = trainer(&dir, false);
     let trained = t.run::<f32>(&RunOptions::new(30, 5), |_| {}).unwrap();
-    let ck = t.checkpoint(&trained.env, 30).unwrap();
+    let ck = t.checkpoint(trained.env.clone(), 30).unwrap();
     let path = dir.join("ck.bin");
     ck.write(&path).unwrap();
     let params = t.load_from(&path).unwrap();
