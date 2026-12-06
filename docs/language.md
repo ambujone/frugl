@@ -405,8 +405,8 @@ param of the model, at that param's shape.
   and calls to your functions.
 
 The body is elementwise. The compiler checks it with every value as a
-scalar, so `g[0]` is an error, and `sum(g * g)` is not the squared norm of
-the gradient: a reduction of a scalar returns the scalar.
+scalar, so `g[0]` is an error, and so is a reduction such as `sum(g * g)`:
+`step` sees one element at a time and cannot compute a norm.
 
 A value that depends only on `t` and the hyperparameters is computed once
 in a step and shared by all params. That is how a program writes a
