@@ -219,6 +219,14 @@ fn tables<'a>(
                 ));
             }
             let ty = lw.eval_type(&p.ty, &HashMap::new())?;
+            if ty.dtype != frugl_ir::DType::F32 {
+                return Err(Diagnostic::new(
+                    p.ty.span,
+                    format!(
+                        "params must be f32, got {ty} (`allow store bf16 for params` stores them in bf16)"
+                    ),
+                ));
+            }
             params.push((ty, init(&mut lw, &p.init)?));
         }
         cx.models.push(Model { decl: m, params });

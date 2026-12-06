@@ -344,6 +344,11 @@ fn constants() {
         "dimension `N` is 0, must be at least 1",
     );
     fails(
+        "model M { param w: i32[3] = zeros; }",
+        "i32[3]",
+        "params must be f32, got i32[3] (`allow store bf16 for params` stores them in bf16)",
+    );
+    fails(
         "model M { param w: f32[2] = uniform(1.0); }",
         "uniform",
         "expected an initializer",
