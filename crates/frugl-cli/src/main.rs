@@ -606,13 +606,20 @@ impl<'a> Common<'a> {
         }
     }
 
-    /// Generates the step for the C or Metal backend and compiles it.
+    /// Generates the step for the C or Metal backend and compiles it, or
+    /// loads it from the cache. Compiling takes seconds, so this says so
+    /// first.
     fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
         let opts = self.c_options();
-        match self.backend {
-            Some(Backend::Metal) => t.build_metal(&opts),
-            _ => t.build_c(&opts),
-        }
+        let metal = self.backend == Some(Backend::Metal);
+        t.build_native(&opts, metal, || {
+            let what = if metal { "Metal" } else { "C" };
+            let kept = match &opts.cache {
+                Some(dir) => format!(" (cached in {})", home_relative(dir)),
+                None => String::new(),
+            };
+            eprintln!("compiling the {what} step with cc{kept}...");
+        })
     }
 
     /// The sampling settings, with the first character of the training
@@ -637,6 +644,15 @@ enum Backend {
     Interp,
     C,
     Metal,
+}
+
+/// `path` with the home directory written as `~`.
+fn home_relative(path: &Path) -> String {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
 }
 
 /// Fails if any file that program `m`, read from `src` at `path`, needs

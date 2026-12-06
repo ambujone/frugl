@@ -235,11 +235,24 @@ fn train_runs_the_c_step_by_default() {
         "note: no C compiler (`cc`) found, so this runs in the slower interpreter\n"
     );
     if have_cc() {
+        // The first run says that it compiles the step, which takes
+        // seconds, and the second loads it from the cache.
+        let out = train(&std::env::var("PATH").unwrap());
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("compiling the C step with cc (cached in ")
+                && stderr.ends_with("frugl)...\n")
+                && stderr.lines().count() == 1,
+            "{stderr}"
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("C step compiled"), "{stdout}");
         let out = train(&std::env::var("PATH").unwrap());
         assert!(out.status.success(), "{out:?}");
         assert!(out.stderr.is_empty(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(stdout.contains("C step compiled"), "{stdout}");
+        assert!(stdout.contains("C step loaded"), "{stdout}");
     }
     let _ = std::fs::remove_dir_all(&cache);
 }
