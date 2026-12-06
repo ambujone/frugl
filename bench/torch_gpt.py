@@ -1,6 +1,8 @@
 """The GPT-2 of examples/tiny/tiny.frugl and bench/gpt_3m.frugl in PyTorch,
 trained on CPU on the same characters, windows and evaluation batches as
-`frugl train`, to compare speed and memory.
+`frugl train`, to compare speed and memory. `--config 124m` is the model of
+examples/gpt2-124m/gpt2.frugl from random weights, trained on the same
+characters as tokens, and `--device cuda` trains on a GPU.
 
 The model, AdamW settings and data match the .frugl programs. Only the
 initial weights differ, since PyTorch draws them with its own generator.
@@ -32,10 +34,12 @@ import torch.nn.functional as F
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "..", "examples", "tiny")
 
-# V, Vp, C, L, NH, B, T, lr, eval batches, as in the .frugl programs.
+# V, Vp, C, L, NH, B, T, maxT, lr, weight decay and eval batches, as in the
+# .frugl programs.
 CONFIGS = {
-    "tiny": dict(V=30, Vp=32, C=32, L=2, NH=4, B=8, T=16, lr=3e-3, eval_batches=4, steps=200),
-    "3m": dict(V=30, Vp=32, C=256, L=4, NH=4, B=16, T=64, lr=1e-3, eval_batches=1, steps=200),
+    "tiny": dict(V=30, Vp=32, C=32, L=2, NH=4, B=8, T=16, maxT=16, lr=3e-3, wd=0.1, eval_batches=4, steps=200),
+    "3m": dict(V=30, Vp=32, C=256, L=4, NH=4, B=16, T=64, maxT=64, lr=1e-3, wd=0.1, eval_batches=1, steps=200),
+    "124m": dict(V=50257, Vp=50304, C=768, L=12, NH=12, B=4, T=64, maxT=1024, lr=1e-4, wd=0.0, eval_batches=5, steps=40),
 }
 
 
@@ -54,18 +58,18 @@ class Rng:
         return int((z >> 11) / 2**53 * n)
 
 
-def batch(tokens, t, starts):
-    idx = torch.tensor([tokens[s : s + t] for s in starts], dtype=torch.long)
-    tgt = torch.tensor([tokens[s + 1 : s + 1 + t] for s in starts], dtype=torch.long)
+def batch(tokens, t, starts, device="cpu"):
+    idx = torch.tensor([tokens[s : s + t] for s in starts], dtype=torch.long, device=device)
+    tgt = torch.tensor([tokens[s + 1 : s + 1 + t] for s in starts], dtype=torch.long, device=device)
     return idx, tgt
 
 
 class GPT(torch.nn.Module):
-    def __init__(self, Vp, C, L, NH, T):
+    def __init__(self, Vp, C, L, NH, maxT):
         super().__init__()
         self.NH = NH
         p = lambda *shape: torch.nn.Parameter(torch.empty(*shape))
-        self.wte, self.wpe = p(Vp, C), p(T, C)
+        self.wte, self.wpe = p(Vp, C), p(maxT, C)
         self.ln1_w, self.ln1_b = p(L, C), p(L, C)
         self.qkv_w, self.qkv_b = p(L, 3 * C, C), p(L, 3 * C)
         self.attn_w, self.attn_b = p(L, C, C), p(L, C)
@@ -108,6 +112,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--threads", type=int, help="torch.set_num_threads")
     ap.add_argument("--eval-every", type=int, default=50)
+    ap.add_argument("--device", default="cpu", help="cpu or cuda")
     args = ap.parse_args()
     cfg = CONFIGS[args.config]
     steps = args.steps or cfg["steps"]
@@ -121,10 +126,12 @@ def main():
     V, B, T = cfg["V"], cfg["B"], cfg["T"]
     assert len(chars) <= V
 
-    model = GPT(cfg["Vp"], cfg["C"], cfg["L"], cfg["NH"], T)
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=0.1)
+    dev = args.device
+    model = GPT(cfg["Vp"], cfg["C"], cfg["L"], cfg["NH"], cfg["maxT"]).to(dev)
+    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=cfg["wd"])
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"{n_params} params, batch {B}x{T}, {torch.get_num_threads()} threads, torch {torch.__version__}")
+    where = torch.cuda.get_device_name() if dev == "cuda" else f"{torch.get_num_threads()} threads"
+    print(f"{n_params} params, batch {B}x{T}, {where}, torch {torch.__version__}")
 
     def loss_of(idx, tgt):
         logits = model(idx)[..., :V]
@@ -136,13 +143,14 @@ def main():
         with torch.no_grad():
             for j in range(cfg["eval_batches"]):
                 starts = [(j * B + r) * (len(val) - T - 1) // rows for r in range(B)]
-                total += loss_of(*batch(val, T, starts)).item()
+                total += loss_of(*batch(val, T, starts, dev)).item()
         return total / cfg["eval_batches"]
 
     rng = Rng(args.seed ^ 0x6A09E667F3BCC908)
     timed = 0.0
     for k in range(1, steps + 1):
-        idx, tgt = batch(train, T, [rng.below(len(train) - T) for _ in range(B)])
+        idx, tgt = batch(train, T, [rng.below(len(train) - T) for _ in range(B)], dev)
+        # loss.item() below waits for the GPU, so the time covers the step.
         start = time.perf_counter()
         loss = loss_of(idx, tgt)
         opt.zero_grad(set_to_none=True)
