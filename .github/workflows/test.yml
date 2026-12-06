@@ -14,6 +14,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
+      - name: Install OpenBLAS
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -24,6 +28,14 @@ jobs:
       - run: cargo test --workspace
         env:
           FRUGL_REQUIRE_TOOLS: 1
+      # The default GEMM is OpenBLAS's above. This covers the fallback for
+      # machines without it.
+      - name: Test training with the portable GEMM as the default
+        if: runner.os == 'Linux'
+        run: cargo test -p frugl-train --test train --test recompute
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+          FRUGL_BLAS: portable
       - name: Check that the web demo's copy of the tiny example is current
         run: |
           for f in tiny.frugl rhymes.txt rhymes_val.txt; do
