@@ -526,7 +526,9 @@ case does not matter, so `64MiB` and `64 mib` mean the same.
 not fit, the compiler recomputes activations in the backward pass to make
 it fit, and if no plan fits it rejects the program with a report.
 `--budget SIZE` on the command line overrides the clause, and it reads
-sizes the same way, as in `--budget 64MiB` or `--budget "64 MiB"`.
+sizes the same way, as in `--budget 64MiB` or `--budget "64 MiB"`. It also
+takes a number of bytes without a unit, as in `--budget 643584`, so you can
+paste a byte count from a plan report.
 
 **`allow store DTYPE for CLASS, ...;`** lets the planner store some
 buffers in lower precision when the budget needs it. This changes results
