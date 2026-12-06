@@ -97,6 +97,13 @@ pub(crate) struct Lowerer<'a> {
     param_nodes: HashMap<u32, NodeId>,
     /// The `..` packs of the function being inlined, for `let` annotations.
     packs: HashMap<String, Vec<usize>>,
+    /// The name of the runtime scalar that holds the step number, which is
+    /// the optimizer's name for it. `None` when no optimizer is known.
+    pub step_name: Option<String>,
+    /// The read of the step number, once a dropout has needed it.
+    step: Option<NodeId>,
+    /// Dropouts emitted so far. Each gets the next number as its seed.
+    dropouts: u32,
 }
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
@@ -118,6 +125,9 @@ impl<'a> Lowerer<'a> {
             model_params: HashMap::new(),
             param_nodes: HashMap::new(),
             packs: HashMap::new(),
+            step_name: None,
+            step: None,
+            dropouts: 0,
         }
     }
 
@@ -875,6 +885,41 @@ impl<'a> Lowerer<'a> {
                 )
                 .map(Val::Tensor)
             }
+            "dropout" => {
+                if self.phase == Phase::Update {
+                    return err(f.span, "`dropout` cannot be used in `step`");
+                }
+                self.arity(f, args, 2, 2, &[])?;
+                let x = self.float_tensor(pos[0], "`dropout`")?;
+                let p = match self.expr(pos[1])? {
+                    Val::Num(n) => n.to_f64(),
+                    v => {
+                        return err(
+                            pos[1].span,
+                            format!(
+                                "the drop probability of `dropout` must be a compile-time number, got {}",
+                                self.describe(&v)
+                            ),
+                        );
+                    }
+                };
+                if !(0.0..1.0).contains(&p) {
+                    return err(
+                        pos[1].span,
+                        format!(
+                            "the drop probability of `dropout` must be at least 0 and below 1, got {p}"
+                        ),
+                    );
+                }
+                if p == 0.0 {
+                    return Ok(Val::Tensor(x));
+                }
+                let step = self.step_number(f.span)?;
+                let seed = self.dropouts;
+                self.dropouts += 1;
+                self.emit(Op::Dropout { p, seed }, &[x, step], None, span)
+                    .map(Val::Tensor)
+            }
             "cross_entropy" => {
                 self.arity(f, args, 2, 2, &["classes"])?;
                 let logits = self.float_tensor(pos[0], "`cross_entropy`")?;
@@ -1035,6 +1080,38 @@ impl<'a> Lowerer<'a> {
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
             _ => err(f.span, crate::check::unknown_fn(name)),
         }
+    }
+
+    /// The step number that a dropout reads. The forward graph declares it
+    /// under the optimizer's name for it, so the training step, which
+    /// shares runtime scalars by name, has one step number.
+    fn step_number(&mut self, span: Span) -> R<NodeId> {
+        if let Some(n) = self.step {
+            return Ok(n);
+        }
+        let name = match &self.step_name {
+            Some(n) if self.g.lookup(n).is_some() => {
+                return err(
+                    span,
+                    format!(
+                        "`dropout` reads the step number, which the optimizer names `{n}`, but `{n}` is already a param or an input: rename one of them"
+                    ),
+                );
+            }
+            Some(n) => n.clone(),
+            // A function checked on its own, or a loss with no optimizer:
+            // any free name will do.
+            None => {
+                let mut n = String::from("t");
+                while self.g.lookup(&n).is_some() {
+                    n.push('_');
+                }
+                n
+            }
+        };
+        let n = self.scalar(&name, span)?;
+        self.step = Some(n);
+        Ok(n)
     }
 
     /// Whether `e` is the `keep` flag of a reduction, rather than a value

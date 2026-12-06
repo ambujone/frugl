@@ -16,13 +16,14 @@ use frugl_ir::{Init, Phase};
 use std::collections::{HashMap, HashSet};
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 14] = [
+const BUILTINS: [&str; 15] = [
     "sum",
     "mean",
     "max",
     "min",
     "softmax",
     "causal_mask",
+    "dropout",
     "cross_entropy",
     "where",
     "reshape",
@@ -536,7 +537,7 @@ pub(crate) fn unknown_fn(name: &str) -> String {
         "gelu" => ", write it with `tanh` as in examples/tiny/tiny.frugl",
         "transpose" => ", use `x.T` to swap the last two axes, or `permute`",
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
-        "concat" | "cat" | "stack" | "dropout" => ", it is not supported yet",
+        "concat" | "cat" | "stack" => ", it is not supported yet",
         _ => "",
     };
     format!("unknown function `{name}`{hint}")
