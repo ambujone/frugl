@@ -250,6 +250,19 @@ fn views() {
         &graph(&[("x", "f32[2,2]")], "%y = pad(%x, start=[1,0]) : f32[4,3]"),
         &[],
     );
+    // `a` appears twice, so its gradient adds two slices of `dy`.
+    let ab = [("a", "f32[2,1,4]"), ("b", "f32[2,3,4]")];
+    check(
+        "concat",
+        &graph(&ab, "%y = concat(%a, %b, %a, axis=1) : f32[2,5,4]"),
+        &[],
+    );
+    let ab = [("a", "f32[1,3]"), ("b", "f32[2,3]")];
+    check(
+        "concat axis 0",
+        &graph(&ab, "%y = concat(%b, %a, axis=0) : f32[3,3]"),
+        &[],
+    );
     for (from, to) in [
         ("f32[3]", "f32[2,3]"),
         ("f32[2,1]", "f32[2,3]"),

@@ -234,6 +234,11 @@ pub enum Op {
     /// Declared. The adjoint of `Slice`: `out[i + start] = in[i]`, zero (or
     /// false) elsewhere. Requires `start[k] + in.shape[k] <= out.shape[k]`.
     Pad { start: Vec<usize> },
+    /// Two or more args of one dtype whose shapes are equal except on
+    /// `axis`, joined along it in order (NumPy `concatenate`).
+    /// `out.shape[axis]` is the sum of theirs, and arg `k` fills the
+    /// indices of `axis` that follow those of the args before it.
+    Concat { axis: usize },
     /// Reduces float input over `axes`, which are strictly increasing and in
     /// range, and not empty. With `keep`, reduced dims become 1, otherwise
     /// they are removed. Summation order is not specified, but is fixed for a
@@ -321,6 +326,7 @@ impl Op {
             Op::Broadcast => "broadcast",
             Op::Slice { .. } => "slice",
             Op::Pad { .. } => "pad",
+            Op::Concat { .. } => "concat",
             Op::Reduce {
                 op: ReduceOp::Sum, ..
             } => "reduce_sum",
@@ -339,7 +345,8 @@ impl Op {
         }
     }
 
-    /// Number of operands the op takes.
+    /// Number of operands the op takes, or the fewest for `Concat`, which
+    /// takes any number from 2.
     pub fn arity(&self) -> usize {
         match self {
             Op::Param(_)
@@ -360,6 +367,7 @@ impl Op {
             | Op::CausalMask { .. } => 1,
             Op::Binary(_)
             | Op::MatMul { .. }
+            | Op::Concat { .. }
             | Op::Gather { .. }
             | Op::ScatterAdd { acc: false, .. }
             | Op::SoftmaxBwd

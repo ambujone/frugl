@@ -338,15 +338,15 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
 }
 
 const FUSED_READERS: &str =
-    "fused values are read only by elementwise ops, reductions, masks and dropouts";
+    "fused values are read only by elementwise ops, reductions, masks, dropouts and concats";
 
 /// Elementwise nodes whose every use ends up in one kernel, and that are
 /// neither outputs nor updates: each reader is an elementwise op, a
-/// reduction, a causal mask or a dropout, and is that kernel's node or is itself fused
-/// into it. The kernel computes them once per element in its own loop, so
-/// they get no kernel and no buffer. Each element is computed by the same
-/// ops in the same order as before. A bf16, f16 or i8 value is never
-/// fused: storing it is what rounds it.
+/// reduction, a causal mask, a dropout or a concat, and is that kernel's
+/// node or is itself fused into it. The kernel computes them once per
+/// element in its own loop, so they get no kernel and no buffer. Each
+/// element is computed by the same ops in the same order as before. A
+/// bf16, f16 or i8 value is never fused: storing it is what rounds it.
 fn fusable(g: &Graph) -> Vec<bool> {
     let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
     let n = g.nodes.len();
@@ -368,7 +368,7 @@ fn fusable(g: &Graph) -> Vec<bool> {
         let reads = ew(&node.op)
             || matches!(
                 node.op,
-                Op::Reduce { .. } | Op::CausalMask { .. } | Op::Dropout { .. }
+                Op::Reduce { .. } | Op::CausalMask { .. } | Op::Dropout { .. } | Op::Concat { .. }
             );
         let to = match (reads, fuse[i]) {
             (false, _) => None,
@@ -591,6 +591,61 @@ impl Sched<'_> {
         })
     }
 
+    /// A new buffer of type `ty` that holds each value of `parts`, of its
+    /// type, at its start, in one kernel with a pass for each part. With
+    /// `zero` the buffer is first filled with zeros, for the elements no
+    /// part covers.
+    fn place(
+        &mut self,
+        src: &Src,
+        label: String,
+        name: String,
+        ty: &TensorType,
+        zero: bool,
+        parts: &[(Val, &TensorType, Vec<usize>)],
+    ) -> BufferId {
+        let out = self.temp(name, ty, &src.origin);
+        let os = contiguous(&ty.shape);
+        // Axes that every part copies whole give independent rows, as the
+        // first axis does in the gradient of a slice of the last axis. A
+        // CPU loops over the first axis outside if it is copied whole, and
+        // a GPU over all of them.
+        let whole = |a: &usize| {
+            parts
+                .iter()
+                .all(|(_, xty, start)| start[*a] == 0 && xty.shape[*a] == ty.shape[*a])
+        };
+        let outer: Vec<usize> = match self.target {
+            Target::Cpu => (0..1.min(ty.rank())).filter(whole).collect(),
+            Target::Gpu => (0..ty.rank()).filter(whole).collect(),
+        };
+        let order: Vec<usize> = outer
+            .iter()
+            .copied()
+            .chain((0..ty.rank()).filter(|a| !outer.contains(a)))
+            .collect();
+        let pick = |v: &[usize]| order[outer.len()..].iter().map(|&a| v[a]).collect();
+        let st: Vec<isize> = order.iter().map(|&a| os[a]).collect();
+        let mut lb = Lb::default();
+        if zero {
+            lb.pass(pick(&ty.shape));
+            let z = lb.def(cdt(ty.dtype), Inst::Const(0.0));
+            lb.store(access(out, 0, st.clone()), z, false);
+        }
+        for (x, xty, start) in parts {
+            lb.pass(pick(&xty.shape));
+            let v = lb.load(x, xty.dtype, |w| {
+                order.iter().map(|&a| w.strides[a]).collect()
+            });
+            let off = start.iter().zip(&os).map(|(&s, &st)| s as isize * st).sum();
+            lb.store(access(out, off, st.clone()), v, false);
+        }
+        let shape = outer.iter().map(|&a| ty.shape[a]).collect();
+        let nest = lb.finish(shape, !outer.is_empty());
+        self.push(src, label, KernelBody::Loop(nest));
+        out
+    }
+
     /// `v` as a view, materializing a constant.
     fn view_of(&mut self, v: &Val, ty: &TensorType, src: &Src, why: &str) -> View {
         match v {
@@ -750,39 +805,19 @@ impl Sched<'_> {
                 }),
             },
             Op::Pad { start } => {
-                let (x, xty) = (arg(0), aty(0));
-                let out = self.temp(name, ty, &src.origin);
-                let os = contiguous(&ty.shape);
-                // Axes copied whole give independent rows, as the first
-                // axis does in the gradient of a slice of the last axis. A
-                // CPU loops over the first axis outside if it is copied
-                // whole, and a GPU over all of them.
-                let whole = |a: &usize| start[*a] == 0 && xty.shape[*a] == ty.shape[*a];
-                let outer: Vec<usize> = match self.target {
-                    Target::Cpu => (0..1.min(ty.rank())).filter(whole).collect(),
-                    Target::Gpu => (0..ty.rank()).filter(whole).collect(),
-                };
-                let order: Vec<usize> = outer
-                    .iter()
-                    .copied()
-                    .chain((0..ty.rank()).filter(|a| !outer.contains(a)))
-                    .collect();
-                let pick = |v: &[usize]| order[outer.len()..].iter().map(|&a| v[a]).collect();
-                let st: Vec<isize> = order.iter().map(|&a| os[a]).collect();
-                let mut lb = Lb::default();
-                lb.pass(pick(&ty.shape));
-                let z = lb.def(out_dt, Inst::Const(0.0));
-                lb.store(access(out, 0, st.clone()), z, false);
-                lb.pass(pick(&xty.shape));
-                let v = lb.load(&x, xty.dtype, |w| {
-                    order.iter().map(|&a| w.strides[a]).collect()
-                });
-                let off = start.iter().zip(&os).map(|(&s, &st)| s as isize * st).sum();
-                lb.store(access(out, off, st), v, false);
-                let shape = outer.iter().map(|&a| ty.shape[a]).collect();
-                let nest = lb.finish(shape, !outer.is_empty());
-                self.push(&src, label, KernelBody::Loop(nest));
-                ew_view(out)
+                let parts = [(arg(0), aty(0), start.clone())];
+                ew_view(self.place(&src, label, name, ty, true, &parts))
+            }
+            Op::Concat { axis } => {
+                let mut at = 0;
+                let mut parts = Vec::new();
+                for (k, v) in args.iter().enumerate() {
+                    let mut start = vec![0; ty.rank()];
+                    start[*axis] = at;
+                    at += aty(k).shape[*axis];
+                    parts.push((v.clone(), aty(k), start));
+                }
+                ew_view(self.place(&src, label, name, ty, false, &parts))
             }
             Op::Reduce { op, axes, .. } => {
                 let (x, xty) = (arg(0), aty(0));

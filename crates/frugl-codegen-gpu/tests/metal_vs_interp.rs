@@ -251,6 +251,19 @@ fn slice_pad_permute_reshape() {
 }
 
 #[test]
+fn concat() {
+    let n = check(Case {
+        name: "concat",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/concat.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
+#[test]
 fn mlp_trains_like_the_interpreter() {
     let n = check(Case {
         name: "mlp",

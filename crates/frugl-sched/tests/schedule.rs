@@ -292,3 +292,45 @@ fn dropout_has_no_mask_buffer() {
         assert_eq!((*seed, &strides[..]), (9, &[6, 1][..]));
     }
 }
+
+/// A concat is one kernel with a pass for each operand, which writes into
+/// its part of the output. The elementwise ops that only the concat reads,
+/// here the two halves of a rotation, are computed in its passes and get
+/// no buffer.
+#[test]
+fn concat_computes_its_operands_in_place() {
+    let g = text::parse(
+        "input x: f32[4,6]\ninput c: f32[4,3]\n\
+         %x = input(x) : f32[4,6]\n%c = input(c) : f32[4,3]\n\
+         %x1 = slice(%x, start=[0,0], end=[4,3]) : f32[4,3]\n\
+         %x2 = slice(%x, start=[0,3], end=[4,6]) : f32[4,3]\n\
+         %a = mul(%x1, %c) : f32[4,3]\n%b = mul(%x2, %c) : f32[4,3]\n\
+         %d = sub(%a, %b) : f32[4,3]\n%s = add(%b, %a) : f32[4,3]\n\
+         %y = concat(%d, %s, axis=1) : f32[4,6]\n\
+         output y = %y\n",
+    )
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let kinds: Vec<BufKind> = p.buffers.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [BufKind::Input, BufKind::Input, BufKind::Temp]);
+        let [k] = &p.kernels[..] else {
+            panic!("{} kernels", p.kernels.len())
+        };
+        assert_eq!(k.writes(), [p.outputs[0].1]);
+        let KernelBody::Loop(l) = &k.body else {
+            unreachable!()
+        };
+        assert_eq!(
+            (&l.outer[..], l.parallel, l.passes.len()),
+            (&[4][..], true, 2)
+        );
+        for (pass, off) in l.passes.iter().zip([0, 3]) {
+            assert_eq!(pass.inner, [3]);
+            let [s] = &pass.stores[..] else {
+                unreachable!()
+            };
+            assert_eq!(s.access.offset, off);
+        }
+    }
+}

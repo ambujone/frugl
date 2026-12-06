@@ -49,6 +49,7 @@ scalar lr
 %lrb = broadcast(%lr) : f32[2,3,4]
 %sl = slice(%w, start=[0,1,0], end=[2,3,4]) : f32[2,2,4]
 %pd = pad(%sl, start=[0,1,0]) : f32[2,3,4]
+%cc = concat(%sl, %w, %sl, axis=1) : f32[2,7,4]
 %rsum = reduce_sum(%pd, axes=[0,2]) : f32[3]
 %rmax = reduce_max(%pd, axes=[2], keep) : f32[2,3,1]
 %mm = matmul(%r, %s0, tb) : f32[6,4]

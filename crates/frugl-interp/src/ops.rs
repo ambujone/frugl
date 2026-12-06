@@ -161,6 +161,19 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             out
         }
+        Op::Concat { axis } => {
+            // Each arg is a run of rows, one for each index of the axes
+            // before `axis`, and the output takes one row of each in turn.
+            let outer: usize = shape[..*axis].iter().product();
+            let mut data = Vec::with_capacity(ty.elems());
+            for i in 0..outer {
+                for x in a {
+                    let n = x.data.len() / outer;
+                    data.extend_from_slice(&x.data[i * n..(i + 1) * n]);
+                }
+            }
+            Tensor::new(shape, data)
+        }
         Op::Reduce { op, axes, .. } => {
             let x = a[0];
             let init = match op {
