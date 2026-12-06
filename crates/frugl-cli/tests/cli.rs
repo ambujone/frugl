@@ -271,6 +271,14 @@ fn budget_takes_bytes_without_a_unit() {
         stdout.contains("budget 628.50 KiB: fits, 0 B to spare"),
         "{stdout}"
     );
+    // This plan stores optimizer state in int8, whose updates are copied.
+    let updates = "param and optimizer state updates: 84 of 140 written in place, \
+                   56 through a temporary buffer\n";
+    assert!(stdout.contains(updates), "{stdout}");
+    let out = frugl(&["plan", tiny]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let updates = "param and optimizer state updates: 84 of 84 written in place\n";
+    assert!(stdout.contains(updates), "{stdout}");
 
     let expected = "expected a size such as 1.5GiB or 64MiB, a byte count like 643584 or none";
     for (budget, why) in [

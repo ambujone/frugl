@@ -176,7 +176,10 @@ How to read the report:
   smallest budget that fits the program as it is.
 
 A plan that fits prints the same lines, plus `transient no reuse`, the
-size of the temporary buffers if each had its own memory.
+size of the temporary buffers if each had its own memory. Its first line
+counts the updates of params and optimizer state. An update written in
+place goes straight into its persistent buffer. The others go through a
+temporary buffer, which the plan counts.
 
 GPT-2 at batch 4x64 cannot go below 1.59 GiB this way. The peak is where
 the LM head's GEMM computes its part of the gradient of the tied embedding

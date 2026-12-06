@@ -155,7 +155,7 @@ checked against central differences) and
 ```
 ./target/release/frugl plan examples/tiny/tiny.frugl
 examples/tiny/tiny.frugl: training step with AdamW
-updates in place: 84 of 84
+param and optimizer state updates: 84 of 84 written in place
 301 kernels, 292 buffers
 persistent           316.50 KiB  (324096 bytes)  params 105.50 KiB, optimizer state 211.00 KiB
 transient no reuse     3.99 MiB  (4179904 bytes)
@@ -174,7 +174,11 @@ up to just after its gradient is complete, so the gradient can be freed
 right away, but after the last other node that reads the old param. Then
 it schedules the graph into kernels (section 5). A kernel that computes a
 new param or state writes it straight into its persistent buffer when no
-later kernel needs the old value, which holds for all 84 updates here.
+later kernel needs the old value. Otherwise it writes a temporary buffer
+that is copied over the old value at the end of the step. The first line
+of the report counts both. The tiny model has 28 params, and AdamW keeps
+two states for each, so the step has 84 updates and all of them are
+written in place.
 Every transient buffer gets a live interval, from the first kernel that
 touches it to the last. The planner packs the buffers into one arena,
 largest first, each into the smallest gap among the buffers whose

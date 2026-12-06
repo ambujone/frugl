@@ -1,6 +1,7 @@
 //! In-place updates of params and optimizer state.
 
 use frugl_sched::{Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Matrix};
+use std::fmt;
 
 /// How many updates [`update_in_place`] made in place.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
@@ -10,6 +11,22 @@ pub struct InPlace {
     /// All updates that are copied from a temp buffer at the end of the
     /// step, before the pass.
     pub total: usize,
+}
+
+/// The first line of a plan report, such as `param and optimizer state
+/// updates: 84 of 140 written in place, 56 through a temporary buffer`.
+impl fmt::Display for InPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "param and optimizer state updates: {} of {} written in place",
+            self.done, self.total
+        )?;
+        if self.done < self.total {
+            write!(f, ", {} through a temporary buffer", self.total - self.done)?;
+        }
+        Ok(())
+    }
 }
 
 /// Writes the new values of params and optimizer state straight into their
