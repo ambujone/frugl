@@ -3,7 +3,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Trainer};
+use frugl_train::{COptions, Checkpoint, Device, RunOptions, Sampling, Trainer};
 use std::path::{Path, PathBuf};
 use tools::have_cc;
 
@@ -191,9 +191,13 @@ fn compiled_steps_are_kept_in_the_cache() {
     };
     // Only a build that compiles says so first.
     let mut compiling = 0;
-    let a = t.build_native(&opts, false, || compiling += 1).unwrap();
+    let a = t
+        .build_native(&opts, Device::Cpu, || compiling += 1)
+        .unwrap();
     assert_eq!(compiling, 1);
-    let b = t.build_native(&opts, false, || compiling += 1).unwrap();
+    let b = t
+        .build_native(&opts, Device::Cpu, || compiling += 1)
+        .unwrap();
     assert_eq!(compiling, 1);
     assert!(!a.cached && b.cached);
     let run = |c| t.run_c(c, RunOptions::new(5, 1), |_| {}).unwrap().losses;

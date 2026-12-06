@@ -3,6 +3,7 @@ use frugl_codegen_c::{DriverScalar, GemmLib};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
+use frugl_train::Device;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
@@ -67,11 +68,14 @@ options for train:
                                sampling (default: 0)
   --data FILE                  train on this file instead of the first data
                                source: .txt text or .bin llm.c tokens
-  --backend c|interp|metal     compile the step to C with `cc` and run
+  --backend c|interp|metal|cuda
+                               compile the step to C with `cc` and run
                                that in f32 (default), run it in the
                                interpreter (default without `cc`, or with
-                               --f32 or --f64), or with metal also run its
-                               kernels on the GPU (f32, macOS only).
+                               --f32 or --f64), with metal also run its
+                               kernels on the GPU (f32, macOS only), or
+                               with cuda compile it with `nvcc` and run
+                               its kernels on an NVIDIA GPU (f32).
                                Compiled steps are kept in ~/.cache/frugl
   --f32, --f64                 run in the interpreter in f32 or f64
                                instead of the C backend. --backend interp
@@ -127,7 +131,8 @@ options for sample:
   --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
   --seed N                     seed for the draws (default: 0)
-  --backend c|interp|metal     run the forward model in C (default), in
+  --backend c|interp|metal|cuda
+                               run the forward model in C (default), in
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
   --portable-gemm, --gemm tiled|mps, --threads N
@@ -680,7 +685,8 @@ impl<'a> Common<'a> {
                     Some("interp") => Some(Backend::Interp),
                     Some("c") => Some(Backend::C),
                     Some("metal") => Some(Backend::Metal),
-                    _ => return Err("--backend needs interp, c or metal".into()),
+                    Some("cuda") => Some(Backend::Cuda),
+                    _ => return Err("--backend needs interp, c, metal or cuda".into()),
                 }
             }
             "--portable-gemm" => self.portable = true,
@@ -725,7 +731,7 @@ impl<'a> Common<'a> {
         m: &Module,
         train: bool,
     ) -> Result<frugl_train::Trainer, String> {
-        if self.portable && self.backend == Some(Backend::Interp) {
+        if self.portable && matches!(self.backend, Some(Backend::Interp | Backend::Cuda)) {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
         if self.gemm.is_some() {
@@ -736,8 +742,14 @@ impl<'a> Common<'a> {
                 return Err("--gemm and --portable-gemm both pick the GPU's GEMM, use one".into());
             }
         }
-        if self.backend == Some(Backend::Metal) {
-            frugl_train::check_metal().map_err(|e| format!("--backend metal: {e}"))?;
+        match self.backend {
+            Some(Backend::Metal) => {
+                frugl_train::check_metal().map_err(|e| format!("--backend metal: {e}"))?
+            }
+            Some(Backend::Cuda) => {
+                frugl_train::check_cuda().map_err(|e| format!("--backend cuda: {e}"))?
+            }
+            _ => {}
         }
         if let Some(n) = self.threads {
             if self.backend != Some(Backend::C) {
@@ -773,20 +785,35 @@ impl<'a> Common<'a> {
         }
     }
 
-    /// Generates the step for the C or Metal backend and compiles it, or
-    /// loads it from the cache. Compiling takes seconds, so this says so
-    /// first.
+    /// Generates the step for the C, Metal or CUDA backend and compiles
+    /// it, or loads it from the cache. Compiling takes seconds, so this
+    /// says so first.
     fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
         let opts = self.c_options();
-        let metal = self.backend == Some(Backend::Metal);
-        t.build_native(&opts, metal, || {
-            let what = if metal { "Metal" } else { "C" };
+        let device = self.device();
+        t.build_native(&opts, device, || {
+            let cc = match device {
+                Device::Cuda => "nvcc",
+                _ => "cc",
+            };
             let kept = match &opts.cache {
                 Some(dir) => format!(" (cached in {})", home_relative(dir)),
                 None => String::new(),
             };
-            eprintln!("compiling the {what} step with cc{kept}...");
+            eprintln!(
+                "compiling the {} step with {cc}{kept}...",
+                step_name(device)
+            );
         })
+    }
+
+    /// Where the kernels of a compiled step run.
+    fn device(&self) -> Device {
+        match self.backend {
+            Some(Backend::Metal) => Device::Metal,
+            Some(Backend::Cuda) => Device::Cuda,
+            _ => Device::Cpu,
+        }
     }
 
     /// The sampling settings, with the first character of the training
@@ -811,6 +838,16 @@ enum Backend {
     Interp,
     C,
     Metal,
+    Cuda,
+}
+
+/// What the messages call a step compiled for `device`.
+fn step_name(device: Device) -> &'static str {
+    match device {
+        Device::Cpu => "C",
+        Device::Metal => "Metal",
+        Device::Cuda | Device::CudaEmulated => "CUDA",
+    }
 }
 
 /// `path` with the home directory written as `~`.
@@ -950,7 +987,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         }
     }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
-        return Err("the C and Metal backends compute in f32, --f64 is for the interpreter".into());
+        return Err(
+            "the C, Metal and CUDA backends compute in f32, --f64 is for the interpreter".into(),
+        );
     }
     o.pick_backend(f32 || f64);
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
@@ -961,12 +1000,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             println!("{n}");
         }
     }
-    // The budget holds for the program that runs: the Metal step is
-    // scheduled for the GPU.
-    let target = match o.backend {
-        Some(Backend::Metal) => frugl_sched::Target::Gpu,
-        _ => frugl_sched::Target::Cpu,
-    };
+    // The budget holds for the program that runs: the Metal and CUDA
+    // steps are scheduled for the GPU.
+    let target = o.device().target();
     let fit = noting_slow_plan(budget, || t.fit_for(budget, target))
         .map_err(|e| format!("{path}: {e}"))?;
     if let Some(b) = budget {
@@ -1022,7 +1058,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
 enum Engine<'a> {
     F32,
     F64,
-    /// The C or Metal backend.
+    /// The C, Metal or CUDA backend.
     Native(&'a Common<'a>),
 }
 
@@ -1060,10 +1096,14 @@ fn train_with(
             let start = Instant::now();
             let c = o.build(t)?;
             let how = if c.cached { "loaded" } else { "compiled" };
-            let what = if o.backend == Some(Backend::Metal) {
-                "Metal"
-            } else {
-                "C"
+            // A GPU step's GEMMs run on the GPU. On Metal, `--gemm` or
+            // `--portable-gemm` picks the kernel.
+            let gemm = match c.device {
+                Device::Cuda => "cuBLAS".to_string(),
+                Device::Metal if c.gemm == GemmLib::Portable => "Metal reference".into(),
+                Device::Metal if o.gemm == Some(frugl_train::GemmKernel::Mps) => "Metal MPS".into(),
+                Device::Metal => "Metal tiled".into(),
+                _ => c.gemm.describe(),
             };
             // Evaluation and sampling run in the step's arena, and may need
             // more memory than the step.
@@ -1071,22 +1111,14 @@ fn train_with(
             if c.arena_bytes > c.step_arena_bytes {
                 arena += &format!(", {} with evaluation", frugl_plan::fmt_bytes(c.arena_bytes));
             }
-            // The Metal step's GEMMs run on the GPU, in the kernel that
-            // `--gemm` or `--portable-gemm` picks.
-            let gemm = if o.backend != Some(Backend::Metal) {
-                c.gemm.describe()
-            } else if c.gemm == GemmLib::Portable {
-                "Metal reference".into()
-            } else if o.gemm == Some(frugl_train::GemmKernel::Mps) {
-                "Metal MPS".into()
-            } else {
-                "Metal tiled".into()
-            };
             println!(
-                "{what} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",
-                start.elapsed().as_secs_f64()
+                "{} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",
+                step_name(c.device),
+                start.elapsed().as_secs_f64(),
             );
-            if c.gemm == GemmLib::Portable && !o.portable && !cfg!(target_os = "macos") {
+            let cpu_gemm = c.device != Device::Cuda;
+            if cpu_gemm && c.gemm == GemmLib::Portable && !o.portable && !cfg!(target_os = "macos")
+            {
                 let asked = std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
                 if asked.is_empty() || asked == "auto" {
                     println!(

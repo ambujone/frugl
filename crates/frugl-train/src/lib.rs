@@ -30,7 +30,7 @@ pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use kv::Kv;
-pub use native::{COptions, Compiled, MapLarge, check_metal, default_cache};
+pub use native::{COptions, Compiled, Device, MapLarge, check_cuda, check_metal, default_cache};
 use sample::Feed;
 pub use sample::Sampling;
 pub use tokenizer::{Encoder, Tokenizer};
@@ -440,8 +440,8 @@ impl Trainer {
     }
 
     /// As [`Trainer::fit`], with the budget checked for the step scheduled
-    /// for `target`: [`Target::Gpu`] for [`Trainer::build_metal`]. Only a
-    /// step built for the same target is then built.
+    /// for `target`: [`Target::Gpu`] for [`Trainer::build_metal`] and for
+    /// a CUDA step. Only a step built for the same target is then built.
     pub fn fit_for(
         &mut self,
         budget: Option<u64>,
