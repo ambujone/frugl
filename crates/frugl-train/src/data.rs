@@ -75,6 +75,20 @@ impl std::ops::Deref for Tokens {
     }
 }
 
+impl Tokens {
+    /// The position of the first token that is `limit` or more. A mapped
+    /// token file is scanned with reads instead of through the mapping,
+    /// so its pages stay in the system's file cache and take none of this
+    /// process's memory.
+    pub(crate) fn first_at_least(&self, limit: usize) -> Result<Option<usize>, String> {
+        match &self.0 {
+            Store::Owned(v) => Ok(v.iter().position(|&k| k as usize >= limit)),
+            #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+            Store::Mapped(m) => m.first_at_least(limit).map_err(|e| crate::io_message(&e)),
+        }
+    }
+}
+
 impl From<Vec<u16>> for Tokens {
     fn from(v: Vec<u16>) -> Tokens {
         Tokens(Store::Owned(v))
@@ -155,9 +169,10 @@ fn read_tokens(path: &Path) -> Result<Tokens, String> {
         ));
     }
     #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
-    if let Some(m) = map::Map::new(&file, n) {
-        return Ok(Tokens(Store::Mapped(m)));
-    }
+    let mut file = match map::Map::new(file, n) {
+        Ok(m) => return Ok(Tokens(Store::Mapped(m))),
+        Err(file) => file,
+    };
     let mut tokens = Vec::with_capacity(n);
     let mut buf = vec![0; 1 << 16];
     while tokens.len() < n {
@@ -180,6 +195,7 @@ fn read_tokens(path: &Path) -> Result<Tokens, String> {
 mod map {
     use std::ffi::{c_int, c_void};
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
 
     const PROT_READ: c_int = 1;
     const MAP_PRIVATE: c_int = 2;
@@ -196,10 +212,14 @@ mod map {
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
     }
 
+    /// Bytes read at a time when a scan reads the file.
+    const CHUNK: usize = 4 << 20;
+
     pub struct Map {
         ptr: *mut c_void,
         bytes: usize,
         tokens: usize,
+        file: std::fs::File,
     }
 
     // The mapping is read-only, so it can be shared between threads.
@@ -207,14 +227,45 @@ mod map {
     unsafe impl Sync for Map {}
 
     impl Map {
-        /// Maps the header and `tokens` tokens of `file`, or returns `None`
-        /// if the system cannot map it.
-        pub fn new(file: &std::fs::File, tokens: usize) -> Option<Map> {
+        /// Maps the header and `tokens` tokens of `file`, or gives the file
+        /// back if the system cannot map it.
+        pub fn new(file: std::fs::File, tokens: usize) -> Result<Map, std::fs::File> {
             let bytes = super::HEADER + 2 * tokens;
             let fd = file.as_raw_fd();
             let ptr = unsafe { mmap(std::ptr::null_mut(), bytes, PROT_READ, MAP_PRIVATE, fd, 0) };
             // MAP_FAILED is -1.
-            (ptr as isize != -1).then_some(Map { ptr, bytes, tokens })
+            if ptr as isize == -1 {
+                return Err(file);
+            }
+            Ok(Map {
+                ptr,
+                bytes,
+                tokens,
+                file,
+            })
+        }
+
+        /// The position of the first token that is `limit` or more, read
+        /// from the file in chunks.
+        pub fn first_at_least(&self, limit: usize) -> std::io::Result<Option<usize>> {
+            let mut buf = vec![0; CHUNK];
+            let mut done = 0;
+            while done < self.tokens {
+                let n = (self.tokens - done).min(CHUNK / 2);
+                let chunk = &mut buf[..2 * n];
+                self.file
+                    .read_exact_at(chunk, (super::HEADER + 2 * done) as u64)?;
+                let found = chunk
+                    .as_chunks()
+                    .0
+                    .iter()
+                    .position(|&c| u16::from_le_bytes(c) as usize >= limit);
+                if let Some(i) = found {
+                    return Ok(Some(done + i));
+                }
+                done += n;
+            }
+            Ok(None)
         }
 
         pub fn tokens(&self) -> &[u16] {

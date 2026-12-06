@@ -339,7 +339,8 @@ impl Trainer {
                 }
                 Data::Tokens(tokens) => (tokens, "tokens"),
             };
-            if let Some(i) = tokens.iter().position(|&k| k as usize >= classes) {
+            let bad = tokens.first_at_least(classes);
+            if let Some(i) = bad.map_err(|e| format!("{label}: {e}"))? {
                 return Err(format!(
                     "{label}: token {} at position {i}, but the loss has {classes} classes",
                     tokens[i]
