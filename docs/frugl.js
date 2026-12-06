@@ -36,7 +36,19 @@ worker.onmessage = (e) => {
       `${i.params.toLocaleString("en")} params, ${i.vocab} characters, batch ${i.batch[0]}x${i.batch[1]}`;
     $("sample").disabled = false;
   } else if (m.type === "progress") {
+    if (!training) return;
     for (const [k, loss, v] of m.points) {
+      if (!Number.isFinite(loss)) {
+        // Every later step would give NaN too, so stop here.
+        worker.postMessage({ type: "stop" });
+        setTraining(false);
+        status(`Stopped at step ${k}.`);
+        $("error").textContent =
+          `The loss at step ${k} is not a finite number, so training has stopped. ` +
+          "Try a lower learning rate (lr).";
+        draw();
+        return;
+      }
       train.push([k, loss]);
       if (v !== null) val.push([k, v]);
     }
@@ -50,17 +62,30 @@ worker.onmessage = (e) => {
     }
     draw();
   } else if (m.type === "stopped") {
+    if (!training) return;
     setTraining(false);
     status(`Stopped at step ${train.length}.`);
   } else if (m.type === "sample") {
     $("output").textContent = $("prompt").value + m.text;
   } else if (m.type === "error") {
     $("error").textContent = m.message;
-    if (training) {
+    if (loading > 0) {
+      status("Could not load the demo.");
+    } else if (training && m.stopped) {
       setTraining(false);
       status(train.length ? "Stopped by an error." : "Training failed.");
     }
   }
+};
+
+// The worker script did not load or threw an error that it did not report.
+worker.onerror = (e) => {
+  $("error").textContent = "the training thread failed: " + (e.message || "worker.js did not load");
+  if (loading > 0) status("Could not load the demo.");
+  else status("Failed. Reload the page.");
+  setTraining(false);
+  $("train").disabled = true;
+  $("sample").disabled = true;
 };
 
 $("train").onclick = () => {
@@ -68,7 +93,8 @@ $("train").onclick = () => {
     worker.postMessage({ type: "stop" });
     return;
   }
-  total = Math.max(1, Math.floor(Number($("steps").value)) || 1);
+  total = Math.min(100000, Math.max(1, Math.floor(Number($("steps").value)) || 1));
+  $("steps").value = total;
   train = [];
   val = [];
   $("error").textContent = "";
@@ -183,5 +209,6 @@ Promise.all(
   })
   .catch((e) => {
     $("error").textContent = "cannot load the example: " + e.message;
+    status("Could not load the demo.");
   });
 draw();

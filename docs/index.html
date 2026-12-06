@@ -38,6 +38,11 @@
     border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
   #status { font-variant-numeric: tabular-nums; }
   .key { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 4px; }
+  /* iOS zooms the page when a field with text under 16px gets the focus. */
+  @media (max-width: 600px) {
+    input, textarea { font-size: 16px; }
+    canvas { height: 220px; }
+  }
 </style>
 </head>
 <body>
@@ -47,10 +52,10 @@
 read what it writes. Nothing is installed and nothing is sent to a server.</p>
 <p class="muted">This page runs the interpreter of
 <a href="https://github.com/ambujone/frugl">frugl</a>, a compiler for
-training tiny GPT models, compiled from Rust to WebAssembly. It trains in a
-background thread, one character at a time. frugl's C backend on a laptop
-CPU is faster: a step of this model takes 0.46 ms on one core of an Apple
-M4.</p>
+training GPT models, compiled from Rust to WebAssembly. Training runs in a
+background thread, so the page stays usable. The interpreter is slow: the
+C code that frugl generates takes 0.47 ms for a step of this model on one
+core of an Apple M4.</p>
 
 <div class="row">
   <label>Steps <input id="steps" type="number" min="1" max="100000" value="1000"></label>
@@ -77,8 +82,12 @@ M4.</p>
 <h2>The program</h2>
 <p class="muted">This is <code>examples/tiny/tiny.frugl</code>: 2 layers, 32
 channels and 27,008 params. You can edit it. Changes apply at the next
-Train, and the Steps field above replaces the program's <code>steps</code>.</p>
-<textarea id="src" rows="24" spellcheck="false"></textarea>
+Train, and the Steps field above replaces the program's <code>steps</code>.
+The interpreter does not plan memory, so the <code>budget</code> and
+<code>allow</code> lines do nothing on this page. To see the memory planner,
+run <code>frugl plan</code> from the
+<a href="https://github.com/ambujone/frugl#the-memory-planner">README</a>.</p>
+<textarea id="src" rows="24" spellcheck="false" wrap="off"></textarea>
 <details>
   <summary>Training text and held-out text</summary>
   <p class="muted">The training text, <code>rhymes.txt</code>:</p>

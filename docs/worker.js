@@ -9,7 +9,9 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 async function load() {
-  const bytes = await (await fetch("frugl.wasm")).arrayBuffer();
+  const r = await fetch("frugl.wasm");
+  if (!r.ok) throw new Error(`HTTP status ${r.status}`);
+  const bytes = await r.arrayBuffer();
   module = await WebAssembly.compile(bytes);
   await reset();
   postMessage({ type: "ready" });
@@ -46,6 +48,8 @@ function check(status) {
   if (status !== 0) throw new Failure(text());
 }
 
+// Runs f and reports its error. `stopped` tells the page whether training
+// has stopped: a failed sample leaves a run going, a trap ends it.
 async function guard(f) {
   try {
     f();
@@ -60,7 +64,7 @@ async function guard(f) {
     } else if (!(e instanceof Failure)) {
       throw e;
     }
-    postMessage({ type: "error", message });
+    postMessage({ type: "error", message, stopped: run === null });
   }
 }
 
