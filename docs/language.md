@@ -550,7 +550,9 @@ $ ./target/release/frugl lower examples/tiny/tiny.frugl
 `for l in 0..L` in `forward` is layer `l`. Everything that iteration
 reaches belongs to that layer: nested loops and the bodies of the
 functions it calls. Nodes outside any loop, such as the embedding lookup
-and the final norm, have no layer.
+and the final norm, have no layer. A second outermost loop, or one that
+starts below 0, continues the numbering after the layers already used, so
+two loops never share a layer.
 
 Layers matter under a `budget`. The planner frees the activations of whole
 layers and recomputes them in the backward pass, first the cheap ops of
@@ -564,9 +566,10 @@ So write the model as the examples do:
 - Put the repeated blocks in one `for` loop over the layers, at the top
   level of the forward function. A model whose blocks are written out by
   hand has no layers, and the planner can only treat it as one group.
-- Use one such loop. Two loops side by side both count from their own
-  index, so their iterations share layer numbers.
-- Stack per-layer weights as `f32[L, ...]` and read them as `m.w[l]`. A
+- Use one such loop for the blocks. A second loop gets its own layer
+  numbers, but they no longer match its loop index.
+- Stack per-layer weights as `f32[L, ...]` and read them as `m.w[l]`,
+  passing `l` to a function as `l: int` if the block is a function. A
   param that is only read this way is split into one param for each layer,
   each with its own gradient and optimizer state, and no gradient of the
   full stacked shape is built.
