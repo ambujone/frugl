@@ -334,8 +334,9 @@ fn stats(x: f32[4, 6]) -> f32[4, 1] {
 reduce every axis. With one axis, written `sum(x, 1)` or `sum(x, axis = 1)`,
 they reduce that axis, and a negative axis counts from the end. The word
 `keep` as the last argument keeps each reduced axis with size 1, like
-`keepdim=True` in PyTorch. A reduction takes one axis or all of them: to
-reduce two axes of three, reduce twice.
+`keepdim=True` in PyTorch. A local or constant named `keep` is a value
+instead. A reduction takes one axis or all of them: to reduce two axes of
+three, reduce twice.
 
 `max` and `min` take the axis only as `axis = n`. With a float or a tensor
 as the second argument they are elementwise: `max(x, 0.0)` is a ReLU and
