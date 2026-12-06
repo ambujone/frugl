@@ -1,0 +1,1036 @@
+//! Builds graphs for CUDA, runs them for several steps and compares every
+//! output and persistent tensor with the f32 interpreter, relative to each
+//! tensor's largest value.
+//!
+//! Without a GPU the generated file is compiled as C (see `frugl_cuda.h`),
+//! once with the threads of every kernel in order and once in reverse
+//! order. Both must give the same bits, since a GPU runs them in any order.
+//! With `FRUGL_CUDA_NVCC=1` the file is built with `nvcc` and runs on the
+//! GPU, twice, and both runs must give the same bits. Tests pass with a
+//! note when there is no `cc`, unless `FRUGL_REQUIRE_TOOLS=1` is set.
+
+#[path = "../../frugl-codegen-c/tests/support/mod.rs"]
+mod support;
+
+use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_codegen_c::Options;
+use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, emit, launches};
+use frugl_ir::{DType, Graph, text};
+use frugl_sched::{
+    Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
+    LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
+};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use support::*;
+
+/// Largest error relative to the tensor's largest value when the kernels
+/// run on the CPU. Only the order of additions in reductions that the
+/// threads of a block split differs from the interpreter's.
+const TOL: f64 = 1e-6;
+
+/// The same on a GPU, where `exp`, `log`, `tanh`, `sin`, `cos` and `pow`
+/// also round differently and cuBLAS adds the products of a GEMM in its
+/// own order.
+const GPU_TOL: f64 = 1e-5;
+
+/// Builds and runs one at a time, to keep the machine's load low.
+static BUILD: Mutex<()> = Mutex::new(());
+
+/// True if the tests build with `nvcc` and run on the GPU.
+fn on_gpu() -> bool {
+    std::env::var_os("FRUGL_CUDA_NVCC").is_some_and(|v| v == "1")
+}
+
+fn tol() -> f64 {
+    if on_gpu() { GPU_TOL } else { TOL }
+}
+
+/// A new directory for the files of `name`.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frugl-cuda-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes `files` to `dir` and compiles the model `n` with its driver into
+/// the program `exe`: with `nvcc`, or as C with the threads of each kernel
+/// in order or, with `reverse`, in reverse order.
+fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, reverse: bool) {
+    for (file, text) in files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let sources = [format!("{n}.cu"), format!("{n}_main.c")];
+    if on_gpu() {
+        run(Command::new("nvcc")
+            .current_dir(dir)
+            .args(["-O2", "--fmad=false"])
+            .args(sources)
+            .args(["-o", exe, "-lcublas"]));
+        return;
+    }
+    let mut cc = Command::new("cc");
+    cc.current_dir(dir)
+        .args(EMULATE_FLAGS)
+        .args(["-Wall", "-Wextra", "-Werror", "-O2"])
+        // Kernels declare every register and accumulator, used or not.
+        .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable"])
+        .args(["-DFRUGL_GEMM_PORTABLE", "-ffp-contract=off"]);
+    if reverse {
+        cc.arg("-DFRUGL_CUDA_REVERSE");
+    }
+    run(cc.args(sources).args(["-o", exe, "-lm"]));
+}
+
+/// Runs `steps` steps of the program `exe` built in `dir` on `feed.bin`
+/// and returns the driver's dump, written to `file`.
+fn dump(
+    dir: &Path,
+    exe: &str,
+    steps: usize,
+    seed: u64,
+    scalars: &[(&str, f64)],
+    file: &str,
+    more: &[&str],
+) -> Vec<u8> {
+    let mut prog = Command::new(dir.join(exe));
+    prog.current_dir(dir)
+        .args(["-q", "-n", &steps.to_string()])
+        .args(["--seed", &seed.to_string()])
+        .args(["--feed", "feed.bin", "--dump", file])
+        .args(more);
+    for (name, v) in scalars {
+        prog.args(["--scalar", &format!("{name}={v}")]);
+    }
+    run(&mut prog);
+    std::fs::read(dir.join(file)).unwrap()
+}
+
+/// Builds the model `n` and returns its dump after `steps` steps. Fails
+/// unless two runs give the same bits: on the GPU the same program twice,
+/// and on the CPU the threads in order and in reverse order.
+fn build_and_dump(
+    dir: &Path,
+    n: &str,
+    files: &[(String, String)],
+    steps: usize,
+    seed: u64,
+    scalars: &[(&str, f64)],
+) -> Vec<u8> {
+    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    build(dir, n, files, n, false);
+    let first = dump(dir, n, steps, seed, scalars, "1.dump", &[]);
+    let second = if on_gpu() {
+        dump(dir, n, steps, seed, scalars, "2.dump", &[])
+    } else {
+        let rev = format!("{n}_rev");
+        build(dir, n, files, &rev, true);
+        dump(dir, &rev, steps, seed, scalars, "2.dump", &[])
+    };
+    assert!(first == second, "{n}: two runs differ");
+    first
+}
+
+fn options(name: &str) -> Options {
+    Options {
+        name: name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+    }
+}
+
+/// How many loop kernels of a build run which way, and its GEMMs.
+#[derive(Copy, Clone, PartialEq, Debug, Default)]
+struct Counts {
+    elementwise: usize,
+    rows: usize,
+    threads: usize,
+    serial: usize,
+    gemm: usize,
+}
+
+impl Counts {
+    fn loops(self) -> usize {
+        self.elementwise + self.rows + self.threads + self.serial
+    }
+}
+
+fn counts(p: &KernelProgram, layout: &Layout) -> Counts {
+    let mut c = Counts::default();
+    for l in launches(p, layout) {
+        match l {
+            Some(Launch::Elementwise) => c.elementwise += 1,
+            Some(Launch::Rows { .. }) => c.rows += 1,
+            Some(Launch::Threads) => c.threads += 1,
+            Some(Launch::Serial) => c.serial += 1,
+            None => c.gemm += 1,
+        }
+    }
+    c
+}
+
+/// Checks `case` scheduled for a GPU.
+fn check(case: Case) -> Counts {
+    check_for(case, Target::Gpu, tol())
+}
+
+/// Checks `case` scheduled for `target`, with errors up to `tol`, and
+/// returns how its kernels run.
+fn check_for(case: Case, target: Target, tol: f64) -> Counts {
+    let g = text::parse(case.src).unwrap();
+    g.validate().unwrap();
+    let mut p = schedule_for(&g, target).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    frugl_plan::verify(&p, &layout).unwrap();
+    let counts = counts(&p, &layout);
+    if !have_cc() {
+        eprintln!("{}: not run, no `cc` found", case.name);
+        return counts;
+    }
+    let src = emit(&p, &layout, &options(case.name)).unwrap();
+
+    let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
+    let feeds: Vec<Feed> = (0..case.steps)
+        .map(|_| gen_feed(&g, &case, &mut rng))
+        .collect();
+    let expect = reference(&g, &case, &feeds);
+    let n = case.name;
+    let dir = scratch(n);
+    std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
+    let bytes = build_and_dump(&dir, n, &src.files, case.steps, case.seed, case.scalars);
+    let got = parse_dump(&p, &bytes, case.steps);
+    let err = errors(&got, &expect, |what, i, cv, rv, e| {
+        assert!(
+            e.norm <= tol,
+            "{n} {what}[{i}]: CUDA {cv} vs interpreter {rv} (relative error {:e}, to tensor max {:e})",
+            e.elem,
+            e.norm
+        );
+    });
+    eprintln!(
+        "{n}: {counts:?}, {} steps, two runs identical: max relative error {:.1e} per element, {:.1e} to tensor max",
+        case.steps, err.elem, err.norm
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    counts
+}
+
+#[test]
+fn elementwise_broadcast_cast_iota() {
+    let n = check(Case {
+        name: "elementwise",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/elementwise.fgir"),
+        steps: 2,
+        seed: 2,
+        int_bounds: &[],
+        scalars: &[("s", -1.5)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// tanh of inputs up to 200 is finite and close to the CPU's.
+#[test]
+fn tanh_of_large_inputs() {
+    let n = check(Case {
+        name: "tanh",
+        src: include_str!("../../frugl-codegen-gpu/tests/graphs/tanh.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// No dropout kernel runs on one thread, and each drops the elements the
+/// interpreter drops: a wrong mask bit would be an error of the size of
+/// the element.
+#[test]
+fn dropout_masks_like_the_interpreter() {
+    let n = check(Case {
+        name: "dropout",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/dropout.fgir"),
+        steps: 3,
+        seed: 10,
+        int_bounds: &[],
+        scalars: &[("t", 5.0), ("r", 3.0)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+#[test]
+fn slice_pad_permute_reshape() {
+    let n = check(Case {
+        name: "views",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/views.fgir"),
+        steps: 1,
+        seed: 8,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+#[test]
+fn concat() {
+    let n = check(Case {
+        name: "concat",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/concat.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// Max and min give the interpreter's bits on NaN, signed zeros and
+/// infinities, elementwise and in a reduction whose threads split a row.
+#[test]
+fn max_and_min_of_nan_zeros_and_infinities() {
+    if !have_cc() {
+        eprintln!("max_min: skipped, no `cc` found");
+        return;
+    }
+    let (src, feed) = max_min_pairs();
+    let g = text::parse(&src).unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let n = counts(&p, &layout);
+    assert!(n.serial == 0 && n.rows > 0, "{n:?}");
+    let case = Case {
+        name: "max_min",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let dir = scratch(case.name);
+    let mut feed_bytes = Vec::new();
+    for v in &feed {
+        push_values(&mut feed_bytes, DType::F32, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed_bytes).unwrap();
+    let files = emit(&p, &layout, &options(case.name)).unwrap().files;
+    let got = parse_dump(&p, &build_and_dump(&dir, case.name, &files, 1, 0, &[]), 1);
+    assert_eq!(got.len(), expect.len());
+    let mut bad = Vec::new();
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            if !(cb == rb || cv.is_nan() && rv.is_nan()) {
+                bad.push(format!(
+                    "{what}[{i}]: CUDA {cb:#010x} vs interpreter {rb:#010x}"
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // -0 is below +0 in either order, and in the reduction.
+    let bits = |o: usize, i: usize| (got[o][i] as f32).to_bits();
+    let neg = 0x8000_0000;
+    let (zero_neg, neg_zero) = (7 + 2, 2 * 7 + 1);
+    assert_eq!((bits(0, zero_neg), bits(0, neg_zero)), (0, 0));
+    assert_eq!((bits(1, zero_neg), bits(1, neg_zero)), (neg, neg));
+    let rz: Vec<u32> = (0..4).map(|i| bits(2, i)).collect();
+    assert_eq!(rz, [0, 0, neg, neg]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn mlp_trains_like_the_interpreter() {
+    let n = check(Case {
+        name: "mlp",
+        src: include_str!("../../../examples/mlp.fgir"),
+        steps: 8,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[("lr", 0.1)],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.gemm > 0);
+}
+
+#[test]
+fn reductions() {
+    let n = check(Case {
+        name: "reduce",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/reduce.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.rows > 0);
+}
+
+#[test]
+fn softmax_and_causal_mask() {
+    let n = check(Case {
+        name: "softmax",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/softmax.fgir"),
+        steps: 2,
+        seed: 4,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.rows > 0);
+}
+
+#[test]
+fn softmax_xent_with_padding() {
+    let n = check(Case {
+        name: "xent",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/xent.fgir"),
+        steps: 3,
+        seed: 5,
+        int_bounds: &[("tgt", 5)],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// Long rows of widely spread logits, with 256 threads per row and wide
+/// softmax sums.
+#[test]
+fn softmax_xent_long_rows() {
+    let n = check(Case {
+        name: "xent_long",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/xent_long.fgir"),
+        steps: 1,
+        seed: 7,
+        int_bounds: &[("tgt", 50000)],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.rows > 0);
+}
+
+/// Row kernels of every block size: 32, 64, 128 and 256 threads.
+#[test]
+fn rows_of_every_width() {
+    let n = check(Case {
+        name: "rows",
+        src: include_str!("../../frugl-codegen-gpu/tests/graphs/rows.fgir"),
+        steps: 2,
+        seed: 10,
+        int_bounds: &[("tgt", 97)],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.rows >= 4);
+}
+
+#[test]
+fn gather_and_scatter_add() {
+    let n = check(Case {
+        name: "gather",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/gather.fgir"),
+        steps: 4,
+        seed: 6,
+        int_bounds: &[("idx", 5), ("idx1", 4)],
+        scalars: &[("lr", 0.25)],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.threads > 0);
+}
+
+#[test]
+fn scatter_add_into_an_accumulator() {
+    let n = check(Case {
+        name: "scatter_acc",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/scatter_acc.fgir"),
+        steps: 4,
+        seed: 8,
+        int_bounds: &[("idx", 5), ("idx1", 4)],
+        scalars: &[("lr", 0.25)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// Programs scheduled for a CPU have kernels whose outer iterations depend
+/// on each other. Those run on one thread and give the same results.
+#[test]
+fn serial_kernels() {
+    for case in [
+        Case {
+            name: "reduce_serial",
+            src: include_str!("../../frugl-codegen-c/tests/graphs/reduce.fgir"),
+            steps: 2,
+            seed: 3,
+            int_bounds: &[],
+            scalars: &[],
+        },
+        Case {
+            name: "gather_serial",
+            src: include_str!("../../frugl-codegen-c/tests/graphs/gather.fgir"),
+            steps: 4,
+            seed: 6,
+            int_bounds: &[("idx", 5), ("idx1", 4)],
+            scalars: &[("lr", 0.25)],
+        },
+    ] {
+        assert!(check_for(case, Target::Cpu, tol()).serial > 0);
+    }
+}
+
+#[test]
+fn split_params_with_momentum() {
+    let n = check(Case {
+        name: "split_momentum",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/split_momentum.fgir"),
+        steps: 6,
+        seed: 7,
+        int_bounds: &[],
+        scalars: &[("lr", 0.05), ("mu", 0.9)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+#[test]
+fn updates_in_place_and_copied() {
+    let n = check(Case {
+        name: "late_read",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/late_read.fgir"),
+        steps: 4,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[("lr", 0.25)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+#[test]
+fn matmul_flags_batches_and_views() {
+    let n = check(Case {
+        name: "matmul",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/matmul.fgir"),
+        steps: 2,
+        seed: 1,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.gemm > 0);
+}
+
+#[test]
+fn large_gemm_and_parallel_loops() {
+    let n = check(Case {
+        name: "big",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/big.fgir"),
+        steps: 1,
+        seed: 9,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// The tiny GPT's training step: every op of a transformer, AdamW and the
+/// planned layout with in-place updates.
+///
+/// AdamW divides each gradient by the root of its running square plus
+/// `eps`. With the program's `eps` of 1e-8 a rounding difference in a
+/// gradient close to zero moves the param by up to the learning rate, and
+/// no bound holds. With an `eps` of 1e-3 the update is in proportion to
+/// such gradients. An update can still be ten times more sensitive than
+/// its gradient, relative to the largest of each, so the bound is ten
+/// times the one for single ops.
+#[test]
+fn tiny_gpt_step() {
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let eps = "eps: f32 = 1e-8";
+    assert!(src.contains(eps), "tiny.frugl no longer has `{eps}`");
+    let m = frugl_front::compile(&src.replacen(eps, "eps: f32 = 1e-3", 1)).unwrap();
+    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    let (_, classes) = tiny_step();
+    let src: &'static str = Box::leak(text::print(&step.graph).into_boxed_str());
+    let bound: &'static [(&str, u64)] = Box::leak(Box::new([("idx", classes), ("tgt", classes)]));
+    let case = Case {
+        name: "tiny_gpt",
+        src,
+        steps: 3,
+        seed: 1,
+        int_bounds: bound,
+        scalars: &[("lr", 1e-3), ("t", 1.0)],
+    };
+    let n = check_for(case, Target::Gpu, 10.0 * tol());
+    assert_eq!(n.serial, 0);
+    assert!(n.elementwise > 0 && n.rows > 0 && n.gemm > 0);
+}
+
+/// The tiny GPT's forward and backward pass with SGD, whose updates are
+/// in proportion to the gradients, within the bound for single ops.
+#[test]
+fn tiny_gpt_sgd_step() {
+    let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
+    let step = build_step(&m.graph, "loss", Optimizer::Sgd).unwrap();
+    let (_, classes) = tiny_step();
+    let src: &'static str = Box::leak(text::print(&step.graph).into_boxed_str());
+    let bound: &'static [(&str, u64)] = Box::leak(Box::new([("idx", classes), ("tgt", classes)]));
+    let n = check(Case {
+        name: "tiny_sgd",
+        src,
+        steps: 3,
+        seed: 1,
+        int_bounds: bound,
+        scalars: &[("lr", 0.1)],
+    });
+    assert_eq!(n.serial, 0);
+    assert!(n.elementwise > 0 && n.rows > 0 && n.gemm > 0);
+}
+
+/// Kernels that differ only in where their buffers live share a function,
+/// and the three kernels of each AdamW update are merged into one, so the
+/// tiny GPT's step has far fewer functions than kernels.
+#[test]
+fn kernels_share_functions() {
+    let (g, _) = tiny_step();
+    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let src = emit(&p, &layout, &options("tiny")).unwrap();
+    let cu = &src.files.iter().find(|f| f.0 == "tiny.cu").unwrap().1;
+    let functions = cu.matches("\n__global__ void tiny_f").count();
+    assert!(functions > 0);
+    let launched = cu.matches("    FRUGL_LAUNCH(").count();
+    let loops = p
+        .kernels
+        .iter()
+        .filter(|k| matches!(k.body, KernelBody::Loop(_)))
+        .count();
+    assert!(launched < loops, "{launched} launches for {loops} kernels");
+    assert!(
+        functions * 2 < launched,
+        "{functions} functions for {launched} launches"
+    );
+    assert_eq!(launched, counts(&p, &layout).loops());
+}
+
+/// An out-of-range index fails the step instead of reading or writing
+/// outside the table, in gather and in scatter_add.
+#[test]
+fn bad_index_fails_the_step() {
+    if !have_cc() {
+        eprintln!("bad_index: skipped, no `cc` found");
+        return;
+    }
+    let gather = "param table: f32[5,4] = normal(1.0)\n\
+         input idx: i32[6]\n\
+         %t = param(table) : f32[5,4]\n\
+         %i = input(idx) : i32[6]\n\
+         %g = gather(%t, %i, axis=0) : f32[6,4]\n\
+         output g = %g\n";
+    let scatter = "input idx: i32[6]\n\
+         input src: f32[6,4]\n\
+         %i = input(idx) : i32[6]\n\
+         %x = input(src) : f32[6,4]\n\
+         %s = scatter_add(%x, %i, axis=0) : f32[5,4]\n\
+         output s = %s\n";
+    for (n, src) in [("badgather", gather), ("badscatter", scatter)] {
+        let g = text::parse(src).unwrap();
+        let p = schedule_for(&g, Target::Gpu).unwrap();
+        let layout = Layout::no_reuse(&p);
+        let src = emit(&p, &layout, &options(n)).unwrap();
+        let dir = scratch(n);
+        // The last index is out of range for 5 rows.
+        let mut feed = Vec::new();
+        push_values(&mut feed, DType::I32, &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        if n == "badscatter" {
+            push_values(&mut feed, DType::F32, &[1.0; 24]);
+        }
+        std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        build(&dir, n, &src.files, n, false);
+        let out = Command::new(dir.join(n))
+            .args(["--feed", "feed.bin"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{n}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("failed with error 1"),
+            "{n}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The planned layout, which reuses memory and updates in place, gives the
+/// same bits as a layout where every buffer has its own memory.
+fn planned_matches_no_reuse(
+    name: &str,
+    g: &Graph,
+    steps: usize,
+    int_bound: u64,
+    scalars: &[(&str, f64)],
+) {
+    let p = schedule_for(g, Target::Gpu).unwrap();
+    let mut in_place = p.clone();
+    frugl_plan::update_in_place(&mut in_place);
+    let planned = frugl_plan::plan(&in_place).layout;
+    frugl_plan::verify(&in_place, &planned).unwrap();
+    let no_reuse = Layout::no_reuse(&p);
+    assert!(planned.transient_bytes < no_reuse.transient_bytes);
+    let dir = scratch(name);
+    std::fs::write(
+        dir.join("feed.bin"),
+        random_feed(g, steps, int_bound, scalars),
+    )
+    .unwrap();
+    let mut dumps = Vec::new();
+    for (tag, p, layout) in [
+        ("planned", &in_place, &planned),
+        ("no_reuse", &p, &no_reuse),
+    ] {
+        let n = format!("{name}_{tag}");
+        let files = emit(p, layout, &options(&n)).unwrap().files;
+        dumps.push(build_and_dump(&dir, &n, &files, steps, 1, scalars));
+    }
+    assert!(
+        dumps[0] == dumps[1],
+        "{name}: the planned and no_reuse layouts give different results"
+    );
+    eprintln!("{name}: {steps} steps bit-identical with the planned layout and without reuse");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn planned_layout_is_bit_identical_to_no_reuse() {
+    if !have_cc() {
+        eprintln!("planned layout: skipped, no `cc` found");
+        return;
+    }
+    let graph = |src| text::parse(src).unwrap();
+    let mlp = graph(include_str!("../../../examples/mlp.fgir"));
+    planned_matches_no_reuse("mlp_plan", &mlp, 4, 1, &[("lr", 0.1)]);
+    let split = graph(include_str!(
+        "../../frugl-codegen-c/tests/graphs/split_momentum.fgir"
+    ));
+    planned_matches_no_reuse("split_plan", &split, 3, 1, &[("lr", 0.1), ("mu", 0.9)]);
+    let (tiny, classes) = tiny_step();
+    planned_matches_no_reuse(
+        "tiny_gpt_plan",
+        &tiny,
+        3,
+        classes,
+        &[("lr", 1e-3), ("t", 1.0)],
+    );
+}
+
+/// Saving downloads the params from the device and loading uploads them:
+/// two steps, a save, a load in a new process and two more steps end with
+/// the bits of four steps in one process.
+#[test]
+fn save_and_load_continue_a_run() {
+    if !have_cc() {
+        eprintln!("save and load: skipped, no `cc` found");
+        return;
+    }
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/split_momentum.fgir"
+    ))
+    .unwrap();
+    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let n = "save_load";
+    let scalars = [("lr", 0.05), ("mu", 0.9)];
+    let dir = scratch(n);
+    // Every step reads the same record, so a run that starts at step 3
+    // sees the inputs of the run it continues.
+    let record = random_feed(&g, 1, 1, &scalars);
+    std::fs::write(dir.join("feed.bin"), record.repeat(4)).unwrap();
+    let files = emit(&p, &layout, &options(n)).unwrap().files;
+    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    build(&dir, n, &files, n, false);
+    let whole = dump(&dir, n, 4, 3, &scalars, "whole.dump", &[]);
+    dump(&dir, n, 2, 3, &scalars, "a.dump", &["--save", "ck.bin"]);
+    let rest = dump(&dir, n, 2, 3, &scalars, "b.dump", &["--load", "ck.bin"]);
+    let persistent = p.persistent.len();
+    let (whole, rest) = (parse_dump(&p, &whole, 4), parse_dump(&p, &rest, 2));
+    assert!(persistent > 0);
+    assert_eq!(
+        whole[whole.len() - persistent..],
+        rest[rest.len() - persistent..]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Stores to bf16, f16 and i8 round like the interpreter's, bit for bit.
+#[test]
+fn bf16_f16_and_i8_round_trip_exactly() {
+    if !have_cc() {
+        eprintln!("round trip: skipped, no `cc` found");
+        return;
+    }
+    let (src, bits) = round_trip();
+    let g = text::parse(&src).unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let feed: Vec<f64> = bits.iter().map(|&b| f32::from_bits(b) as f64).collect();
+    let case = Case {
+        name: "round_trip",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let expect = reference(&g, &case, &[vec![feed.clone()]]);
+    let dir = scratch(case.name);
+    let mut feed_bytes = Vec::new();
+    push_values(&mut feed_bytes, DType::F32, &feed);
+    std::fs::write(dir.join("feed.bin"), &feed_bytes).unwrap();
+    let files = emit(&p, &layout, &options(case.name)).unwrap().files;
+    let got = parse_dump(&p, &build_and_dump(&dir, case.name, &files, 1, 0, &[]), 1);
+    assert_eq!(got.len(), expect.len());
+    let mut bad = Vec::new();
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            if !(cb == rb || cv.is_nan() && rv.is_nan()) {
+                let x = bits.get(i % bits.len()).copied().unwrap_or(0);
+                bad.push(format!(
+                    "{what}[{i}] (x {x:#010x}): CUDA {cb:#010x} vs interpreter {rb:#010x}"
+                ));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} mismatches:\n{}",
+        bad.len(),
+        bad[..bad.len().min(40)].join("\n")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A GEMM of the sweep: its sizes and flags, and the operand, `a` or `b`,
+/// that all batches share, if any.
+struct Sweep {
+    batch: usize,
+    m: usize,
+    n: usize,
+    k: usize,
+    ta: bool,
+    tb: bool,
+    alpha: f32,
+    beta: f32,
+    shared: Option<char>,
+}
+
+/// Rows and columns as stored, for an operand that is transposed if `t`.
+fn stored(rows: usize, cols: usize, t: bool) -> (usize, usize) {
+    if t { (cols, rows) } else { (rows, cols) }
+}
+
+/// Adds the buffers and kernels of GEMM `i` to `p`: inputs for A, B and
+/// the old C, each at an offset in a buffer with padded rows, a copy of
+/// the old C into the output and the GEMM into it.
+fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
+    let mut buffer = |name: String, elems: usize, kind: BufKind| {
+        p.buffers.push(Buffer {
+            name,
+            dtype: DType::F32,
+            elems,
+            kind,
+            init: None,
+            origin: Default::default(),
+        });
+        BufferId(p.buffers.len() as u32 - 1)
+    };
+    let mut matrix = |name: String, (rows, cols): (usize, usize), batch: usize| {
+        let (offset, ld) = (5, cols + 3);
+        let elems = offset + batch * rows * ld;
+        let buf = buffer(name, elems, BufKind::Input);
+        let batch_stride = if batch > 1 { rows * ld } else { 0 };
+        let m = Matrix {
+            buf,
+            offset,
+            ld,
+            batch_stride,
+        };
+        (m, elems)
+    };
+    let shared = |x| if s.shared == Some(x) { 1 } else { s.batch };
+    let (a, _) = matrix(format!("a{i}"), stored(s.m, s.k, s.ta), shared('a'));
+    let (b, _) = matrix(format!("b{i}"), stored(s.k, s.n, s.tb), shared('b'));
+    let (old, elems) = matrix(format!("c{i}"), (s.m, s.n), s.batch);
+    let c = Matrix {
+        buf: buffer(format!("out{i}"), elems, BufKind::Temp),
+        ..old.clone()
+    };
+    let access = |buf| Access {
+        buf,
+        offset: 0,
+        strides: vec![1],
+        index: None,
+    };
+    let kernel = |body, label: &str| Kernel {
+        body,
+        label: label.into(),
+        origin: Default::default(),
+        nodes: Vec::new(),
+    };
+    p.kernels.push(kernel(
+        KernelBody::Loop(LoopNest {
+            outer: vec![elems],
+            parallel: true,
+            regs: vec![DType::F32],
+            passes: vec![Pass {
+                insts: vec![(Reg(0), Inst::Load(access(old.buf)))],
+                stores: vec![Store {
+                    access: access(c.buf),
+                    value: Reg(0),
+                    accumulate: false,
+                }],
+                ..Pass::default()
+            }],
+        }),
+        "copy",
+    ));
+    p.kernels.push(kernel(
+        KernelBody::Gemm(Gemm {
+            batch: s.batch,
+            m: s.m,
+            n: s.n,
+            k: s.k,
+            ta: s.ta,
+            tb: s.tb,
+            a: a.clone(),
+            b: b.clone(),
+            c: c.clone(),
+            alpha: s.alpha,
+            beta: s.beta,
+        }),
+        "gemm",
+    ));
+    p.inputs.extend([a.buf, b.buf, old.buf]);
+    p.outputs.push((format!("out{i}"), c.buf));
+    [a, b, c]
+}
+
+/// The output buffer of a GEMM, computed in f64.
+fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) -> Vec<f64> {
+    let mut out = c.to_vec();
+    for p in 0..s.batch {
+        for i in 0..s.m {
+            for j in 0..s.n {
+                let at = m[2].offset + p * m[2].batch_stride + i * m[2].ld + j;
+                let mut acc = s.beta as f64 * c[at];
+                for l in 0..s.k {
+                    let (ar, ac) = if s.ta { (l, i) } else { (i, l) };
+                    let (br, bc) = if s.tb { (j, l) } else { (l, j) };
+                    let x = a[m[0].offset + p * m[0].batch_stride + ar * m[0].ld + ac];
+                    let y = b[m[1].offset + p * m[1].batch_stride + br * m[1].ld + bc];
+                    acc += s.alpha as f64 * x * y;
+                }
+                out[at] = acc;
+            }
+        }
+    }
+    out
+}
+
+/// Largest error of a GEMM relative to the largest element of C.
+const GEMM_TOL: f64 = 1e-5;
+
+/// GEMMs of many shapes, with each transpose flag, batches with and
+/// without a shared operand, alpha and beta, and operands at an offset in
+/// buffers with padded rows. The memory around C keeps its bits.
+#[test]
+fn gemm_sweep_matches_an_f64_gemm() {
+    if !have_cc() {
+        eprintln!("gemm sweep: skipped, no `cc` found");
+        return;
+    }
+    let sweep = |batch, m, n, k, ta, tb| Sweep {
+        batch,
+        m,
+        n,
+        k,
+        ta,
+        tb,
+        alpha: 1.0,
+        beta: 0.0,
+        shared: None,
+    };
+    let cases = [
+        sweep(1, 256, 128, 64, false, false),
+        sweep(1, 200, 150, 77, false, false),
+        sweep(1, 130, 260, 33, true, false),
+        sweep(1, 129, 257, 95, false, true),
+        sweep(1, 100, 300, 1, true, true),
+        sweep(3, 70, 90, 50, false, false),
+        sweep(5, 33, 47, 29, true, false),
+        sweep(5, 47, 33, 29, false, true),
+        sweep(6, 16, 16, 8, true, true),
+        Sweep {
+            shared: Some('b'),
+            ..sweep(4, 65, 64, 40, false, true)
+        },
+        Sweep {
+            shared: Some('a'),
+            ..sweep(2, 96, 160, 70, true, false)
+        },
+        Sweep {
+            alpha: 0.5,
+            beta: 0.75,
+            ..sweep(2, 128, 128, 200, true, true)
+        },
+        Sweep {
+            alpha: -2.0,
+            beta: 1.0,
+            ..sweep(1, 520, 17, 31, false, false)
+        },
+        sweep(1, 16, 600, 45, true, false),
+        sweep(1, 7, 9, 5, true, true),
+        sweep(2, 40, 30, 300, false, false),
+    ];
+    let mut p = KernelProgram::default();
+    let mats: Vec<[Matrix; 3]> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, s)| add_gemm(&mut p, i, s))
+        .collect();
+    let layout = Layout::no_reuse(&p);
+    let mut rng = Rng(0x6E33);
+    let inputs: Vec<Vec<f64>> = p
+        .inputs
+        .iter()
+        .map(|&b| (0..p.buffer(b).elems).map(|_| rng.uniform()).collect())
+        .collect();
+    let n = "gemm_sweep";
+    let dir = scratch(n);
+    let mut feed = Vec::new();
+    for v in &inputs {
+        push_values(&mut feed, DType::F32, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let files = emit(&p, &layout, &options(n)).unwrap().files;
+    let got = parse_dump(&p, &build_and_dump(&dir, n, &files, 1, 0, &[]), 1);
+    let mut worst = 0f64;
+    for (i, s) in cases.iter().enumerate() {
+        let [a, b, c] = [0, 1, 2].map(|j| &inputs[3 * i + j][..]);
+        let want = sweep_reference(s, &mats[i], a, b, c);
+        let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
+        for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
+            let e = (g - w).abs() / scale;
+            assert!(e <= GEMM_TOL, "{n} case {i}, element {j}: {g} vs {w}");
+            worst = worst.max(e);
+        }
+    }
+    eprintln!(
+        "{n}: {} GEMMs, two runs identical: max error {worst:.1e} relative to the largest element of C",
+        cases.len()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

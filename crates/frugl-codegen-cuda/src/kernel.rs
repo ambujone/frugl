@@ -1,0 +1,471 @@
+//! The text of loop kernels.
+//!
+//! A kernel's text refers to memory only through pointers whose byte
+//! offsets in the arena it receives as arguments, so kernels that differ
+//! only in where their buffers live have the same text. The text is the
+//! common subset of C99 and CUDA C++, with the macros of `frugl_cuda.h`
+//! for what only CUDA has.
+
+use crate::{BLOCK, Launch, MAX_GRID, inner};
+use frugl_codegen_c::CgError;
+use frugl_codegen_c::expr::{element, inst, reg_ty, storage_ty, store};
+use frugl_ir::ReduceOp;
+use frugl_sched::{Access, BufferId, Inst, KernelProgram, LoopNest, Pass, Reduction};
+use std::fmt::Write;
+
+/// Partial results that one thread adds up in each of the two steps that
+/// combine the reductions of a block.
+const FOLD: usize = 16;
+
+/// A kernel function and how one kernel launches it.
+pub struct Kernel {
+    /// The function after its name: arguments and body.
+    pub text: String,
+    /// The byte offset in the arena of each pointer argument.
+    pub offsets: Vec<i64>,
+    pub grid: usize,
+    pub block: usize,
+    /// Parts of the function between waits, which the emulation runs one
+    /// after another for all threads of a block.
+    pub phases: usize,
+}
+
+/// The function that runs `l` as `launch`.
+pub fn kernel(
+    p: &KernelProgram,
+    addr: &[usize],
+    l: &LoopNest,
+    launch: Launch,
+) -> Result<Kernel, CgError> {
+    let ptrs = Ptrs::new(l);
+    let rows: usize = l.outer.iter().product();
+    let mut w = String::new();
+    let args: String = (0..ptrs.list.len())
+        .map(|k| format!(", long o{k}"))
+        .collect();
+    writeln!(w, "(uint8_t *A_{args})\n{{").unwrap();
+    let (threads, block, phases) = match launch {
+        Launch::Elementwise => {
+            let ext = [&l.outer[..], &l.passes[0].inner[..]].concat();
+            let n = ext.iter().try_fold(1usize, |n, &e| n.checked_mul(e));
+            let n = n.ok_or_else(|| too_large(l))?;
+            elementwise(&mut w, p, &ptrs, l, &ext, n);
+            (n, BLOCK, 1)
+        }
+        Launch::Rows { threads } => {
+            if (0..l.passes.len()).any(|i| inner(l, i) > u32::MAX as usize) {
+                return Err(too_large(l));
+            }
+            let phases = by_rows(&mut w, p, &ptrs, l, threads);
+            (
+                rows.checked_mul(threads).ok_or_else(|| too_large(l))?,
+                threads,
+                phases,
+            )
+        }
+        Launch::Threads => {
+            in_order(&mut w, p, &ptrs, l, Some(rows));
+            (rows, BLOCK, 1)
+        }
+        Launch::Serial => {
+            in_order(&mut w, p, &ptrs, l, None);
+            (1, 1, 1)
+        }
+    };
+    writeln!(w, "}}").unwrap();
+    let grid = threads.div_ceil(block).max(1);
+    if grid > MAX_GRID {
+        return Err(too_large(l));
+    }
+    Ok(Kernel {
+        text: w,
+        offsets: ptrs.offsets(p, addr),
+        grid,
+        block,
+        phases,
+    })
+}
+
+fn too_large(l: &LoopNest) -> CgError {
+    CgError(format!(
+        "a kernel over {:?} has too many iterations for one CUDA launch",
+        l.outer
+    ))
+}
+
+/// True if `l` loads or stores at a runtime index, which it checks and
+/// reports in the step status.
+pub fn indexed(l: &LoopNest) -> bool {
+    l.passes.iter().any(|pass| {
+        pass.stores.iter().any(|s| s.access.index.is_some())
+            || pass
+                .insts
+                .iter()
+                .any(|(_, i)| matches!(i, Inst::Load(a) if a.index.is_some()))
+    })
+}
+
+/// The memory a kernel reads and writes: one pointer `b{k}` per pair of
+/// buffer and element offset, in order of first use, to the element at that
+/// offset. Accesses then index from 0.
+struct Ptrs {
+    list: Vec<(BufferId, isize, bool)>,
+}
+
+impl Ptrs {
+    fn new(l: &LoopNest) -> Ptrs {
+        let mut ptrs = Ptrs { list: Vec::new() };
+        for pass in &l.passes {
+            for (_, i) in &pass.insts {
+                if let Inst::Load(a) = i {
+                    ptrs.add(a, false);
+                }
+            }
+            for st in &pass.stores {
+                ptrs.add(&st.access, true);
+            }
+        }
+        ptrs
+    }
+
+    fn add(&mut self, a: &Access, written: bool) {
+        match self
+            .list
+            .iter_mut()
+            .find(|e| (e.0, e.1) == (a.buf, a.offset))
+        {
+            Some(e) => e.2 |= written,
+            None => self.list.push((a.buf, a.offset, written)),
+        }
+    }
+
+    /// `a` relative to its pointer.
+    fn local(&self, a: &Access) -> Access {
+        let k = self
+            .list
+            .iter()
+            .position(|e| (e.0, e.1) == (a.buf, a.offset))
+            .unwrap();
+        Access {
+            buf: BufferId(k as u32),
+            offset: 0,
+            ..a.clone()
+        }
+    }
+
+    /// Declares the pointers, and the step status for a kernel that
+    /// checks runtime indices.
+    fn declare(&self, w: &mut String, p: &KernelProgram, l: &LoopNest) {
+        for (k, &(b, _, written)) in self.list.iter().enumerate() {
+            let ty = storage_ty(p.buffer(b).dtype);
+            let q = if written { "" } else { "const " };
+            writeln!(w, "    {q}{ty} *b{k} = ({q}{ty} *)(A_ + o{k});").unwrap();
+        }
+        if indexed(l) {
+            writeln!(w, "    int *status_ = (int *)A_;").unwrap();
+        }
+    }
+
+    /// The byte offset of each pointer in the arena.
+    fn offsets(&self, p: &KernelProgram, addr: &[usize]) -> Vec<i64> {
+        self.list
+            .iter()
+            .map(|&(b, off, _)| {
+                addr[b.index()] as i64 + off as i64 * p.buffer(b).dtype.size() as i64
+            })
+            .collect()
+    }
+}
+
+/// Defines `long i{first}`, `i{first + 1}`, ... as the digits of `v` in
+/// the radix of `extents`. `sfx` is the suffix of constants of `v`'s type.
+fn digits(w: &mut String, pad: &str, v: &str, extents: &[usize], first: usize, sfx: &str) {
+    for k in 0..extents.len() {
+        let below: usize = extents[k + 1..].iter().product();
+        let mut d = v.to_string();
+        if below > 1 {
+            d = format!("{d} / {below}{sfx}");
+        }
+        if extents[k] == 1 {
+            d = "0".into();
+        } else if k > 0 {
+            d = format!("{d} % {}{sfx}", extents[k]);
+        }
+        writeln!(w, "{pad}long i{} = (long)({d});", first + k).unwrap();
+    }
+}
+
+/// Defines `t_`, the number of this thread among the `n` that have work,
+/// and returns from the others. Returns the suffix of constants of its
+/// type.
+fn thread(w: &mut String, n: usize) -> &'static str {
+    let (ty, sfx) = if n > u32::MAX as usize {
+        ("unsigned long long", "ull")
+    } else {
+        ("unsigned", "u")
+    };
+    writeln!(
+        w,
+        "    {ty} t_ = ({ty})blockIdx.x * {BLOCK}u + threadIdx.x;"
+    )
+    .unwrap();
+    writeln!(w, "    if (t_ >= {n}{sfx})\n        return;").unwrap();
+    sfx
+}
+
+/// The element `a` reaches. A runtime index is first checked into a local
+/// `x{n}`, numbered from `*ix`, on a line of its own in `pre`.
+fn checked(pre: &mut String, pad: &str, ptrs: &Ptrs, a: &Access, ix: &mut usize) -> String {
+    let a = ptrs.local(a);
+    let Some(idx) = &a.index else {
+        return element(&a, None);
+    };
+    let x = format!("x{ix}");
+    *ix += 1;
+    writeln!(
+        pre,
+        "{pad}long {x} = frugl_index(status_, r{}, {});",
+        idx.reg.0, idx.bound
+    )
+    .unwrap();
+    element(&a, Some(&x))
+}
+
+/// One iteration of `pass`: its instructions, its reductions into this
+/// thread's accumulators and its stores.
+fn iteration(
+    w: &mut String,
+    pad: &str,
+    p: &KernelProgram,
+    ptrs: &Ptrs,
+    l: &LoopNest,
+    pass: &Pass,
+    ix: &mut usize,
+) {
+    for (r, i) in &pass.insts {
+        let mut pre = String::new();
+        let rhs = inst(p, &l.regs, *r, i, |a| checked(&mut pre, pad, ptrs, a, ix));
+        w.push_str(&pre);
+        writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
+    }
+    for red in &pass.reductions {
+        let (a, v) = (red.acc.0, red.value.0);
+        match red.op {
+            ReduceOp::Sum if red.wide => writeln!(w, "{pad}w{a} = w{a} + (double)r{v};"),
+            ReduceOp::Sum => writeln!(w, "{pad}r{a} = r{a} + r{v};"),
+            ReduceOp::Max => writeln!(w, "{pad}r{a} = frugl_maxf(r{a}, r{v});"),
+        }
+        .unwrap();
+    }
+    for st in &pass.stores {
+        let at = checked(w, pad, ptrs, &st.access, ix);
+        let v = store(p.buffer(st.access.buf).dtype, st.value);
+        if st.accumulate {
+            writeln!(w, "{pad}{at} = {at} + {v};").unwrap();
+        } else {
+            writeln!(w, "{pad}{at} = {v};").unwrap();
+        }
+    }
+}
+
+/// Declares the accumulator of `red`, at the identity of its op. A wide
+/// sum adds up in the f64 `w{acc}`.
+fn accumulator(w: &mut String, pad: &str, red: &Reduction) {
+    let a = red.acc.0;
+    match red.op {
+        ReduceOp::Sum if red.wide => writeln!(w, "{pad}double w{a} = 0.0;"),
+        ReduceOp::Sum => writeln!(w, "{pad}float r{a} = 0.0f;"),
+        ReduceOp::Max => writeln!(w, "{pad}float r{a} = -INFINITY;"),
+    }
+    .unwrap();
+}
+
+/// One thread per iteration: thread `t_` runs the iteration whose loop
+/// indices are the digits of `t_` in the radix of the loop extents `ext`,
+/// `n` in all.
+fn elementwise(
+    w: &mut String,
+    p: &KernelProgram,
+    ptrs: &Ptrs,
+    l: &LoopNest,
+    ext: &[usize],
+    n: usize,
+) {
+    let sfx = thread(w, n);
+    digits(w, "    ", "t_", ext, 0, sfx);
+    ptrs.declare(w, p, l);
+    iteration(w, "    ", p, ptrs, l, &l.passes[0], &mut 0);
+}
+
+/// One block of `threads` threads per outer iteration. Each pass is a
+/// loop strided by `threads`. The threads of a block wait for each other
+/// after each pass but the last, so later passes see its stores.
+///
+/// A reduction is combined in three steps with a wait after each: every
+/// thread stores its partial result in shared memory, the first threads
+/// each combine [`FOLD`] of those in order, and thread 0 combines theirs in
+/// order and stores the result for all threads. So every thread gets the
+/// same bits, on every run. A wide sum does all of this in f64 and is
+/// rounded to f32 once.
+///
+/// Registers do not outlive a phase (see `frugl_cuda.h`), so every pass
+/// first loads the accumulators of the passes before it from shared
+/// memory. Returns the number of phases.
+fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: usize) -> usize {
+    let count = |wide: bool| {
+        let per_pass = |pass: &Pass| pass.reductions.iter().filter(|r| r.wide == wide).count();
+        l.passes.iter().map(per_pass).max().unwrap_or(0)
+    };
+    let accs: usize = l.passes.iter().map(|pass| pass.reductions.len()).sum();
+    if accs > 0 {
+        writeln!(w, "    FRUGL_SHARED float acc_[{accs}];").unwrap();
+    }
+    for (name, ty, n) in [
+        ("pf_", "float", count(false)),
+        ("pd_", "double", count(true)),
+    ] {
+        if n > 0 {
+            writeln!(w, "    FRUGL_SHARED {ty} {name}[{}];", n * threads).unwrap();
+        }
+    }
+    writeln!(w, "    unsigned row_ = blockIdx.x, j_ = threadIdx.x;").unwrap();
+    digits(w, "    ", "row_", &l.outer, 0, "u");
+    ptrs.declare(w, p, l);
+
+    let groups = threads / FOLD;
+    let mut phase = 0;
+    let mut wait = |w: &mut String| {
+        phase += 1;
+        writeln!(w, "    FRUGL_SYNC;\n    FRUGL_PHASE({phase}) {{").unwrap();
+    };
+    let mut ix = 0;
+    // Accumulators of earlier passes, and the next free slot of `acc_`.
+    let mut done: Vec<u32> = Vec::new();
+    writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
+    for (i, pass) in l.passes.iter().enumerate() {
+        let pad = "        ";
+        writeln!(w, "{pad}/* pass {i} */").unwrap();
+        for (slot, a) in done.iter().enumerate() {
+            writeln!(w, "{pad}float r{a} = acc_[{slot}];").unwrap();
+        }
+        for red in &pass.reductions {
+            accumulator(w, pad, red);
+        }
+        let n = inner(l, i);
+        writeln!(
+            w,
+            "{pad}for (unsigned n_ = j_; n_ < {n}u; n_ += {threads}u) {{"
+        )
+        .unwrap();
+        digits(w, "            ", "n_", &pass.inner, l.outer.len(), "u");
+        iteration(w, "            ", p, ptrs, l, pass, &mut ix);
+        writeln!(w, "{pad}}}").unwrap();
+
+        // Where each reduction keeps the partial results of the threads.
+        let (mut nf, mut nd) = (0, 0);
+        let partial: Vec<String> = pass
+            .reductions
+            .iter()
+            .map(|red| {
+                let (name, k) = if red.wide {
+                    ("pd_", &mut nd)
+                } else {
+                    ("pf_", &mut nf)
+                };
+                *k += 1;
+                format!("{name}[{}", (*k - 1) * threads)
+            })
+            .collect();
+        let join = |red: &Reduction, x: &str, y: &str| match red.op {
+            ReduceOp::Sum => format!("{x} = {x} + {y};"),
+            ReduceOp::Max => format!("{x} = frugl_maxf({x}, {y});"),
+        };
+        for (red, at) in pass.reductions.iter().zip(&partial) {
+            let v = if red.wide { 'w' } else { 'r' };
+            writeln!(w, "{pad}{at} + j_] = {v}{};", red.acc.0).unwrap();
+        }
+        writeln!(w, "    }}").unwrap();
+        if !pass.reductions.is_empty() {
+            wait(w);
+            writeln!(w, "{pad}if (j_ < {groups}u)").unwrap();
+            writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {FOLD}u; q_++) {{").unwrap();
+            for (red, at) in pass.reductions.iter().zip(&partial) {
+                let x = format!("{at} + j_ * {FOLD}u]");
+                let y = format!("{at} + j_ * {FOLD}u + q_]");
+                writeln!(w, "{pad}        {}", join(red, &x, &y)).unwrap();
+            }
+            writeln!(w, "{pad}    }}\n    }}").unwrap();
+            wait(w);
+            writeln!(w, "{pad}if (j_ == 0) {{").unwrap();
+            writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {groups}u; q_++) {{").unwrap();
+            for (red, at) in pass.reductions.iter().zip(&partial) {
+                let (x, y) = (format!("{at}]"), format!("{at} + q_ * {FOLD}u]"));
+                writeln!(w, "{pad}        {}", join(red, &x, &y)).unwrap();
+            }
+            writeln!(w, "{pad}    }}").unwrap();
+            for (red, at) in pass.reductions.iter().zip(&partial) {
+                let cast = if red.wide { "(float)" } else { "" };
+                writeln!(w, "{pad}    acc_[{}] = {cast}{at}];", done.len()).unwrap();
+                done.push(red.acc.0);
+            }
+            writeln!(w, "{pad}}}\n    }}").unwrap();
+        }
+        if i + 1 < l.passes.len() {
+            wait(w);
+        }
+    }
+    phase + 1
+}
+
+/// One thread per outer iteration, `rows` in all, or without `rows` one
+/// thread for the whole kernel. A thread runs the passes and their inner
+/// loops in order, as C does, so it may accumulate into memory and store
+/// through a runtime index.
+fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, rows: Option<usize>) {
+    let mut depth = 1;
+    let ind = |d: usize| "    ".repeat(d);
+    if let Some(rows) = rows {
+        let sfx = thread(w, rows);
+        digits(w, "    ", "t_", &l.outer, 0, sfx);
+    }
+    ptrs.declare(w, p, l);
+    if rows.is_none() {
+        for (k, &n) in l.outer.iter().enumerate() {
+            writeln!(
+                w,
+                "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{",
+                ind(depth)
+            )
+            .unwrap();
+            depth += 1;
+        }
+    }
+    let mut ix = 0;
+    for pass in &l.passes {
+        let base = depth;
+        for red in &pass.reductions {
+            accumulator(w, &ind(base), red);
+        }
+        let mut d = base;
+        writeln!(w, "{}{{", ind(d)).unwrap();
+        d += 1;
+        for (j, &n) in pass.inner.iter().enumerate() {
+            let k = l.outer.len() + j;
+            writeln!(w, "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{", ind(d)).unwrap();
+            d += 1;
+        }
+        iteration(w, &ind(d), p, ptrs, l, pass, &mut ix);
+        while d > base {
+            d -= 1;
+            writeln!(w, "{}}}", ind(d)).unwrap();
+        }
+        for red in pass.reductions.iter().filter(|r| r.wide) {
+            let a = red.acc.0;
+            writeln!(w, "{}float r{a} = (float)w{a};", ind(base)).unwrap();
+        }
+    }
+    while depth > 1 {
+        depth -= 1;
+        writeln!(w, "{}}}", ind(depth)).unwrap();
+    }
+}
