@@ -81,8 +81,9 @@ except the `train` block, whose name may repeat another item's.
 - Integers are written `42`, floats `0.02` or `1e-5`. A float needs a digit
   on both sides of the point. There are no hex literals and no `_`
   separators.
-- Strings use double quotes and appear only in `train` clauses, as file
-  names. The escapes are `\"`, `\\` and `\n`.
+- Strings use double quotes. They are the file names of `train` clauses
+  and the tensor names after `from` in a `param`. The escapes are `\"`,
+  `\\` and `\n`.
 - Names are made of letters, digits and `_`. The reserved words are
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
   `optimizer`, `state`, `step`, `train` and `as`.
@@ -169,6 +170,30 @@ layer loop picks one with `m.attn_w[l]`.
 Params are stored in declaration order.
 [gpt2.frugl](../examples/gpt2-124m/gpt2.frugl) declares its params in the
 order of llm.c's GPT-2 model file so that it can load one.
+
+A param can name its tensor in a safetensors model file with `from`:
+
+```
+const V = 49152;  const C = 576;  const H = 1536;  const L = 30;
+
+model SmolLM2 {
+  param wte:    f32[V, C]    = normal(0.02) from "model.embed_tokens.weight";
+  param up_w:   f32[L, H, C] = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
+  param norm_w: f32[C]       = ones         from "model.norm.weight";
+}
+```
+
+When `model SmolLM2 from "model.safetensors"` or `--load` reads a
+safetensors file, each param takes the tensor it names. A name with `{}`
+stands for one tensor for each index of the param's first axis, here
+`model.layers.0.mlp.up_proj.weight` to `model.layers.29.mlp.up_proj.weight`,
+each of shape `[H, C]`. A param without `from` reads the tensor with its
+own name. Every shape must match, and the file must hold no tensor that no
+param names. `frugl export` writes the params back under the same names.
+The names say nothing about layout: a linear weight must be stored as
+`[out, in]`, as `torch.nn.Linear` stores it.
+[smollm2.frugl](../examples/smollm2/smollm2.frugl) loads a Hugging Face
+Llama model this way.
 
 ## Functions
 
@@ -525,14 +550,16 @@ required.
 
 **`model NAME;`** picks the model to train. `model NAME from "file";`
 starts from the params in a file instead of the initializers: a frugl
-checkpoint, an llm.c GPT-2 model file or a safetensors file.
+checkpoint, an llm.c GPT-2 model file or a safetensors file. For a
+safetensors file, the params may [name their tensors](#models).
 
 **`data NAME = tokens("file", B, T), ...;`** names the data sources. File
 paths are relative to the program. A `.txt` file is read as one token for
 each character, and the vocabulary is the sorted set of characters in all
-the text sources. A `.bin` file is a file of GPT-2 tokens in llm.c's
-format. A program cannot mix the two. The first source is the one trained
-on. Every source must use the same `B` and `T`.
+the text sources. A `.bin` file is a file of tokens in llm.c's format,
+which `frugl encode` writes from a text. A program cannot mix the two. The
+first source is the one trained on. Every source must use the same `B` and
+`T`.
 
 **`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
 scope in it:

@@ -197,7 +197,7 @@ GLOUCESTER:
 
 ## Token files and the tokenizer
 
-Data files ending in `.bin` hold GPT-2 tokens in the format of llm.c's
+Data files ending in `.bin` hold tokens in the format of llm.c's
 `dev/data` scripts: a header of 256 little-endian int32 values (the magic
 number 20240520, the version 1 and the number of tokens), then the tokens as
 uint16. Every token must be below the `classes` of the loss. frugl maps
@@ -225,8 +225,18 @@ character newer than the Unicode version of the reference (16 for tiktoken,
 17 for `encoder.py` with the `regex` module). Whether such a character
 counts as a letter or a number follows the Unicode version of the Rust
 toolchain that built frugl, so it can split words differently there.
-GPT-2's byte-pair encoding is the only one: frugl has no SentencePiece or
-other tokenizer.
+
+`--tokenizer` also takes a Hugging Face `tokenizer.json` with a byte-level
+BPE model, which lists its merges. The section on
+[SmolLM2](#smollm2-135m-from-hugging-face) says which files frugl reads.
+There is no SentencePiece or other tokenizer.
+
+`frugl encode` writes a token file from a text with either tokenizer: the
+end-of-text token, then the tokens of the text.
+
+```
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
+```
 
 ## TinyStories
 
@@ -331,6 +341,144 @@ it. Without `--hf-gpt2` the file keeps frugl's names. On a batch of 4x64
 tokens, frugl's GPT-2 logits from the Hugging Face weights match
 transformers' to within 2.2e-4 (the largest logit is 128), and exporting
 the downloaded file gives back every tensor bit for bit.
+
+## SmolLM2-135M from Hugging Face
+
+`examples/smollm2/smollm2.frugl` is
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), a
+Llama-family model with 134,515,008 params: 30 layers, 576 channels, 9
+query heads over 3 key/value heads, RMSNorm, SwiGLU and RoPE. frugl reads
+the model's own files, with no conversion step. Download the weights (269
+MB) and the tokenizer, then continue a prompt:
+
+```
+curl -L -o examples/smollm2/model.safetensors https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
+curl -L -o examples/smollm2/tokenizer.json https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
+./target/release/frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 60 --seed 1
+```
+
+One run wrote:
+
+> Once upon a time, there was a little dragon who lived in the beautiful
+> town of Axford. One day, the royal family of Axford decided to learn more
+> about the world of leaves and their enchanting ecosystem. They wanted to
+> understand how different parts of the forest would react when certain
+> plants were planted near one another.
+
+The first run compiles the model with `cc`, which took about 70 seconds
+on an M4 with other jobs running, and up to 3.5 minutes when the machine
+was busy. After that the 60 tokens take 7 seconds, and the process peaks
+at 1.16 GB. `--backend interp` needs no compiler and no wait: it wrote 8
+tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
+
+Each param of the program names its tensor in `model.safetensors`, as in
+`from "model.layers.{}.self_attn.q_proj.weight"`. The
+[language reference](language.md#models) describes these names. The file
+holds bf16 values, which frugl reads as f32.
+
+The tokenizer is the model's `tokenizer.json`. frugl reads a
+`tokenizer.json` with a byte-level BPE model: no normalizer, the
+`ByteLevel` pre-tokenizer of GPT-2, alone or after `Digits`, and a
+vocabulary of at most 65,536 tokens. That covers GPT-2's file and
+SmolLM2's. With the `tokenizer.json` of openai-community/gpt2, frugl gave
+the same 338,025 tokens for tiny Shakespeare as tokenizers. It does not
+cover SentencePiece models or Llama 3, whose vocabulary is larger. The text of an added token in a prompt, such as
+`<|endoftext|>`, becomes that token. Sampling starts after
+`<|endoftext|>`, as for GPT-2.
+
+### Checked against transformers
+
+`crates/frugl-train/tests/smollm2.rs` compares frugl with Hugging Face
+transformers 4.57 and PyTorch 2.8 in float32, on a batch of 4x128 tokens of
+tiny Shakespeare:
+
+| | largest difference | largest value |
+|---|---|---|
+| logits | 1.4e-4 | 36.4 |
+| loss | 3.5e-5 | 3.549 |
+| gradients | 7.6e-4 | 0.54 |
+
+The gradients are those of the embedding, the final norm and every tensor
+of layers 0, 15 and 29. Most of the loss difference is PyTorch's float32
+sum: computed in float64 from transformers' own logits, the loss is
+3.549181, and frugl gives 3.549180. At temperature 0, frugl and `generate` in
+transformers wrote the same 40 tokens after "The capital of France is".
+
+The tokenizer was checked on 728,386 strings: every line and word of tiny
+Shakespeare, every token of the vocabulary alone and after a space, random
+token sequences, and every Unicode character below U+30000 in three
+contexts. frugl gave the tokens of tokenizers 0.22 for 728,368 of them.
+The other 18 hold one of 6 control characters that the vocabulary has no
+token for. Hugging Face drops such a character, and frugl reports it as an
+error.
+
+To rerun the check, put the model's `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json` in a directory DIR and write
+the reference values there with `examples/smollm2/reference.py`, which
+needs `torch` and `transformers`. The check takes about 2 minutes and 2.1
+GB of memory:
+
+```
+curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python examples/smollm2/reference.py DIR DIR/input.txt DIR
+FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture
+```
+
+### Fine-tuning
+
+The example's train block fine-tunes the model on token files of your own
+text, at batch 4x128 with AdamW. This run used tiny Shakespeare, split by
+`examples/shakespeare/fetch.sh`, and a budget of 2.25 GiB:
+
+```
+examples/shakespeare/fetch.sh
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/val.bin
+./target/release/frugl train examples/smollm2/smollm2.frugl --backend c --threads 3 --budget 2.25GiB --tokenizer examples/smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save tuned.ck
+```
+
+```
+budget 2.25 GiB: planned 2.24 GiB
+recomputed in the backward pass: cheap ops in layers 0-25
+  2028 values, 306.92 MFLOP more per step (+0.07%), 2.59 GiB planned without recomputation
+starting from model.safetensors
+134515008 params, token files, 305112 training tokens, batch 4x128
+```
+
+The loss on 10 held-out batches is 3.566 with the downloaded weights. It
+fell to 3.364 after 50 steps, 3.322 after 100, 3.285 after 150 and 3.272
+after 200. The step plans 2.24 GiB, which is 2.41 GB, and the process
+peaked at a 2.52 GB memory footprint. The 200 steps took 12 minutes on an
+M4 with 3 threads and other jobs running, after 5 minutes to compile the
+step. After them the model continued "ROMEO:" like this at temperature
+0.8:
+
+```
+ROMEO:
+Why desire you to stay here?
+
+JULIET:
+Because you need them, and not to be
+exchanged. Come, come, let us go:
+Our purposes do come to pass; my love
+Will yield to your love's request, and in love
+You will meet your husband.
+```
+
+`frugl export` writes the tuned params under the names of the Hugging Face
+file, so transformers loads the result. Put the model's `config.json` next
+to it:
+
+```
+./target/release/frugl export examples/smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
+```
+
+`AutoModelForCausalLM.from_pretrained("tuned")` loaded that file, and at
+temperature 0 its `generate` wrote the same 40 tokens after "ROMEO:" as
+`frugl sample --load tuned.ck`.
+
+Not checked yet: a longer run, other SmolLM2 sizes, and a context longer
+than the 128 tokens the program sets with `T`.
 
 ## Against PyTorch
 
