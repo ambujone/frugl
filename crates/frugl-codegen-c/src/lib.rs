@@ -14,6 +14,7 @@ pub mod expr;
 mod gemm;
 mod main_driver;
 
+pub use emit::comment_safe;
 pub use gemm::{BLAS_VAR, Cblas, GemmLib, LibThreads};
 
 use frugl_sched::{KernelProgram, Layout};
@@ -79,17 +80,23 @@ pub fn emit_external(
     external: &[bool],
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
+    let model = emit::Model::new(p, layout, &opts.name, external);
+    let mut files = host_files(&model, opts)?;
+    files.insert(2, (format!("{}.c", opts.name), model.source()));
+    Ok(CSource { files })
+}
+
+/// `frugl_rt.h`, `<name>.h` and, with `emit_main`, `<name>_main.c`.
+fn host_files(model: &emit::Model, opts: &Options) -> Result<Vec<(String, String)>, CgError> {
     let name = &opts.name;
     if !is_c_ident(name) {
         return Err(CgError(format!(
             "model name `{name}` is not a C identifier (letters, digits and `_`, not starting with a digit)"
         )));
     }
-    let model = emit::Model::new(p, layout, name, external);
     let mut files = vec![
         ("frugl_rt.h".to_string(), RUNTIME.to_string()),
         (format!("{name}.h"), model.header()),
-        (format!("{name}.c"), model.source()),
     ];
     if opts.emit_main {
         files.push((
@@ -97,7 +104,33 @@ pub fn emit_external(
             main_driver::main_c(name, &opts.driver_scalars),
         ));
     }
-    Ok(CSource { files })
+    Ok(files)
+}
+
+/// The files of a model for a backend that runs every kernel itself, such
+/// as one whose arena lives on a GPU.
+#[derive(Clone, PartialEq, Debug)]
+pub struct HostSource {
+    /// `frugl_rt.h`, `<name>.h` and, with `emit_main`, `<name>_main.c`.
+    pub files: Vec<(String, String)>,
+    /// C for the backend's own source file to include after `<name>.h`:
+    /// the tables, `<name>_arena_bytes`, `<name>_create`,
+    /// `<name>_create_uninit` and the typed `<name>_step`. The backend
+    /// defines the rest of the API of `<name>.h`.
+    pub source: String,
+}
+
+/// Emits the parts of [`emit`] that do not run kernels.
+pub fn emit_host(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+) -> Result<HostSource, CgError> {
+    let model = emit::Model::new(p, layout, &opts.name, &[]);
+    Ok(HostSource {
+        files: host_files(&model, opts)?,
+        source: model.host_source(),
+    })
 }
 
 /// The byte offset of every buffer from the start of the arena.

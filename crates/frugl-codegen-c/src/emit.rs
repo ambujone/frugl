@@ -41,7 +41,7 @@ fn dtype_enum(d: DType) -> &'static str {
 }
 
 /// Text safe to put inside a C comment or string literal.
-pub(crate) fn comment_safe(s: &str) -> String {
+pub fn comment_safe(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_graphic() && c != '\\' && c != '"' || c == ' ' {
@@ -295,8 +295,30 @@ impl<'a> Model<'a> {
         )
         .unwrap();
         self.create(w);
-        self.step(w);
+        self.step_v(w);
+        self.step_typed(w);
         self.accessors(w);
+        s
+    }
+
+    /// The parts of the source that neither run kernels nor read the arena
+    /// after `create`: the buffer map, the tables, `<name>_arena_bytes`,
+    /// `<name>_create`, `<name>_create_uninit` and the typed `<name>_step`.
+    pub fn host_source(&self) -> String {
+        let n = self.name;
+        let up = n.to_ascii_uppercase();
+        let mut s = String::new();
+        let w = &mut s;
+        self.buffer_map(w);
+        self.init_tables(w);
+        self.tables(w);
+        writeln!(
+            w,
+            "size_t {n}_arena_bytes(void)\n{{\n    return {up}_ARENA_BYTES;\n}}\n"
+        )
+        .unwrap();
+        self.create(w);
+        self.step_typed(w);
         s
     }
 
@@ -741,9 +763,8 @@ impl<'a> Model<'a> {
         writeln!(w, "    return ({n}_model *)arena;\n}}\n").unwrap();
     }
 
-    fn step(&self, w: &mut String) {
+    fn step_v(&self, w: &mut String) {
         let n = self.name;
-        let up = n.to_ascii_uppercase();
         if self.external.contains(&true) {
             writeln!(
                 w,
@@ -805,7 +826,12 @@ impl<'a> Model<'a> {
         }
         .unwrap();
         writeln!(w, "}}\n").unwrap();
+    }
 
+    /// `<name>_step`, which passes its typed arguments to `<name>_step_v`.
+    fn step_typed(&self, w: &mut String) {
+        let n = self.name;
+        let up = n.to_ascii_uppercase();
         let names = self.arg_names();
         writeln!(w, "{}\n{{", self.step_signature()).unwrap();
         let ni = self.p.inputs.len();
