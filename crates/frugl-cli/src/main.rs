@@ -1071,10 +1071,20 @@ fn train_with(
             if c.arena_bytes > c.step_arena_bytes {
                 arena += &format!(", {} with evaluation", frugl_plan::fmt_bytes(c.arena_bytes));
             }
-            println!(
-                "{what} step {how} in {:.2} s, arena {arena}, GEMM: {}",
-                start.elapsed().as_secs_f64(),
+            // The Metal step's GEMMs run on the GPU, in the kernel that
+            // `--gemm` or `--portable-gemm` picks.
+            let gemm = if o.backend != Some(Backend::Metal) {
                 c.gemm.describe()
+            } else if c.gemm == GemmLib::Portable {
+                "Metal reference".into()
+            } else if o.gemm == Some(frugl_train::GemmKernel::Mps) {
+                "Metal MPS".into()
+            } else {
+                "Metal tiled".into()
+            };
+            println!(
+                "{what} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",
+                start.elapsed().as_secs_f64()
             );
             if c.gemm == GemmLib::Portable && !o.portable && !cfg!(target_os = "macos") {
                 let asked = std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
