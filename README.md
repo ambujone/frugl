@@ -149,7 +149,10 @@ command, the other examples, checkpoints and the data formats.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the process: evaluation keeps a
   second, forward-only copy of the params, plus data and runtime. The
-  TinyStories step plans 1.10 GiB and the process peaks at 1.9 GB.
+  TinyStories step plans 1.10 GiB and the process peaks at about 1.7 GB.
+  The GPT-2 124M step at batch 4x64 plans 1.93 GiB. Its process peaks at
+  about 2.3 GB from random params without evaluation, and at about 3.6 GB
+  as the example runs it, starting from `gpt2_124M.bin` with evaluation.
 - Speed has only been measured on Apple silicon. On Linux frugl uses its
   own GEMM, which is about 10x slower than Accelerate at GPT-2 size.
 - A GPU framework is much faster for big models. The Metal backend
