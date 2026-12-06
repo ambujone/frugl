@@ -1,4 +1,4 @@
-//! Gradients of the Llama example at toy size against central differences.
+//! Gradients of the Llama examples at toy size against central differences.
 
 use frugl_autodiff::{Optimizer, build_step};
 use frugl_interp::gradcheck::{self, Tolerance};
@@ -6,11 +6,12 @@ use frugl_interp::{Env, Tensor, eval_nodes};
 use frugl_ir::{Graph, Leaf, Op, UnaryOp};
 
 const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
+const GQA: &str = include_str!("../../../examples/tinystories/gqa.frugl");
 
-/// The shipped program with 2 layers, 16 channels, a vocabulary of 11 and
+/// A shipped program with 2 layers, 16 channels, a vocabulary of 11 and
 /// batches of 2x6 tokens.
-fn toy() -> Graph {
-    let mut src = LLAMA.to_string();
+fn toy(name: &str, program: &str) -> Graph {
+    let mut src = program.to_string();
     for (from, to) in [
         (
             "const V = 50257;  const Vp = 50304;",
@@ -22,11 +23,11 @@ fn toy() -> Graph {
         ("const B = 16; ", "const B = 2; "),
         ("const T = 128;", "const T = 6;"),
     ] {
-        assert!(src.contains(from), "llama.frugl no longer has `{from}`");
+        assert!(src.contains(from), "{name} no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
     frugl_front::compile(&src)
-        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "llama.frugl", &src)))
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, name, &src)))
         .graph
 }
 
@@ -35,9 +36,8 @@ fn bind(g: &Graph, env: &mut Env<f64>, name: &str, vals: &[f64]) {
     env.set(g, name, Tensor::from_f64(ty.shape, vals)).unwrap();
 }
 
-#[test]
-fn llama_gradients_match_central_differences() {
-    let fwd = toy();
+fn gradients_match_central_differences(name: &str, program: &str) {
+    let fwd = toy(name, program);
     // RoPE's angles come from positions, so they are computed once per step
     // and outside the layers.
     let rope: Vec<_> = fwd
@@ -94,4 +94,16 @@ fn llama_gradients_match_central_differences() {
         assert!(r.passed, "{name}: {r:?}");
         assert!(picked.iter().any(|&v| v != 0.0), "{name}");
     }
+}
+
+#[test]
+fn llama_gradients_match_central_differences() {
+    gradients_match_central_differences("llama.frugl", LLAMA);
+}
+
+/// Grouped-query attention: each key/value head is broadcast over the 2
+/// query heads of its group, so its gradient sums over them.
+#[test]
+fn gqa_gradients_match_central_differences() {
+    gradients_match_central_differences("gqa.frugl", GQA);
 }
