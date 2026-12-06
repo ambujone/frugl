@@ -16,7 +16,7 @@ pub struct Tokenizer {
 impl Tokenizer {
     pub fn read(path: &Path) -> Result<Tokenizer, String> {
         let err = |e: String| format!("{}: {e}", path.display());
-        let bytes = std::fs::read(path).map_err(|e| err(e.to_string()))?;
+        let bytes = std::fs::read(path).map_err(|e| err(crate::io_message(&e)))?;
         Tokenizer::parse(&bytes).map_err(err)
     }
 

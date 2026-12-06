@@ -165,7 +165,7 @@ fn run(args: &[String]) -> Result<(), String> {
             return Err("missing command or file".into());
         }
     };
-    let source = || std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
     let compile_source = || -> Result<(String, Module), String> {
         let src = source()?;
         match frugl_front::compile(&src) {
@@ -386,6 +386,11 @@ const COMMANDS: [&str; 11] = [
     "help", "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
 ];
 
+/// `path` and what went wrong reading or writing it.
+fn file_error(path: &Path, e: &std::io::Error) -> String {
+    format!("{}: {}", path.display(), frugl_train::io_message(e))
+}
+
 /// The number of single-character insertions, deletions, substitutions
 /// and swaps of neighbours that turn `a` into `b`.
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -458,10 +463,10 @@ fn build(
         (fit.program, fit.plan.layout)
     };
     let src = frugl_codegen_c::emit(&prog, &layout, &opts).map_err(|e| e.0)?;
-    std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+    std::fs::create_dir_all(out).map_err(|e| file_error(Path::new(out), &e))?;
     for (file, text) in &src.files {
-        let p = std::path::Path::new(out).join(file);
-        std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+        let p = Path::new(out).join(file);
+        std::fs::write(&p, text).map_err(|e| file_error(&p, &e))?;
     }
     println!(
         "{out}: {} kernels, persistent {} bytes, transient {} bytes",

@@ -81,6 +81,22 @@ fn unknown_command_is_a_short_error() {
     }
 }
 
+/// A file that cannot be read gets the system's message without its
+/// error code.
+#[test]
+fn file_errors_leave_out_the_error_code() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["sample", tiny, "--load", "nope.bin"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: nope.bin: No such file or directory\n"
+    );
+}
+
 /// `--budget` takes SI and binary units, and asks which one a bare `G`
 /// means.
 #[test]

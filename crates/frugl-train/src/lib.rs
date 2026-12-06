@@ -163,6 +163,17 @@ pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
         })
 }
 
+/// The message of `e` without the OS error code that std adds to it.
+pub fn io_message(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => s
+            .trim_end_matches(&format!(" (os error {code})"))
+            .to_string(),
+        None => s,
+    }
+}
+
 /// The loss after one training step, and the evaluation loss and sample
 /// if the step was evaluated.
 #[derive(Clone, PartialEq, Debug)]

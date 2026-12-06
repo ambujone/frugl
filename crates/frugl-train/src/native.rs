@@ -396,7 +396,7 @@ fn compile_in(
     flags: &[&str],
     keep: Option<&Path>,
 ) -> Result<Library, String> {
-    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let mut cc = Command::new("cc");
     cc.current_dir(dir);
@@ -409,9 +409,12 @@ fn compile_in(
     }
     let lib = dir.join("step.so");
     cc.arg("-o").arg(&lib).args(flags);
-    let out = cc
-        .output()
-        .map_err(|e| format!("cannot run `cc` to compile the C step: {e}"))?;
+    let out = cc.output().map_err(|e| {
+        format!(
+            "cannot run `cc` to compile the C step: {}",
+            crate::io_message(&e)
+        )
+    })?;
     if !out.status.success() {
         return Err(format!(
             "compiling the C step failed:\n{}",

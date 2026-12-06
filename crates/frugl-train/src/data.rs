@@ -115,7 +115,7 @@ pub fn read_data(path: &Path) -> Result<Data, String> {
     match ext {
         Some("txt") => std::fs::read_to_string(path)
             .map(Data::Text)
-            .map_err(|e| err(e.to_string())),
+            .map_err(|e| err(crate::io_message(&e))),
         _ => read_tokens(path).map(Data::Tokens).map_err(err),
     }
 }
@@ -129,7 +129,7 @@ const HEADER: usize = 256 * 4;
 /// where the system allows it, and otherwise read in chunks, so reading
 /// takes little more memory than the tokens.
 fn read_tokens(path: &Path) -> Result<Tokens, String> {
-    let io = |e: std::io::Error| e.to_string();
+    let io = |e: std::io::Error| crate::io_message(&e);
     let mut file = std::fs::File::open(path).map_err(io)?;
     let len = file.metadata().map_err(io)?.len();
     if len < HEADER as u64 {
