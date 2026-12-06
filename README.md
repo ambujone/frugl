@@ -105,7 +105,7 @@ below is one command, at batch 16x256:
 | also optimizer state in int8 | 1.93 GiB | 17% | `2GiB` (fails) |
 
 The file has no `allow` line, so the last two rows come from the failure
-report at `2GiB`, a search that takes over a minute. FLOPs are not time: on
+report at `2GiB`, a search that takes about a minute. FLOPs are not time: on
 a 3.2M-param GPT, 17.5% more FLOPs made a step 40% slower (101 to 141 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 
@@ -123,7 +123,8 @@ Take the tarball for macOS arm64 or Linux x86_64 from the
 [releases page](https://github.com/ambujone/frugl/releases), unpack it and
 run the commands below in its folder, which has the examples. You need a C
 compiler, since frugl compiles each training step with `cc`. The macOS
-binary is not notarized, so clear the quarantine flag first:
+binary is not notarized, so clear the quarantine flag first. If `xattr`
+answers "No such xattr", the flag was not set and nothing is wrong:
 
 ```
 xattr -d com.apple.quarantine frugl
@@ -142,6 +143,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 The first run compiles the step with `cc`, which takes about 7 seconds on
 an idle M4 and longer on a busy one. frugl keeps the compiled step in
 `~/.cache/frugl`, and after that the 200 steps take well under a second.
+`sample` compiles its own step the first time, which takes as long.
 The loss falls from 3.42 to 2.44, with 2.50 on the held-out rhymes. The
 text is shaped like the rhymes but is not real words. For real text, try
 the [TinyStories model](#tinystories) below. Now give the step a
@@ -207,9 +209,10 @@ shows how to reproduce the run.
 
 The trained model is on the
 [v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1). To
-read its stories without training, download it (87 MB) with the tokenizer
-and sample. The first run compiles the model in about 10 seconds, and
-after that a story takes under a second:
+read its stories without training, download it (92 MB) with the tokenizer
+and sample, starting from the folder of the tarball or the clone. The first
+run compiles the model in about 10 seconds, and after that a story takes
+under a second:
 
 ```
 cd examples/tinystories
@@ -229,7 +232,8 @@ frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --pr
 [examples/smollm2/smollm2.frugl](examples/smollm2/smollm2.frugl) is
 [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M): 30
 layers, grouped-query attention, RMSNorm, SwiGLU and RoPE, in about 110
-lines. It reads the model's own `model.safetensors` and `tokenizer.json`:
+lines. It reads the model's own `model.safetensors` (269 MB) and
+`tokenizer.json`. Start from the folder of the tarball or the clone again:
 
 ```
 cd examples/smollm2
