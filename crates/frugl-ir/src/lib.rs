@@ -7,6 +7,7 @@
 
 mod builder;
 pub mod dropout;
+mod eval;
 mod graph;
 pub mod text;
 mod types;
