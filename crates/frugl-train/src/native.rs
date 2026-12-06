@@ -13,7 +13,7 @@
 //! graph has them, and into the forward model if not.
 
 use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer};
-use frugl_codegen_c::{Options, emit};
+use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
 use frugl_ir::{DType, dropout};
@@ -28,10 +28,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct COptions {
-    /// Use the portable GEMM even on macOS, where Accelerate's is the
-    /// default. With it the losses match the f32 interpreter exactly. Metal
-    /// steps then also run the GPU's reference GEMM, which adds products in
-    /// the same order, instead of the tiled one.
+    /// Use the portable GEMM instead of the one [`GemmLib::from_env`] picks:
+    /// Accelerate on macOS, a CBLAS library such as OpenBLAS elsewhere if
+    /// there is one. With it the losses match the f32 interpreter exactly.
+    /// Metal steps then also run the GPU's reference GEMM, which adds
+    /// products in the same order, instead of the tiled one.
     pub portable_gemm: bool,
     /// A directory to keep compiled steps in. A step whose C source and
     /// compiler flags match a kept one is loaded without compiling.
@@ -86,6 +87,8 @@ pub struct Compiled {
     pub step_arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
+    /// The GEMM the library was built with.
+    pub gemm: GemmLib,
     /// True if kernels run on the GPU.
     gpu: bool,
     lib: Library,
@@ -158,7 +161,12 @@ impl Trainer {
             return Err("internal error: the step and forward params differ".into());
         }
         let mut files = Vec::new();
-        let gemm = if opts.portable_gemm {
+        let gemm_lib = if opts.portable_gemm {
+            GemmLib::Portable
+        } else {
+            GemmLib::from_env()?
+        };
+        let gemm = if gemm_lib == GemmLib::Portable {
             GemmKernel::Reference
         } else {
             GemmKernel::Tiled
@@ -191,11 +199,8 @@ impl Trainer {
         if cfg!(target_arch = "x86_64") {
             flags.push("-march=native");
         }
-        if opts.portable_gemm {
-            flags.push("-DFRUGL_GEMM_PORTABLE");
-        } else if cfg!(target_os = "macos") {
-            flags.extend(["-framework", "Accelerate"]);
-        }
+        let gemm_flags = gemm_lib.flags();
+        flags.extend(gemm_flags.iter().map(String::as_str));
         if metal {
             flags.extend(frugl_codegen_gpu::FLAGS);
         }
@@ -238,6 +243,7 @@ impl Trainer {
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             step_arena_bytes,
             cached,
+            gemm: gemm_lib,
             gpu: metal,
             lib,
         })

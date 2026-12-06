@@ -1,5 +1,5 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
-use frugl_codegen_c::DriverScalar;
+use frugl_codegen_c::{DriverScalar, GemmLib};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
@@ -73,9 +73,12 @@ options for train:
                                instead of the C backend. --backend interp
                                alone runs in f64
   --portable-gemm              with --backend c or metal, use the portable
-                               GEMM instead of Accelerate on macOS, and
-                               with metal the GPU's reference GEMM instead
-                               of the tiled one
+                               GEMM instead of Accelerate on macOS or
+                               OpenBLAS elsewhere, and with metal the
+                               GPU's reference GEMM instead of the tiled
+                               one. $FRUGL_BLAS picks the library: auto
+                               (default), portable, accelerate or a name
+                               to link, such as openblas
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)
@@ -554,13 +557,9 @@ fn build(
     );
     if opts.emit_main {
         let n = &opts.name;
-        let blas = if cfg!(target_os = "macos") {
-            " -framework Accelerate"
-        } else {
-            ""
-        };
+        let gemm = GemmLib::from_env()?.flags().join(" ");
         println!(
-            "build: cc -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread{blas}"
+            "build: cc -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
         );
     }
     Ok(())
@@ -965,10 +964,20 @@ fn train_with(
                 "C"
             };
             println!(
-                "{what} step {how} in {:.2} s, arena {}",
+                "{what} step {how} in {:.2} s, arena {}, GEMM: {}",
                 start.elapsed().as_secs_f64(),
-                frugl_plan::fmt_bytes(c.step_arena_bytes)
+                frugl_plan::fmt_bytes(c.step_arena_bytes),
+                c.gemm.describe()
             );
+            if c.gemm == GemmLib::Portable && !o.portable && !cfg!(target_os = "macos") {
+                let asked = std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
+                if asked.is_empty() || asked == "auto" {
+                    println!(
+                        "no OpenBLAS found, so large models train slower. Install it to \
+                         speed them up (libopenblas-dev on Debian and Ubuntu)"
+                    );
+                }
+            }
             Some(c)
         }
         _ => None,

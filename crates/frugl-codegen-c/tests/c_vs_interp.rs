@@ -28,6 +28,8 @@ static CC: Mutex<()> = Mutex::new(());
 enum GemmImpl {
     Portable,
     Accelerate,
+    /// The library of `tools::cblas`.
+    Cblas,
 }
 
 /// Compiles `<n>.c` and `<n>_main.c` in `dir` with one GEMM, runs `steps`
@@ -64,6 +66,9 @@ fn build_and_dump(
         GemmImpl::Accelerate => {
             cc.args(["-framework", "Accelerate"]);
         }
+        GemmImpl::Cblas => {
+            cc.args(cblas().unwrap().flags());
+        }
     }
     run(&mut cc);
     let mut prog = Command::new(&exe);
@@ -93,12 +98,12 @@ fn run_c(
     let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
     let got = parse_dump(p, &dump, case.steps);
     // The portable GEMM sums in the interpreter's order, so every element
-    // must match. Accelerate sums in its own order, which only bounds the
+    // must match. A library sums in its own order, which only bounds the
     // error relative to the tensor's magnitude.
     errors(&got, expect, |what, i, cv, rv, e| {
         let bound = match gemm {
             GemmImpl::Portable => e.elem,
-            GemmImpl::Accelerate => e.norm,
+            GemmImpl::Accelerate | GemmImpl::Cblas => e.norm,
         };
         assert!(
             bound <= TOL,
@@ -146,6 +151,9 @@ fn check(case: Case) {
     let mut gemms = vec![GemmImpl::Portable];
     if cfg!(target_os = "macos") {
         gemms.push(GemmImpl::Accelerate);
+    }
+    if cblas().is_some() {
+        gemms.push(GemmImpl::Cblas);
     }
     for gemm in gemms {
         let err = {

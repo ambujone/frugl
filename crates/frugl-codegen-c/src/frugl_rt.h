@@ -4,6 +4,9 @@
  *   FRUGL_GEMM_PORTABLE  use the portable blocked GEMM even on macOS, where
  *                        Accelerate's cblas_sgemm is the default (link with
  *                        -framework Accelerate).
+ *   FRUGL_GEMM_CBLAS     call the cblas_sgemm of a CBLAS library such as
+ *                        OpenBLAS (link with -lopenblas). The library must
+ *                        take 32-bit ints. FRUGL_GEMM_PORTABLE wins over it.
  *   FRUGL_NO_THREADS     run every kernel on the calling thread. Otherwise,
  *                        with GCC or Clang on a POSIX system, large
  *                        parallel kernels split their outer loop, and large
@@ -49,8 +52,18 @@
 #define FRUGL_KERNEL static
 #endif
 
-#if defined(__APPLE__) && !defined(FRUGL_GEMM_PORTABLE)
-#define FRUGL_GEMM_ACCELERATE 1
+/* FRUGL_GEMM_BLAS: frugl_sgemm calls a library's cblas_sgemm. */
+#if defined(FRUGL_GEMM_PORTABLE)
+#elif defined(FRUGL_GEMM_CBLAS)
+#define FRUGL_GEMM_BLAS 1
+/* Declared here because where cblas.h lives differs between systems. The
+ * enums of CBLAS are passed as ints, and their values are part of its
+ * interface. */
+enum { CblasRowMajor = 101, CblasNoTrans = 111, CblasTrans = 112 };
+void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                 int lda, const float *b, int ldb, float beta, float *c, int ldc);
+#elif defined(__APPLE__)
+#define FRUGL_GEMM_BLAS 1
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
 #endif
@@ -620,7 +633,7 @@ static inline void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
                                const float *a, int lda, const float *b, int ldb, float beta,
                                float *c, int ldc)
 {
-#if defined(FRUGL_GEMM_ACCELERATE)
+#if defined(FRUGL_GEMM_BLAS)
     cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, tb ? CblasTrans : CblasNoTrans,
                 m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #else
@@ -635,7 +648,7 @@ static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
                                      float alpha, const float *a, int lda, const float *b,
                                      int ldb, float beta, float *c, int ldc)
 {
-#if defined(FRUGL_GEMM_ACCELERATE)
+#if defined(FRUGL_GEMM_BLAS)
     (void)pool;
     frugl_sgemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 #else
