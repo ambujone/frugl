@@ -16,13 +16,19 @@ fn dir() -> PathBuf {
 /// The shipped program with one layer, 16 channels and smaller batches, so
 /// that 200 steps stay fast in debug builds.
 fn small() -> Trainer {
+    small_with(&[])
+}
+
+/// [`small`] with more replacements in the source.
+fn small_with(more: &[(&str, &str)]) -> Trainer {
     let mut src = TINY.to_string();
-    for (from, to) in [
+    let sizes = [
         ("const C = 32;", "const C = 16;"),
         ("const L = 2; ", "const L = 1; "),
         ("const B = 8; ", "const B = 4; "),
         ("const T = 16;", "const T = 8;"),
-    ] {
+    ];
+    for &(from, to) in sizes.iter().chain(more) {
         assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
@@ -105,6 +111,40 @@ fn too_many_characters_are_rejected() {
         e,
         "the data has 65537 distinct characters, frugl supports at most 65536"
     );
+}
+
+/// Plain SGD never reads the step number, so the step has no scalar for it.
+/// It trains in the interpreter, and in C with the same losses.
+#[test]
+fn an_optimizer_that_ignores_the_step_number_trains() {
+    let sgd = "optimizer SGD(lr: f32) {\n  step(p, g, t) {\n    p = p - lr * g;\n  }\n}\n\ntrain";
+    let t = small_with(&[
+        ("\ntrain", sgd),
+        (
+            "optimizer AdamW(lr = 3e-3, wd = 0.1);",
+            "optimizer SGD(lr = 0.5);",
+        ),
+    ]);
+    let mut want = Vec::new();
+    let run = t
+        .run::<f32>(&RunOptions::new(100, 0), |l| want.push(l.clone()))
+        .unwrap();
+    let last = run.losses[80..].iter().sum::<f64>() / 20.0;
+    assert!(last < run.losses[0] - 0.25, "train loss {last}");
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        cache: None,
+    };
+    let mut got = Vec::new();
+    t.run_c(&t.build_c(&opts).unwrap(), &RunOptions::new(100, 0), |l| {
+        got.push(l.clone())
+    })
+    .unwrap();
+    assert_eq!(got, want);
 }
 
 /// With the portable GEMM the C step computes exactly what the f32

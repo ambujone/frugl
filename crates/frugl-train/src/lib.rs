@@ -365,7 +365,7 @@ impl Trainer {
     /// Binds the runtime scalars that keep one value for the whole run.
     fn set_values<F: Float>(&self, env: &mut Env<F>) -> Result<(), String> {
         for (name, v) in &self.values {
-            set(&self.step, env, name, vec![], &[*v])?;
+            set_scalar(&self.step, env, name, *v)?;
         }
         Ok(())
     }
@@ -672,7 +672,7 @@ impl<F: Float> Engine for Interp<'_, F> {
     fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String> {
         let (g, env) = (&self.t.step, &mut *self.env);
         let shape = self.t.shape.to_vec();
-        set(g, env, &self.t.t, vec![], &[k as f64])?;
+        set_scalar(g, env, &self.t.t, k as f64)?;
         set(g, env, "idx", shape.clone(), &batch.idx)?;
         set(g, env, "tgt", shape, &batch.tgt)?;
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
@@ -696,6 +696,16 @@ impl<F: Float> Engine for Interp<'_, F> {
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
         self.t.sample(self.env, s)
     }
+}
+
+/// Binds a runtime scalar of the step. An optimizer whose step does not read
+/// a scalar, such as plain SGD and the step number, leaves it out of the
+/// graph, and then there is nothing to bind.
+fn set_scalar<F: Float>(g: &Graph, env: &mut Env<F>, name: &str, v: f64) -> Result<(), String> {
+    if g.scalars.iter().any(|s| s.name == name) {
+        set(g, env, name, vec![], &[v])?;
+    }
+    Ok(())
 }
 
 fn set<F: Float>(
