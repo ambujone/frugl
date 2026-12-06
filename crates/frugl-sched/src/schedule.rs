@@ -7,7 +7,7 @@ use crate::kir::{
 };
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, ReduceOp,
-    TensorType, UnaryOp, contiguous_strides,
+    TensorType, UnaryOp, contiguous_strides, dropout,
 };
 use std::fmt;
 use std::rc::Rc;
@@ -337,11 +337,12 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     Ok(s.p)
 }
 
-const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions and masks";
+const FUSED_READERS: &str =
+    "fused values are read only by elementwise ops, reductions, masks and dropouts";
 
 /// Elementwise nodes whose every use ends up in one kernel, and that are
 /// neither outputs nor updates: each reader is an elementwise op, a
-/// reduction or a causal mask, and is that kernel's node or is itself fused
+/// reduction, a causal mask or a dropout, and is that kernel's node or is itself fused
 /// into it. The kernel computes them once per element in its own loop, so
 /// they get no kernel and no buffer. Each element is computed by the same
 /// ops in the same order as before. A bf16, f16 or i8 value is never
@@ -364,7 +365,11 @@ fn fusable(g: &Graph) -> Vec<bool> {
     for (i, node) in g.nodes.iter().enumerate().rev() {
         fuse[i] =
             ew(&node.op) && !kept[i] && !narrow(node.ty.dtype) && matches!(sink[i], Some(Some(_)));
-        let reads = ew(&node.op) || matches!(node.op, Op::Reduce { .. } | Op::CausalMask { .. });
+        let reads = ew(&node.op)
+            || matches!(
+                node.op,
+                Op::Reduce { .. } | Op::CausalMask { .. } | Op::Dropout { .. }
+            );
         let to = match (reads, fuse[i]) {
             (false, _) => None,
             (true, true) => sink[i].flatten(),
@@ -1101,6 +1106,32 @@ impl Sched<'_> {
                 }
                 self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
+            }
+            Op::Dropout { p, seed } => {
+                let (x, xd, step) = (arg(0), aty(0).dtype, arg(1));
+                let (p, seed, rank) = (*p, *seed, ty.rank());
+                let strides = contiguous(&ty.shape);
+                // The mask comes from the element's index, not from memory,
+                // so the kernel has no mask buffer.
+                ew_view(self.ew(&src, label, name, ty, |lb| {
+                    let t = lb.load(&step, DType::F32, |_| vec![0; rank]);
+                    let step = lb.def(DType::I32, Inst::Cast(t));
+                    let bits = lb.def(
+                        DType::I32,
+                        Inst::Random {
+                            seed,
+                            step,
+                            strides,
+                        },
+                    );
+                    let min = lb.def(DType::I32, Inst::Const(dropout::threshold(p) as f64));
+                    let keep = lb.bin(BinaryOp::Ge, bits, min);
+                    let v = lb.load_same(&x, xd);
+                    let s = lb.def(out_dt, Inst::Const(dropout::scale(p)));
+                    let scaled = lb.bin(BinaryOp::Mul, v, s);
+                    let zero = lb.def(out_dt, Inst::Const(0.0));
+                    lb.def(out_dt, Inst::Select(keep, scaled, zero))
+                }))
             }
         }
     }

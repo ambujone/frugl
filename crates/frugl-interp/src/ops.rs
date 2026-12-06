@@ -2,7 +2,7 @@
 //! value-dependent conditions (index ranges) are checked here.
 
 use crate::{Float, Tensor, round_to};
-use frugl_ir::{BinaryOp, Op, ReduceOp, TensorType, UnaryOp, contiguous_strides};
+use frugl_ir::{BinaryOp, Op, ReduceOp, TensorType, UnaryOp, contiguous_strides, dropout};
 
 type R<F> = Result<Tensor<F>, String>;
 
@@ -311,6 +311,18 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
                 out.extend(std::iter::repeat_n(F::ZERO, n - classes));
             }
             Tensor::new(shape, out)
+        }
+        Op::Dropout { p, seed } => {
+            let step = a[1].data[0].to_f64() as i32;
+            let (min, scale) = (dropout::threshold(*p), F::from_f64(dropout::scale(*p)));
+            let data = a[0].data.iter().enumerate().map(|(i, &x)| {
+                if dropout::bits(*seed, step, i as u32) >= min {
+                    x * scale
+                } else {
+                    F::ZERO
+                }
+            });
+            Tensor::new(shape, data.collect())
         }
     })
 }

@@ -221,6 +221,22 @@ fn tanh_of_large_inputs() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// Every dropout kernel runs on the GPU and drops the elements the
+/// interpreter drops: a wrong mask bit would be an error of the size of
+/// the element.
+#[test]
+fn dropout_masks_like_the_interpreter() {
+    let n = check(Case {
+        name: "dropout",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/dropout.fgir"),
+        steps: 3,
+        seed: 10,
+        int_bounds: &[],
+        scalars: &[("t", 5.0)],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
 #[test]
 fn slice_pad_permute_reshape() {
     let n = check(Case {

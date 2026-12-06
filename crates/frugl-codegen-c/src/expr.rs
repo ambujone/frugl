@@ -49,23 +49,32 @@ pub fn element(a: &Access, index: Option<&str>) -> String {
     if a.offset != 0 {
         terms.push(a.offset.to_string());
     }
-    for (k, &s) in a.strides.iter().enumerate() {
-        match s {
-            0 => {}
-            1 => terms.push(format!("i{k}")),
-            _ => terms.push(format!("i{k} * {s}")),
-        }
-    }
+    terms.extend(strided(&a.strides));
     if let (Some(idx), Some(x)) = (&a.index, index) {
         match idx.stride {
             1 => terms.push(x.to_string()),
             s => terms.push(format!("{x} * {s}")),
         }
     }
+    format!("{}[{}]", a.buf, sum(&terms))
+}
+
+/// The terms `i{k} * strides[k]` of the loop indices with a stride.
+fn strided(strides: &[isize]) -> Vec<String> {
+    let term = |(k, &s): (usize, &isize)| match s {
+        0 => None,
+        1 => Some(format!("i{k}")),
+        _ => Some(format!("i{k} * {s}")),
+    };
+    strides.iter().enumerate().filter_map(term).collect()
+}
+
+fn sum(terms: &[String]) -> String {
     if terms.is_empty() {
-        terms.push("0".into());
+        "0".into()
+    } else {
+        terms.join(" + ")
     }
-    format!("{}[{}]", a.buf, terms.join(" + "))
 }
 
 /// The value `inst` gives register `r` of a loop kernel of `p` whose
@@ -96,6 +105,15 @@ pub fn inst(
         Inst::Binary(b, x, y) => binary(*b, *x, *y),
         Inst::Select(c, x, y) => format!("r{} ? r{} : r{}", c.0, x.0, y.0),
         Inst::Cast(x) => cast(regs[x.index()], rt, *x),
+        Inst::Random {
+            seed,
+            step,
+            strides,
+        } => format!(
+            "frugl_random({seed}u, r{}, (uint32_t)({}))",
+            step.0,
+            sum(&strided(strides))
+        ),
     }
 }
 

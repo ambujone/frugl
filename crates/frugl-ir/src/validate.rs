@@ -332,6 +332,20 @@ pub fn infer_type(
                 logits.clone()
             }
         }
+        Op::Dropout { p, .. } => {
+            let (x, step) = (args[0], args[1]);
+            float(op, x)?;
+            if *step != TensorType::scalar(DType::F32) {
+                return Err(format!("dropout step must be f32[], got {step}"));
+            }
+            if !(0.0..1.0).contains(p) {
+                return Err(format!("dropout p = {p} must be at least 0 and below 1"));
+            }
+            if x.elems() as u64 > 1 << 32 {
+                return Err(format!("dropout takes at most 2^32 elements, got {x}"));
+            }
+            x.clone()
+        }
     };
     if let Some(d) = declared
         && *d != ty
