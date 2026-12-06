@@ -113,6 +113,38 @@ fn unary_ops() {
     }
 }
 
+/// Dropout scales the kept elements and zeroes the others, and so does its
+/// gradient, which is the same op on `dy`: it makes the mask again from
+/// the seed and the step and reads no forward value.
+#[test]
+fn dropout() {
+    let src = "input x: f32[4,6]\n\
+        %x = input(x) : f32[4,6]\n\
+        %t = const(3.0) : f32[]\n\
+        %y = dropout(%x, %t, p=0.4, seed=11) : f32[4,6]\n\
+        output y = %y\n";
+    check("dropout", src, &[]);
+
+    let mut g = text::parse(src).unwrap();
+    let (y, t) = (g.output("y").unwrap(), NodeId(1));
+    let forward = g.nodes.len();
+    let seed = g.op_typed(Op::Const(1.0), &[], g.ty(y).clone());
+    let d = vjp(&mut g, y, seed, &[Leaf::Input(0)]).unwrap()[0].unwrap();
+    assert_eq!(d.index(), forward + 1);
+    assert_eq!(g.node(d).op, g.node(y).op);
+    assert_eq!(g.node(d).args, [seed, t]);
+    // The gradient is 1 / (1 - p) where the output is kept and 0 elsewhere,
+    // and both happen.
+    let env = random_env(&g, &[], 2);
+    let vals = eval_nodes(&g, &env).unwrap();
+    let (yv, dv) = (vals[y.index()].to_f64(), vals[d.index()].to_f64());
+    for (y, d) in yv.iter().zip(&dv) {
+        assert_eq!(*d, if *y != 0.0 { 1.0 / 0.6 } else { 0.0 });
+    }
+    let kept = dv.iter().filter(|&&d| d != 0.0).count();
+    assert!(kept > 6 && kept < 22, "{kept} of 24 kept");
+}
+
 #[test]
 fn binary_ops() {
     let ab = [("a", "f32[3,2]"), ("b", "f32[3,2]")];

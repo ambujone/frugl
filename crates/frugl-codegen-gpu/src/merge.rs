@@ -145,6 +145,15 @@ fn append(merged: &mut Kernel, k: &Kernel) {
             Inst::Binary(op, x, y) => Inst::Binary(*op, r(x), r(y)),
             Inst::Select(c, x, y) => Inst::Select(r(c), r(x), r(y)),
             Inst::Cast(x) => Inst::Cast(r(x)),
+            Inst::Random {
+                seed,
+                step,
+                strides,
+            } => Inst::Random {
+                seed: *seed,
+                step: r(step),
+                strides: strides.clone(),
+            },
         };
         (r(reg), i)
     });

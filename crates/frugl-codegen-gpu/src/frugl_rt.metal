@@ -32,6 +32,19 @@ static inline int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* As in frugl_rt.h: Philox2x32 with 10 rounds. */
+static inline int32_t frugl_random(uint seed, int32_t step, uint index)
+{
+    uint x0 = index, x1 = (uint)step, k = seed;
+    for (int r = 0; r < 10; r++) {
+        uint lo = x0 * 0xD256D193u;
+        x0 = mulhi(x0, 0xD256D193u) ^ k ^ x1;
+        x1 = lo;
+        k += 0x9E3779B9u;
+    }
+    return (int32_t)(x0 >> 8);
+}
+
 static inline int8_t frugl_i8_store(float x)
 {
     if (isnan(x))

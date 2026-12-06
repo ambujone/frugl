@@ -18,8 +18,15 @@ fn every_op_round_trips() {
     let mut names: Vec<&str> = g.nodes.iter().map(|n| n.op.name()).collect();
     names.sort();
     names.dedup();
-    // 4 leaves, const, iota, 10 unary, 13 binary and 17 others.
-    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 17);
+    // 4 leaves, const, iota, 10 unary, 13 binary and 18 others.
+    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 18);
+    assert_eq!(
+        g.nodes.last().unwrap().op,
+        Op::Dropout {
+            p: 0.1,
+            seed: u32::MAX
+        }
+    );
     let c = &g.nodes[6];
     assert_eq!(c.op, Op::Const(f64::NEG_INFINITY));
     assert_eq!(
@@ -160,6 +167,30 @@ fn rejects_bad_graphs() {
         ),
         ("param p: f32[2] = [1, 2, 3]\n", "3 initial values"),
         ("input x: f32[2,0]\n", "zero-sized"),
+        (
+            "input x: f32[2]\nscalar t\n%a = input(x) : f32[2]\n%t = scalar(t) : f32[]\n%b = dropout(%a, %t, p=1.0, seed=0) : f32[2]\n",
+            "dropout p = 1 must be at least 0 and below 1",
+        ),
+        (
+            "input x: f32[2]\n%a = input(x) : f32[2]\n%b = dropout(%a, %a, p=0.5, seed=0) : f32[2]\n",
+            "dropout step must be f32[]",
+        ),
+        (
+            "input x: i32[2]\nscalar t\n%a = input(x) : i32[2]\n%t = scalar(t) : f32[]\n%b = dropout(%a, %t, p=0.5, seed=0) : i32[2]\n",
+            "needs a float operand",
+        ),
+        (
+            "input x: f32[2]\nscalar t\n%a = input(x) : f32[2]\n%t = scalar(t) : f32[]\n%b = dropout(%a, %t, p=0.5) : f32[2]\n",
+            "dropout needs `seed=`",
+        ),
+        (
+            "input x: f32[2]\nscalar t\n%a = input(x) : f32[2]\n%t = scalar(t) : f32[]\n%b = dropout(%a, %t, seed=1) : f32[2]\n",
+            "dropout needs `p=`",
+        ),
+        (
+            "input x: f32[2]\nscalar t\n%a = input(x) : f32[2]\n%t = scalar(t) : f32[]\n%b = dropout(%a, %t, p=0.5, seed=4294967296) : f32[2]\n",
+            "does not fit in 32 bits",
+        ),
         ("%a = frob() : f32[]\n", "unknown op `frob`"),
         (
             "input x: f32[2]\n%a = input(x) : f32[2]\n%b = exp(%a, keep) : f32[2]\n",

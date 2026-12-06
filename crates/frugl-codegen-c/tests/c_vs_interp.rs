@@ -7,9 +7,11 @@
 
 mod support;
 
-use frugl_autodiff::build_template_step;
+use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::{Options, emit};
-use frugl_ir::{DType, Graph, text};
+use frugl_interp::{Env, Tensor, eval_graph};
+use frugl_ir::{DType, Graph, Op, Phase, text};
+use frugl_plan::{Tier, choose, rewrite};
 use frugl_sched::{KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -308,6 +310,19 @@ fn scatter_add_into_an_accumulator() {
     });
 }
 
+/// Dropout at a fixed step, like every other op.
+#[test]
+fn dropout_at_one_step() {
+    check(Case {
+        name: "dropout_fixed",
+        src: include_str!("graphs/dropout.fgir"),
+        steps: 2,
+        seed: 10,
+        int_bounds: &[],
+        scalars: &[("t", 5.0)],
+    });
+}
+
 #[test]
 fn slice_pad_permute_reshape() {
     check(Case {
@@ -505,6 +520,207 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
         3,
         classes,
         &[("lr", 1e-3), ("t", 1.0)],
+    );
+}
+
+/// Runs `steps` steps of `g` in C and in the f32 interpreter on the same
+/// random inputs, with the scalar `t` counting the steps from 1 and the
+/// other scalars from `scalars`, and requires the same bits in every output
+/// and persistent tensor. Returns the outputs of each step by name.
+fn same_bits_each_step(
+    name: &str,
+    g: &Graph,
+    steps: usize,
+    scalars: &[(&str, f64)],
+) -> Vec<Vec<(String, Vec<f64>)>> {
+    let mut p = schedule(g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    frugl_plan::verify(&p, &layout).unwrap();
+
+    let scalar = |s: &str, step: usize| match s {
+        "t" => (step + 1) as f64,
+        _ => scalars.iter().find(|(n, _)| *n == s).unwrap().1,
+    };
+    let mut rng = Rng(0xD809 ^ steps as u64);
+    let mut env = Env::<f32>::new(g, 1);
+    let (mut feed, mut expect, mut outputs) = (Vec::new(), Vec::new(), Vec::new());
+    let persistent = |env: &Env<f32>, expect: &mut Vec<Vec<f64>>| {
+        let n = g.params.len();
+        for i in (0..n).filter(|&i| env.params[i].is_some()) {
+            expect.push(env.params[i].as_ref().unwrap().to_f64());
+        }
+        expect.extend(env.states.iter().map(|s| s.to_f64()));
+    };
+    persistent(&env, &mut expect);
+    for step in 0..steps {
+        for inp in &g.inputs {
+            let vals: Vec<f64> = (0..inp.ty.elems()).map(|_| rng.uniform()).collect();
+            push_values(&mut feed, inp.ty.dtype, &vals);
+            let t = Tensor::from_f64(inp.ty.shape.clone(), &vals);
+            env.set(g, &inp.name, t).unwrap();
+        }
+        for s in &g.scalars {
+            let v = scalar(&s.name, step);
+            push_values(&mut feed, DType::F32, &[v]);
+            env.set(g, &s.name, Tensor::from_f64([], &[v])).unwrap();
+        }
+        let outs = eval_graph(g, &mut env).unwrap();
+        let outs: Vec<Vec<f64>> = outs.iter().map(|t| t.to_f64()).collect();
+        let names = g.outputs.iter().map(|o| o.name.clone());
+        outputs.push(names.zip(outs.clone()).collect());
+        expect.extend(outs);
+        persistent(&env, &mut expect);
+    }
+    if !have_cc() {
+        eprintln!("{name}: C skipped, no `cc` found");
+        return outputs;
+    }
+
+    let opts = Options {
+        name: name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+    };
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let feed_path = dir.join("feed.bin");
+    std::fs::write(&feed_path, &feed).unwrap();
+    let dump = {
+        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        build_and_dump(&dir, name, steps, 1, &[], &feed_path, GemmImpl::Portable)
+    };
+    let got = parse_dump(&p, &dump, steps);
+    assert_eq!(got.len(), expect.len());
+    for (k, (c, r)) in got.iter().zip(&expect).enumerate() {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            assert!(
+                cb == rb,
+                "{name}: tensor {k}[{i}]: C {cv} ({cb:#010x}) vs interpreter {rv} ({rb:#010x})"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    outputs
+}
+
+/// Which elements of output `name` of one step are not 0.
+fn kept(outputs: &[(String, Vec<f64>)], name: &str) -> Vec<bool> {
+    let o = outputs.iter().find(|o| o.0 == name).unwrap();
+    o.1.iter().map(|&v| v != 0.0).collect()
+}
+
+/// The C step drops the elements the interpreter drops, at every rank and
+/// step. The mask changes with the step, and it follows the row-major
+/// index of the output, whatever the strides of the operand.
+#[test]
+fn dropout_has_the_interpreters_bits() {
+    let g = text::parse(include_str!("graphs/dropout.fgir")).unwrap();
+    let outs = same_bits_each_step("dropout", &g, 3, &[]);
+    for step in &outs {
+        assert!(kept(step, "d0").iter().all(|&k| k));
+        // The transposed operand gets the mask of `d`, element for element.
+        assert_eq!(kept(step, "dt"), kept(step, "d"));
+        assert_ne!(kept(step, "d2"), kept(step, "d"));
+    }
+    for w in outs.windows(2) {
+        assert_ne!(kept(&w[0], "d"), kept(&w[1], "d"));
+        // `dn` runs one step ahead.
+        assert_eq!(kept(&w[0], "dn"), kept(&w[1], "d"));
+    }
+}
+
+/// The training step of an MLP with dropout: the forward graph and the
+/// gradients autodiff derives, with an SGD update.
+fn dropout_step() -> Graph {
+    let fwd = text::parse(include_str!("graphs/dropout_mlp.fgir")).unwrap();
+    build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph
+}
+
+/// A step with dropout trains to the same bits in C and in the
+/// interpreter, and its hidden layer is masked differently at every step.
+#[test]
+fn dropout_trains_like_the_interpreter() {
+    let g = dropout_step();
+    let dropouts = |phase| {
+        let is =
+            |n: &&frugl_ir::Node| matches!(n.op, Op::Dropout { .. }) && n.origin.phase == phase;
+        g.nodes.iter().filter(is).count()
+    };
+    // The input's dropout needs no gradient. The hidden layer's has one.
+    assert_eq!(
+        (dropouts(Phase::Forward), dropouts(Phase::Backward)),
+        (2, 1)
+    );
+    let outs = same_bits_each_step("dropout_mlp", &g, 4, &[("lr", 0.01)]);
+    for w in outs.windows(2) {
+        assert_ne!(kept(&w[0], "hd"), kept(&w[1], "hd"));
+        assert!(w[0][0].1[0].is_finite());
+    }
+}
+
+/// Recomputing the hidden layer after dropout in the backward pass makes
+/// the same mask again: the step gives the same bits as one that keeps the
+/// forward value, in the interpreter and in C.
+#[test]
+fn recomputed_dropout_gives_the_same_bits() {
+    let g = dropout_step();
+    let r = rewrite(&g, &choose(&g, |_| Tier::All));
+    r.validate().unwrap();
+    let again = |n: &&frugl_ir::Node| {
+        matches!(n.op, Op::Dropout { .. }) && n.origin.phase == Phase::Recompute
+    };
+    assert_eq!(r.nodes.iter().filter(again).count(), 1);
+
+    let scalars = [("lr", 0.01), ("t", 3.0)];
+    let run = |g: &Graph| {
+        let mut env = Env::<f32>::new(g, 1);
+        let mut rng = Rng(0xD809);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            for inp in &g.inputs {
+                let vals: Vec<f64> = (0..inp.ty.elems()).map(|_| rng.uniform()).collect();
+                let t = Tensor::from_f64(inp.ty.shape.clone(), &vals);
+                env.set(g, &inp.name, t).unwrap();
+            }
+            for (name, v) in scalars {
+                env.set(g, name, Tensor::from_f64([], &[v])).unwrap();
+            }
+            let outs = eval_graph(g, &mut env).unwrap();
+            seen.extend(outs.into_iter().map(|t| t.data));
+            seen.extend(env.params.iter().flatten().map(|t| t.data.clone()));
+        }
+        seen.concat()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(&g), run(&r));
+
+    if !have_cc() {
+        eprintln!("dropout_recompute: C skipped, no `cc` found");
+        return;
+    }
+    let keep = schedule(&g).unwrap();
+    let keep_layout = Layout::no_reuse(&keep);
+    let mut again = schedule(&r).unwrap();
+    frugl_plan::update_in_place(&mut again);
+    let again_layout = frugl_plan::plan(&again).layout;
+    frugl_plan::verify(&again, &again_layout).unwrap();
+    same_dumps(
+        "dropout_recompute",
+        &g,
+        3,
+        1,
+        &scalars,
+        [
+            ("keep", &keep, &keep_layout),
+            ("recompute", &again, &again_layout),
+        ],
     );
 }
 

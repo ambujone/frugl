@@ -1,0 +1,29 @@
+// The forward pass of a two-layer MLP with dropout on its input and on its
+// hidden layer, as a training program has it. The backward pass reads the
+// hidden layer after dropout, so a plan may recompute it.
+param w1: f32[16,8] = normal(0.5)
+param b1: f32[16] = zeros
+param w2: f32[4,16] = normal(0.5)
+input x: f32[6,8]
+input y: f32[6,4]
+scalar t
+
+%x = input(x) : f32[6,8]
+%y = input(y) : f32[6,4]
+%t = scalar(t) : f32[]
+%w1 = param(w1) : f32[16,8]
+%b1 = param(b1) : f32[16]
+%w2 = param(w2) : f32[4,16]
+%xd = dropout(%x, %t, p=0.25, seed=1) : f32[6,8] loc("fwd/in")
+%xw = matmul(%xd, %w1, tb) : f32[6,16] loc("fwd/fc1")
+%bb = broadcast(%b1) : f32[6,16] loc("fwd/fc1")
+%z = add(%xw, %bb) : f32[6,16] loc("fwd/fc1")
+%h = tanh(%z) : f32[6,16] loc("fwd/fc1")
+%hd = dropout(%h, %t, p=0.5, seed=2) : f32[6,16] loc("fwd/drop")
+%pred = matmul(%hd, %w2, tb) : f32[6,4] loc("fwd/fc2")
+%d = sub(%pred, %y) : f32[6,4] loc("fwd/loss")
+%sq = mul(%d, %d) : f32[6,4] loc("fwd/loss")
+%loss = reduce_sum(%sq, axes=[0,1]) : f32[] loc("fwd/loss")
+
+output loss = %loss
+output hd = %hd

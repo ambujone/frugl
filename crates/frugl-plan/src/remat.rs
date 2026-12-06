@@ -285,7 +285,12 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
         Op::Reduce { .. } => arg(0),
         Op::SoftmaxXent { .. } => 5 * arg(0),
         Op::SoftmaxXentBwd { .. } => 5 * out,
-        Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast | Op::CausalMask { .. } => out,
+        Op::Unary(_)
+        | Op::Binary(_)
+        | Op::Where
+        | Op::Cast
+        | Op::CausalMask { .. }
+        | Op::Dropout { .. } => out,
         _ => 0,
     }
 }

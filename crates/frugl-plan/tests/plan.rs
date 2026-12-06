@@ -48,6 +48,10 @@ const GRAPHS: &[(&str, &str)] = &[
         "late_read",
         include_str!("../../frugl-codegen-c/tests/graphs/late_read.fgir"),
     ),
+    (
+        "dropout",
+        include_str!("../../frugl-codegen-c/tests/graphs/dropout.fgir"),
+    ),
 ];
 
 /// The training step of a `.frugl` program, with its own optimizer or with
@@ -271,6 +275,36 @@ fn only_updates_whose_old_value_is_dead_are_in_place() {
     // The sub that writes v, and the broadcast add that reads the new v.
     assert_eq!(reads_v, 2);
     verify(&p, &plan(&p).layout).unwrap();
+}
+
+/// A dropout adds one buffer, its output, and that takes over the memory
+/// of an operand that dies in it. The planned step needs no more
+/// transient memory than the same step without the dropout.
+#[test]
+fn dropout_adds_no_memory_when_its_operand_dies() {
+    let with = "input x: f32[64,64]\nscalar t\n\
+        %x = input(x) : f32[64,64]\n%t = scalar(t) : f32[]\n\
+        %h = matmul(%x, %x) : f32[64,64]\n\
+        %d = dropout(%h, %t, p=0.1, seed=1) : f32[64,64]\n\
+        %y = matmul(%d, %x) : f32[64,64]\n\
+        output y = %y\n";
+    let p = schedule(&text::parse(with).unwrap()).unwrap();
+    let temps = |p: &KernelProgram| p.buffers.iter().filter(|b| b.kind == BufKind::Temp).count();
+    let (h, d) = (p.kernels[0].writes()[0], p.kernels[1].writes()[0]);
+    assert_eq!(p.kernels[1].label, "dropout f32[64,64]");
+    assert_eq!(liveness(&p).takes[d.index()], Some(h));
+    let layout = plan(&p).layout;
+    verify(&p, &layout).unwrap();
+    assert_eq!(layout.of(d), layout.of(h));
+
+    let dropout = "%d = dropout(%h, %t, p=0.1, seed=1) : f32[64,64]\n";
+    let without = with
+        .replace(dropout, "")
+        .replace("matmul(%d,", "matmul(%h,");
+    assert_ne!(without.len(), with.len());
+    let q = schedule(&text::parse(&without).unwrap()).unwrap();
+    assert_eq!(temps(&p), temps(&q) + 1);
+    assert_eq!(layout.transient_bytes, plan(&q).layout.transient_bytes);
 }
 
 /// The two largest buffers live at the peak.

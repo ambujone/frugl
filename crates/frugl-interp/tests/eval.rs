@@ -396,3 +396,83 @@ fn every_op_evaluates_in_f32_and_f64() {
         }
     }
 }
+
+/// `y = dropout(x)` of `n` elements at the step in the scalar `t`.
+fn dropout_graph(n: usize, p: f64, seed: u32) -> Graph {
+    text::parse(&format!(
+        "input x: f32[{n}]\nscalar t\n\
+         %x = input(x) : f32[{n}]\n%t = scalar(t) : f32[]\n\
+         %y = dropout(%x, %t, p={p:?}, seed={seed}) : f32[{n}]\n\
+         output y = %y\n"
+    ))
+    .unwrap()
+}
+
+/// The output of `g` on `x` at step `t`.
+fn dropout_at<F: Float>(g: &Graph, x: &[f64], t: f64) -> Vec<F> {
+    let mut env = Env::<F>::new(g, 0);
+    env.set(g, "x", Tensor::from_f64([x.len()], x)).unwrap();
+    env.set(g, "t", Tensor::from_f64([], &[t])).unwrap();
+    eval_graph(g, &mut env).unwrap().remove(0).data
+}
+
+/// Kept elements are `x / (1 - p)` and the others 0. The mask is the same
+/// in f32 and f64 and when the step is run again, and it changes with the
+/// step and with the seed.
+#[test]
+fn dropout_masks_by_seed_and_step() {
+    const N: usize = 4096;
+    let x: Vec<f64> = (0..N).map(|i| 1.0 + i as f64).collect();
+    let g = dropout_graph(N, 0.75, 7);
+    let mask = |g: &Graph, t: f64| -> Vec<bool> {
+        let y = dropout_at::<f32>(g, &x, t);
+        for (i, (&y, &x)) in y.iter().zip(&x).enumerate() {
+            assert!(y == 0.0 || y == x as f32 * 4.0, "y[{i}] = {y}");
+        }
+        y.iter().map(|&v| v != 0.0).collect()
+    };
+    let m1 = mask(&g, 1.0);
+    assert_eq!(m1, mask(&g, 1.0));
+    let wide: Vec<bool> = dropout_at::<f64>(&g, &x, 1.0)
+        .iter()
+        .map(|&v| v != 0.0)
+        .collect();
+    assert_eq!(m1, wide);
+    let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+    // Two independent masks differ at 2 * 0.25 * 0.75 of the elements.
+    for other in [mask(&g, 2.0), mask(&dropout_graph(N, 0.75, 8), 1.0)] {
+        let d = differ(&m1, &other) as f64 / N as f64;
+        assert!((d - 0.375).abs() < 0.03, "{d}");
+    }
+}
+
+/// On a million elements the kept fraction is within five standard
+/// deviations of `1 - p`.
+#[test]
+fn dropout_keeps_one_minus_p() {
+    const N: usize = 1 << 20;
+    let x = vec![1.0; N];
+    for (p, seed) in [(0.1, 1), (0.5, 2), (0.9, 3)] {
+        let y = dropout_at::<f32>(&dropout_graph(N, p, seed), &x, 3.0);
+        let kept = y.iter().filter(|&&v| v != 0.0).count() as f64 / N as f64;
+        let sd = (p * (1.0 - p) / N as f64).sqrt();
+        assert!((kept - (1.0 - p)).abs() < 5.0 * sd, "p = {p}: kept {kept}");
+        // The mean stays close to that of the input.
+        let mean = y.iter().map(|&v| v as f64).sum::<f64>() / N as f64;
+        assert!((mean - 1.0).abs() < 5.0 * sd / (1.0 - p), "p = {p}: {mean}");
+    }
+}
+
+/// With `p = 0` the output has the bits of the input.
+#[test]
+fn dropout_is_identity_with_p_zero() {
+    let x = [1.5, -0.0, 0.0, -3.25, 1e-40, f64::INFINITY, 0.1, 7.0];
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let want = bits(&x.map(|v| v as f32));
+    for t in [1.0, 2.0, 1e9] {
+        let y = dropout_at::<f32>(&dropout_graph(x.len(), 0.0, 5), &x, t);
+        assert_eq!(bits(&y), want);
+    }
+    let half = dropout_graph(x.len(), 0.5, 5);
+    assert_ne!(bits(&dropout_at::<f32>(&half, &x, 1.0)), want);
+}

@@ -122,6 +122,15 @@ pub enum Inst {
     Select(Reg, Reg, Reg),
     /// Converts with the rules of `Op::Cast` to the register's dtype.
     Cast(Reg),
+    /// 24 random bits, as `I32`, for one element of a dropout:
+    /// `frugl_ir::dropout::bits(seed, step, element)`, where `step` is an
+    /// `I32` register and `element` is `sum(i[k] * strides[k])` over the
+    /// loop indices in scope. It reads no memory.
+    Random {
+        seed: u32,
+        step: Reg,
+        strides: Vec<isize>,
+    },
 }
 
 /// `acc = op(acc, value)` on every inner iteration, starting from the

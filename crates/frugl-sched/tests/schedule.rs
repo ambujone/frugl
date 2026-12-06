@@ -1,5 +1,7 @@
 use frugl_ir::{DType, text};
-use frugl_sched::{Arena, BufKind, Kernel, KernelBody, Layout, Target, schedule, schedule_for};
+use frugl_sched::{
+    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, schedule, schedule_for,
+};
 
 const GRAPH: &str = r#"
 param w: f32[4,3] = zeros
@@ -242,4 +244,42 @@ output m = %m
     assert_eq!(tanhs.count(), 1);
     assert_eq!(l.passes[0].stores.len(), 1);
     assert_eq!(p.kernels[0].nodes.len(), 3);
+}
+
+/// A dropout is one kernel that reads its operand and the step and writes
+/// its output. Its mask comes from the element's row-major index, so no
+/// buffer holds it, and the `exp` only it reads is computed in its loop.
+#[test]
+fn dropout_has_no_mask_buffer() {
+    let g = text::parse(
+        "input x: f32[4,6]\nscalar t\n\
+         %x = input(x) : f32[4,6]\n%t = scalar(t) : f32[]\n\
+         %e = exp(%x) : f32[4,6]\n\
+         %y = dropout(%e, %t, p=0.5, seed=9) : f32[4,6]\n\
+         output y = %y\n",
+    )
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let kinds: Vec<BufKind> = p.buffers.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [BufKind::Input, BufKind::Scalar, BufKind::Temp]);
+        let [k] = &p.kernels[..] else {
+            panic!("{} kernels", p.kernels.len())
+        };
+        assert_eq!(k.reads(), [p.inputs[0], p.scalars[0]]);
+        assert_eq!(k.writes(), [p.outputs[0].1]);
+        let KernelBody::Loop(l) = &k.body else {
+            unreachable!()
+        };
+        let random: Vec<&Inst> = l.passes[0]
+            .insts
+            .iter()
+            .map(|(_, i)| i)
+            .filter(|i| matches!(i, Inst::Random { .. }))
+            .collect();
+        let [Inst::Random { seed, strides, .. }] = random[..] else {
+            panic!("{random:?}")
+        };
+        assert_eq!((*seed, &strides[..]), (9, &[6, 1][..]));
+    }
 }

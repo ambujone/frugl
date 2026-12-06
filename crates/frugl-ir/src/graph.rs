@@ -287,6 +287,18 @@ pub enum Op {
     /// onehot(target)) * dloss` in the first `classes` columns and 0 in the
     /// padding columns.
     SoftmaxXentBwd { classes: usize },
+    /// Args `(x, step)`: float `x` and the step number `step: f32[]`, which
+    /// is converted to i32 as by `Cast`. Inverted dropout with drop
+    /// probability `p` in `[0, 1)`: `out[i] = x[i] * (1 / (1 - p))` if
+    /// element `i` is kept and 0 if it is dropped. Element `i`, counted in
+    /// row-major order, is kept when
+    /// [`dropout::bits`](crate::dropout::bits)`(seed, step, i)` is at least
+    /// [`dropout::threshold`](crate::dropout::threshold)`(p)`. The mask
+    /// depends on nothing else, so every backend makes the same one, and a
+    /// node with the same `seed` and `step` makes it again. The backward
+    /// pass is such a node, so no mask is stored. `x` has at most 2^32
+    /// elements.
+    Dropout { p: f64, seed: u32 },
 }
 
 impl Op {
@@ -322,6 +334,7 @@ impl Op {
             Op::CausalMask { .. } => "causal_mask",
             Op::SoftmaxXent { .. } => "softmax_xent",
             Op::SoftmaxXentBwd { .. } => "softmax_xent_bwd",
+            Op::Dropout { .. } => "dropout",
         }
     }
 
@@ -349,7 +362,8 @@ impl Op {
             | Op::Gather { .. }
             | Op::ScatterAdd { acc: false, .. }
             | Op::SoftmaxBwd
-            | Op::SoftmaxXent { .. } => 2,
+            | Op::SoftmaxXent { .. }
+            | Op::Dropout { .. } => 2,
             Op::Where | Op::ScatterAdd { acc: true, .. } | Op::SoftmaxXentBwd { .. } => 3,
         }
     }

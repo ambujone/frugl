@@ -61,6 +61,7 @@ scalar lr
 %cm = causal_mask(%att, fill=-inf) : f32[2,3,3]
 %xe = softmax_xent(%w, %tg, classes=3) : f32[2,3]
 %xeb = softmax_xent_bwd(%w, %tg, %ci, classes=3) : f32[2,3,4]
+%dr = dropout(%w, %lr, p=0.1, seed=4294967295) : f32[2,3,4]
 
 output xe = %xe
 output grad = %xeb

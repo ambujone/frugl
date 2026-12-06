@@ -19,7 +19,8 @@
 //! Node names after `%` may be any identifier, and the printer numbers nodes from
 //! 0. Each node states its result type, which the parser checks. Op
 //! attributes follow the operands: `axis=`, `perm=`, `start=`, `end=`,
-//! `axes=`, `classes=`, `fill=` and the flags `keep`, `ta` and `tb`.
+//! `axes=`, `classes=`, `fill=`, `p=`, `seed=` and the flags `keep`, `ta`
+//! and `tb`.
 
 use crate::graph::{BinaryOp, Graph, Init, NodeId, Op, ParamSource, Persistent, ReduceOp, UnaryOp};
 use crate::types::{DType, Origin, Phase, Span, TensorType};
@@ -146,6 +147,12 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
             }
             Op::SoftmaxXent { classes } | Op::SoftmaxXentBwd { classes } => {
                 parts.push(format!("classes={classes}"))
+            }
+            Op::Dropout { p, seed } => {
+                let mut t = String::from("p=");
+                write_f64(&mut t, *p);
+                parts.push(t);
+                parts.push(format!("seed={seed}"));
             }
             Op::Unary(_)
             | Op::Binary(_)
@@ -712,7 +719,7 @@ fn node_op(
                     } else if *p.peek() == Tok::Punct('[') {
                         let v = p.list(Parser::usize)?;
                         attrs.lists.insert(key, v);
-                    } else if key == "fill" {
+                    } else if key == "fill" || key == "p" {
                         let v = p.f64()?;
                         attrs.floats.insert(key, v);
                     } else {
@@ -789,6 +796,18 @@ fn node_op(
                 } else {
                     Op::SoftmaxXentBwd { classes }
                 }
+            }
+            "dropout" => {
+                let Some(prob) = attrs.floats.remove("p") else {
+                    return p.error("dropout needs `p=`");
+                };
+                let Some(seed) = attrs.ints.remove("seed") else {
+                    return p.error("dropout needs `seed=`");
+                };
+                let Ok(seed) = u32::try_from(seed) else {
+                    return p.error(format!("dropout seed {seed} does not fit in 32 bits"));
+                };
+                Op::Dropout { p: prob, seed }
             }
             _ => return p.error(format!("unknown op `{name}`")),
         }

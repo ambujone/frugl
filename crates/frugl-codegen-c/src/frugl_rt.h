@@ -80,6 +80,22 @@ static inline int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
+ * the top bits of Philox2x32 with 10 rounds, the counter (index, step) and
+ * the key seed. */
+static inline int32_t frugl_random(uint32_t seed, int32_t step, uint32_t index)
+{
+    uint32_t x0 = index, x1 = (uint32_t)step, k = seed;
+    int r;
+    for (r = 0; r < 10; r++) {
+        uint64_t m = (uint64_t)x0 * 0xD256D193u;
+        x0 = (uint32_t)(m >> 32) ^ k ^ x1;
+        x1 = (uint32_t)m;
+        k += 0x9E3779B9u;
+    }
+    return (int32_t)(x0 >> 8);
+}
+
 /* Float to i8 with Rust `as` semantics, for values stored as i8. */
 static inline int8_t frugl_i8_store(float x)
 {

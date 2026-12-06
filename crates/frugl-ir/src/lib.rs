@@ -6,6 +6,7 @@
 //! `.fgir` text format, and [`Graph::validate`] checks all invariants.
 
 mod builder;
+pub mod dropout;
 mod graph;
 pub mod text;
 mod types;

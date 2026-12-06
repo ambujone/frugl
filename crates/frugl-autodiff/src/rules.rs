@@ -3,7 +3,8 @@
 //! Given a node `y = op(args)` and the gradient `dy` of the loss with respect
 //! to `y`, a rule builds the gradient contribution for each argument. Only
 //! float arguments in a differentiable position get one: gather and
-//! scatter_add indices, cross-entropy targets and `where` conditions never do.
+//! scatter_add indices, cross-entropy targets, `where` conditions and the
+//! step of a dropout never do.
 
 use crate::emit::Emit;
 use frugl_ir::{BinaryOp, DType, Node, NodeId, Op, ReduceOp, TensorType, UnaryOp};
@@ -14,6 +15,7 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         Op::Binary(b) => !b.is_comparison(),
         Op::Where => k > 0,
         Op::Gather { .. } | Op::ScatterAdd { .. } | Op::SoftmaxXent { .. } => k != 1,
+        Op::Dropout { .. } => k == 0,
         Op::Cast
         | Op::Unary(_)
         | Op::Reshape
@@ -129,6 +131,9 @@ pub(crate) fn vjp(
             let op = Op::SoftmaxXentBwd { classes: *classes };
             out[0] = Some(e.op(op, &[a[0], a[1], dy]));
         }
+        // The op is linear in `x`, so its gradient is the same op on `dy`:
+        // the same seed and step make the same mask again.
+        Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1]])),
         Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
             return Err(format!(
                 "no VJP rule for {}: second derivatives are not supported",
