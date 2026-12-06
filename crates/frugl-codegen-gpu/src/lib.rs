@@ -27,12 +27,17 @@
 //! so runs give the same bits. A GEMM with too few tiles to keep the GPU
 //! busy, or every GEMM with [`GemmKernel::Reference`], runs one thread per
 //! element of C instead, which adds the products in order of k as the
-//! portable C GEMM does. Kernels too large to index with 32 bits run as
-//! their C function between GPU command buffers. When all kernels run on
-//! the GPU, a step is one command buffer. A kernel waits for the kernels
-//! before it only if it touches memory that one of them writes, or writes
-//! memory that one of them reads, so independent kernels, such as the
-//! updates of different params, run at the same time.
+//! portable C GEMM does. With [`GemmKernel::Mps`], Metal Performance Shaders
+//! (MPS) multiplies the matrices where they lie in the arena instead. It
+//! adds the products in its own order, so its results are within rounding
+//! of the other kernels', not the same bits. Kernels too large to index
+//! with 32 bits run as their C function between GPU command buffers. When
+//! all kernels run on the GPU, a step is one command buffer, or a few in a
+//! row with MPS GEMMs. A kernel waits for the kernels before it only if it
+//! touches memory that one of them writes, or writes memory that one of
+//! them reads, so independent kernels, such as the updates of different
+//! params, run at the same time. An MPS GEMM runs after every kernel
+//! before it and before every kernel after it.
 
 mod merge;
 mod metal;
@@ -51,6 +56,8 @@ pub const FLAGS: &[&str] = &[
     "Metal",
     "-framework",
     "Foundation",
+    "-framework",
+    "MetalPerformanceShaders",
 ];
 
 /// Threads per threadgroup of every kernel, `FRUGL_MTL_GROUP` in the host.
@@ -68,6 +75,9 @@ pub enum GemmKernel {
     Tiled,
     /// One thread per element of C, adding the products in order of k.
     Reference,
+    /// Metal Performance Shaders' matrix multiplication. Results are within
+    /// rounding of the other kernels', not the same bits.
+    Mps,
 }
 
 /// Emits the model for `p` with buffers placed by `layout`, with the
@@ -135,6 +145,9 @@ enum Launch {
     Gemm,
     /// One threadgroup per [`metal::TILE`] by `TILE` tile of the GEMM's C.
     TiledGemm,
+    /// The GEMM runs in Metal Performance Shaders, outside the kernels'
+    /// compute encoder.
+    MpsGemm,
 }
 
 impl Launch {
@@ -145,6 +158,7 @@ impl Launch {
                 let t = metal::TILE;
                 return g.batch * g.m.div_ceil(t) * g.n.div_ceil(t);
             }
+            KernelBody::Gemm(_) if self == Launch::MpsGemm => return 0,
             KernelBody::Gemm(g) => g.batch * g.m * g.n,
             KernelBody::Loop(l) => {
                 let rows: usize = l.outer.iter().product();
@@ -152,7 +166,7 @@ impl Launch {
                     Launch::Elementwise => rows * inner(l, 0),
                     Launch::Rows { threads } => rows * threads,
                     Launch::Threads => rows,
-                    Launch::Serial | Launch::Gemm | Launch::TiledGemm => 1,
+                    Launch::Serial | Launch::Gemm | Launch::TiledGemm | Launch::MpsGemm => 1,
                 }
             }
         };
@@ -187,6 +201,9 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Op
         KernelBody::Gemm(Gemm { batch, m, n, .. }) => {
             if batch.checked_mul(*m)?.checked_mul(*n)? > max {
                 return None;
+            }
+            if gemm == GemmKernel::Mps {
+                return Some(Launch::MpsGemm);
             }
             // With few tiles, few of the GPU's cores would work, and one
             // thread per element is faster.

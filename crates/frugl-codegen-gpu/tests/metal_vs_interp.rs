@@ -2,12 +2,14 @@
 //! the others in C, runs them for several steps and compares every output and
 //! persistent tensor with the f32 interpreter, relative to each tensor's
 //! largest value. Each build runs twice and must give the same bits both
-//! times. Tests pass with a note when there is no `cc` or no Metal device,
+//! times, except with the MPS GEMM, which is only compared within a
+//! tolerance. Tests pass with a note when there is no `cc` or no Metal device,
 //! unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
 #[path = "../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
 
+use frugl_autodiff::build_template_step;
 use frugl_codegen_c::Options;
 use frugl_codegen_gpu::{FLAGS, GemmKernel, Place, emit, emit_with, placement};
 use frugl_ir::{DType, Graph, text};
@@ -27,6 +29,26 @@ const TOL: f64 = 1e-6;
 
 /// Builds and runs one at a time, to keep the machine's load low.
 static BUILD: Mutex<()> = Mutex::new(());
+
+/// True if the tests can run the MPS GEMM: they need `cc` and a Metal
+/// device that Metal Performance Shaders supports.
+#[cfg(target_os = "macos")]
+fn have_mps() -> bool {
+    #[link(name = "Metal", kind = "framework")]
+    unsafe extern "C" {
+        fn MTLCreateSystemDefaultDevice() -> *mut std::ffi::c_void;
+    }
+    #[link(name = "MetalPerformanceShaders", kind = "framework")]
+    unsafe extern "C" {
+        fn MPSSupportsMTLDevice(device: *mut std::ffi::c_void) -> bool;
+    }
+    have_cc() && have_metal() && unsafe { MPSSupportsMTLDevice(MTLCreateSystemDefaultDevice()) }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn have_mps() -> bool {
+    false
+}
 
 /// A new directory for the files of `name`.
 fn scratch(name: &str) -> PathBuf {
@@ -94,11 +116,20 @@ fn check(case: Case) -> Counts {
     check_for(case, Target::Gpu)
 }
 
-/// Checks `case` scheduled for `target` and returns how many of its
-/// kernels ran where.
+/// Checks `case` scheduled for `target` with the tiled GEMM.
 fn check_for(case: Case, target: Target) -> Counts {
+    check_with(case, target, GemmKernel::Tiled)
+}
+
+/// Checks `case` scheduled for `target` with GEMMs run by `gemm` and
+/// returns how many of its kernels ran where.
+fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
     if !have_cc() || !have_metal() {
         eprintln!("{}: skipped, needs `cc` and a Metal device", case.name);
+        return Counts::default();
+    }
+    if gemm == GemmKernel::Mps && !have_mps() {
+        eprintln!("{}: skipped, the GPU does not run MPS", case.name);
         return Counts::default();
     }
     let g = text::parse(case.src).unwrap();
@@ -112,7 +143,7 @@ fn check_for(case: Case, target: Target) -> Counts {
         emit_main: true,
         driver_scalars: Vec::new(),
     };
-    let src = emit(&p, &layout, &opts).unwrap();
+    let src = emit_with(&p, &layout, &opts, gemm).unwrap();
     let place = placement(&p, &layout);
     let count = |w| place.iter().filter(|&&p| p == w).count();
     let counts = Counts {
@@ -133,22 +164,29 @@ fn check_for(case: Case, target: Target) -> Counts {
     build(&dir, n, &src.files);
     let dump = |file| dump(&dir, n, case.steps, case.seed, case.scalars, file);
     let first = dump("1.dump");
-    assert!(first == dump("2.dump"), "{n}: two GPU runs differ");
+    // MPS does not promise the same bits on every run.
+    let twice = gemm != GemmKernel::Mps;
+    if twice {
+        assert!(first == dump("2.dump"), "{n}: two GPU runs differ");
+    }
     let got = parse_dump(&p, &first, case.steps);
+    // MPS adds the products of a GEMM in its own order.
+    let tol = if twice { TOL } else { GEMM_TOL };
     let err = errors(&got, &expect, |what, i, cv, rv, e| {
         assert!(
-            e.norm <= TOL,
+            e.norm <= tol,
             "{n} {what}[{i}]: Metal {cv} vs interpreter {rv} (relative error {:e}, to tensor max {:e})",
             e.elem,
             e.norm
         );
     });
     eprintln!(
-        "{n}: {} of {} kernels on the GPU, {} of them on one thread, {} steps, two runs identical: max relative error {:.1e} per element, {:.1e} to tensor max",
+        "{n}: {} of {} kernels on the GPU, {} of them on one thread, {} steps{}: max relative error {:.1e} per element, {:.1e} to tensor max",
         counts.gpu + counts.serial,
         p.kernels.len(),
         counts.serial,
         case.steps,
+        if twice { ", two runs identical" } else { "" },
         err.elem,
         err.norm
     );
@@ -717,10 +755,11 @@ fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) 
 /// element of each C. Both kernels sum in f32, so the bound grows with k.
 const GEMM_TOL: f64 = 1e-5;
 
-/// The tiled and the reference GEMM on odd sizes, every transpose, batches
-/// with separate and shared operands, alpha and beta, and operands with
-/// padded rows. Both stay within [`GEMM_TOL`] of an f64 GEMM, leave the
-/// rest of C alone, and give the same bits on two runs.
+/// The tiled, the reference and the MPS GEMM on odd sizes, every
+/// transpose, batches with separate and shared operands, alpha and beta,
+/// and operands with padded rows. All stay within [`GEMM_TOL`] of an f64
+/// GEMM and leave the rest of C alone, and the tiled and the reference
+/// GEMM give the same bits on two runs.
 #[test]
 fn gemm_sweep_matches_an_f64_gemm() {
     if !have_cc() || !have_metal() {
@@ -794,7 +833,11 @@ fn gemm_sweep_matches_an_f64_gemm() {
         push_values(&mut feed, DType::F32, v);
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference, GemmKernel::Mps] {
+        if gemm == GemmKernel::Mps && !have_mps() {
+            eprintln!("gemm sweep: MPS skipped, the GPU does not run it");
+            continue;
+        }
         let n = format!("sweep_{gemm:?}").to_lowercase();
         let opts = Options {
             name: n.clone(),
@@ -807,10 +850,12 @@ fn gemm_sweep_matches_an_f64_gemm() {
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         build(&dir, &n, &src.files);
         let first = dump(&dir, &n, 1, 0, &[], "1.dump");
-        assert!(
-            first == dump(&dir, &n, 1, 0, &[], "2.dump"),
-            "{n}: two runs differ"
-        );
+        if gemm != GemmKernel::Mps {
+            assert!(
+                first == dump(&dir, &n, 1, 0, &[], "2.dump"),
+                "{n}: two runs differ"
+            );
+        }
         let got = parse_dump(&p, &first, 1);
         let mut worst = 0f64;
         for (i, s) in cases.iter().enumerate() {
@@ -827,11 +872,222 @@ fn gemm_sweep_matches_an_f64_gemm() {
             // The last two cases have too few tiles to run tiled.
             GemmKernel::Tiled => assert_eq!(tiled, cases.len() - 2),
             GemmKernel::Reference => assert_eq!(tiled, 0),
+            // MPS runs every case, and none is left to a Metal function.
+            GemmKernel::Mps => {
+                assert_eq!(tiled, 0);
+                assert!(host.contains(&format!("gemms_[{}]", cases.len())));
+                assert!(!host.contains("float acc"));
+            }
         }
         eprintln!(
-            "{n}: {} GEMMs, two runs identical: max error {worst:.1e} relative to the largest element of C",
+            "{n}: {} GEMMs: max error {worst:.1e} relative to the largest element of C",
             cases.len()
         );
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The training step of bench/gpt_3m.frugl and its number of classes.
+fn gpt_3m_step() -> (Graph, u64) {
+    let m = frugl_front::compile(include_str!("../../../bench/gpt_3m.frugl")).unwrap();
+    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    (step.graph, 30)
+}
+
+/// Graphs with GEMMs match the interpreter with the MPS GEMM, within
+/// [`GEMM_TOL`] of each tensor's largest value.
+#[test]
+fn mps_gemm_matches_the_interpreter() {
+    for (name, src, steps, scalars) in [
+        (
+            "matmul_mps",
+            include_str!("../../frugl-codegen-c/tests/graphs/matmul.fgir"),
+            2,
+            &[][..],
+        ),
+        (
+            "big_mps",
+            include_str!("../../frugl-codegen-c/tests/graphs/big.fgir"),
+            1,
+            &[][..],
+        ),
+        (
+            "mlp_mps",
+            include_str!("../../../examples/mlp.fgir"),
+            8,
+            &[("lr", 0.1)][..],
+        ),
+    ] {
+        let case = Case {
+            name,
+            src,
+            steps,
+            seed: 1,
+            int_bounds: &[],
+            scalars,
+        };
+        let n = check_with(case, Target::Gpu, GemmKernel::Mps);
+        assert_eq!(n.gpu, n.all());
+    }
+}
+
+/// Every distinct GEMM of `graphs` scheduled for a GPU, as a sweep case.
+fn gemms_of(graphs: &[&Graph]) -> Vec<Sweep> {
+    let mut seen = Vec::new();
+    let mut cases = Vec::new();
+    for g in graphs {
+        let p = schedule_for(g, Target::Gpu).unwrap();
+        for k in &p.kernels {
+            let KernelBody::Gemm(g) = &k.body else {
+                continue;
+            };
+            let shared = |m: &Matrix| g.batch > 1 && m.batch_stride == 0;
+            let shared = match (shared(&g.a), shared(&g.b)) {
+                (true, _) => Some('a'),
+                (_, true) => Some('b'),
+                _ => None,
+            };
+            let key = (g.batch, g.m, g.n, g.k, g.ta, g.tb, shared);
+            let bits = (g.alpha.to_bits(), g.beta.to_bits());
+            if !seen.contains(&(key, bits)) {
+                seen.push((key, bits));
+                cases.push(Sweep {
+                    batch: g.batch,
+                    m: g.m,
+                    n: g.n,
+                    k: g.k,
+                    ta: g.ta,
+                    tb: g.tb,
+                    alpha: g.alpha,
+                    beta: g.beta,
+                    shared,
+                });
+            }
+        }
+    }
+    cases
+}
+
+/// Every GEMM shape and transpose of the tiny example's and the 3.2M-param
+/// GPT's training steps: the MPS GEMM stays within [`GEMM_TOL`] of the
+/// reference GEMM, relative to the largest element of each C, and leaves
+/// the rest of C alone.
+#[test]
+fn mps_gemm_matches_the_reference_gemm_on_the_examples_shapes() {
+    if !have_mps() {
+        eprintln!("mps shapes: skipped, needs `cc` and a GPU that runs MPS");
+        return;
+    }
+    let cases = gemms_of(&[&tiny_step().0, &gpt_3m_step().0]);
+    assert!(cases.len() >= 30, "{} shapes", cases.len());
+    let mut p = KernelProgram::default();
+    for (i, s) in cases.iter().enumerate() {
+        add_gemm(&mut p, i, s);
+    }
+    let layout = Layout::no_reuse(&p);
+    let mut rng = Rng(0x3A7);
+    let dir = scratch("mps_shapes");
+    let mut feed = Vec::new();
+    for &b in &p.inputs {
+        let v: Vec<f64> = (0..p.buffer(b).elems).map(|_| rng.uniform()).collect();
+        push_values(&mut feed, DType::F32, &v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    let [want, got] = [GemmKernel::Reference, GemmKernel::Mps].map(|gemm| {
+        let n = format!("shapes_{gemm:?}").to_lowercase();
+        let opts = Options {
+            name: n.clone(),
+            emit_main: true,
+            driver_scalars: Vec::new(),
+        };
+        build(
+            &dir,
+            &n,
+            &emit_with(&p, &layout, &opts, gemm).unwrap().files,
+        );
+        parse_dump(&p, &dump(&dir, &n, 1, 0, &[], "dump.bin"), 1)
+    });
+    let mut worst = 0f64;
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        let scale = w.iter().fold(0f64, |m, v| m.max(v.abs()));
+        for (j, (&g, &w)) in g.iter().zip(w).enumerate() {
+            let e = (g - w).abs() / scale;
+            assert!(e <= GEMM_TOL, "case {i}, element {j}: {g} vs {w}");
+            worst = worst.max(e);
+        }
+    }
+    eprintln!(
+        "mps shapes: {} GEMMs: max difference {worst:.1e} from the reference GEMM, relative to the largest element of C",
+        cases.len()
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Largest relative difference of a loss of a GPT trained with the MPS
+/// GEMM from the loss of the same step with the tiled GEMM.
+const LOSS_TOL: f64 = 1e-5;
+
+/// The tiny example and the 3.2M-param GPT train with the MPS GEMM as
+/// with the tiled one, on the same tokens: the loss of every step is
+/// within [`LOSS_TOL`], and it falls.
+#[test]
+fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
+    if !have_mps() {
+        eprintln!("mps training: skipped, needs `cc` and a GPU that runs MPS");
+        return;
+    }
+    for (name, (g, classes), steps, lr) in [
+        ("tiny_mps", tiny_step(), 20, 3e-3),
+        ("gpt_3m_mps", gpt_3m_step(), 6, 1e-3),
+    ] {
+        let scalars = [("lr", lr), ("t", 1.0)];
+        let (p, _, plan) = frugl_plan::prepare(&g, Target::Gpu).unwrap();
+        let dir = scratch(name);
+        // One batch for every step, so that the loss falls.
+        let feed = random_feed(&g, 1, classes, &scalars);
+        std::fs::write(dir.join("feed.bin"), feed).unwrap();
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let [tiled, mps] = [GemmKernel::Tiled, GemmKernel::Mps].map(|gemm| {
+            let n = format!("{name}_{gemm:?}").to_lowercase();
+            let opts = Options {
+                name: n.clone(),
+                emit_main: true,
+                driver_scalars: Vec::new(),
+            };
+            let src = emit_with(&p, &plan.layout, &opts, gemm).unwrap();
+            let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
+            let metal_gemms = host.contains("simdgroup_multiply") || host.contains("float acc");
+            assert_eq!(metal_gemms, gemm == GemmKernel::Tiled, "{n}");
+            build(&dir, &n, &src.files);
+            let out = Command::new(dir.join(&n))
+                .current_dir(&dir)
+                .args(["-n", &steps.to_string(), "--seed", "1"])
+                .args(["--feed", "feed.bin"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{n} failed");
+            // The driver prints `step N loss X`.
+            let losses: Vec<f64> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(|l| l.rsplit(' ').next().unwrap().parse().unwrap())
+                .collect();
+            assert_eq!(losses.len(), steps, "{n}");
+            losses
+        });
+        assert!(tiled[steps - 1] < tiled[0], "{name}: {tiled:?}");
+        let mut worst = 0f64;
+        for (t, m) in tiled.iter().zip(&mps) {
+            let e = (t - m).abs() / t.abs();
+            assert!(e <= LOSS_TOL, "{name}: tiled {tiled:?} vs MPS {mps:?}");
+            worst = worst.max(e);
+        }
+        eprintln!(
+            "{name}: loss {} to {} in {steps} steps, max relative difference from the tiled GEMM {worst:.1e}",
+            mps[0],
+            mps[steps - 1]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
