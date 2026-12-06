@@ -35,8 +35,8 @@ use sample::Feed;
 pub use sample::Sampling;
 pub use tokenizer::{Encoder, Tokenizer};
 
-use frugl_autodiff::build_template_step;
-use frugl_front::{Eval, Module};
+use frugl_autodiff::{MICRO, StepOptions, build_template_step_with};
+use frugl_front::{Eval, Module, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Output, dropout};
 use frugl_sched::Target;
@@ -56,6 +56,8 @@ pub struct Trainer {
     tokenizer: Option<Tokenizer>,
     /// The batch shape `[B, T]`.
     pub shape: [usize; 2],
+    /// The batches of one optimizer step, whose gradients are averaged.
+    pub accumulate: usize,
     /// Name and tokens of each data source, the training source first.
     /// Empty for token files that were not read.
     pub sources: Vec<(String, Tokens)>,
@@ -183,6 +185,14 @@ pub fn io_message(e: &std::io::Error) -> String {
     }
 }
 
+/// How the gradients of `train` reach its optimizer step.
+pub fn step_options(train: &Train) -> StepOptions {
+    StepOptions {
+        clip_grad_norm: train.clip_grad_norm,
+        accumulate: train.accumulate,
+    }
+}
+
 /// The loss after one training step, and the evaluation loss and sample
 /// if the step was evaluated.
 #[derive(Clone, PartialEq, Debug)]
@@ -209,7 +219,9 @@ pub struct RunOptions<'a> {
     /// fresh optimizer state at step 0. Not used with `resume`. The run
     /// takes them as it does those of `resume`.
     pub from: Option<Vec<Saved>>,
-    /// Train on this batch at every step instead of on random windows.
+    /// Train on this batch at every step instead of on random windows. A
+    /// program that accumulates gradients over `n` batches takes the rows
+    /// of all `n` here, in order.
     pub batch: Option<&'a Batch>,
     /// Generate text at every evaluation.
     pub sample: Option<&'a Sampling>,
@@ -292,7 +304,8 @@ impl Trainer {
             .step
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
-        let step = build_template_step(&module.graph, "loss", &opt.graph)
+        let options = step_options(train);
+        let step = build_template_step_with(&module.graph, "loss", &opt.graph, &options)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
         // Evaluation and sampling run the model without dropout.
         let mut fwd = module.graph.eval_mode();
@@ -300,7 +313,7 @@ impl Trainer {
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
         let t = opt.graph.scalars[0].name.clone();
         for s in &step.scalars {
-            let set = s.name == t || s.name == dropout::SEED;
+            let set = s.name == t || s.name == dropout::SEED || s.name == MICRO;
             if !set && !opt.values.iter().any(|(n, _)| *n == s.name) {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
@@ -398,6 +411,7 @@ impl Trainer {
             vocab,
             tokenizer: None,
             shape: [b, bt],
+            accumulate: train.accumulate as usize,
             sources,
             has_data,
             eval: train.eval.clone(),
@@ -461,6 +475,7 @@ impl Trainer {
         let mut engine = Interp {
             t: self,
             env: &mut env,
+            seed: o.seed,
         };
         let (losses, times) = self.train(&mut engine, &o, done, log)?;
         Ok(Run { losses, env, times })
@@ -511,16 +526,25 @@ impl Trainer {
         let mut losses = Vec::new();
         let mut times = Vec::new();
         if let Some(b) = o.batch {
-            self.check_batch(b)?;
+            self.check_batch(b, self.accumulate)?;
         }
+        let rows = self.shape[0] * self.shape[1];
         for k in done + 1..=done + o.steps {
-            let batch = match o.batch {
-                Some(b) => b.clone(),
-                None => self.next_batch(&mut rng),
-            };
-            let start = Instant::now();
-            let loss = engine.step(k, &batch)?;
-            times.push(start.elapsed());
+            let mut time = Duration::ZERO;
+            let loss = self.step_on(|j| {
+                let batch = match o.batch {
+                    Some(b) => Batch {
+                        idx: b.idx[(j - 1) * rows..j * rows].to_vec(),
+                        tgt: b.tgt[(j - 1) * rows..j * rows].to_vec(),
+                    },
+                    None => self.next_batch(&mut rng),
+                };
+                let start = Instant::now();
+                let loss = engine.step(k, j, &batch);
+                time += start.elapsed();
+                loss
+            })?;
+            times.push(time);
             losses.push(loss);
             let (val, sample) = self.evaluate(engine, k, o.sample)?;
             log(&Log {
@@ -533,19 +557,37 @@ impl Trainer {
         Ok((losses, times))
     }
 
+    /// Runs one optimizer step: `run` for each of its batches, numbered
+    /// from 1. Returns the mean of the losses that `run` returns.
+    fn step_on(&self, mut run: impl FnMut(usize) -> Result<f64, String>) -> Result<f64, String> {
+        let mut sum = 0.0;
+        for j in 1..=self.accumulate {
+            sum += run(j)?;
+        }
+        Ok(sum / self.accumulate as f64)
+    }
+
+    /// The value of the run seed scalar for batch `j` of an optimizer step
+    /// in a run with `seed`. The batches of a step share its step number,
+    /// so each gets its own seed and with it its own dropout masks.
+    fn batch_seed(seed: u64, j: usize) -> f32 {
+        dropout::run_seed(seed.wrapping_add((j as u64 - 1).wrapping_mul(0x9E_3779)))
+    }
+
     /// The generator of the training windows of a run with `seed`, after
     /// `done` steps.
     fn windows(&self, seed: u64, done: u64) -> Rng {
         let mut rng = Rng(seed ^ 0x6A09_E667_F3BC_C908);
-        for _ in 0..done * self.shape[0] as u64 {
+        for _ in 0..done * (self.accumulate * self.shape[0]) as u64 {
             rng.next_u64();
         }
         rng
     }
 
-    /// Fails unless `b` has the batch shape.
-    fn check_batch(&self, b: &Batch) -> Result<(), String> {
+    /// Fails unless `b` has the rows of `batches` batches.
+    fn check_batch(&self, b: &Batch, batches: usize) -> Result<(), String> {
         let [rows, t] = self.shape;
+        let rows = rows * batches;
         if b.idx.len() != rows * t || b.tgt.len() != rows * t {
             return Err(format!(
                 "a batch of {rows}x{t} tokens needs {} tokens and targets, got {} and {}",
@@ -644,7 +686,7 @@ impl Trainer {
     /// training step or of the forward graph. The logits are row-major
     /// `[B, T, classes]`, with the padded classes if the model has them.
     pub fn forward<F: Float>(&self, env: &Env<F>, batch: &Batch) -> Result<(f64, Vec<F>), String> {
-        self.check_batch(batch)?;
+        self.check_batch(batch, 1)?;
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
@@ -732,8 +774,9 @@ const LOGITS: &str = "logits";
 
 /// Runs training steps and evaluations for [`Trainer::train`].
 trait Engine {
-    /// Runs step `k` (1-based) on `batch` and returns its loss.
-    fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String>;
+    /// Runs the step graph on `batch`, batch `j` (1-based) of optimizer
+    /// step `k` (1-based), and returns its loss.
+    fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String>;
     /// The mean forward loss over `batches` with the current params.
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String>;
     /// Text generated with the current params.
@@ -748,6 +791,7 @@ pub struct Session<F> {
     /// The params and optimizer state.
     pub env: Env<F>,
     rng: Rng,
+    seed: u64,
     /// The number of steps done.
     done: u64,
 }
@@ -764,6 +808,7 @@ impl<F: Float> Session<F> {
             trainer,
             env,
             rng,
+            seed,
             done: 0,
         })
     }
@@ -778,12 +823,12 @@ impl<F: Float> Session<F> {
     pub fn step(&mut self) -> Result<Log, String> {
         let t = &self.trainer;
         let k = self.done + 1;
-        let batch = t.next_batch(&mut self.rng);
         let mut engine = Interp {
             t,
             env: &mut self.env,
+            seed: self.seed,
         };
-        let loss = engine.step(k, &batch)?;
+        let loss = t.step_on(|j| engine.step(k, j, &t.next_batch(&mut self.rng)))?;
         let (val, _) = t.evaluate(&mut engine, k, None)?;
         self.done = k;
         Ok(Log {
@@ -803,13 +848,20 @@ impl<F: Float> Session<F> {
 struct Interp<'a, F> {
     t: &'a Trainer,
     env: &'a mut Env<F>,
+    /// The seed of the run.
+    seed: u64,
 }
 
 impl<F: Float> Engine for Interp<'_, F> {
-    fn step(&mut self, k: u64, batch: &Batch) -> Result<f64, String> {
+    fn step(&mut self, k: u64, j: usize, batch: &Batch) -> Result<f64, String> {
         let (g, env) = (&self.t.step, &mut *self.env);
         let shape = self.t.shape.to_vec();
         set_scalar(g, env, &self.t.t, k as f64)?;
+        if self.t.accumulate > 1 {
+            set_scalar(g, env, MICRO, j as f64)?;
+            let seed = Trainer::batch_seed(self.seed, j);
+            set_scalar(g, env, dropout::SEED, seed.into())?;
+        }
         set(g, env, "idx", shape.clone(), &batch.idx)?;
         set(g, env, "tgt", shape, &batch.tgt)?;
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
