@@ -240,8 +240,9 @@ to `examples/tinystories/` and run:
 ```
 
 frugl maps the token files from disk instead of reading them into memory.
-That run predates the change and peaked at 3.8 GB. With it, the same
-program peaks at a 1.9 GB memory footprint.
+That run predates the change and peaked at 3.8 GB. The same program now
+peaks at a 1.7 GB memory footprint, with evaluation, sampling and
+`--save`.
 
 ## A small Llama
 
