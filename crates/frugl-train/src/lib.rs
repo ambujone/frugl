@@ -35,7 +35,7 @@ pub use tokenizer::Tokenizer;
 use frugl_autodiff::build_template_step;
 use frugl_front::{Eval, Module};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{Graph, Leaf, Op, Output};
+use frugl_ir::{Graph, Leaf, Op, Output, dropout};
 use frugl_sched::Target;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -188,7 +188,7 @@ pub struct Log {
 #[derive(Clone, Default, Debug)]
 pub struct RunOptions<'a> {
     pub steps: u64,
-    /// Seeds the initial params and the batches.
+    /// Seeds the initial params, the batches and the dropout masks.
     pub seed: u64,
     /// Start from these params, optimizer state and step instead of the
     /// initial params. The batches continue where that run stopped, so in
@@ -262,14 +262,16 @@ impl Trainer {
             .step
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
-        let mut fwd = module.graph.clone();
-        let step = build_template_step(&fwd, "loss", &opt.graph)
+        let step = build_template_step(&module.graph, "loss", &opt.graph)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
+        // Evaluation and sampling run the model without dropout.
+        let mut fwd = module.graph.eval_mode();
         let step = step.graph;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
         let t = opt.graph.scalars[0].name.clone();
         for s in &step.scalars {
-            if s.name != t && !opt.values.iter().any(|(n, _)| *n == s.name) {
+            let set = s.name == t || s.name == dropout::SEED;
+            if !set && !opt.values.iter().any(|(n, _)| *n == s.name) {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
         }
@@ -409,7 +411,7 @@ impl Trainer {
     /// generator seeded with `o.seed`.
     pub fn run<F: Float>(&self, o: &RunOptions, log: impl FnMut(&Log)) -> Result<Run<F>, String> {
         let mut env = self.start_env(o)?;
-        self.set_values(&mut env)?;
+        self.set_values(&mut env, o.seed)?;
         let mut engine = Interp {
             t: self,
             env: &mut env,
@@ -429,12 +431,15 @@ impl Trainer {
         }
     }
 
-    /// Binds the runtime scalars that keep one value for the whole run.
-    fn set_values<F: Float>(&self, env: &mut Env<F>) -> Result<(), String> {
+    /// Binds the runtime scalars that keep one value for the whole run:
+    /// those of the optimizer, and the seed that dropout reads in a run
+    /// with `seed`.
+    fn set_values<F: Float>(&self, env: &mut Env<F>, seed: u64) -> Result<(), String> {
         for (name, v) in &self.values {
             set_scalar(&self.step, env, name, *v)?;
         }
-        Ok(())
+        let run = dropout::run_seed(seed);
+        set_scalar(&self.step, env, dropout::SEED, run.into())
     }
 
     /// The training loop shared by every engine: the same windows, step
@@ -688,7 +693,7 @@ impl<F: Float> Session<F> {
     /// the batches.
     pub fn new(trainer: Trainer, seed: u64) -> Result<Session<F>, String> {
         let mut env = Env::<F>::new(&trainer.step, seed);
-        trainer.set_values(&mut env)?;
+        trainer.set_values(&mut env, seed)?;
         let rng = trainer.windows(seed, 0);
         Ok(Session {
             trainer,

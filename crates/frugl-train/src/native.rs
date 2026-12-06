@@ -16,7 +16,7 @@ use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer}
 use frugl_codegen_c::{Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor};
-use frugl_ir::DType;
+use frugl_ir::{DType, dropout};
 use frugl_sched::{KernelProgram, Target};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -272,6 +272,7 @@ impl Trainer {
             match self.values.iter().find(|x| x.0 == *name) {
                 Some(x) => *v = x.1 as f32,
                 None if *name == self.t => {}
+                None if name == dropout::SEED => *v = dropout::run_seed(o.seed),
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
         }
