@@ -153,7 +153,7 @@ fn samples_without_token_files() {
 }
 
 /// With a tokenizer, a model trained on token files samples text that
-/// starts after the end-of-text token.
+/// starts after the end-of-text token, or continues a prompt.
 #[test]
 fn samples_token_models_with_a_tokenizer() {
     let dir = data("sample");
@@ -177,9 +177,17 @@ fn samples_token_models_with_a_tokenizer() {
     // Each token k is followed by k + 7 mod 30, and the end-of-text token
     // is 0, so a trained model continues with 7, 14, 21, 28, 5 and 12.
     assert_eq!(t.sample(&run.env, &s).unwrap(), "hov}fm");
-    s.prompt = "a".into();
+    // The prompt is tokens 2 and 9, which 16, 23, 0, 7, 14 and 21 follow.
+    s.prompt = "cj".into();
+    t.check_sampling(&s).unwrap();
+    assert_eq!(t.sample(&run.env, &s).unwrap(), "qxahov");
+    // `a` is the end-of-text token, which no text encodes to.
+    s.prompt = "ca".into();
     let e = t.check_sampling(&s).unwrap_err();
-    assert!(e.contains("takes no prompt"), "{e}");
+    assert_eq!(
+        e,
+        "the prompt has 'a', which the tokenizer has no token for"
+    );
     assert_eq!(t.sample(&run.env, &s).unwrap_err(), e);
 
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");

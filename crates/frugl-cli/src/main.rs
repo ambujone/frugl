@@ -106,11 +106,12 @@ options for train:
                                files without --tokenizer)
   --sample-every-eval          also generate them at every evaluation
   --prompt TEXT                the text to continue (default: the first
-                               character of the training text). Token
-                               files take no prompt: sampling starts after
-                               the end-of-text token
-  --tokenizer FILE             turn the tokens of token files into text
-                               with llm.c's gpt2_tokenizer.bin
+                               character of the training text, or for
+                               token files nothing: sampling starts after
+                               the end-of-text token)
+  --tokenizer FILE             llm.c's gpt2_tokenizer.bin, which turns the
+                               tokens of token files into text and a
+                               prompt into GPT-2 tokens
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
 options for sample:
