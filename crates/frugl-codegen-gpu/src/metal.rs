@@ -20,18 +20,35 @@ const PRELUDE: &str = include_str!("frugl_rt.metal");
 
 /// `<name>_metal.m`: the Metal source of the kernels that `launches` places
 /// on the GPU, a table of their functions, offsets and threadgroup counts,
-/// and `<name>_external`.
+/// a table of the GEMMs that run in Metal Performance Shaders, and
+/// `<name>_external`.
 pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<Launch>]) -> String {
     let mut fns: Vec<String> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut offsets: Vec<i64> = Vec::new();
     let mut table = Vec::new();
+    let mut mps: Vec<String> = Vec::new();
     let waits = barriers(p, addr);
     for ((k, launch), wait) in p.kernels.iter().zip(launches).zip(waits) {
         let Some(launch) = launch else {
             table.push("{-1, 0, 0, 0, 0}".to_string());
             continue;
         };
+        if let (Launch::MpsGemm, KernelBody::Gemm(g)) = (launch, &k.body) {
+            let row = mps_gemm(g);
+            let i = mps.iter().position(|r| *r == row).unwrap_or_else(|| {
+                mps.push(row);
+                mps.len() - 1
+            });
+            table.push(format!(
+                "{{{}, {}, 3, 0, {}}}",
+                -2 - i as i64,
+                offsets.len(),
+                wait as u8
+            ));
+            offsets.extend([&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m)));
+            continue;
+        }
         let (text, offs) = match &k.body {
             KernelBody::Loop(l) => kernel(p, addr, l, *launch),
             KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(addr, g),
@@ -89,7 +106,7 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
     writeln!(w, "}};\n").unwrap();
     writeln!(
         w,
-        "/* Function, first offset, offset count and threadgroups of each\n   kernel, function -1 for kernels that run in C, and 1 if it must wait\n   for the kernels before it. */"
+        "/* Function, first offset, offset count and threadgroups of each\n   kernel, function -1 for kernels that run in C and -2 - g for GEMM g of\n   gemms_, and 1 if it must wait for the kernels before it. */"
     )
     .unwrap();
     writeln!(
@@ -101,11 +118,27 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
     for entry in &table {
         writeln!(w, "    {entry},").unwrap();
     }
-    writeln!(w, "}};\n\nstatic frugl_mtl mtl_;\n").unwrap();
+    writeln!(w, "}};\n").unwrap();
     writeln!(
         w,
-        "void {name}_external(uint8_t *A_, int first, int end)\n{{\n    frugl_mtl_run(&mtl_, msl_, {}, kernels_, offsets_, A_, {}_ARENA_BYTES, first, end);\n}}",
+        "/* The GEMMs that run in Metal Performance Shaders. */\nstatic const frugl_mtl_gemm gemms_[{}] = {{",
+        mps.len().max(1)
+    )
+    .unwrap();
+    for row in &mps {
+        writeln!(w, "    {row},").unwrap();
+    }
+    writeln!(w, "}};\n").unwrap();
+    writeln!(
+        w,
+        "static const frugl_mtl_program program_ = {{msl_, {}, kernels_, offsets_, gemms_, {}}};\nstatic frugl_mtl mtl_;\n",
         fns.len(),
+        mps.len()
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "void {name}_external(uint8_t *A_, int first, int end)\n{{\n    frugl_mtl_run(&mtl_, &program_, A_, {}_ARENA_BYTES, first, end);\n}}",
         name.to_ascii_uppercase()
     )
     .unwrap();
@@ -224,7 +257,9 @@ fn kernel(p: &KernelProgram, addr: &[usize], l: &LoopNest, launch: Launch) -> (S
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads),
         Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
-        Launch::Gemm | Launch::TiledGemm => unreachable!("a loop kernel is not a GEMM"),
+        Launch::Gemm | Launch::TiledGemm | Launch::MpsGemm => {
+            unreachable!("a loop kernel is not a GEMM")
+        }
     }
     (w, ptrs.offsets(p, addr))
 }
@@ -564,6 +599,42 @@ fn operand(w: &mut String, k: usize, name: &str, m: &Matrix, written: bool, batc
         "    {q}float *{name} = ({q}float *)(A_ + o_[{k}]){batch};"
     )
     .unwrap();
+}
+
+/// The row of the host's GEMM table for `g`: its sizes, transposes and
+/// factors, the row length of A, B and C, the floats from one batch to the
+/// next of each, and how many calls of the multiplication it takes. The
+/// multiplication steps from one batch to the next by the rows of an
+/// operand as stored times its row length, so one call runs every batch
+/// only if all three operands lie that way. If not, each batch is a call.
+/// GEMMs that differ only in where their operands live share a row.
+fn mps_gemm(g: &Gemm) -> String {
+    let rows = [
+        if g.ta { g.k } else { g.m },
+        if g.tb { g.n } else { g.k },
+        g.m,
+    ];
+    let ops = [&g.a, &g.b, &g.c];
+    let whole = (0..3).all(|j| ops[j].batch_stride == rows[j] * ops[j].ld);
+    let calls = if whole { 1 } else { g.batch };
+    let f32 = |v: f32| literal(v as f64, DType::F32);
+    format!(
+        "{{{}, {}, {}, {}, {}, {}, {}, {}, {{{}, {}, {}}}, {{{}, {}, {}}}, {calls}}}",
+        g.batch,
+        g.m,
+        g.n,
+        g.k,
+        g.ta as u8,
+        g.tb as u8,
+        f32(g.alpha),
+        f32(g.beta),
+        g.a.ld,
+        g.b.ld,
+        g.c.ld,
+        g.a.batch_stride,
+        g.b.batch_stride,
+        g.c.batch_stride
+    )
 }
 
 /// Rows and columns of the tiles of C of the tiled GEMM.
