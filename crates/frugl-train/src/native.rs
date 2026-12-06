@@ -7,22 +7,25 @@
 //! directory the library is kept there and reused while the source and the
 //! flags stay the same. [`Trainer::run_c`] runs the same training loop as
 //! the interpreter on it: the same windows, step numbers and evaluations for
-//! a given seed. Evaluation copies the trained params into the forward
-//! model's arena and runs its step, which also outputs the logits. Sampling
-//! copies them into the prefill and step models of [`Kv`], if the forward
-//! graph has them, and into the forward model if not.
+//! a given seed. The forward model, and the prefill and step models of
+//! [`Kv`] if the forward graph has them, keep their params where the step
+//! keeps its params, and the rest of their memory after the step's params
+//! and optimizer state. So evaluation and sampling run in the step's arena,
+//! on the trained params, without a copy of them. Their other memory takes
+//! the step's transient memory, which holds nothing between steps.
 
 use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
-use frugl_interp::{Env, Tensor};
+use frugl_interp::{Env, Tensor, persistents};
 use frugl_ir::{DType, dropout};
-use frugl_sched::{KernelProgram, Target};
+use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How to compile the generated C.
@@ -34,6 +37,9 @@ pub struct COptions {
     /// Metal steps then also run the GPU's reference GEMM, which adds
     /// products in the same order, instead of the tiled one.
     pub portable_gemm: bool,
+    /// The kernel that runs the GEMMs of Metal steps, unless
+    /// `portable_gemm` asks for the reference one.
+    pub gpu_gemm: GemmKernel,
     /// A directory to keep compiled steps in. A step whose C source and
     /// compiler flags match a kept one is loaded without compiling.
     pub cache: Option<PathBuf>,
@@ -85,6 +91,10 @@ pub struct Compiled {
     /// Bytes of the step's arena: a header, the params and optimizer state,
     /// and the planned transient memory.
     pub step_arena_bytes: usize,
+    /// Bytes of the arena that every model runs in: the step's, or more if
+    /// evaluation or sampling needs more memory than the step's transient
+    /// memory.
+    pub arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
     /// The GEMM the library was built with.
@@ -145,20 +155,22 @@ impl Trainer {
         // The same function made the program that `fit_for` sized.
         let program = |g| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
         let (step, _, step_plan) = program(&self.step)?;
-        let (fwd, _, fwd_plan) = program(&self.fwd)?;
-        let kv = match &self.kv {
+        let (fwd, _, mut fwd_plan) = program(&self.fwd)?;
+        share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
+        let mut kv = match &self.kv {
             Ok(Kv { prefill, step }) => Some([program(prefill)?, program(step)?]),
             Err(_) => None,
         };
-        // Evaluation copies the step's params into the forward model.
-        let same = |(&a, &b)| {
-            let (a, b) = (step.buffer(a), fwd.buffer(b));
-            a.name == b.name && a.bytes() == b.bytes()
-        };
-        if fwd.persistent.len() > step.persistent.len()
-            || !step.persistent.iter().zip(&fwd.persistent).all(same)
-        {
-            return Err("internal error: the step and forward params differ".into());
+        if let Some([(pre, _, pre_plan), (next, _, next_plan)]) = &mut kv {
+            share(&step, &step_plan.layout, pre, &mut pre_plan.layout)?;
+            share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
+            // The step model reads the cache where the prefill model writes it.
+            let at = |p: &KernelProgram, l: &Layout| -> Vec<_> {
+                p.persistent.iter().map(|&b| l.of(b)).collect()
+            };
+            if at(pre, &pre_plan.layout) != at(next, &next_plan.layout) {
+                return Err("internal error: the prefill and step models differ".into());
+            }
         }
         let mut files = Vec::new();
         let gemm_lib = if opts.portable_gemm {
@@ -169,7 +181,7 @@ impl Trainer {
         let gemm = if gemm_lib == GemmLib::Portable {
             GemmKernel::Reference
         } else {
-            GemmKernel::Tiled
+            opts.gpu_gemm
         };
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let kv_models = kv
@@ -235,13 +247,18 @@ impl Trainer {
                 (lib, false)
             }
         };
-        let step_arena_bytes =
-            unsafe { lib.sym::<unsafe extern "C" fn() -> usize>(STEP, "arena_bytes")?() };
+        let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
+        let step_arena_bytes = bytes(STEP)?;
+        let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
+        if kv.is_some() {
+            arena_bytes = arena_bytes.max(bytes(PREFILL)?).max(bytes(NEXT)?);
+        }
         Ok(Compiled {
             step,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             step_arena_bytes,
+            arena_bytes,
             cached,
             gemm: gemm_lib,
             gpu: metal,
@@ -255,19 +272,22 @@ impl Trainer {
     pub fn run_c(
         &self,
         c: &Compiled,
-        o: &RunOptions,
+        mut o: RunOptions,
         log: impl FnMut(&crate::Log),
     ) -> Result<Run<f32>, String> {
+        let done = o.done();
         // A run that resumes or starts from given params sets every param
-        // and state, so it draws none.
-        let given = o.resume.is_some() || o.from.is_some();
-        let mut engine = self.native(c, (!given).then_some(o.seed))?;
-        if given {
-            let env = self.start_env::<f32>(o)?;
-            let tensors = env.params.iter().flatten().chain(&env.states);
-            for (i, t) in tensors.enumerate() {
+        // and state, so it draws none. Each goes into the arena as soon as
+        // it is made, so the run holds at most one more tensor than the
+        // arena and the values it starts from.
+        let start = self.take_start(&mut o)?;
+        let mut engine = self.native(c, start.is_none().then_some(o.seed))?;
+        if let Some(mut start) = start {
+            for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
+                let t = self.start_value::<f32>(&mut start, p, ty, init)?;
                 engine.step.write(&c.step, i, &t.data)?;
             }
+            self.finish_start(&start)?;
         }
         for (name, v) in engine
             .step
@@ -282,7 +302,7 @@ impl Trainer {
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
         }
-        let (losses, times) = self.train(&mut engine, o, log)?;
+        let (losses, times) = self.train(&mut engine, &o, done, log)?;
 
         let Native { step, fwd, .. } = engine;
         drop(fwd);
@@ -296,13 +316,11 @@ impl Trainer {
     /// Generates text with the compiled forward model, like
     /// [`Trainer::sample`] does in the interpreter.
     pub fn sample_c(&self, c: &Compiled, env: &Env<f32>, s: &Sampling) -> Result<String, String> {
-        c.sample(self, s, |m, p| {
-            let params = env.params.iter().flatten();
-            for (i, t) in params.take(c.fwd.persistent.len()).enumerate() {
-                m.write(p, i, &t.data)?;
-            }
-            Ok(())
-        })
+        let arena = Rc::new(Arena::new(c.arena_bytes)?);
+        // The models of sampling keep their params where the forward model
+        // does.
+        Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?.write_params(&c.fwd, env)?;
+        c.sample(self, s, &arena)
     }
 
     /// The loss and the logits of the compiled forward model on `batch`,
@@ -315,11 +333,9 @@ impl Trainer {
         batch: &Batch,
     ) -> Result<(f64, Vec<f32>), String> {
         self.check_batch(batch)?;
-        let mut fwd = Model::new(c, FWD, &c.fwd, None, BATCH)?;
-        let params = env.params.iter().flatten();
-        for (i, t) in params.take(fwd.persistent_count()).enumerate() {
-            fwd.write(&c.fwd, i, &t.data)?;
-        }
+        let arena = Rc::new(Arena::new(c.arena_bytes)?);
+        let mut fwd = Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?;
+        fwd.write_params(&c.fwd, env)?;
         let out = fwd.logits()?;
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
         let loss = fwd.run(&int(&batch.idx), &int(&batch.tgt))?;
@@ -327,13 +343,15 @@ impl Trainer {
     }
 
     /// The step model, with params drawn from `seed` or unset without one,
-    /// and the forward model, whose params `sync` sets before every use.
+    /// and the forward model, which runs in the same arena on its params.
     fn native<'a>(&'a self, c: &'a Compiled, seed: Option<u64>) -> Result<Native<'a>, String> {
+        let arena = Rc::new(Arena::new(c.arena_bytes)?);
         Ok(Native {
             t: self,
             c,
-            step: Model::new(c, STEP, &c.step, seed, BATCH)?,
-            fwd: Model::new(c, FWD, &c.fwd, None, BATCH)?,
+            step: Model::new(c, STEP, &c.step, &arena, seed, BATCH)?,
+            fwd: Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?,
+            arena,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
         })
@@ -342,23 +360,20 @@ impl Trainer {
 
 impl Compiled {
     /// Generates text with the models of [`Kv`], or with the forward model
-    /// if there are none, after `load` has set the params of each.
-    fn sample(
-        &self,
-        t: &Trainer,
-        s: &Sampling,
-        mut load: impl FnMut(&mut Model, &KernelProgram) -> Result<(), String>,
-    ) -> Result<String, String> {
+    /// if there are none, in `arena`, which holds the params.
+    fn sample(&self, t: &Trainer, s: &Sampling, arena: &Rc<Arena>) -> Result<String, String> {
         let Some([pre, next]) = &self.kv else {
-            let mut fwd = Model::new(self, FWD, &self.fwd, None, BATCH)?;
-            load(&mut fwd, &self.fwd)?;
-            return fwd.decode(t, s);
+            return Model::new(self, FWD, &self.fwd, arena, None, BATCH)?.decode(t, s);
         };
-        let mut a = Model::new(self, PREFILL, pre, None, TOKENS)?;
-        let mut b = Model::new(self, NEXT, next, None, TOKENS)?;
-        load(&mut a, pre)?;
-        load(&mut b, next)?;
-        let (outs, params) = ([a.logits()?, b.logits()?], self.fwd.persistent.len());
+        let mut a = Model::new(self, PREFILL, pre, arena, None, TOKENS)?;
+        let mut b = Model::new(self, NEXT, next, arena, None, TOKENS)?;
+        // The cache starts as zeros, as in a new arena. The first token may
+        // go to the step model, whose attention multiplies the values of
+        // the positions after it by zero.
+        for i in self.fwd.persistent.len()..a.persistent_count() {
+            a.persistent(i).fill(0);
+        }
+        let outs = [a.logits()?, b.logits()?];
         let mut idx = vec![0; t.shape[1]];
         t.decode(s, true, |feed| {
             let m = match feed {
@@ -368,13 +383,6 @@ impl Compiled {
                         *d = k as i32;
                     }
                     a.run(&idx, &[ctx.len() as i32 - 1])?;
-                    // The step model continues from the cache that the
-                    // prefill model wrote.
-                    for i in params..a.persistent_count() {
-                        let src = a.persistent(i).as_ptr();
-                        let dst = b.persistent(i);
-                        unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
-                    }
                     0
                 }
                 Feed::Next(k, pos) => {
@@ -386,6 +394,44 @@ impl Compiled {
             Ok(out.iter().map(|&v| v as f64).collect())
         })
     }
+}
+
+/// Places the params of program `p`, which are the first persistent
+/// tensors of the training step `step` laid out by `at`, where the step
+/// keeps them, and the other persistent tensors of `p` after the step's
+/// persistent memory. `p` can then run in the step's arena on the step's
+/// params: its transient memory starts after its persistent memory, so it
+/// never touches the step's params or optimizer state.
+fn share(
+    step: &KernelProgram,
+    at: &Layout,
+    p: &KernelProgram,
+    layout: &mut Layout,
+) -> Result<(), String> {
+    let mut end = at.persistent_bytes;
+    for (i, &b) in p.persistent.iter().enumerate() {
+        let buf = p.buffer(b);
+        if buf.kind != BufKind::Param {
+            end = end.next_multiple_of(ALIGN);
+            layout.place[b.index()] = (Region::Persistent, end);
+            end += buf.bytes();
+            continue;
+        }
+        // Params come first in both programs, in the same order.
+        let same = step.persistent.get(i).filter(|&&s| {
+            let s = step.buffer(s);
+            s.kind == BufKind::Param
+                && s.name == buf.name
+                && s.dtype == buf.dtype
+                && s.bytes() == buf.bytes()
+        });
+        let Some(&s) = same else {
+            return Err("internal error: the step and forward params differ".into());
+        };
+        layout.place[b.index()] = at.of(s);
+    }
+    layout.persistent_bytes = end;
+    frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
 }
 
 /// Compiles the C `files` into one shared library and loads it. The
@@ -509,21 +555,13 @@ struct Native<'a> {
     c: &'a Compiled,
     step: Model<'a>,
     fwd: Model<'a>,
+    /// The arena of both models.
+    arena: Rc<Arena>,
     idx: Vec<i32>,
     tgt: Vec<i32>,
 }
 
 impl Native<'_> {
-    /// Copies the trained params into the forward model.
-    fn sync(&mut self) {
-        for i in 0..self.fwd.persistent_count() {
-            let src = self.step.persistent(i).as_ptr();
-            let dst = self.fwd.persistent(i);
-            // Distinct arenas, and both tensors have the same size.
-            unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
-        }
-    }
-
     fn load(&mut self, batch: &Batch) {
         for (d, s) in self.idx.iter_mut().zip(&batch.idx) {
             *d = *s as i32;
@@ -545,7 +583,6 @@ impl Engine for Native<'_> {
     }
 
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
-        self.sync();
         let mut sum = 0.0;
         for batch in batches {
             self.load(batch);
@@ -555,18 +592,11 @@ impl Engine for Native<'_> {
     }
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
-        let (step, c) = (&mut self.step, self.c);
-        c.sample(self.t, s, |m, _| {
-            for i in 0..c.fwd.persistent.len() {
-                let (src, dst) = (step.persistent(i).as_ptr(), m.persistent(i));
-                // Distinct arenas, and both tensors have the same size.
-                unsafe { std::ptr::copy_nonoverlapping(src, dst.as_mut_ptr(), dst.len()) };
-            }
-            Ok(())
-        })
+        self.c.sample(self.t, s, &self.arena)
     }
 }
 
+type ArenaBytesFn = unsafe extern "C" fn() -> usize;
 type CreateFn = unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void;
 type UninitFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32) -> f32;
@@ -575,9 +605,9 @@ type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 
-/// One generated model in its own arena.
+/// One generated model in an arena, which other models may share.
 struct Model<'a> {
-    arena: Arena,
+    arena: Rc<Arena>,
     step_v: StepFn,
     error: ErrorFn,
     data: DataFn,
@@ -596,14 +626,16 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    /// The model `name` of `c`, with params and state initialized from
-    /// `seed`. With `None` they are left unset, for a caller that writes
-    /// them all before the first step. [`Model::run`] takes the inputs
+    /// The model `name` of `c` in `arena`, with params and state
+    /// initialized from `seed`. With `None` they are left as they are, for
+    /// a caller that writes them all before the first step, or for a model
+    /// that shares them with another one. [`Model::run`] takes the inputs
     /// named `inputs`, in that order.
     fn new(
         c: &'a Compiled,
         name: &str,
         p: &KernelProgram,
+        arena: &Rc<Arena>,
         seed: Option<u64>,
         inputs: [&str; 2],
     ) -> Result<Model<'a>, String> {
@@ -620,14 +652,17 @@ impl<'a> Model<'a> {
         }
         let lib = &c.lib;
         unsafe {
-            let bytes = lib.sym::<unsafe extern "C" fn() -> usize>(name, "arena_bytes")?();
-            let arena = Arena::new(bytes)?;
+            if lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() > arena.bytes {
+                return Err(format!(
+                    "internal error: the arena is too small for `{name}`"
+                ));
+            }
             match seed {
                 Some(seed) => lib.sym::<CreateFn>(name, "create")?(arena.ptr.cast(), seed),
                 None => lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast()),
             };
             Ok(Model {
-                arena,
+                arena: Rc::clone(arena),
                 step_v: lib.sym(name, "step_v")?,
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
@@ -667,17 +702,26 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// The values of the persistent tensors of program `p`, as f32. Each
-    /// tensor's memory goes back to the system once it is copied, so this
-    /// takes little more memory than the model.
+    /// The values of the persistent tensors of program `p`, as f32. The
+    /// memory after them goes back to the system first, and each tensor's
+    /// memory once it is copied, so this takes little more memory than the
+    /// persistent tensors. No other model may use the arena then.
     fn into_values(mut self, p: &KernelProgram) -> Vec<Vec<f32>> {
         if let Some(release) = self.release {
             // The GPU must let go of the pages before they are replaced.
             unsafe { release(self.arena.ptr.cast()) };
         }
+        let base = self.arena.ptr as usize;
+        let end = (0..self.persistent.len())
+            .map(|i| {
+                let t = self.persistent(i);
+                t.as_ptr() as usize - base + t.len()
+            })
+            .max()
+            .unwrap_or(0);
+        self.arena.discard(end, self.arena.bytes - end);
         (0..self.persistent.len())
             .map(|i| {
-                let base = self.arena.ptr as usize;
                 let t = self.persistent(i);
                 let (v, offset, len) = (
                     values(t, p.buffer(p.persistent[i]).dtype),
@@ -688,6 +732,16 @@ impl<'a> Model<'a> {
                 v
             })
             .collect()
+    }
+
+    /// Sets the params of program `p`, which are its first persistent
+    /// tensors, to the root params of `env`.
+    fn write_params(&mut self, p: &KernelProgram, env: &Env<f32>) -> Result<(), String> {
+        let params = env.params.iter().flatten();
+        for (i, t) in params.take(p.persistent.len()).enumerate() {
+            self.write(p, i, &t.data)?;
+        }
+        Ok(())
     }
 
     /// Sets persistent tensor `i` of program `p`, stored as f32 or i8, to
@@ -792,33 +846,41 @@ struct Arena {
     bytes: usize,
 }
 
+/// A new zeroed mapping of `bytes` bytes, or null if the system has no
+/// room for it.
+fn map(bytes: usize) -> *mut u8 {
+    let ptr = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            bytes,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANON,
+            -1,
+            0,
+        )
+    };
+    // MAP_FAILED is -1.
+    if ptr as isize == -1 {
+        std::ptr::null_mut()
+    } else {
+        ptr.cast()
+    }
+}
+
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
         let bytes = bytes.max(1).next_multiple_of(PAGE);
-        let ptr = unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                bytes,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANON,
-                -1,
-                0,
-            )
-        };
-        // MAP_FAILED is -1.
-        if ptr as isize == -1 {
+        let ptr = map(bytes);
+        if ptr.is_null() {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
         }
-        Ok(Arena {
-            ptr: ptr.cast(),
-            bytes,
-        })
+        Ok(Arena { ptr, bytes })
     }
 
     /// Gives back the memory of the whole pages within `len` bytes at
     /// `offset`, which then read as zeros. Bytes outside the range keep
     /// their values.
-    fn discard(&mut self, offset: usize, len: usize) {
+    fn discard(&self, offset: usize, len: usize) {
         let (start, end) = (offset.next_multiple_of(PAGE), (offset + len) / PAGE * PAGE);
         if start < end {
             // Fresh pages mapped over the old ones replace them. If that
@@ -840,6 +902,64 @@ impl Arena {
 impl Drop for Arena {
     fn drop(&mut self) {
         unsafe { munmap(self.ptr.cast(), self.bytes) };
+    }
+}
+
+/// The system allocator, except that blocks of 16 MiB or more are mapped
+/// from the system and unmapped when freed. macOS's malloc keeps freed
+/// large blocks for reuse, and they count as the process's memory until it
+/// reuses them. A program that trains with frugl can make it its global
+/// allocator, so that the params a run starts from, which it copies into
+/// the step's arena and frees, do not stay in memory for the whole run.
+pub struct MapLarge;
+
+/// The size from which [`MapLarge`] maps blocks.
+const LARGE: usize = 16 << 20;
+
+/// Whether [`MapLarge`] maps a block of layout `l`. Mappings start on a
+/// page, which is at least 4 KiB.
+fn mapped(l: std::alloc::Layout) -> bool {
+    l.size() >= LARGE && l.align() <= 4096
+}
+
+unsafe impl std::alloc::GlobalAlloc for MapLarge {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        if mapped(l) {
+            map(l.size())
+        } else {
+            unsafe { std::alloc::System.alloc(l) }
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        if mapped(l) {
+            map(l.size())
+        } else {
+            unsafe { std::alloc::System.alloc_zeroed(l) }
+        }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        if mapped(l) {
+            unsafe { munmap(p.cast(), l.size()) };
+        } else {
+            unsafe { std::alloc::System.dealloc(p, l) }
+        }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, size: usize) -> *mut u8 {
+        let to = unsafe { std::alloc::Layout::from_size_align_unchecked(size, l.align()) };
+        if !mapped(l) && !mapped(to) {
+            return unsafe { std::alloc::System.realloc(p, l, size) };
+        }
+        let q = unsafe { self.alloc(to) };
+        if !q.is_null() {
+            unsafe {
+                std::ptr::copy_nonoverlapping(p, q, l.size().min(size));
+                self.dealloc(p, l);
+            }
+        }
+        q
     }
 }
 

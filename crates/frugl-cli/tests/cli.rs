@@ -487,7 +487,7 @@ fn build_of_a_program_emits_its_training_step() {
             batch: Some(batch),
             ..frugl_train::RunOptions::new(steps, 0)
         };
-        let run = t.run::<f32>(&o, |_| {}).unwrap();
+        let run = t.run::<f32>(o.clone(), |_| {}).unwrap();
         run.losses.iter().map(|&l| l as f32).collect()
     };
     let cc = Command::new("cc")
@@ -642,6 +642,50 @@ fn metal_backend_trains_or_says_why_not() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("Metal step compiled"), "{stdout}");
     assert!(stdout.contains("\n   3  "), "{stdout}");
+}
+
+/// `--gemm mps` runs the Metal step's GEMMs in Metal Performance Shaders,
+/// whose losses are close to the tiled kernel's, and needs `--backend metal`.
+#[test]
+fn gemm_mps_trains_on_metal() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let cache = std::env::temp_dir().join(format!("frugl-cli-gemm-{}", std::process::id()));
+    let train = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--steps", "3", "--sample", "0"])
+            .args(args)
+            .env("XDG_CACHE_HOME", &cache)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            stderr,
+        )
+    };
+    let (ok, _, e) = train(&["--gemm", "fast"]);
+    assert!(!ok);
+    assert_eq!(e, "error: --gemm needs tiled or mps\n");
+    let (ok, _, e) = train(&["--backend", "interp", "--gemm", "mps"]);
+    assert!(!ok);
+    assert_eq!(e, "error: --gemm needs --backend metal\n");
+    if !have_metal() || !have_cc() {
+        eprintln!("Metal part skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let loss = |args: &[&str]| {
+        let (ok, out, e) = train(&[&["--backend", "metal"], args].concat());
+        assert!(ok, "{e}");
+        let line = out.lines().find(|l| l.starts_with("   3  ")).unwrap();
+        line[6..].parse::<f64>().unwrap()
+    };
+    let (tiled, mps) = (loss(&["--gemm", "tiled"]), loss(&["--gemm", "mps"]));
+    let _ = std::fs::remove_dir_all(&cache);
+    assert!((tiled - mps).abs() < 1e-3, "tiled {tiled}, MPS {mps}");
 }
 
 /// `frugl export` writes a checkpoint's params to a safetensors file, and

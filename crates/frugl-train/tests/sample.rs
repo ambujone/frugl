@@ -188,7 +188,7 @@ fn compiled_samples_match_the_forward_model() {
     }
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     for (t, full, tokens) in [
         (tiny(), without_kv(tiny()), 40),
@@ -228,7 +228,7 @@ fn compiled_training_samples_at_evaluations() {
     let t = tiny();
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let s = sampling(40, 0.8, 2);
@@ -238,7 +238,7 @@ fn compiled_training_samples_at_evaluations() {
     };
     let mut samples = Vec::new();
     let run = t
-        .run_c(&c, &o, |l| samples.extend(l.sample.clone()))
+        .run_c(&c, o.clone(), |l| samples.extend(l.sample.clone()))
         .unwrap();
     assert_eq!(samples, [t.sample_c(&c, &run.env, &s).unwrap()]);
 }

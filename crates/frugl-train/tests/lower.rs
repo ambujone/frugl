@@ -51,7 +51,7 @@ fn lowered(dtype: DType) -> [Trainer; 2] {
 fn interp(t: &Trainer, steps: u64) -> (Vec<Log>, Run<f32>) {
     let mut logs = Vec::new();
     let run = t
-        .run::<f32>(&RunOptions::new(steps, 1), |l| logs.push(l.clone()))
+        .run::<f32>(RunOptions::new(steps, 1), |l| logs.push(l.clone()))
         .unwrap();
     (logs, run)
 }
@@ -59,12 +59,12 @@ fn interp(t: &Trainer, steps: u64) -> (Vec<Log>, Run<f32>) {
 fn native(t: &Trainer, steps: u64) -> (Vec<Log>, Run<f32>) {
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let mut logs = Vec::new();
     let run = t
-        .run_c(&c, &RunOptions::new(steps, 1), |l| logs.push(l.clone()))
+        .run_c(&c, RunOptions::new(steps, 1), |l| logs.push(l.clone()))
         .unwrap();
     (logs, run)
 }

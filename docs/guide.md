@@ -40,6 +40,10 @@ Metal runs every example. Tests cover the tiny model and the 3.2M-param
 GPT, and the llm.c GPT-2 check runs on Metal with
 `FRUGL_LLMC_BACKEND=metal`. It is not fast yet: in one check on a busy M4,
 a Metal step of the tiny model took about 3 times as long as a C step.
+`--gemm mps` runs the step's matrix multiplies in Metal Performance
+Shaders instead of frugl's own tiled kernel. MPS adds the products in its
+own order, so the losses are close to the tiled kernel's but not the same
+bits.
 
 The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
 on macOS and Linux, and about 12 minutes on a busy laptop.

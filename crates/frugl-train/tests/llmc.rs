@@ -182,6 +182,7 @@ fn gpt2_124m_matches_llmc() {
     let opts = COptions {
         portable_gemm: false,
         cache: default_cache(),
+        ..COptions::default()
     };
     let build = |t: &Trainer| -> Compiled {
         if metal() {
@@ -193,13 +194,13 @@ fn gpt2_124m_matches_llmc() {
     let backend = if metal() { "Metal" } else { "C backend" };
     let c = build(&tr);
     let start = RunOptions {
-        from: Some(&params),
+        from: Some(params.clone()),
         batch: Some(&state.batch),
         ..RunOptions::new(10, 0)
     };
     let mut ok = true;
 
-    let env = tr.start_env::<f32>(&start).unwrap();
+    let env = tr.start_env::<f32>(start.clone()).unwrap();
     let (c_loss, c_logits) = tr.forward_c(&c, &env, &state.batch).unwrap();
     let width = c_logits.len() / (b * t);
     let d = max_diff(&state.logits, &c_logits, v, width);
@@ -218,7 +219,7 @@ fn gpt2_124m_matches_llmc() {
     }
 
     println!("step  frugl     llm.c     diff");
-    let run = tr.run_c(&c, &start, |_| {}).unwrap();
+    let run = tr.run_c(&c, start.clone(), |_| {}).unwrap();
     for (k, (got, want)) in run.losses.iter().zip(LOSSES).enumerate() {
         let d = (got - want).abs();
         println!("{k:4}  {got:.6}  {want:.6}  {d:.2e}");
@@ -228,7 +229,7 @@ fn gpt2_124m_matches_llmc() {
 
     let c = build(&grads_tr);
     let one = RunOptions { steps: 1, ..start };
-    let run = grads_tr.run_c(&c, &one, |_| {}).unwrap();
+    let run = grads_tr.run_c(&c, one, |_| {}).unwrap();
     drop(c);
     // A stacked param split into one param per layer has one state per
     // layer, `m.<name>.<l>`.

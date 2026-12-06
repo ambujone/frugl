@@ -49,7 +49,7 @@ fn loss_falls_well_below_a_uniform_guess() {
     assert_eq!(t.shape, [4, 8]);
     let mut vals = Vec::new();
     let run = t
-        .run::<f64>(&RunOptions::new(200, 0), |l| {
+        .run::<f64>(RunOptions::new(200, 0), |l| {
             vals.extend(l.val.map(|v| (l.step, v)))
         })
         .unwrap();
@@ -80,7 +80,7 @@ fn greedy(tokens: usize) -> Sampling {
 fn the_same_seed_gives_the_same_losses() {
     let t = small();
     let run = |seed| {
-        t.run::<f64>(&RunOptions::new(8, seed), |_| {})
+        t.run::<f64>(RunOptions::new(8, seed), |_| {})
             .unwrap()
             .losses
     };
@@ -127,7 +127,7 @@ fn an_optimizer_that_ignores_the_step_number_trains() {
     ]);
     let mut want = Vec::new();
     let run = t
-        .run::<f32>(&RunOptions::new(100, 0), |l| want.push(l.clone()))
+        .run::<f32>(RunOptions::new(100, 0), |l| want.push(l.clone()))
         .unwrap();
     let last = run.losses[80..].iter().sum::<f64>() / 20.0;
     assert!(last < run.losses[0] - 0.25, "train loss {last}");
@@ -137,10 +137,10 @@ fn an_optimizer_that_ignores_the_step_number_trains() {
     }
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let mut got = Vec::new();
-    t.run_c(&t.build_c(&opts).unwrap(), &RunOptions::new(100, 0), |l| {
+    t.run_c(&t.build_c(&opts).unwrap(), RunOptions::new(100, 0), |l| {
         got.push(l.clone())
     })
     .unwrap();
@@ -159,15 +159,15 @@ fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
     let steps = 50;
     let (mut want, mut got) = (Vec::new(), Vec::new());
     let interp = t
-        .run::<f32>(&RunOptions::new(steps, 2), |l| want.push(l.clone()))
+        .run::<f32>(RunOptions::new(steps, 2), |l| want.push(l.clone()))
         .unwrap();
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let native = t
-        .run_c(&c, &RunOptions::new(steps, 2), |l| got.push(l.clone()))
+        .run_c(&c, RunOptions::new(steps, 2), |l| got.push(l.clone()))
         .unwrap();
     assert_eq!(got, want);
     assert!(got.iter().any(|l| l.val.is_some()));
@@ -187,6 +187,7 @@ fn compiled_steps_are_kept_in_the_cache() {
     let opts = COptions {
         portable_gemm: true,
         cache: Some(dir.clone()),
+        ..COptions::default()
     };
     // Only a build that compiles says so first.
     let mut compiling = 0;
@@ -195,7 +196,7 @@ fn compiled_steps_are_kept_in_the_cache() {
     let b = t.build_native(&opts, false, || compiling += 1).unwrap();
     assert_eq!(compiling, 1);
     assert!(!a.cached && b.cached);
-    let run = |c| t.run_c(c, &RunOptions::new(5, 1), |_| {}).unwrap().losses;
+    let run = |c| t.run_c(c, RunOptions::new(5, 1), |_| {}).unwrap().losses;
     assert_eq!(run(&a), run(&b));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -211,13 +212,10 @@ fn c_step_with_the_default_gemm_is_close_to_the_interpreter() {
         return;
     }
     let t = small();
-    let want = t
-        .run::<f32>(&RunOptions::new(50, 2), |_| {})
-        .unwrap()
-        .losses;
+    let want = t.run::<f32>(RunOptions::new(50, 2), |_| {}).unwrap().losses;
     let c = t.build_c(&COptions::default()).unwrap();
     assert!(!c.cached);
-    let got = t.run_c(&c, &RunOptions::new(50, 2), |_| {}).unwrap().losses;
+    let got = t.run_c(&c, RunOptions::new(50, 2), |_| {}).unwrap().losses;
     for (k, (g, w)) in got.iter().zip(&want).enumerate() {
         assert!(
             (g - w).abs() < 1e-3 * w.abs(),
@@ -238,10 +236,10 @@ fn c_and_interpreter_samples_match_with_the_portable_gemm() {
     let t = small();
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
-    let env = t.run_c(&c, &RunOptions::new(100, 0), |_| {}).unwrap().env;
+    let env = t.run_c(&c, RunOptions::new(100, 0), |_| {}).unwrap().env;
     let greedy = greedy(40);
     let want = t.sample(&env, &greedy).unwrap();
     assert_eq!(t.sample_c(&c, &env, &greedy).unwrap(), want);
@@ -267,7 +265,7 @@ fn evaluations_can_sample() {
         ..RunOptions::new(50, 0)
     };
     let mut samples = Vec::new();
-    t.run::<f32>(&o, |l| samples.extend(l.sample.clone()))
+    t.run::<f32>(o.clone(), |l| samples.extend(l.sample.clone()))
         .unwrap();
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].chars().count(), 10);
@@ -282,7 +280,7 @@ fn temp_file(name: &str) -> std::path::PathBuf {
 #[test]
 fn checkpoints_round_trip() {
     let t = small();
-    let run = t.run::<f32>(&RunOptions::new(20, 1), |_| {}).unwrap();
+    let run = t.run::<f32>(RunOptions::new(20, 1), |_| {}).unwrap();
     let ck = t.checkpoint(run.env.clone(), 20).unwrap();
     assert_eq!(ck.params.len(), 16);
     assert_eq!(ck.states.len(), t.step.states.len());
@@ -291,7 +289,7 @@ fn checkpoints_round_trip() {
     let back = Checkpoint::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(back, ck);
-    let env = t.restore::<f32>(&back).unwrap();
+    let env = t.restore::<f32>(back).unwrap();
     assert_eq!(env.params, run.env.params);
     assert_eq!(env.states, run.env.states);
 }
@@ -299,7 +297,7 @@ fn checkpoints_round_trip() {
 #[test]
 fn bad_checkpoints_are_rejected() {
     let t = small();
-    let run = t.run::<f32>(&RunOptions::new(1, 0), |_| {}).unwrap();
+    let run = t.run::<f32>(RunOptions::new(1, 0), |_| {}).unwrap();
     let ck = t.checkpoint(run.env, 1).unwrap();
 
     let path = temp_file("bad");
@@ -313,17 +311,17 @@ fn bad_checkpoints_are_rejected() {
 
     let mut wrong = ck.clone();
     wrong.params[0].shape = vec![1, 2];
-    let e = t.restore::<f32>(&wrong).err().unwrap();
+    let e = t.restore::<f32>(wrong).err().unwrap();
     assert!(e.contains("has shape"), "{e}");
 
     let mut wrong = ck.clone();
     wrong.states.pop();
-    let e = t.restore::<f32>(&wrong).err().unwrap();
+    let e = t.restore::<f32>(wrong).err().unwrap();
     assert!(e.contains("has no state"), "{e}");
 
     let mut wrong = ck;
     wrong.vocab.as_mut().unwrap().chars.pop();
-    let e = t.restore::<f32>(&wrong).err().unwrap();
+    let e = t.restore::<f32>(wrong).err().unwrap();
     assert!(
         e.contains("trained on text of 29 distinct characters"),
         "{e}"
@@ -335,15 +333,15 @@ fn bad_checkpoints_are_rejected() {
 #[test]
 fn resuming_from_a_checkpoint_continues_the_run() {
     let t = small();
-    let whole = t.run::<f32>(&RunOptions::new(50, 4), |_| {}).unwrap();
-    let first = t.run::<f32>(&RunOptions::new(30, 4), |_| {}).unwrap();
+    let whole = t.run::<f32>(RunOptions::new(50, 4), |_| {}).unwrap();
+    let first = t.run::<f32>(RunOptions::new(30, 4), |_| {}).unwrap();
     let ck = t.checkpoint(first.env, 30).unwrap();
     let o = RunOptions {
-        resume: Some(&ck),
+        resume: Some(ck.clone()),
         ..RunOptions::new(20, 4)
     };
     let mut steps = Vec::new();
-    let rest = t.run::<f32>(&o, |l| steps.push(l.step)).unwrap();
+    let rest = t.run::<f32>(o.clone(), |l| steps.push(l.step)).unwrap();
     assert_eq!(steps, (31..=50).collect::<Vec<_>>());
     assert_eq!(rest.losses, whole.losses[30..]);
     assert_eq!(rest.env.params, whole.env.params);
@@ -355,10 +353,10 @@ fn resuming_from_a_checkpoint_continues_the_run() {
     }
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
-    let native = t.run_c(&c, &o, |_| {}).unwrap();
+    let native = t.run_c(&c, o.clone(), |_| {}).unwrap();
     assert_eq!(native.losses, whole.losses[30..]);
     assert_eq!(native.env.params, whole.env.params);
     assert_eq!(native.env.states, whole.env.states);

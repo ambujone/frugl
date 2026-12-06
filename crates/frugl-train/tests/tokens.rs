@@ -81,7 +81,7 @@ fn trains_and_evaluates_on_token_files() {
     assert_eq!(t.sources[0].1[..], pattern(2000));
     let mut vals = Vec::new();
     let run = t
-        .run::<f32>(&RunOptions::new(100, 0), |l| vals.extend(l.val))
+        .run::<f32>(RunOptions::new(100, 0), |l| vals.extend(l.val))
         .unwrap();
     let uniform = 30f64.ln();
     assert!(
@@ -102,10 +102,13 @@ fn trains_and_evaluates_on_token_files() {
     ck.write(&path).unwrap();
     let back = Checkpoint::read(&path).unwrap();
     assert_eq!(back, ck);
-    assert_eq!(t.restore::<f32>(&back).unwrap().params, run.env.params);
+    assert_eq!(
+        t.restore::<f32>(back.clone()).unwrap().params,
+        run.env.params
+    );
     let mut wrong = ck;
     wrong.vocab = Some(Vocab::new(["ab"]));
-    let e = t.restore::<f32>(&wrong).err().unwrap();
+    let e = t.restore::<f32>(wrong).err().unwrap();
     assert!(e.contains("the data is token files"), "{e}");
 
     let s = Sampling {
@@ -127,7 +130,7 @@ fn samples_without_token_files() {
     let dir = data("model");
     let mut t = Trainer::new(&program(), &dir, None).unwrap();
     t.set_tokenizer(letters(30)).unwrap();
-    let run = t.run::<f32>(&RunOptions::new(100, 0), |_| {}).unwrap();
+    let run = t.run::<f32>(RunOptions::new(100, 0), |_| {}).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 
     let empty = temp_dir("model-empty");
@@ -140,7 +143,7 @@ fn samples_without_token_files() {
         seed: 0,
     };
     assert_eq!(m.sample(&run.env, &s).unwrap(), "hov}fm");
-    let e = m.run::<f32>(&RunOptions::new(1, 0), |_| {}).err().unwrap();
+    let e = m.run::<f32>(RunOptions::new(1, 0), |_| {}).err().unwrap();
     assert_eq!(e, "training needs the data files, which were not read");
 
     let tiny = frugl_front::compile(TINY).unwrap();
@@ -164,7 +167,7 @@ fn samples_token_models_with_a_tokenizer() {
     );
     t.set_tokenizer(letters(30)).unwrap();
     assert!(t.can_sample());
-    let run = t.run::<f32>(&RunOptions::new(100, 0), |_| {}).unwrap();
+    let run = t.run::<f32>(RunOptions::new(100, 0), |_| {}).unwrap();
     let mut s = Sampling {
         prompt: String::new(),
         tokens: 6,
@@ -198,15 +201,15 @@ fn c_step_matches_the_interpreter_on_token_files() {
     std::fs::remove_dir_all(&dir).unwrap();
     let (mut want, mut got) = (Vec::new(), Vec::new());
     let interp = t
-        .run::<f32>(&RunOptions::new(50, 2), |l| want.push(l.clone()))
+        .run::<f32>(RunOptions::new(50, 2), |l| want.push(l.clone()))
         .unwrap();
     let opts = COptions {
         portable_gemm: true,
-        cache: None,
+        ..COptions::default()
     };
     let c = t.build_c(&opts).unwrap();
     let native = t
-        .run_c(&c, &RunOptions::new(50, 2), |l| got.push(l.clone()))
+        .run_c(&c, RunOptions::new(50, 2), |l| got.push(l.clone()))
         .unwrap();
     assert_eq!(got, want);
     assert!(got.iter().any(|l| l.val.is_some()));

@@ -72,6 +72,32 @@ pub struct Saved {
     pub data: Vec<f32>,
 }
 
+/// Saved params, and maybe optimizer state, that a run starts from. The
+/// run takes their values one tensor at a time with
+/// [`Trainer::start_value`].
+pub(crate) struct Start {
+    params: Vec<Saved>,
+    /// The optimizer state, or `None` to start from its initial values.
+    states: Option<Vec<Saved>>,
+    /// The scales of each int8 state, kept from storing its codes.
+    scales: Vec<Option<Vec<f32>>>,
+    /// The number of params taken.
+    params_used: usize,
+}
+
+impl Start {
+    /// The start from `params` and `states`, for a step that stores
+    /// `int8` of its optimizer states in int8.
+    pub(crate) fn new(params: Vec<Saved>, states: Option<Vec<Saved>>, int8: usize) -> Start {
+        Start {
+            params,
+            states,
+            scales: vec![None; int8],
+            params_used: 0,
+        }
+    }
+}
+
 const MAGIC: &str = "frugl checkpoint 1";
 
 /// The start of the files that a generated C model saves, which hold its
@@ -249,18 +275,6 @@ impl Trainer {
         })
     }
 
-    /// The training step environment with the params and optimizer state of
-    /// `ck`. Every root param and state of the program must be in `ck` with
-    /// the same shape, and `ck` must hold nothing else.
-    pub fn restore<F: Float>(&self, ck: &Checkpoint) -> Result<Env<F>, String> {
-        self.same_data(&ck.vocab)?;
-        let env = self.env_from(&ck.params, Some(&ck.states))?;
-        if ck.states.len() != self.step.states.len() - self.stored.len() {
-            return Err("the checkpoint has params or state the program does not".into());
-        }
-        Ok(env)
-    }
-
     /// Fails unless a checkpoint of a model trained on the data of `vocab`
     /// fits this program's data.
     fn same_data(&self, vocab: &Option<Vocab>) -> Result<(), String> {
@@ -280,66 +294,104 @@ impl Trainer {
         ))
     }
 
-    /// The training step environment with the root params of `params`,
-    /// matched by name, and the optimizer state of `states` or, without
-    /// them, the state's initial values. `params` must hold every root
-    /// param with its shape and nothing else. State that the step stores in
-    /// int8 is stored from its f32 values.
-    pub(crate) fn env_from<F: Float>(
+    /// The training step environment with the params and optimizer state of
+    /// `ck`. Every root param and state of the program must be in `ck` with
+    /// the same shape, and `ck` must hold nothing else.
+    pub fn restore<F: Float>(&self, ck: Checkpoint) -> Result<Env<F>, String> {
+        self.start_env_of(self.resume_start(ck)?)
+    }
+
+    /// The params and optimizer state of `ck` as the start of a run, as for
+    /// [`Trainer::restore`].
+    pub(crate) fn resume_start(&self, ck: Checkpoint) -> Result<Start, String> {
+        self.same_data(&ck.vocab)?;
+        Ok(Start::new(ck.params, Some(ck.states), self.stored.len()))
+    }
+
+    /// The value that the run of `start` gives the root param or state
+    /// `p` of the training step, of type `ty` and initialized by `init`:
+    /// the saved tensor of the same name, or without saved optimizer state,
+    /// the state's initial value. State that the step stores in int8 is
+    /// stored from its f32 values. Call it for each tensor in the order of
+    /// [`frugl_interp::persistents`], then [`Trainer::finish_start`]. It
+    /// takes the saved values, so their memory goes back as they are used.
+    pub(crate) fn start_value<F: Float>(
         &self,
-        params: &[Saved],
-        states: Option<&[Saved]>,
-    ) -> Result<Env<F>, String> {
+        start: &mut Start,
+        p: Persistent,
+        ty: &TensorType,
+        init: &Init,
+    ) -> Result<Tensor<F>, String> {
         let g = &self.step;
-        // The scales of each int8 state, kept from storing its codes.
-        let mut scales: Vec<Option<Vec<f32>>> = vec![None; self.stored.len()];
-        let env = Env::<F>::try_from_fn(g, |p, ty, init| {
-            let (kind, saved, name) = match (p, states) {
-                (Persistent::Param(i), _) => ("param", params, &g.params[i as usize].name),
-                (Persistent::State(i), Some(s)) => ("state", s, &g.states[i as usize].name),
-                (Persistent::State(i), None) => {
-                    return initial(&g.states[i as usize].name, ty, init);
-                }
-            };
-            // The int8 state whose codes or scales this is.
-            let stored = match p {
+        let (kind, saved, name) = match (p, &mut start.states) {
+            (Persistent::Param(i), _) => ("param", &mut start.params, &g.params[i as usize].name),
+            (Persistent::State(i), Some(s)) => ("state", s, &g.states[i as usize].name),
+            (Persistent::State(i), None) => {
+                return initial(&g.states[i as usize].name, ty, init);
+            }
+        };
+        // The int8 state whose codes or scales this is.
+        let stored =
+            match p {
                 Persistent::State(i) => self.stored.iter().enumerate().find_map(|(k, q)| {
                     (q.codes == i || q.scales == i).then_some((k, q.scales == i))
                 }),
                 Persistent::Param(_) => None,
             };
-            if let Some((k, true)) = stored {
-                let s = scales[k].take().expect("codes come before scales");
-                return Ok(Tensor::new(ty.shape.clone(), floats(&s)));
+        if let Some((k, true)) = stored {
+            let s = start.scales[k].take().expect("codes come before scales");
+            return Ok(Tensor::new(ty.shape.clone(), floats(s)));
+        }
+        let stored = stored.map(|x| x.0);
+        let (name, shape) = match stored {
+            Some(k) => (&self.stored[k].name, &self.stored[k].shape),
+            None => (name, &ty.shape),
+        };
+        let s = saved
+            .iter_mut()
+            .find(|s| s.name == *name)
+            .ok_or_else(|| format!("the checkpoint has no {kind} `{name}`"))?;
+        if s.shape != *shape {
+            return Err(format!(
+                "{kind} `{name}` has shape {:?} in the checkpoint, {:?} in the program",
+                s.shape, shape
+            ));
+        }
+        if kind == "param" {
+            start.params_used += 1;
+        }
+        let values = std::mem::take(&mut s.data);
+        let data = match stored {
+            Some(k) => {
+                let (codes, scales) = self.stored[k].quantize(&values);
+                start.scales[k] = Some(scales);
+                codes.iter().map(|&c| F::from_f64(c as f64)).collect()
             }
-            let stored = stored.map(|x| x.0);
-            let (name, shape) = match stored {
-                Some(k) => (&self.stored[k].name, &self.stored[k].shape),
-                None => (name, &ty.shape),
-            };
-            let s = saved
-                .iter()
-                .find(|s| s.name == *name)
-                .ok_or_else(|| format!("the checkpoint has no {kind} `{name}`"))?;
-            if s.shape != *shape {
-                return Err(format!(
-                    "{kind} `{name}` has shape {:?} in the checkpoint, {:?} in the program",
-                    s.shape, shape
-                ));
-            }
-            let data = match stored {
-                Some(k) => {
-                    let (codes, s) = self.stored[k].quantize(&s.data);
-                    scales[k] = Some(s);
-                    codes.iter().map(|&c| F::from_f64(c as f64)).collect()
-                }
-                None => floats(&s.data),
-            };
-            Ok(Tensor::new(ty.shape.clone(), data))
-        })?;
-        if params.len() != env.params.iter().flatten().count() {
+            None => floats(values),
+        };
+        Ok(Tensor::new(ty.shape.clone(), data))
+    }
+
+    /// Fails if `start` holds params or state that the program does not,
+    /// after [`Trainer::start_value`] gave every tensor.
+    pub(crate) fn finish_start(&self, start: &Start) -> Result<(), String> {
+        if start.params.len() != start.params_used {
             return Err("the checkpoint has params the program does not".into());
         }
+        if let Some(states) = &start.states
+            && states.len() != self.step.states.len() - self.stored.len()
+        {
+            return Err("the checkpoint has params or state the program does not".into());
+        }
+        Ok(())
+    }
+
+    /// The training step environment that a run of `start` starts from.
+    pub(crate) fn start_env_of<F: Float>(&self, mut start: Start) -> Result<Env<F>, String> {
+        let env = Env::<F>::try_from_fn(&self.step, |p, ty, init| {
+            self.start_value(&mut start, p, ty, init)
+        })?;
+        self.finish_start(&start)?;
         Ok(env)
     }
 
@@ -716,8 +768,9 @@ impl Trainer {
     }
 }
 
-fn floats<F: Float>(v: &[f32]) -> Vec<F> {
-    v.iter().map(|&x| F::from_f64(x as f64)).collect()
+/// `v` as `F`. For f32 the values stay where they are.
+fn floats<F: Float>(v: Vec<f32>) -> Vec<F> {
+    v.into_iter().map(|x| F::from_f64(x as f64)).collect()
 }
 
 /// The magic number of an llm.c GPT-2 model file.
