@@ -9,7 +9,14 @@ time and emits plain C, or Metal on Apple silicon.
 
 You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
-step does not fit and what would make it fit.
+step does not fit and what would make it fit. The budget covers the step
+itself: the params, the optimizer state and the temporary buffers.
+
+Why a language and not a Python library? A frugl program is the whole
+training step with static shapes, so the compiler sees every value before
+anything runs. That is what lets it plan the memory ahead of time and turn
+a step that cannot fit into a compile error instead of an out-of-memory
+error at run time.
 
 Today frugl trains small models on a laptop. The aim is to become a
 language people pick to write and train LLMs. It is pre-alpha: about
@@ -55,11 +62,11 @@ without comments and blank lines.
 ## The memory planner
 
 `frugl plan` plans one training step without running it. Nothing is
-trained or downloaded. After `cargo build --release`, this fits a GPT-2
-124M step (batch 4x64, AdamW) in 1.75 GiB:
+trained or downloaded. With frugl installed (see
+[Try it](#try-it-in-5-minutes)), this fits a GPT-2 124M step (batch 4x64, AdamW) in 1.75 GiB:
 
 ```
-$ ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
+$ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
 persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
 transient planned    352.51 MiB  (369630464 bytes)
 total planned          1.74 GiB  (1863341312 bytes)
@@ -73,7 +80,7 @@ At 1.5 GiB no plan fits. The compiler reports the smallest plan it found
 and which allowance would make the step fit:
 
 ```
-$ ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
+$ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
 error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
   recomputing cheap ops outside the layers, every op in layers 0-11
   persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
@@ -82,12 +89,12 @@ error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 Gi
   with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
 ```
 
-A failing search tries every plan. This one takes 20 to 30 seconds on an
+A failing search tries every plan. This one takes under 30 seconds on an
 Apple M4. Recomputation gives the same losses and params, bit for bit. bf16
 activations and int8 optimizer state change results a little, so the
 planner uses them only where the train block has an `allow` line. Each row
 below is one command, at batch 16x256:
-`./target/release/frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`
+`frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |
 |---|---|---|---|
@@ -104,30 +111,36 @@ a 3.2M-param GPT, 17.5% more FLOPs made a step 40% slower (101 to 141 ms).
 
 ## Try it in 5 minutes
 
-You need Rust 1.88 or newer and a C compiler. Build frugl, train a
-27k-param GPT on nursery rhymes for 200 steps and write text with it:
-
-```
-cargo build --release
-./target/release/frugl train examples/tiny/tiny.frugl --save tiny.bin
-./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
-```
-
-To skip the build, take a prebuilt `frugl` for macOS arm64 or Linux x86_64
-from the [releases page](https://github.com/ambujone/frugl/releases) and
-run it from a clone of this repository, which has the examples. The macOS
+Take the tarball for macOS arm64 or Linux x86_64 from the
+[releases page](https://github.com/ambujone/frugl/releases), unpack it and
+run the commands below in its folder, which has the examples. You need a C
+compiler, since frugl compiles each training step with `cc`. The macOS
 binary is not notarized, so clear the quarantine flag first:
-`xattr -d com.apple.quarantine frugl`.
+
+```
+xattr -d com.apple.quarantine frugl
+export PATH="$PWD:$PATH"
+```
+
+Or build it from a clone with Rust 1.88 or newer:
+`cargo install --path crates/frugl-cli`. Then train a 27k-param GPT on
+nursery rhymes for 200 steps and write text with it:
+
+```
+frugl train examples/tiny/tiny.frugl --save tiny.bin
+frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
+```
 
 The first run compiles the step with `cc`, which takes about 7 seconds on
 an idle M4 and longer on a busy one. frugl keeps the compiled step in
 `~/.cache/frugl`, and after that the 200 steps take well under a second.
 The loss falls from 3.42 to 2.44, with 2.50 on the held-out rhymes. The
-text is shaped like the rhymes but is not real words. Now give the step a
+text is shaped like the rhymes but is not real words. For real text, try
+the [TinyStories model](#tinystories) below. Now give the step a
 budget below the 1.66 MiB it plans by default:
 
 ```
-$ ./target/release/frugl train examples/tiny/tiny.frugl --budget 900KiB
+$ frugl train examples/tiny/tiny.frugl --budget 900KiB
 budget 900.00 KiB: planned 737.38 KiB
 recomputed in the backward pass: cheap ops in layers 0-1
   138 values, 364.54 kFLOP more per step (+1.56%), 1.66 MiB planned without recomputation
@@ -181,14 +194,16 @@ shows how to reproduce the run.
 
 The trained model is on the
 [v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1). To
-read its stories without training, download it with the tokenizer and
-sample. It prints stories in about a second:
+read its stories without training, download it (87 MB) with the tokenizer
+and sample. The first run compiles the model in about 10 seconds, and
+after that a story takes under a second. The model was trained on token
+files, so it takes no prompt and starts each story fresh:
 
 ```
 cd examples/tinystories
 curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck
 curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin
-../../target/release/frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin
+frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin
 ```
 
 ## Speed
