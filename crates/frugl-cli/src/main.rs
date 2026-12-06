@@ -375,10 +375,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             let fit = noting_slow_plan(budget, || frugl_plan::fit(&g, budget, allow))
                 .map_err(|e| format!("{path}: {e}"))?;
-            println!(
-                "updates in place: {} of {}",
-                fit.in_place.done, fit.in_place.total
-            );
+            println!("{}", fit.in_place);
             print!("{}", fit.report().summary(5));
             match budget {
                 Some(b) => println!(
