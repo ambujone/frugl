@@ -180,9 +180,72 @@ fn hints_for_functions_from_other_frameworks() {
         "unknown function `transpose`, use `x.T` to swap the last two axes, or `permute`",
     );
     fails(
-        &f("concat(x, x)"),
+        &f("cat(x, x)"),
+        "cat",
+        "unknown function `cat`, write `concat(a, b, axis = n)`",
+    );
+    fails(
+        &f("maximum(x, x)"),
+        "maximum",
+        "unknown function `maximum`, write `max(a, b)`",
+    );
+}
+
+#[test]
+fn concat_arguments() {
+    let f =
+        |body: &str| format!("fn f(x: f32[2, 3], y: f32[2, 1]) -> f32[2, 4] {{ return {body}; }}");
+    compile(&f("concat(x, y, axis = 1)")).unwrap();
+    compile(&f("x.concat(y, -1)")).unwrap();
+    fails(
+        &f("concat(x, y)"),
         "concat",
-        "unknown function `concat`, it is not supported yet",
+        "`concat` needs an axis, as in `concat(a, b, axis = -1)`",
+    );
+    fails(
+        &f("concat(x, 1)"),
+        "concat",
+        "`concat` needs at least 2 tensors, got 1",
+    );
+    fails(
+        &f("concat(x, y, 1, axis = 1)"),
+        "1, axis",
+        "the axis is given twice",
+    );
+    fails(
+        &f("concat(x, 2.0, axis = 1)"),
+        "2.0",
+        "`concat` joins tensors, got the number 2.0",
+    );
+    fails(
+        &f("concat(x, y, 2)"),
+        "2)",
+        "axis 2 is out of range for f32[2,3]",
+    );
+    fails(
+        &f("concat(x, y, 0)"),
+        "y, 0",
+        "shape mismatch in `concat`: f32[2,3] and f32[2,1] differ at axis 1 (3 vs 1), and only axis 0 may differ",
+    );
+    fails(
+        &f("concat(x, y[0], 1)"),
+        "y[0]",
+        "rank mismatch in `concat`: f32[2,3] and f32[1]",
+    );
+    fails(
+        &f("concat(x, y as f16, 1)"),
+        "y as f16",
+        "dtype mismatch in `concat`: f32[2,3] and f16[2,1], convert one with `as`",
+    );
+    fails(
+        &f("concat(x[0, 0], x[0, 1], 0)"),
+        "x[0, 0],",
+        "`concat` needs tensors of rank 1 or more, got f32",
+    );
+    fails(
+        "optimizer O(lr: f32) { step(p, g, t) { p = concat(p, g, 0); } }",
+        "concat",
+        "`concat` cannot be used in `step`",
     );
 }
 

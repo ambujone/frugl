@@ -798,3 +798,53 @@ fn dropout_checks_without_an_optimizer() {
     let src = "fn f(t: f32[2, 3]) -> f32[2, 3] { return dropout(t, 0.1); }\n";
     compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
 }
+
+/// A rotation of the two halves of each row, as RoPE does, joined with
+/// `concat`, and clipped with elementwise `max` and `min`. It lowers to one
+/// concat node and gives the values written out by hand.
+#[test]
+fn concat_joins_a_rotation() {
+    let src = "\
+const T = 3;  const H = 2;
+model M { param w: f32[T, 2*H] = normal(0.5); }
+fn rotate[D](c: f32[D], s: f32[D], x: f32[T, 2*D]) -> f32[T, 2*D] {
+  let x1 = x[:, :D];
+  let x2 = x[:, D:];
+  return concat(x1 * c - x2 * s, x2 * c + x1 * s, axis = -1);
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss sum(max(min(rotate(cos(arange(H)), sin(arange(H)), model.w), 1.0), -1.0));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let m = compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let g = &m.graph;
+    let concats: Vec<&Op> = g
+        .nodes
+        .iter()
+        .map(|n| &n.op)
+        .filter(|op| matches!(op, Op::Concat { .. }))
+        .collect();
+    assert_eq!(concats, [&Op::Concat { axis: 1 }]);
+    let w: Vec<f64> = (0..12).map(|i| (i as f64 - 5.5) * 0.3).collect();
+    let mut env = Env::<f64>::new(g, 0);
+    env.set(g, "w", Tensor::from_f64([3, 4], &w)).unwrap();
+    env.set(g, "idx", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    env.set(g, "tgt", Tensor::from_f64([1, 2], &[0.0, 0.0]))
+        .unwrap();
+    let loss = eval_graph(g, &mut env).unwrap()[0].data[0];
+    let mut want = 0.0;
+    for r in w.chunks(4) {
+        for j in 0..2 {
+            let (c, s) = ((j as f64).cos(), (j as f64).sin());
+            let (x1, x2) = (r[j], r[j + 2]);
+            want += (x1 * c - x2 * s).clamp(-1.0, 1.0) + (x2 * c + x1 * s).clamp(-1.0, 1.0);
+        }
+    }
+    assert!((loss - want).abs() < 1e-12, "{loss} vs {want}");
+    assert!(m.step.is_some());
+}

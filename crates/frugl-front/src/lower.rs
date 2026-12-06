@@ -1067,6 +1067,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Permute(perm), &[x], None, span)
                     .map(Val::Tensor)
             }
+            "concat" => self.concat(f, args, span),
             "arange" => {
                 self.arity(f, args, 1, 1, &[])?;
                 let n = self.dim(pos[0])?;
@@ -1081,6 +1082,89 @@ impl<'a> Lowerer<'a> {
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
             _ => err(f.span, crate::check::unknown_fn(name)),
         }
+    }
+
+    /// `concat(a, b, ..., axis)` joins two or more tensors along one axis.
+    /// The axis may be written `axis = n`, and it is required.
+    fn concat(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
+        if self.phase == Phase::Update {
+            return err(f.span, "`concat` cannot be used in `step`");
+        }
+        self.arity(f, args, 1, usize::MAX, &["axis"])?;
+        let mut pos: Vec<&Expr> = args
+            .iter()
+            .filter(|a| a.name.is_none())
+            .map(|a| a.value)
+            .collect();
+        let mut vals = Vec::new();
+        for e in &pos {
+            vals.push(self.expr(e)?);
+        }
+        let named = args.iter().find(|a| a.name.is_some()).map(|a| a.value);
+        let last = matches!(vals.last(), Some(Val::Num(Num::Int(_))));
+        let axis = match (named, last) {
+            (Some(_), true) => return err(pos[pos.len() - 1].span, "the axis is given twice"),
+            (Some(a), false) => a,
+            (None, true) => {
+                vals.pop();
+                pos.pop().unwrap()
+            }
+            (None, false) => {
+                return err(
+                    span,
+                    "`concat` needs an axis, as in `concat(a, b, axis = -1)`",
+                );
+            }
+        };
+        let mut xs = Vec::new();
+        for (v, e) in vals.into_iter().zip(&pos) {
+            match v {
+                Val::Tensor(t) => xs.push(t),
+                v => {
+                    return err(
+                        e.span,
+                        format!("`concat` joins tensors, got {}", self.describe(&v)),
+                    );
+                }
+            }
+        }
+        if xs.len() < 2 {
+            return err(
+                f.span,
+                format!("`concat` needs at least 2 tensors, got {}", xs.len()),
+            );
+        }
+        let t0 = self.ty(xs[0]).clone();
+        if t0.rank() == 0 {
+            return err(
+                pos[0].span,
+                format!("`concat` needs tensors of rank 1 or more, got {t0}"),
+            );
+        }
+        let k = self.axis(axis, &t0)?;
+        for (&x, e) in xs.iter().zip(&pos).skip(1) {
+            let t = self.ty(x);
+            if t.dtype != t0.dtype {
+                return err(
+                    e.span,
+                    format!("dtype mismatch in `concat`: {t0} and {t}, convert one with `as`"),
+                );
+            }
+            if t.rank() != t0.rank() {
+                return err(e.span, format!("rank mismatch in `concat`: {t0} and {t}"));
+            }
+            if let Some(a) = (0..t.rank()).find(|&a| a != k && t.shape[a] != t0.shape[a]) {
+                return err(
+                    e.span,
+                    format!(
+                        "shape mismatch in `concat`: {t0} and {t} differ at axis {a} ({} vs {}), and only axis {k} may differ",
+                        t0.shape[a], t.shape[a]
+                    ),
+                );
+            }
+        }
+        self.emit(Op::Concat { axis: k }, &xs, None, span)
+            .map(Val::Tensor)
     }
 
     /// The step number and the run's seed, which a dropout reads. The
