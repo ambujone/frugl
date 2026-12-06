@@ -113,6 +113,12 @@ cargo build --release
 ./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
+To skip the build, take a prebuilt `frugl` for macOS arm64 or Linux x86_64
+from the [releases page](https://github.com/ambujone/frugl/releases) and
+run it from a clone of this repository, which has the examples. The macOS
+binary is not notarized, so clear the quarantine flag first:
+`xattr -d com.apple.quarantine frugl`.
+
 The first run compiles the step with `cc`, which takes about 7 seconds on
 an idle M4 and longer on a busy one. frugl keeps the compiled step in
 `~/.cache/frugl`, and after that the 200 steps take well under a second.
@@ -136,8 +142,9 @@ stored in bf16 for the backward pass: 33 values in layers 0-1 and outside the la
 with a report like the one above: the smallest plan is 628.50 KiB.
 
 You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
-and see its memory plan, with nothing to install. [docs/guide.md](docs/guide.md) covers every
-command, the other examples, checkpoints and the data formats.
+and see its memory plan, with nothing to install.
+[docs/guide.md](docs/guide.md) covers every command, the other examples,
+checkpoints and the data formats.
 
 ## Limits
 
