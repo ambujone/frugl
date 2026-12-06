@@ -151,6 +151,23 @@ fn is_int(p: &FnParam) -> bool {
     p.ty.kind == TypeKind::Int
 }
 
+/// Checks the tensor name `from` of a param of rank `rank`: it is not
+/// empty, and it has `{}` at most once and no other brace. With `{}` the
+/// param needs a first axis to index.
+fn tensor_name(from: &str, rank: usize) -> Result<(), String> {
+    let (head, tail) = from.split_once("{}").unwrap_or((from, ""));
+    if from.is_empty() || [head, tail].iter().any(|s| s.contains(['{', '}'])) {
+        return Err(
+            "a tensor name is not empty and has `{}` at most once, for the index of the first axis"
+                .into(),
+        );
+    }
+    if from.contains("{}") && rank == 0 {
+        return Err("`{}` is the index of the first axis, and this param is a scalar".into());
+    }
+    Ok(())
+}
+
 /// Collects items, evaluates constants and model params.
 fn tables<'a>(
     src: &'a str,
@@ -230,6 +247,9 @@ fn tables<'a>(
                         "params must be f32, got {ty} (`allow store bf16 for params` stores them in bf16)"
                     ),
                 ));
+            }
+            if let Some((from, span)) = &p.from {
+                tensor_name(from, ty.shape.len()).map_err(|e| Diagnostic::new(*span, e))?;
             }
             params.push((ty, init(&mut lw, &p.init)?));
         }

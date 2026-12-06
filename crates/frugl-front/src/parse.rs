@@ -210,8 +210,19 @@ impl Parser {
                     let ty = self.ty()?;
                     self.expect("=")?;
                     let init = self.expr()?;
+                    let from = if self.eat_kw("from") {
+                        let span = self.span();
+                        Some((self.string()?, span))
+                    } else {
+                        None
+                    };
                     self.expect(";")?;
-                    params.push(ParamDecl { name, ty, init });
+                    params.push(ParamDecl {
+                        name,
+                        ty,
+                        init,
+                        from,
+                    });
                 }
                 Ok(Item::Model(ModelDecl { name, params }))
             }

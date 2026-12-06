@@ -27,6 +27,10 @@ pub struct Train {
     pub model: String,
     /// Checkpoint to start from (`model GPT2 from "file"`).
     pub checkpoint: Option<String>,
+    /// The params of the model that name their tensor in a model file, as
+    /// `(param, name)`. With `{}` in the name, the file has one tensor for
+    /// each index of the param's first axis, with `{}` replaced by it.
+    pub tensors: Vec<(String, String)>,
     /// Token files by data source name. Every source yields batches of
     /// shape `[B, T]`, the shape of the `idx` and `tgt` inputs.
     pub data: Vec<(String, String)>,
@@ -356,6 +360,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             name: t.name.name.clone(),
             model: model.name.clone(),
             checkpoint: from.clone(),
+            tensors: cx.models[mi]
+                .decl
+                .params
+                .iter()
+                .filter_map(|p| Some((p.name.name.clone(), p.from.as_ref()?.0.clone())))
+                .collect(),
             data: files,
             steps,
             eval,
