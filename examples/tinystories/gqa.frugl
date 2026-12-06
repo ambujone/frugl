@@ -1,0 +1,108 @@
+// Grouped-query attention (GQA), as in Llama 2 70B and Llama 3: the
+// attention has fewer key and value heads than query heads. This is
+// llama.frugl next to it with 4 query heads and 2 key/value heads, so each
+// key/value head serves a group of 2 query heads. The key and value
+// projections are half as wide, and the model has 98,304 fewer params.
+// In a large model the gain is in sampling: the cache of keys and values is
+// half the size.
+//
+// No op copies a head. The queries get a group axis, [B, NKV, G, T, HS],
+// and the keys and values get an axis of size 1 there, [B, NKV, 1, T, HS].
+// `@` broadcasts its leading dims, so each key/value head meets the G
+// query heads of its group.
+//
+// Put the data files of stories.frugl next to this program and run it the
+// same way:
+//
+//   frugl train gqa.frugl --backend c --tokenizer gpt2_tokenizer.bin --save gqa.ck
+//   frugl sample gqa.frugl --load gqa.ck --tokenizer gpt2_tokenizer.bin
+const V = 50257;  const Vp = 50304;
+const C = 128;    const L = 6;       const NH = 4;    const HS = C / NH;  const R = HS / 2;
+const NKV = 2;    const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels
+const H = 352;
+const B = 16;     const T = 128;
+const STEPS = 12000;  const WARMUP = 200;
+
+model Llama {
+  param wte:       f32[Vp, C]      = normal(0.02);
+  param attn_norm: f32[L, C]       = ones;
+  param qkv_w:     f32[L, C + 2*KC, C] = normal(0.02);      // q is C wide, k and v are KC wide
+  param attn_w:    f32[L, C, C]    = normal(0.02 / sqrt(2*L));
+  param mlp_norm:  f32[L, C]       = ones;
+  param up_w:      f32[L, 2*H, C]  = normal(0.02);           // gate and up, stacked
+  param down_w:    f32[L, C, H]    = normal(0.02 / sqrt(2*L));
+  param norm_w:    f32[C]          = ones;
+}
+
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+
+fn swiglu(h: f32[B, T, 2*H]) -> f32[B, T, H] {
+  let g = h[:, :, 0:H];
+  let silu = g * (0.5 + 0.5 * tanh(0.5 * g));   // g * sigmoid(g), without exp overflow
+  return silu * h[:, :, H:2*H];
+}
+
+// RoPE rotates each pair (x[i], x[i+R]) of a head by the angle pos * f_i,
+// where f_i = 10000^(-i/R). ct and st hold the cosines and sines of these
+// angles, and rope_lo and rope_hi are the rotated first and second halves.
+// The halves are never joined: q . k is the sum of the dot products of the
+// halves. Which dims form a pair does not matter for a model trained from
+// scratch. M is the group axis: G for the queries and 1 for the keys.
+fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
+}
+
+fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
+}
+
+fn attention(qkv: f32[B, T, C + 2*KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let q = qkv[:, :, 0:C        ].reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
+  let k = qkv[:, :, C:C+KC     ].reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
+  let v = qkv[:, :, C+KC:C+2*KC].reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T                                  // k broadcasts over G
+        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
+  let p = softmax(causal_mask(s * (1.0 / sqrt(HS))), -1);                            // [B,NKV,G,T,T]
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, C);                            // v broadcasts over G
+}
+
+fn forward(m: Llama, idx: i32[B, T]) -> f32[B, T, Vp] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));   // [T, R]
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {
+    let h = rmsnorm(x, m.attn_norm[l]);
+    x = x + attention(h @ m.qkv_w[l].T, ct, st) @ m.attn_w[l].T;
+    let h = rmsnorm(x, m.mlp_norm[l]);
+    x = x + swiglu(h @ m.up_w[l].T) @ m.down_w[l].T;
+  }
+  return rmsnorm(x, m.norm_w) @ m.wte.T;               // tied LM head
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    let decay = 0.55 + 0.45 * cos(3.14159265 * (t - WARMUP) / (STEPS - WARMUP));
+    let rate = lr * where(t < WARMUP, t / WARMUP, decay);   // computed once per step
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - rate * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train tinystories_gqa {
+  model     Llama;
+  data      train = tokens("TinyStories_train.bin", B, T),
+            val   = tokens("TinyStories_val.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 3e-3);
+  steps     STEPS;
+  eval      every 1000 on val batches 50;
+  budget    none;
+}
