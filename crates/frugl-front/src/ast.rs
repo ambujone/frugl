@@ -189,10 +189,12 @@ pub struct Stmt {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum StmtKind {
-    /// `let x = e;` or, with `mutable`, `var x = e;`.
+    /// `let x = e;` or, with `mutable`, `var x = e;`. `let x: f32[B, T] = e;`
+    /// checks the type of `e`.
     Let {
         name: Ident,
         mutable: bool,
+        ty: Option<TypeExpr>,
         value: Expr,
     },
     Assign {

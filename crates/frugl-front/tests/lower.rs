@@ -591,3 +591,20 @@ train run {
         assert_eq!((gathers, slices), (0, 4), "{ty}");
     }
 }
+
+#[test]
+fn let_annotations_check_and_keep_values() {
+    let src = "\
+fn f[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  let s: f32[..N, 1] = sum(x, -1, keep);
+  let k: f32 = 2;
+  var y: f32[..N, D] = x * k + s;
+  return y;
+}
+fn g(x: f32[2, 3]) -> f32[2, 3] { return f(x); }
+";
+    compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let printed = frugl_front::print(&frugl_front::parse(src).unwrap());
+    assert!(printed.contains("  let s: f32[..N, 1] = sum(x, -1, keep);\n"));
+    assert!(printed.contains("  var y: f32[..N, D] = x * k + s;\n"));
+}

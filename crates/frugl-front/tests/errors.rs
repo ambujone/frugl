@@ -317,6 +317,21 @@ fn views_and_axes() {
 }
 
 #[test]
+fn let_annotations() {
+    fails(
+        "fn f[..N, D](x: f32[..N, D]) -> f32[..N] { let s: f32[..N, D] = sum(x, -1); return s; }\n\
+         fn g(x: f32[2, 3]) -> f32[2] { return f(x); }",
+        "sum(x",
+        "`s` is f32[2] but its annotation says f32[..N, D] = f32[2,3]",
+    );
+    fails(
+        "model M { param w: f32[2] = zeros; }\nfn f(m: M) -> f32[2] { let n: f32[2] = m; return m.w; }",
+        "m; return",
+        "`n` is model `M`, expected f32[2]",
+    );
+}
+
+#[test]
 fn constants() {
     fails(
         "const C = 770;\nconst NH = 12;\nconst HS = C / NH;",

@@ -438,12 +438,18 @@ impl Parser {
             let mutable = self.is_kw("var");
             self.bump();
             let name = self.binder()?;
+            let ty = if self.eat(":") {
+                Some(self.ty()?)
+            } else {
+                None
+            };
             self.expect("=")?;
             let value = self.expr()?;
             self.expect(";")?;
             StmtKind::Let {
                 name,
                 mutable,
+                ty,
                 value,
             }
         } else if self.eat_kw("return") {

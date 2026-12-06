@@ -76,6 +76,8 @@ pub(crate) struct Lowerer<'a> {
     /// Graph param of each declared model param, keyed by (model, param).
     model_params: HashMap<(usize, usize), u32>,
     param_nodes: HashMap<u32, NodeId>,
+    /// The `..` packs of the function being inlined, for `let` annotations.
+    packs: HashMap<String, Vec<usize>>,
 }
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
@@ -95,6 +97,7 @@ impl<'a> Lowerer<'a> {
             layer: None,
             model_params: HashMap::new(),
             param_nodes: HashMap::new(),
+            packs: HashMap::new(),
         }
     }
 
@@ -1071,7 +1074,10 @@ impl<'a> Lowerer<'a> {
             };
             d.with_note(Some(site), what)
         };
-        let Some((v, vspan)) = self.block(&f.body.stmts).map_err(in_call)? else {
+        let outer = std::mem::replace(&mut self.packs, packs.clone());
+        let body = self.block(&f.body.stmts);
+        self.packs = outer;
+        let Some((v, vspan)) = body.map_err(in_call)? else {
             return err(
                 f.name.span,
                 format!("`{}` does not return a value", f.name.name),
@@ -1296,9 +1302,13 @@ impl<'a> Lowerer<'a> {
                 StmtKind::Let {
                     name,
                     mutable,
+                    ty,
                     value,
                 } => {
-                    let v = self.expr(value)?;
+                    let mut v = self.expr(value)?;
+                    if let Some(ty) = ty {
+                        v = self.annotated(name, ty, v, value.span)?;
+                    }
                     self.bind(&name.name, v, *mutable);
                 }
                 StmtKind::Assign { name, value } => {
@@ -1325,6 +1335,34 @@ impl<'a> Lowerer<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Checks `let name: ty = v`.
+    fn annotated(&mut self, name: &Ident, ty: &TypeExpr, v: Val, vspan: Span) -> R<Val> {
+        let packs = self.packs.clone();
+        let want = self.eval_type(ty, &packs)?;
+        let got = match v {
+            Val::Num(n) if want.rank() == 0 => self.constant(n, want.clone(), vspan)?,
+            Val::Tensor(t) => t,
+            v => {
+                return err(
+                    vspan,
+                    format!("`{}` is {}, expected {want}", name.name, self.describe(&v)),
+                );
+            }
+        };
+        if *self.ty(got) != want {
+            return err(
+                vspan,
+                format!(
+                    "`{}` is {} but its annotation says {} = {want}",
+                    name.name,
+                    self.ty(got),
+                    print::ty(ty)
+                ),
+            );
+        }
+        Ok(Val::Tensor(got))
     }
 
     fn assign(&mut self, name: &Ident, v: Val, vspan: Span) -> R<()> {

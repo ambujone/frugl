@@ -128,10 +128,15 @@ fn stmt(out: &mut String, s: &Stmt, depth: usize) {
         StmtKind::Let {
             name,
             mutable,
+            ty: t,
             value,
         } => {
             let kw = if *mutable { "var" } else { "let" };
-            writeln!(out, "{kw} {} = {};", name.name, expr(value)).unwrap();
+            let t = t
+                .as_ref()
+                .map(|t| format!(": {}", ty(t)))
+                .unwrap_or_default();
+            writeln!(out, "{kw} {}{t} = {};", name.name, expr(value)).unwrap();
         }
         StmtKind::Assign { name, value } => {
             writeln!(out, "{} = {};", name.name, expr(value)).unwrap()
