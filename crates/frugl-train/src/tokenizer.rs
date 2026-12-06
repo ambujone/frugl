@@ -1,25 +1,55 @@
-//! llm.c's GPT-2 tokenizer file, which turns token ids into text, and
-//! GPT-2's byte-pair encoding, which turns text into token ids.
+//! Tokenizers for models trained on token files: llm.c's GPT-2 tokenizer
+//! file, which turns token ids into text, a Hugging Face `tokenizer.json`
+//! with a byte-level BPE model, and the byte-pair encoding that turns text
+//! into token ids.
 
+use crate::json::Json;
 use std::collections::HashMap;
 use std::path::Path;
 
-/// The bytes of every token of a GPT-2 vocabulary, as llm.c writes them
-/// to `gpt2_tokenizer.bin`. The file has no merge list. Encoding does not
-/// need one, because GPT-2 numbers its tokens in merge order.
+/// The bytes of every token of a byte-level BPE vocabulary.
+///
+/// llm.c's `gpt2_tokenizer.bin` has no merge list. Encoding does not need
+/// one, because GPT-2 numbers its tokens in merge order. A `tokenizer.json`
+/// lists its merges, and encoding follows them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tokenizer {
     /// The bytes of token `i`.
     pub tokens: Vec<Vec<u8>>,
     /// The end-of-text token, which comes before every document.
     pub eot: u16,
+    /// What a `tokenizer.json` gives besides the tokens.
+    bpe: Option<Bpe>,
+}
+
+/// The encoding rules of a `tokenizer.json`.
+#[derive(Clone, PartialEq, Debug)]
+struct Bpe {
+    /// For each pair of tokens that merge, the rank of the merge and the
+    /// token it gives. The lowest rank merges first.
+    merges: HashMap<(u16, u16), (u32, u16)>,
+    /// The token of each single byte, for the bytes that have one.
+    bytes: Vec<Option<u16>>,
+    /// Whether every number character is a word of its own, as the
+    /// `Digits` pre-tokenizer with `individual_digits` makes it.
+    digits: bool,
+    /// The added tokens, such as `<|endoftext|>`, as text and id. Their
+    /// text in a string becomes the token.
+    added: Vec<(String, u16)>,
 }
 
 impl Tokenizer {
+    /// Reads llm.c's `gpt2_tokenizer.bin` or a Hugging Face
+    /// `tokenizer.json`, which starts with `{`.
     pub fn read(path: &Path) -> Result<Tokenizer, String> {
         let err = |e: String| format!("{}: {e}", path.display());
         let bytes = std::fs::read(path).map_err(|e| err(crate::io_message(&e)))?;
-        Tokenizer::parse(&bytes).map_err(err)
+        let json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
+        match json {
+            true => Tokenizer::parse_json(&bytes),
+            false => Tokenizer::parse(&bytes),
+        }
+        .map_err(err)
     }
 
     /// Parses the format of `write_tokenizer` in llm.c's `train_gpt2.py`: a
@@ -67,6 +97,191 @@ impl Tokenizer {
         Ok(Tokenizer {
             tokens,
             eot: eot as u16,
+            bpe: None,
+        })
+    }
+
+    /// Parses a Hugging Face `tokenizer.json` with a byte-level BPE model,
+    /// the kind GPT-2 and SmolLM2 have: no normalizer, a `ByteLevel`
+    /// pre-tokenizer that splits words by GPT-2's pattern, maybe after a
+    /// `Digits` pre-tokenizer that makes every digit a word, and a `BPE`
+    /// model with its vocabulary and merges. Anything else is an error.
+    ///
+    /// A token of the vocabulary is written with one character for each
+    /// byte: the byte's own character if it prints, or else a character
+    /// from U+0100 on. An added token is its text. The end-of-text token
+    /// is the added token `<|endoftext|>`. The post-processor, which may
+    /// put tokens around a text, is not applied.
+    pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
+        let unsupported = |what: &str| {
+            format!("{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's")
+        };
+        let root = Json::parse(text)?;
+        let kind = |v: &Json| v.get("type").and_then(Json::as_str).map(str::to_string);
+        let is = |v: &Json, name: &str, want: bool| match v.get(name) {
+            Some(Json::Bool(b)) => *b == want,
+            None => true,
+            Some(_) => false,
+        };
+        if root.get("normalizer").is_some() {
+            return Err(unsupported("the tokenizer has a normalizer"));
+        }
+        let pre = root.get("pre_tokenizer");
+        let steps: Vec<&Json> = match pre {
+            Some(p) if kind(p).as_deref() == Some("Sequence") => match p.get("pretokenizers") {
+                Some(Json::Arr(steps)) => steps.iter().collect(),
+                _ => return Err("bad tokenizer.json: `pretokenizers` is not an array".into()),
+            },
+            Some(p) => vec![p],
+            None => Vec::new(),
+        };
+        let byte_level = |p: &Json| {
+            kind(p).as_deref() == Some("ByteLevel")
+                && is(p, "add_prefix_space", false)
+                && is(p, "use_regex", true)
+        };
+        let digit = |p: &Json| {
+            kind(p).as_deref() == Some("Digits")
+                && p.get("individual_digits") == Some(&Json::Bool(true))
+        };
+        let digits = match steps[..] {
+            [p] if byte_level(p) => false,
+            [d, p] if digit(d) && byte_level(p) => true,
+            _ => {
+                return Err(unsupported(
+                    "the pre-tokenizer is not `ByteLevel` without a prefix space, \
+                     alone or after `Digits` with `individual_digits`",
+                ));
+            }
+        };
+        let model = root.get("model").ok_or("bad tokenizer.json: no `model`")?;
+        // Older files give the model no type, and one with merges is BPE.
+        let bpe = match kind(model) {
+            Some(k) => k == "BPE",
+            None => model.get("merges").is_some(),
+        };
+        if !bpe {
+            return Err(unsupported("the model is not `BPE`"));
+        }
+        for part in ["continuing_subword_prefix", "end_of_word_suffix", "dropout"] {
+            if model.get(part).is_some_and(|v| v.as_str() != Some("")) {
+                return Err(unsupported(&format!("the model has `{part}`")));
+            }
+        }
+        for flag in ["byte_fallback", "ignore_merges"] {
+            if !is(model, flag, false) {
+                return Err(unsupported(&format!("the model has `{flag}`")));
+            }
+        }
+        let Some(Json::Obj(vocab)) = model.get("vocab") else {
+            return Err("bad tokenizer.json: the model has no `vocab` object".into());
+        };
+
+        // The text and id of every token: the vocabulary, then the added
+        // tokens, which may repeat entries of the vocabulary.
+        let mut added = Vec::new();
+        if let Some(Json::Arr(list)) = root.get("added_tokens") {
+            for a in list {
+                let (Some(text), Some(id)) = (
+                    a.get("content").and_then(Json::as_str),
+                    a.get("id").and_then(Json::as_u64),
+                ) else {
+                    return Err(
+                        "bad tokenizer.json: an added token has no `content` or `id`".into(),
+                    );
+                };
+                if text.is_empty()
+                    || ["single_word", "lstrip", "rstrip"]
+                        .iter()
+                        .any(|f| !is(a, f, false))
+                {
+                    return Err(unsupported(&format!(
+                        "the added token {text:?} is empty or has `single_word`, `lstrip` or `rstrip`"
+                    )));
+                }
+                added.push((text.to_string(), id));
+            }
+        }
+        let n = vocab
+            .len()
+            .max(added.iter().map(|a| a.1 as usize + 1).max().unwrap_or(0));
+        if n > 1 << 16 {
+            return Err(format!("{n} tokens, frugl supports at most 65536"));
+        }
+        let unmap = byte_chars();
+        let mut tokens: Vec<Option<Vec<u8>>> = vec![None; n];
+        let mut ids = HashMap::with_capacity(vocab.len());
+        for (text, id) in vocab {
+            let id = id.as_u64().filter(|&id| id < n as u64);
+            let id = id.ok_or_else(|| {
+                format!("bad tokenizer.json: the id of token {text:?} is not below {n}")
+            })? as usize;
+            if added.iter().any(|a| a.1 == id as u64) {
+                continue;
+            }
+            let bytes: Option<Vec<u8>> = text.chars().map(|c| unmap.get(&c).copied()).collect();
+            let bytes = bytes.filter(|b| !b.is_empty()).ok_or_else(|| {
+                unsupported(&format!(
+                    "token {text:?} is not written as byte-level characters"
+                ))
+            })?;
+            if tokens[id].replace(bytes).is_some() {
+                return Err(format!("bad tokenizer.json: two tokens have the id {id}"));
+            }
+            ids.insert(text.as_str(), id as u16);
+        }
+        for (text, id) in &added {
+            tokens[*id as usize] = Some(text.clone().into_bytes());
+        }
+        let tokens: Vec<Vec<u8>> = match tokens.iter().position(Option::is_none) {
+            Some(i) => return Err(format!("bad tokenizer.json: no token has the id {i}")),
+            None => tokens.into_iter().flatten().collect(),
+        };
+        let eot = added.iter().find(|a| a.0 == "<|endoftext|>");
+        let eot = eot
+            .ok_or_else(|| unsupported("no added token `<|endoftext|>`"))?
+            .1 as u16;
+
+        let Some(Json::Arr(list)) = model.get("merges") else {
+            return Err("bad tokenizer.json: the model has no `merges` array".into());
+        };
+        let mut merges = HashMap::with_capacity(list.len());
+        for (rank, m) in list.iter().enumerate() {
+            // A merge is `"a b"` or `["a", "b"]`.
+            let pair = match m {
+                Json::Str(s) => s.split_once(' '),
+                Json::Arr(p) => match &p[..] {
+                    [Json::Str(a), Json::Str(b)] => Some((a.as_str(), b.as_str())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let found = pair.and_then(|(a, b)| {
+                let joined = format!("{a}{b}");
+                Some(((*ids.get(a)?, *ids.get(b)?), *ids.get(joined.as_str())?))
+            });
+            let (pair, id) = found.ok_or_else(|| {
+                format!("bad tokenizer.json: merge {rank} is not two tokens that join to a token")
+            })?;
+            merges.entry(pair).or_insert((rank as u32, id));
+        }
+        let mut bytes = vec![None; 256];
+        for (c, b) in &unmap {
+            bytes[*b as usize] = ids.get(&*c.encode_utf8(&mut [0; 4])).copied();
+        }
+        // The longest added token that starts at a position is the match.
+        let mut added: Vec<(String, u16)> =
+            added.into_iter().map(|(t, id)| (t, id as u16)).collect();
+        added.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+        Ok(Tokenizer {
+            tokens,
+            eot,
+            bpe: Some(Bpe {
+                merges,
+                bytes,
+                digits,
+                added,
+            }),
         })
     }
 
@@ -92,68 +307,162 @@ impl Tokenizer {
 
     /// An encoder that turns text into the tokens of this vocabulary.
     pub fn encoder(&self) -> Encoder<'_> {
-        let mut ids = HashMap::with_capacity(self.tokens.len());
-        for (i, t) in self.tokens.iter().enumerate() {
-            if i != self.eot as usize {
-                ids.entry(t.as_slice()).or_insert(i as u16);
+        let mut ids = HashMap::new();
+        if self.bpe.is_none() {
+            ids.reserve(self.tokens.len());
+            for (i, t) in self.tokens.iter().enumerate() {
+                if i != self.eot as usize {
+                    ids.entry(t.as_slice()).or_insert(i as u16);
+                }
             }
         }
         Encoder { tokens: self, ids }
     }
 }
 
-/// GPT-2's byte-pair encoding over the tokens of a `Tokenizer`.
+/// The byte of each character that a byte-level vocabulary writes a byte
+/// as, the inverse of `bytes_to_unicode` in OpenAI's `encoder.py`: a byte
+/// that prints in Latin-1 is its own character, and the others are the
+/// characters from U+0100 on, in byte order.
+fn byte_chars() -> HashMap<char, u8> {
+    let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
+    let mut next = 0x100;
+    (0..=255u8)
+        .map(|b| {
+            let c = if prints(b) {
+                b as u32
+            } else {
+                next += 1;
+                next - 1
+            };
+            (char::from_u32(c).unwrap(), b)
+        })
+        .collect()
+}
+
+/// Byte-pair encoding over the tokens of a `Tokenizer`.
 pub struct Encoder<'a> {
     tokens: &'a Tokenizer,
-    /// The id of each token's bytes, without the end-of-text token.
+    /// For llm.c's tokenizer file, the id of each token's bytes, without
+    /// the end-of-text token.
     ids: HashMap<&'a [u8], u16>,
 }
 
 impl Encoder<'_> {
-    /// The tokens of `text` in GPT-2's byte-pair encoding, the same ones
-    /// tiktoken's `gpt2` encoding gives. The end-of-text token is never
-    /// among them: its text encodes as ordinary characters.
+    /// The tokens of `text` in the tokenizer's byte-pair encoding.
     ///
     /// The text is split into words by GPT-2's pattern, and each word
-    /// starts as one token per byte. Then the two neighbors whose joined
-    /// bytes are the token with the lowest id become that token, until no
-    /// two neighbors form a token. GPT-2's ids are in merge order: after
-    /// the 256 single bytes, token `256 + i` is the result of merge `i` of
-    /// its `vocab.bpe`. So the lowest id is the earliest merge.
+    /// starts as one token per byte. Then pairs of neighbors merge into
+    /// one token, the earliest merge of the vocabulary first and the
+    /// leftmost pair first, until no two neighbors merge.
+    ///
+    /// For llm.c's tokenizer file the tokens are the ones tiktoken's
+    /// `gpt2` encoding gives. The file lists no merges, but GPT-2's ids
+    /// are in merge order: after the 256 single bytes, token `256 + i` is
+    /// the result of merge `i` of its `vocab.bpe`. So the pair whose
+    /// joined bytes are the token with the lowest id is the earliest
+    /// merge. The end-of-text token is never among the tokens: its text
+    /// encodes as ordinary characters.
+    ///
+    /// For a `tokenizer.json` the tokens are the ones Hugging Face's
+    /// tokenizer gives without its post-processor. The text of an added
+    /// token, such as `<|endoftext|>`, becomes that token, and the text
+    /// between added tokens is split into words on its own.
     ///
     /// Fails with the first character that has a byte without a token.
     pub fn encode(&self, text: &str) -> Result<Vec<u16>, char> {
-        let tokens = &self.tokens.tokens;
+        let Some(bpe) = &self.tokens.bpe else {
+            let mut out = Vec::new();
+            self.encode_plain(text, &mut out)?;
+            return Ok(out);
+        };
         let mut out = Vec::new();
-        let mut joined = Vec::new();
         let mut rest = text;
         while !rest.is_empty() {
-            let (word, r) = rest.split_at(word_len(rest));
-            rest = r;
-            let start = out.len();
-            for (i, b) in word.bytes().enumerate() {
-                let Some(&id) = self.ids.get([b].as_slice()) else {
-                    let at = (0..=i).rfind(|&i| word.is_char_boundary(i)).unwrap();
-                    return Err(word[at..].chars().next().unwrap());
-                };
-                out.push(id);
-            }
-            loop {
-                // The leftmost pair with the lowest id.
-                let best = (start..out.len() - 1)
-                    .filter_map(|i| {
-                        joined.clear();
-                        joined.extend_from_slice(&tokens[out[i] as usize]);
-                        joined.extend_from_slice(&tokens[out[i + 1] as usize]);
-                        Some((*self.ids.get(joined.as_slice())?, i))
-                    })
-                    .min();
-                let Some((id, i)) = best else { break };
-                out[i] = id;
-                out.remove(i + 1);
+            // The first added token in the rest of the text.
+            let found = rest.char_indices().find_map(|(i, _)| {
+                let a = bpe.added.iter().find(|a| rest[i..].starts_with(&a.0))?;
+                Some((i, a))
+            });
+            let plain = found.map_or(rest.len(), |f| f.0);
+            self.encode_plain(&rest[..plain], &mut out)?;
+            rest = &rest[plain..];
+            if let Some((_, (text, id))) = found {
+                out.push(*id);
+                rest = &rest[text.len()..];
             }
         }
         Ok(out)
+    }
+
+    /// Appends the tokens of `text`, in which no added token is looked for.
+    fn encode_plain(&self, text: &str, out: &mut Vec<u16>) -> Result<(), char> {
+        let digits = self.tokens.bpe.as_ref().is_some_and(|b| b.digits);
+        let mut rest = text;
+        while !rest.is_empty() {
+            // With `digits`, a number character is a piece of its own, and
+            // the words of a piece end where the piece ends.
+            let piece = match digits {
+                true => {
+                    let first = rest.chars().next().unwrap();
+                    match first.is_numeric() {
+                        true => first.len_utf8(),
+                        false => rest.find(char::is_numeric).unwrap_or(rest.len()),
+                    }
+                }
+                false => rest.len(),
+            };
+            let (mut piece, r) = rest.split_at(piece);
+            rest = r;
+            while !piece.is_empty() {
+                let (word, r) = piece.split_at(word_len(piece));
+                piece = r;
+                self.encode_word(word, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends the tokens of one word.
+    fn encode_word(&self, word: &str, out: &mut Vec<u16>) -> Result<(), char> {
+        let tokens = &self.tokens.tokens;
+        let bpe = self.tokens.bpe.as_ref();
+        let start = out.len();
+        for (i, b) in word.bytes().enumerate() {
+            let id = match bpe {
+                Some(bpe) => bpe.bytes[b as usize],
+                None => self.ids.get([b].as_slice()).copied(),
+            };
+            let Some(id) = id else {
+                let at = (0..=i).rfind(|&i| word.is_char_boundary(i)).unwrap();
+                return Err(word[at..].chars().next().unwrap());
+            };
+            out.push(id);
+        }
+        let mut joined = Vec::new();
+        loop {
+            // The leftmost pair with the earliest merge. Without a merge
+            // list, the id of the merged token is its rank.
+            let best = (start..out.len() - 1)
+                .filter_map(|i| match bpe {
+                    Some(bpe) => {
+                        let (rank, id) = *bpe.merges.get(&(out[i], out[i + 1]))?;
+                        Some((rank, i, id))
+                    }
+                    None => {
+                        joined.clear();
+                        joined.extend_from_slice(&tokens[out[i] as usize]);
+                        joined.extend_from_slice(&tokens[out[i + 1] as usize]);
+                        let id = *self.ids.get(joined.as_slice())?;
+                        Some((id as u32, i, id))
+                    }
+                })
+                .min();
+            let Some((_, i, id)) = best else { break };
+            out[i] = id;
+            out.remove(i + 1);
+        }
+        Ok(())
     }
 }
 
@@ -435,5 +744,186 @@ mod tests {
             let e = error(bytes);
             assert!(e.contains(want), "{e}");
         }
+    }
+
+    /// A `tokenizer.json` over the bytes of `ab c12\n`, with the
+    /// pre-tokenizer `pre`. Its merges are not in the order of the ids:
+    /// `bc` merges before `ab`.
+    fn json(pre: &str) -> String {
+        let digits = r#"{"type": "Digits", "individual_digits": true}"#;
+        let bytes = r#"{"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": true}"#;
+        let pre = match pre {
+            "bytes" => bytes.to_string(),
+            "digits" => format!(r#"{{"type": "Sequence", "pretokenizers": [{digits}, {bytes}]}}"#),
+            other => other.to_string(),
+        };
+        format!(
+            r#"{{
+  "version": "1.0",
+  "added_tokens": [{{"id": 0, "content": "<|endoftext|>", "single_word": false, "lstrip": false,
+                    "rstrip": false, "normalized": false, "special": true}}],
+  "normalizer": null,
+  "pre_tokenizer": {pre},
+  "post_processor": null,
+  "decoder": {{"type": "ByteLevel"}},
+  "model": {{
+    "type": "BPE", "dropout": null, "unk_token": null, "continuing_subword_prefix": null,
+    "end_of_word_suffix": null, "fuse_unk": false, "byte_fallback": false, "ignore_merges": false,
+    "vocab": {{"<|endoftext|>": 0, "a": 1, "b": 2, "c": 3, "\u0120": 4, "1": 5, "2": 6, "ab": 7,
+              "bc": 8, "\u0120a": 9, "abc": 10, "12": 11, "\u010a": 12}},
+    "merges": ["b c", "a b", "\u0120 a", ["a", "bc"], "1 2"]
+  }}
+}}"#
+        )
+    }
+
+    #[test]
+    fn a_tokenizer_json_encodes_by_its_merges() {
+        let tk = Tokenizer::parse_json(json("bytes").as_bytes()).unwrap();
+        assert_eq!((tk.len(), tk.eot), (13, 0));
+        assert_eq!(tk.tokens[9], b" a");
+        assert_eq!(tk.tokens[12], b"\n");
+        let enc = tk.encoder();
+        // `bc` is the earlier merge, though `ab` has the lower id.
+        assert_eq!(enc.encode("abc"), Ok(vec![10]));
+        assert_eq!(enc.encode("ab cb a\n"), Ok(vec![7, 4, 3, 2, 9, 12]));
+        assert_eq!(enc.encode("12 a1"), Ok(vec![11, 9, 5]));
+        // The text of an added token is that token, and splits the words.
+        assert_eq!(enc.encode("ab<|endoftext|>ab"), Ok(vec![7, 0, 7]));
+        assert_eq!(enc.encode("<|endoftext|><|endoftext|>"), Ok(vec![0, 0]));
+        assert_eq!(enc.encode("ab<|endoftext"), Err('<'));
+        assert_eq!(enc.encode("a\u{e9}"), Err('\u{e9}'));
+        assert_eq!(tk.decode(&[9, 0, 10, 12]), " a<|endoftext|>abc\n");
+    }
+
+    /// GPT-2's own file is older: its model has no type, its suffixes are
+    /// empty strings and its pre-tokenizer does not say `use_regex`.
+    #[test]
+    fn an_older_tokenizer_json_reads_the_same() {
+        let new = json("bytes");
+        let mut old = new.clone();
+        for (from, to) in [
+            (r#""type": "BPE", "#, ""),
+            (
+                r#""end_of_word_suffix": null"#,
+                r#""end_of_word_suffix": """#,
+            ),
+            (r#", "use_regex": true"#, ""),
+            (
+                r#""post_processor": null"#,
+                r#""post_processor": {"type": "ByteLevel"}"#,
+            ),
+        ] {
+            assert!(old.contains(from), "{from}");
+            old = old.replacen(from, to, 1);
+        }
+        assert_eq!(
+            Tokenizer::parse_json(old.as_bytes()),
+            Tokenizer::parse_json(new.as_bytes())
+        );
+    }
+
+    #[test]
+    fn the_digits_pre_tokenizer_makes_each_digit_a_word() {
+        let tk = Tokenizer::parse_json(json("digits").as_bytes()).unwrap();
+        let enc = tk.encoder();
+        assert_eq!(enc.encode("12"), Ok(vec![5, 6]));
+        // The space before a digit is a word of its own.
+        assert_eq!(enc.encode("ab 1 a2"), Ok(vec![7, 4, 5, 9, 6]));
+    }
+
+    #[test]
+    fn other_tokenizer_json_files_are_rejected() {
+        let good = json("bytes");
+        let cases = [
+            (
+                r#""normalizer": null"#,
+                r#""normalizer": {"type": "NFC"}"#,
+                "the tokenizer has a normalizer",
+            ),
+            (
+                r#""add_prefix_space": false"#,
+                r#""add_prefix_space": true"#,
+                "the pre-tokenizer is not `ByteLevel`",
+            ),
+            (
+                r#""use_regex": true"#,
+                r#""use_regex": false"#,
+                "the pre-tokenizer is not `ByteLevel`",
+            ),
+            (
+                r#""type": "BPE""#,
+                r#""type": "WordPiece""#,
+                "the model is not `BPE`",
+            ),
+            (
+                r#""end_of_word_suffix": null"#,
+                r#""end_of_word_suffix": "</w>""#,
+                "the model has `end_of_word_suffix`",
+            ),
+            (
+                r#""byte_fallback": false"#,
+                r#""byte_fallback": true"#,
+                "the model has `byte_fallback`",
+            ),
+            (
+                r#""content": "<|endoftext|>""#,
+                r#""content": "<s>""#,
+                "no added token `<|endoftext|>`",
+            ),
+            (
+                r#""lstrip": false"#,
+                r#""lstrip": true"#,
+                "the added token \"<|endoftext|>\" is empty or has",
+            ),
+            (
+                r#""a": 1"#,
+                r#""\u2603": 1"#,
+                "token \"\u{2603}\" is not written as byte-level characters",
+            ),
+            (
+                r#""a": 1"#,
+                r#""a": 13"#,
+                "the id of token \"a\" is not below 13",
+            ),
+            (r#""a": 1"#, r#""a": 2"#, "two tokens have the id 2"),
+            (
+                r#""1 2"]"#,
+                r#""1 c"]"#,
+                "merge 4 is not two tokens that join to a token",
+            ),
+            (r#""version""#, r#"version"#, "bad JSON at byte"),
+        ];
+        for (from, to, want) in cases {
+            assert!(good.contains(from), "{from}");
+            let e = Tokenizer::parse_json(good.replacen(from, to, 1).as_bytes()).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+        let joined = json(
+            r#"{"type": "Sequence", "pretokenizers": [{"type": "Digits", "individual_digits": false}, {"type": "ByteLevel"}]}"#,
+        );
+        let e = Tokenizer::parse_json(joined.as_bytes()).unwrap_err();
+        assert!(e.contains("the pre-tokenizer is not `ByteLevel`"), "{e}");
+    }
+
+    #[test]
+    fn bytes_are_written_as_gpt2_writes_them() {
+        let chars = byte_chars();
+        assert_eq!(chars.len(), 256);
+        assert_eq!(
+            [
+                chars[&'A'],
+                chars[&'\u{120}'],
+                chars[&'\u{10a}'],
+                chars[&'\u{e9}'],
+                chars[&'\u{100}']
+            ],
+            [b'A', b' ', b'\n', 0xe9, 0]
+        );
+        // 0x7f to 0xa0 and 0xad do not print, and come after the 33 below '!'.
+        assert_eq!(
+            [chars[&'\u{121}'], chars[&'\u{142}'], chars[&'\u{143}']],
+            [0x7f, 0xa0, 0xad]
+        );
     }
 }

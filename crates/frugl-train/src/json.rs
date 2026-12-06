@@ -1,5 +1,5 @@
-//! The little JSON that safetensors headers need: a parser for any JSON
-//! text, and string quoting for writing one.
+//! The little JSON that safetensors headers and `tokenizer.json` files
+//! need: a parser for any JSON text, and string quoting for writing one.
 
 /// A JSON value. Numbers keep their text, so that integers of any size
 /// read exactly.
@@ -28,6 +28,23 @@ impl Json {
             return Err(p.err("text after the JSON value"));
         }
         Ok(v)
+    }
+
+    /// Member `name` of an object. `None` for a missing member and for
+    /// `null`, which JSON writers use for a member that is not set.
+    pub(crate) fn get(&self, name: &str) -> Option<&Json> {
+        let Json::Obj(members) = self else {
+            return None;
+        };
+        let v = members.iter().find(|m| m.0 == name).map(|m| &m.1);
+        v.filter(|v| **v != Json::Null)
+    }
+
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
     }
 
     /// The value as a whole number that fits in a `u64`.
@@ -98,13 +115,15 @@ impl Parser<'_> {
             Some(b'{') => {
                 self.at += 1;
                 let mut members: Vec<(String, Json)> = Vec::new();
+                // A vocabulary has tens of thousands of members.
+                let mut names = std::collections::HashSet::new();
                 if self.eat(b'}') {
                     return Ok(Json::Obj(members));
                 }
                 loop {
                     self.space();
                     let name = self.string()?;
-                    if members.iter().any(|m| m.0 == name) {
+                    if !names.insert(name.clone()) {
                         return Err(self.err(&format!("the name {} is given twice", quote(&name))));
                     }
                     if !self.eat(b':') {
