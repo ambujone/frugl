@@ -5,7 +5,7 @@
 frugl is a small language and a compiler for training LLMs. You write
 the model, the loss and the optimizer in about 75 lines. The compiler
 derives the backward pass, plans every buffer of the training step ahead of
-time and emits plain C, or Metal on Apple silicon.
+time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
 
 You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
@@ -179,9 +179,14 @@ checkpoints and the data formats.
 - Speed has only been measured on Apple silicon. On Linux install
   OpenBLAS (`libopenblas-dev`): without it frugl uses its own GEMM, which
   is about 10x slower than Accelerate at GPT-2 size.
-- A GPU framework is much faster for big models. The Metal backend
-  (`--backend metal`, macOS only) runs every example but is not fast yet:
-  on the tiny model it is slower than the C backend.
+- The GPU backends are new. The Metal backend (`--backend metal`, macOS
+  only) runs every example but is not fast yet: on the tiny model it is
+  slower than the C backend. The CUDA backend (`--backend cuda`, needs
+  `nvcc` and an NVIDIA GPU) has only been measured on one Tesla T4, where
+  a GPT-2 124M step at batch 4x64 took 81 ms against 1,932 ms for
+  the C backend on that machine's 4 CPUs (see
+  [the guide](docs/guide.md#cuda)). It has not been compared with a GPU
+  framework.
 
 ## TinyStories
 
@@ -274,7 +279,7 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 model from source to the generated C, and
 [docs/architecture.md](docs/architecture.md) says what each crate does.
 Next on the roadmap: a fast Metal backend, then fine-tuning Llama-family
-models from Hugging Face weights, then a CUDA backend.
+models from Hugging Face weights.
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
