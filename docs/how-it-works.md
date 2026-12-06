@@ -364,3 +364,25 @@ strides and GEMM batch folding), [kir.rs](../crates/frugl-sched/src/kir.rs)
 [expr.rs](../crates/frugl-codegen-c/src/expr.rs) (the C text).
 `frugl train` runs the same path by default: it compiles the C with `cc`
 and loads it as a shared library ([native.rs](../crates/frugl-train/src/native.rs)).
+
+## The Graph IR in brief
+
+A graph declares parameters, optimizer state, batch inputs and runtime
+scalars, then lists nodes in topological order:
+
+```
+param w: f32[4,3] = normal(0.02)
+input x: f32[2,3]
+%x = input(x) : f32[2,3]
+%w = param(w) : f32[4,3]
+%y = matmul(%x, %w, tb) : f32[2,4] loc("fwd/fc1")
+output y = %y
+```
+
+The ops are leaves (`param`, `state`, `input`, `scalar`, `const`, `iota`), 10
+unary and 13 binary elementwise ops, `where`, `cast`, the views `reshape`,
+`permute`, `broadcast`, `slice` and `pad`, `reduce_sum` and `reduce_max`,
+batched `matmul` with transpose flags, `gather` and `scatter_add`, and the
+fused `softmax`, `causal_mask` and `softmax_xent` with their backward ops.
+Elementwise ops never broadcast implicitly and there is no dtype promotion.
+The exact rules are documented on `Op` in [graph.rs](../crates/frugl-ir/src/graph.rs).

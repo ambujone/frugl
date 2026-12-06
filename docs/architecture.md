@@ -1,0 +1,112 @@
+# What is in frugl
+
+This page lists what each crate does, how the results are checked and the
+order in which frugl was built. [How frugl compiles a training step](how-it-works.md)
+follows one program through the stages.
+
+## Status
+
+Pre-alpha. The language front end, the intermediate representation, a
+reference interpreter, reverse-mode autodiff, a C backend and a memory
+planner exist today. The C backend fuses single-use elementwise ops into the
+op that reads them and updates params and optimizer state in place. The
+planner reuses memory, recomputes activations and, where a program allows
+it, stores activations in bf16 or f16 and optimizer state in int8 to fit
+a budget. `frugl train` runs the generated C by default, the interpreter
+with `--backend interp` and, on Apple silicon, the GPU with
+`--backend metal`. Metal runs every example but is not fast yet.
+
+## The crates
+
+- `frugl-ir`: the Graph IR (static-shape tensor ops in SSA form, where each
+  value is assigned once, with documented semantics for every op), a
+  validator for its invariants and the `.fgir` text format, which prints
+  and parses back to an identical graph.
+- `frugl-interp`: an interpreter that runs any valid graph in f32 or f64, and
+  a central-difference gradient checker.
+- `frugl-front`: the front end for `.frugl` programs. It checks names,
+  shapes and dtypes, and lowers a program's loss to a forward graph by
+  monomorphising (making a copy of each generic function for the shapes it
+  is called with) and inlining every call and unrolling static loops.
+  `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW,
+  `examples/tiny/tiny.frugl` the same model at toy size and
+  `examples/tinystories/llama.frugl` a small Llama.
+- `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules, the
+  vector-Jacobian product that is each op's backward step, for every
+  forward op, each checked against central differences), param split for
+  stacked per-layer params and step assembly. A program's own optimizer
+  step is copied for every param. `.fgir` graphs, which have no optimizer,
+  use the built-in SGD or AdamW.
+- `frugl-train`: the training loop, in the interpreter or through the
+  generated C step loaded as a shared library. It reads a train
+  block's `.txt` data as one token per character and its `.bin` data as
+  GPT-2 tokens in llm.c's format, draws random windows from a seed and
+  evaluates on the source the `eval` clause names. It starts from the
+  params of a `model ... from` file, a frugl checkpoint or an llm.c GPT-2
+  model file. It saves and resumes checkpoints, and generates text with a
+  temperature and a seed in either backend: from a prompt for models
+  trained on text, and with llm.c's tokenizer file for models trained on
+  GPT-2 tokens.
+- `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
+  views into strides instead of copies and a C99 emitter. The generated step
+  runs in one caller-supplied arena (a single block of memory that holds
+  every buffer) and uses Accelerate's `cblas_sgemm` on macOS or a portable
+  GEMM (general matrix multiply) elsewhere. The portable GEMM splits large
+  products over the thread pool by tiles of the output, so its results do
+  not depend on the thread count. With it the C backend matches the
+  interpreter bit for bit on every test graph.
+- `frugl-codegen-gpu`: the Metal backend for Apple silicon. It runs the
+  kernels the GPU supports with Metal and the others with the C backend,
+  on the same arena, so a model has the C backend's API and layout.
+- `frugl-plan`: a memory planner for the generated step. It packs buffers
+  that are never live at the same time into the same memory, runs each
+  optimizer update as soon as its gradient is complete and lets elementwise
+  kernels write over inputs that die in them. A verifier checks every
+  layout. Under a budget it also recomputes activations and, where the
+  program allows it, stores activations in bf16 or f16 and optimizer state
+  in int8. Tests check that each of these gives the same bits in the
+  interpreter and in C, that recomputation does not change results and
+  that lower precision ends close to the f32 losses. See
+  [memory-planning.md](memory-planning.md).
+- `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
+  `.fgir`, checks, prints and runs `.fgir` files, derives a training step
+  from a forward graph with `frugl grad`, plans its memory with
+  `frugl plan`, compiles a step to C with `frugl build`, trains a program
+  with `frugl train` and generates text from a checkpoint with
+  `frugl sample`. `frugl help` lists the commands and options.
+- `frugl-web`: the interpreter compiled to WebAssembly for the
+  [browser demo](https://ambujone.github.io/frugl/) in `docs/`.
+  `scripts/build-web.sh` rebuilds it.
+
+## How it is checked
+
+- Each op's backward rule is checked against central differences.
+- The generated C matches the interpreter bit for bit on every test graph,
+  with the portable GEMM. Functions such as `expf` come from the system's C
+  library, so the bits can differ between machines.
+- Plans that reuse memory or recompute activations give the same bits as a
+  plan with no reuse.
+- Loaded with the GPT-2 124M weights, frugl matches llm.c's reference
+  check (see [Checked against llm.c](llmc-check.md)).
+- CI runs the tests on macOS and Linux. On macOS that includes the Metal
+  tests: the tiny model and the 3.2M-param GPT train on the GPU with losses
+  close to the interpreter's and the C step's.
+
+## Built so far
+
+The roadmap items that are done, in order:
+
+1. Baseline: time llm.c's `train_gpt2` (GPT-2 124M, CPU) on an Apple M4.
+   This is the speed reference for the generated C (see
+   [Checked against llm.c](llmc-check.md)).
+2. Kernel IR: fused loop nests and GEMM calls over flat buffers.
+3. Front end for the `.frugl` language, producing Graph IR.
+4. Reverse-mode autodiff on Graph IR, checked with the gradient checker.
+5. Fusion and a first C backend, checked against llm.c's GPT-2 reference
+   numbers.
+6. The memory planner: liveness, buffer packing, in-place updates,
+   recomputation and lower-precision storage under a byte budget.
+7. A Metal GPU backend for Apple silicon that runs every example,
+   GPT-2 124M included.
+
+The [README](../README.md#docs-and-roadmap) lists what is next.
