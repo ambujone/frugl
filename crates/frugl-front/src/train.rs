@@ -6,6 +6,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::lower::{Ctx, Lowerer, Val};
 use crate::num::Num;
 use frugl_ir::{DType, Graph, Init, Op, Persistent, Phase, TensorType};
+use std::collections::HashMap;
 
 /// The result of compiling a program.
 #[derive(Clone, Debug, Default)]
@@ -341,20 +342,32 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     })
 }
 
-/// Reads a memory size such as `1.5GiB`, `64 MiB` or `2GB`: a positive
-/// number and a unit, with or without a space between them. The `budget`
-/// clause reads the same units, with the number as an expression.
+/// Reads a memory size such as `1.5GiB`, `64 MiB` or `2GB` exactly as a
+/// `budget` clause does: a positive number, which may be an expression,
+/// and a unit, with or without a space between them.
 pub fn parse_size(text: &str) -> Result<u64, String> {
-    let text = text.trim();
-    let split = text
-        .find(|c: char| c.is_ascii_alphabetic())
-        .ok_or_else(|| format!("a size needs a unit, such as {text}GiB"))?;
-    let scale = size_unit(&text[split..])?;
-    let v = text[..split]
-        .trim_end()
-        .parse::<f64>()
-        .map_err(|_| format!("`{}` is not a number", text[..split].trim_end()))?;
-    size_bytes(v, scale)
+    let (n, unit) = crate::parse::size(text).map_err(|d| d.message)?;
+    let cx = Ctx {
+        src: text,
+        consts: HashMap::new(),
+        fns: HashMap::new(),
+        models: Vec::new(),
+        opts: HashMap::new(),
+    };
+    let v = Lowerer::new(&cx, "const", Phase::Forward)
+        .num(&n)
+        .map_err(|d| d.message)?
+        .to_f64();
+    let Some(unit) = unit else {
+        if v == 0.0 {
+            return Err("the budget must be positive".into());
+        }
+        return Err(format!(
+            "a size needs a unit, such as {}GiB",
+            n.span.text(text)
+        ));
+    };
+    size_bytes(v, size_unit(&unit.name)?)
 }
 
 /// `v` units of `scale` bytes, rounded to whole bytes.
@@ -383,9 +396,9 @@ pub(crate) fn size_unit(unit: &str) -> Result<u64, String> {
                 "unit `{unit}` is ambiguous, use {u}iB (binary) or {u}B (SI)"
             ));
         }
-        u => {
+        _ => {
             return Err(format!(
-                "unknown unit `{u}`, use B, KB, MB, GB, KiB, MiB or GiB"
+                "unknown unit `{unit}`, use B, KB, MB, GB, KiB, MiB or GiB"
             ));
         }
     })

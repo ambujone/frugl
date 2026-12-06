@@ -28,6 +28,20 @@ pub const RESERVED: [&str; 13] = [
     "as",
 ];
 
+/// Parses a memory size on its own, such as a `--budget` value, the same
+/// way as in a `budget` clause.
+pub(crate) fn size(src: &str) -> Result<(Expr, Option<Ident>), Diagnostic> {
+    let mut p = Parser {
+        toks: lex(src)?,
+        pos: 0,
+    };
+    let size = p.size()?;
+    if p.peek() != &Tok::Eof {
+        return p.error("the end of the size");
+    }
+    Ok(size)
+}
+
 pub fn parse(src: &str) -> Result<Program, Diagnostic> {
     let mut p = Parser {
         toks: lex(src)?,
@@ -335,8 +349,11 @@ impl Parser {
                     if self.eat_kw("none") {
                         ClauseKind::Budget(None)
                     } else {
-                        let n = self.additive()?;
-                        ClauseKind::Budget(Some((n, self.ident()?)))
+                        let (n, unit) = self.size()?;
+                        let Some(unit) = unit else {
+                            return self.error("a unit, as in `budget 64 MiB;`");
+                        };
+                        ClauseKind::Budget(Some((n, unit)))
                     }
                 }
                 "allow" => {
@@ -369,6 +386,16 @@ impl Parser {
             });
         }
         Ok(TrainDecl { name, clauses })
+    }
+
+    /// A memory size: a number expression and, if one follows, its unit.
+    fn size(&mut self) -> Result<(Expr, Option<Ident>), Diagnostic> {
+        let n = self.additive()?;
+        let unit = match self.peek() {
+            Tok::Ident(_) => Some(self.ident()?),
+            _ => None,
+        };
+        Ok((n, unit))
     }
 
     fn string(&mut self) -> Result<String, Diagnostic> {
