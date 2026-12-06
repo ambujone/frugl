@@ -71,7 +71,8 @@ step  loss
 
 A program is a list of items: `const`, `model`, `fn`, `optimizer` and
 `train`. Items may come in any order, except that a constant must be
-defined above the constants that use it. All items share one namespace.
+defined above the constants that use it. All items share one namespace,
+except the `train` block, whose name may repeat another item's.
 
 ## Lexical rules
 

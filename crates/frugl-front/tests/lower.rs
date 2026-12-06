@@ -659,3 +659,9 @@ fn f(m: M) -> f32[4] { return rows(4, m.w); }
 ";
     compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
 }
+
+#[test]
+fn a_train_block_may_share_a_function_name() {
+    let src = TINY.replace("train tiny", "train gelu");
+    assert_eq!(compile(&src).unwrap().train.unwrap().name, "gelu");
+}

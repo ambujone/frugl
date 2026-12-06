@@ -161,6 +161,20 @@ impl<'a> Lowerer<'a> {
             if self.model_params.contains_key(&(m, i)) {
                 continue;
             }
+            let models = &self.cx.models;
+            if let Some(&(other, _)) = self
+                .model_params
+                .keys()
+                .find(|&&(o, j)| models[o].decl.params[j].name.name == p.name.name)
+            {
+                return err(
+                    p.name.span,
+                    format!(
+                        "models `{}` and `{}` both have a param `{}`, rename one to use both in one function",
+                        models[other].decl.name.name, model.decl.name.name, p.name.name
+                    ),
+                );
+            }
             self.declared(&p.name.name, p.name.span)?;
             let id = self.g.add_param(&p.name.name, ty.clone(), init.clone());
             self.model_params.insert((m, i), id);
@@ -963,7 +977,7 @@ impl<'a> Lowerer<'a> {
                 format!("`{name}` is only allowed as an initializer"),
             ),
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
-            _ => err(f.span, format!("unknown function `{name}`")),
+            _ => err(f.span, crate::check::unknown_fn(name)),
         }
     }
 
