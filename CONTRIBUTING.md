@@ -33,8 +33,8 @@ cargo build --release
 cargo test --release
 ```
 
-The tests take about 2 minutes on an Apple M4. Before you open a pull
-request, run what CI runs:
+The tests take 7 to 10 minutes in CI and about 12 on a busy laptop. Before
+you open a pull request, run what CI runs:
 
 ```sh
 cargo fmt --check
@@ -51,7 +51,7 @@ golden files. If you change what the parser or printer outputs on purpose,
 rerun them with `FRUGL_BLESS=1` and check the diff of the golden files.
 
 The llm.c check needs llm.c's GPT-2 files and is not part of the normal
-run. The README section "Checked against llm.c" shows how to run it.
+run. [docs/llmc-check.md](docs/llmc-check.md) shows how to run it.
 
 If you change `examples/tiny`, copy the changed files to `docs/tiny` too,
 since the web demo reads them from there. CI checks that the two match.
@@ -73,8 +73,9 @@ since the web demo reads them from there. CI checks that the two match.
 | `frugl-web` | the interpreter compiled to WebAssembly for the web demo |
 
 [docs/how-it-works.md](docs/how-it-works.md) follows one program through
-every stage, and [docs/memory-planning.md](docs/memory-planning.md)
-explains the planner.
+every stage, [docs/memory-planning.md](docs/memory-planning.md)
+explains the planner and [docs/architecture.md](docs/architecture.md)
+says more about each crate.
 
 ## What a good pull request looks like
 

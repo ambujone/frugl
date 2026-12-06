@@ -151,8 +151,9 @@ the LM head's GEMM computes its part of the gradient of the tied embedding
 `wte`, 147 MiB, from the 49 MiB gradient of the logits. The 147 MiB buffer
 stays live for the whole backward pass. At the end, the gradient of the
 embedding's gather is added into the same buffer, so `wte` needs only one
-gradient buffer. With `const B = 16;` and `const T = 256;` in `gpt2.frugl`,
-activations dominate and recomputation matters more:
+gradient buffer. `examples/gpt2-124m/gpt2_16x256.frugl` is `gpt2.frugl`
+with `const B = 16;` and `const T = 256;`. There activations dominate and
+recomputation matters more:
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs |
 |---|---|---|
@@ -168,12 +169,11 @@ f32 activations, the smallest plan is 2.39 GiB. With the bf16 line, the
 planner can trade precision for work as well as for memory. At
 `--budget 4GiB` it recomputes cheap ops in layers 0-10 and stores 103
 values in bf16, 3.97 GiB with 0.18% more work. The f32 plan also recomputes
-every op in layers 0-7, 3.88 GiB with 10.75% more. Here `gpt2_16x256.frugl`
-is `gpt2.frugl` with `const B = 16;`, `const T = 256;` and the `allow`
-line:
+every op in layers 0-7, 3.88 GiB with 10.75% more. Here `gpt2_bf16.frugl`
+is `gpt2_16x256.frugl` with the `allow` line for bf16 added:
 
 ```
-./target/release/frugl plan gpt2_16x256.frugl --budget 4GiB
+./target/release/frugl plan gpt2_bf16.frugl --budget 4GiB
 ...
 recomputed in the backward pass: cheap ops in layers 0-10
   759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
@@ -244,6 +244,6 @@ RSS (resident set size) is the most memory the whole process held:
 
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
 `--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. Other jobs
-were running on the machine, so every time is higher than the 59 ms/step in
+were running on the machine, so every time is higher than the 61 ms/step in
 the README, and the 2% for cheap ops is within the noise. To rerun:
 `frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB`.
