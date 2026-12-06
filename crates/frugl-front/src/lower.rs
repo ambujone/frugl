@@ -11,7 +11,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::num::{Num, fold_binary, fold_unary, math_fn};
 use crate::print;
 use frugl_ir::{
-    BinaryOp, DType, Graph, Init, NodeId, Op, Origin, Phase, ReduceOp, TensorType, UnaryOp,
+    BinaryOp, DType, Graph, Init, NodeId, Op, Origin, Phase, ReduceOp, TensorType, UnaryOp, dropout,
 };
 use std::collections::HashMap;
 
@@ -100,8 +100,9 @@ pub(crate) struct Lowerer<'a> {
     /// The name of the runtime scalar that holds the step number, which is
     /// the optimizer's name for it. `None` when no optimizer is known.
     pub step_name: Option<String>,
-    /// The read of the step number, once a dropout has needed it.
-    step: Option<NodeId>,
+    /// The reads of the step number and of the run's seed, once a dropout
+    /// has needed them.
+    step: Option<[NodeId; 2]>,
     /// Dropouts emitted so far. Each gets the next number as its seed.
     dropouts: u32,
 }
@@ -914,10 +915,10 @@ impl<'a> Lowerer<'a> {
                 if p == 0.0 {
                     return Ok(Val::Tensor(x));
                 }
-                let step = self.step_number(f.span)?;
+                let [step, run] = self.step_number(f.span)?;
                 let seed = self.dropouts;
                 self.dropouts += 1;
-                self.emit(Op::Dropout { p, seed }, &[x, step], None, span)
+                self.emit(Op::Dropout { p, seed }, &[x, step, run], None, span)
                     .map(Val::Tensor)
             }
             "cross_entropy" => {
@@ -1082,10 +1083,12 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The step number that a dropout reads. The forward graph declares it
-    /// under the optimizer's name for it, so the training step, which
-    /// shares runtime scalars by name, has one step number.
-    fn step_number(&mut self, span: Span) -> R<NodeId> {
+    /// The step number and the run's seed, which a dropout reads. The
+    /// forward graph declares the step number under the optimizer's name
+    /// for it, so the training step, which shares runtime scalars by name,
+    /// has one step number. The seed is the scalar [`dropout::SEED`], which
+    /// the run sets from `--seed`.
+    fn step_number(&mut self, span: Span) -> R<[NodeId; 2]> {
         if let Some(n) = self.step {
             return Ok(n);
         }
@@ -1109,7 +1112,7 @@ impl<'a> Lowerer<'a> {
                 n
             }
         };
-        let n = self.scalar(&name, span)?;
+        let n = [self.scalar(&name, span)?, self.scalar(dropout::SEED, span)?];
         self.step = Some(n);
         Ok(n)
     }

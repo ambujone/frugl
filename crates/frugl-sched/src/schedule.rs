@@ -1108,18 +1108,22 @@ impl Sched<'_> {
                 ew_view(out)
             }
             Op::Dropout { p, seed } => {
-                let (x, xd, step) = (arg(0), aty(0).dtype, arg(1));
+                let (x, xd, step, run) = (arg(0), aty(0).dtype, arg(1), arg(2));
                 let (p, seed, rank) = (*p, *seed, ty.rank());
                 let strides = contiguous(&ty.shape);
                 // The mask comes from the element's index, not from memory,
                 // so the kernel has no mask buffer.
                 ew_view(self.ew(&src, label, name, ty, |lb| {
-                    let t = lb.load(&step, DType::F32, |_| vec![0; rank]);
-                    let step = lb.def(DType::I32, Inst::Cast(t));
+                    let mut int = |v: &Val| {
+                        let f = lb.load(v, DType::F32, |_| vec![0; rank]);
+                        lb.def(DType::I32, Inst::Cast(f))
+                    };
+                    let (step, run) = (int(&step), int(&run));
                     let bits = lb.def(
                         DType::I32,
                         Inst::Random {
                             seed,
+                            run,
                             step,
                             strides,
                         },

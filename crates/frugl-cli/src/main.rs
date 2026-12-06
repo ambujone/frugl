@@ -59,8 +59,8 @@ options for grad:
   --opt sgd|adamw              the optimizer of a .fgir graph (default: adamw)
 options for train:
   --steps N                    number of steps (default: the train block's)
-  --seed N                     seed for initializers, batches and sampling
-                               (default: 0)
+  --seed N                     seed for initializers, batches, dropout and
+                               sampling (default: 0)
   --data FILE                  train on this file instead of the first data
                                source: .txt text or .bin llm.c tokens
   --backend c|interp|metal     compile the step to C with `cc` and run
@@ -380,14 +380,16 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "build" if frugl => {
             let (g, t, s) = train_step()?;
-            // The driver counts the steps in the optimizer's step number and
-            // gives the other scalars the train block's values.
+            // The driver counts the steps in the optimizer's step number,
+            // gives dropout the seed of the run and gives the other scalars
+            // the train block's values.
             let step = (s.graph.scalars[0].name.clone(), DriverScalar::Step);
+            let seed = (frugl_ir::dropout::SEED.to_string(), DriverScalar::Seed);
             let values = s
                 .values
                 .iter()
                 .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
-            let scalars = std::iter::once(step).chain(values).collect();
+            let scalars = [step, seed].into_iter().chain(values).collect();
             build(path, &g, t.budget, &t.allow, scalars, &args[2..])
         }
         "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),

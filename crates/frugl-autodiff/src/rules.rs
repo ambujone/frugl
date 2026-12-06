@@ -132,8 +132,8 @@ pub(crate) fn vjp(
             out[0] = Some(e.op(op, &[a[0], a[1], dy]));
         }
         // The op is linear in `x`, so its gradient is the same op on `dy`:
-        // the same seed and step make the same mask again.
-        Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1]])),
+        // the same seeds and step make the same mask again.
+        Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
         Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
             return Err(format!(
                 "no VJP rule for {}: second derivatives are not supported",

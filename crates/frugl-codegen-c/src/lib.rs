@@ -37,6 +37,8 @@ pub struct Options {
 pub enum DriverScalar {
     /// The step number, counting from 1.
     Step,
+    /// The low 24 bits of `--seed`, as `frugl_ir::dropout::run_seed`.
+    Seed,
     Value(f64),
 }
 

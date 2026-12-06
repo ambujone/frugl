@@ -287,17 +287,18 @@ pub enum Op {
     /// onehot(target)) * dloss` in the first `classes` columns and 0 in the
     /// padding columns.
     SoftmaxXentBwd { classes: usize },
-    /// Args `(x, step)`: float `x` and the step number `step: f32[]`, which
-    /// is converted to i32 as by `Cast`. Inverted dropout with drop
-    /// probability `p` in `[0, 1)`: `out[i] = x[i] * (1 / (1 - p))` if
-    /// element `i` is kept and 0 if it is dropped. Element `i`, counted in
-    /// row-major order, is kept when
-    /// [`dropout::bits`](crate::dropout::bits)`(seed, step, i)` is at least
-    /// [`dropout::threshold`](crate::dropout::threshold)`(p)`. The mask
-    /// depends on nothing else, so every backend makes the same one, and a
-    /// node with the same `seed` and `step` makes it again. The backward
-    /// pass is such a node, so no mask is stored. `x` has at most 2^32
-    /// elements. [`Graph::eval_mode`] removes the op for evaluation.
+    /// Args `(x, step, run)`: float `x`, the step number `step: f32[]` and
+    /// the run's seed `run: f32[]`, both converted to i32 as by `Cast`.
+    /// Inverted dropout with drop probability `p` in `[0, 1)`:
+    /// `out[i] = x[i] * (1 / (1 - p))` if element `i` is kept and 0 if it
+    /// is dropped. Element `i`, counted in row-major order, is kept when
+    /// [`dropout::bits`](crate::dropout::bits)`(seed, run, step, i)` is at
+    /// least [`dropout::threshold`](crate::dropout::threshold)`(p)`. The
+    /// mask depends on nothing else, so every backend makes the same one,
+    /// and a node with the same `seed`, `step` and `run` makes it again.
+    /// The backward pass is such a node, so no mask is stored. `x` has at
+    /// most 2^32 elements. [`Graph::eval_mode`] removes the op for
+    /// evaluation.
     Dropout { p: f64, seed: u32 },
 }
 
@@ -362,9 +363,11 @@ impl Op {
             | Op::Gather { .. }
             | Op::ScatterAdd { acc: false, .. }
             | Op::SoftmaxBwd
-            | Op::SoftmaxXent { .. }
-            | Op::Dropout { .. } => 2,
-            Op::Where | Op::ScatterAdd { acc: true, .. } | Op::SoftmaxXentBwd { .. } => 3,
+            | Op::SoftmaxXent { .. } => 2,
+            Op::Where
+            | Op::ScatterAdd { acc: true, .. }
+            | Op::SoftmaxXentBwd { .. }
+            | Op::Dropout { .. } => 3,
         }
     }
 

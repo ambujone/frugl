@@ -107,10 +107,12 @@ pub fn inst(
         Inst::Cast(x) => cast(regs[x.index()], rt, *x),
         Inst::Random {
             seed,
+            run,
             step,
             strides,
         } => format!(
-            "frugl_random({seed}u, r{}, (uint32_t)({}))",
+            "frugl_random({seed}u, r{}, r{}, (uint32_t)({}))",
+            run.0,
             step.0,
             sum(&strided(strides))
         ),

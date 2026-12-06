@@ -333,10 +333,12 @@ pub fn infer_type(
             }
         }
         Op::Dropout { p, .. } => {
-            let (x, step) = (args[0], args[1]);
+            let x = args[0];
             float(op, x)?;
-            if *step != TensorType::scalar(DType::F32) {
-                return Err(format!("dropout step must be f32[], got {step}"));
+            for (what, a) in [("step", args[1]), ("run seed", args[2])] {
+                if *a != TensorType::scalar(DType::F32) {
+                    return Err(format!("dropout {what} must be f32[], got {a}"));
+                }
             }
             if !(0.0..1.0).contains(p) {
                 return Err(format!("dropout p = {p} must be at least 0 and below 1"));

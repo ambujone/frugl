@@ -504,10 +504,11 @@ impl<'a> Model<'a> {
             for (_, inst) in &pass.insts {
                 match inst {
                     Inst::Load(a) => uses_of_access(a, &mut uses),
-                    Inst::Unary(_, x) | Inst::Cast(x) | Inst::Random { step: x, .. } => {
-                        uses[x.index()] += 1
-                    }
-                    Inst::Binary(_, x, y) => {
+                    Inst::Unary(_, x) | Inst::Cast(x) => uses[x.index()] += 1,
+                    Inst::Binary(_, x, y)
+                    | Inst::Random {
+                        run: x, step: y, ..
+                    } => {
                         uses[x.index()] += 1;
                         uses[y.index()] += 1;
                     }
