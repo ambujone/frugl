@@ -44,7 +44,9 @@ FRUGL_REQUIRE_TOOLS=1 cargo test --workspace --release
 
 `FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or,
 on Linux, OpenBLAS (`libopenblas-dev`) fail instead of skipping when the
-tool is missing. On Linux the Metal tests are skipped.
+tool is missing. On Linux the Metal tests are skipped. The CUDA tests
+compile the generated step as C and run it on the CPU, so they need no
+GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
 
 The syntax tests in `crates/frugl-front/tests/syntax.rs` compare against
 golden files. If you change what the parser or printer outputs on purpose,
@@ -68,7 +70,8 @@ since the web demo reads them from there. CI checks that the two match.
 | `frugl-plan` | memory planning: liveness, packing, recomputation, budgets |
 | `frugl-codegen-c` | the C99 backend |
 | `frugl-codegen-gpu` | the Metal backend |
-| `frugl-train` | training and sampling with the interpreter, C or Metal |
+| `frugl-codegen-cuda` | the CUDA backend |
+| `frugl-train` | training and sampling with the interpreter, C, Metal or CUDA |
 | `frugl-cli` | the `frugl` command |
 | `frugl-web` | the interpreter and the planner compiled to WebAssembly for the web demo |
 
