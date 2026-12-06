@@ -16,10 +16,11 @@ use frugl_ir::{Init, Phase};
 use std::collections::{HashMap, HashSet};
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 13] = [
+const BUILTINS: [&str; 14] = [
     "sum",
     "mean",
     "max",
+    "min",
     "softmax",
     "causal_mask",
     "cross_entropy",
@@ -507,7 +508,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
     }
 
     fn name(&self, n: &str, span: Span, errs: &mut Vec<Diagnostic>) {
-        if self.scope.iter().any(|s| s == n) || self.cx.consts.contains_key(n) {
+        if self.scope.iter().any(|s| s == n) || self.cx.consts.contains_key(n) || n == "pi" {
             return;
         }
         let msg = if self.packs.iter().any(|p| p == n) {
@@ -530,7 +531,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
     }
 
     fn args(&mut self, f: &Ident, args: &[Arg], errs: &mut Vec<Diagnostic>) {
-        let reduce = matches!(f.name.as_str(), "sum" | "mean" | "max");
+        let reduce = matches!(f.name.as_str(), "sum" | "mean" | "max" | "min");
         for (i, a) in args.iter().enumerate() {
             let flag = matches!(&a.value.kind, ExprKind::Name(k) if k == "keep");
             if !(reduce && flag && i + 1 == args.len()) {
