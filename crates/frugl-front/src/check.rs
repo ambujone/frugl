@@ -553,9 +553,11 @@ impl<'c, 'a> Resolver<'c, 'a> {
 
     fn args(&mut self, f: &Ident, args: &[Arg], errs: &mut Vec<Diagnostic>) {
         let reduce = matches!(f.name.as_str(), "sum" | "mean" | "max" | "min");
+        // The `keep` flag is the last positional argument.
+        let last = args.iter().rposition(|a| a.name.is_none());
         for (i, a) in args.iter().enumerate() {
             let flag = matches!(&a.value.kind, ExprKind::Name(k) if k == "keep");
-            if !(reduce && flag && i + 1 == args.len()) {
+            if !(reduce && flag && Some(i) == last) {
                 self.expr(&a.value, errs);
             }
         }

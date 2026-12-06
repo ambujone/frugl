@@ -295,6 +295,16 @@ fn views_and_axes() {
         "`max` with an integer is ambiguous: write `0.0` for an elementwise max, or `axis = 0` to reduce over an axis",
     );
     fails(
+        "fn f(x: f32[2, 3]) -> f32[2] { return max(x, 1, keep); }",
+        "1, keep",
+        "`max` takes its axis as `axis = 1`",
+    );
+    fails(
+        "fn f(x: f32[2, 3]) -> f32[3] { return sum(x, axis = 0, axis = 1); }",
+        "axis = 1",
+        "`axis` is given twice in this call to `sum`",
+    );
+    fails(
         "fn f(x: f32[2, 3]) -> f32[2] { return sum(x, 1, axis = 1); }",
         "1, axis",
         "the axis is given twice",
