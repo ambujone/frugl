@@ -11,26 +11,33 @@ process, such as the training data or the program itself.
 
 ## Budgets
 
-You can give a training step a memory budget. If the step does not fit, the
-compiler recomputes activations in the backward pass instead of keeping them
-from the forward pass. It tries its plans in order of extra work and picks
-the first one that fits. The recomputed step gives the same losses and params, bit for bit.
-GPT-2 124M at batch 4x64 fits in 1.59 GiB with 15% more FLOPs, and at
-batch 16x256 it goes from 8.87 GiB to 3.08 GiB with 16% more FLOPs. A
-program may also allow the activations kept for the backward pass to be
-stored in bf16 (bfloat16, a 16-bit float with the range of f32) or f16.
-That changes results a little, so the compiler does it only where the
-program allows it and when no plan with as little extra work fits. GPT-2
-at batch 16x256 then fits in 2.62 GiB, and a 4 GiB budget costs 0.18% more
-work instead of 11%. If no plan fits, the compiler rejects the program with
-an itemised report of the smallest plan it found. A program may also allow
-optimizer state in int8, with one scale for each block of 256 values. GPT-2
-at batch 4x64 then fits in 924 MiB, and at batch 16x256 in 1.93 GiB with
-bf16 activations as well.
+You can give a training step a memory budget. A train block sets it with a
+line such as `budget 64 MiB;`, and `frugl plan`, `frugl build` and
+`frugl train` take `--budget SIZE` to override it.
 
-A train block sets its budget with a line such as `budget 64 MiB;`, and
-`frugl plan`, `frugl build` and `frugl train` take `--budget SIZE` to
-override it.
+If the step does not fit, the compiler has three ways to make it smaller:
+
+- It recomputes activations in the backward pass instead of keeping them
+  from the forward pass. The step still gives the same losses and params,
+  bit for bit, so this is always allowed. GPT-2 124M at batch 4x64 fits in
+  1.59 GiB with 15% more FLOPs, and at batch 16x256 it goes from 8.87 GiB
+  to 3.08 GiB with 16% more.
+- It stores the activations kept for the backward pass in bf16 (bfloat16,
+  a 16-bit float with the range of f32) or f16. GPT-2 at batch 16x256 then
+  fits in 2.62 GiB.
+- It stores optimizer state in int8, with one scale for each block of 256
+  values. GPT-2 at batch 4x64 then fits in 924 MiB, and at batch 16x256 in
+  1.93 GiB with bf16 activations as well.
+
+The last two change results a little. The compiler uses them only where
+the train block has an `allow` line, and only when no plan with as little
+extra work fits.
+
+The compiler tries its plans in order of extra work and picks the first one
+that fits. Lower precision can save work as well as memory: with bf16
+allowed, GPT-2 at batch 16x256 fits a 4 GiB budget with 0.18% more work
+instead of 11%. If no plan fits, the compiler rejects the program with an
+itemised report of the smallest plan it found.
 
 ## Packing buffers
 
@@ -77,7 +84,9 @@ fits without them keeps every value in f32. Params and gradients stay f32,
 and `allow` items for them are ignored with a note. Tests check that a
 lowered step gives the same bits in the interpreter and in C with the
 portable GEMM, and that the tiny model trained for 200 steps with bf16
-activations ends with a loss of 2.250, against 2.247 in f32.
+activations ends within 1% of the f32 training and validation losses. With
+the C backend and `--budget 1MiB`, the loss at step 200 is 2.4412 against
+2.4419 in f32.
 
 ## int8 optimizer state
 
@@ -145,6 +154,29 @@ error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 Gi
      49.12 MiB  n3659 f32[12877824]  bwd  live k399..k404
 ...
 ```
+
+How to read the report:
+
+- `persistent` is the params and the optimizer state, which stay for the
+  whole run. It lists alignment padding too when a buffer's size is not a
+  multiple of 64 bytes.
+- `transient planned` is the arena for the step's temporary buffers, after
+  buffers that are never live together share memory. Persistent plus
+  transient planned is the size of the plan.
+- `peak live` is the most temporary memory in use at one time, and the
+  kernel where that happens. The arena cannot be smaller than this. It is
+  a little larger when packing leaves gaps.
+- `live at the peak` lists the largest buffers in use at that kernel. A
+  line gives the size, the graph node the buffer holds (`n3674`), its type
+  and number of elements, where it comes from in the program
+  (`bwd/forward` is the backward pass of `forward`, and `l0` is layer 0)
+  and the first and last kernel that use it. The lines add up to the peak.
+- Each `with` line says what an `allow` line the train block does not have
+  would give. If none of them makes the step fit, the last line gives the
+  smallest budget that fits the program as it is.
+
+A plan that fits prints the same lines, plus `transient no reuse`, the
+size of the temporary buffers if each had its own memory.
 
 GPT-2 at batch 4x64 cannot go below 1.59 GiB this way. The peak is where
 the LM head's GEMM computes its part of the gradient of the tied embedding

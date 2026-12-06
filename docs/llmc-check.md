@@ -56,8 +56,9 @@ after warmup, on tiny Shakespeare):
 
 The first two rows compare like with like: plain C loops against plain C
 loops. The 4-thread numbers for llm.c and for frugl with Accelerate are
-the median of 3 runs, and the other numbers are one run each. Other jobs were running on the machine, so
-treat these as rough. Most of the gap is the matrix multiply: frugl calls
+the median of 3 runs, and the other numbers are one run each. Other jobs
+were running on the machine, so treat these as rough. Most of the gap is
+the matrix multiply: frugl calls
 Accelerate's `cblas_sgemm`, while llm.c's CPU trainer is a readable
 reference written in plain C loops. The frugl numbers come from
 `VECLIB_MAXIMUM_THREADS=N frugl train gpt2.frugl --backend c --threads N --steps 20 --warmup 5`,
@@ -77,5 +78,5 @@ core it does about 29 GFLOP/s on GPT-2's matrix shapes.
 On the 3.2M-param GPT (`bench/gpt_3m.frugl`), the portable GEMM step
 takes 353 ms on 4 threads and 786 ms on 1, down from 778 ms and 812 ms.
 The tiny example's matrices are too small to split, so its step time did
-not change. The 3.2M numbers are means of 20 steps
-after 10 warmup steps, one run each, with other jobs running.
+not change. The 3.2M numbers are means of 20 steps after 10 warmup steps,
+one run each, with other jobs running.
