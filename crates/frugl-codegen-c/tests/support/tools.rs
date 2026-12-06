@@ -1,10 +1,11 @@
-//! The tools some tests need: a C compiler and, on macOS, a Metal device. A
-//! test whose tool is missing passes with a note, unless
-//! `FRUGL_REQUIRE_TOOLS=1` is set, as in CI, where it fails instead. Test
-//! crates of other packages include this file with `#[path]`.
+//! The tools some tests need: a C compiler, on macOS a Metal device, and
+//! elsewhere a CBLAS library. A test whose tool is missing passes with a
+//! note, unless `FRUGL_REQUIRE_TOOLS=1` is set, as in CI, where it fails
+//! instead. Test crates of other packages include this file with `#[path]`.
 
 #![allow(dead_code)]
 
+use frugl_codegen_c::GemmLib;
 use std::process::Command;
 
 /// Returns false, or fails the test if `FRUGL_REQUIRE_TOOLS=1` is set.
@@ -36,4 +37,25 @@ pub fn have_metal() -> bool {
 #[cfg(not(target_os = "macos"))]
 pub fn have_metal() -> bool {
     false
+}
+
+/// The value of `FRUGL_BLAS` that picks the CBLAS library the tests of the
+/// `cblas_sgemm` path run with: the one frugl finds by itself, or on macOS,
+/// where that is Accelerate, a Homebrew OpenBLAS.
+pub const CBLAS_REQUEST: &str = if cfg!(target_os = "macos") {
+    "openblas"
+} else {
+    "auto"
+};
+
+/// The CBLAS library of [`CBLAS_REQUEST`], if there is one. Only Linux
+/// requires it: macOS has Accelerate, whose tests always run.
+pub fn cblas() -> Option<GemmLib> {
+    match GemmLib::find(CBLAS_REQUEST) {
+        Ok(lib @ GemmLib::Cblas(_)) => Some(lib),
+        _ => {
+            let _ = cfg!(target_os = "linux") && missing("CBLAS library such as OpenBLAS");
+            None
+        }
+    }
 }

@@ -201,11 +201,13 @@ fn compiled_steps_are_kept_in_the_cache() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Accelerate sums GEMMs in its own order, so its losses are only close.
+/// The default GEMM is Accelerate's on macOS and that of a CBLAS library
+/// such as OpenBLAS elsewhere, if there is one. They sum GEMMs in their own
+/// order, so the losses are only close.
 #[test]
-fn c_step_with_accelerate_is_close_to_the_interpreter() {
-    if !have_cc() || !cfg!(target_os = "macos") {
-        eprintln!("skipped, needs `cc` and Accelerate");
+fn c_step_with_the_default_gemm_is_close_to_the_interpreter() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
         return;
     }
     let t = small();
