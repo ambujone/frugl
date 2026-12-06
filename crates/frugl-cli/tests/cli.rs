@@ -105,32 +105,89 @@ fn budget_takes_si_and_binary_units() {
     );
 }
 
-/// Training without the data file names the file and the example's fetch
-/// script.
+/// Training without its files names every missing one, in the source
+/// where the program names it, and how to get them: the example's fetch
+/// script, or the README for llm.c's files.
 #[test]
-fn missing_data_names_the_file_and_the_fetch_script() {
+fn missing_files_are_all_named_in_their_source() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-fetch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tiny = include_str!("../../../examples/tiny/tiny.frugl");
-    std::fs::write(dir.join("t.frugl"), tiny).unwrap();
     let prog = dir.join("t.frugl");
-    let train = || {
-        let out = frugl(&["train", prog.to_str().unwrap(), "--backend", "interp"]);
+    let p = prog.to_str().unwrap();
+    let train = |args: &[&str]| {
+        let out = frugl(&[&["train", p, "--backend", "interp"][..], args].concat());
         assert_eq!(out.status.code(), Some(1));
         String::from_utf8(out.stderr).unwrap()
     };
-    let file = dir.join("rhymes.txt");
-    assert_eq!(
-        train(),
-        format!("error: cannot find the data file {}\n", file.display())
-    );
+    // The error at the `tokens(...)` or `model` clause that names `file`.
+    let at = |src: &str, text: &str, what: &str, file: &str| {
+        let (n, line) = src
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(text))
+            .unwrap();
+        let col = line.find(text).unwrap();
+        let end = if text.starts_with("tokens") { ')' } else { ';' };
+        let carets = line[col..].find(end).unwrap() + 1;
+        format!(
+            "{p}:{}:{}: error: cannot find {what} {}\n{:>3} | {line}\n    | {}{}\n",
+            n + 1,
+            col + 1,
+            dir.join(file).display(),
+            n + 1,
+            " ".repeat(col),
+            "^".repeat(carets)
+        )
+    };
+    std::fs::write(&prog, tiny).unwrap();
+    let data = [
+        ("rhymes.txt", "tokens(\"rhymes.txt\""),
+        ("rhymes_val.txt", "tokens(\"rhymes_val.txt\""),
+    ];
+    let both: String = data
+        .iter()
+        .map(|(f, text)| at(tiny, text, "the data file", f))
+        .collect();
+    assert_eq!(train(&[]), format!("{both}error: 2 files are missing\n"));
     std::fs::write(dir.join("fetch.sh"), "").unwrap();
     assert_eq!(
-        train(),
+        train(&[]),
         format!(
-            "error: cannot find the data file {}, run {} to download it\n",
-            file.display(),
+            "{both}error: 2 files are missing. Run {} to download them\n",
             dir.join("fetch.sh").display()
+        )
+    );
+    std::fs::remove_file(dir.join("fetch.sh")).unwrap();
+
+    // A file given with --data has no place in the source.
+    std::fs::write(dir.join("rhymes_val.txt"), "abc").unwrap();
+    assert_eq!(
+        train(&["--data", "nope.txt"]),
+        "error: cannot find the data file nope.txt\n"
+    );
+
+    // The checkpoint the model starts from is missing too, unless --load
+    // gives one to resume from.
+    let model = "model     GPT2;";
+    assert!(tiny.contains(model));
+    let from = tiny.replace(model, "model     GPT2 from \"w.bin\";");
+    std::fs::write(&prog, &from).unwrap();
+    let llmc = "They come from llm.c (its dev/data scripts write the token files), \
+                and the README section for this example shows how to get them";
+    assert_eq!(
+        train(&[]),
+        format!(
+            "{}{}error: 2 files are missing. {llmc}\n",
+            at(&from, "model     GPT2 from", "the checkpoint", "w.bin"),
+            at(&from, data[0].1, "the data file", data[0].0)
+        )
+    );
+    assert_eq!(
+        train(&["--load", "x.ck"]),
+        format!(
+            "{}error: 1 file is missing\n",
+            at(&from, data[0].1, "the data file", data[0].0)
         )
     );
     std::fs::remove_dir_all(&dir).unwrap();

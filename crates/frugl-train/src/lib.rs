@@ -37,7 +37,7 @@ use frugl_front::{Eval, Module};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Output};
 use frugl_sched::Target;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// A program ready to train.
@@ -77,7 +77,7 @@ pub struct Trainer {
 
 /// The script in `dir` that downloads a program's data, such as an
 /// example's `fetch.sh`, if there is one.
-fn fetch_script(dir: &Path) -> Option<std::path::PathBuf> {
+fn fetch_script(dir: &Path) -> Option<PathBuf> {
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
@@ -95,6 +95,72 @@ fn fetch_script(dir: &Path) -> Option<std::path::PathBuf> {
         .collect();
     found.sort();
     found.into_iter().next()
+}
+
+/// The path of data source `k`, named `file` in a program in `dir`.
+/// `data` replaces the first source.
+fn data_path(dir: &Path, data: Option<&Path>, k: usize, file: &str) -> PathBuf {
+    match data {
+        Some(p) if k == 0 => p.to_path_buf(),
+        _ => dir.join(file),
+    }
+}
+
+/// A file that a program reads and that does not exist.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Missing {
+    pub path: PathBuf,
+    /// The index of the data source it is, or `None` for the checkpoint
+    /// of `model M from FILE`.
+    pub source: Option<usize>,
+}
+
+/// The files that `module` reads and that do not exist: its data files,
+/// as [`Trainer::new`] finds them, and with `from` the checkpoint its
+/// model starts from.
+pub fn missing_files(module: &Module, dir: &Path, data: Option<&Path>, from: bool) -> Vec<Missing> {
+    let Some(train) = &module.train else {
+        return Vec::new();
+    };
+    let mut missing: Vec<Missing> = train
+        .data
+        .iter()
+        .enumerate()
+        .map(|(k, (_, file))| Missing {
+            path: data_path(dir, data, k, file),
+            source: Some(k),
+        })
+        .collect();
+    if let Some(file) = train.checkpoint.as_ref().filter(|_| from) {
+        missing.push(Missing {
+            path: dir.join(file),
+            source: None,
+        });
+    }
+    missing.retain(|m| !m.path.exists());
+    missing
+}
+
+/// How to get the missing `files` of a program in `dir`: its fetch script,
+/// or for llm.c's `.bin` files the README.
+pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
+    let (it, they) = match files {
+        [] => return None,
+        [_] => ("it", "It comes"),
+        _ => ("them", "They come"),
+    };
+    if let Some(f) = fetch_script(dir) {
+        return Some(format!("Run {} to download {it}", f.display()));
+    }
+    files
+        .iter()
+        .any(|f| f.extension().is_some_and(|e| e == "bin"))
+        .then(|| {
+            format!(
+                "{they} from llm.c (its dev/data scripts write the token files), \
+                 and the README section for this example shows how to get {it}"
+            )
+        })
 }
 
 /// The loss after one training step, and the evaluation loss and sample
@@ -151,19 +217,8 @@ impl Trainer {
     /// `data` replaces the first data source.
     pub fn new(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
         Trainer::build(module, |k, file| {
-            let path = match data {
-                Some(p) if k == 0 => p.to_path_buf(),
-                _ => dir.join(file),
-            };
-            let d = read_data(&path).map_err(|e| {
-                // Point a missing file of the program at its fetch script.
-                let ours = data.is_none() || k > 0;
-                match fetch_script(dir).filter(|_| ours && !path.exists()) {
-                    Some(f) => format!("{e}, run {} to download it", f.display()),
-                    None => e,
-                }
-            })?;
-            Ok((path.display().to_string(), d))
+            let path = data_path(dir, data, k, file);
+            Ok((path.display().to_string(), read_data(&path)?))
         })
     }
 

@@ -166,14 +166,21 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     };
     let source = || std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
-    let compile = || -> Result<Module, String> {
+    let compile_source = || -> Result<(String, Module), String> {
         let src = source()?;
-        frugl_front::compile(&src).map_err(|errs| {
-            eprint!("{}", frugl_front::render_all(&errs, path, &src));
-            let s = if errs.len() == 1 { "" } else { "s" };
-            format!("could not compile `{path}` ({} error{s})", errs.len())
-        })
+        match frugl_front::compile(&src) {
+            Ok(m) => Ok((src, m)),
+            Err(errs) => {
+                eprint!("{}", frugl_front::render_all(&errs, path, &src));
+                let s = if errs.len() == 1 { "" } else { "s" };
+                Err(format!(
+                    "could not compile `{path}` ({} error{s})",
+                    errs.len()
+                ))
+            }
+        }
     };
+    let compile = || compile_source().map(|(_, m)| m);
     let frugl = path.ends_with(".frugl");
     let load = || -> Result<Graph, String> {
         if frugl {
@@ -361,9 +368,15 @@ fn run(args: &[String]) -> Result<(), String> {
             build(path, &g, t.budget, &t.allow, scalars, &args[2..])
         }
         "build" => build(path, &load()?, None, &[], Vec::new(), &args[2..]),
-        "train" if frugl => train(path, &compile()?, &args[2..]),
-        "sample" if frugl => sample(path, &compile()?, &args[2..]),
-        "export" if frugl => export(path, &compile()?, &args[2..]),
+        "train" | "sample" | "export" if frugl => {
+            let (src, m) = compile_source()?;
+            let run = match cmd {
+                "train" => train,
+                "sample" => sample,
+                _ => export,
+            };
+            run(path, &src, &m, &args[2..])
+        }
         _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
     }
 }
@@ -551,7 +564,8 @@ impl<'a> Common<'a> {
         }
     }
 
-    fn trainer(&self, path: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
+    /// The trainer of program `m`, read from `src` at `path`.
+    fn trainer(&self, path: &str, src: &str, m: &Module) -> Result<frugl_train::Trainer, String> {
         if self.portable && self.backend == Some(Backend::Interp) {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
@@ -566,6 +580,9 @@ impl<'a> Common<'a> {
             // SAFETY: no other thread is running yet.
             unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
         }
+        // Without --load, training starts from the checkpoint of
+        // `model M from FILE`.
+        check_files(path, src, m, self.data, self.load.is_none())?;
         let mut t = frugl_train::Trainer::new(m, program_dir(path), self.data)?;
         if let Some(p) = self.tokenizer {
             t.set_tokenizer(frugl_train::Tokenizer::read(p)?)?;
@@ -617,6 +634,85 @@ enum Backend {
     Metal,
 }
 
+/// Fails if any file that program `m`, read from `src` at `path`, needs
+/// does not exist, and names them all: the data files, with `data` in
+/// place of the first, and with `from` the checkpoint its model starts
+/// from. Each file the program names is shown in its source.
+fn check_files(
+    path: &str,
+    src: &str,
+    m: &Module,
+    data: Option<&Path>,
+    from: bool,
+) -> Result<(), String> {
+    let dir = program_dir(path);
+    let missing = frugl_train::missing_files(m, dir, data, from);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let given = |f: &frugl_train::Missing| data.is_some() && f.source == Some(0);
+    let train = frugl_front::parse(src).ok().and_then(|p| {
+        p.items.into_iter().find_map(|i| match i {
+            frugl_front::Item::Train(t) => Some(t),
+            _ => None,
+        })
+    });
+    // The `tokens(...)` of a data source, or the `model ... from` clause.
+    let span = |f: &frugl_train::Missing| {
+        let clauses = &train.as_ref()?.clauses;
+        clauses.iter().find_map(|c| match (&c.kind, f.source) {
+            (frugl_front::ClauseKind::Data(sources), Some(k)) => {
+                let name = &m.train.as_ref()?.data[k].0;
+                sources
+                    .iter()
+                    .find(|(n, _)| n.name == *name)
+                    .map(|(_, e)| e.span)
+            }
+            (frugl_front::ClauseKind::Model { from: Some(_), .. }, None) => Some(c.span),
+            _ => None,
+        })
+    };
+    let mut shown: Vec<_> = missing
+        .iter()
+        .map(|f| (span(f).filter(|_| !given(f)), f))
+        .collect();
+    shown.sort_by_key(|(sp, _)| sp.map_or(u32::MAX, |sp| sp.lo));
+    let message = |f: &frugl_train::Missing| {
+        let what = match f.source {
+            Some(_) => "the data file",
+            None => "the checkpoint",
+        };
+        format!("cannot find {what} {}", f.path.display())
+    };
+    if let [(None, f)] = shown[..] {
+        return Err(message(f));
+    }
+    for (sp, f) in &shown {
+        match sp {
+            Some(sp) => eprint!(
+                "{}",
+                frugl_front::Diagnostic::new(*sp, message(f)).render(path, src)
+            ),
+            None => eprintln!("error: {}", message(f)),
+        }
+    }
+    let ours: Vec<&Path> = missing
+        .iter()
+        .filter(|f| !given(f))
+        .map(|f| f.path.as_path())
+        .collect();
+    let n = missing.len();
+    let count = if n == 1 {
+        "1 file is missing".to_string()
+    } else {
+        format!("{n} files are missing")
+    };
+    Err(match frugl_train::missing_hint(dir, &ours) {
+        Some(hint) => format!("{count}. {hint}"),
+        None => count,
+    })
+}
+
 /// The directory that a program's file names are relative to.
 fn program_dir(path: &str) -> &Path {
     Path::new(path).parent().unwrap_or(Path::new("."))
@@ -634,7 +730,7 @@ fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
     v.parse().map_err(|_| format!("bad {name} `{v}`"))
 }
 
-fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
@@ -662,7 +758,7 @@ fn train(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     o.pick_backend(f32 || f64);
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
-    let mut t = o.trainer(path, m)?;
+    let mut t = o.trainer(path, src, m)?;
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
     if let Some(train) = &m.train {
         for n in frugl_plan::Allow::of(&train.allow).1 {
@@ -837,7 +933,7 @@ fn train_with(
     Ok(ck)
 }
 
-fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut tokens = 200;
     let mut rest = args.iter();
@@ -852,7 +948,7 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     let load = o.load.ok_or("sample needs --load FILE")?;
     o.pick_backend(false);
-    let t = o.trainer(path, m)?;
+    let t = o.trainer(path, src, m)?;
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
     if let Err(e) = &t.kv {
@@ -875,7 +971,7 @@ fn sample(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn export(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
+fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let (mut out, mut hf) = (None, false);
     let mut rest = args.iter();
@@ -891,7 +987,7 @@ fn export(path: &str, m: &Module, args: &[String]) -> Result<(), String> {
     }
     let load = o.load.ok_or("export needs --load FILE")?;
     let out = out.ok_or("export needs -o FILE")?;
-    let t = o.trainer(path, m)?;
+    let t = o.trainer(path, src, m)?;
     let params = t.load_from(load)?;
     t.write_safetensors(&params, out, hf)?;
     println!("wrote {}", out.display());
