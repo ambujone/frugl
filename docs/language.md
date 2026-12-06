@@ -155,7 +155,8 @@ model GPT2 {
 }
 ```
 
-A model is a named list of params. Each param has a type and an
+A model is a named list of params. Each param has an `f32` tensor type
+(`allow store bf16 for params` is how to store them in 16 bits) and an
 initializer: `zeros`, `ones` or `normal(std)`, a normal distribution with
 mean 0. `frugl train --seed N` seeds the draws.
 
