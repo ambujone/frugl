@@ -3,7 +3,7 @@
 use crate::ast::*;
 use crate::check::init;
 use crate::diag::{Diagnostic, Span};
-use crate::lower::{Ctx, Lowerer, Val};
+use crate::lower::{Binding, Ctx, Lowerer, Val};
 use crate::num::Num;
 use frugl_ir::{DType, Graph, Init, Op, Persistent, Phase, TensorType};
 use std::collections::HashMap;
@@ -113,20 +113,20 @@ pub(crate) fn lower_step(cx: &Ctx, o: &OptDecl, call: Option<(&[Arg], Span)>) ->
     let scalar = TensorType::scalar(DType::F32);
     let pid = lw.g.add_param(&p.name, scalar.clone(), Init::Zeros);
     let pn = lw.leaf(Op::Param(pid), p.span);
-    lw.bind(&p.name, Val::Tensor(pn), true);
+    lw.bind(&p.name, Val::Tensor(pn), Binding::Var);
     let mut states = Vec::new();
     for s in &o.states {
         let init = init(&mut lw, &s.init)?;
         let sid =
             lw.g.add_state(&s.name.name, scalar.clone(), init, Some(pid));
         let n = lw.leaf(Op::State(sid), s.name.span);
-        lw.bind(&s.name.name, Val::Tensor(n), true);
+        lw.bind(&s.name.name, Val::Tensor(n), Binding::Var);
         states.push((sid, n));
     }
     let gn = lw.input(&g.name, scalar.clone(), g.span)?;
-    lw.bind(&g.name, Val::Tensor(gn), false);
+    lw.bind(&g.name, Val::Tensor(gn), Binding::Gradient);
     let tn = lw.scalar(&t.name, t.span)?;
-    lw.bind(&t.name, Val::Tensor(tn), false);
+    lw.bind(&t.name, Val::Tensor(tn), Binding::StepNumber);
     let mut values = Vec::new();
     for hp in &o.params {
         let v = match (&hp.default, given(&hp.name.name)) {
@@ -146,7 +146,7 @@ pub(crate) fn lower_step(cx: &Ctx, o: &OptDecl, call: Option<(&[Arg], Span)>) ->
                 Val::Tensor(lw.scalar(&hp.name.name, hp.name.span)?)
             }
         };
-        lw.bind(&hp.name.name, v, false);
+        lw.bind(&hp.name.name, v, Binding::Hyper);
     }
     lw.stmts(&o.body.stmts)?;
     let updated = |lw: &Lowerer, name: &str, leaf| match lw.local(name) {
@@ -245,11 +245,11 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     let bt = shape.unwrap().0;
     let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), data.span)?;
     let tgt = lw.input("tgt", TensorType::new(DType::I32, bt), data.span)?;
-    lw.bind("model", Val::Model(mi), false);
+    lw.bind("model", Val::Model(mi), Binding::Train);
     lw.bind(
         "batch",
         Val::Batch(vec![("idx".into(), idx), ("tgt".into(), tgt)]),
-        false,
+        Binding::Train,
     );
 
     let ClauseKind::Loss(e) = &need("loss")?.kind else {
