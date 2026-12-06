@@ -167,12 +167,14 @@ checkpoints and the data formats.
 - No tokenizer for text input. Models read characters, or llm.c token
   files, and models trained on token files take no prompt.
 - The budget covers the training step: its params, optimizer state and
-  temporary buffers. It does not cover the process: evaluation keeps a
-  second, forward-only copy of the params, plus data and runtime. The
-  TinyStories step plans 1.10 GiB and the process peaks at about 1.7 GB.
-  The GPT-2 124M step at batch 4x64 plans 1.93 GiB. Its process peaks at
-  about 2.3 GB from random params without evaluation, and at about 3.6 GB
-  as the example runs it, starting from `gpt2_124M.bin` with evaluation.
+  temporary buffers. It does not cover the rest of the process, which is
+  the data, the runtime and the compiled step. With the C backend,
+  evaluation and sampling run on the step's params and in its memory. The
+  TinyStories step plans 1.10 GiB (1.18 GB) and the process peaks at 1.21
+  GB. The GPT-2 124M step at batch 4x64 plans 1.93 GiB (2.07 GB) and the
+  process peaks at 2.12 GB as the example runs it, starting from
+  `gpt2_124M.bin` with evaluation. Both are peak memory footprints on
+  macOS.
 - Speed has only been measured on Apple silicon. On Linux install
   OpenBLAS (`libopenblas-dev`): without it frugl uses its own GEMM, which
   is about 10x slower than Accelerate at GPT-2 size.
@@ -213,7 +215,7 @@ Measured on an Apple M4 against PyTorch 2.15 in eager mode, without
 (`bench/gpt_3m.frugl`, batch 16x64): frugl takes 61 ms/step and PyTorch 58
 on one thread, and 38 against 40 on four. On the 27k-param tiny model
 frugl takes 0.47 ms/step and PyTorch 0.94, but that mostly measures
-PyTorch's overhead per op. Max RSS at 3.2M params is 282 MB against 451
+PyTorch's overhead per op. Max RSS at 3.2M params is 233 MB against 451
 MB. PyTorch holds about 330 MB even for the tiny model, so this shows a
 smaller footprint, not a better plan. The [guide](docs/guide.md#against-pytorch)
 has the method and the commands.
