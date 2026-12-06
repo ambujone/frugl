@@ -1,0 +1,573 @@
+# The frugl language
+
+A `.frugl` program describes one training run: a model, its forward pass,
+an optimizer and a `train` block that ties them to data. The compiler
+evaluates the whole program with concrete shapes before anything runs, so a
+shape or dtype mistake is a compile error with a source location.
+
+If you know PyTorch, the parts map like this. A `param` is an
+`nn.Parameter`. A `fn` is a function of tensors. An `optimizer` is the
+update rule for one param, written out by hand. The `train` block is the
+training script. There is no autograd tape and no Python: the compiler
+derives the backward pass from the loss.
+
+The examples on this page were checked with `frugl check`. The full
+programs to read next are [examples/tiny/tiny.frugl](../examples/tiny/tiny.frugl)
+(GPT-2 at toy size) and [examples/tinystories/llama.frugl](../examples/tinystories/llama.frugl)
+(RMSNorm, RoPE, SwiGLU and a learning rate schedule).
+
+## A complete program
+
+This is a character model with one hidden layer. Save it as
+`examples/tiny/chars.frugl`, next to the data files it names.
+
+```
+// A character model with one hidden layer: each character predicts the next.
+const V = 30;                          // distinct characters in the data
+const C = 32;                          // channels
+const B = 8;  const T = 16;            // batch rows and tokens per row
+
+model Chars {
+  param emb:   f32[V, C] = normal(0.1);
+  param out_w: f32[V, C] = normal(0.1);
+  param out_b: f32[V]    = zeros;
+}
+
+fn forward(m: Chars, idx: i32[B, T]) -> f32[B, T, V] {
+  let h = tanh(m.emb[idx]);            // gather: f32[B, T, C]
+  return h @ m.out_w.T + m.out_b;      // f32[B, T, V]
+}
+
+optimizer SGD(lr: f32) {
+  step(p, g, t) {
+    p = p - lr * g;
+  }
+}
+
+train chars {
+  model     Chars;
+  data      train = tokens("rhymes.txt", B, T),
+            val   = tokens("rhymes_val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 1.0);
+  steps     500;
+  eval      every 100 on val batches 4;
+}
+```
+
+```
+$ ./target/release/frugl check examples/tiny/chars.frugl
+examples/tiny/chars.frugl: ok: train `chars`: 3 params (1950 values), loss f32[], 14 nodes, optimizer SGD
+$ ./target/release/frugl train examples/tiny/chars.frugl
+1950 params, 30 characters in the vocabulary, 3594 training tokens, batch 8x16
+...
+step  loss
+   1  3.3997
+...
+ 100  2.3319  val 2.6490
+...
+ 500  2.2526  val 2.5027
+```
+
+A program is a list of items: `const`, `model`, `fn`, `optimizer` and
+`train`. Items may come in any order, except that a constant must be
+defined above the constants that use it. All items share one namespace.
+
+## Lexical rules
+
+- `//` starts a comment that runs to the end of the line. There are no
+  block comments.
+- Integers are written `42`, floats `0.02` or `1e-5`. A float needs a digit
+  on both sides of the point. There are no hex literals and no `_`
+  separators.
+- Strings use double quotes and appear only in `train` clauses, as file
+  names. The escapes are `\"`, `\\` and `\n`.
+- Names are made of letters, digits and `_`. The reserved words are
+  `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
+  `optimizer`, `state`, `step`, `train` and `as`.
+- A constant or function may not take the name of a builtin. A local
+  variable may.
+
+## Constants and compile-time numbers
+
+```
+const C = 768;  const NH = 12;
+const HS = C / NH;                  // 64, an integer
+const SCALE = 1.0 / sqrt(HS);       // 0.125, a float
+const STD = 0.02 / sqrt(2 * NH);
+```
+
+A compile-time number is an integer or a float. Shape dims, loop bounds,
+indices, slice bounds and constants are compile-time numbers.
+
+- `+`, `-`, `*`, `/` and `**` work on numbers. Integer arithmetic stays
+  integral and must be exact: `7 / 2` is an error, `7 / 2.0` is `3.5`.
+- The math builtins (`sqrt`, `exp`, `log` and the rest) fold numbers and
+  give a float. `abs` of an integer stays an integer.
+- A dim or a loop bound must be an integer. `sqrt(16)` is the float `4.0`
+  and cannot be a dim.
+- Comparisons need a tensor on one side. `1 < 2` is an error.
+
+## Types and shapes
+
+A tensor type is a dtype and a shape: `f32[B, T, C]`. A bare dtype such as
+`f32` is a scalar (rank 0). Every dim is a compile-time integer of at least
+1, so every shape in a program is static. To change the batch size, change
+the constant and compile again.
+
+| dtype | Use |
+| --- | --- |
+| `f32` | Params, activations and all arithmetic. |
+| `bf16`, `f16` | 16-bit float storage. Arithmetic is still computed in f32 and rounded on store. |
+| `i32` | Token ids: indices for a gather and targets for `cross_entropy`. |
+| `i8` | 8-bit integer storage. |
+| `bool` | The result of a comparison. Read by `where` and `as`. |
+
+Arithmetic (`+ - * / **`, unary `-`, `@` and the math builtins) needs
+float tensors. An `i32` tensor can only be compared, used as an index,
+passed to `where` or converted with `as`. `idx + 1` is an error.
+
+There is no implicit dtype promotion between tensors. `f32 + f16` is an
+error, and `x as f16` converts. A compile-time number next to a tensor
+takes the tensor's dtype, so `x * 2` and `0.5 * x` work on a float `x`, and
+`idx == 0` works on an `i32` tensor.
+
+Binary operators and `where` broadcast as NumPy and PyTorch do: shapes are
+aligned from the right, and a dim of 1 stretches to the other side's dim.
+
+```
+fn add_bias(x: f32[8, 16, 32], pos: f32[16, 32], b: f32[32]) -> f32[8, 16, 32] {
+  return x + pos + b;               // [8,16,32] + [16,32] + [32]
+}
+```
+
+## Models
+
+```
+const Vp = 32;  const C = 32;  const L = 2;
+
+model GPT2 {
+  param wte:    f32[Vp, C]      = normal(0.02);
+  param ln1_w:  f32[L, C]       = ones;
+  param ln1_b:  f32[L, C]       = zeros;
+  param attn_w: f32[L, C, C]    = normal(0.02 / sqrt(2*L));
+}
+```
+
+A model is a named list of params. Each param has a type and an
+initializer: `zeros`, `ones` or `normal(std)`, a normal distribution with
+mean 0. `frugl train --seed N` seeds the draws.
+
+A model has no methods and no nested modules. The forward pass is a
+function that takes the model as an argument and reads `m.wte`. Per-layer
+weights are stacked in one param with the layer as the first axis, and the
+layer loop picks one with `m.attn_w[l]`.
+
+Params are stored in declaration order.
+[gpt2.frugl](../examples/gpt2-124m/gpt2.frugl) declares its params in the
+order of llm.c's GPT-2 model file so that it can load one.
+
+## Functions
+
+```
+fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
+  return x @ w.T + b;
+}
+
+fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
+  let mu  = mean(x, -1, keep);
+  let xc  = x - mu;
+  let var = mean(xc * xc, -1, keep);
+  return xc * rsqrt(var + 1e-5) * w + b;
+}
+```
+
+A parameter's type is a tensor type or a model name. The return type is
+optional, and it is checked when given. The body must end with `return`,
+and that is the only `return` allowed.
+
+The names in brackets are shape variables. Each call binds them from the
+shapes of its arguments, left to right:
+
+- `I` stands for one dim. Its first use must be a whole dim, as in
+  `f32[I]`. Later uses may sit inside expressions such as `f32[2*I]`, and
+  they are checked against the bound value. In the body `I` is a
+  compile-time integer.
+- `..N` stands for any number of leading dims, including none. It must be
+  the first dim of a type, and a function may have one. This is how
+  `linear` above takes `[B, T, I]`, `[B, NH, T, I]` or `[T, I]`.
+- Dims may also be constants or literals: `fn attention(qkv: f32[B, T, 3*C])`.
+
+Calls take positional arguments only. `x.f(a)` is another way to write
+`f(x, a)`, for builtins and for your own functions. A number can be passed
+where the parameter is a scalar such as `s: f32`.
+
+Every call is inlined with its concrete shapes, so there is no recursion
+and no cost to small helper functions. A function without shape variables
+is checked on its own. The body of a generic function is checked at each
+call, and an error names the call and what it bound:
+
+```
+fn shift[I](x: f32[I]) -> f32[I] { return x + arange(3); }
+fn g(x: f32[2]) -> f32[2] { return shift(x); }
+```
+
+```
+error: shape mismatch in `+`: f32[2] and f32[3] differ at axis 0 (2 vs 3)
+note: in this call to `shift` with I = 2
+```
+
+## Statements
+
+```
+const L = 3;  const C = 8;
+
+fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
+  var h = x;                        // mutable
+  for l in 0..L {                   // l = 0, 1, 2
+    let y = tanh(h @ w[l].T);       // immutable, local to this iteration
+    h = h + y;
+  }
+  return h;
+}
+```
+
+- `let x = e;` binds a name once. A second `let x` shadows the first.
+- `var x = e;` binds a name that `x = e;` can assign later. An assignment
+  must keep the type. There is no `+=`.
+- `for l in a..b { ... }` runs with `l = a` up to `b - 1`. The bounds are
+  compile-time integers and the loop is unrolled, so `l` is a compile-time
+  integer in the body and can index a param or appear in a slice bound.
+- Names bound inside a loop body end with each iteration. To carry a value
+  from one iteration to the next, declare a `var` before the loop.
+- `return e;` ends a function.
+
+There is no `if` and no `while`. Use `where` to choose between values.
+
+## Expressions
+
+Operators, from loosest to tightest:
+
+| Operators | Notes |
+| --- | --- |
+| `==` `!=` `<` `<=` `>` `>=` | Give a `bool` tensor. They do not chain: `a < x < b` is an error. |
+| `+` `-` | |
+| `*` `/` `@` | `@` is matrix multiply. |
+| `as` | `x as f32`. |
+| unary `-` | |
+| `**` | Power, right associative. `-x ** 2` is `-(x ** 2)`. |
+| `f(a)` `x.f(a)` `x.T` `m.w` `x[i]` | Calls, methods, fields and indexing. |
+
+### `@` and `.T`
+
+`a @ b` multiplies `[.., M, K]` by `[.., K, N]`. Both sides must be float
+tensors of rank 2 or more. Leading dims broadcast, and a rank 2 operand is
+shared across the other side's batch. `x.T` swaps the last two axes, at any
+rank. As an operand of `@` it costs nothing: the compiler sets a flag on
+the matmul and makes no transposed copy.
+
+```
+fn scores(q: f32[8, 4, 16, 8], k: f32[8, 4, 16, 8]) -> f32[8, 4, 16, 16] {
+  return q @ k.T * (1.0 / sqrt(8));
+}
+```
+
+A vector is not a matrix here. Reshape `f32[K]` to `[1, K]` or `[K, 1]`
+before `@`.
+
+### Indexing and slicing
+
+```
+fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
+  let row   = x[1];                 // f32[6, 8]: an integer drops the axis
+  let part  = x[:, 2:4];            // f32[4, 2, 8]: a slice keeps it
+  let tail  = x[1:, 5, :3];         // f32[3, 3]
+  let first = x[0, 0, 0];           // f32, a scalar
+  return table[idx];                // gather: f32[2, 5, 3]
+}
+```
+
+- An integer index drops its axis, `a:b` keeps the elements `a` to `b - 1`
+  and `:` keeps the whole axis. Axes without an index are kept whole.
+- Indices and bounds are compile-time integers. Negative indices and
+  strides are not supported, and a slice cannot be empty.
+- An `i32` tensor index gathers rows along axis 0, as `table[idx]` does in
+  PyTorch. The result has the shape of `idx` followed by the rest of
+  `table`. It must be the only index. This is the embedding lookup.
+
+### Reductions and `keep`
+
+```
+fn stats(x: f32[4, 6]) -> f32[4, 1] {
+  let total = sum(x);               // f32: every axis
+  let rows  = sum(x, 1);            // f32[4]
+  let top   = max(x, 0);            // f32[6]
+  let all   = mean(x, keep);        // f32[1, 1]
+  return mean(x, -1, keep);         // f32[4, 1]
+}
+```
+
+`sum`, `mean` and `max` take a float tensor. With no axis they reduce every
+axis. With one axis they reduce that axis, and a negative axis counts from
+the end. The word `keep` as the last argument keeps each reduced axis with
+size 1, like `keepdim=True` in PyTorch. A reduction takes one axis or all
+of them: to reduce two axes of three, reduce twice.
+
+### Comparisons, `where` and `as`
+
+```
+fn relu[..S](x: f32[..S]) -> f32[..S] {
+  return where(x > 0.0, x, 0.0);
+}
+
+fn clamp01[..S](x: f32[..S]) -> f32[..S] {
+  return where(x < 0.0, 0.0, where(x > 1.0, 1.0, x));
+}
+
+fn count_pad(idx: i32[8, 16]) -> f32 {
+  return sum((idx == 0) as f32);
+}
+```
+
+`where(c, a, b)` takes a `bool` tensor and picks `a` where it is true and
+`b` elsewhere. The branches are tensors of one dtype or numbers, and all
+three arguments broadcast. There are no `and`, `or` and `not` operators:
+nest `where` calls instead.
+
+`x as dtype` converts a tensor. A `bool` becomes 0 or 1, and a float
+converted to an integer is truncated toward zero.
+
+## Builtins
+
+This is the full list, taken from `BUILTINS` in
+[check.rs](../crates/frugl-front/src/check.rs) and `math_fn` in
+[num.rs](../crates/frugl-front/src/num.rs).
+
+| Builtin | Meaning |
+| --- | --- |
+| `exp(x)` `log(x)` `sqrt(x)` `tanh(x)` `abs(x)` `sin(x)` `cos(x)` | Elementwise, on a float tensor or a compile-time number. `log` is the natural logarithm. |
+| `rsqrt(x)` `recip(x)` | `1 / sqrt(x)` and `1 / x`, elementwise. |
+| `sum(x, axis, keep)` `mean(x, axis, keep)` `max(x, axis, keep)` | Reductions. `axis` and `keep` are optional. `max` is a reduction only, not an elementwise maximum of two tensors. |
+| `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
+| `causal_mask(x)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. |
+| `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
+| `where(c, a, b)` | Elementwise choice. |
+| `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
+| `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
+| `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
+| `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
+| `tokens("file", B, T)` | A data source. Allowed only in a `data` clause. |
+
+There is no `sigmoid`, `relu`, `gelu`, `min` or `concat`. Write the first
+three as functions, as the examples do:
+
+```
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));
+}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 + 0.5 * tanh(0.5 * x);
+}
+```
+
+## Optimizers
+
+```
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+```
+
+An optimizer is the update for one param. The compiler copies it for every
+param of the model, at that param's shape.
+
+- The hyperparameters in parentheses all have type `f32`. One with a
+  default is a compile-time constant, and the `train` block may give it
+  another value. One without a default, such as `lr`, is a runtime scalar,
+  and the `train` block must give it a value.
+- `state m = zeros;` declares one tensor for each param, with the param's
+  shape. The initializers are those of a `param`. States come before
+  `step`.
+- `step(p, g, t)` names the param, its gradient and the step number. The
+  names are yours. `t` is an `f32` scalar that is 1 in the first step.
+- The body assigns `p` and the states. A value it does not assign stays as
+  it was. `g`, `t` and the hyperparameters cannot be assigned.
+- The body may use `let`, `var`, `for`, the elementwise builtins, `where`
+  and calls to your functions.
+
+The body is elementwise. The compiler checks it with every value as a
+scalar, so `g[0]` is an error, and `sum(g * g)` is not the squared norm of
+the gradient: a reduction of a scalar returns the scalar.
+
+A value that depends only on `t` and the hyperparameters is computed once
+in a step and shared by all params. That is how a program writes a
+learning rate schedule. This one warms up linearly and then follows a
+cosine:
+
+```
+const STEPS = 12000;  const WARMUP = 200;
+
+optimizer SGD(lr: f32) {
+  step(p, g, t) {
+    let decay = 0.55 + 0.45 * cos(3.14159265 * (t - WARMUP) / (STEPS - WARMUP));
+    let rate = lr * where(t < WARMUP, t / WARMUP, decay);
+    p = p - rate * g;
+  }
+}
+```
+
+## The train block
+
+```
+train tiny {
+  model     GPT2;
+  data      train = tokens("rhymes.txt", B, T),
+            val   = tokens("rhymes_val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 3e-3, wd = 0.1);
+  steps     200;
+  eval      every 50 on val batches 4;
+  budget    64 MiB;
+  allow     store bf16 for activations, store int8 for optimizer;
+}
+```
+
+A program has at most one `train` block. Its clauses may come in any
+order, each at most once. `model`, `data` and `loss` are required.
+
+**`model NAME;`** picks the model to train. `model NAME from "file";`
+starts from the params in a file instead of the initializers: a frugl
+checkpoint, an llm.c GPT-2 model file or a safetensors file.
+
+**`data NAME = tokens("file", B, T), ...;`** names the data sources. File
+paths are relative to the program. A `.txt` file is read as one token for
+each character, and the vocabulary is the sorted set of characters in all
+the text sources. A `.bin` file is a file of GPT-2 tokens in llm.c's
+format. A program cannot mix the two. The first source is the one trained
+on. Every source must use the same `B` and `T`.
+
+**`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
+scope in it:
+
+- `model` is the model of the `model` clause.
+- `batch.idx` and `batch.tgt` are `i32[B, T]`. Each row of `batch.idx` is a
+  window of `T` consecutive tokens from the data, and `batch.tgt` is the
+  same window moved one token ahead, so `batch.tgt[b, i]` is the token
+  that follows `batch.idx[b, i]`. A training step draws `B` windows at
+  random positions.
+
+The loss must call `cross_entropy`. The trainer takes the vocabulary size
+from its `classes`, and every token in the data must be below it.
+
+**`optimizer NAME(lr = 1e-4, ...);`** picks the optimizer. The arguments
+are named, and their values are compile-time numbers.
+
+**`steps N;`** is the number of training steps. `frugl train --steps N`
+overrides it.
+
+**`eval every N on SOURCE batches K;`** prints the mean loss of `K`
+batches of `SOURCE` after every `N`th step. The batches are spread evenly
+over the source and are the same each time.
+
+**`budget 64 MiB;`** limits the memory of one training step: params,
+optimizer state, activations and gradients. The size is a number or a
+constant, then a unit: `B`, `KB`, `MB`, `GB`, `KiB`, `MiB` or `GiB`.
+`budget none;` and no `budget` clause both mean no limit. If the step does
+not fit, the compiler recomputes activations in the backward pass to make
+it fit, and if no plan fits it rejects the program with a report.
+`--budget SIZE` on the command line overrides the clause.
+
+**`allow store DTYPE for CLASS, ...;`** lets the planner store some
+buffers in lower precision when the budget needs it. This changes results
+a little, so it is off unless the program allows it. The planner uses
+`store bf16 for activations` (or `f16`) and `store int8 for optimizer`. It
+accepts the classes `params` and `grads` too, but ignores them with a
+note. [Memory planning](memory-planning.md) explains both formats.
+
+`frugl check` reads no files. A missing data file, a missing optimizer or
+`steps` clause and a loss without `cross_entropy` are reported by
+`frugl train`.
+
+## What the planner sees
+
+The compiler inlines every call and unrolls every loop, so the planner
+gets one flat graph with static shapes. Each node keeps where it came
+from: a scope path, a layer number and a source span. `frugl lower` prints
+them:
+
+```
+$ ./target/release/frugl lower examples/tiny/tiny.frugl
+...
+%17 = sub(%6, %16) : f32[8,16,32] loc("fwd/forward/l0/layernorm", layer=0, span=0:1409..1415)
+%18 = mul(%17, %17) : f32[8,16,32] loc("fwd/forward/l0/layernorm", layer=0, span=0:1434..1441)
+...
+```
+
+**A layer is one iteration of an outermost `for` loop.** Iteration `l` of
+`for l in 0..L` in `forward` is layer `l`. Everything that iteration
+reaches belongs to that layer: nested loops and the bodies of the
+functions it calls. Nodes outside any loop, such as the embedding lookup
+and the final norm, have no layer.
+
+Layers matter under a `budget`. The planner frees the activations of whole
+layers and recomputes them in the backward pass, first the cheap ops of
+layer 0, then of layers 0 and 1, and so on, then every op of a layer except
+the values the next layer reads. `frugl plan` reports the choice in these
+terms, for example `recomputing cheap ops in layer 1 and outside the
+layers, every op in layer 0`.
+
+So write the model as the examples do:
+
+- Put the repeated blocks in one `for` loop over the layers, at the top
+  level of the forward function. A model whose blocks are written out by
+  hand has no layers, and the planner can only treat it as one group.
+- Use one such loop. Two loops side by side both count from their own
+  index, so their iterations share layer numbers.
+- Stack per-layer weights as `f32[L, ...]` and read them as `m.w[l]`. A
+  param that is only read this way is split into one param for each layer,
+  each with its own gradient and optimizer state, and no gradient of the
+  full stacked shape is built.
+
+## Not supported yet
+
+Data and training:
+
+- Next-token data only. `tokens` is the only data source, and a batch has
+  only `idx` and `tgt`. There are no labels, masks or other inputs.
+- One model, one loss and one `train` block for each program.
+- No dropout and no other random op in the graph. Randomness is limited
+  to initializers and to the choice of training windows.
+- One `step` rule for all params. There are no param groups, so weight
+  decay and the learning rate apply to every param, biases and norm
+  weights included.
+- No clipping by global norm. `step` sees one element at a time, so it can
+  clip each element with `where`, and it cannot compute a norm.
+- No learning rate schedule beyond what `step` can compute from `t`.
+- No gradient accumulation and no metrics other than the loss.
+- Initializers are `zeros`, `ones` and `normal(std)`.
+
+Language:
+
+- No `if`, `while`, recursion or `+=`.
+- No `and`, `or`, `not` or `%`.
+- No integer arithmetic on tensors.
+- No elementwise `max` or `min` and no `min` reduction.
+- No `concat` or `stack`. The examples avoid them, for instance by keeping
+  the two halves of a RoPE rotation apart.
+- Reductions take one axis or all axes. `softmax` takes the last axis only.
+- No negative indices, strides or `-1` in `reshape`. A tensor index
+  gathers along axis 0 only.
+- `@` needs rank 2 or more on both sides. A vector must be reshaped first.
+- No dynamic shapes. Batch size and context length are fixed at compile
+  time.
+- Positional arguments only in calls to your functions, one return value
+  and no default arguments.
