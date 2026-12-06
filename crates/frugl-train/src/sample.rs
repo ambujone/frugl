@@ -5,8 +5,8 @@ use crate::{Rng, Trainer};
 /// What to generate.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sampling {
-    /// The text to continue. A model trained on token files takes no
-    /// prompt and starts after the end-of-text token, as llm.c does.
+    /// The text to continue. A model trained on token files starts after
+    /// the end-of-text token, as llm.c does, so its prompt can be empty.
     pub prompt: String,
     /// How many tokens to generate: characters for text data.
     pub tokens: usize,
@@ -40,10 +40,12 @@ impl Trainer {
                 }
                 Ok((tokens, v.len()))
             }
-            (None, Some(tk)) if s.prompt.is_empty() => Ok((vec![tk.eot], self.classes)),
-            (None, Some(_)) => Err("a model trained on token files takes no prompt: \
-                 frugl cannot turn text into GPT-2 tokens"
-                .into()),
+            (None, Some(tk)) => {
+                let prompt = tk.encoder().encode(&s.prompt).map_err(|c| {
+                    format!("the prompt has {c:?}, which the tokenizer has no token for")
+                })?;
+                Ok(([vec![tk.eot], prompt].concat(), self.classes))
+            }
             (None, None) => Err(
                 "cannot generate text: the model trains on .bin token files, \
                  and has no tokenizer, such as llm.c's gpt2_tokenizer.bin, \
