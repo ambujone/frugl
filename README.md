@@ -57,6 +57,7 @@ prints its output (`frugl lower`, `grad`, `plan` and `build`), so you can
 follow a program from source to the generated C.
 [How it works](docs/how-it-works.md) follows one line of the tiny model
 through every stage.
+The [language reference](docs/language.md) covers the syntax and the builtins.
 
 Recomputing activations to save memory is an old idea. PyTorch's activation
 checkpointing and `jax.checkpoint` let you mark what to recompute.
