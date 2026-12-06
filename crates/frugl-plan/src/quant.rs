@@ -157,9 +157,20 @@ pub(crate) fn quantize(g: &Graph) -> (Graph, Vec<Int8State>) {
         x.at = last.map(|v| v.index()).max().unwrap_or(0);
     }
 
+    // The new values of states that belong to no param.
+    let mut kept = vec![false; g.nodes.len()];
+    for u in &g.updates {
+        if let Persistent::State(s) = u.target
+            && g.states[s as usize].param.is_none()
+        {
+            kept[u.value.index()] = true;
+        }
+    }
+
     let mut b = Builder {
         g,
         uses: g.use_counts(),
+        kept,
         stored: &stored,
         q: &q,
         nodes: Vec::with_capacity(g.nodes.len() * 2),
@@ -226,6 +237,9 @@ struct Group {
 struct Builder<'g> {
     g: &'g Graph,
     uses: Vec<usize>,
+    /// Nodes that a group reads as stored values instead of computing
+    /// them again.
+    kept: Vec<bool>,
     stored: &'g [Int8State],
     /// The stored state of each state, if any.
     q: &'g [Option<usize>],
@@ -385,7 +399,8 @@ impl Builder<'_> {
     /// Node `i` of `g` computed again as `shape`. Its elementwise ops that
     /// belong to the update, or that only one node reads, are copied, so
     /// they fuse into the copy's reader. Stored states are read back from
-    /// their codes, and other values are viewed as `shape`.
+    /// their codes, and other values are viewed as `shape`, the new value
+    /// of a state that belongs to no param among them.
     fn copy_as(&mut self, i: usize, shape: [usize; 2]) -> NodeId {
         self.copy_rec(i, shape, &mut Vec::new())
     }
@@ -399,7 +414,7 @@ impl Builder<'_> {
         let ty = TensorType::new(n.ty.dtype, shape);
         let ew = matches!(n.op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
         let v = match n.op {
-            _ if ew && (n.origin.phase == Phase::Update || self.uses[i] == 1) => {
+            _ if ew && !self.kept[i] && (n.origin.phase == Phase::Update || self.uses[i] == 1) => {
                 let args = n
                     .args
                     .iter()
