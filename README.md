@@ -2,8 +2,8 @@
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
-frugl is a small language and a compiler for training GPT models. You write
-the model, the loss and the optimizer in about 80 lines. The compiler
+frugl is a small language and a compiler for training LLMs. You write
+the model, the loss and the optimizer in about 75 lines. The compiler
 derives the backward pass, plans every buffer of the training step ahead of
 time and emits plain C, or Metal on Apple silicon.
 
@@ -11,12 +11,12 @@ You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
 step does not fit and what would make it fit.
 
-frugl is for seeing how a training step is compiled and for training small
-models on a laptop. It is pre-alpha: about 18,000 lines of Rust (not
-counting tests, comments and blank lines) with no third-party crates. It
-calls the system C compiler, plus Accelerate on macOS, and runs on macOS
-and Linux. The [language reference](docs/language.md) covers the syntax
-and the builtins.
+Today frugl trains small models on a laptop. The aim is to become a
+language people pick to write and train LLMs. It is pre-alpha: about
+18,000 lines of Rust (not counting tests, comments and blank lines) with no
+third-party crates. It calls the system C compiler, plus Accelerate on
+macOS, and runs on macOS and Linux. The
+[language reference](docs/language.md) covers the syntax and the builtins.
 
 ## The language
 
@@ -48,7 +48,8 @@ train tiny {
 ```
 
 The whole program, with the params, `layernorm`, `attention` and AdamW, is
-the 84 lines of [examples/tiny/tiny.frugl](examples/tiny/tiny.frugl).
+[examples/tiny/tiny.frugl](examples/tiny/tiny.frugl): 84 lines, or 72
+without comments and blank lines.
 [docs/language.md](docs/language.md) explains each construct.
 
 ## The memory planner
@@ -226,8 +227,8 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 [docs/how-it-works.md](docs/how-it-works.md) follows one line of the tiny
 model from source to the generated C, and
 [docs/architecture.md](docs/architecture.md) says what each crate does.
-Next on the roadmap: make the Metal backend faster than the C backend, then
-a CUDA backend.
+Next on the roadmap: a fast Metal backend, then fine-tuning Llama-family
+models from Hugging Face weights, then a CUDA backend.
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
