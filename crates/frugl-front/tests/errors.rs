@@ -39,6 +39,7 @@ fn with_linear(src: &str) -> String {
 fn lexing() {
     fails("const X = 3 $ 4;", "$", "unexpected character `$`");
     fails("const X = 3x;", "3x", "invalid number `3x`");
+    fails("const X = 3MiBs;", "3M", "invalid number `3M`");
     fails(
         "train t { model M from \"a.bin; }",
         "\"a",
@@ -443,9 +444,9 @@ fn train_blocks() {
         "unit `G` is ambiguous, use GiB (binary) or GB (SI)",
     );
     fails(
-        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  budget 2 gb;"),
-        "gb;",
-        "unknown unit `gb`, use B, KB, MB, GB, KiB, MiB or GiB",
+        &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  budget 2 gigs;"),
+        "gigs;",
+        "unknown unit `gigs`, use B, KB, MB, GB, KiB, MiB or GiB",
     );
     fails(
         &train("p = p - lr", "let n = sqrt(sum(g * g));\n p = p / n - lr"),

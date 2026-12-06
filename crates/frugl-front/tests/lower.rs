@@ -1,6 +1,6 @@
 //! Lowering the example programs to Graph IR.
 
-use frugl_front::{Module, compile};
+use frugl_front::{Module, compile, parse_size};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent, Phase, ReduceOp,
@@ -414,11 +414,26 @@ fn train_settings_are_recorded() {
         ("1.5 GB", 1_500_000_000),
         ("64 MB", 64_000_000),
         ("3 KiB", 3 << 10),
+        ("64MiB", 64 << 20),
+        ("1.5GB", 1_500_000_000),
+        ("2 * 8 MiB", 16 << 20),
     ] {
         let src = TINY.replace("64 MiB", budget);
         let t = compile(&src).unwrap().train.unwrap();
         assert_eq!(t.budget, Some(bytes), "{budget}");
+        // `--budget` reads the same forms.
+        if !budget.contains('*') {
+            assert_eq!(parse_size(budget), Ok(bytes), "{budget}");
+            assert_eq!(parse_size(&budget.replace(' ', "")), Ok(bytes), "{budget}");
+        }
     }
+    assert!(parse_size("1.5G").unwrap_err().contains("ambiguous"));
+    assert_eq!(parse_size("1.5gb"), Ok(1_500_000_000));
+    assert_eq!(parse_size("2mib"), Ok(2 << 20));
+    assert_eq!(
+        parse_size("1.5"),
+        Err("a size needs a unit, such as 1.5GiB".into())
+    );
     assert_eq!(
         t.allow,
         [

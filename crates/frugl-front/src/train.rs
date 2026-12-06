@@ -297,10 +297,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         Some(ClauseKind::Budget(Some((n, unit)))) => {
             let scale = size_unit(&unit.name).or_else(|e| err(unit.span, e))?;
             let v = lw.num(n)?.to_f64();
-            if !(v > 0.0 && v.is_finite()) {
-                return err(n.span, "the budget must be positive");
-            }
-            Some((v * scale as f64).round() as u64)
+            Some(size_bytes(v, scale).or_else(|e| err(n.span, e))?)
         }
         _ => None,
     };
@@ -344,21 +341,46 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     })
 }
 
+/// Reads a memory size such as `1.5GiB`, `64 MiB` or `2GB`: a positive
+/// number and a unit, with or without a space between them. The `budget`
+/// clause reads the same units, with the number as an expression.
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| c.is_ascii_alphabetic())
+        .ok_or_else(|| format!("a size needs a unit, such as {text}GiB"))?;
+    let scale = size_unit(&text[split..])?;
+    let v = text[..split]
+        .trim_end()
+        .parse::<f64>()
+        .map_err(|_| format!("`{}` is not a number", text[..split].trim_end()))?;
+    size_bytes(v, scale)
+}
+
+/// `v` units of `scale` bytes, rounded to whole bytes.
+fn size_bytes(v: f64, scale: u64) -> Result<u64, String> {
+    if !(v > 0.0 && v.is_finite()) {
+        return Err("the budget must be positive".into());
+    }
+    Ok((v * scale as f64).round() as u64)
+}
+
 /// The bytes in one `unit` of a memory size: `B`, the SI units `KB`, `MB`
 /// and `GB`, or the binary units `KiB`, `MiB` and `GiB`. A bare `K`, `M` or
-/// `G` could mean either, so it is an error.
-pub fn size_unit(unit: &str) -> Result<u64, String> {
-    Ok(match unit {
-        "B" => 1,
-        "KB" => 1_000,
-        "MB" => 1_000_000,
-        "GB" => 1_000_000_000,
-        "KiB" => 1 << 10,
-        "MiB" => 1 << 20,
-        "GiB" => 1 << 30,
-        "K" | "M" | "G" => {
+/// `G` could mean either, so it is an error. Case does not matter.
+pub(crate) fn size_unit(unit: &str) -> Result<u64, String> {
+    Ok(match unit.to_ascii_lowercase().as_str() {
+        "b" => 1,
+        "kb" => 1_000,
+        "mb" => 1_000_000,
+        "gb" => 1_000_000_000,
+        "kib" => 1 << 10,
+        "mib" => 1 << 20,
+        "gib" => 1 << 30,
+        "k" | "m" | "g" => {
+            let u = unit.to_ascii_uppercase();
             return Err(format!(
-                "unit `{unit}` is ambiguous, use {unit}iB (binary) or {unit}B (SI)"
+                "unit `{unit}` is ambiguous, use {u}iB (binary) or {u}B (SI)"
             ));
         }
         u => {
