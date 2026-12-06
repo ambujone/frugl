@@ -387,8 +387,9 @@ output y = %y
 
 The ops are leaves (`param`, `state`, `input`, `scalar`, `const`, `iota`), 10
 unary and 13 binary elementwise ops, `where`, `cast`, the views `reshape`,
-`permute`, `broadcast`, `slice` and `pad`, `reduce_sum` and `reduce_max`,
-batched `matmul` with transpose flags, `gather` and `scatter_add`, and the
-fused `softmax`, `causal_mask` and `softmax_xent` with their backward ops.
+`permute`, `broadcast` and `slice`, `pad` and `concat`, `reduce_sum` and
+`reduce_max`, batched `matmul` with transpose flags, `gather` and
+`scatter_add`, and the fused `softmax`, `causal_mask` and `softmax_xent`
+with their backward ops.
 Elementwise ops never broadcast implicitly and there is no dtype promotion.
 The exact rules are documented on `Op` in [graph.rs](../crates/frugl-ir/src/graph.rs).

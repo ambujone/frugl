@@ -349,6 +349,27 @@ as the second argument they are elementwise: `max(x, 0.0)` is a ReLU and
 `max(a, b)` broadcasts like `+`. `max(x, 0)` is an error, since it could
 mean either.
 
+If one operand of `max` or `min` is NaN, the result is the other one, and
+-0 counts as less than +0. Every backend gives the same bits. Where the
+two operands are equal, the whole gradient goes to the first one.
+
+### Joining tensors with `concat`
+
+```
+fn rotate(x: f32[8, 6], c: f32[3], s: f32[3]) -> f32[8, 6] {
+  let x1 = x[:, :3];
+  let x2 = x[:, 3:];
+  return concat(x1 * c - x2 * s, x2 * c + x1 * s, axis = -1);
+}
+```
+
+`concat(a, b, ..., axis)` joins two or more tensors along one axis, in
+order, like `torch.cat`. They need one dtype and the same size on every
+other axis, and they do not broadcast. The axis is required, and it may be
+written `axis = n`. An elementwise value that only `concat` reads is
+computed straight into its part of the result, so the two halves above
+take no memory of their own.
+
 ### Comparisons, `where` and `as`
 
 ```
@@ -391,13 +412,14 @@ This is the full list, taken from `BUILTINS` in
 | `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. Evaluation and sampling run without dropout. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |
+| `concat(a, b, ..., axis)` | Joins tensors along an axis. The axis may be written `axis = n`. |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
 | `tokens("file", B, T)` | A data source. Allowed only in a `data` clause. |
 
-There is no `sigmoid`, `relu`, `gelu` or `concat`. `relu(x)` is
+There is no `sigmoid`, `relu` or `gelu`. `relu(x)` is
 `max(x, 0.0)`. Write the other two as functions, as the examples do:
 
 ```
@@ -624,8 +646,8 @@ Language:
 - No `if`, `while`, recursion or `+=`.
 - No `and`, `or`, `not` or `%`.
 - No integer arithmetic on tensors.
-- No `concat` or `stack`. The examples avoid them, for instance by keeping
-  the two halves of a RoPE rotation apart.
+- No `stack`. Reshape each tensor to have a new axis of size 1 and
+  `concat` them.
 - Reductions take one axis or all axes. `softmax` takes the last axis only.
 - No strides or `-1` in `reshape`. A tensor index
   gathers along axis 0 only.
