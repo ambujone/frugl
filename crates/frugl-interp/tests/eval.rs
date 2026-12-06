@@ -409,10 +409,12 @@ fn dropout_graph(n: usize, p: f64, seed: u32) -> Graph {
 }
 
 /// The output of `g` on `x` at step `t`.
-fn dropout_at<F: Float>(g: &Graph, x: &[f64], t: f64) -> Vec<F> {
+fn dropout_at<F: Float>(g: &Graph, x: &[f64], t: Option<f64>) -> Vec<F> {
     let mut env = Env::<F>::new(g, 0);
     env.set(g, "x", Tensor::from_f64([x.len()], x)).unwrap();
-    env.set(g, "t", Tensor::from_f64([], &[t])).unwrap();
+    if let Some(t) = t {
+        env.set(g, "t", Tensor::from_f64([], &[t])).unwrap();
+    }
     eval_graph(g, &mut env).unwrap().remove(0).data
 }
 
@@ -425,7 +427,7 @@ fn dropout_masks_by_seed_and_step() {
     let x: Vec<f64> = (0..N).map(|i| 1.0 + i as f64).collect();
     let g = dropout_graph(N, 0.75, 7);
     let mask = |g: &Graph, t: f64| -> Vec<bool> {
-        let y = dropout_at::<f32>(g, &x, t);
+        let y = dropout_at::<f32>(g, &x, Some(t));
         for (i, (&y, &x)) in y.iter().zip(&x).enumerate() {
             assert!(y == 0.0 || y == x as f32 * 4.0, "y[{i}] = {y}");
         }
@@ -433,7 +435,7 @@ fn dropout_masks_by_seed_and_step() {
     };
     let m1 = mask(&g, 1.0);
     assert_eq!(m1, mask(&g, 1.0));
-    let wide: Vec<bool> = dropout_at::<f64>(&g, &x, 1.0)
+    let wide: Vec<bool> = dropout_at::<f64>(&g, &x, Some(1.0))
         .iter()
         .map(|&v| v != 0.0)
         .collect();
@@ -453,7 +455,7 @@ fn dropout_keeps_one_minus_p() {
     const N: usize = 1 << 20;
     let x = vec![1.0; N];
     for (p, seed) in [(0.1, 1), (0.5, 2), (0.9, 3)] {
-        let y = dropout_at::<f32>(&dropout_graph(N, p, seed), &x, 3.0);
+        let y = dropout_at::<f32>(&dropout_graph(N, p, seed), &x, Some(3.0));
         let kept = y.iter().filter(|&&v| v != 0.0).count() as f64 / N as f64;
         let sd = (p * (1.0 - p) / N as f64).sqrt();
         assert!((kept - (1.0 - p)).abs() < 5.0 * sd, "p = {p}: kept {kept}");
@@ -463,16 +465,19 @@ fn dropout_keeps_one_minus_p() {
     }
 }
 
-/// With `p = 0` the output has the bits of the input.
+/// With `p = 0`, and in the evaluation form with any `p`, the output has
+/// the bits of the input. The evaluation form does not read the step.
 #[test]
-fn dropout_is_identity_with_p_zero() {
+fn dropout_is_identity_with_p_zero_and_in_eval_mode() {
     let x = [1.5, -0.0, 0.0, -3.25, 1e-40, f64::INFINITY, 0.1, 7.0];
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     let want = bits(&x.map(|v| v as f32));
     for t in [1.0, 2.0, 1e9] {
-        let y = dropout_at::<f32>(&dropout_graph(x.len(), 0.0, 5), &x, t);
+        let y = dropout_at::<f32>(&dropout_graph(x.len(), 0.0, 5), &x, Some(t));
         assert_eq!(bits(&y), want);
     }
-    let half = dropout_graph(x.len(), 0.5, 5);
-    assert_ne!(bits(&dropout_at::<f32>(&half, &x, 1.0)), want);
+    let train = dropout_graph(x.len(), 0.5, 5);
+    assert_ne!(bits(&dropout_at::<f32>(&train, &x, Some(1.0))), want);
+    let eval = train.eval_mode();
+    assert_eq!(bits(&dropout_at::<f32>(&eval, &x, None)), want);
 }

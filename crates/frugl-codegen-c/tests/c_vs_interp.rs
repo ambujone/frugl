@@ -634,6 +634,35 @@ fn dropout_has_the_interpreters_bits() {
     }
 }
 
+/// The evaluation form has no random kernel and reads no step. In C, as in
+/// the interpreter, every dropout output has the bits of its operand.
+#[test]
+fn eval_mode_is_identity() {
+    let g = text::parse(include_str!("graphs/dropout.fgir"))
+        .unwrap()
+        .eval_mode();
+    g.validate().unwrap();
+    let p = schedule(&g).unwrap();
+    for k in &p.kernels {
+        assert!(!k.reads().contains(&p.scalars[0]), "{} reads t", k.label);
+        assert!(!k.label.contains("dropout"), "{}", k.label);
+    }
+    let outs = same_bits_each_step("dropout_eval", &g, 2, &[]);
+    let value = |step: &[(String, Vec<f64>)], name: &str| {
+        let o = step.iter().find(|o| o.0 == name).unwrap();
+        o.1.clone()
+    };
+    for step in &outs {
+        let x = value(step, "d0");
+        for name in ["d", "d2", "dd", "dn"] {
+            assert_eq!(value(step, name), x, "{name}");
+        }
+        // `dt` is the transposed operand: 8 rows of 6.
+        let t = value(step, "dt");
+        assert!((0..48).all(|i| t[i] == x[(i % 6) * 8 + i / 6]));
+    }
+}
+
 /// The training step of an MLP with dropout: the forward graph and the
 /// gradients autodiff derives, with an SGD update.
 fn dropout_step() -> Graph {

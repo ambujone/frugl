@@ -297,7 +297,7 @@ pub enum Op {
     /// depends on nothing else, so every backend makes the same one, and a
     /// node with the same `seed` and `step` makes it again. The backward
     /// pass is such a node, so no mask is stored. `x` has at most 2^32
-    /// elements.
+    /// elements. [`Graph::eval_mode`] removes the op for evaluation.
     Dropout { p: f64, seed: u32 },
 }
 
