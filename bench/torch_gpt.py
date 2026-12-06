@@ -2,7 +2,9 @@
 trained on CPU on the same characters, windows and evaluation batches as
 `frugl train`, to compare speed and memory. The gpt2-124m config is the
 GPT-2 124M of examples/gpt2-124m/gpt2_16x256.frugl, trained on the windows
-of an llm.c token file that `frugl train --data` picks.
+of an llm.c token file that `frugl train --data` picks. The gpt2-4x64
+config is the GPT-2 124M of examples/gpt2-124m/gpt2.frugl, trained on the
+same characters as the small configs. `--device cuda` trains on a GPU.
 
 The model, AdamW settings and data match the .frugl programs. Only the
 initial weights differ, since PyTorch draws them with its own generator.
@@ -48,6 +50,9 @@ CONFIGS = {
     "gpt2-124m": dict(
         V=50257, Vp=50304, maxT=1024, C=768, L=12, NH=12, B=16, T=256, lr=1e-4, wd=0.0, eval_batches=0, steps=5
     ),
+    "gpt2-4x64": dict(
+        V=50257, Vp=50304, maxT=1024, C=768, L=12, NH=12, B=4, T=64, lr=1e-4, wd=0.0, eval_batches=5, steps=40
+    ),
 }
 
 
@@ -66,8 +71,8 @@ class Rng:
         return int((z >> 11) / 2**53 * n)
 
 
-def batch(tokens, t, starts):
-    rows = lambda o: torch.stack([torch.as_tensor(tokens[s + o : s + o + t]) for s in starts]).long()
+def batch(tokens, t, starts, device="cpu"):
+    rows = lambda o: torch.stack([torch.as_tensor(tokens[s + o : s + o + t]) for s in starts]).long().to(device)
     return rows(0), rows(1)
 
 
@@ -144,6 +149,7 @@ def main():
     ap.add_argument("--data", help="llm.c token file, for gpt2-124m")
     ap.add_argument("--checkpoint", action="store_true", help="recompute each layer in the backward pass")
     ap.add_argument("--init-out", help="write the initial weights as an llm.c GPT-2 model file")
+    ap.add_argument("--device", default="cpu", help="cpu or cuda")
     args = ap.parse_args()
     cfg = CONFIGS[args.config]
     steps = args.steps or cfg["steps"]
@@ -169,9 +175,12 @@ def main():
     model = GPT(V, cfg["Vp"], cfg["maxT"], cfg["C"], cfg["L"], cfg["NH"], args.checkpoint)
     if args.init_out:
         model.save_llmc(args.init_out)
+    dev = args.device
+    model.to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=cfg["wd"])
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"{n_params} params, batch {B}x{T}, {torch.get_num_threads()} threads, torch {torch.__version__}")
+    where = torch.cuda.get_device_name() if dev == "cuda" else f"{torch.get_num_threads()} threads"
+    print(f"{n_params} params, batch {B}x{T}, {where}, torch {torch.__version__}")
 
     def loss_of(idx, tgt):
         return F.cross_entropy(model(idx).reshape(-1, V), tgt.reshape(-1))
@@ -182,13 +191,14 @@ def main():
         with torch.no_grad():
             for j in range(cfg["eval_batches"]):
                 starts = [(j * B + r) * (len(val) - T - 1) // rows for r in range(B)]
-                total += loss_of(*batch(val, T, starts)).item()
+                total += loss_of(*batch(val, T, starts, dev)).item()
         return total / cfg["eval_batches"]
 
     rng = Rng(args.seed ^ 0x6A09E667F3BCC908)
     timed = 0.0
     for k in range(1, steps + 1):
-        idx, tgt = batch(train, T, [rng.below(len(train) - T) for _ in range(B)])
+        idx, tgt = batch(train, T, [rng.below(len(train) - T) for _ in range(B)], dev)
+        # loss.item() below waits for the GPU, so the time covers the step.
         start = time.perf_counter()
         loss = loss_of(idx, tgt)
         opt.zero_grad(set_to_none=True)
