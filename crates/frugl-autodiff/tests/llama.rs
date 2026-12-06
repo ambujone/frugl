@@ -7,22 +7,36 @@ use frugl_ir::{Graph, Leaf, Op, UnaryOp};
 
 const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
 const GQA: &str = include_str!("../../../examples/tinystories/gqa.frugl");
+const SMOLLM2: &str = include_str!("../../../examples/smollm2/smollm2.frugl");
 
-/// A shipped program with 2 layers, 16 channels, a vocabulary of 11 and
-/// batches of 2x6 tokens.
-fn toy(name: &str, program: &str) -> Graph {
+/// The edits that give a TinyStories Llama example 2 layers, 16 channels,
+/// a vocabulary of 11 and batches of 2x6 tokens.
+const TOY: [(&str, &str); 6] = [
+    (
+        "const V = 50257;  const Vp = 50304;",
+        "const V = 11;  const Vp = 12;",
+    ),
+    ("const C = 128;", "const C = 16;"),
+    ("const L = 6; ", "const L = 2; "),
+    ("const H = 352;", "const H = 20;"),
+    ("const B = 16; ", "const B = 2; "),
+    ("const T = 128;", "const T = 6;"),
+];
+
+/// The same for the SmolLM2 example, with 36 channels for its 9 heads.
+const TOY_SMOLLM2: [(&str, &str); 6] = [
+    ("const V = 49152;", "const V = 11;"),
+    ("const C = 576; ", "const C = 36; "),
+    ("const L = 30; ", "const L = 2; "),
+    ("const H = 1536;", "const H = 20;"),
+    ("const B = 4; ", "const B = 2; "),
+    ("const T = 128;", "const T = 6;"),
+];
+
+/// A shipped program at toy size, after `edits`.
+fn toy(name: &str, program: &str, edits: &[(&str, &str)]) -> Graph {
     let mut src = program.to_string();
-    for (from, to) in [
-        (
-            "const V = 50257;  const Vp = 50304;",
-            "const V = 11;  const Vp = 12;",
-        ),
-        ("const C = 128;", "const C = 16;"),
-        ("const L = 6; ", "const L = 2; "),
-        ("const H = 352;", "const H = 20;"),
-        ("const B = 16; ", "const B = 2; "),
-        ("const T = 128;", "const T = 6;"),
-    ] {
+    for &(from, to) in edits {
         assert!(src.contains(from), "{name} no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
@@ -36,8 +50,15 @@ fn bind(g: &Graph, env: &mut Env<f64>, name: &str, vals: &[f64]) {
     env.set(g, name, Tensor::from_f64(ty.shape, vals)).unwrap();
 }
 
-fn gradients_match_central_differences(name: &str, program: &str) {
-    let fwd = toy(name, program);
+/// Checks the gradients of a program with `stacked` params that have one
+/// tensor per layer, besides the embedding and the final norm.
+fn gradients_match_central_differences(
+    name: &str,
+    program: &str,
+    edits: &[(&str, &str)],
+    stacked: usize,
+) {
+    let fwd = toy(name, program, edits);
     // RoPE's angles come from positions, so they are computed once per step
     // and outside the layers.
     let rope: Vec<_> = fwd
@@ -51,8 +72,8 @@ fn gradients_match_central_differences(name: &str, program: &str) {
     let step = build_step(&fwd, "loss", Optimizer::adamw()).unwrap();
     let g = &step.graph;
     g.validate().unwrap();
-    // wte stays whole, the 6 stacked params get one child per layer.
-    assert_eq!(step.grads.len(), 2 + 6 * 2);
+    // wte stays whole, the stacked params get one child per layer.
+    assert_eq!(step.grads.len(), 2 + stacked * 2);
 
     let mut env = Env::<f64>::new(g, 5);
     let idx: Vec<f64> = (0..12).map(|i| ((i * 7 + 3) % 11) as f64).collect();
@@ -98,12 +119,19 @@ fn gradients_match_central_differences(name: &str, program: &str) {
 
 #[test]
 fn llama_gradients_match_central_differences() {
-    gradients_match_central_differences("llama.frugl", LLAMA);
+    gradients_match_central_differences("llama.frugl", LLAMA, &TOY, 6);
 }
 
 /// Grouped-query attention: each key/value head is broadcast over the 2
 /// query heads of its group, so its gradient sums over them.
 #[test]
 fn gqa_gradients_match_central_differences() {
-    gradients_match_central_differences("gqa.frugl", GQA);
+    gradients_match_central_differences("gqa.frugl", GQA, &TOY, 6);
+}
+
+/// SmolLM2's 9 query heads over 3 key/value heads, with separate query,
+/// key, value, gate and up weights.
+#[test]
+fn smollm2_gradients_match_central_differences() {
+    gradients_match_central_differences("smollm2.frugl", SMOLLM2, &TOY_SMOLLM2, 9);
 }
