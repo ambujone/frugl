@@ -23,7 +23,11 @@ fn print_item(out: &mut String, item: &Item) {
             writeln!(out, "model {} {{", m.name.name).unwrap();
             for p in &m.params {
                 let (ty, init) = (ty(&p.ty), expr(&p.init));
-                writeln!(out, "  param {}: {ty} = {init};", p.name.name).unwrap();
+                let from = match &p.from {
+                    Some((f, _)) => format!(" from {}", string(f)),
+                    None => String::new(),
+                };
+                writeln!(out, "  param {}: {ty} = {init}{from};", p.name.name).unwrap();
             }
             writeln!(out, "}}")
         }

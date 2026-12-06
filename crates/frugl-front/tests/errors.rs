@@ -36,6 +36,22 @@ fn with_linear(src: &str) -> String {
 }
 
 #[test]
+fn tensor_names_of_params() {
+    let model =
+        |from: &str, ty: &str| format!("model M {{ param w: {ty} = zeros from \"{from}\"; }}");
+    let msg = "a tensor name is not empty and has `{}` at most once";
+    fails(&model("", "f32[2, 3]"), "\"\"", msg);
+    fails(&model("a.{}.b.{}", "f32[2, 3]"), "\"a.", msg);
+    fails(&model("a.{l}", "f32[2, 3]"), "\"a.", msg);
+    fails(
+        &model("a.{}", "f32"),
+        "\"a.",
+        "`{}` is the index of the first axis, and this param is a scalar",
+    );
+    assert!(compile(&model("layers.{}.w", "f32[2, 3]")).is_ok());
+}
+
+#[test]
 fn lexing() {
     fails("const X = 3 $ 4;", "$", "unexpected character `$`");
     fails("const X = 3x;", "3x", "invalid number `3x`");

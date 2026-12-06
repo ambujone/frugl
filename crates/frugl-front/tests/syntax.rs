@@ -77,3 +77,9 @@ fn ranges_and_member_access_lex_apart() {
         "fn f(x: f32[2, 2]) -> f32[2, 2] {\n  for l in 0..L {\n  }\n  return x.T * 0.5;\n}\n"
     );
 }
+
+#[test]
+fn tensor_names_of_params_round_trip() {
+    let src = "model M {\n  param w: f32[2, 3] = normal(0.02) from \"layers.{}.w\";\n  param b: f32[3] = zeros;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+}
