@@ -566,7 +566,7 @@ Language:
 - Reductions take one axis or all axes. `softmax` takes the last axis only.
 - No negative indices, strides or `-1` in `reshape`. A tensor index
   gathers along axis 0 only.
-- `@` needs rank 2 on both sides.
+- `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
 - Positional arguments only in calls to your functions, one return value
