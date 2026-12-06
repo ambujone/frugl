@@ -43,11 +43,19 @@
 //! stores each linear weight as `[in, out]`, the transpose of frugl's
 //! `[out, in]`. Its root params must be GPT-2's as for llm.c. The rows of
 //! `wte` up to Vp are zeros, as in llm.c.
+//!
+//! A program whose params name their tensors with `from`, as in
+//! `param up_w: f32[L, H, C] = normal(0.02) from "model.layers.{}.up.weight"`,
+//! reads any other safetensors file by those names, such as a Hugging Face
+//! Llama model. A name with `{}` stands for one tensor for each index of
+//! the param's first axis, and a param without a name reads the tensor
+//! with its own name. [`Trainer::write_safetensors`] writes the same
+//! names.
 
 use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
 use crate::{Trainer, Vocab, io_message};
 use frugl_interp::{Env, Float, Tensor, round_to};
-use frugl_ir::{DType, Init, Persistent, TensorType};
+use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -568,8 +576,9 @@ impl Trainer {
     }
 
     /// Reads the params of a safetensors file: a Hugging Face GPT-2 model
-    /// if it has `wte.weight`, or else tensors named as the program's
-    /// params.
+    /// if it has `wte.weight`, or else tensors with the names that the
+    /// program's params give with `from`, or else tensors named as the
+    /// program's params.
     fn read_safetensors<R: Read + std::io::Seek>(
         &self,
         st: &mut SafeTensors<R>,
@@ -584,12 +593,84 @@ impl Trainer {
             None => None,
         };
         self.same_data(&vocab)?;
+        if !self.tensors.is_empty() {
+            return self.read_named(st);
+        }
         let mut out = Vec::with_capacity(st.tensors.len());
         for t in st.tensors.clone() {
             out.push(Saved {
                 data: st.read(&t)?,
                 name: t.name,
                 shape: t.shape,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The names and shape of the tensors that hold root param `p` in a
+    /// model file: the name its `from` gives, once for each index of the
+    /// first axis if the name has `{}`, or else the param's own name.
+    fn file_tensors(&self, p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
+        let shape = &p.ty.shape;
+        match self.tensors.iter().find(|t| t.0 == p.name) {
+            Some((_, from)) if from.contains("{}") => (
+                (0..shape[0])
+                    .map(|i| from.replace("{}", &i.to_string()))
+                    .collect(),
+                shape[1..].to_vec(),
+            ),
+            Some((_, from)) => (vec![from.clone()], shape.clone()),
+            None => (vec![p.name.clone()], shape.clone()),
+        }
+    }
+
+    /// Reads the params of a model file whose tensors have the names that
+    /// the program's params give with `from`, such as a Hugging Face Llama
+    /// model. The file must hold every tensor the params name, with the
+    /// shape the program gives it, and no other tensor.
+    fn read_named<R: Read + std::io::Seek>(
+        &self,
+        st: &mut SafeTensors<R>,
+    ) -> Result<Vec<Saved>, String> {
+        let mut used = 0;
+        let mut out = Vec::with_capacity(self.fwd.params.len());
+        for p in &self.fwd.params {
+            let (names, want) = self.file_tensors(p);
+            let mut data = Vec::with_capacity(p.ty.shape.iter().product());
+            for name in &names {
+                let t = st
+                    .get(name)
+                    .ok_or_else(|| {
+                        format!("the file has no `{name}`, which param `{}` names", p.name)
+                    })?
+                    .clone();
+                if t.shape != want {
+                    return Err(format!(
+                        "`{name}` is {:?} in the file, param `{}` needs {want:?}",
+                        t.shape, p.name
+                    ));
+                }
+                data.extend(st.read(&t)?);
+                used += 1;
+            }
+            out.push(Saved {
+                name: p.name.clone(),
+                shape: p.ty.shape.clone(),
+                data,
+            });
+        }
+        if used != st.tensors.len() {
+            let names: Vec<String> = self
+                .fwd
+                .params
+                .iter()
+                .flat_map(|p| self.file_tensors(p).0)
+                .collect();
+            let names: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+            let extra = st.tensors.iter().find(|t| !names.contains(t.name.as_str()));
+            return Err(match extra {
+                Some(t) => format!("no param of the program names the file's `{}`", t.name),
+                None => "two params of the program name the same tensor".into(),
             });
         }
         Ok(out)
@@ -686,8 +767,9 @@ impl Trainer {
     }
 
     /// Writes the root params of `params`, which must be the program's, to
-    /// a safetensors file: under their names, or with `hf_gpt2` as a
-    /// Hugging Face GPT-2 model file without the padded rows of `wte`.
+    /// a safetensors file: under the names they give with `from` or else
+    /// their own, or with `hf_gpt2` as a Hugging Face GPT-2 model file
+    /// without the padded rows of `wte`.
     pub fn write_safetensors(
         &self,
         params: &[Saved],
@@ -752,12 +834,17 @@ impl Trainer {
             if let Some(v) = &vocab {
                 meta.push((VOCAB_KEY, v));
             }
-            for p in &mine {
-                tensors.push(Out {
-                    name: p.name.clone(),
-                    shape: p.shape.clone(),
-                    data: Box::new(|| Cow::Borrowed(&p.data)),
-                });
+            for (p, info) in mine.iter().zip(&self.fwd.params) {
+                let (names, shape) = self.file_tensors(info);
+                let n = p.data.len() / names.len();
+                for (i, name) in names.into_iter().enumerate() {
+                    let part = &p.data[i * n..][..n];
+                    tensors.push(Out {
+                        name,
+                        shape: shape.clone(),
+                        data: Box::new(move || Cow::Borrowed(part)),
+                    });
+                }
             }
         }
         let at = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));

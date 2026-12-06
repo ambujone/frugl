@@ -416,3 +416,82 @@ fn hugging_face_gpt2_files_map_onto_the_params() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A tensor of a model file: its name, shape and values.
+type HfTensor = (String, Vec<usize>, Vec<f32>);
+
+/// A model whose params name their tensors in a model file with `from`:
+/// one name, one name per layer, and a param without a name.
+const NAMED: &str = r#"
+const V = 30;  const C = 4;  const L = 2;  const B = 2;  const T = 4;
+model M {
+  param emb: f32[V, C]    = normal(0.1) from "tok.weight";
+  param w:   f32[L, C, C] = normal(0.1) from "layers.{}.w";
+  param out: f32[V, C]    = normal(0.1);
+}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  var h = m.emb[idx];
+  for l in 0..L { h = h + tanh(h @ m.w[l].T); }
+  return h @ m.out.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train named {
+  model     M;
+  data      train = tokens("train.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 0.1);
+  steps     2;
+}
+"#;
+
+#[test]
+fn params_load_from_the_tensors_they_name() {
+    let dir = temp_dir("named");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let m = frugl_front::compile(NAMED)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "named.frugl", NAMED)));
+    let t = Trainer::new(&m, &dir, None).unwrap();
+    let want = params(&t, 4);
+    let [emb, w, out] = &want[..] else {
+        panic!("three params")
+    };
+    let file = vec![
+        ("layers.1.w".to_string(), vec![4, 4], w.data[16..].to_vec()),
+        ("tok.weight".into(), vec![30, 4], emb.data.clone()),
+        ("out".into(), vec![30, 4], out.data.clone()),
+        ("layers.0.w".into(), vec![4, 4], w.data[..16].to_vec()),
+    ];
+    let path = dir.join("model.safetensors");
+    write_hf(&path, &file);
+    assert_eq!(t.load_from(&path).unwrap(), want);
+
+    // Export writes the same names, one tensor per layer.
+    let again = dir.join("again.safetensors");
+    t.write_safetensors(&want, &again, false).unwrap();
+    let st = SafeTensors::open(&again).unwrap();
+    let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["tok.weight", "layers.0.w", "layers.1.w", "out"]);
+    assert_eq!(st.get("layers.1.w").unwrap().shape, [4, 4]);
+    assert_eq!(t.load_from(&again).unwrap(), want);
+
+    let bad = |edit: &dyn Fn(&mut Vec<HfTensor>), err: &str| {
+        let mut f = file.clone();
+        edit(&mut f);
+        write_hf(&path, &f);
+        let e = t.load_from(&path).unwrap_err();
+        assert!(e.ends_with(err), "{e}");
+    };
+    bad(
+        &|f| drop(f.remove(0)),
+        "the file has no `layers.1.w`, which param `w` names",
+    );
+    bad(
+        &|f| f[1].1 = vec![4, 30],
+        "`tok.weight` is [4, 30] in the file, param `emb` needs [30, 4]",
+    );
+    bad(
+        &|f| f.push(("layers.2.w".into(), vec![1], vec![0.0])),
+        "no param of the program names the file's `layers.2.w`",
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
