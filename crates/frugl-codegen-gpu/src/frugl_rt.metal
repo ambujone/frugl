@@ -17,9 +17,22 @@ static inline float sqrtf(float x) { return sqrt(x); }
 static inline float tanhf(float x) { return precise::tanh(x); }
 static inline float sinf(float x) { return sin(x); }
 static inline float cosf(float x) { return cos(x); }
-static inline float fmaxf(float x, float y) { return fmax(x, y); }
-static inline float fminf(float x, float y) { return fmin(x, y); }
 static inline float powf(float x, float y) { return pow(x, y); }
+
+/* As in frugl_rt.h. Metal's fmax and fmin return either zero. */
+static inline float frugl_maxf(float x, float y)
+{
+    if (x == y)
+        return signbit(x) ? y : x;
+    return fmax(x, y);
+}
+
+static inline float frugl_minf(float x, float y)
+{
+    if (x == y)
+        return signbit(x) ? x : y;
+    return fmin(x, y);
+}
 
 static inline int32_t frugl_f2i(float x)
 {
@@ -128,7 +141,7 @@ static inline float frugl_simd_sum(float v)
 static inline float frugl_simd_max(float v)
 {
     for (ushort m = 16; m > 0; m >>= 1)
-        v = fmax(v, simd_shuffle_xor(v, m));
+        v = frugl_maxf(v, simd_shuffle_xor(v, m));
     return v;
 }
 

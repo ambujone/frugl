@@ -105,6 +105,29 @@ static inline int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* The IR's max and min: a NaN operand gives the other one, and -0 is below
+ * +0, as in IEEE 754-2019 maximumNumber and minimumNumber. On arm64 fmaxf
+ * and fminf already order the zeros so, and loops of them vectorize.
+ * Elsewhere they may return either zero, as x86-64 does. */
+#if defined(__aarch64__)
+#define frugl_maxf fmaxf
+#define frugl_minf fminf
+#else
+static inline float frugl_maxf(float x, float y)
+{
+    if (x == y)
+        return signbit(x) ? y : x;
+    return fmaxf(x, y);
+}
+
+static inline float frugl_minf(float x, float y)
+{
+    if (x == y)
+        return signbit(x) ? x : y;
+    return fminf(x, y);
+}
+#endif
+
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
  * the top bits of Philox2x32 with 10 rounds, the counter (index, step) and
  * the key made of seed and the run's seed. */

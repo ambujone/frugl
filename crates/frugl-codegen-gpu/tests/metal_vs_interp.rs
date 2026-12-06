@@ -593,6 +593,61 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     );
 }
 
+/// Max and min on the GPU give the interpreter's bits on NaN, signed zeros
+/// and infinities.
+#[test]
+fn max_and_min_of_nan_zeros_and_infinities() {
+    if !have_cc() || !have_metal() {
+        eprintln!("max_min: skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let (src, feed) = max_min_pairs();
+    let g = text::parse(&src).unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
+    let case = Case {
+        name: "max_min",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let dir = scratch(case.name);
+    let mut feed_bytes = Vec::new();
+    for v in &feed {
+        push_values(&mut feed_bytes, DType::F32, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed_bytes).unwrap();
+    let opts = Options {
+        name: case.name.into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+    };
+    let got = {
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        build(&dir, case.name, &emit(&p, &layout, &opts).unwrap().files);
+        parse_dump(&p, &dump(&dir, case.name, 1, 0, &[], "dump.bin"), 1)
+    };
+    assert_eq!(got.len(), expect.len());
+    let mut bad = Vec::new();
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let (cb, rb) = ((cv as f32).to_bits(), (rv as f32).to_bits());
+            if !(cb == rb || cv.is_nan() && rv.is_nan()) {
+                let (a, b) = (feed[0][i], feed[1][i]);
+                bad.push(format!(
+                    "{what} of {a} and {b}: Metal {cb:#010x} vs interpreter {rb:#010x}"
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Storing to bf16, f16 and i8 on the GPU gives the interpreter's bits.
 #[test]
 fn bf16_f16_and_i8_round_trip_exactly() {

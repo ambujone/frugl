@@ -332,7 +332,7 @@ fn iteration(
         match red.op {
             ReduceOp::Sum if red.wide => writeln!(w, "{pad}frugl_wide_add(s{a}, c{a}, r{v});"),
             ReduceOp::Sum => writeln!(w, "{pad}r{a} = r{a} + r{v};"),
-            ReduceOp::Max => writeln!(w, "{pad}r{a} = fmaxf(r{a}, r{v});"),
+            ReduceOp::Max => writeln!(w, "{pad}r{a} = frugl_maxf(r{a}, r{v});"),
         }
         .unwrap();
     }
@@ -498,7 +498,7 @@ fn rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: u
                         let v = format!("red_[{base} + q_ + {q}]");
                         match red.op {
                             ReduceOp::Sum => writeln!(w, "    r{a} = r{a} + {v};"),
-                            ReduceOp::Max => writeln!(w, "    r{a} = fmaxf(r{a}, {v});"),
+                            ReduceOp::Max => writeln!(w, "    r{a} = frugl_maxf(r{a}, {v});"),
                         }
                         .unwrap();
                     }

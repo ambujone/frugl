@@ -585,7 +585,7 @@ impl<'a> Model<'a> {
                 match red.op {
                     ReduceOp::Sum if red.wide => writeln!(w, "{pad}w{a} = w{a} + (double)r{v};"),
                     ReduceOp::Sum => writeln!(w, "{pad}r{a} = r{a} + r{v};"),
-                    ReduceOp::Max => writeln!(w, "{pad}r{a} = fmaxf(r{a}, r{v});"),
+                    ReduceOp::Max => writeln!(w, "{pad}r{a} = frugl_maxf(r{a}, r{v});"),
                 }
                 .unwrap();
             }

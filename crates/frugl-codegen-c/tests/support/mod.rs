@@ -343,3 +343,39 @@ pub fn round_trip() -> (String, Vec<u32>) {
     }
     (src, bits)
 }
+
+/// A graph of elementwise `max` and `min` over every pair of NaN, signed
+/// zeros, infinities and 1 and -1, of inputs `a` and `b`, and of
+/// `reduce_max` over rows of signed zeros and NaN in `z`, with the values
+/// of its inputs.
+pub fn max_min_pairs() -> (String, Vec<Vec<f64>>) {
+    let v = [
+        f64::NAN,
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let n = v.len() * v.len();
+    let src = format!(
+        "input a: f32[{n}]\n\
+         input b: f32[{n}]\n\
+         input z: f32[4,3]\n\
+         %a = input(a) : f32[{n}]\n\
+         %b = input(b) : f32[{n}]\n\
+         %z = input(z) : f32[4,3]\n\
+         %mx = max(%a, %b) : f32[{n}]\n\
+         %mn = min(%a, %b) : f32[{n}]\n\
+         %rz = reduce_max(%z, axes=[1]) : f32[4]\n\
+         output mx = %mx\n\
+         output mn = %mn\n\
+         output rz = %rz\n"
+    );
+    let a = v.iter().flat_map(|&x| [x; 7]).collect();
+    let b = v.iter().flat_map(|_| v).collect();
+    let (p, m, nan) = (0.0, -0.0, f64::NAN);
+    let z = vec![m, p, m, p, m, m, m, m, m, nan, m, nan];
+    (src, vec![a, b, z])
+}

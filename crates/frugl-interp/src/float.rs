@@ -28,7 +28,10 @@ pub trait Float:
     fn cos(self) -> Self;
     fn abs(self) -> Self;
     fn powf(self, e: Self) -> Self;
+    /// The IR's max: a NaN operand gives the other one, and -0 is below
+    /// +0, whatever the order of the operands.
     fn max(self, o: Self) -> Self;
+    /// The IR's min, with the rules of `max`.
     fn min(self, o: Self) -> Self;
 }
 
@@ -69,10 +72,18 @@ macro_rules! impl_float {
                 <$t>::powf(self, e)
             }
             fn max(self, o: Self) -> Self {
-                <$t>::max(self, o)
+                match self == o {
+                    true if self.is_sign_negative() => o,
+                    true => self,
+                    false => <$t>::max(self, o),
+                }
             }
             fn min(self, o: Self) -> Self {
-                <$t>::min(self, o)
+                match self == o {
+                    true if self.is_sign_negative() => self,
+                    true => o,
+                    false => <$t>::min(self, o),
+                }
             }
         }
     };
