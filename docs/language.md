@@ -317,8 +317,9 @@ fn pick(x: f32[4, 6, 8], table: f32[10, 3], idx: i32[2, 5]) -> f32[2, 5, 3] {
 
 - An integer index drops its axis, `a:b` keeps the elements `a` to `b - 1`
   and `:` keeps the whole axis. Axes without an index are kept whole.
-- Indices and bounds are compile-time integers. Negative indices and
-  strides are not supported, and a slice cannot be empty.
+- Indices and bounds are compile-time integers. A negative one counts from
+  the end, as in Python: `x[:, -1]` is the last element of axis 1. Strides
+  are not supported, and a slice cannot be empty.
 - An `i32` tensor index gathers rows along axis 0, as `table[idx]` does in
   PyTorch. The result has the shape of `idx` followed by the rest of
   `table`. It must be the only index. This is the embedding lookup.
@@ -606,7 +607,7 @@ Language:
 - No `concat` or `stack`. The examples avoid them, for instance by keeping
   the two halves of a RoPE rotation apart.
 - Reductions take one axis or all axes. `softmax` takes the last axis only.
-- No negative indices, strides or `-1` in `reshape`. A tensor index
+- No strides or `-1` in `reshape`. A tensor index
   gathers along axis 0 only.
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
