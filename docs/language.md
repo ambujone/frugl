@@ -253,6 +253,9 @@ fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
 ```
 
 - `let x = e;` binds a name once. A second `let x` shadows the first.
+- `let x: f32[B, T] = e;` also checks that `e` has that type. The
+  annotation may use the function's shape variables, and a mismatch names
+  both shapes. `var` takes an annotation the same way.
 - `var x = e;` binds a name that `x = e;` can assign later. An assignment
   must keep the type. There is no `+=`.
 - `for l in a..b { ... }` runs with `l = a` up to `b - 1`. The bounds are
