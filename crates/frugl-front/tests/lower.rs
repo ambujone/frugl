@@ -643,3 +643,14 @@ fn a_local_named_keep_is_an_axis() {
     let src = "fn f(x: f32[2, 3]) -> f32[2] { let keep = 1; return sum(x, keep); }\n";
     compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
 }
+
+/// An `int` parameter can size the parameters after it.
+#[test]
+fn int_parameters_size_later_parameters() {
+    let src = "\
+model M { param w: f32[4, 3] = zeros; }
+fn rows(n: int, x: f32[n, 3]) -> f32[n] { return sum(x, keep, axis = 1)[:, 0]; }
+fn f(m: M) -> f32[4] { return rows(4, m.w); }
+";
+    compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+}

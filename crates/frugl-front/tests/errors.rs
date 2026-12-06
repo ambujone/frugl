@@ -193,6 +193,11 @@ fn argument_binding() {
         "argument `k` of `g` must be a compile-time integer, got f32[2]",
     );
     fails(
+        "fn g(x: f32[n], n: int) -> f32[2] { return x; }",
+        "n], n",
+        "`n` is used before it is declared, put the `n: int` parameter first",
+    );
+    fails(
         "fn g(x: f32[2]) -> int { return 1; }",
         "int {",
         "a function cannot return `int`",
