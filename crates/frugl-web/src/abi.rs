@@ -2,11 +2,12 @@
 //!
 //! Strings go in as a pointer and a length in bytes of UTF-8, in memory the
 //! caller gets from [`frugl_alloc`] and returns with [`frugl_free`]. Text
-//! coming out (an error, a sample or the model info) is kept in one buffer
-//! read with [`frugl_text_ptr`] and [`frugl_text_len`], valid until the
-//! next call. Functions that can fail return 0 on success and 1 on failure,
-//! with the error in the text buffer. In WebAssembly, a panic also leaves its
-//! message there, starting with `internal error: `, before the module traps.
+//! coming out (an error, a sample, a plan or the model info) is kept in one
+//! buffer read with [`frugl_text_ptr`] and [`frugl_text_len`], valid until
+//! the next call. Functions that can fail return 0 on success and 1 on
+//! failure, with the error in the text buffer. In WebAssembly, a panic also
+//! leaves its message there, starting with `internal error: `, before the
+//! module traps.
 
 use crate::Web;
 use std::cell::{Cell, RefCell};
@@ -23,6 +24,12 @@ fn put(s: String) {
             *t = s;
         }
     });
+}
+
+/// Makes a panic leave its message in the text buffer.
+fn report_panics() {
+    #[cfg(target_family = "wasm")]
+    std::panic::set_hook(Box::new(|info| put(format!("internal error: {info}"))));
 }
 
 fn status(r: Result<String, String>) -> i32 {
@@ -88,8 +95,7 @@ pub unsafe extern "C" fn frugl_new(
     data_len: usize,
     seed: u32,
 ) -> *mut Web {
-    #[cfg(target_family = "wasm")]
-    std::panic::set_hook(Box::new(|info| put(format!("internal error: {info}"))));
+    report_panics();
     let web = (|| {
         let src = unsafe { text(src, src_len)? };
         let data = unsafe { text(data, data_len)? };
@@ -103,6 +109,32 @@ pub unsafe extern "C" fn frugl_new(
             std::ptr::null_mut()
         }
     }
+}
+
+/// Writes the memory plan of the program `src` to the text buffer, with
+/// `data` as for [`frugl_new`]. `budget` is a size as `--budget` takes it,
+/// or empty for the program's own budget. A step that does not fit its
+/// budget is not a failure: the text is then the report that says why.
+///
+/// # Safety
+/// The pointers must point to that many readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_plan(
+    src: *const u8,
+    src_len: usize,
+    data: *const u8,
+    data_len: usize,
+    budget: *const u8,
+    budget_len: usize,
+) -> i32 {
+    report_panics();
+    status((|| {
+        let src = unsafe { text(src, src_len)? };
+        let data = unsafe { text(data, data_len)? };
+        let budget = unsafe { text(budget, budget_len)? };
+        let texts: Vec<&str> = data.split('\0').collect();
+        crate::plan(src, &texts, budget)
+    })())
 }
 
 /// Frees a session.
