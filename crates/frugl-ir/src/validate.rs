@@ -66,10 +66,12 @@ pub fn infer_type(
     args: &[&TensorType],
     declared: Option<&TensorType>,
 ) -> Result<TensorType, String> {
-    if args.len() != op.arity() {
+    let variadic = matches!(op, Op::Concat { .. });
+    if args.len() != op.arity() && !(variadic && args.len() > op.arity()) {
         return Err(format!(
-            "{} takes {} operands, got {}",
+            "{} takes {}{} operands, got {}",
             op.name(),
+            if variadic { "at least " } else { "" },
             op.arity(),
             args.len()
         ));
@@ -197,6 +199,21 @@ pub fn infer_type(
                 return Err(format!("cannot pad {x} at {start:?} into {t}"));
             }
             t.clone()
+        }
+        Op::Concat { axis: ax } => {
+            let x = args[0];
+            axis(op, *ax, x.rank())?;
+            let mut shape = x.shape.clone();
+            for y in &args[1..] {
+                let ok = y.dtype == x.dtype
+                    && y.rank() == x.rank()
+                    && (0..x.rank()).all(|k| k == *ax || y.shape[k] == x.shape[k]);
+                if !ok {
+                    return Err(format!("cannot concat {x} and {y} on axis {ax}"));
+                }
+                shape[*ax] += y.shape[*ax];
+            }
+            x.with_shape(shape)
         }
         Op::Reduce { axes, keep, .. } => {
             let x = args[0];

@@ -23,6 +23,7 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::Broadcast
         | Op::Slice { .. }
         | Op::Pad { .. }
+        | Op::Concat { .. }
         | Op::Reduce { .. }
         | Op::MatMul { .. }
         | Op::Softmax
@@ -94,6 +95,20 @@ pub(crate) fn vjp(
             let end = start.iter().zip(&xt.shape).map(|(s, d)| s + d).collect();
             let start = start.clone();
             out[0] = Some(e.op(Op::Slice { start, end }, &[dy]));
+        }
+        Op::Concat { axis } => {
+            let mut at = 0;
+            for (k, &x) in a.iter().enumerate() {
+                let xt = e.ty(x);
+                let mut start = vec![0; xt.rank()];
+                start[*axis] = at;
+                at += xt.shape[*axis];
+                if want[k] {
+                    let mut end = xt.shape.clone();
+                    end[*axis] = at;
+                    out[k] = Some(e.op(Op::Slice { start, end }, &[dy]));
+                }
+            }
         }
         Op::Reduce { op, axes, keep } => {
             let xt = e.ty(a[0]);

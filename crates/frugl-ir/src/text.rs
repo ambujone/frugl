@@ -117,9 +117,10 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                 write_f64(&mut t, *v);
                 parts.push(t);
             }
-            Op::Iota { axis } | Op::Gather { axis } | Op::ScatterAdd { axis, .. } => {
-                parts.push(format!("axis={axis}"))
-            }
+            Op::Iota { axis }
+            | Op::Concat { axis }
+            | Op::Gather { axis }
+            | Op::ScatterAdd { axis, .. } => parts.push(format!("axis={axis}")),
             Op::Permute(p) => parts.push(format!("perm={}", list(p))),
             Op::Slice { start, end } => {
                 parts.push(format!("start={}", list(start)));
@@ -747,12 +748,13 @@ fn node_op(
                 Some(v) => Op::Const(v),
                 None => return p.error("const needs a value"),
             },
-            "iota" | "gather" | "scatter_add" => {
+            "iota" | "concat" | "gather" | "scatter_add" => {
                 let Some(axis) = attrs.ints.remove("axis") else {
                     return p.error(format!("{name} needs `axis=`"));
                 };
                 match name.as_str() {
                     "iota" => Op::Iota { axis },
+                    "concat" => Op::Concat { axis },
                     "gather" => Op::Gather { axis },
                     _ => Op::ScatterAdd {
                         axis,

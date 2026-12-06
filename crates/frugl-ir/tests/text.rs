@@ -18,8 +18,8 @@ fn every_op_round_trips() {
     let mut names: Vec<&str> = g.nodes.iter().map(|n| n.op.name()).collect();
     names.sort();
     names.dedup();
-    // 4 leaves, const, iota, 10 unary, 13 binary and 18 others.
-    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 18);
+    // 4 leaves, const, iota, 10 unary, 13 binary and 19 others.
+    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 19);
     assert_eq!(
         g.nodes.last().unwrap().op,
         Op::Dropout {
@@ -120,6 +120,22 @@ fn rejects_bad_graphs() {
         (
             "input x: f32[2,3]\n%a = input(x) : f32[2,3]\n%b = slice(%a, start=[0,2], end=[2,4]) : f32[2,2]\n",
             "slice axis 1",
+        ),
+        (
+            "input x: f32[2,3]\n%a = input(x) : f32[2,3]\n%b = concat(%a, axis=0) : f32[2,3]\n",
+            "concat takes at least 2 operands, got 1",
+        ),
+        (
+            "input x: f32[2,3]\n%a = input(x) : f32[2,3]\n%b = concat(%a, %a, axis=2) : f32[2,6]\n",
+            "concat axis 2 out of range for rank 2",
+        ),
+        (
+            "input x: f32[2,3]\ninput y: f32[3,3]\n%a = input(x) : f32[2,3]\n%b = input(y) : f32[3,3]\n%c = concat(%a, %b, axis=1) : f32[2,6]\n",
+            "cannot concat f32[2,3] and f32[3,3] on axis 1",
+        ),
+        (
+            "input x: f32[2,3]\ninput y: i32[2,3]\n%a = input(x) : f32[2,3]\n%b = input(y) : i32[2,3]\n%c = concat(%a, %b, axis=1) : f32[2,6]\n",
+            "cannot concat f32[2,3] and i32[2,3] on axis 1",
         ),
         (
             "input x: f32[2,3]\n%a = input(x) : f32[2,3]\n%b = reduce_sum(%a, axes=[1,0]) : f32[]\n",

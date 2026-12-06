@@ -110,6 +110,18 @@ fn views() {
         run("%o = pad(%x, start=[1,0]) : f32[3,4]"),
         [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0]
     );
+    assert_eq!(
+        run(
+            "%s = slice(%x, start=[0,1], end=[2,2]) : f32[2,1]\n%o = concat(%x, %s, %x, axis=1) : f32[2,7]"
+        ),
+        [
+            1.0, 2.0, 3.0, 2.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 5.0, 6.0
+        ]
+    );
+    assert_eq!(
+        run("%o = concat(%x, %x, axis=0) : f32[4,3]"),
+        [X23, X23].concat()
+    );
     assert_eq!(run("%o = broadcast(%x) : f32[2,2,3]"), [X23, X23].concat());
     assert_eq!(
         run("%s = slice(%x, start=[0,0], end=[2,1]) : f32[2,1]\n%o = broadcast(%s) : f32[2,3]"),

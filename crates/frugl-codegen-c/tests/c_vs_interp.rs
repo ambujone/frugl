@@ -343,6 +343,15 @@ fn slice_pad_permute_reshape() {
     });
 }
 
+/// A training step through concats, forward and backward, gives the
+/// interpreter's bits.
+#[test]
+fn concat_trains_like_the_interpreter() {
+    let fwd = text::parse(include_str!("graphs/concat.fgir")).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    same_bits_each_step("concat", &g, 3, &[("lr", 0.01)]);
+}
+
 /// Runs a step of `badidx` with an out-of-range index and exits with 0 if
 /// it failed and left the table as it was, as the interpreter does.
 const BAD_STEP: &str = r#"#include "badidx.h"
@@ -780,12 +789,14 @@ fn gpu_schedule_gives_the_same_bits() {
     let reduce = text::parse(include_str!("graphs/reduce.fgir")).unwrap();
     let gather = text::parse(include_str!("graphs/gather.fgir")).unwrap();
     let pad = text::parse(PAD).unwrap();
+    let concat = text::parse(include_str!("graphs/concat.fgir")).unwrap();
     let (tiny, classes) = tiny_step();
     let tiny_scalars = [("lr", 1e-3), ("t", 1.0)];
     for (name, g, steps, int_bound, scalars) in [
         ("reduce_gpu", reduce, 2, 1, &[][..]),
         ("gather_gpu", gather, 3, 4, &[("lr", 0.25)]),
         ("pad_gpu", pad, 1, 1, &[]),
+        ("concat_gpu", concat, 1, 1, &[]),
         ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
     ] {
         let program = |target| {
