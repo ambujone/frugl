@@ -179,6 +179,18 @@ and the log is [examples/tinystories/train.log](examples/tinystories/train.log).
 The [guide](docs/guide.md#tinystories) has a story the model wrote and
 shows how to reproduce the run.
 
+The trained model is on the
+[v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1). To
+read its stories without training, download it with the tokenizer and
+sample. It prints stories in about a second:
+
+```
+cd examples/tinystories
+curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck
+curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin
+../../target/release/frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin
+```
+
 ## Speed
 
 Measured on an Apple M4 against PyTorch 2.15 in eager mode, without
