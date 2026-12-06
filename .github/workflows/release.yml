@@ -1,0 +1,89 @@
+name: release
+
+# Pushing a tag such as v0.1.0 builds the `frugl` binary for macOS arm64 and
+# Linux x86_64 and creates a GitHub release with one tarball per platform
+# and a SHA256SUMS file. Other release files, such as a model checkpoint,
+# are uploaded by hand afterwards.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          # An older Ubuntu, so the binary also runs on systems with an
+          # older glibc.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      NAME: frugl-${{ github.ref_name }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the stable Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$TARGET"
+      - run: cargo build --release --locked -p frugl-cli --target "$TARGET"
+      # v0.1.0 and v0.1.0-rc1 both need a binary that reports 0.1.0.
+      - name: Check that the tag matches the version of the binary
+        run: |
+          version=$("target/$TARGET/release/frugl" --version)
+          tag=${GITHUB_REF_NAME#v}
+          if [ "$version" != "frugl ${tag%%-*}" ]; then
+            echo "tag $GITHUB_REF_NAME does not match \`$version\`" >&2
+            exit 1
+          fi
+      - name: Pack the tarball
+        run: |
+          mkdir "$NAME"
+          cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE README.md "$NAME/"
+          tar -czf "$NAME.tar.gz" "$NAME"
+      # The binary runs from the tarball. Training compiles the step with
+      # `cc`, plus Accelerate on macOS, as it does for a user.
+      - name: Try the packed binary
+        run: |
+          mkdir try
+          tar -xzf "$NAME.tar.gz" -C try
+          frugl="try/$NAME/frugl"
+          file "$frugl"
+          "$frugl" --help
+          "$frugl" check examples/tiny/tiny.frugl
+          "$frugl" train examples/tiny/tiny.frugl --steps 20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum frugl-*.tar.gz | tee SHA256SUMS
+      # A tag with a hyphen, such as v0.2.0-rc1, makes a prerelease.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=
+          case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "frugl $GITHUB_REF_NAME" $prerelease \
+            frugl-*.tar.gz SHA256SUMS
