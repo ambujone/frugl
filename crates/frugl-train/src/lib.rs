@@ -73,6 +73,9 @@ pub struct Trainer {
     /// graph has none, in which case sampling runs the whole forward graph
     /// for every token.
     pub kv: Result<Kv, String>,
+    /// The names that params give their tensors in a model file with
+    /// `from`, as `(param, name)`.
+    pub tensors: Vec<(String, String)>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
     /// Optimizer states that the planned step stores in int8.
@@ -403,6 +406,7 @@ impl Trainer {
             loss,
             classes,
             kv,
+            tensors: train.tensors.clone(),
             allow: frugl_plan::Allow::of(&train.allow).0,
             stored: Vec::new(),
             fitted: None,
