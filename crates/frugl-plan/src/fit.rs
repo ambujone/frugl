@@ -332,6 +332,13 @@ impl fmt::Display for FitError {
                         Err(_) => {}
                     }
                 }
+                if more.iter().all(|m| m.1.is_err()) {
+                    write!(
+                        f,
+                        "\n  the smallest budget that fits is {} ({total} bytes)",
+                        fmt_bytes(total)
+                    )?;
+                }
                 Ok(())
             }
         }

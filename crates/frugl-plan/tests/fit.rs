@@ -2,7 +2,7 @@
 //! take over the memory of dying inputs, and recomputation.
 
 use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_plan::{Allow, FitError, Tier, choose, fit, liveness, rewrite, verify};
+use frugl_plan::{Allow, FitError, Tier, choose, fit, fmt_bytes, liveness, rewrite, verify};
 use frugl_sched::{BufKind, KernelProgram, schedule};
 
 fn step(src: &str) -> Graph {
@@ -177,6 +177,47 @@ fn the_smallest_plan_is_reported() {
     );
     assert!(msg.contains("\n  recomputing cheap ops"), "{msg}");
     assert!(msg.contains("\n  live at the peak:"), "{msg}");
+}
+
+/// When no `allow` line the program lacks would help, the report ends
+/// with the smallest budget that fits. The persistent bytes are the params,
+/// the optimizer state and the padding that aligns each buffer.
+#[test]
+fn the_smallest_budget_that_fits_is_reported() {
+    let g = tiny();
+    let both = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    let e = fit(&g, Some(1), both).unwrap_err();
+    let FitError::TooBig { best, more, .. } = &e else {
+        panic!("{e}")
+    };
+    assert!(more.is_empty());
+    let n = best.total_bytes();
+    let msg = e.to_string();
+    assert!(
+        msg.ends_with(&format!(
+            "\n  the smallest budget that fits is {} ({n} bytes)",
+            fmt_bytes(n)
+        )),
+        "{msg}"
+    );
+    assert!(fit(&g, Some(n as u64), both).is_ok());
+
+    let r = best.report();
+    let padding = r.persistent_bytes() - r.params_bytes - r.states_bytes;
+    assert!(
+        padding > 0,
+        "int8 scales are not a multiple of the alignment"
+    );
+    let split = format!(
+        "params {}, optimizer state {}, alignment padding {}\n",
+        fmt_bytes(r.params_bytes),
+        fmt_bytes(r.states_bytes),
+        fmt_bytes(padding)
+    );
+    assert!(msg.contains(&split), "{msg}");
 }
 
 /// A step with no recomputation and its updates moved up computes what
@@ -372,6 +413,7 @@ fn int8_state_is_used_only_when_allowed() {
             .contains("\n  with `allow store int8 for optimizer` it fits: "),
         "{e}"
     );
+    assert!(!e.to_string().contains("smallest budget that fits"), "{e}");
     let f = fit(&g, Some(budget), INT8).unwrap();
     assert!(f.total_bytes() as u64 <= budget);
     assert_eq!(f.graph, with.graph);
