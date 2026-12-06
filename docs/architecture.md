@@ -47,9 +47,11 @@ with `--backend interp` and, on Apple silicon, the GPU with
   params of a `model ... from` file, a frugl checkpoint or an llm.c GPT-2
   model file. It saves and resumes checkpoints, and generates text with a
   temperature and a seed in either backend, from a prompt. Models trained
-  on text read it as characters. Models trained on GPT-2 tokens need
-  llm.c's tokenizer file, which turns tokens into text, and frugl encodes
-  the prompt with GPT-2's byte-pair encoding from the same file.
+  on text read it as characters. Models trained on token files need a
+  tokenizer, which turns tokens into text and a prompt into tokens:
+  llm.c's GPT-2 tokenizer file or a Hugging Face `tokenizer.json` with a
+  byte-level BPE model. A safetensors file loads by the tensor names that
+  the program's params give with `from`.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena (a single block of memory that holds

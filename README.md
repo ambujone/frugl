@@ -170,11 +170,13 @@ checkpoints and the data formats.
 ## Limits
 
 - Pre-alpha, with one author.
-- Static shapes, GPT-style models (the examples are GPT-2 and a small
-  Llama) and next-token data only.
-- Two tokenizers for text input, and no others: one token per character,
-  and GPT-2's byte-pair encoding for models trained on llm.c token files.
-  Token files are made outside frugl.
+- Static shapes, GPT-style models (the examples are GPT-2, a small Llama
+  and SmolLM2-135M) and next-token data only.
+- Three tokenizers for text input, and no others: one token per character,
+  GPT-2's byte-pair encoding from llm.c's tokenizer file, and a Hugging
+  Face `tokenizer.json` with a byte-level BPE model of at most 65,536
+  tokens. There is no SentencePiece and token ids are 16 bits, so Llama
+  2 and Llama 3 do not load yet.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
@@ -221,6 +223,34 @@ Add `--prompt` to start the story yourself:
 ```
 frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
+
+## A Llama-family model from Hugging Face
+
+[examples/smollm2/smollm2.frugl](examples/smollm2/smollm2.frugl) is
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M): 30
+layers, grouped-query attention, RMSNorm, SwiGLU and RoPE, in about 110
+lines. It reads the model's own `model.safetensors` and `tokenizer.json`:
+
+```
+cd examples/smollm2
+curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
+curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
+frugl sample smollm2.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --temperature 0 --tokens 12
+```
+
+```
+The capital of France is Paris. It is the largest city in France and the capital
+```
+
+The first run compiles the model, which takes a minute or more.
+
+On a batch of 4x128 tokens, frugl's logits are within 1.4e-4 of Hugging
+Face transformers' (the largest logit is 36.4), and its gradients within
+7.6e-4. The tokenizer gives the same tokens as Hugging Face's on 728,368
+test strings. Fine-tuned for 200 steps on tiny Shakespeare under a 2.25
+GiB budget, the held-out loss fell from 3.57 to 3.27, the process peaked
+at 2.52 GB, and transformers loaded the exported result. The
+[guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
 
 ## Speed
 
@@ -281,8 +311,9 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 [docs/how-it-works.md](docs/how-it-works.md) follows one line of the tiny
 model from source to the generated C, and
 [docs/architecture.md](docs/architecture.md) says what each crate does.
-Next on the roadmap: a fast Metal backend, then fine-tuning Llama-family
-models from Hugging Face weights, then a CUDA backend.
+Next on the roadmap: a fast Metal backend, then larger Llama-family models
+from Hugging Face (SentencePiece and vocabularies over 65,536 tokens), then
+a CUDA backend.
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
