@@ -723,6 +723,16 @@ impl<'a> Lowerer<'a> {
         }
         match name {
             "sum" | "mean" | "max" => {
+                // `step` is lowered on one element, so a reduction there
+                // would see a single number and silently do nothing.
+                if self.phase == Phase::Update {
+                    return err(
+                        f.span,
+                        format!(
+                            "`{name}` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)"
+                        ),
+                    );
+                }
                 self.arity(f, args, 1, 3, &[])?;
                 let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
                 let ty = self.ty(x).clone();

@@ -427,6 +427,11 @@ fn train_blocks() {
         "unknown unit `gb`, use B, KB, MB, GB, KiB, MiB or GiB",
     );
     fails(
+        &train("p = p - lr", "let n = sqrt(sum(g * g));\n p = p / n - lr"),
+        "sum(g",
+        "`sum` cannot be used in `step`: step runs once per element, so there is nothing to reduce (global-norm clipping is not supported yet)",
+    );
+    fails(
         &train("step(p, g, t)", "step(p, g)"),
         "step(",
         "`step` takes the parameter, its gradient and the step number",
