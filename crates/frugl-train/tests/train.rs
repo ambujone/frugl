@@ -188,8 +188,12 @@ fn compiled_steps_are_kept_in_the_cache() {
         portable_gemm: true,
         cache: Some(dir.clone()),
     };
-    let a = t.build_c(&opts).unwrap();
-    let b = t.build_c(&opts).unwrap();
+    // Only a build that compiles says so first.
+    let mut compiling = 0;
+    let a = t.build_native(&opts, false, || compiling += 1).unwrap();
+    assert_eq!(compiling, 1);
+    let b = t.build_native(&opts, false, || compiling += 1).unwrap();
+    assert_eq!(compiling, 1);
     assert!(!a.cached && b.cached);
     let run = |c| t.run_c(c, &RunOptions::new(5, 1), |_| {}).unwrap().losses;
     assert_eq!(run(&a), run(&b));

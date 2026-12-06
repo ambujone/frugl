@@ -89,12 +89,20 @@ impl<'a> Report<'a> {
         s
     }
 
+    /// What the persistent bytes hold. Every buffer starts on an
+    /// [`ALIGN`](frugl_sched::ALIGN) boundary, which can leave a gap after
+    /// a buffer whose size is not a multiple of it.
     fn split(&self) -> String {
-        format!(
+        let mut s = format!(
             "  params {}, optimizer state {}",
             fmt_bytes(self.params_bytes),
             fmt_bytes(self.states_bytes)
-        )
+        );
+        let padding = self.persistent_bytes() - self.params_bytes - self.states_bytes;
+        if padding > 0 {
+            write!(s, ", alignment padding {}", fmt_bytes(padding)).unwrap();
+        }
+        s
     }
 
     fn at_peak(&self) -> String {

@@ -45,7 +45,7 @@
 //! `wte` up to Vp are zeros, as in llm.c.
 
 use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
-use crate::{Trainer, Vocab};
+use crate::{Trainer, Vocab, io_message};
 use frugl_interp::{Env, Float, Tensor, round_to};
 use frugl_ir::{DType, Init, Persistent, TensorType};
 use std::borrow::Cow;
@@ -107,11 +107,12 @@ impl Checkpoint {
                 bytes.extend(v.to_le_bytes());
             }
         }
-        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+        std::fs::write(path, bytes).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
     }
 
     pub fn read(path: &Path) -> Result<Checkpoint, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))?;
         Checkpoint::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -339,20 +340,20 @@ impl Trainer {
     /// names of the program's params.
     pub fn load_from(&self, path: &Path) -> Result<Vec<Saved>, String> {
         let at = |e: String| format!("{}: {e}", path.display());
-        let mut file = std::fs::File::open(path).map_err(|e| at(e.to_string()))?;
+        let mut file = std::fs::File::open(path).map_err(|e| at(io_message(&e)))?;
         let mut head = Vec::new();
         (&mut file)
             .take(9)
             .read_to_end(&mut head)
-            .map_err(|e| at(e.to_string()))?;
+            .map_err(|e| at(io_message(&e)))?;
         if head.starts_with(&LLMC_MAGIC.to_le_bytes()) {
-            let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
+            let len = file.metadata().map_err(|e| at(io_message(&e)))?.len();
             std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(4))
-                .map_err(|e| at(e.to_string()))?;
+                .map_err(|e| at(io_message(&e)))?;
             return self.read_llmc(&mut file, len).map_err(at);
         }
         if is_safetensors(&head) {
-            let len = file.metadata().map_err(|e| at(e.to_string()))?.len();
+            let len = file.metadata().map_err(|e| at(io_message(&e)))?.len();
             let mut st = SafeTensors::new(file, len).map_err(at)?;
             return self.read_safetensors(&mut st).map_err(at);
         }
@@ -416,7 +417,7 @@ impl Trainer {
     /// Reads the params of an llm.c GPT-2 model file of `len` bytes from
     /// `file`, positioned after the magic number.
     fn read_llmc(&self, file: &mut std::fs::File, len: u64) -> Result<Vec<Saved>, String> {
-        let io = |e: std::io::Error| e.to_string();
+        let io = |e: std::io::Error| io_message(&e);
         let mut head = [0; LLMC_HEADER - 4];
         file.read_exact(&mut head).map_err(io)?;
         let word = |i: usize| i32::from_le_bytes(head[4 * (i - 1)..][..4].try_into().unwrap());
@@ -698,7 +699,7 @@ impl Trainer {
                 });
             }
         }
-        let at = |e: std::io::Error| format!("{}: {e}", path.display());
+        let at = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
         let file = std::fs::File::create(path).map_err(at)?;
         let mut w = std::io::BufWriter::new(file);
         safetensors::write(&mut w, &meta, &tensors).map_err(at)?;

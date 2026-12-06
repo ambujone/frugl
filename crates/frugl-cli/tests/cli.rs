@@ -25,9 +25,42 @@ fn help_prints_usage_and_succeeds() {
     }
 }
 
+/// `frugl help CMD` and `--help` after a command print that command's
+/// usage and options only.
+#[test]
+fn command_help_prints_its_options() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    for cmd in [
+        "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
+    ] {
+        let out = frugl(&["help", cmd]);
+        assert!(out.status.success(), "{cmd}: {out:?}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            help.starts_with(&format!("usage:\n  frugl {cmd} ")),
+            "{cmd}: {help}"
+        );
+        assert!(!help.contains("frugl help,"), "{cmd}: {help}");
+        for args in [&[cmd, "--help"][..], &[cmd, tiny, "-h"]] {
+            let out = frugl(args);
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), help, "{args:?}");
+        }
+    }
+    let train = String::from_utf8(frugl(&["help", "train"]).stdout).unwrap();
+    assert!(
+        train.contains("\noptions for train:\n  --steps N "),
+        "{train}"
+    );
+    assert!(!train.contains("options for sample"), "{train}");
+}
+
 #[test]
 fn version_prints_version_and_succeeds() {
-    for args in [&["--version"][..], &["-V"]] {
+    for args in [&["--version"][..], &["-V"], &["version"]] {
         let out = frugl(args);
         assert!(out.status.success(), "{args:?}: {out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
@@ -35,16 +68,25 @@ fn version_prints_version_and_succeeds() {
     }
 }
 
+/// Plain `frugl` lists the commands and says where the options are.
 #[test]
-fn no_command_is_an_error() {
+fn no_command_lists_the_commands() {
     let out = frugl(&[]);
     assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(stderr.starts_with("usage:\n"), "{stderr}");
     assert!(
-        stderr.ends_with("error: missing command or file\n"),
+        stderr.starts_with("usage: frugl COMMAND FILE [options]\n"),
         "{stderr}"
     );
+    assert!(stderr.contains("\n  train    "), "{stderr}");
+    assert!(
+        stderr.ends_with(
+            "\nRun `frugl help` for all options, or `frugl help COMMAND` for one command\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stderr.lines().count() < 15, "{stderr}");
 }
 
 /// An unknown command gets a short error with the closest command, not
@@ -69,8 +111,8 @@ fn unknown_command_is_a_short_error() {
             "error: `train` needs a file, see `frugl --help`\n",
         ),
         (
-            &["train", "x.fgir"],
-            "error: `train` needs a .frugl program, got `x.fgir`\n",
+            &["train", "x.frugll"],
+            "error: x.frugll: No such file or directory\n",
         ),
     ];
     for (args, want) in cases {
@@ -79,6 +121,109 @@ fn unknown_command_is_a_short_error() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
     }
+}
+
+/// Running a command on a file of the wrong kind names the kinds it takes.
+#[test]
+fn wrong_file_kinds_are_named() {
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    let mlp = format!("{examples}/mlp.fgir");
+    let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
+    let cases = [
+        (
+            &["train", &mlp][..],
+            format!("error: `train` needs a .frugl program, got `{mlp}`\n"),
+        ),
+        (
+            &["check", readme],
+            format!("error: `check` needs a .frugl program or a .fgir graph, got `{readme}`\n"),
+        ),
+    ];
+    for (args, want) in cases {
+        let out = frugl(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
+    }
+}
+
+/// An unknown option gets the closest option of its command, if one is
+/// close.
+#[test]
+fn unknown_option_suggests_the_closest() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let cases = [
+        (
+            &["train", tiny, "--stps", "10"][..],
+            "error: unknown option `--stps`\ndid you mean `--steps`? Run `frugl help train` for its options\n",
+        ),
+        (
+            &["sample", tiny, "--token", "5"],
+            "error: unknown option `--token`\ndid you mean `--tokens`? Run `frugl help sample` for its options\n",
+        ),
+        (
+            &["build", tiny, "--emitmain"],
+            "error: unknown option `--emitmain`\ndid you mean `--emit-main`? Run `frugl help build` for its options\n",
+        ),
+        (
+            &["plan", tiny, "--fast"],
+            "error: unknown option `--fast`\nRun `frugl help plan` for its options\n",
+        ),
+    ];
+    for (args, want) in cases {
+        let out = frugl(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
+    }
+}
+
+/// `train` checks its program and options before it does any work.
+#[test]
+fn train_rejects_what_it_cannot_run() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-reject-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let empty = dir.join("empty.frugl");
+    std::fs::write(&empty, "").unwrap();
+    let empty = empty.to_str().unwrap();
+    let cases = [
+        (
+            &["train", tiny, "--steps", "0"][..],
+            "error: --steps must be a positive integer\n".to_string(),
+        ),
+        (
+            &["train", empty],
+            format!("error: `{empty}` has no train block\n"),
+        ),
+    ];
+    for (args, want) in cases {
+        let out = frugl(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file that cannot be read gets the system's message without its
+/// error code.
+#[test]
+fn file_errors_leave_out_the_error_code() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["sample", tiny, "--load", "nope.bin"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: nope.bin: No such file or directory\n"
+    );
 }
 
 /// `--budget` takes SI and binary units, and asks which one a bare `G`
@@ -105,32 +250,89 @@ fn budget_takes_si_and_binary_units() {
     );
 }
 
-/// Training without the data file names the file and the example's fetch
-/// script.
+/// Training without its files names every missing one, in the source
+/// where the program names it, and how to get them: the example's fetch
+/// script, or the README for llm.c's files.
 #[test]
-fn missing_data_names_the_file_and_the_fetch_script() {
+fn missing_files_are_all_named_in_their_source() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-fetch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tiny = include_str!("../../../examples/tiny/tiny.frugl");
-    std::fs::write(dir.join("t.frugl"), tiny).unwrap();
     let prog = dir.join("t.frugl");
-    let train = || {
-        let out = frugl(&["train", prog.to_str().unwrap(), "--backend", "interp"]);
+    let p = prog.to_str().unwrap();
+    let train = |args: &[&str]| {
+        let out = frugl(&[&["train", p, "--backend", "interp"][..], args].concat());
         assert_eq!(out.status.code(), Some(1));
         String::from_utf8(out.stderr).unwrap()
     };
-    let file = dir.join("rhymes.txt");
-    assert_eq!(
-        train(),
-        format!("error: cannot find the data file {}\n", file.display())
-    );
+    // The error at the `tokens(...)` or `model` clause that names `file`.
+    let at = |src: &str, text: &str, what: &str, file: &str| {
+        let (n, line) = src
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains(text))
+            .unwrap();
+        let col = line.find(text).unwrap();
+        let end = if text.starts_with("tokens") { ')' } else { ';' };
+        let carets = line[col..].find(end).unwrap() + 1;
+        format!(
+            "{p}:{}:{}: error: cannot find {what} {}\n{:>3} | {line}\n    | {}{}\n",
+            n + 1,
+            col + 1,
+            dir.join(file).display(),
+            n + 1,
+            " ".repeat(col),
+            "^".repeat(carets)
+        )
+    };
+    std::fs::write(&prog, tiny).unwrap();
+    let data = [
+        ("rhymes.txt", "tokens(\"rhymes.txt\""),
+        ("rhymes_val.txt", "tokens(\"rhymes_val.txt\""),
+    ];
+    let both: String = data
+        .iter()
+        .map(|(f, text)| at(tiny, text, "the data file", f))
+        .collect();
+    assert_eq!(train(&[]), format!("{both}error: 2 files are missing\n"));
     std::fs::write(dir.join("fetch.sh"), "").unwrap();
     assert_eq!(
-        train(),
+        train(&[]),
         format!(
-            "error: cannot find the data file {}, run {} to download it\n",
-            file.display(),
+            "{both}error: 2 files are missing. Run {} to download them\n",
             dir.join("fetch.sh").display()
+        )
+    );
+    std::fs::remove_file(dir.join("fetch.sh")).unwrap();
+
+    // A file given with --data has no place in the source.
+    std::fs::write(dir.join("rhymes_val.txt"), "abc").unwrap();
+    assert_eq!(
+        train(&["--data", "nope.txt"]),
+        "error: cannot find the data file nope.txt\n"
+    );
+
+    // The checkpoint the model starts from is missing too, unless --load
+    // gives one to resume from.
+    let model = "model     GPT2;";
+    assert!(tiny.contains(model));
+    let from = tiny.replace(model, "model     GPT2 from \"w.bin\";");
+    std::fs::write(&prog, &from).unwrap();
+    let llmc = "They come from llm.c (its dev/data scripts write the token files), \
+                and the README section for this example shows how to get them";
+    assert_eq!(
+        train(&[]),
+        format!(
+            "{}{}error: 2 files are missing. {llmc}\n",
+            at(&from, "model     GPT2 from", "the checkpoint", "w.bin"),
+            at(&from, data[0].1, "the data file", data[0].0)
+        )
+    );
+    assert_eq!(
+        train(&["--load", "x.ck"]),
+        format!(
+            "{}error: 1 file is missing\n",
+            at(&from, data[0].1, "the data file", data[0].0)
         )
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -162,11 +364,24 @@ fn train_runs_the_c_step_by_default() {
         "note: no C compiler (`cc`) found, so this runs in the slower interpreter\n"
     );
     if have_cc() {
+        // The first run says that it compiles the step, which takes
+        // seconds, and the second loads it from the cache.
+        let out = train(&std::env::var("PATH").unwrap());
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("compiling the C step with cc (cached in ")
+                && stderr.ends_with("frugl)...\n")
+                && stderr.lines().count() == 1,
+            "{stderr}"
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("C step compiled"), "{stdout}");
         let out = train(&std::env::var("PATH").unwrap());
         assert!(out.status.success(), "{out:?}");
         assert!(out.stderr.is_empty(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(stdout.contains("C step compiled"), "{stdout}");
+        assert!(stdout.contains("C step loaded"), "{stdout}");
     }
     let _ = std::fs::remove_dir_all(&cache);
 }

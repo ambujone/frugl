@@ -103,18 +103,28 @@ impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {
-        self.build_native(opts, false)
+        self.build_native(opts, false, || {})
     }
 
     /// As [`Trainer::build_c`], but scheduled for a GPU, and the kernels
     /// run on the GPU with Metal. Runs with [`Trainer::run_c`] like a C
     /// step.
     pub fn build_metal(&self, opts: &COptions) -> Result<Compiled, String> {
-        check_metal()?;
-        self.build_native(opts, true)
+        self.build_native(opts, true, || {})
     }
 
-    fn build_native(&self, opts: &COptions, metal: bool) -> Result<Compiled, String> {
+    /// As [`Trainer::build_metal`] if `metal`, else as
+    /// [`Trainer::build_c`]. Calls `compiling` just before it compiles a
+    /// step that is not in the cache, which takes seconds.
+    pub fn build_native(
+        &self,
+        opts: &COptions,
+        metal: bool,
+        compiling: impl FnOnce(),
+    ) -> Result<Compiled, String> {
+        if metal {
+            check_metal()?;
+        }
         let target = if metal { Target::Gpu } else { Target::Cpu };
         if let Some(fitted) = self.fitted
             && fitted != target
@@ -212,6 +222,7 @@ impl Trainer {
                 (Library::open(&path)?, true)
             }
             kept => {
+                compiling();
                 let lib = compile(&files, &flags, kept.as_deref())?;
                 if let Some(dir) = &opts.cache {
                     prune(dir, CACHE_KEEP);
@@ -396,7 +407,7 @@ fn compile_in(
     flags: &[&str],
     keep: Option<&Path>,
 ) -> Result<Library, String> {
-    let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let mut cc = Command::new("cc");
     cc.current_dir(dir);
@@ -409,9 +420,12 @@ fn compile_in(
     }
     let lib = dir.join("step.so");
     cc.arg("-o").arg(&lib).args(flags);
-    let out = cc
-        .output()
-        .map_err(|e| format!("cannot run `cc` to compile the C step: {e}"))?;
+    let out = cc.output().map_err(|e| {
+        format!(
+            "cannot run `cc` to compile the C step: {}",
+            crate::io_message(&e)
+        )
+    })?;
     if !out.status.success() {
         return Err(format!(
             "compiling the C step failed:\n{}",

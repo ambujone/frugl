@@ -64,8 +64,8 @@ fn dtype_bytes(dtype: &str) -> Option<u64> {
 
 impl SafeTensors<std::fs::File> {
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        let file = std::fs::File::open(path).map_err(|e| crate::io_message(&e))?;
+        let len = file.metadata().map_err(|e| crate::io_message(&e))?.len();
         SafeTensors::new(file, len)
     }
 }
@@ -73,7 +73,7 @@ impl SafeTensors<std::fs::File> {
 impl<R: Read + Seek> SafeTensors<R> {
     /// Reads the header of the safetensors file `file` of `len` bytes.
     pub fn new(mut file: R, len: u64) -> Result<Self, String> {
-        let io = |e: std::io::Error| e.to_string();
+        let io = |e: std::io::Error| crate::io_message(&e);
         file.seek(SeekFrom::Start(0)).map_err(io)?;
         let mut n = [0; 8];
         file.read_exact(&mut n)
@@ -113,7 +113,7 @@ impl<R: Read + Seek> SafeTensors<R> {
     /// The values of `t`, a tensor of this file, as f32. f16 and bf16
     /// values convert exactly.
     pub fn read(&mut self, t: &TensorInfo) -> Result<Vec<f32>, String> {
-        let io = |e: std::io::Error| format!("`{}`: {e}", t.name);
+        let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));
         let n = (t.end - t.start) as usize;
         let half: Option<fn(u16) -> f32> = match t.dtype.as_str() {
             "F32" => None,
