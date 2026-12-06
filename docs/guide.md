@@ -326,8 +326,9 @@ not promise that, and neither does OpenBLAS's, the default on Linux when
 OpenBLAS is installed (`libopenblas-dev` on Debian and Ubuntu). The
 environment variable `FRUGL_BLAS` picks the GEMM: `auto`, `portable`,
 `accelerate`, or the name of a CBLAS library to link, such as `openblas`.
-OpenBLAS runs its own threads, which `OPENBLAS_NUM_THREADS` sets, not
-`--threads`.
+frugl sets OpenBLAS to one thread and splits large matrix products over
+its own pool, so `--threads` and `FRUGL_THREADS` apply and
+`OPENBLAS_NUM_THREADS` has no effect.
 
 Both use float32 and the same data, with the median of 3 runs after 10
 warmup steps. Memory is the max RSS (resident set size: the most memory the
