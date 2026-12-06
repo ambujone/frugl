@@ -1,5 +1,5 @@
-//! The scheduler: one kernel per computing op, with single-use elementwise
-//! ops fused into their reader and views folded into strides.
+//! The scheduler: one kernel per computing op, with elementwise ops fused
+//! into the one kernel that reads them and views folded into strides.
 
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
@@ -189,29 +189,43 @@ impl Lb {
 
     /// Loads `v`, stored as `dtype`, with the loop strides chosen by
     /// `strides`. Constants become [`Inst::Const`], and a fused op loads its
-    /// arguments with the same strides and computes its value.
+    /// arguments with the same strides and computes its value. A fused op
+    /// that `v` reads more than once is computed once.
     fn load(&mut self, v: &Val, dtype: DType, strides: impl Fn(&View) -> Vec<isize>) -> Reg {
-        self.load_with(v, dtype, &strides)
+        self.load_with(v, dtype, &strides, &mut Vec::new())
     }
 
-    fn load_with(&mut self, v: &Val, dtype: DType, strides: &dyn Fn(&View) -> Vec<isize>) -> Reg {
+    /// As [`Lb::load`]. `done` holds the register of each fused op computed
+    /// so far.
+    fn load_with(
+        &mut self,
+        v: &Val,
+        dtype: DType,
+        strides: &dyn Fn(&View) -> Vec<isize>,
+        done: &mut Vec<(*const Fused, Reg)>,
+    ) -> Reg {
         let ct = cdt(dtype);
         match v {
             Val::Const(c) => self.def(ct, Inst::Const(*c)),
             Val::View(w) => self.def(ct, Inst::Load(access(w.buf, w.offset, strides(w)))),
             Val::Fused(f) => {
+                if let Some(&(_, r)) = done.iter().find(|d| d.0 == Rc::as_ptr(f)) {
+                    return r;
+                }
                 let args: Vec<Reg> = f
                     .args
                     .iter()
-                    .map(|(a, d)| self.load_with(a, *d, strides))
+                    .map(|(a, d)| self.load_with(a, *d, strides, done))
                     .collect();
-                match f.op {
+                let r = match f.op {
                     EwOp::Unary(u) => self.un(u, args[0]),
                     EwOp::Binary(b) => self.bin(b, args[0], args[1]),
                     EwOp::Where => self.def(f.out, Inst::Select(args[0], args[1], args[2])),
                     EwOp::Cast if self.regs[args[0].index()] == f.out => args[0],
                     EwOp::Cast => self.def(f.out, Inst::Cast(args[0])),
-                }
+                };
+                done.push((Rc::as_ptr(f), r));
+                r
             }
         }
     }
@@ -325,33 +339,47 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
 
 const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions and masks";
 
-/// Elementwise nodes that are read once, by an elementwise op, a reduction
-/// or a causal mask, and are neither outputs nor updates. Their consumer
-/// computes them in its own loop, so they get no kernel and no buffer.
-/// Each element is computed by the same ops in the same order as before.
-/// A bf16, f16 or i8 value is never fused: storing it is what rounds it.
+/// Elementwise nodes whose every use ends up in one kernel, and that are
+/// neither outputs nor updates: each reader is an elementwise op, a
+/// reduction or a causal mask, and is that kernel's node or is itself fused
+/// into it. The kernel computes them once per element in its own loop, so
+/// they get no kernel and no buffer. Each element is computed by the same
+/// ops in the same order as before. A bf16, f16 or i8 value is never
+/// fused: storing it is what rounds it.
 fn fusable(g: &Graph) -> Vec<bool> {
     let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
-    let mut uses = vec![0usize; g.nodes.len()];
-    let mut reader = vec![true; g.nodes.len()];
-    for n in &g.nodes {
-        let reads = ew(&n.op) || matches!(n.op, Op::Reduce { .. } | Op::CausalMask { .. });
-        for a in &n.args {
-            uses[a.index()] += 1;
-            reader[a.index()] &= reads;
-        }
-    }
+    let n = g.nodes.len();
+    let mut kept = vec![false; n];
     for o in &g.outputs {
-        uses[o.node.index()] += 2;
+        kept[o.node.index()] = true;
     }
     for u in &g.updates {
-        uses[u.value.index()] += 2;
+        kept[u.value.index()] = true;
     }
-    g.nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| ew(&n.op) && uses[i] == 1 && reader[i] && !narrow(n.ty.dtype))
-        .collect()
+    // The node whose kernel computes each fused node, found for a node's
+    // readers before the node itself. `Some(None)` is a node without
+    // readers, and `None` one whose readers disagree or cannot fuse it.
+    let mut sink: Vec<Option<Option<usize>>> = vec![Some(None); n];
+    let mut fuse = vec![false; n];
+    for (i, node) in g.nodes.iter().enumerate().rev() {
+        fuse[i] =
+            ew(&node.op) && !kept[i] && !narrow(node.ty.dtype) && matches!(sink[i], Some(Some(_)));
+        let reads = ew(&node.op) || matches!(node.op, Op::Reduce { .. } | Op::CausalMask { .. });
+        let to = match (reads, fuse[i]) {
+            (false, _) => None,
+            (true, true) => sink[i].flatten(),
+            (true, false) => Some(i),
+        };
+        for a in &node.args {
+            let a = a.index();
+            sink[a] = match (sink[a], to) {
+                (Some(None), Some(to)) => Some(Some(to)),
+                (Some(Some(s)), Some(to)) if s == to => sink[a],
+                _ => None,
+            };
+        }
+    }
+    fuse
 }
 
 fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
@@ -641,14 +669,16 @@ impl Sched<'_> {
                     Op::Where => EwOp::Where,
                     _ => EwOp::Cast,
                 };
-                let mut nodes: Vec<NodeId> = args
-                    .iter()
-                    .filter_map(|a| match a {
-                        Val::Fused(f) => Some(f.nodes.iter().copied()),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect();
+                // A fused op read through two arguments is listed once.
+                let mut nodes: Vec<NodeId> = Vec::new();
+                for a in &args {
+                    let Val::Fused(f) = a else { continue };
+                    for n in &f.nodes {
+                        if !nodes.contains(n) {
+                            nodes.push(*n);
+                        }
+                    }
+                }
                 nodes.push(id);
                 let f = Val::Fused(Rc::new(Fused {
                     op,
