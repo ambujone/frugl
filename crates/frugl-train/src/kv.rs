@@ -182,6 +182,21 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
                 }
                 a(0).clone()
             }
+            Op::Concat { axis } => {
+                let mut out = free;
+                for k in 0..n.args.len() {
+                    if a(k)[*axis] != Ax::Free {
+                        return fail("joins along rows, positions or keys");
+                    }
+                    for (o, &x) in out.iter_mut().zip(a(k)) {
+                        match join(*o, x) {
+                            Some(j) => *o = j,
+                            None => return fail("mixes rows, positions or keys"),
+                        }
+                    }
+                }
+                out
+            }
             Op::Reduce { axes, keep, .. } => {
                 if axes.iter().any(|&k| a(0)[k] != Ax::Free) {
                     return fail("sums over rows or positions");
@@ -593,6 +608,13 @@ impl Build<'_> {
                     })
                     .collect();
                 self.select(x, &after, o)?
+            }
+            Op::Concat { axis } if sel[*axis] == Sel::All => {
+                let mut args = Vec::new();
+                for k in 0..node.args.len() {
+                    args.push(self.emit(arg(k), sel.to_vec())?);
+                }
+                self.push(node.op.clone(), &args, None, o)?
             }
             Op::Reduce { axes, keep, .. } => {
                 let rank = aty(0).rank();

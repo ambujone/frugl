@@ -37,8 +37,13 @@ fn shakespeare() -> Trainer {
 
 /// The Llama example with 2 layers, 16 channels and a context of 8.
 fn llama() -> Trainer {
+    small_llama(LLAMA)
+}
+
+/// `src`, the Llama example or a variant of it, at the size of [`llama`].
+fn small_llama(src: &str) -> Trainer {
     trainer(
-        LLAMA,
+        src,
         &[
             (
                 "const V = 50257;  const Vp = 50304;",
@@ -53,6 +58,23 @@ fn llama() -> Trainer {
             ("\"TinyStories_val.bin\"", "\"rhymes_val.txt\""),
         ],
     )
+}
+
+/// The Llama example with the two halves of RoPE joined by `concat`, as
+/// most Llama implementations do, instead of kept apart.
+fn llama_concat() -> Trainer {
+    let apart = "\
+  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
+        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;";
+    let joined = "\
+  let rq = concat(rope_lo(q, ct, st), rope_hi(q, ct, st), axis = -1);
+  let rk = concat(rope_lo(k, ct, st), rope_hi(k, ct, st), axis = -1);
+  let s = rq @ rk.T;";
+    assert!(
+        LLAMA.contains(apart),
+        "the Llama example no longer has its RoPE"
+    );
+    small_llama(&LLAMA.replacen(apart, joined, 1))
 }
 
 /// The same program, sampling with the whole forward graph.
@@ -128,7 +150,7 @@ fn same_logits<F: Float>(t: &Trainer) {
 
 #[test]
 fn kv_graphs_give_the_forward_logits() {
-    for t in [tiny(), llama()] {
+    for t in [tiny(), llama(), llama_concat()] {
         same_logits::<f32>(&t);
         same_logits::<f64>(&t);
     }
