@@ -69,7 +69,9 @@ cc -std=c99 -O2 -ffp-contract=off mlp.c mlp_main.c -o mlp -lm -pthread -framewor
 ./mlp
 ```
 
-Elsewhere, leave out `-framework Accelerate`. `./mlp -n 3` runs 3 steps,
+Elsewhere the command ends with `-DFRUGL_GEMM_CBLAS -lopenblas` if
+OpenBLAS is installed, and with `-DFRUGL_GEMM_PORTABLE` if not. `./mlp -n 3`
+runs 3 steps,
 and the comment at the top of `mlp_main.c` lists its options. Without
 `--feed`, the inputs are zero and `lr` is 0, and the driver says so.
 With `./mlp -n 3 --scalar lr=0.5` the loss falls.
@@ -320,7 +322,12 @@ is its own runtime, not the model, so the 282 MB against 451 MB at 3.2M
 params shows a smaller footprint, not a better plan. frugl runs large
 kernels on a thread pool. With the portable GEMM the results are the same
 bits for any thread count. Accelerate's GEMM, the default on macOS, does
-not promise that.
+not promise that, and neither does OpenBLAS's, the default on Linux when
+OpenBLAS is installed (`libopenblas-dev` on Debian and Ubuntu). The
+environment variable `FRUGL_BLAS` picks the GEMM: `auto`, `portable`,
+`accelerate`, or the name of a CBLAS library to link, such as `openblas`.
+OpenBLAS runs its own threads, which `OPENBLAS_NUM_THREADS` sets, not
+`--threads`.
 
 Both use float32 and the same data, with the median of 3 runs after 10
 warmup steps. Memory is the max RSS (resident set size: the most memory the

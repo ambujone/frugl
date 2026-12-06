@@ -42,9 +42,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 FRUGL_REQUIRE_TOOLS=1 cargo test --workspace --release
 ```
 
-`FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc` or a Metal device
-fail instead of skipping when the tool is missing. On Linux the Metal tests
-are skipped.
+`FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or,
+on Linux, OpenBLAS (`libopenblas-dev`) fail instead of skipping when the
+tool is missing. On Linux the Metal tests are skipped.
 
 The syntax tests in `crates/frugl-front/tests/syntax.rs` compare against
 golden files. If you change what the parser or printer outputs on purpose,

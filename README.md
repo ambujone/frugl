@@ -160,8 +160,9 @@ checkpoints and the data formats.
   The GPT-2 124M step at batch 4x64 plans 1.93 GiB. Its process peaks at
   about 2.3 GB from random params without evaluation, and at about 3.6 GB
   as the example runs it, starting from `gpt2_124M.bin` with evaluation.
-- Speed has only been measured on Apple silicon. On Linux frugl uses its
-  own GEMM, which is about 10x slower than Accelerate at GPT-2 size.
+- Speed has only been measured on Apple silicon. On Linux install
+  OpenBLAS (`libopenblas-dev`): without it frugl uses its own GEMM, which
+  is about 10x slower than Accelerate at GPT-2 size.
 - A GPU framework is much faster for big models. The Metal backend
   (`--backend metal`, macOS only) runs every example but is not fast yet:
   on the tiny model it is slower than the C backend.
