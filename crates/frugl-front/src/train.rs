@@ -385,6 +385,31 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
     size_bytes(v, size_unit(&unit.name)?)
 }
 
+/// Reads a budget given outside the program, as `--budget` is: `none`, a
+/// whole number of bytes such as `643584`, as the plan report prints it,
+/// or a size that [`parse_size`] reads.
+pub fn parse_budget(text: &str) -> Result<Option<u64>, String> {
+    let text = text.trim();
+    if text == "none" {
+        return Ok(None);
+    }
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return match text.parse() {
+            Ok(0) => Err("the budget must be positive".into()),
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(_) => Err("the number of bytes is too large".into()),
+        };
+    }
+    match parse_size(text) {
+        Ok(bytes) => Ok(Some(bytes)),
+        // The parser's message is about the number or the unit.
+        Err(e) if text.starts_with(|c: char| c.is_ascii_digit()) => Err(e),
+        Err(_) => {
+            Err("expected a size such as 1.5GiB or 64MiB, a byte count like 643584 or none".into())
+        }
+    }
+}
+
 /// `v` units of `scale` bytes, rounded to whole bytes.
 fn size_bytes(v: f64, scale: u64) -> Result<u64, String> {
     if !(v > 0.0 && v.is_finite()) {

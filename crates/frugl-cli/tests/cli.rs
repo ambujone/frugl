@@ -250,6 +250,47 @@ fn budget_takes_si_and_binary_units() {
     );
 }
 
+/// `--budget` takes a number of bytes without a unit, such as the one a
+/// report gives for the smallest plan, and says what it takes when the
+/// value is not a size.
+#[test]
+fn budget_takes_bytes_without_a_unit() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["plan", tiny, "--budget", "100KB"]);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let smallest = "the smallest budget that fits is 628.50 KiB (643584 bytes)";
+    assert!(stderr.contains(smallest), "{stderr}");
+
+    let out = frugl(&["plan", tiny, "--budget", "643584"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("budget 628.50 KiB: fits, 0 B to spare"),
+        "{stdout}"
+    );
+
+    let expected = "expected a size such as 1.5GiB or 64MiB, a byte count like 643584 or none";
+    for (budget, why) in [
+        ("abc", expected),
+        ("", expected),
+        ("-5", expected),
+        ("0", "the budget must be positive"),
+        ("1.5", "a size needs a unit, such as 1.5GiB"),
+        ("12xyz", "invalid number `12xyz`"),
+        ("99999999999999999999", "the number of bytes is too large"),
+    ] {
+        let out = frugl(&["plan", tiny, "--budget", budget]);
+        assert_eq!(out.status.code(), Some(1), "{budget}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("error: bad --budget `{budget}`: {why}\n")
+        );
+    }
+}
+
 /// Training without its files names every missing one, in the source
 /// where the program names it, and how to get them: the example's fetch
 /// script, or the README for llm.c's files.
