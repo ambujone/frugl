@@ -111,8 +111,9 @@ options for train:
                                with the batches continuing from its step.
                                Without it, training starts from the params
                                in the file of `model M from FILE`, a frugl
-                               checkpoint, an llm.c GPT-2 model file or a
-                               safetensors file
+                               checkpoint, an llm.c GPT-2 model file, a
+                               safetensors file or the index of weights in
+                               several safetensors files
   --sample N                   generate N tokens at the end, characters
                                for text (default: 100, or 0 for token
                                files without --tokenizer). With a
@@ -133,8 +134,9 @@ options for train:
                                (default: 0.8)
 options for sample:
   --load FILE                  the params to use (required): a frugl
-                               checkpoint, an llm.c GPT-2 model file or a
-                               safetensors file
+                               checkpoint, an llm.c GPT-2 model file, a
+                               safetensors file or the index of weights in
+                               several safetensors files
   --tokens N                   number of tokens (default: 200). With a
                                tokenizer, a sample stops at a token
                                that ends a document, such as
@@ -1324,6 +1326,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         batch: 4,
         context: 128,
         file: String::new(),
+        sharded: false,
     };
     let mut out = None;
     let mut rest = args.iter();
@@ -1350,6 +1353,11 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         ));
     }
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
+    // Larger models split their weights across several files with an
+    // index. The config's directory says which this model does.
+    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+    o.sharded = dir.join("model.safetensors.index.json").exists()
+        && !dir.join("model.safetensors").exists();
     let config = std::fs::read(path).map_err(|e| file_error(Path::new(path), &e))?;
     let src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
     std::fs::write(out, src).map_err(|e| file_error(out, &e))?;

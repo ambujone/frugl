@@ -114,6 +114,7 @@ fn llama3_matches_transformers() {
         batch: b,
         context: t,
         file: "model.frugl".into(),
+        sharded: false,
     };
     let src = hf_program(&config, &o).unwrap();
     let m = frugl_front::compile(&src)

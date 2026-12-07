@@ -1068,9 +1068,25 @@ fn new_writes_a_program_for_a_hugging_face_config() {
         src.contains("frugl plan tinyllama.frugl --budget 12GiB"),
         "{src}"
     );
+    assert!(src.contains(r#"from "model.safetensors";"#), "{src}");
     let run = frugl(&["check", &out]);
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert!(stdout.contains("(1100048384 values)"), "{stdout}");
+
+    // Weights split across several files load from their index.
+    std::fs::write(path("model.safetensors.index.json"), "{}").unwrap();
+    let run = frugl(&["new", &config, "-o", &out]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        src.contains(r#"from "model.safetensors.index.json";"#),
+        "{src}"
+    );
+    std::fs::write(path("model.safetensors"), "").unwrap();
+    let run = frugl(&["new", &config, "-o", &out]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(src.contains(r#"from "model.safetensors";"#), "{src}");
 
     let yarn = tinyllama.replace(
         r#""rope_scaling": null"#,

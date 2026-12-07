@@ -7,6 +7,11 @@
 //! may hold a `__metadata__` object of string values. The ranges cover
 //! the data with no gaps or overlaps. frugl reads f32, f16 and bf16
 //! tensors as f32 and writes f32.
+//!
+//! A model too large for one file comes in several, with an index such
+//! as `model.safetensors.index.json`: a JSON object whose `weight_map`
+//! maps each tensor's name to the file that holds it, in the directory of
+//! the index.
 
 use crate::json::{Json, quote};
 use std::borrow::Cow;
@@ -28,19 +33,20 @@ pub struct TensorInfo {
     /// The dtype as safetensors names it, such as `F32` or `BF16`.
     pub dtype: String,
     pub shape: Vec<usize>,
+    /// The file that holds the tensor, an index into the files.
+    file: usize,
     /// The byte range of the values in the data.
     start: u64,
     end: u64,
 }
 
-/// A safetensors file open for reading.
+/// A safetensors file open for reading, or the files of an index.
 pub struct SafeTensors<R> {
-    file: R,
+    /// Each file with where its data starts.
+    files: Vec<(R, u64)>,
     pub metadata: Metadata,
-    /// The tensors in the order of the header.
+    /// The tensors in the order of the header or of the index.
     pub tensors: Vec<TensorInfo>,
-    /// Where the data starts in the file.
-    data_at: u64,
 }
 
 /// Whether the first 9 bytes of a file are the start of a safetensors file.
@@ -68,6 +74,79 @@ impl SafeTensors<std::fs::File> {
         let len = file.metadata().map_err(|e| crate::io_message(&e))?.len();
         SafeTensors::new(file, len)
     }
+
+    /// Opens the files that the safetensors index at `path` names. The
+    /// tensors take the order of the index, and the metadata is that of
+    /// the files, the first file's value for a key that several give.
+    pub fn open_index(path: &std::path::Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| crate::io_message(&e))?;
+        let map = parse_index(&bytes)?;
+        let dir = path.parent().unwrap_or(std::path::Path::new("."));
+        let mut names: Vec<&str> = Vec::new();
+        for (_, f) in &map {
+            if !names.contains(&f.as_str()) {
+                names.push(f);
+            }
+        }
+        let mut shards = Vec::with_capacity(names.len());
+        for f in &names {
+            shards.push(SafeTensors::open(&dir.join(f)).map_err(|e| format!("{f}: {e}"))?);
+        }
+        let mut tensors = Vec::with_capacity(map.len());
+        for (name, f) in &map {
+            let k = names.iter().position(|n| n == f).unwrap();
+            let t = shards[k]
+                .get(name)
+                .ok_or_else(|| format!("{f} has no `{name}`, which the index puts there"))?;
+            tensors.push(TensorInfo {
+                file: k,
+                ..t.clone()
+            });
+        }
+        let mut st = SafeTensors {
+            files: Vec::with_capacity(shards.len()),
+            metadata: Vec::new(),
+            tensors,
+        };
+        for (shard, f) in shards.into_iter().zip(names) {
+            let listed = |t: &&TensorInfo| map.iter().any(|(n, g)| *n == t.name && g == f);
+            if let Some(t) = shard.tensors.iter().find(|t| !listed(t)) {
+                return Err(format!(
+                    "{f} holds `{}`, which the index does not list",
+                    t.name
+                ));
+            }
+            for (k, v) in shard.metadata {
+                if st.meta(&k).is_none() {
+                    st.metadata.push((k, v));
+                }
+            }
+            st.files.extend(shard.files);
+        }
+        Ok(st)
+    }
+}
+
+/// Whether the first bytes of a file are the start of a safetensors
+/// index, a JSON object.
+pub fn is_index(head: &[u8]) -> bool {
+    head.trim_ascii_start().starts_with(b"{")
+}
+
+/// The tensors of a safetensors index, each with the file that holds it,
+/// in the order of the index.
+fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    let bad = |e: String| format!("bad safetensors index: {e}");
+    let index = Json::parse(bytes).map_err(bad)?;
+    let Some(Json::Obj(map)) = index.get("weight_map") else {
+        return Err(bad("no `weight_map` object".into()));
+    };
+    map.iter()
+        .map(|(name, f)| match f {
+            Json::Str(f) => Ok((name.clone(), f.clone())),
+            _ => Err(bad(format!("the file of `{name}` is not a string"))),
+        })
+        .collect()
 }
 
 impl<R: Read + Seek> SafeTensors<R> {
@@ -93,10 +172,9 @@ impl<R: Read + Seek> SafeTensors<R> {
         file.read_exact(&mut head).map_err(io)?;
         let (metadata, tensors) = parse_header(&head, len - 8 - n)?;
         Ok(SafeTensors {
-            file,
+            files: vec![(file, 8 + n)],
             metadata,
             tensors,
-            data_at: 8 + n,
         })
     }
 
@@ -110,7 +188,7 @@ impl<R: Read + Seek> SafeTensors<R> {
         m.map(|m| m.1.as_str())
     }
 
-    /// The values of `t`, a tensor of this file, as f32. f16 and bf16
+    /// The values of `t`, a tensor of these files, as f32. f16 and bf16
     /// values convert exactly.
     pub fn read(&mut self, t: &TensorInfo) -> Result<Vec<f32>, String> {
         let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));
@@ -126,15 +204,14 @@ impl<R: Read + Seek> SafeTensors<R> {
                 ));
             }
         };
-        self.file
-            .seek(SeekFrom::Start(self.data_at + t.start))
-            .map_err(io)?;
+        let (file, data_at) = &mut self.files[t.file];
+        file.seek(SeekFrom::Start(*data_at + t.start)).map_err(io)?;
         let mut buf = vec![0; n.min(1 << 16)];
         let mut out = Vec::with_capacity(n / if half.is_some() { 2 } else { 4 });
         let mut left = n;
         while left > 0 {
             let k = left.min(buf.len());
-            self.file.read_exact(&mut buf[..k]).map_err(io)?;
+            file.read_exact(&mut buf[..k]).map_err(io)?;
             let bytes = &buf[..k];
             match half {
                 None => out.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
@@ -246,6 +323,7 @@ fn tensor_info(name: &str, v: &Json) -> Result<TensorInfo, String> {
         name: name.to_string(),
         dtype: dtype.clone(),
         shape: shape.iter().map(|&d| d as usize).collect(),
+        file: 0,
         start,
         end,
     })

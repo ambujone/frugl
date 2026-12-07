@@ -216,6 +216,7 @@ fn plans_a_model_from_its_config() {
         batch: 1,
         context: 256,
         file: "model.frugl".into(),
+        sharded: false,
     };
     assert_eq!(
         text(),

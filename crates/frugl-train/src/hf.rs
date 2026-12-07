@@ -22,6 +22,9 @@ pub struct NewOptions {
     /// The file name the program is written to, for the commands that
     /// its header shows.
     pub file: String,
+    /// Whether the weights come in several safetensors files with an
+    /// index, `model.safetensors.index.json`, as larger models do.
+    pub sharded: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -399,6 +402,23 @@ fn program(c: &Config, o: &NewOptions) -> String {
         ),
     };
     let file = &o.file;
+    // The file `from` names, where to find the tensors, what to download
+    // and what frugl reads.
+    let (weights, tensors, download, reads) = if o.sharded {
+        (
+            "model.safetensors.index.json",
+            "safetensors files",
+            "`model.safetensors.index.json`, the safetensors files it names",
+            "the safetensors files of an index",
+        )
+    } else {
+        (
+            "model.safetensors",
+            "`model.safetensors`",
+            "`model.safetensors`",
+            "one safetensors file",
+        )
+    };
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
          {} layers, {} channels, {heads}, RMSNorm, SwiGLU, {rope}, \
@@ -409,24 +429,24 @@ fn program(c: &Config, o: &NewOptions) -> String {
         grouped(c.params()),
     ));
     s += "//\n";
-    s += &comment(
-        "Each param names its tensor in the model's `model.safetensors` with \
-         `from`. A name with `{}` stands for one tensor per layer.",
-    );
+    s += &comment(&format!(
+        "Each param names its tensor in the model's {tensors} with `from`. \
+         A name with `{{}}` stands for one tensor per layer."
+    ));
     s += "//\n";
     s += &comment(
         "Planning reads no weights. To see whether a full fine-tune at batch \
          B x T fits in 12 GiB and what it takes:",
     );
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
-    s += &comment(
-        "To fine-tune, download `model.safetensors` and `tokenizer.json` from \
-         the model's page to this directory and write tokens of your own text \
-         to train.bin and val.bin. frugl reads the weights from one \
-         safetensors file and a byte-level BPE tokenizer.json. The loss \
-         covers all V rows of the embedding, as in transformers. Rows past \
-         the tokenizer's tokens are padding, which sampling never draws.",
-    );
+    s += &comment(&format!(
+        "To fine-tune, download {download} and `tokenizer.json` from the \
+         model's page to this directory and write tokens of your own text to \
+         train.bin and val.bin. frugl reads the weights from {reads} and a \
+         byte-level BPE tokenizer.json. The loss covers all V rows of the \
+         embedding, as in transformers. Rows past the tokenizer's tokens are \
+         padding, which sampling never draws."
+    ));
     s += &format!(
         "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
          //   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n"
@@ -645,7 +665,7 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32
 }}
 
 train finetune {{
-  model     {m} from "model.safetensors";
+  model     {m} from "{weights}";
   data      train = tokens("train.bin", B, T),
             val   = tokens("val.bin", B, T);
   loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
@@ -671,6 +691,7 @@ mod tests {
             batch: 4,
             context: 128,
             file: "model.frugl".into(),
+            sharded: false,
         }
     }
 
@@ -827,6 +848,7 @@ mod tests {
             batch: 1,
             context: 4,
             file: "model.frugl".into(),
+            sharded: false,
         };
         let m = compile(&hf_program(src.as_bytes(), &o).unwrap());
         let g = &m.graph;
