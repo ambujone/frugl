@@ -160,14 +160,16 @@ tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 Run the commands below in that folder, which has the examples. Older
 versions are on the
 [releases page](https://github.com/ambujone/frugl/releases). You need a C
-compiler, since frugl compiles each training step with `cc`. The macOS
-binary is not notarized, so clear the quarantine flag first. If `xattr`
-answers "No such xattr", the flag was not set and nothing is wrong:
+compiler, since frugl compiles each training step with `cc`. Put `frugl`
+on your `PATH`:
 
 ```
-xattr -d com.apple.quarantine frugl
 export PATH="$PWD:$PATH"
 ```
+
+The macOS binary is not notarized. If you downloaded it with a browser,
+clear the quarantine flag with `xattr -d com.apple.quarantine frugl`.
+`curl` does not set that flag.
 
 Or build it from a clone with Rust 1.88 or newer:
 `cargo install --path crates/frugl-cli`. Then train a 27k-param GPT on
