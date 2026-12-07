@@ -174,7 +174,7 @@ impl Launch {
     }
 }
 
-fn launches(p: &KernelProgram, addr: &[usize], gemm: GemmKernel) -> Vec<Option<Launch>> {
+fn launches(p: &KernelProgram, addr: &[u64], gemm: GemmKernel) -> Vec<Option<Launch>> {
     p.kernels.iter().map(|k| launch(p, addr, k, gemm)).collect()
 }
 
@@ -194,7 +194,7 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// iteration wait for each other between passes, so a pass may read
 /// anything earlier passes stored. A runtime index is checked, but a load
 /// through one must not read memory the kernel stores.
-fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
+fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
     let max = u32::MAX as usize;
     let l = match &k.body {
         KernelBody::Loop(l) => l,
@@ -270,7 +270,7 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Op
 
 /// The byte address in the arena of the element `a` reaches, as an offset
 /// and a stride per loop index.
-fn affine(p: &KernelProgram, addr: &[usize], a: &Access) -> (isize, Vec<isize>) {
+fn affine(p: &KernelProgram, addr: &[u64], a: &Access) -> (isize, Vec<isize>) {
     let size = p.buffer(a.buf).dtype.size() as isize;
     let base = addr[a.buf.index()] as isize + a.offset * size;
     (base, a.strides.iter().map(|s| s * size).collect())

@@ -144,11 +144,11 @@ fn a_step_draws_all_its_batches() {
 #[test]
 fn the_budget_counts_the_gradient_sums() {
     let (mut plain, mut acc) = (trainer(4, "", &[]), trainer(4, "accumulate 2;", &[]));
-    let params: usize = plain.fwd.params.iter().map(|p| p.ty.bytes()).sum();
+    let params: u64 = plain.fwd.params.iter().map(|p| p.ty.bytes()).sum();
     let sums: Vec<_> = (acc.step.states.iter())
         .filter(|s| s.name.starts_with(ACCUM))
         .collect();
-    assert_eq!(sums.iter().map(|s| s.ty.bytes()).sum::<usize>(), params);
+    assert_eq!(sums.iter().map(|s| s.ty.bytes()).sum::<u64>(), params);
     assert!(sums.iter().all(|s| s.ty.dtype == DType::F32));
 
     let (a, b) = (plain.fit(None).unwrap(), acc.fit(None).unwrap());
@@ -159,17 +159,17 @@ fn the_budget_counts_the_gradient_sums() {
     assert_eq!(b.in_place.done, b.in_place.total);
     assert!(rb.transient_bytes() <= ra.transient_bytes() + 256);
 
-    let total = b.total_bytes() as u64;
+    let total = b.total_bytes();
     let mut exact = trainer(4, "accumulate 2;", &[]);
     exact.allow = Allow::default();
     let smallest = match frugl_plan::fit(&exact.step, Some(1), Allow::default()) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     };
     assert!(smallest <= total);
     assert!(exact.fit(Some(smallest)).is_ok());
     let e = trainer(4, "accumulate 2;", &[])
-        .fit(Some(a.report().persistent_bytes() as u64))
+        .fit(Some(a.report().persistent_bytes()))
         .unwrap_err();
     assert!(e.contains("does not fit"), "{e}");
 }
@@ -186,7 +186,7 @@ fn int8_state_goes_with_accumulation_and_clipping() {
         optimizer: Some(DType::I8),
     };
     let smallest = match frugl_plan::fit(&t.step, Some(1), Allow::default()) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     };
     let f = t.fit(Some(smallest - 1)).unwrap();

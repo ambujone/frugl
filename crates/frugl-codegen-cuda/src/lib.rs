@@ -258,7 +258,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
 }
 
 /// The call that runs `g`, with its operands as byte offsets in the arena.
-fn gemm(addr: &[usize], g: &Gemm) -> Result<String, CgError> {
+fn gemm(addr: &[u64], g: &Gemm) -> Result<String, CgError> {
     let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
     if dims.iter().any(|&d| d > i32::MAX as usize) {
         return Err(CgError(format!(
@@ -269,7 +269,7 @@ fn gemm(addr: &[usize], g: &Gemm) -> Result<String, CgError> {
     let operand = |m: &frugl_sched::Matrix| {
         format!(
             "{}, {}, {}",
-            addr[m.buf.index()] + m.offset * 4,
+            addr[m.buf.index()] + m.offset as u64 * 4,
             m.ld,
             m.batch_stride
         )
@@ -307,7 +307,7 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// iteration wait for each other between passes, so a pass may read
 /// anything earlier passes stored. A runtime index is checked, but a load
 /// through one must not read memory the kernel stores.
-fn launch(p: &KernelProgram, addr: &[usize], l: &LoopNest) -> Launch {
+fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
     let bytes = |a: &Access| {
         let b = p.buffer(a.buf);
         (addr[a.buf.index()], addr[a.buf.index()] + b.bytes())
@@ -362,7 +362,7 @@ fn launch(p: &KernelProgram, addr: &[usize], l: &LoopNest) -> Launch {
 
 /// The byte address in the arena of the element `a` reaches, as an offset
 /// and a stride per loop index.
-fn affine(p: &KernelProgram, addr: &[usize], a: &Access) -> (isize, Vec<isize>) {
+fn affine(p: &KernelProgram, addr: &[u64], a: &Access) -> (isize, Vec<isize>) {
     let size = p.buffer(a.buf).dtype.size() as isize;
     let base = addr[a.buf.index()] as isize + a.offset * size;
     (base, a.strides.iter().map(|s| s * size).collect())

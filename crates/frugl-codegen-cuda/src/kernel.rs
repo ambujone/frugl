@@ -33,7 +33,7 @@ pub struct Kernel {
 /// The function that runs `l` as `launch`.
 pub fn kernel(
     p: &KernelProgram,
-    addr: &[usize],
+    addr: &[u64],
     l: &LoopNest,
     launch: Launch,
 ) -> Result<Kernel, CgError> {
@@ -167,7 +167,7 @@ impl Ptrs {
     }
 
     /// The byte offset of each pointer in the arena.
-    fn offsets(&self, p: &KernelProgram, addr: &[usize]) -> Vec<i64> {
+    fn offsets(&self, p: &KernelProgram, addr: &[u64]) -> Vec<i64> {
         self.list
             .iter()
             .map(|&(b, off, _)| {

@@ -32,11 +32,11 @@ fn steps(src: &str) -> [Trainer; 3] {
     let plain = base.fit(None).unwrap();
     assert!(plain.recompute.is_empty());
     let smallest = match frugl_plan::fit(&base.step, Some(1), Allow::default()) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     };
     let mut first = trainer(src);
-    let f = first.fit(Some(plain.total_bytes() as u64 - 1)).unwrap();
+    let f = first.fit(Some(plain.total_bytes() - 1)).unwrap();
     assert_eq!(f.recompute.to_string(), "cheap ops in layer 0");
     let mut least = trainer(src);
     let f = least.fit(Some(smallest)).unwrap();

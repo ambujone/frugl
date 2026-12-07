@@ -71,7 +71,7 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
         } else {
             let t = tier(group(i));
             let pinned = exit[i] || t == Tier::Keep || (t == Tier::Cheap && is_costly(&node.op));
-            let bytes = node.ty.bytes() as u64;
+            let bytes = node.ty.bytes();
             let cost = if is_view(&node.op) && !pinned {
                 INF
             } else {

@@ -19,7 +19,7 @@ use frugl_sched::{Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pas
 type Accesses<'k> = Vec<(&'k Access, bool)>;
 
 /// `p` with each run of mergeable kernels merged into one.
-pub fn merge(p: &KernelProgram, addr: &[usize]) -> KernelProgram {
+pub fn merge(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let mut kernels: Vec<Kernel> = Vec::new();
     // Extents of the last merged kernel and the accesses of its parts.
     let mut open: Option<(Vec<usize>, Accesses)> = None;
@@ -59,7 +59,7 @@ pub fn merge(p: &KernelProgram, addr: &[usize]) -> KernelProgram {
 /// The extents and accesses of `k` if it runs one thread per iteration.
 fn elementwise<'k>(
     p: &KernelProgram,
-    addr: &[usize],
+    addr: &[u64],
     k: &'k Kernel,
 ) -> Option<(Vec<usize>, Accesses<'k>)> {
     let KernelBody::Loop(l) = &k.body else {
@@ -80,7 +80,7 @@ fn elementwise<'k>(
     Some((ext, loads.chain(stores).collect()))
 }
 
-fn overlap(p: &KernelProgram, addr: &[usize], a: &Access, b: &Access) -> bool {
+fn overlap(p: &KernelProgram, addr: &[u64], a: &Access, b: &Access) -> bool {
     let range = |a: &Access| {
         let lo = addr[a.buf.index()];
         (lo, lo + p.buffer(a.buf).bytes())
@@ -91,7 +91,7 @@ fn overlap(p: &KernelProgram, addr: &[usize], a: &Access, b: &Access) -> bool {
 
 /// True if `a` and `b` reach the same element, of the same dtype, on every
 /// iteration.
-fn same(p: &KernelProgram, addr: &[usize], a: &Access, b: &Access) -> bool {
+fn same(p: &KernelProgram, addr: &[u64], a: &Access, b: &Access) -> bool {
     a.index.is_none()
         && b.index.is_none()
         && p.buffer(a.buf).dtype == p.buffer(b.buf).dtype

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 /// Bytes before the persistent arena. The first `int` is the step status.
-const HEADER_BYTES: usize = 64;
+const HEADER_BYTES: u64 = 64;
 
 /// Outer loops with fewer element iterations than this stay serial.
 const PARALLEL_MIN_WORK: usize = 1 << 15;
@@ -25,8 +25,8 @@ pub struct Model<'a> {
     name: &'a str,
     /// Kernels left out and run by `<name>_external`.
     external: &'a [bool],
-    persistent_base: usize,
-    transient_base: usize,
+    persistent_base: u64,
+    transient_base: u64,
 }
 
 fn dtype_enum(d: DType) -> &'static str {
@@ -89,12 +89,12 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn arena_bytes(&self) -> usize {
+    fn arena_bytes(&self) -> u64 {
         self.transient_base + self.layout.transient_bytes
     }
 
     /// Byte offset of a buffer from the start of the arena.
-    pub fn addr(&self, b: BufferId) -> usize {
+    pub fn addr(&self, b: BufferId) -> u64 {
         match self.layout.of(b) {
             (Arena::Persistent, off) => self.persistent_base + off,
             (Arena::Transient, off) => self.transient_base + off,

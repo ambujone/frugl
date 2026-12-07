@@ -42,7 +42,7 @@ pub fn plan(p: &KernelProgram) -> Plan {
             });
         }
     }
-    let mut order: Vec<(usize, Interval, BufferId)> = p
+    let mut order: Vec<(u64, Interval, BufferId)> = p
         .buffers
         .iter()
         .zip(&span)
@@ -59,9 +59,9 @@ pub fn plan(p: &KernelProgram) -> Plan {
         }
     }
     // (offset, end, live interval) of each placed buffer, by offset and end.
-    let mut placed: Vec<(usize, usize, Interval)> = Vec::with_capacity(order.len());
+    let mut placed: Vec<(u64, u64, Interval)> = Vec::with_capacity(order.len());
     for (size, iv, b) in order {
-        let (mut best, mut best_gap, mut prev) = (None, usize::MAX, 0);
+        let (mut best, mut best_gap, mut prev) = (None, u64::MAX, 0);
         for &(off, end, _) in placed.iter().filter(|x| x.2.overlaps(iv)) {
             if off >= prev + size && off - prev < best_gap {
                 (best, best_gap) = (Some(prev), off - prev);

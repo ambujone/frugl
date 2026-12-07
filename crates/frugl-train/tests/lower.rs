@@ -28,18 +28,18 @@ fn trainer(activations: Option<DType>) -> Trainer {
 /// activations in `dtype` and within the smallest budget any plan fits.
 fn lowered(dtype: DType) -> [Trainer; 2] {
     let mut first = trainer(Some(dtype));
-    let mut budget = first.fit(None).unwrap().total_bytes() as u64;
+    let mut budget = first.fit(None).unwrap().total_bytes();
     let f = loop {
         let f = frugl_plan::fit(&first.step, Some(budget), first.allow).unwrap();
         if f.lowered.is_some() {
             break f;
         }
-        budget = f.total_bytes() as u64 - 1;
+        budget = f.total_bytes() - 1;
     };
     first.step = f.graph;
     let mut least = trainer(Some(dtype));
     let smallest = match frugl_plan::fit(&least.step, Some(1), least.allow) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     };
     let f = least.fit(Some(smallest)).unwrap();

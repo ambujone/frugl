@@ -303,7 +303,7 @@ fn sampling_during_training_leaves_the_run_unchanged() {
 /// The smallest budget any plan of `t` fits on `target`.
 fn smallest(t: &Trainer, target: Target) -> u64 {
     match frugl_plan::fit_for(&t.step, Some(1), t.allow, target) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     }
 }
@@ -325,7 +325,7 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
     let c = least.build_native(&portable(), device(), || {}).unwrap();
     // The arena holds a 64-byte header before the planned memory.
-    assert_eq!(c.step_arena_bytes, f.total_bytes() + 64);
+    assert_eq!(c.step_arena_bytes as u64, f.total_bytes() + 64);
     let e = least.build_c(&portable()).err().unwrap();
     assert!(e.contains("fitted to its budget for a GPU"), "{e}");
     let o = RunOptions::new(30, 1);

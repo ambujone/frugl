@@ -51,7 +51,7 @@ fn codes_match_the_step() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
         panic!("a budget of 1 byte fits")
     };
-    let f = fit(&g, Some(best.total_bytes() as u64 - 1), allow).unwrap();
+    let f = fit(&g, Some(best.total_bytes() - 1), allow).unwrap();
     let q = &f.quantized.as_ref().unwrap().states[0];
     assert_eq!((q.block, q.shape.as_slice()), (256, &[3, 256][..]));
     let g = &f.graph;

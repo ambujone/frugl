@@ -1030,7 +1030,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     if let Some(b) = budget {
         println!(
             "budget {}: planned {}",
-            frugl_plan::fmt_bytes(b as usize),
+            frugl_plan::fmt_bytes(b),
             frugl_plan::fmt_bytes(fit.total_bytes())
         );
     }
@@ -1124,9 +1124,12 @@ fn train_with(
             };
             // Evaluation and sampling run in the step's arena and may need
             // more memory than the step.
-            let mut arena = frugl_plan::fmt_bytes(c.step_arena_bytes);
+            let mut arena = frugl_plan::fmt_bytes(c.step_arena_bytes as u64);
             if c.arena_bytes > c.step_arena_bytes {
-                arena += &format!(", {} with evaluation", frugl_plan::fmt_bytes(c.arena_bytes));
+                arena += &format!(
+                    ", {} with evaluation",
+                    frugl_plan::fmt_bytes(c.arena_bytes as u64)
+                );
             }
             println!(
                 "{} step {how} in {:.2} s, arena {arena}, GEMM: {gemm}",
@@ -1361,7 +1364,7 @@ fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
             if let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_secs(2)) {
                 eprintln!(
                     "searching for a plan that fits {}...",
-                    frugl_plan::fmt_bytes(b as usize)
+                    frugl_plan::fmt_bytes(b)
                 );
             }
         });

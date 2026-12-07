@@ -3,7 +3,7 @@
 use crate::kir::{BufferId, KernelProgram};
 
 /// Alignment of every buffer offset, in bytes.
-pub const ALIGN: usize = 64;
+pub const ALIGN: u64 = 64;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Arena {
@@ -13,15 +13,17 @@ pub enum Arena {
     Transient,
 }
 
-/// Byte offset of each buffer within its arena.
+/// Byte offset of each buffer within its arena. Offsets and sizes are
+/// 64-bit on every target, so that a layout does not depend on the
+/// address size of the machine that plans it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Layout {
-    pub place: Vec<(Arena, usize)>,
-    pub persistent_bytes: usize,
-    pub transient_bytes: usize,
+    pub place: Vec<(Arena, u64)>,
+    pub persistent_bytes: u64,
+    pub transient_bytes: u64,
 }
 
-fn align(n: usize) -> usize {
+fn align(n: u64) -> u64 {
     n.div_ceil(ALIGN) * ALIGN
 }
 
@@ -50,7 +52,7 @@ impl Layout {
         }
     }
 
-    pub fn of(&self, b: BufferId) -> (Arena, usize) {
+    pub fn of(&self, b: BufferId) -> (Arena, u64) {
         self.place[b.index()]
     }
 }
