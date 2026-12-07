@@ -708,7 +708,7 @@ starts with `<|begin_of_text|>`. Sampling stops at `<|end_of_text|>`,
 writes with transformers 5.26, tokenizers 0.23.3 and PyTorch 2.15 in
 float32. On a batch of 1x128 tokens of tiny Shakespeare the logits differ
 by at most 1.1e-4, with logits up to 28.6. At temperature 0, frugl wrote
-the same tokens as transformers after 4 prompts: "The capital of France
+the same tokens as transformers for 4 prompts: "The capital of France
 is", "def fibonacci(n):", "Once upon a time, there was a little dragon
 who" and a Chinese prompt, whose continuation ends after 27 tokens.
 
