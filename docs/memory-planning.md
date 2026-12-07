@@ -63,7 +63,11 @@ Cheap ops are elementwise arithmetic, reductions such as a layernorm's mean
 and variance, masks and views: everything but matmuls, softmax and ops like
 `exp` and `tanh`. Then it recomputes whole layers from their input, which
 keeps only the residual stream at layer boundaries. Each plan is scheduled
-and packed. The first one whose real planned size fits is used. A short
+and packed. The first one whose real planned size fits is used. A plan is
+skipped when a lower bound on its size shows that it is over the budget
+and bigger than a plan already made, so that it can neither fit nor be the
+smallest. The bound adds up the values that must be alive at once between
+two nodes, without scheduling the step. A short
 chain of arithmetic ops is recomputed inside each kernel that reads it, so
 it needs no memory of its own. Tests check that the recomputed step gives
 bit-identical losses and params on the tiny and Shakespeare models, in the
@@ -138,9 +142,9 @@ recomputed in the backward pass: cheap ops in layers 0-10
 ```
 
 If no plan fits, `plan` fails with the smallest plan it found, what that
-plan recomputes and what is live at its peak. This search tries every plan,
-so it can take a minute. After 2 seconds, frugl says on stderr that it is
-still searching.
+plan recomputes and what is live at its peak. This search has to rule out
+every plan. After 2 seconds, frugl says on stderr that it is still
+searching.
 
 ```
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB

@@ -18,4 +18,4 @@ pub use kir::{
     LoopNest, Matrix, Pass, Reduction, Reg, Store,
 };
 pub use layout::{ALIGN, Arena, Layout};
-pub use schedule::{SchedError, Target, compute_dtype, schedule, schedule_for};
+pub use schedule::{SchedError, Target, compute_dtype, own_buffers, schedule, schedule_for};
