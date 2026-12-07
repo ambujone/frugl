@@ -57,7 +57,7 @@
 use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
 use crate::{Trainer, Vocab, io_message};
 use frugl_autodiff::ACCUM;
-use frugl_interp::{Env, Float, Tensor, round_to};
+use frugl_interp::{Env, Float, Tensor, persistents, round_to};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
@@ -117,38 +117,39 @@ const C_MAGIC: &[u8] = b"FRUGLP01";
 const C_SAVE: &str = "this file was saved by a generated C program (its --save or \
                       _save) and frugl reads only checkpoints written by `frugl train --save`";
 
+/// One tensor of a checkpoint and where its values come from in the
+/// persistent tensors of the training step, numbered in the order of
+/// [`frugl_interp::persistents`].
+pub(crate) struct Part {
+    pub param: bool,
+    pub name: String,
+    pub shape: Vec<usize>,
+    pub source: Source,
+}
+
+pub(crate) enum Source {
+    /// An f32 tensor.
+    Tensor(usize),
+    /// State `k` of [`Trainer::stored`], whose codes and scales are these
+    /// tensors. The checkpoint holds the f32 values they stand for.
+    Int8 {
+        k: usize,
+        codes: usize,
+        scales: usize,
+    },
+}
+
 impl Checkpoint {
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        let mut out = format!("{MAGIC}\nstep {}\n", self.step);
-        if let Some(v) = &self.vocab {
-            out += &format!("vocab {}", v.len());
-            for c in &v.chars {
-                out += &format!(" {}", *c as u32);
-            }
-            out.push('\n');
-        }
-        let kinds = [("param", &self.params), ("state", &self.states)];
-        for (kind, list) in kinds {
-            for s in list {
-                out += &format!("{kind} {} f32", s.name);
-                for d in &s.shape {
-                    out += &format!(" {d}");
-                }
-                out.push('\n');
-            }
-        }
-        out += "end\n";
-        // The values go out in pieces, so writing takes no second copy of
-        // them.
-        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
-        let mut file = std::io::BufWriter::new(std::fs::File::create(path).map_err(io)?);
-        file.write_all(out.as_bytes()).map_err(io)?;
-        for s in self.params.iter().chain(&self.states) {
-            for v in &s.data {
-                file.write_all(&v.to_le_bytes()).map_err(io)?;
-            }
-        }
-        file.flush().map_err(io)
+        let tensors: Vec<_> = (self.params.iter().map(|s| (true, s)))
+            .chain(self.states.iter().map(|s| (false, s)))
+            .collect();
+        let heads: Vec<_> = (tensors.iter())
+            .map(|(param, s)| (*param, s.name.as_str(), s.shape.as_slice()))
+            .collect();
+        write_parts(path, self.step, &self.vocab, &heads, |i| {
+            Ok(Cow::Borrowed(&tensors[i].1.data))
+        })
     }
 
     pub fn read(path: &Path) -> Result<Checkpoint, String> {
@@ -235,48 +236,128 @@ impl Checkpoint {
     }
 }
 
+/// Writes a checkpoint after `step` steps of the tensors `heads`, each
+/// `(param, name, shape)`, whose values `values(i)` gives in turn. The
+/// values go out one tensor at a time, so writing holds at most one of
+/// them besides what `values` borrows.
+pub(crate) fn write_parts<'a>(
+    path: &Path,
+    step: u64,
+    vocab: &Option<Vocab>,
+    heads: &[(bool, &str, &[usize])],
+    mut values: impl FnMut(usize) -> Result<Cow<'a, [f32]>, String>,
+) -> Result<(), String> {
+    let mut out = format!("{MAGIC}\nstep {step}\n");
+    if let Some(v) = vocab {
+        out += &format!("vocab {}", v.len());
+        for c in &v.chars {
+            out += &format!(" {}", *c as u32);
+        }
+        out.push('\n');
+    }
+    for &(param, name, shape) in heads {
+        let kind = if param { "param" } else { "state" };
+        out += &format!("{kind} {name} f32");
+        for d in shape {
+            out += &format!(" {d}");
+        }
+        out.push('\n');
+    }
+    out += "end\n";
+    let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+    let mut file = std::io::BufWriter::new(std::fs::File::create(path).map_err(io)?);
+    file.write_all(out.as_bytes()).map_err(io)?;
+    for (i, &(_, name, shape)) in heads.iter().enumerate() {
+        let data = values(i)?;
+        if data.len() != shape.iter().product::<usize>() {
+            return Err(format!(
+                "internal error: `{name}` has {} values",
+                data.len()
+            ));
+        }
+        for v in data.iter() {
+            file.write_all(&v.to_le_bytes()).map_err(io)?;
+        }
+    }
+    file.flush().map_err(io)
+}
+
 impl Trainer {
+    /// The tensors of a checkpoint of the training step, in file order:
+    /// the root params, then each optimizer state but the gradient sums.
+    /// An int8 state is saved as one f32 tensor of the values it holds.
+    pub(crate) fn checkpoint_parts(&self) -> Result<Vec<Part>, String> {
+        let g = &self.step;
+        let mut parts = Vec::new();
+        for (i, (p, ty, _)) in persistents(g).enumerate() {
+            let (param, name) = match p {
+                Persistent::Param(k) => (true, &g.params[k as usize].name),
+                Persistent::State(k) => (false, &g.states[k as usize].name),
+            };
+            let state = match p {
+                Persistent::State(k) => Some(k),
+                Persistent::Param(_) => None,
+            };
+            if name.starts_with(ACCUM) || self.stored.iter().any(|q| Some(q.scales) == state) {
+                continue;
+            }
+            let base = i - state.unwrap_or(0) as usize;
+            match self.stored.iter().position(|q| Some(q.codes) == state) {
+                Some(k) => {
+                    let q = &self.stored[k];
+                    parts.push(Part {
+                        param,
+                        name: q.name.clone(),
+                        shape: q.shape.clone(),
+                        source: Source::Int8 {
+                            k,
+                            codes: i,
+                            scales: base + q.scales as usize,
+                        },
+                    });
+                }
+                None if ty.dtype != DType::F32 => {
+                    return Err(format!(
+                        "`{name}` is {}, checkpoints hold only f32",
+                        ty.dtype
+                    ));
+                }
+                None => parts.push(Part {
+                    param,
+                    name: name.clone(),
+                    shape: ty.shape.clone(),
+                    source: Source::Tensor(i),
+                }),
+            }
+        }
+        Ok(parts)
+    }
+
     /// The checkpoint of a training step environment after `step` steps.
     /// Optimizer state stored in int8 is saved as the f32 values it holds.
     /// An f32 environment's values move into the checkpoint without a copy.
     pub fn checkpoint<F: Float>(&self, env: Env<F>, step: u64) -> Result<Checkpoint, String> {
-        let g = &self.step;
-        let saved = |name: &str, dtype: DType, t: Tensor<F>| {
-            if dtype != DType::F32 {
-                return Err(format!("`{name}` is {dtype}, checkpoints hold only f32"));
-            }
-            Ok(Saved {
-                name: name.to_string(),
-                shape: t.shape,
-                data: t.data.into_iter().map(|v| v.to_f64() as f32).collect(),
-            })
-        };
-        let mut params = Vec::new();
-        for (p, t) in g.params.iter().zip(env.params) {
-            if let Some(t) = t {
-                params.push(saved(&p.name, p.ty.dtype, t)?);
-            }
-        }
-        let mut left: Vec<_> = env.states.into_iter().map(Some).collect();
-        let mut states = Vec::new();
-        for (i, s) in g.states.iter().enumerate() {
-            if self.stored.iter().any(|q| q.scales as usize == i) || s.name.starts_with(ACCUM) {
-                continue;
-            }
-            let t = left[i].take().unwrap();
-            match self.stored.iter().find(|q| q.codes as usize == i) {
-                Some(q) => {
-                    let codes: Vec<i8> = t.data.iter().map(|v| v.to_f64() as i8).collect();
-                    let scales = left[q.scales as usize].take().unwrap().data;
-                    let scales: Vec<f32> = scales.iter().map(|v| v.to_f64() as f32).collect();
-                    states.push(Saved {
-                        name: q.name.clone(),
-                        shape: q.shape.clone(),
-                        data: q.dequantize(&codes, &scales),
-                    });
+        let mut left: Vec<Option<Tensor<F>>> = (env.params.into_iter().flatten())
+            .chain(env.states)
+            .map(Some)
+            .collect();
+        let mut take = |i: usize| left[i].take().expect("each tensor is saved once").data;
+        let f32s = |v: Vec<F>| v.into_iter().map(|v| v.to_f64() as f32).collect::<Vec<_>>();
+        let (mut params, mut states) = (Vec::new(), Vec::new());
+        for part in self.checkpoint_parts()? {
+            let data = match part.source {
+                Source::Tensor(i) => f32s(take(i)),
+                Source::Int8 { k, codes, scales } => {
+                    let codes: Vec<i8> = take(codes).iter().map(|v| v.to_f64() as i8).collect();
+                    self.stored[k].dequantize(&codes, &f32s(take(scales)))
                 }
-                None => states.push(saved(&s.name, s.ty.dtype, t)?),
-            }
+            };
+            let list = if part.param { &mut params } else { &mut states };
+            list.push(Saved {
+                name: part.name,
+                shape: part.shape,
+                data,
+            });
         }
         Ok(Checkpoint {
             step,

@@ -16,6 +16,7 @@
 //! on the trained params, without a copy of them. Their other memory takes
 //! the step's transient memory, which holds nothing between steps.
 
+use crate::checkpoint::{Source, write_parts};
 use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer};
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
@@ -23,6 +24,7 @@ use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor, persistents};
 use frugl_ir::{DType, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -31,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -368,13 +371,25 @@ impl Trainer {
 
     /// Trains with the compiled C step like [`Trainer::run`] does in the
     /// interpreter. The returned environment holds the trained params and
-    /// optimizer state.
+    /// optimizer state, with each int8 code as an f32.
     pub fn run_c(
         &self,
         c: &Compiled,
-        mut o: RunOptions,
+        o: RunOptions,
         log: impl FnMut(&crate::Log),
     ) -> Result<Run<f32>, String> {
+        Ok(self.train_c(c, o, log)?.into_run())
+    }
+
+    /// Trains like [`Trainer::run_c`], but leaves the trained params and
+    /// optimizer state in the step's memory, in the types the step keeps
+    /// them in.
+    pub fn train_c<'a>(
+        &'a self,
+        c: &'a Compiled,
+        mut o: RunOptions,
+        log: impl FnMut(&crate::Log),
+    ) -> Result<NativeRun<'a>, String> {
         let done = o.done();
         // A run that resumes or starts from given params sets every param
         // and state, so it draws none. Each goes into the arena as soon as
@@ -404,14 +419,11 @@ impl Trainer {
             }
         }
         let (losses, times) = self.train(&mut engine, &o, done, log)?;
-
-        let Native { step, fwd, .. } = engine;
-        drop(fwd);
-        let mut values = step.into_values(&c.step).into_iter();
-        let Ok(env) = Env::try_from_fn(&self.step, |_, ty, _| {
-            Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), values.next().unwrap()))
-        });
-        Ok(Run { losses, env, times })
+        Ok(NativeRun {
+            losses,
+            times,
+            engine,
+        })
     }
 
     /// Generates text with the compiled forward model, like
@@ -714,6 +726,58 @@ impl Engine for Native<'_> {
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
         self.c.sample(self.t, s, &self.arena)
+    }
+}
+
+/// The result of [`Trainer::train_c`]: the losses and times of the run,
+/// and the step's memory, which holds the trained params and optimizer
+/// state. An int8 state stays one byte per value until it is saved.
+pub struct NativeRun<'a> {
+    pub losses: Vec<f64>,
+    /// Time spent in each training step, without evaluation.
+    pub times: Vec<Duration>,
+    engine: Native<'a>,
+}
+
+impl NativeRun<'_> {
+    /// The run with the trained params and optimizer state in an
+    /// environment, as [`Trainer::run_c`] gives it.
+    pub fn into_run(self) -> Run<f32> {
+        let NativeRun {
+            losses,
+            times,
+            engine,
+        } = self;
+        let Native {
+            t, c, step, fwd, ..
+        } = engine;
+        drop(fwd);
+        let mut values = step.into_values(&c.step).into_iter();
+        let Ok(env) = Env::try_from_fn(&t.step, |_, ty, _| {
+            Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), values.next().unwrap()))
+        });
+        Run { losses, env, times }
+    }
+
+    /// Writes the checkpoint of the trained params and optimizer state
+    /// after `step` steps to `path`, as [`Trainer::checkpoint`] makes it.
+    /// It reads them from the step's memory one tensor at a time.
+    pub fn save(&mut self, path: &Path, step: u64) -> Result<(), String> {
+        let Native { t, c, step: m, .. } = &mut self.engine;
+        let parts = t.checkpoint_parts()?;
+        let heads: Vec<_> = (parts.iter())
+            .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
+            .collect();
+        let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
+        write_parts(path, step, &t.vocab, &heads, |i| {
+            Ok(Cow::Owned(match parts[i].source {
+                Source::Tensor(i) => values(m.persistent(i), dtype(i)),
+                Source::Int8 { k, codes, scales } => {
+                    let codes: Vec<i8> = m.persistent(codes).iter().map(|&b| b as i8).collect();
+                    t.stored[k].dequantize(&codes, &values(m.persistent(scales), dtype(scales)))
+                }
+            }))
+        })
     }
 }
 

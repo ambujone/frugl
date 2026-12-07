@@ -1069,12 +1069,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
-    let ck = train_with(&t, &engine, run, warmup, &s, save.is_some())?;
-    if let (Some(path), Some(ck)) = (save, ck) {
-        ck.write(path)?;
-        println!("saved step {} to {}", ck.step, path.display());
-    }
-    Ok(())
+    train_with(&t, &engine, run, warmup, &s, save)
 }
 
 enum Engine<'a> {
@@ -1085,16 +1080,16 @@ enum Engine<'a> {
 }
 
 /// Trains and prints the losses, the time and a sample of `s.tokens`
-/// tokens. Returns the checkpoint of the trained model if `save` asks
-/// for it.
+/// tokens, then writes the checkpoint of the trained model to `save` if
+/// it is given.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
     o: frugl_train::RunOptions,
     warmup: u64,
     s: &frugl_train::Sampling,
-    save: bool,
-) -> Result<Option<frugl_train::Checkpoint>, String> {
+    save: Option<&Path>,
+) -> Result<(), String> {
     let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
     let [b, bt] = t.shape;
     let data = t.vocab.as_ref().map_or("token files".into(), |v| {
@@ -1174,27 +1169,38 @@ fn train_with(
     // Skip the final sample if the last evaluation just printed it.
     let sampled_last = o.sample.is_some() && t.eval.as_ref().is_some_and(|e| last % e.every == 0);
     let sample = s.tokens > 0 && !sampled_last;
-    let (times, wall, ck, sampled) = match (engine, &compiled) {
+    let (times, wall, sampled) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
-            let run = t.run_c(c, o, log)?;
+            let mut run = t.train_c(c, o, log)?;
             let wall = wall.elapsed();
-            let text = sample.then(|| t.sample_c(c, &run.env, s)).transpose()?;
-            let ck = save.then(|| t.checkpoint(run.env, last)).transpose()?;
-            (run.times, wall, ck, text)
+            // The checkpoint comes from the step's memory one tensor at a
+            // time, so int8 optimizer state is never all held as f32.
+            if let Some(path) = save {
+                run.save(path, last)?;
+            }
+            let times = std::mem::take(&mut run.times);
+            let text = sample
+                .then(|| t.sample_c(c, &run.into_run().env, s))
+                .transpose()?;
+            (times, wall, text)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            let ck = save.then(|| t.checkpoint(run.env, last)).transpose()?;
-            (run.times, wall, ck, text)
+            if let Some(path) = save {
+                t.checkpoint(run.env, last)?.write(path)?;
+            }
+            (run.times, wall, text)
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
             let wall = wall.elapsed();
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            let ck = save.then(|| t.checkpoint(run.env, last)).transpose()?;
-            (run.times, wall, ck, text)
+            if let Some(path) = save {
+                t.checkpoint(run.env, last)?.write(path)?;
+            }
+            (run.times, wall, text)
         }
     };
     let secs = times.iter().sum::<Duration>().as_secs_f64();
@@ -1217,7 +1223,10 @@ fn train_with(
         println!("sample at temperature {}:", s.temperature);
         println!("{}{text}", s.prompt);
     }
-    Ok(ck)
+    if let Some(path) = save {
+        println!("saved step {last} to {}", path.display());
+    }
+    Ok(())
 }
 
 fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
