@@ -30,17 +30,21 @@ frugl has no third-party crates, so a build needs nothing else.
 
 ```sh
 cargo build --release
-cargo test --release
+cargo test --workspace
 ```
 
-The tests take 7 to 10 minutes in CI and about 12 on a busy laptop. Before
-you open a pull request, run what CI runs:
+Tests build with optimizations but keep overflow checks and debug asserts.
+Before you open a pull request, run what CI runs:
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
-FRUGL_REQUIRE_TOOLS=1 cargo test --workspace --release
+FRUGL_REQUIRE_TOOLS=1 cargo test --workspace
 ```
+
+CI runs the same tests with [cargo-nextest](https://nexte.st), which runs
+the tests of all binaries in parallel. `cargo nextest run --workspace` does
+that locally too if you have it installed.
 
 `FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or,
 on Linux, OpenBLAS (`libopenblas-dev`) fail instead of skipping when the
