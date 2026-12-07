@@ -7,6 +7,10 @@ the model, the loss and the optimizer in about 75 lines. The compiler
 derives the backward pass, plans every buffer of the training step ahead of
 time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
 
+<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 weights, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
+
+*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The 16 second plan search is sped up, and seed 7 was picked from 12 tries.*
+
 You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
 step does not fit and what would make it fit. The budget covers the step
