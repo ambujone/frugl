@@ -60,7 +60,11 @@ jobs:
           file "$frugl"
           "$frugl" --help
           cd "try/$NAME"
-          ./frugl check examples/tiny/tiny.frugl
+          # The README runs these examples from the tarball.
+          for f in tiny/tiny gpt2-124m/gpt2 gpt2-124m/gpt2_16x256 tinystories/stories \
+              smollm2/smollm2; do
+            ./frugl check "examples/$f.frugl"
+          done
           ./frugl train examples/tiny/tiny.frugl --steps 20
       - uses: actions/upload-artifact@v4
         with:
