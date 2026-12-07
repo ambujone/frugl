@@ -35,8 +35,8 @@ use sample::Feed;
 pub use sample::Sampling;
 pub use tokenizer::{Encoder, Tokenizer};
 
-use frugl_autodiff::{MICRO, StepOptions, build_template_step_with};
-use frugl_front::{Eval, Module, Train};
+use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
+use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Output, dropout};
 use frugl_sched::Target;
@@ -193,6 +193,22 @@ pub fn step_options(train: &Train) -> StepOptions {
     }
 }
 
+/// The training step of a program: the gradient of the output `loss` of
+/// `fwd` and the update of each param by the step of `opt` or of its group.
+pub fn build_step(
+    fwd: &Graph,
+    loss: &str,
+    opt: &Step,
+    o: &StepOptions,
+) -> Result<frugl_autodiff::Step, AdError> {
+    let groups: Vec<(&[String], &Graph)> = opt
+        .groups
+        .iter()
+        .map(|g| (&g.params[..], &g.graph))
+        .collect();
+    build_template_step_with(fwd, loss, &opt.graph, &groups, o)
+}
+
 /// The loss after one training step, and the evaluation loss and sample
 /// if the step was evaluated.
 #[derive(Clone, PartialEq, Debug)]
@@ -305,7 +321,7 @@ impl Trainer {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let options = step_options(train);
-        let step = build_template_step_with(&module.graph, "loss", &opt.graph, &options)
+        let step = build_step(&module.graph, "loss", opt, &options)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
         // Evaluation and sampling run the model without dropout.
         let mut fwd = module.graph.eval_mode();
