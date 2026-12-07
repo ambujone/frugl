@@ -12,10 +12,10 @@
 //! a step. `--shapes` lists the step's GEMMs instead. `-o DIR` keeps the
 //! generated files in DIR.
 
-use frugl_autodiff::build_template_step;
+use frugl_autodiff::{StepOptions, build_template_step_with};
 use frugl_codegen_c::Options;
 use frugl_codegen_gpu::{FLAGS, GemmKernel, emit_with};
-use frugl_ir::{DType, Op};
+use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{KernelBody, Target};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -119,7 +119,17 @@ fn run(args: &[String]) -> Result<(), String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let m = frugl_front::compile(&src).map_err(|e| format!("{file}: {e:?}"))?;
     let opt = m.step.ok_or("the train block selects no optimizer")?;
-    let step = build_template_step(&m.graph, "loss", &opt.graph).map_err(|e| e.to_string())?;
+    let groups: Vec<(&[String], &Graph)> = (opt.groups.iter())
+        .map(|g| (&g.params[..], &g.graph))
+        .collect();
+    let step = build_template_step_with(
+        &m.graph,
+        "loss",
+        &opt.graph,
+        &groups,
+        &StepOptions::default(),
+    )
+    .map_err(|e| e.to_string())?;
     let classes = step
         .graph
         .nodes

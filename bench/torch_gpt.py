@@ -8,7 +8,8 @@ same characters as the small configs. `--device cuda` trains on a GPU.
 
 The model, AdamW settings and data match the .frugl programs. Only the
 initial weights differ, since PyTorch draws them with its own generator.
-Weight decay applies to every param, as in the .frugl AdamW.
+In the 3m config the biases and LayerNorm weights do not decay, as in
+gpt_3m.frugl. In the others weight decay applies to every param.
 
     python bench/torch_gpt.py --config tiny --threads 1
     python bench/torch_gpt.py --config 3m --threads 1
@@ -46,7 +47,9 @@ DATA = os.path.join(HERE, "..", "examples", "tiny")
 # .frugl programs.
 CONFIGS = {
     "tiny": dict(V=30, Vp=32, maxT=16, C=32, L=2, NH=4, B=8, T=16, lr=3e-3, wd=0.1, eval_batches=4, steps=200),
-    "3m": dict(V=30, Vp=32, maxT=64, C=256, L=4, NH=4, B=16, T=64, lr=1e-3, wd=0.1, eval_batches=1, steps=200),
+    "3m": dict(
+        V=30, Vp=32, maxT=64, C=256, L=4, NH=4, B=16, T=64, lr=1e-3, wd=0.1, eval_batches=1, steps=200, no_decay=True
+    ),
     "gpt2-124m": dict(
         V=50257, Vp=50304, maxT=1024, C=768, L=12, NH=12, B=16, T=256, lr=1e-4, wd=0.0, eval_batches=0, steps=5
     ),
@@ -177,7 +180,18 @@ def main():
         model.save_llmc(args.init_out)
     dev = args.device
     model.to(dev)
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=cfg["wd"])
+    if cfg.get("no_decay"):
+        # `with wd = 0 for ln*, *_b` in gpt_3m.frugl. Picked by name: the
+        # rank cannot tell them apart, since the stacked LayerNorm weights
+        # and biases have two axes.
+        named = [(n.startswith("ln") or n.endswith("_b"), p) for n, p in model.named_parameters()]
+        params = [
+            {"params": [p for plain, p in named if not plain]},
+            {"params": [p for plain, p in named if plain], "weight_decay": 0.0},
+        ]
+    else:
+        params = model.parameters()
+    opt = torch.optim.AdamW(params, lr=cfg["lr"], betas=(0.9, 0.999), eps=1e-8, weight_decay=cfg["wd"])
     n_params = sum(p.numel() for p in model.parameters())
     where = torch.cuda.get_device_name() if dev == "cuda" else f"{torch.get_num_threads()} threads"
     print(f"{n_params} params, batch {B}x{T}, {where}, torch {torch.__version__}")
