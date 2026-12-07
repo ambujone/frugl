@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>frugl: a compiler that fits LLM training in a memory budget</title>
-<meta name="description" content="frugl is a small language and compiler for training LLMs. Give a training step a memory budget and the compiler picks what to recompute so it fits, or says why it cannot. Try the planner on GPT-2 124M in your browser.">
+<meta name="description" content="frugl is a small language and compiler for training LLMs. Give a training step a memory budget and the compiler picks what to recompute so it fits, or says why it cannot. See in your browser whether a full fine-tune of SmolLM2, Qwen2.5 or Mistral 7B fits a budget.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://ambujone.github.io/frugl/">
 <meta property="og:title" content="frugl: fit LLM training in a memory budget">
@@ -128,7 +128,30 @@
   .fix button { min-width: 0; padding: 2px 10px; font-size: 14px; margin-left: 6px; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: var(--muted); font-size: 14px; }
-  #report { white-space: pre; overflow-x: auto; }
+  #report, #fit-report { white-space: pre; overflow-x: auto; }
+
+  /* Will it fit. */
+  .fit select { font: inherit; }
+  .presets { margin: 6px 0 0; gap: 8px; }
+  .presets button { min-width: 0; padding: 2px 12px; font-size: 14px; }
+  .presets button[aria-pressed="true"] { font-weight: 600; }
+  #fit-result { transition: opacity 0.15s; }
+  #fit-result.busy { opacity: 0.55; }
+  .bars { display: grid; grid-template-columns: 6.5em 1fr 6em; gap: 6px 10px; align-items: center; margin: 12px 0 0; font-size: 14px; }
+  .bars .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .bars .lane { position: relative; height: 20px; }
+  .bars .bar { position: absolute; left: 0; top: 0; height: 20px; border-radius: 4px; min-width: 2px; }
+  #fit-bar-plan { background: var(--s3); }
+  #fit-bar-plan.over { background: var(--s2); }
+  #fit-bar-written { background: var(--axis); }
+  .bars .line { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--fg); }
+  .facts-list { margin: 12px 0 0; padding: 0; list-style: none; font-size: 14px; }
+  .facts-list li { margin: 4px 0; }
+  .facts-list b { font-weight: 600; }
+  .smallest { border-collapse: collapse; width: 100%; font-size: 14px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  .smallest th, .smallest td { padding: 4px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+  .smallest th:first-child, .smallest td:first-child { text-align: left; }
+  .smallest th { font-weight: 600; color: var(--muted); }
 
   /* Training. */
   #plot { width: 100%; height: 260px; display: block; background: var(--panel); border-radius: 6px; }
@@ -149,10 +172,15 @@
   @media (max-width: 640px) {
     /* On a phone the planner comes first, then the measured numbers. */
     main { display: flex; flex-direction: column; }
-    .facts-wrap { order: 2; }
-    .planner { order: 1; }
-    .training { order: 3; }
-    .planner h2 { margin-top: 8px; }
+    .fit { order: 1; }
+    .planner { order: 2; }
+    .facts-wrap { order: 3; }
+    .training { order: 4; }
+    .fit h2 { margin-top: 8px; }
+    .bars { grid-template-columns: 5.5em 1fr 5.2em; }
+    .smallest { font-size: 13px; }
+    .smallest th, .smallest td { padding: 4px 3px; }
+    .smallest td { white-space: nowrap; }
     h1 { font-size: 24px; }
     .lede { font-size: 16px; }
     .facts { grid-template-columns: 1fr; }
@@ -193,6 +221,91 @@ recompute so the step fits, or rejects the program and says why.</p>
 </ul>
 <p class="muted small">Memory measured on the CPU of a fanless MacBook Air (M4, 16 GB).</p>
 </div>
+
+<section class="fit" aria-labelledby="fit-title">
+<h2 id="fit-title">Will a full fine-tune fit?</h2>
+<p>Pick a model from Hugging Face and drag the budget. The page writes the
+training program from the model's config.json as <code>frugl new</code> does.
+Then it plans one step of a full fine-tune with AdamW. To fit the budget, the
+compiler picks which activations to recompute. Where you allow it, it also
+stores activations in bf16 and optimizer state in int8. No weights are
+downloaded.</p>
+<div class="card">
+<div class="row">
+  <label>Model <select id="fit-model"></select></label>
+  <label>Batch <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
+  <label>Context <select id="fit-context"><option>128</option><option selected>256</option><option>512</option><option>1024</option></select></label>
+</div>
+<p class="muted small">From <a id="fit-source" href="https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B/blob/main/config.json">HuggingFaceTB/SmolLM2-1.7B/config.json</a><span id="fit-params"></span></p>
+<div class="budget-row">
+  <label for="fit-budget">Budget</label>
+  <input id="fit-budget" type="range" min="1" max="24" step="0.25" value="16" disabled>
+  <output id="fit-budget-value" for="fit-budget">16.00 GiB</output>
+</div>
+<div class="row presets">
+  <button type="button" data-gib="8">8 GiB</button>
+  <button type="button" data-gib="16">16 GiB</button>
+  <button type="button" data-gib="24">24 GiB</button>
+</div>
+<div class="row allow">
+  <label><input type="checkbox" id="fit-bf16" checked> <code>allow store bf16 for activations</code></label>
+  <label><input type="checkbox" id="fit-int8" checked> <code>allow store int8 for optimizer</code></label>
+</div>
+<p id="fit-verdict" class="verdict" role="status" aria-live="polite">Loading the compiler...</p>
+<p id="fit-timing" class="timing"></p>
+<div id="fit-result">
+<div class="bars">
+  <span>Planned</span>
+  <div class="lane"><i class="bar" id="fit-bar-plan"></i><i class="line" id="fit-line-plan"></i></div>
+  <span class="num" id="fit-plan-value">-</span>
+  <span>As written</span>
+  <div class="lane"><i class="bar" id="fit-bar-written"></i><i class="line" id="fit-line-written"></i></div>
+  <span class="num" id="fit-written-value">-</span>
+</div>
+<p class="muted small">The black line is the budget. As written means the same step
+with nothing recomputed and everything in f32.</p>
+<ul class="facts-list">
+  <li><b>Planned memory:</b> <span id="fit-parts"></span></li>
+  <li><b>Recomputed in the backward pass:</b> <span id="fit-recompute"></span></li>
+  <li><b>Allow line used:</b> <code id="fit-allow"></code></li>
+</ul>
+<details>
+  <summary>The compiler's report, as <code>frugl plan</code> prints it</summary>
+  <pre id="fit-report"></pre>
+</details>
+<details>
+  <summary>The program <code>frugl new</code> writes</summary>
+  <pre id="fit-src"></pre>
+</details>
+</div>
+</div>
+<p class="muted small">The budget covers the training step: its params, optimizer
+state and temporary buffers. It does not cover the rest of the process, such as the
+data, the runtime and the compiled step (see
+<a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
+f32. These numbers are plans, not measured runs. For GPT-2 124M there is a measured
+run: its step at batch 4x64 plans 1.93 GiB and the whole process peaked at 2.12 GB on
+macOS. frugl plans every model here and can train the SmolLM2 and Qwen2.5 models.
+Mistral uses a SentencePiece tokenizer, which frugl does not read yet, so it can
+only be planned.</p>
+<h3>The smallest budget for each model</h3>
+<p class="muted small">Planned with <code>frugl plan</code> on the command line at batch
+1x256, for a full fine-tune with AdamW. As written means nothing recomputed and everything
+in f32. The other two columns are the smallest plans the compiler found.</p>
+<table class="smallest">
+  <thead><tr><th>Model</th><th>As written</th><th>Smallest in f32</th><th>With bf16 and int8</th></tr></thead>
+  <tbody id="smallest">
+    <tr><td>SmolLM2-135M</td><td>2.13 GiB</td><td>1.67 GiB</td><td>939.59 MiB</td></tr>
+    <tr><td>SmolLM2-360M</td><td>5.11 GiB</td><td>4.30 GiB</td><td>2.27 GiB</td></tr>
+    <tr><td>SmolLM2-1.7B</td><td>21.35 GiB</td><td>19.67 GiB</td><td>10.16 GiB</td></tr>
+    <tr><td>Qwen2.5-0.5B</td><td>7.10 GiB</td><td>6.20 GiB</td><td>3.44 GiB</td></tr>
+    <tr><td>Qwen2.5-1.5B</td><td>20.13 GiB</td><td>18.31 GiB</td><td>9.71 GiB</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>38.79 GiB</td><td>35.87 GiB</td><td>18.73 GiB</td></tr>
+    <tr><td>Qwen2.5-7B</td><td>91.32 GiB</td><td>87.39 GiB</td><td>45.03 GiB</td></tr>
+    <tr><td>Mistral-7B-v0.3</td><td>85.49 GiB</td><td>81.67 GiB</td><td>41.43 GiB</td></tr>
+  </tbody>
+</table>
+</section>
 
 <section class="planner" aria-labelledby="planner-title">
 <h2 id="planner-title">Fit a training step in a budget</h2>

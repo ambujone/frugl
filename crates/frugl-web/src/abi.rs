@@ -128,6 +128,35 @@ pub unsafe extern "C" fn frugl_plans_new(src: *const u8, src_len: usize) -> *mut
     }
 }
 
+/// Writes the program that `frugl new` writes for the Hugging Face config
+/// `config` at batch `batch` x `context`, then builds its training step for
+/// planning. `config` holds the bytes of a `config.json`. Returns the
+/// planner with the program's source in the text buffer, or null with the
+/// error there.
+///
+/// # Safety
+/// `config` must point to `config_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_plans_new_hf(
+    config: *const u8,
+    config_len: usize,
+    batch: u32,
+    context: u32,
+) -> *mut Plans {
+    report_panics();
+    let config = unsafe { std::slice::from_raw_parts(config, config_len) };
+    match Plans::from_config(config, batch as usize, context as usize) {
+        Ok((p, src)) => {
+            put(src);
+            Box::into_raw(Box::new(p))
+        }
+        Err(e) => {
+            put(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// Writes the memory plan of the step as JSON to the text buffer (see
 /// [`Plans::plan`]). `budget` is a size as `--budget` takes it, or empty
 /// for the program's own budget. `add` adds [`crate::ADD_BF16`] and

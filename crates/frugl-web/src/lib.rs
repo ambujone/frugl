@@ -54,6 +54,25 @@ impl Plans {
         let step =
             frugl_train::build_step(&m.graph, "loss", opt, &frugl_train::step_options(train))
                 .map_err(|e| format!("cannot build the training step: {e}"))?;
+        // Element counts and offsets are `usize` and `isize`, which are 32
+        // bits in WebAssembly, so a larger tensor is refused here rather
+        // than planned wrong.
+        let g = &step.graph;
+        let types = (g.params.iter().map(|p| &p.ty))
+            .chain(g.states.iter().map(|s| &s.ty))
+            .chain(g.nodes.iter().map(|n| &n.ty));
+        for ty in types {
+            let elems = ty
+                .shape
+                .iter()
+                .try_fold(1u64, |n, &d| n.checked_mul(d as u64));
+            if elems.is_none_or(|n| n > isize::MAX as u64) {
+                return Err(format!(
+                    "the step has a tensor {ty}, too large for this page. frugl plan on \
+                     the command line plans it"
+                ));
+            }
+        }
         let (allow, notes) = Allow::of(&train.allow);
         Ok(Plans {
             planner: Planner::new(Cow::Owned(step.graph), Target::Cpu),
@@ -62,6 +81,24 @@ impl Plans {
             notes,
             optimizer: opt.optimizer.clone(),
         })
+    }
+
+    /// Writes the program that `frugl new` writes for the Hugging Face
+    /// `config` at batch `batch` x `context`. `config` holds the bytes of a
+    /// `config.json`. The program is compiled as [`Plans::new`] compiles
+    /// one. Returns the planner with the program's source.
+    pub fn from_config(
+        config: &[u8],
+        batch: usize,
+        context: usize,
+    ) -> Result<(Plans, String), String> {
+        let o = frugl_train::NewOptions {
+            batch,
+            context,
+            file: "model.frugl".into(),
+        };
+        let src = frugl_train::hf_program(config, &o)?;
+        Ok((Plans::new(&src)?, src))
     }
 
     /// The program's `allow` line with what `add` adds.
@@ -85,10 +122,6 @@ impl Plans {
             "" => self.budget,
             b => frugl_front::parse_budget(b).map_err(|e| format!("bad budget `{b}`: {e}"))?,
         };
-        // The module addresses 4 GiB and sizes are counted in its `usize`.
-        if budget.is_some_and(|b| usize::try_from(b).is_err()) {
-            return Err("this page plans budgets below 4 GiB".into());
-        }
         let mut report = format!("training step with {}\n", self.optimizer);
         for note in &self.notes {
             report.push_str(note);
