@@ -683,17 +683,12 @@ impl Trainer {
     }
 
     /// Sets the tokenizer that turns the tokens of token files into text.
-    /// It must have a token for every class of the loss.
+    /// It may have fewer tokens than the loss has classes, as Qwen2.5's
+    /// 151,665 tokens are padded to 151,936 rows. Sampling never draws the
+    /// classes past its tokens.
     pub fn set_tokenizer(&mut self, tk: Tokenizer) -> Result<(), String> {
         if self.vocab.is_some() {
             return Err("a tokenizer is for .bin token files, the data is text".into());
-        }
-        if tk.len() < self.classes {
-            return Err(format!(
-                "the tokenizer has {} tokens, but the loss has {} classes",
-                tk.len(),
-                self.classes
-            ));
         }
         self.tokenizer = Some(tk);
         Ok(())

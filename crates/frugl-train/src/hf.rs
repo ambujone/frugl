@@ -65,9 +65,6 @@ struct Config {
     tied: bool,
 }
 
-/// The largest vocabulary that frugl's token files and tokenizers hold.
-const MAX_TOKENS: u64 = 65536;
-
 /// The program for the model of `config`, the bytes of a `config.json`.
 pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     if o.batch == 0 || o.context == 0 {
@@ -361,16 +358,10 @@ fn program(c: &Config, o: &NewOptions) -> String {
         "To fine-tune, download `model.safetensors` and `tokenizer.json` from \
          the model's page to this directory and write tokens of your own text \
          to train.bin and val.bin. frugl reads the weights from one \
-         safetensors file and a byte-level BPE tokenizer.json with at most \
-         65,536 tokens.",
+         safetensors file and a byte-level BPE tokenizer.json. The loss \
+         covers all V rows of the embedding, as in transformers. Rows past \
+         the tokenizer's tokens are padding, which sampling never draws.",
     );
-    if c.vocab > MAX_TOKENS {
-        s += &comment(&format!(
-            "This model has {} tokens, so frugl can plan this program but \
-             cannot train or sample with it yet.",
-            grouped(c.vocab)
-        ));
-    }
     s += &format!(
         "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
          //   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n"
@@ -659,7 +650,7 @@ mod tests {
             .replace("49152", "151936");
         let src = hf_program(qwen.as_bytes(), &opts()).unwrap();
         assert!(src.contains("self_attn.k_proj.bias") && src.contains("+ 1e-6)"));
-        assert!(src.contains("This model has 151,936 tokens"));
+        assert!(src.contains("const V = 151936;") && src.contains("padding, which sampling"));
         let m = compile(&src);
         // 3 biases of 576 + 2 * 192 values in each of 30 layers.
         let biases = 30 * (576 + 2 * 192);
