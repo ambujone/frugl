@@ -6,11 +6,12 @@ use crate::{Rng, Trainer};
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sampling {
     /// The text to continue. A model trained on token files starts after
-    /// the end-of-text token, as llm.c does, so its prompt can be empty.
+    /// the token that starts a document, end-of-text as in llm.c or
+    /// begin-of-text for Llama 3, so its prompt can be empty.
     pub prompt: String,
     /// How many tokens to generate: characters for text data. With a
-    /// tokenizer, sampling stops early at the end-of-text token, which
-    /// ends a document, and leaves it out.
+    /// tokenizer, sampling stops early at a token that ends a document,
+    /// such as end-of-text, and leaves it out.
     pub tokens: usize,
     /// Divides the logits before the softmax. 0 picks the most likely
     /// token every time.
@@ -46,7 +47,10 @@ impl Trainer {
                 let prompt = tk.encoder().encode(&s.prompt).map_err(|c| {
                     format!("the prompt has {c:?}, which the tokenizer has no token for")
                 })?;
-                Ok(([vec![tk.eot], prompt].concat(), self.classes.min(tk.len())))
+                Ok((
+                    [vec![tk.start], prompt].concat(),
+                    self.classes.min(tk.len()),
+                ))
             }
             (None, None) => Err(
                 "cannot generate text: the model trains on .bin token files, \
@@ -70,9 +74,9 @@ impl Trainer {
         mut logits: impl FnMut(Feed) -> Result<Vec<f64>, String>,
     ) -> Result<String, String> {
         let (mut tokens, n) = self.start(s)?;
-        let eot = match (&self.vocab, &self.tokenizer) {
-            (None, Some(tk)) => Some(tk.eot),
-            _ => None,
+        let stops: &[u32] = match (&self.vocab, &self.tokenizer) {
+            (None, Some(tk)) => &tk.stops,
+            _ => &[],
         };
         let t = self.shape[1];
         let mut rng = Rng(s.seed);
@@ -90,7 +94,7 @@ impl Trainer {
             // window and so the position of every token in it.
             seen = if len <= t { len } else { 0 };
             let next = pick(&row[..n], s.temperature, &mut rng) as u32;
-            if Some(next) == eot {
+            if stops.contains(&next) {
                 break;
             }
             tokens.push(next);

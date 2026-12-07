@@ -17,8 +17,11 @@ use std::path::Path;
 pub struct Tokenizer {
     /// The bytes of token `i`.
     pub tokens: Vec<Vec<u8>>,
-    /// The end-of-text token, which comes before every document.
-    pub eot: u32,
+    /// The token that comes before every document: end-of-text for GPT-2
+    /// and Qwen2, begin-of-text for Llama 3.
+    pub start: u32,
+    /// The tokens that end a document, where sampling stops.
+    pub stops: Vec<u32>,
     /// What a `tokenizer.json` gives besides the tokens.
     bpe: Option<Bpe>,
 }
@@ -31,6 +34,9 @@ struct Bpe {
     merges: HashMap<(u32, u32), (u32, u32)>,
     /// The token of each single byte, for the bytes that have one.
     bytes: Vec<Option<u32>>,
+    /// With `ignore_merges`, the id of the bytes of each token of the
+    /// vocabulary. A word that is a token is that token, without merges.
+    whole: Option<HashMap<Vec<u8>, u32>>,
     /// Whether the text is put in Unicode normalization form C first.
     nfc: bool,
     /// How the text is split into words.
@@ -49,10 +55,15 @@ enum Split {
     Gpt2 { digits: bool },
     /// Qwen2's pattern, which `qwen2_word_len` describes.
     Qwen2,
+    /// Llama 3's pattern, Qwen2's with up to three numbers in a word.
+    Llama3,
 }
 
 /// The pattern of the `Split` pre-tokenizer in Qwen2's `tokenizer.json`.
 const QWEN2_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// The pattern of the `Split` pre-tokenizer in Llama 3's `tokenizer.json`.
+const LLAMA3_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 impl Tokenizer {
     /// Reads llm.c's `gpt2_tokenizer.bin` or a Hugging Face
@@ -109,28 +120,31 @@ impl Tokenizer {
         }
         Ok(Tokenizer {
             tokens,
-            eot: eot as u32,
+            start: eot as u32,
+            stops: vec![eot as u32],
             bpe: None,
         })
     }
 
     /// Parses a Hugging Face `tokenizer.json` with a byte-level BPE model,
-    /// the kind GPT-2, SmolLM2 and Qwen2 have: no normalizer or `NFC`, a
-    /// pre-tokenizer and a `BPE` model with its vocabulary and merges. The
-    /// pre-tokenizer is `ByteLevel` that splits words by GPT-2's pattern,
-    /// maybe after a `Digits` pre-tokenizer that makes every digit a word,
-    /// or Qwen2's `Split` before a `ByteLevel` that does not split.
-    /// Anything else is an error.
+    /// the kind GPT-2, SmolLM2, Qwen2 and Llama 3 have: no normalizer or
+    /// `NFC`, a pre-tokenizer and a `BPE` model with its vocabulary and
+    /// merges. The pre-tokenizer is `ByteLevel` that splits words by
+    /// GPT-2's pattern, maybe after a `Digits` pre-tokenizer that makes
+    /// every digit a word, or the `Split` of Qwen2 or Llama 3 before a
+    /// `ByteLevel` that does not split. Anything else is an error.
     ///
     /// A token of the vocabulary is written with one character for each
     /// byte: the byte's own character if it prints, or else a character
-    /// from U+0100 on. An added token is its text. The end-of-text token
-    /// is the added token `<|endoftext|>`. The post-processor, which may
-    /// put tokens around a text, is not applied.
+    /// from U+0100 on. An added token is its text. A document starts with
+    /// the added token `<|endoftext|>` and ends with it. Llama 3 has no
+    /// such token: a document starts with `<|begin_of_text|>` and ends
+    /// with `<|end_of_text|>`, `<|eom_id|>` or `<|eot_id|>`. The
+    /// post-processor, which may put tokens around a text, is not applied.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
         let unsupported = |what: &str| {
             format!(
-                "{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's or Qwen2's"
+                "{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's, Qwen2's or Llama 3's"
             )
         };
         let root = Json::parse(text)?;
@@ -170,24 +184,31 @@ impl Tokenizer {
             kind(p).as_deref() == Some("Digits")
                 && p.get("individual_digits") == Some(&Json::Bool(true))
         };
-        let qwen2 = |p: &Json| {
-            kind(p).as_deref() == Some("Split")
-                && p.get("pattern")
-                    .and_then(|r| r.get("Regex"))
-                    .and_then(Json::as_str)
-                    == Some(QWEN2_PATTERN)
-                && p.get("behavior").and_then(Json::as_str) == Some("Isolated")
-                && is(p, "invert", false)
+        // The split of a `Split` pre-tokenizer with one of the patterns
+        // frugl knows.
+        let pattern = |p: &Json| {
+            if kind(p).as_deref() != Some("Split")
+                || p.get("behavior").and_then(Json::as_str) != Some("Isolated")
+                || !is(p, "invert", false)
+            {
+                return None;
+            }
+            let regex = p.get("pattern").and_then(|r| r.get("Regex"));
+            match regex.and_then(Json::as_str)? {
+                QWEN2_PATTERN => Some(Split::Qwen2),
+                LLAMA3_PATTERN => Some(Split::Llama3),
+                _ => None,
+            }
         };
         let split = match steps[..] {
             [p] if byte_level(p, true) => Split::Gpt2 { digits: false },
             [d, p] if digit(d) && byte_level(p, true) => Split::Gpt2 { digits: true },
-            [q, p] if qwen2(q) && byte_level(p, false) => Split::Qwen2,
+            [q, p] if byte_level(p, false) && pattern(q).is_some() => pattern(q).unwrap(),
             _ => {
                 return Err(unsupported(
                     "the pre-tokenizer is not `ByteLevel` without a prefix space, \
                      alone or after `Digits` with `individual_digits`, \
-                     or Qwen2's `Split` before `ByteLevel`",
+                     or the `Split` of Qwen2 or Llama 3 before `ByteLevel`",
                 ));
             }
         };
@@ -205,11 +226,16 @@ impl Tokenizer {
                 return Err(unsupported(&format!("the model has `{part}`")));
             }
         }
-        for flag in ["byte_fallback", "ignore_merges"] {
-            if !is(model, flag, false) {
-                return Err(unsupported(&format!("the model has `{flag}`")));
-            }
+        if !is(model, "byte_fallback", false) {
+            return Err(unsupported("the model has `byte_fallback`"));
         }
+        let ignore_merges = match model.get("ignore_merges") {
+            None => false,
+            Some(Json::Bool(b)) => *b,
+            Some(_) => {
+                return Err("bad tokenizer.json: `ignore_merges` is not true or false".into());
+            }
+        };
         let Some(Json::Obj(vocab)) = model.get("vocab") else {
             return Err("bad tokenizer.json: the model has no `vocab` object".into());
         };
@@ -274,10 +300,27 @@ impl Tokenizer {
             Some(i) => return Err(format!("bad tokenizer.json: no token has the id {i}")),
             None => tokens.into_iter().flatten().collect(),
         };
-        let eot = added.iter().find(|a| a.0 == "<|endoftext|>");
-        let eot = eot
-            .ok_or_else(|| unsupported("no added token `<|endoftext|>`"))?
-            .1 as u32;
+        let added_id = |text: &str| added.iter().find(|a| a.0 == text).map(|a| a.1 as u32);
+        let (start, stops) = match added_id("<|endoftext|>") {
+            Some(eot) => (eot, vec![eot]),
+            None => {
+                let (Some(start), Some(end)) =
+                    (added_id("<|begin_of_text|>"), added_id("<|end_of_text|>"))
+                else {
+                    return Err(unsupported(
+                        "no added token `<|endoftext|>`, or `<|begin_of_text|>` and `<|end_of_text|>`",
+                    ));
+                };
+                let ends = ["<|eom_id|>", "<|eot_id|>"].map(added_id);
+                (
+                    start,
+                    [end]
+                        .into_iter()
+                        .chain(ends.into_iter().flatten())
+                        .collect(),
+                )
+            }
+        };
 
         let Some(Json::Arr(list)) = model.get("merges") else {
             return Err("bad tokenizer.json: the model has no `merges` array".into());
@@ -306,16 +349,22 @@ impl Tokenizer {
         for (c, b) in &unmap {
             bytes[*b as usize] = ids.get(&*c.encode_utf8(&mut [0; 4])).copied();
         }
+        let whole = ignore_merges.then(|| {
+            let ids = ids.values();
+            ids.map(|&id| (tokens[id as usize].clone(), id)).collect()
+        });
         // The longest added token that starts at a position is the match.
         let mut added: Vec<(String, u32)> =
             added.into_iter().map(|(t, id)| (t, id as u32)).collect();
         added.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         Ok(Tokenizer {
             tokens,
-            eot,
+            start,
+            stops,
             bpe: Some(Bpe {
                 merges,
                 bytes,
+                whole,
                 nfc,
                 split,
                 added,
@@ -349,7 +398,7 @@ impl Tokenizer {
         if self.bpe.is_none() {
             ids.reserve(self.tokens.len());
             for (i, t) in self.tokens.iter().enumerate() {
-                if i != self.eot as usize {
+                if i != self.start as usize {
                     ids.entry(t.as_slice()).or_insert(i as u32);
                 }
             }
@@ -442,9 +491,14 @@ impl Encoder<'_> {
         };
         let split = bpe.map_or(Split::Gpt2 { digits: false }, |b| b.split);
         let mut rest = &*text;
-        if split == Split::Qwen2 {
+        let numbers = match split {
+            Split::Gpt2 { .. } => None,
+            Split::Qwen2 => Some(1),
+            Split::Llama3 => Some(3),
+        };
+        if let Some(numbers) = numbers {
             while !rest.is_empty() {
-                let (word, r) = rest.split_at(qwen2_word_len(rest));
+                let (word, r) = rest.split_at(qwen2_word_len(rest, numbers));
                 rest = r;
                 self.encode_word(word, out)?;
             }
@@ -479,6 +533,10 @@ impl Encoder<'_> {
     fn encode_word(&self, word: &str, out: &mut Vec<u32>) -> Result<(), char> {
         let tokens = &self.tokens.tokens;
         let bpe = self.tokens.bpe.as_ref();
+        if let Some(id) = bpe.and_then(|b| b.whole.as_ref()?.get(word.as_bytes())) {
+            out.push(*id);
+            return Ok(());
+        }
         let start = out.len();
         for (i, b) in word.bytes().enumerate() {
             let id = match bpe {
@@ -559,7 +617,7 @@ fn word_len(s: &str) -> usize {
 }
 
 /// The length in bytes of the first word of `s`, which is not empty, as
-/// the pattern of Qwen2's `tokenizer.json` splits it:
+/// the pattern of Qwen2's `tokenizer.json` splits it with `numbers` 1:
 ///
 /// ```text
 /// (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
@@ -567,11 +625,13 @@ fn word_len(s: &str) -> usize {
 ///
 /// A word is a contraction ending in either case, a run of letters with
 /// at most one character before it that is no letter, number or line
-/// break, a single number, a run of other characters with at most one
-/// space before it and the line breaks after it, or whitespace. Whitespace
-/// up to its last line break is a word. Other whitespace leaves its last
-/// character to the next word, unless the text ends there.
-fn qwen2_word_len(s: &str) -> usize {
+/// break, up to `numbers` numbers, a run of other characters with at most
+/// one space before it and the line breaks after it, or whitespace.
+/// Whitespace up to its last line break is a word. Other whitespace leaves
+/// its last character to the next word, unless the text ends there.
+///
+/// Llama 3's pattern is the same with `\p{N}{1,3}`, `numbers` 3.
+fn qwen2_word_len(s: &str, numbers: usize) -> usize {
     if let Some(n) = contraction(s) {
         return n;
     }
@@ -590,7 +650,13 @@ fn qwen2_word_len(s: &str) -> usize {
     };
     match Class::of(first) {
         Class::Letter => run(0, Class::Letter),
-        Class::Number => first.len_utf8(),
+        Class::Number => {
+            let run = s
+                .char_indices()
+                .take_while(|c| Class::of(c.1) == Class::Number);
+            let (i, last) = run.take(numbers).last().unwrap();
+            i + last.len_utf8()
+        }
         _ if !line_break(first) && second == Some(Class::Letter) => {
             run(first.len_utf8(), Class::Letter)
         }
@@ -873,7 +939,7 @@ mod tests {
     #[test]
     fn decodes_tokens_and_joins_split_characters() {
         let tk = Tokenizer::parse(&file(&[20240328, 2, 5, 4], &TOKENS)).unwrap();
-        assert_eq!((tk.len(), tk.eot), (5, 4));
+        assert_eq!((tk.len(), tk.start, &tk.stops[..]), (5, 4, &[4][..]));
         assert_eq!(tk.decode(&[0, 1, 2]), "Once upon a");
         assert_eq!(tk.decode(&[2, 3, 4]), " a\u{e9}<|endoftext|>");
         assert_eq!(tk.decode(&[3, 0]), "\u{fffd}Once");
@@ -973,7 +1039,35 @@ mod tests {
             let mut words = Vec::new();
             let mut rest = *text;
             while !rest.is_empty() {
-                let (word, r) = rest.split_at(qwen2_word_len(rest));
+                let (word, r) = rest.split_at(qwen2_word_len(rest, 1));
+                words.push(word);
+                rest = r;
+            }
+            assert_eq!(words, *want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn splits_numbers_as_llama3s_pattern_does() {
+        // The words that tokenizers 0.23 gives with Llama 3's pattern.
+        let cases: &[(&str, &[&str])] = &[
+            ("abc12345 4.5", &["abc", "123", "45", " ", "4", ".", "5"]),
+            ("1234567", &["123", "456", "7"]),
+            (
+                "x\u{2167}\u{bd}9\u{661}y",
+                &["x", "\u{2167}\u{bd}9", "\u{661}", "y"],
+            ),
+            (
+                "don't WE'LL 12'S",
+                &["don", "'t", " WE", "'LL", " ", "12", "'S"],
+            ),
+            ("a\n\n 1000000", &["a", "\n\n", " ", "100", "000", "0"]),
+        ];
+        for (text, want) in cases {
+            let mut words = Vec::new();
+            let mut rest = *text;
+            while !rest.is_empty() {
+                let (word, r) = rest.split_at(qwen2_word_len(rest, 3));
                 words.push(word);
                 rest = r;
             }
@@ -1023,7 +1117,7 @@ mod tests {
             .collect();
         let refs: Vec<&[u8]> = tokens.iter().map(|t| t.as_slice()).collect();
         let tk = Tokenizer::parse(&file(&[20240328, 1, 50257], &refs)).unwrap();
-        assert_eq!(tk.eot, 50256);
+        assert_eq!((tk.start, &tk.stops[..]), (50256, &[50256][..]));
         assert_eq!(tk.decode(&[12, 50256]), "1250256");
     }
 
@@ -1083,7 +1177,7 @@ mod tests {
     #[test]
     fn a_tokenizer_json_encodes_by_its_merges() {
         let tk = Tokenizer::parse_json(json("bytes").as_bytes()).unwrap();
-        assert_eq!((tk.len(), tk.eot), (13, 0));
+        assert_eq!((tk.len(), tk.start, &tk.stops[..]), (13, 0, &[0][..]));
         assert_eq!(tk.tokens[9], b" a");
         assert_eq!(tk.tokens[12], b"\n");
         let enc = tk.encoder();
@@ -1164,7 +1258,7 @@ mod tests {
                 1,
             );
         let tk = Tokenizer::parse_json(text.as_bytes()).unwrap();
-        assert_eq!((tk.len(), tk.eot), (70_001, 0));
+        assert_eq!((tk.len(), tk.start), (70_001, 0));
         let enc = tk.encoder();
         assert_eq!(enc.encode("12"), Ok(vec![5, 6]));
         assert_eq!(enc.encode("ab 1\n"), Ok(vec![7, 4, 5, 12]));
@@ -1172,6 +1266,61 @@ mod tests {
         assert_eq!(enc.encode("e\u{301}"), Ok(vec![13, 14]));
         assert_eq!(enc.encode("ab<|im_end|>ab"), Ok(vec![7, 70_000, 7]));
         assert_eq!(tk.decode(&[70_000, 13, 14]), "<|im_end|>\u{e9}");
+    }
+
+    /// Llama 3's tokenizer splits words by its own pattern, takes a word
+    /// that is a token as it is and has no end-of-text token.
+    #[test]
+    fn a_llama3_tokenizer_json_ignores_merges_for_whole_tokens() {
+        let pattern = LLAMA3_PATTERN.replace('\\', "\\\\");
+        let pre = format!(
+            r#"{{"type": "Sequence", "pretokenizers": [
+                {{"type": "Split", "pattern": {{"Regex": "{pattern}"}}, "behavior": "Isolated", "invert": false}},
+                {{"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": false}}]}}"#
+        );
+        let special = |id: u32, text: &str| {
+            format!(
+                r#"{{"id": {id}, "content": "{text}", "single_word": false, "lstrip": false,
+                    "rstrip": false, "normalized": false, "special": true}}"#
+            )
+        };
+        let added = [
+            special(15, "<|end_of_text|>"),
+            special(16, "<|eot_id|>"),
+            special(0, "<|begin_of_text|>"),
+        ];
+        let text = json(&pre)
+            .replacen(r#""\u010a": 12"#, r#""\u010a": 12, "ca": 13, "122": 14"#, 1)
+            .replacen(r#""<|endoftext|>": 0"#, r#""<|begin_of_text|>": 0"#, 1);
+        let start = text.find(r#""added_tokens": ["#).unwrap();
+        let end = start + text[start..].find("}],").unwrap() + 2;
+        let text = format!(
+            "{}\"added_tokens\": [{}]{}",
+            &text[..start],
+            added.join(", "),
+            &text[end..]
+        );
+        let merges = Tokenizer::parse_json(text.as_bytes()).unwrap();
+        let ignore = text.replacen(r#""ignore_merges": false"#, r#""ignore_merges": true"#, 1);
+        let tk = Tokenizer::parse_json(ignore.as_bytes()).unwrap();
+        assert_eq!((tk.len(), tk.start, &tk.stops[..]), (17, 0, &[15, 16][..]));
+        let (with, without) = (merges.encoder(), tk.encoder());
+        // No merge gives `ca` or `122`, but each is a token.
+        assert_eq!(with.encode("ca"), Ok(vec![3, 1]));
+        assert_eq!(without.encode("ca"), Ok(vec![13]));
+        assert_eq!(with.encode("1221"), Ok(vec![11, 6, 5]));
+        assert_eq!(without.encode("1221"), Ok(vec![14, 5]));
+        // A word that is no token merges as before.
+        assert_eq!(without.encode("abc ab"), Ok(vec![10, 4, 7]));
+        assert_eq!(without.encode("abcab"), Ok(vec![10, 7]));
+        assert_eq!(
+            without.encode("<|begin_of_text|>ca<|eot_id|><|end_of_text|>"),
+            Ok(vec![0, 13, 16, 15])
+        );
+        assert_eq!(
+            tk.decode(&[0, 13, 15]),
+            "<|begin_of_text|>ca<|end_of_text|>"
+        );
     }
 
     #[test]
@@ -1211,7 +1360,12 @@ mod tests {
             (
                 r#""content": "<|endoftext|>""#,
                 r#""content": "<s>""#,
-                "no added token `<|endoftext|>`",
+                "no added token `<|endoftext|>`, or `<|begin_of_text|>` and `<|end_of_text|>`",
+            ),
+            (
+                r#""ignore_merges": false"#,
+                r#""ignore_merges": 1"#,
+                "`ignore_merges` is not true or false",
             ),
             (
                 r#""lstrip": false"#,
