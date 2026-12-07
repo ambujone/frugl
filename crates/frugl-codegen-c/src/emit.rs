@@ -201,13 +201,13 @@ impl<'a> Model<'a> {
         writeln!(w, "size_t {n}_arena_bytes(void);").unwrap();
         writeln!(
             w,
-            "/* Initializes params and optimizer state. normal() draws from a\n   generator seeded with `seed`. */"
+            "/* Clears the arena's header and initializes params and optimizer\n   state. normal() draws from a generator seeded with `seed`. */"
         )
         .unwrap();
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed);").unwrap();
         writeln!(
             w,
-            "/* As {n}_create, but leaves params and optimizer state as they are\n   in the arena, for a caller that sets them all before the first step\n   or for a model that shares the arena with another one. Only the step\n   status is cleared: the rest of the arena's header is the backend's. */"
+            "/* As {n}_create, but leaves params and optimizer state as they are\n   in the arena, for a caller that sets them all before the first step\n   or for a model that shares the arena with another one. Only the step\n   status is cleared: the rest of the arena's header is the backend's,\n   and must be zero in an arena that no model has used. */"
         )
         .unwrap();
         writeln!(w, "{n}_model *{n}_create_uninit(void *arena);").unwrap();
@@ -758,7 +758,7 @@ impl<'a> Model<'a> {
         } else {
             writeln!(w, "    (void)seed;").unwrap();
         }
-        writeln!(w, "    {n}_create_uninit(A_);").unwrap();
+        writeln!(w, "    memset(A_, 0, {HEADER_BYTES});").unwrap();
         w.push_str(&body);
         writeln!(w, "    return ({n}_model *)arena;\n}}\n").unwrap();
     }
