@@ -1,0 +1,772 @@
+//! `frugl new`: a training program for a Hugging Face model, written from
+//! the model's `config.json`.
+//!
+//! The program is that of `examples/smollm2/smollm2.frugl` with the sizes
+//! of the config. It covers the Llama family as transformers computes it:
+//! `LlamaForCausalLM`, `MistralForCausalLM` and `Qwen2ForCausalLM`, which
+//! adds biases to the query, key and value projections. A config that asks
+//! for anything else, such as scaled RoPE or a sliding window shorter than
+//! the context, is refused with the field that asks for it, so that a
+//! program never computes a different model than transformers does.
+
+use crate::json::Json;
+
+/// The choices of `frugl new` that the config does not make.
+#[derive(Clone, Debug)]
+pub struct NewOptions {
+    /// Rows in a batch, the program's `B`.
+    pub batch: usize,
+    /// Tokens in a row, the program's `T`.
+    pub context: usize,
+    /// The file name the program is written to, for the commands that
+    /// its header shows.
+    pub file: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Arch {
+    Llama,
+    Mistral,
+    Qwen2,
+}
+
+impl Arch {
+    const ALL: [(&str, Arch); 3] = [
+        ("LlamaForCausalLM", Arch::Llama),
+        ("MistralForCausalLM", Arch::Mistral),
+        ("Qwen2ForCausalLM", Arch::Qwen2),
+    ];
+
+    fn hf_name(self) -> &'static str {
+        Self::ALL.iter().find(|a| a.1 == self).unwrap().0
+    }
+
+    fn model_name(self) -> &'static str {
+        match self {
+            Arch::Llama => "Llama",
+            Arch::Mistral => "Mistral",
+            Arch::Qwen2 => "Qwen2",
+        }
+    }
+}
+
+/// What the program needs from a config.
+#[derive(Debug)]
+struct Config {
+    arch: Arch,
+    vocab: u64,
+    hidden: u64,
+    layers: u64,
+    heads: u64,
+    kv_heads: u64,
+    mlp: u64,
+    theta: f64,
+    eps: f64,
+    tied: bool,
+}
+
+/// The largest vocabulary that frugl's token files and tokenizers hold.
+const MAX_TOKENS: u64 = 65536;
+
+/// The program for the model of `config`, the bytes of a `config.json`.
+pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
+    if o.batch == 0 || o.context == 0 {
+        return Err("the batch and the context need at least 1 token".into());
+    }
+    let c = read(config, o.context as u64)?;
+    Ok(program(&c, o))
+}
+
+fn read(config: &[u8], context: u64) -> Result<Config, String> {
+    let j = Json::parse(config)?;
+    if !matches!(j, Json::Obj(_)) {
+        return Err("a config.json holds a JSON object".into());
+    }
+    let names = match j.get("architectures") {
+        Some(Json::Arr(a)) => a.iter().filter_map(Json::as_str).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM and Qwen2ForCausalLM";
+    let arch = match names[..] {
+        [] => return Err(format!("the config has no `architectures`. {supported}")),
+        [name] => Arch::ALL
+            .iter()
+            .find(|a| a.0 == name)
+            .map(|a| a.1)
+            .ok_or_else(|| format!("`architectures` is {name}. {supported}"))?,
+        _ => {
+            return Err(format!(
+                "`architectures` names {}, not one model. {supported}",
+                names.join(", ")
+            ));
+        }
+    };
+    let count = |name: &str| -> Result<u64, String> {
+        match j.get(name) {
+            None => Err(format!("the config has no `{name}`")),
+            Some(v) => v
+                .as_u64()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| format!("`{name}` is not a positive whole number")),
+        }
+    };
+    let number = |obj: &Json, name: &str| -> Result<Option<f64>, String> {
+        match obj.get(name) {
+            None => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .map(Some)
+                .ok_or_else(|| format!("`{name}` is not a number")),
+        }
+    };
+    let flag = |name: &str| -> Result<bool, String> {
+        match j.get(name) {
+            None => Ok(false),
+            Some(Json::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("`{name}` is not true or false")),
+        }
+    };
+
+    let (vocab, hidden, layers, heads, mlp) = (
+        count("vocab_size")?,
+        count("hidden_size")?,
+        count("num_hidden_layers")?,
+        count("num_attention_heads")?,
+        count("intermediate_size")?,
+    );
+    // transformers gives each head a key/value head when the config does
+    // not say otherwise.
+    let kv_heads = match j.get("num_key_value_heads") {
+        None => heads,
+        Some(_) => count("num_key_value_heads")?,
+    };
+    if hidden % heads != 0 {
+        return Err(format!(
+            "`hidden_size` {hidden} is not a multiple of `num_attention_heads` {heads}"
+        ));
+    }
+    if heads % kv_heads != 0 {
+        return Err(format!(
+            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
+        ));
+    }
+    let head = hidden / heads;
+    if head % 2 != 0 {
+        return Err(format!(
+            "the heads have {head} channels. RoPE turns pairs of channels, so it needs an even number"
+        ));
+    }
+    if let Some(d) = j.get("head_dim")
+        && d.as_u64() != Some(head)
+    {
+        return Err(refused(
+            "head_dim",
+            &format!("is not `hidden_size` / `num_attention_heads` = {head}"),
+        ));
+    }
+    let act = j.get("hidden_act").map_or(Some("silu"), Json::as_str);
+    if act != Some("silu") {
+        return Err(refused("hidden_act", "is not silu"));
+    }
+    // RoPE: plain RoPE over the whole head with base rope_theta. Newer
+    // configs give the base and the kind in `rope_parameters`.
+    let mut theta = number(&j, "rope_theta")?;
+    let rope_kind = |field: &str, v: &Json| -> Result<(), String> {
+        let kind = v.get("rope_type").or_else(|| v.get("type"));
+        match kind.map(Json::as_str) {
+            None | Some(Some("default")) => Ok(()),
+            Some(Some(k)) => Err(refused(&format!("{field}.rope_type"), &format!("is {k}"))),
+            Some(None) => Err(refused(&format!("{field}.rope_type"), "is not a name")),
+        }
+    };
+    if let Some(p) = j.get("rope_parameters") {
+        let Json::Obj(members) = p else {
+            return Err(refused("rope_parameters", "is not an object"));
+        };
+        if let Some((k, _)) = members.iter().find(|m| matches!(m.1, Json::Obj(_))) {
+            return Err(refused(
+                &format!("rope_parameters.{k}"),
+                "gives RoPE for some layers",
+            ));
+        }
+        rope_kind("rope_parameters", p)?;
+        theta = number(p, "rope_theta")?.or(theta);
+        if number(p, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
+            return Err(refused("rope_parameters.partial_rotary_factor", "is not 1"));
+        }
+    }
+    if let Some(s) = j.get("rope_scaling") {
+        rope_kind("rope_scaling", s)?;
+    }
+    if number(&j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
+        return Err(refused("partial_rotary_factor", "is not 1"));
+    }
+    let theta = theta.unwrap_or(10000.0);
+    if theta <= 1.0 {
+        return Err(refused("rope_theta", "is not above 1"));
+    }
+    if arch != Arch::Qwen2 && flag("attention_bias")? {
+        return Err(refused("attention_bias", "is true"));
+    }
+    if flag("mlp_bias")? {
+        return Err(refused("mlp_bias", "is true"));
+    }
+    if number(&j, "attention_dropout")?.is_some_and(|p| p != 0.0) {
+        return Err(refused("attention_dropout", "is not 0"));
+    }
+    if j.get("quantization_config").is_some() {
+        return Err(refused(
+            "quantization_config",
+            "is set: the weights are quantized",
+        ));
+    }
+    // A sliding window as long as the context changes nothing: every
+    // query sees every earlier key either way.
+    let sliding = match arch {
+        Arch::Llama => false,
+        Arch::Mistral => true,
+        Arch::Qwen2 => {
+            let layer_types = match j.get("layer_types") {
+                Some(Json::Arr(a)) => a.iter().any(|t| t.as_str() == Some("sliding_attention")),
+                _ => false,
+            };
+            flag("use_sliding_window")? || layer_types
+        }
+    };
+    if sliding && let Some(w) = j.get("sliding_window") {
+        match w.as_u64() {
+            Some(w) if w >= context => {}
+            Some(w) => {
+                return Err(refused(
+                    "sliding_window",
+                    &format!("is {w}, shorter than the context of {context} tokens"),
+                ));
+            }
+            None => return Err(refused("sliding_window", "is not a whole number")),
+        }
+    }
+    let eps = number(&j, "rms_norm_eps")?.unwrap_or(1e-6);
+    if eps <= 0.0 {
+        return Err(refused("rms_norm_eps", "is not above 0"));
+    }
+    Ok(Config {
+        arch,
+        vocab,
+        hidden,
+        layers,
+        heads,
+        kv_heads,
+        mlp,
+        theta,
+        eps,
+        tied: flag("tie_word_embeddings")?,
+    })
+}
+
+/// The error for a config whose `field` asks for what the program cannot
+/// compute.
+fn refused(field: &str, why: &str) -> String {
+    format!("`{field}` {why}, which frugl new cannot write a program for")
+}
+
+impl Config {
+    fn biases(&self) -> bool {
+        self.arch == Arch::Qwen2
+    }
+
+    fn params(&self) -> u64 {
+        let (v, c, h) = (self.vocab, self.hidden, self.mlp);
+        let kc = self.kv_heads * (c / self.heads);
+        let bias = if self.biases() { c + 2 * kc } else { 0 };
+        let layer = 2 * c + 2 * c * c + 2 * kc * c + 3 * h * c + bias;
+        let head = if self.tied { 0 } else { v * c };
+        v * c + self.layers * layer + c + head
+    }
+}
+
+/// `n` with commas between groups of three digits.
+fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, d) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// The lines of `text` as `//` comments, each at most 76 columns wide.
+fn comment(text: &str) -> String {
+    let mut out = String::new();
+    let mut line = String::from("//");
+    for word in text.split_whitespace() {
+        if line.len() + 1 + word.len() > 76 && line != "//" {
+            out += &line;
+            out.push('\n');
+            line = String::from("//");
+        }
+        line.push(' ');
+        line += word;
+    }
+    out += &line;
+    out.push('\n');
+    out
+}
+
+fn program(c: &Config, o: &NewOptions) -> String {
+    let heads = if c.kv_heads == c.heads {
+        format!("{} heads", c.heads)
+    } else {
+        format!(
+            "{} query heads over {} key/value heads (grouped-query attention)",
+            c.heads, c.kv_heads
+        )
+    };
+    let biases = if c.biases() {
+        "biases on the query, key and value projections"
+    } else {
+        "no biases"
+    };
+    let lm_head = if c.tied {
+        "an LM head tied to the embedding"
+    } else {
+        "a separate LM head"
+    };
+    let file = &o.file;
+    let mut s = comment(&format!(
+        "A {} model, written by `frugl new` from the model's config.json: \
+         {} layers, {} channels, {heads}, RMSNorm, SwiGLU, RoPE with base {}, \
+         {biases} and {lm_head}. {} params.",
+        c.arch.hf_name(),
+        c.layers,
+        c.hidden,
+        c.theta,
+        grouped(c.params()),
+    ));
+    s += "//\n";
+    s += &comment(
+        "Each param names its tensor in the model's `model.safetensors` with \
+         `from`. A name with `{}` stands for one tensor per layer.",
+    );
+    s += "//\n";
+    s += &comment(
+        "Planning reads no weights. To see whether a full fine-tune at batch \
+         B x T fits in 12 GiB and what it takes:",
+    );
+    s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
+    s += &comment(
+        "To fine-tune, download `model.safetensors` and `tokenizer.json` from \
+         the model's page to this directory and write tokens of your own text \
+         to train.bin and val.bin. frugl reads the weights from one \
+         safetensors file and a byte-level BPE tokenizer.json with at most \
+         65,536 tokens.",
+    );
+    if c.vocab > MAX_TOKENS {
+        s += &comment(&format!(
+            "This model has {} tokens, so frugl can plan this program but \
+             cannot train or sample with it yet.",
+            grouped(c.vocab)
+        ));
+    }
+    s += &format!(
+        "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
+         //   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n"
+    );
+
+    let m = c.arch.model_name();
+    s += &format!(
+        "const V = {};\n\
+         const C = {};  const L = {};  const NH = {};  const HS = C / NH;  const R = HS / 2;\n\
+         const NKV = {};  const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels\n\
+         const H = {};\n\
+         const THETA = {:?};   // rope_theta\n\
+         const B = {};  const T = {};\n\n",
+        c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta, o.batch, o.context
+    );
+
+    // The program starts from the model's weights, so the initializers
+    // matter only without them. They are those of smollm2.frugl.
+    let std = "normal(0.02)".to_string();
+    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
+    let mut params: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "wte",
+            "f32[V, C]",
+            &std,
+            "\"model.embed_tokens.weight\"".into(),
+        ),
+        (
+            "attn_norm",
+            "f32[L, C]",
+            "ones",
+            layer("input_layernorm.weight"),
+        ),
+        (
+            "q_w",
+            "f32[L, C, C]",
+            &std,
+            layer("self_attn.q_proj.weight"),
+        ),
+        (
+            "k_w",
+            "f32[L, KC, C]",
+            &std,
+            layer("self_attn.k_proj.weight"),
+        ),
+        (
+            "v_w",
+            "f32[L, KC, C]",
+            &std,
+            layer("self_attn.v_proj.weight"),
+        ),
+    ];
+    if c.biases() {
+        params.extend([
+            ("q_b", "f32[L, C]", "zeros", layer("self_attn.q_proj.bias")),
+            ("k_b", "f32[L, KC]", "zeros", layer("self_attn.k_proj.bias")),
+            ("v_b", "f32[L, KC]", "zeros", layer("self_attn.v_proj.bias")),
+        ]);
+    }
+    params.extend([
+        (
+            "o_w",
+            "f32[L, C, C]",
+            &*std,
+            layer("self_attn.o_proj.weight"),
+        ),
+        (
+            "mlp_norm",
+            "f32[L, C]",
+            "ones",
+            layer("post_attention_layernorm.weight"),
+        ),
+        (
+            "gate_w",
+            "f32[L, H, C]",
+            &std,
+            layer("mlp.gate_proj.weight"),
+        ),
+        ("up_w", "f32[L, H, C]", &std, layer("mlp.up_proj.weight")),
+        (
+            "down_w",
+            "f32[L, C, H]",
+            &std,
+            layer("mlp.down_proj.weight"),
+        ),
+        ("norm_w", "f32[C]", "ones", "\"model.norm.weight\"".into()),
+    ]);
+    if !c.tied {
+        params.push(("lm_head", "f32[V, C]", &std, "\"lm_head.weight\"".into()));
+    }
+    let wn = params.iter().map(|p| p.0.len()).max().unwrap() + 1;
+    let wt = params.iter().map(|p| p.1.len()).max().unwrap();
+    let wi = params.iter().map(|p| p.2.len()).max().unwrap();
+    s += &format!("model {m} {{\n");
+    for (name, ty, init, from) in &params {
+        let name = format!("{name}:");
+        s += &format!("  param {name:wn$} {ty:wt$} = {init:wi$} from {from};\n");
+    }
+    s += "}\n";
+
+    s += &format!(
+        "
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
+  return x * rsqrt(mean(x * x, -1, keep) + {:e}) * w;
+}}
+",
+        c.eps
+    );
+    s += r#"
+fn silu[..S](x: f32[..S]) -> f32[..S] {
+  return x * (0.5 + 0.5 * tanh(0.5 * x));       // x * sigmoid(x), without exp overflow
+}
+
+// RoPE as in Hugging Face's Llama: the pair (x[i], x[i+R]) of a head turns
+// by the angle pos * THETA^(-i/R). rope_lo and rope_hi are the rotated
+// first and second halves. They are never joined: q . k is the sum of the
+// dot products of the halves. M is the group axis: G for the queries and 1
+// for the keys.
+fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
+}
+
+fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
+}
+
+// Query head h reads key/value head h / G, as `repeat_kv` gives it in
+// Hugging Face. The keys and values keep an axis of size 1 where the
+// queries have their group. `@` broadcasts it.
+fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
+  let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
+  let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
+        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
+  let p = softmax(causal_mask(s * (1.0 / sqrt(HS))), -1);       // [B,NKV,G,T,T]
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, C);
+}
+"#;
+    let attention = if c.biases() {
+        "    let q = h @ m.q_w[l].T + m.q_b[l];
+    let k = h @ m.k_w[l].T + m.k_b[l];
+    let v = h @ m.v_w[l].T + m.v_b[l];
+    x = x + attention(q, k, v, ct, st) @ m.o_w[l].T;"
+    } else {
+        "    x = x + attention(h @ m.q_w[l].T, h @ m.k_w[l].T, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;"
+    };
+    let head = if c.tied {
+        "m.wte.T;               // tied LM head"
+    } else {
+        "m.lm_head.T;"
+    };
+    s += &format!(
+        "
+fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {{
+    let h = rmsnorm(x, m.attn_norm[l]);
+{attention}
+    let h = rmsnorm(x, m.mlp_norm[l]);
+    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+  }}
+  return rmsnorm(x, m.norm_w) @ {head}
+}}
+"
+    );
+    s += &format!(
+        r#"
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {{
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {{
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }}
+}}
+
+train finetune {{
+  model     {m} from "model.safetensors";
+  data      train = tokens("train.bin", B, T),
+            val   = tokens("val.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-5);
+  steps     200;
+  eval      every 50 on val batches 10;
+  budget    none;
+  // To fit a small budget, let the planner store activations in bf16 and
+  // the optimizer state in int8. This changes the results a little.
+  // allow     store bf16 for activations, store int8 for optimizer;
+}}
+"#
+    );
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts() -> NewOptions {
+        NewOptions {
+            batch: 4,
+            context: 128,
+            file: "model.frugl".into(),
+        }
+    }
+
+    /// The fields of SmolLM2-135M's config.json that the program reads.
+    const SMOLLM2_135M: &str = r#"{
+      "architectures": ["LlamaForCausalLM"], "attention_bias": false,
+      "hidden_act": "silu", "hidden_size": 576, "initializer_range": 0.041666666666666664,
+      "intermediate_size": 1536, "num_attention_heads": 9,
+      "num_hidden_layers": 30, "num_key_value_heads": 3, "rms_norm_eps": 1e-05,
+      "rope_scaling": null, "rope_theta": 100000, "tie_word_embeddings": true,
+      "vocab_size": 49152}"#;
+
+    /// `SMOLLM2_135M` with `edit`, a JSON member, added or replacing the
+    /// member of the same name.
+    fn edited(edit: &str) -> String {
+        let name = edit.split('"').nth(1).unwrap();
+        let mut s = SMOLLM2_135M.to_string();
+        if let Some(at) = s.find(&format!("\"{name}\"")) {
+            let end = at + s[at..].find([',', '}']).unwrap();
+            s.replace_range(at..end, edit);
+        } else {
+            s = s.replacen('{', &format!("{{{edit},"), 1);
+        }
+        s
+    }
+
+    fn compile(src: &str) -> frugl_front::Module {
+        frugl_front::compile(src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "new.frugl", src)))
+    }
+
+    fn param_count(m: &frugl_front::Module) -> u64 {
+        m.graph.params.iter().map(|p| p.ty.elems() as u64).sum()
+    }
+
+    #[test]
+    fn smollm2_135m_compiles_with_its_param_count() {
+        let src = hf_program(SMOLLM2_135M.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("134,515,008 params"), "{src}");
+        assert!(src.contains("const THETA = 100000.0;"));
+        assert!(src.contains("+ 1e-5)"));
+        let m = compile(&src);
+        assert_eq!(param_count(&m), 134_515_008);
+        assert!(m.train.is_some() && m.step.is_some());
+    }
+
+    /// The forward graph and step of a program as text, without the
+    /// source spans, which depend on the comments.
+    fn graphs(m: &frugl_front::Module) -> String {
+        let step = &m.step.as_ref().unwrap().graph;
+        let text = frugl_ir::text::print(&m.graph) + &frugl_ir::text::print(step);
+        text.lines()
+            .map(|l| l.split(", span=").next().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn smollm2_135m_is_the_hand_written_example() {
+        let hand = include_str!("../../../examples/smollm2/smollm2.frugl");
+        let src = hf_program(SMOLLM2_135M.as_bytes(), &opts()).unwrap();
+        let (hand, new) = (compile(hand), compile(&src));
+        assert_eq!(graphs(&hand), graphs(&new));
+        let (a, b) = (hand.train.unwrap(), new.train.unwrap());
+        assert_eq!(
+            (&a.checkpoint, &a.tensors, &a.data),
+            (&b.checkpoint, &b.tensors, &b.data)
+        );
+        assert_eq!((a.steps, a.budget, &a.allow), (b.steps, b.budget, &b.allow));
+    }
+
+    #[test]
+    fn qwen2_has_biases_and_untied_models_an_lm_head() {
+        let qwen = edited(r#""architectures": ["Qwen2ForCausalLM"]"#)
+            .replace("1e-05", "1e-06")
+            .replace("49152", "151936");
+        let src = hf_program(qwen.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("self_attn.k_proj.bias") && src.contains("+ 1e-6)"));
+        assert!(src.contains("This model has 151,936 tokens"));
+        let m = compile(&src);
+        // 3 biases of 576 + 2 * 192 values in each of 30 layers.
+        let biases = 30 * (576 + 2 * 192);
+        let with_biases = 134_515_008 - 49152 * 576 + 151936 * 576 + biases;
+        assert_eq!(param_count(&m), with_biases);
+
+        let untied = edited(r#""tie_word_embeddings": false"#);
+        let src = hf_program(untied.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("\"lm_head.weight\"") && src.contains("a separate LM head"));
+        assert_eq!(param_count(&compile(&src)), 134_515_008 + 49152 * 576);
+    }
+
+    #[test]
+    fn defaults_are_those_of_transformers() {
+        // Llama 2 configs leave out the key/value heads and rope_theta.
+        let s = SMOLLM2_135M
+            .replace(r#""num_key_value_heads": 3,"#, "")
+            .replace(r#""rope_theta": 100000,"#, "")
+            .replace(r#""tie_word_embeddings": true,"#, "");
+        let src = hf_program(s.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("const NKV = 9;") && src.contains("const THETA = 10000.0;"));
+        assert!(src.contains("\"lm_head.weight\""));
+        // Newer configs keep the base in rope_parameters.
+        let s = edited(r#""rope_parameters": {"rope_type": "default", "rope_theta": 500000.0}"#);
+        let src = hf_program(s.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("const THETA = 500000.0;"));
+    }
+
+    #[test]
+    fn a_window_as_long_as_the_context_changes_nothing() {
+        let mistral = edited(r#""architectures": ["MistralForCausalLM"]"#);
+        for (window, ok) in [
+            ("null", true),
+            ("128", true),
+            ("4096", true),
+            ("127", false),
+        ] {
+            let s = edited(&format!(r#""sliding_window": {window}"#));
+            let s = s.replace("LlamaForCausalLM", "MistralForCausalLM");
+            assert_eq!(hf_program(s.as_bytes(), &opts()).is_ok(), ok, "{window}");
+        }
+        assert!(hf_program(mistral.as_bytes(), &opts()).is_ok());
+        // Qwen2 uses its window only with use_sliding_window.
+        let qwen =
+            edited(r#""sliding_window": 64"#).replace("LlamaForCausalLM", "Qwen2ForCausalLM");
+        assert!(hf_program(qwen.as_bytes(), &opts()).is_ok());
+        let on = qwen.replacen('{', r#"{"use_sliding_window": true,"#, 1);
+        let e = hf_program(on.as_bytes(), &opts()).unwrap_err();
+        assert!(
+            e.contains("`sliding_window` is 64, shorter than the context of 128"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn refusals_name_the_field() {
+        let rope3 = r#""rope_scaling": {"factor": 32.0, "rope_type": "llama3"}"#;
+        for (edit, field) in [
+            (rope3, "`rope_scaling.rope_type` is llama3"),
+            (
+                r#""rope_scaling": {"type": "linear", "factor": 2.0}"#,
+                "`rope_scaling.rope_type` is linear",
+            ),
+            (
+                r#""rope_parameters": {"rope_type": "yarn"}"#,
+                "`rope_parameters.rope_type` is yarn",
+            ),
+            (
+                r#""architectures": ["MixtralForCausalLM"]"#,
+                "`architectures` is MixtralForCausalLM",
+            ),
+            (
+                r#""architectures": ["GemmaForCausalLM"]"#,
+                "`architectures` is GemmaForCausalLM",
+            ),
+            (r#""hidden_act": "gelu""#, "`hidden_act` is not silu"),
+            (r#""attention_bias": true"#, "`attention_bias` is true"),
+            (r#""mlp_bias": true"#, "`mlp_bias` is true"),
+            (r#""head_dim": 128"#, "`head_dim` is not"),
+            (
+                r#""partial_rotary_factor": 0.5"#,
+                "`partial_rotary_factor` is not 1",
+            ),
+            (
+                r#""attention_dropout": 0.1"#,
+                "`attention_dropout` is not 0",
+            ),
+            (
+                r#""quantization_config": {"bits": 4}"#,
+                "`quantization_config` is set",
+            ),
+            (
+                r#""num_key_value_heads": 2"#,
+                "is not a multiple of `num_key_value_heads` 2",
+            ),
+            (
+                r#""hidden_size": 0"#,
+                "`hidden_size` is not a positive whole number",
+            ),
+        ] {
+            let e = hf_program(edited(edit).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(field), "{edit}: {e}");
+        }
+        let e = hf_program(b"{}", &opts()).unwrap_err();
+        assert!(e.contains("no `architectures`"), "{e}");
+        let no_layers = SMOLLM2_135M.replace(r#""num_hidden_layers": 30,"#, "");
+        let e = hf_program(no_layers.as_bytes(), &opts()).unwrap_err();
+        assert!(e.contains("no `num_hidden_layers`"), "{e}");
+    }
+}

@@ -54,6 +54,10 @@ usage:
   frugl encode FILE.txt --tokenizer FILE -o OUT.bin
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
+  frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
+                               write a program that fine-tunes a Hugging
+                               Face Llama, Mistral or Qwen2 model, from the
+                               model's config.json, to plan or train
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -148,6 +152,11 @@ options for encode:
   -o FILE                      the token file to write (required): the
                                end-of-text token, then the tokens of the
                                text
+options for new:
+  -o FILE                      the program to write (required)
+  --batch B                    rows in a batch, the program's B (default: 4)
+  --context T                  tokens in a row, the program's T
+                               (default: 128)
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
@@ -167,6 +176,7 @@ commands:
   sample   generate text with a trained checkpoint
   plan     plan the memory of a training step
   build    compile a training step to C
+  new      write a program for a Hugging Face model from its config.json
   lower, print, grad, run, export, encode
 Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
@@ -243,8 +253,10 @@ fn run(args: &[String]) -> Result<(), String> {
         _ => return Err(format!("`{}` needs a file, see `frugl --help`", args[0])),
     };
     std::fs::metadata(path).map_err(|e| file_error(Path::new(path), &e))?;
-    if cmd == "encode" {
-        return encode(path, &args[2..]);
+    match cmd {
+        "encode" => return encode(path, &args[2..]),
+        "new" => return new(path, &args[2..]),
+        _ => {}
     }
     let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
     let compile_source = || -> Result<(String, Module), String> {
@@ -484,9 +496,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 13] = [
+const COMMANDS: [&str; 14] = [
     "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "export", "encode",
+    "sample", "export", "encode", "new",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -1289,6 +1301,44 @@ fn encode(path: &str, args: &[String]) -> Result<(), String> {
     })?);
     frugl_train::write_tokens(out, &tokens)?;
     println!("wrote {}: {} tokens", out.display(), tokens.len());
+    Ok(())
+}
+
+fn new(path: &str, args: &[String]) -> Result<(), String> {
+    let mut o = frugl_train::NewOptions {
+        batch: 4,
+        context: 128,
+        file: String::new(),
+    };
+    let mut out = None;
+    let mut rest = args.iter();
+    let count = |name: &str, v: Option<&String>| -> Result<usize, String> {
+        let v = v.ok_or_else(|| format!("{name} needs a number"))?;
+        v.parse()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
+    };
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
+            "--batch" => o.batch = count(a, rest.next())?,
+            "--context" => o.context = count(a, rest.next())?,
+            _ => return Err(unknown_option("new", a)),
+        }
+    }
+    let out = out.ok_or("new needs -o FILE.frugl")?;
+    if out.extension().is_none_or(|e| e != "frugl") {
+        return Err(format!(
+            "{}: the program needs a .frugl name",
+            out.display()
+        ));
+    }
+    o.file = out.file_name().unwrap().to_string_lossy().into_owned();
+    let config = std::fs::read(path).map_err(|e| file_error(Path::new(path), &e))?;
+    let src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
+    std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
+    println!("wrote {}", out.display());
     Ok(())
 }
 
