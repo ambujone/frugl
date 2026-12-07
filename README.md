@@ -10,8 +10,9 @@ time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
 In your browser you can [see whether a full fine-tune of a Hugging Face
 model fits your memory](https://ambujone.github.io/frugl/) or train a tiny
 GPT, with nothing to install. frugl also loads the real
-[SmolLM2-135M](#a-llama-family-model-from-hugging-face) weights from
-Hugging Face. Its logits are within 1.4e-4 of transformers'.
+[SmolLM2-135M](#a-llama-family-model-from-hugging-face) and
+[Llama 3.2 1B](docs/guide.md#llama-32-1b-from-hugging-face) weights from
+Hugging Face. Their logits are within 1.4e-4 and 1.1e-4 of transformers'.
 
 <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 weights, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
@@ -217,9 +218,9 @@ checkpoints and the data formats.
   SmolLM2-135M and Qwen2.5-0.5B) and next-token data only.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
-  Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2 and
-  Qwen2.5 have. There is no SentencePiece and Llama 3's pre-tokenizer is
-  not supported, so Llama 2 and Llama 3 do not load yet.
+  Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2,
+  Qwen2.5 and Llama 3 have. There is no SentencePiece, so Llama 2 does not
+  load yet.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
@@ -317,6 +318,13 @@ Qwen2.5-0.5B loads straight from Hugging Face and matches transformers'
 logits and greedy tokens. It fine-tunes in a 4.5 GiB plan on a 16 GB
 MacBook Air ([guide](docs/guide.md#qwen25-05b-from-hugging-face)).
 
+Llama 3.2 1B needs no example file. `frugl new` writes its program from
+`config.json`, with Llama 3's RoPE scaling. Its logits are within 1.1e-4 of
+transformers' and its greedy tokens are the same. A full fine-tune with
+bf16 activations and int8 optimizer state fits in an 8.25 GiB plan and
+takes 2.9 s per step of 128 tokens on the same MacBook Air
+([guide](docs/guide.md#llama-32-1b-from-hugging-face)).
+
 ## Speed
 
 Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
@@ -380,7 +388,7 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 model from source to the generated C.
 [docs/architecture.md](docs/architecture.md) says what each crate does.
 Next on the roadmap: faster Metal kernels, then larger Llama-family models
-from Hugging Face (SentencePiece and Llama 3's tokenizer).
+from Hugging Face (SentencePiece).
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
