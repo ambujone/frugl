@@ -579,7 +579,7 @@ fn constants() {
     fails(
         "model M { param w: i32[3] = zeros; }",
         "i32[3]",
-        "params must be f32, got i32[3] (`allow store bf16 for params` stores them in bf16)",
+        "params must be f32, got i32[3]",
     );
     fails(
         "model M { param w: f32[2] = uniform(1.0); }",
