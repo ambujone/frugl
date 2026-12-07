@@ -3,9 +3,14 @@
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
 frugl is a small language and a compiler for training LLMs. You write
-the model, the loss and the optimizer in about 75 lines. The compiler
+the model, the loss and the optimizer in 84 lines. The compiler
 derives the backward pass, plans every buffer of the training step ahead of
 time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
+
+You can [train a tiny GPT in your browser](https://ambujone.github.io/frugl/)
+with nothing to install. frugl also loads the real
+[SmolLM2-135M](#a-llama-family-model-from-hugging-face) weights from
+Hugging Face. Its logits are within 1.4e-4 of transformers'.
 
 <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 weights, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
@@ -15,6 +20,9 @@ You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
 step does not fit and what would make it fit. The budget covers the step
 itself: the params, the optimizer state and the temporary buffers.
+Recomputing activations to fit memory is not a new idea. See
+[Prior art](#prior-art) for how frugl relates to torch.compile, XLA and
+Checkmate.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
@@ -31,7 +39,7 @@ error at run time.
 
 Today frugl trains small models on a laptop. The aim is to become a
 language people pick to write and train LLMs. It is pre-alpha: about
-18,000 lines of Rust (not counting tests, comments and blank lines) with no
+22,000 lines of Rust (not counting tests, comments and blank lines) with no
 third-party crates. It calls the system C compiler, plus Accelerate on
 macOS. It runs on macOS and Linux. The
 [language reference](docs/language.md) covers the syntax and the builtins.
@@ -131,13 +139,15 @@ are in the planner's docs.
 ## Try it in 5 minutes
 
 Take the tarball for macOS arm64 or Linux x86_64 from the
-[releases page](https://github.com/ambujone/frugl/releases), unpack it and
-run the commands below in its folder, which has the examples. You need a C
-compiler, since frugl compiles each training step with `cc`. The macOS
-binary is not notarized, so clear the quarantine flag first. If `xattr`
-answers "No such xattr", the flag was not set and nothing is wrong:
+[releases page](https://github.com/ambujone/frugl/releases). Unpack it and
+go into its folder, which has the binary and the examples. The commands
+below run there. You need a C compiler, since frugl compiles each training
+step with `cc`. The macOS binary is not notarized, so clear the quarantine
+flag first. If `xattr` answers "No such xattr", the flag was not set and
+nothing is wrong:
 
 ```
+cd frugl-v*/
 xattr -d com.apple.quarantine frugl
 export PATH="$PWD:$PATH"
 ```
@@ -221,6 +231,8 @@ TinyStories in 85 minutes: 12,000 steps of 16x128 tokens. The training loss
 fell from 10.85 to 2.10, with 2.13 on held-out stories. The program is
 [examples/tinystories/stories.frugl](examples/tinystories/stories.frugl)
 and the log is [examples/tinystories/train.log](examples/tinystories/train.log).
+The log ends with a 3.8 GB peak from before frugl mapped the token files
+from disk. The same run now peaks at 1.21 GB.
 The [guide](docs/guide.md#tinystories) has a story the model wrote and
 shows how to reproduce the run.
 
@@ -268,9 +280,12 @@ The first run compiles the model, which takes a minute or more.
 On a batch of 4x128 tokens, frugl's logits are within 1.4e-4 of Hugging
 Face transformers' (the largest logit is 36.4) and its gradients within
 7.6e-4. The tokenizer gives the same tokens as Hugging Face's on 728,368
-test strings. Fine-tuned for 200 steps on tiny Shakespeare under a 2.25
-GiB budget, the held-out loss fell from 3.57 to 3.27, the process peaked
-at 2.52 GB and transformers loaded the exported result. The
+of 728,386 test strings. frugl reports an error for the other 18, which
+hold a control character that SmolLM2 has no token for. Hugging Face's
+tokenizer drops that character. Fine-tuned for 200 steps on tiny
+Shakespeare under a 2.25 GiB budget, the held-out loss fell from 3.57 to
+3.27, the process peaked at 2.52 GB and transformers loaded the exported
+result. The
 [guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
 
 ## Speed
@@ -292,11 +307,6 @@ with `--gemm mps`, against 268 ms for the C backend. The 3.2M-param GPT
 takes 23 and 18 ms/step on the GPU, against 31 on the CPU. On the tiny
 model the GPU is slower: 0.95 ms/step with the tiled kernel and 2.2 with
 MPS, against 0.47 for the C backend.
-
-Against llm.c's CPU trainer on GPT-2 124M (batch 4x64, 4 threads), frugl
-with its own GEMM took 2,700 ms/step and llm.c 2,700 ms/step in older runs
-with other jobs running. With Accelerate frugl takes 269 ms/step. Most of
-that gap is Accelerate's matrix multiply.
 
 ## How it is checked
 
@@ -340,7 +350,7 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 [docs/how-it-works.md](docs/how-it-works.md) follows one line of the tiny
 model from source to the generated C.
 [docs/architecture.md](docs/architecture.md) says what each crate does.
-Next on the roadmap: a fast Metal backend, then larger Llama-family models
+Next on the roadmap: faster Metal kernels, then larger Llama-family models
 from Hugging Face (SentencePiece and vocabularies over 65,536 tokens).
 
 Bug reports, examples and fixes are welcome. See
