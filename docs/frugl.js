@@ -1,6 +1,433 @@
-// The page: loads the example, talks to the worker and draws the losses.
+// The page: the memory planner, training and sampling. Two workers run
+// frugl's WebAssembly module: one trains and one plans.
 
 const $ = (id) => document.getElementById(id);
+
+// Sizes as frugl prints them, with binary units.
+function fmtBytes(n) {
+  if (n < 1024) return `${n} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u + 1 < units.length) {
+    v /= 1024;
+    u++;
+  }
+  return `${v.toFixed(2)} ${units[u]}`;
+}
+
+// A FLOP count with a decimal unit, as frugl prints it.
+function fmtFlops(n) {
+  const units = ["", "k", "M", "G", "T"];
+  let v = n;
+  let u = 0;
+  while (v >= 1000 && u + 1 < units.length) {
+    v /= 1000;
+    u++;
+  }
+  return u ? `${v.toFixed(2)} ${units[u]}FLOP` : `${n} FLOP`;
+}
+
+// A round step between axis ticks, so that about n ticks cover span.
+function tickStep(span, n) {
+  const raw = span / n;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw);
+}
+
+// ---------------------------------------------------------------------------
+// The planner.
+
+const MODELS = {
+  gpt2: {
+    name: "GPT-2 124M",
+    file: "gpt2.frugl",
+    // The budget the README's example uses.
+    start: 1792 * 2 ** 20,
+    note: "GPT-2 124M at batch 4x64 has 474.84 MiB of params and twice that in AdamW state.",
+  },
+  tiny: {
+    name: "the tiny GPT",
+    file: "tiny.frugl",
+    start: 900 * 2 ** 10,
+    note: "The tiny GPT's program already has an allow line for bf16 and int8.",
+  },
+};
+
+const planner = new Worker("worker.js");
+let model = "gpt2";
+let gpt2Src = null;
+let plansReady = false;
+// The id of the last request, and of the first request for the current
+// program: answers to earlier programs are dropped.
+let lastId = 0;
+let modelId = 0;
+let inflight = false;
+let queued = false;
+let needSrc = true;
+let range = null;
+let shown = null;
+let busyTimer = 0;
+
+function addBits() {
+  return ($("allow-bf16").checked && !$("allow-bf16").disabled ? 1 : 0) |
+    ($("allow-int8").checked && !$("allow-int8").disabled ? 2 : 0);
+}
+
+function budgetText(bytes) {
+  return bytes % 2 ** 20 === 0 ? `${bytes / 2 ** 20}MiB` : `${bytes / 1024}KiB`;
+}
+
+function currentBudget() {
+  return range ? Number($("budget").value) : MODELS[model].start;
+}
+
+// Sends the plan for the current budget, or marks it to be sent when the
+// planner answers the one in flight, so that only the latest budget waits.
+function request() {
+  if (!plansReady) return;
+  if (inflight) {
+    queued = true;
+    return;
+  }
+  inflight = true;
+  queued = false;
+  const m = { type: "plan", id: ++lastId, budget: budgetText(currentBudget()), add: addBits() };
+  if (needSrc) {
+    m.src = model === "gpt2" ? gpt2Src : $("src").value;
+    needSrc = false;
+  }
+  clearTimeout(busyTimer);
+  busyTimer = setTimeout(() => {
+    for (const id of ["chart", "stats", "layers"]) $(id).classList.add("busy");
+    busyTimer = setTimeout(() => {
+      $("timing").textContent =
+        "Planning. The first search of a budget can take a few seconds while the compiler " +
+        "makes plans it has not made before.";
+    }, 600);
+  }, 120);
+  planner.postMessage(m);
+}
+
+function selectModel(name) {
+  model = name;
+  modelId = lastId + 1;
+  range = null;
+  needSrc = true;
+  shown = null;
+  for (const id of ["allow-bf16", "allow-int8"]) {
+    $(id).checked = false;
+    $(id).disabled = false;
+    $(id).parentElement.title = "";
+  }
+  $("budget").disabled = true;
+  $("model-name").textContent = MODELS[name].name;
+  $("model-note").textContent = MODELS[name].note;
+  $("verdict").className = "verdict";
+  $("verdict").textContent = "Planning...";
+  // The tiny program is planned once it has loaded.
+  if (name === "tiny" && !$("src").value) return;
+  request();
+}
+
+// The slider covers budgets from well below the params and optimizer
+// state to a little above the plan without recomputation, in steps of a
+// power of two.
+function setRange(p) {
+  const hi0 = p.plan.base_bytes * 1.06;
+  const lo0 = p.plan.persistent * 0.6;
+  const step = Math.max(1024, 2 ** Math.round(Math.log2((hi0 - lo0) / 300)));
+  range = {
+    min: Math.floor(lo0 / step) * step,
+    max: Math.ceil(hi0 / step) * step,
+    step,
+  };
+  const b = $("budget");
+  b.min = range.min;
+  b.max = range.max;
+  b.step = step;
+  b.value = Math.min(range.max, Math.max(range.min, MODELS[model].start));
+  b.disabled = false;
+  updateBudgetLabel();
+}
+
+function updateBudgetLabel() {
+  const v = fmtBytes(currentBudget());
+  $("budget-value").textContent = v;
+  $("budget").setAttribute("aria-valuetext", v);
+}
+
+const ICON_OK =
+  '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 9.5l2.5 2.5L13 6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_NO =
+  '<svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6 6l6 6M12 6l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+
+function show(p, ms) {
+  shown = p;
+  const plan = p.plan;
+  const budget = p.budget;
+  const v = $("verdict");
+  if (p.fits) {
+    v.className = "verdict fits";
+    v.innerHTML = ICON_OK;
+    v.append(
+      ` Fits: ${fmtBytes(plan.total)} planned, ${fmtBytes(budget - plan.total)} to spare.`,
+    );
+  } else {
+    v.className = "verdict over";
+    v.innerHTML = ICON_NO;
+    v.append(
+      ` Does not fit: the smallest plan is ${fmtBytes(plan.total)}, ` +
+        `${fmtBytes(plan.total - budget)} over the budget.`,
+    );
+  }
+  $("timing").textContent = `Planned in ${Math.round(ms)} ms in this page.`;
+  $("chart").classList.toggle("over", !p.fits);
+
+  drawBar(p);
+  $("leg-params").textContent = fmtBytes(plan.params);
+  $("leg-states").textContent = fmtBytes(plan.persistent - plan.params);
+  $("leg-temp").textContent = fmtBytes(plan.transient);
+
+  $("st-total").textContent = fmtBytes(plan.total);
+  $("st-total-note").textContent = p.fits
+    ? `of ${fmtBytes(plan.base_bytes)} without recomputation`
+    : "the smallest plan found";
+  $("st-values").textContent = plan.recomputed.toLocaleString("en");
+  const extra = plan.flops - plan.base_flops;
+  $("st-flops").textContent = `+${((100 * extra) / plan.base_flops).toFixed(2)}%`;
+  $("st-flops-note").textContent = `${fmtFlops(extra)} more per step`;
+  const low = [];
+  if (plan.lowered) low.push(`${plan.lowered} values in bf16`);
+  if (plan.int8_states) low.push(`${plan.int8_states} states in int8`);
+  $("st-low").textContent = low.length ? (plan.int8_states && plan.lowered ? "bf16, int8" : plan.lowered ? "bf16" : "int8") : "none";
+  $("st-low-note").textContent = low.length ? low.join(", ") : "everything in f32";
+
+  drawLayers(p);
+  drawFix(p);
+
+  // Mark the allow items the program has itself.
+  for (const [id, item] of [["allow-bf16", "for activations"], ["allow-int8", "for optimizer"]]) {
+    const box = $(id);
+    if (!box.checked && p.allow.includes(item)) {
+      box.checked = true;
+      box.disabled = true;
+      box.parentElement.title = "The program's allow line has this.";
+    }
+  }
+
+  const add = addBits();
+  const lines = [];
+  const file = MODELS[model].file;
+  if (add) {
+    const items = [];
+    if (add & 1) items.push("store bf16 for activations");
+    if (add & 2) items.push("store int8 for optimizer");
+    lines.push(`# ${file} with \`allow ${items.join(", ")};\` added to its train block`);
+  }
+  lines.push(`$ frugl plan ${file} --budget ${budgetText(budget)}`);
+  $("report").textContent = lines.join("\n") + "\n" + p.report.replace(/^training step/, `${file}: training step`);
+}
+
+function drawBar(p) {
+  const plan = p.plan;
+  const scale = range.max;
+  const pct = (n) => `${(100 * n) / scale}%`;
+  const parts = [
+    ["params", "params", plan.params],
+    ["states", "optimizer state", plan.persistent - plan.params],
+    ["temp", "activations and temporaries", plan.transient],
+  ];
+  const track = $("track");
+  track.textContent = "";
+  let at = 0;
+  for (const [cls, name, bytes] of parts) {
+    const seg = document.createElement("div");
+    seg.className = `seg ${cls}`;
+    seg.tabIndex = 0;
+    // A 2px gap separates touching segments.
+    seg.style.left = `calc(${pct(at)} + ${at ? 1 : 0}px)`;
+    seg.style.width = `calc(${pct(bytes)} - ${at ? 2 : 1}px)`;
+    const share = `${((100 * bytes) / plan.total).toFixed(0)}% of the plan`;
+    const label = `${name}: ${fmtBytes(bytes)}, ${share}`;
+    seg.setAttribute("aria-label", label);
+    seg.dataset.tip = label;
+    const span = document.createElement("span");
+    span.textContent = fmtBytes(bytes);
+    seg.append(span);
+    track.append(seg);
+    at += bytes;
+  }
+  track.setAttribute(
+    "aria-label",
+    `Planned memory ${fmtBytes(plan.total)} against a budget of ${fmtBytes(p.budget)}`,
+  );
+  // A value is printed in its segment only where it fits.
+  for (const seg of track.children) {
+    const span = seg.firstChild;
+    span.hidden = span.offsetWidth + 12 > seg.clientWidth;
+  }
+
+  const line = $("budget-line");
+  line.hidden = false;
+  const x = p.budget / scale;
+  line.style.left = `${100 * x}%`;
+  line.classList.toggle("right", x > 0.85);
+  line.classList.toggle("left", x < 0.12);
+  line.firstChild.textContent = `budget ${fmtBytes(p.budget)}`;
+
+  const axis = $("axis");
+  if (axis.dataset.scale !== String(scale)) {
+    axis.dataset.scale = scale;
+    axis.textContent = "";
+    const unit = scale >= 2 ** 30 ? [2 ** 30, "GiB"] : scale >= 2 ** 20 ? [2 ** 20, "MiB"] : [1024, "KiB"];
+    const span = scale / unit[0];
+    const dt = tickStep(span, 5);
+    const digits = dt < 1 ? 1 : 0;
+    for (let t = 0; t <= span + 1e-9; t += dt) {
+      const s = document.createElement("span");
+      s.style.left = `${(100 * t) / span}%`;
+      s.textContent = t === 0 ? "0" : `${t.toFixed(digits)} ${unit[1]}`;
+      if (t / span > 0.92) s.className = "end";
+      axis.append(s);
+    }
+  }
+}
+
+function drawLayers(p) {
+  const strip = $("strip");
+  strip.textContent = "";
+  const groups = [];
+  for (let l = 0; l < p.layers; l++) groups.push([l, `${l}`, `layer ${l}`]);
+  groups.push([null, "outside", "outside the layers"]);
+  for (const [g, short, long] of groups) {
+    const every = p.plan.all.includes(g);
+    const cheap = !every && p.plan.cheap.includes(g);
+    const state = every ? "every op recomputed" : cheap ? "cheap ops recomputed" : "kept";
+    const cell = document.createElement("div");
+    cell.className = `cell${g === null ? " out" : ""}${every ? " every" : cheap ? " cheap" : ""}`;
+    cell.setAttribute("role", "listitem");
+    cell.setAttribute("aria-label", `${long}: ${state}`);
+    cell.title = `${long}: ${state}`;
+    const box = document.createElement("i");
+    box.className = "box";
+    cell.append(box, short);
+    strip.append(cell);
+  }
+}
+
+// What would make a step fit that does not, from the compiler's report.
+function drawFix(p) {
+  const fix = $("fix");
+  if (p.fits) {
+    fix.hidden = true;
+    return;
+  }
+  fix.hidden = false;
+  fix.textContent = "";
+  const head = document.createElement("p");
+  const list = document.createElement("ul");
+  const fitting = p.more.filter((m) => m.fits);
+  head.textContent = p.more.length
+    ? "No plan fits. Each allow line the program does not have would give:"
+    : "No plan fits, even with every allow line.";
+  for (const m of p.more) {
+    const li = document.createElement("li");
+    const code = document.createElement("code");
+    code.textContent = m.allow;
+    li.append(code);
+    if (m.fits) {
+      li.append(`: fits in ${fmtBytes(m.total)}, recomputing ${m.recompute}.`);
+      const b = document.createElement("button");
+      b.textContent = "Add it";
+      b.onclick = () => {
+        if (m.allow.includes("for activations")) $("allow-bf16").checked = true;
+        if (m.allow.includes("for optimizer")) $("allow-int8").checked = true;
+        request();
+      };
+      li.append(b);
+    } else {
+      li.append(`: the smallest plan is ${fmtBytes(m.total)}, still over by ${fmtBytes(m.total - p.budget)}.`);
+    }
+    list.append(li);
+  }
+  fix.append(head);
+  if (p.more.length) fix.append(list);
+  if (!fitting.length) {
+    const last = document.createElement("p");
+    last.textContent = `The smallest budget that fits ${p.more.length ? "without a new allow line " : ""}is ${fmtBytes(p.plan.total)}.`;
+    fix.append(last);
+  }
+}
+
+planner.onmessage = (e) => {
+  const m = e.data;
+  if (m.type === "ready") {
+    plansReady = true;
+    if (gpt2Src !== null) selectModel(model);
+  } else if (m.type === "plan") {
+    inflight = false;
+    clearTimeout(busyTimer);
+    for (const id of ["chart", "stats", "layers"]) $(id).classList.remove("busy");
+    if (m.id >= modelId && !m.failed) {
+      if (!range) setRange(m.plan);
+      // A plan of an older budget is shown only if no newer one is queued.
+      if (!queued) show(m.plan, m.ms);
+    }
+    if (queued) request();
+  } else if (m.type === "error") {
+    // After a trap the worker starts over, so send the program again.
+    needSrc = true;
+    $("verdict").className = "verdict";
+    $("verdict").textContent = "The compiler failed: " + m.message;
+  }
+};
+
+planner.onerror = (e) => {
+  $("verdict").className = "verdict";
+  $("verdict").textContent = "The planner failed: " + (e.message || "worker.js did not load");
+};
+
+$("budget").addEventListener("input", () => {
+  updateBudgetLabel();
+  request();
+});
+for (const id of ["allow-bf16", "allow-int8"]) $(id).addEventListener("change", request);
+for (const r of document.querySelectorAll('input[name="model"]')) {
+  r.addEventListener("change", () => selectModel(r.value));
+}
+// The tiny program is planned again when it is edited.
+$("src").addEventListener("change", () => {
+  if (model === "tiny") selectModel("tiny");
+});
+
+// One tooltip for the bar's segments, on hover and on keyboard focus.
+function tipFor(target, x, y) {
+  const tip = $("tip");
+  if (!target) {
+    tip.hidden = true;
+    return;
+  }
+  tip.textContent = target.dataset.tip;
+  tip.hidden = false;
+  const w = tip.offsetWidth;
+  tip.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, x - w / 2))}px`;
+  tip.style.top = `${y - tip.offsetHeight - 8}px`;
+}
+$("track").addEventListener("pointermove", (e) => {
+  const seg = e.target.closest(".seg");
+  tipFor(seg, e.clientX, seg ? seg.getBoundingClientRect().top : 0);
+});
+$("track").addEventListener("pointerleave", () => tipFor(null));
+$("track").addEventListener("focusin", (e) => {
+  const r = e.target.getBoundingClientRect();
+  tipFor(e.target, r.left + r.width / 2, r.top);
+});
+$("track").addEventListener("focusout", () => tipFor(null));
+
+// ---------------------------------------------------------------------------
+// Training.
+
 const worker = new Worker("worker.js");
 let training = false;
 let train = [];
@@ -9,11 +436,10 @@ let total = 0;
 let samples = 0;
 let loading = 2;
 
-// Enables Train and Plan once both the module and the example have loaded.
+// Enables Train once both the module and the example have loaded.
 function loaded() {
   if (--loading === 0) {
     $("train").disabled = false;
-    $("plan").disabled = false;
     status("Ready.");
   }
 }
@@ -27,6 +453,21 @@ function setTraining(on) {
   $("train").textContent = on ? "Stop" : "Train";
 }
 
+function addSnapshot(step, prompt, text) {
+  const li = document.createElement("li");
+  const s = document.createElement("span");
+  s.className = "step";
+  s.textContent = `step ${step}`;
+  const code = document.createElement("code");
+  const p = document.createElement("span");
+  p.className = "prompt";
+  p.textContent = prompt;
+  // One line per snapshot: line breaks show as slashes.
+  code.append(p, text.replace(/\n+/g, " / "));
+  li.append(s, code);
+  $("snapshots").prepend(li);
+}
+
 worker.onmessage = (e) => {
   const m = e.data;
   if (m.type === "ready") {
@@ -36,6 +477,8 @@ worker.onmessage = (e) => {
     $("info").textContent =
       `${i.params.toLocaleString("en")} params, ${i.vocab} characters, batch ${i.batch[0]}x${i.batch[1]}`;
     $("sample").disabled = false;
+  } else if (m.type === "snapshot") {
+    if (training || m.step === total) addSnapshot(m.step, m.prompt, m.text);
   } else if (m.type === "progress") {
     if (!training) return;
     for (const [k, loss, v] of m.points) {
@@ -68,9 +511,6 @@ worker.onmessage = (e) => {
     status(`Stopped at step ${train.length}.`);
   } else if (m.type === "sample") {
     $("output").textContent = $("prompt").value + m.text;
-  } else if (m.type === "plan") {
-    $("plan-output").textContent = m.text;
-    $("plan").disabled = false;
   } else if (m.type === "error") {
     $("error").textContent = m.message;
     if (loading > 0) {
@@ -90,7 +530,6 @@ worker.onerror = (e) => {
   setTraining(false);
   $("train").disabled = true;
   $("sample").disabled = true;
-  $("plan").disabled = true;
 };
 
 $("train").onclick = () => {
@@ -105,6 +544,7 @@ $("train").onclick = () => {
   $("error").textContent = "";
   $("output").textContent = "";
   $("info").textContent = "";
+  $("snapshots").textContent = "";
   $("sample").disabled = true;
   setTraining(true);
   status("Compiling...");
@@ -129,30 +569,9 @@ $("sample").onclick = () => {
   });
 };
 
-// Training waits while the worker plans, so the button is off until the
-// report is back.
-$("plan").onclick = () => {
-  $("error").textContent = "";
-  $("plan-output").textContent = "Planning...";
-  $("plan").disabled = true;
-  worker.postMessage({
-    type: "plan",
-    src: $("src").value,
-    data: [$("data").value, $("val").value],
-    budget: $("budget").value,
-  });
-};
-
 $("temperature").oninput = () => {
   $("temperature-value").textContent = Number($("temperature").value).toFixed(2);
 };
-
-// A round step between axis ticks, so that about n ticks cover span.
-function tickStep(span, n) {
-  const raw = span / n;
-  const p = 10 ** Math.floor(Math.log10(raw));
-  return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw);
-}
 
 function draw() {
   const c = $("plot");
@@ -199,35 +618,55 @@ function draw() {
     if (!pts.length) return;
     g.strokeStyle = stroke;
     g.lineWidth = width;
+    g.lineJoin = "round";
+    g.lineCap = "round";
     g.beginPath();
     pts.forEach(([k, v], i) => (i ? g.lineTo(xs(k), ys(v)) : g.moveTo(xs(k), ys(v))));
     g.stroke();
   };
-  line(train, color("--train"), 1);
-  line(val, color("--val"), 2);
-  g.fillStyle = color("--val");
+  line(train, color("--s1"), 1);
+  line(val, color("--s2"), 2);
   for (const [k, v] of val) {
     g.beginPath();
-    g.arc(xs(k), ys(v), 3, 0, 2 * Math.PI);
+    g.arc(xs(k), ys(v), 4, 0, 2 * Math.PI);
+    g.fillStyle = color("--s2");
+    g.strokeStyle = color("--panel");
+    g.lineWidth = 2;
     g.fill();
+    g.stroke();
   }
 }
 
-window.onresize = draw;
+window.addEventListener("resize", () => {
+  draw();
+  if (shown) drawBar(shown);
+});
 
-Promise.all(
-  ["tiny/tiny.frugl", "tiny/rhymes.txt", "tiny/rhymes_val.txt"].map((f) =>
-    fetch(f).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f}: ${r.status}`)))),
-  ),
-)
+const fetchText = (f) =>
+  fetch(f).then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${f}: ${r.status}`))));
+
+Promise.all(["tiny/tiny.frugl", "tiny/rhymes.txt", "tiny/rhymes_val.txt"].map(fetchText))
   .then(([src, data, v]) => {
     $("src").value = src;
     $("data").value = data;
     $("val").value = v;
     loaded();
+    if (model === "tiny") selectModel("tiny");
   })
   .catch((e) => {
     $("error").textContent = "cannot load the example: " + e.message;
     status("Could not load the demo.");
   });
+
+fetchText("gpt2/gpt2.frugl")
+  .then((src) => {
+    gpt2Src = src;
+    $("gpt2-src").textContent = src;
+    if (plansReady) selectModel(model);
+  })
+  .catch((e) => {
+    $("verdict").textContent = "Cannot load the GPT-2 program: " + e.message;
+  });
+
+$("model-note").textContent = MODELS[model].note;
 draw();

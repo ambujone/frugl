@@ -2,13 +2,17 @@
 //!
 //! [`Web`] compiles a `.frugl` program, trains it in f32 one step at a time
 //! and generates text, with the data given as text instead of files.
-//! [`plan`] plans the memory of its training step. The
+//! [`Plans`] plans the memory of a training step for any budget. The
 //! functions in [`abi`] export it to JavaScript through a C ABI, so the
 //! page needs no glue code beyond plain `WebAssembly.instantiate`.
 
 pub mod abi;
 
+use frugl_ir::DType;
+use frugl_plan::{Allow, Fit, FitError, Planner};
+use frugl_sched::Target;
 use frugl_train::{Log, Sampling, Session, Trainer};
+use std::borrow::Cow;
 
 /// A program in training.
 pub struct Web {
@@ -17,37 +21,188 @@ pub struct Web {
     pub steps: Option<u64>,
 }
 
-/// Plans the memory of the training step of `src`, as `frugl plan` does
-/// for the C backend, and returns the report. `budget` is read as
-/// `--budget` is, and an empty one means the program's own budget. `texts`
-/// holds the data as for [`Web::new`]. When no plan fits the budget, the
-/// result is the report that says why.
-pub fn plan(src: &str, texts: &[&str], budget: &str) -> Result<String, String> {
-    let m =
-        frugl_front::compile(src).map_err(|e| frugl_front::render_all(&e, "program.frugl", src))?;
-    let mut trainer = Trainer::from_texts(&m, texts)?;
-    let train = m.train.as_ref().ok_or("the program has no train block")?;
-    let budget = match budget.trim() {
-        "" => train.budget,
-        b => frugl_front::parse_budget(b).map_err(|e| format!("bad budget `{b}`: {e}"))?,
+/// The training step of a program, planned for any budget. The planner
+/// keeps the size of each plan it makes, so planning the same step again
+/// with another budget makes only the plans it has not seen and the one it
+/// returns.
+pub struct Plans {
+    planner: Planner<'static>,
+    /// The program's own `budget` and `allow` lines.
+    budget: Option<u64>,
+    allow: Allow,
+    /// Notes on `allow` items the planner ignores.
+    notes: Vec<String>,
+    optimizer: String,
+}
+
+/// Lower-precision storage the page adds to the program's `allow` line:
+/// bf16 activations and int8 optimizer state.
+pub const ADD_BF16: u32 = 1;
+pub const ADD_INT8: u32 = 2;
+
+impl Plans {
+    /// Compiles `src` and builds its training step, as `frugl plan` does.
+    /// Planning needs no data, so the data files are not read.
+    pub fn new(src: &str) -> Result<Plans, String> {
+        let m = frugl_front::compile(src)
+            .map_err(|e| frugl_front::render_all(&e, "program.frugl", src))?;
+        let train = m.train.as_ref().ok_or("the program has no train block")?;
+        let opt = m
+            .step
+            .as_ref()
+            .ok_or("the train block selects no optimizer")?;
+        let step =
+            frugl_train::build_step(&m.graph, "loss", opt, &frugl_train::step_options(train))
+                .map_err(|e| format!("cannot build the training step: {e}"))?;
+        let (allow, notes) = Allow::of(&train.allow);
+        Ok(Plans {
+            planner: Planner::new(Cow::Owned(step.graph), Target::Cpu),
+            budget: train.budget,
+            allow,
+            notes,
+            optimizer: opt.optimizer.clone(),
+        })
+    }
+
+    /// The program's `allow` line with what `add` adds.
+    fn allow(&self, add: u32) -> Allow {
+        let bf16 = (add & ADD_BF16 != 0).then_some(DType::BF16);
+        let int8 = (add & ADD_INT8 != 0).then_some(DType::I8);
+        Allow {
+            activations: self.allow.activations.or(bf16),
+            optimizer: self.allow.optimizer.or(int8),
+        }
+    }
+
+    /// Plans the step within `budget`, read as `--budget` is, or within
+    /// the program's own budget if it is empty, with the program's `allow`
+    /// line and what `add` adds. Returns the plan as a JSON object: the
+    /// sizes and costs of the plan that fits, or of the smallest plan and
+    /// what each missing `allow` item would give, and the report that
+    /// `frugl plan` prints.
+    pub fn plan(&mut self, budget: &str, add: u32) -> Result<String, String> {
+        let budget = match budget.trim() {
+            "" => self.budget,
+            b => frugl_front::parse_budget(b).map_err(|e| format!("bad budget `{b}`: {e}"))?,
+        };
+        // The module addresses 4 GiB, and sizes are counted in its `usize`.
+        if budget.is_some_and(|b| usize::try_from(b).is_err()) {
+            return Err("this page plans budgets below 4 GiB".into());
+        }
+        let mut report = format!("training step with {}\n", self.optimizer);
+        for note in &self.notes {
+            report.push_str(note);
+            report.push('\n');
+        }
+        let allow = self.allow(add);
+        let layers = self
+            .planner
+            .graph()
+            .nodes
+            .iter()
+            .filter_map(|n| n.origin.layer)
+            .max()
+            .map_or(0, |l| l + 1);
+        let mut j = format!(
+            r#"{{"budget":{},"layers":{layers},"allow":{},"#,
+            budget.map_or("null".into(), |b| b.to_string()),
+            string(&if allow == Allow::default() {
+                String::new()
+            } else {
+                allow.line()
+            }),
+        );
+        match self.planner.fit(budget, allow) {
+            Ok(fit) => {
+                report.push_str(&fit.plan_text(budget));
+                j.push_str(&format!(
+                    r#""fits":true,"plan":{},"more":[],"#,
+                    fit_json(&fit)
+                ));
+            }
+            Err(e) => {
+                report.push_str(&format!("error: {e}\n"));
+                let FitError::TooBig { best, more, .. } = &e else {
+                    return Err(report);
+                };
+                let more: Vec<String> = more
+                    .iter()
+                    .filter_map(|(add, r)| {
+                        let (fits, f) = match r {
+                            Ok(f) => (true, f),
+                            Err(FitError::TooBig { best, .. }) => (false, &**best),
+                            Err(_) => return None,
+                        };
+                        Some(format!(
+                            r#"{{"allow":{},"fits":{fits},"total":{},"recompute":{}}}"#,
+                            string(&add.line()),
+                            f.total_bytes(),
+                            string(&f.recompute.to_string())
+                        ))
+                    })
+                    .collect();
+                j.push_str(&format!(
+                    r#""fits":false,"plan":{},"more":[{}],"#,
+                    fit_json(best),
+                    more.join(",")
+                ));
+            }
+        }
+        j.push_str(&format!(r#""report":{}}}"#, string(&report)));
+        Ok(j)
+    }
+
+    /// Makes one plan that a later [`Plans::plan`] may need, so that it is
+    /// faster. Returns `false` when there is none left to make.
+    pub fn warm(&mut self) -> Result<bool, String> {
+        let all = self.allow(ADD_BF16 | ADD_INT8);
+        self.planner.warm(all).map_err(|e| e.to_string())
+    }
+}
+
+/// The sizes and costs of a plan as a JSON object.
+fn fit_json(f: &Fit) -> String {
+    let r = f.report();
+    let groups = |gs: &[Option<u16>]| {
+        let v: Vec<String> = gs
+            .iter()
+            .map(|g| g.map_or("null".into(), |l| l.to_string()))
+            .collect();
+        format!("[{}]", v.join(","))
     };
-    // The module addresses 4 GiB, and sizes are counted in its `usize`.
-    if budget.is_some_and(|b| usize::try_from(b).is_err()) {
-        return Err("this page plans budgets below 4 GiB".into());
+    format!(
+        r#"{{"total":{},"persistent":{},"params":{},"states":{},"transient":{},"base_bytes":{},"flops":{},"base_flops":{},"recomputed":{},"recompute":{},"cheap":{},"all":{},"lowered":{},"int8_states":{}}}"#,
+        f.total_bytes(),
+        r.persistent_bytes(),
+        r.params_bytes,
+        r.states_bytes,
+        r.transient_bytes(),
+        f.base_bytes,
+        f.flops,
+        f.base_flops,
+        f.recomputed,
+        string(&f.recompute.to_string()),
+        groups(&f.recompute.cheap),
+        groups(&f.recompute.all),
+        f.lowered.as_ref().map_or(0, |l| l.values),
+        f.quantized.as_ref().map_or(0, |q| q.states.len()),
+    )
+}
+
+/// `s` as a JSON string.
+fn string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
     }
-    let mut s = String::new();
-    if let Some(step) = &m.step {
-        s.push_str(&format!("training step with {}\n", step.optimizer));
-    }
-    for note in frugl_plan::Allow::of(&train.allow).1 {
-        s.push_str(&note);
-        s.push('\n');
-    }
-    match trainer.fit(budget) {
-        Ok(fit) => s.push_str(&fit.plan_text(budget)),
-        Err(e) => s.push_str(&e),
-    }
-    Ok(s)
+    out.push('"');
+    out
 }
 
 impl Web {

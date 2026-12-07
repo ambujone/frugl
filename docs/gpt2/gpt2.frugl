@@ -1,0 +1,80 @@
+// GPT-2 124M + AdamW. Parameter declaration order = llm.c checkpoint layout.
+const V = 50257;  const Vp = 50304;  const maxT = 1024;
+const C = 768;    const L = 12;      const NH = 12;    const HS = C / NH;   // must divide exactly
+const B = 4;      const T = 64;
+
+model GPT2 {
+  param wte:    f32[Vp, C]      = normal(0.02);
+  param wpe:    f32[maxT, C]    = normal(0.02);
+  param ln1_w:  f32[L, C]       = ones;
+  param ln1_b:  f32[L, C]       = zeros;
+  param qkv_w:  f32[L, 3*C, C]  = normal(0.02);
+  param qkv_b:  f32[L, 3*C]     = zeros;
+  param attn_w: f32[L, C, C]    = normal(0.02 / sqrt(2*L));
+  param attn_b: f32[L, C]       = zeros;
+  param ln2_w:  f32[L, C]       = ones;
+  param ln2_b:  f32[L, C]       = zeros;
+  param fc_w:   f32[L, 4*C, C]  = normal(0.02);
+  param fc_b:   f32[L, 4*C]     = zeros;
+  param proj_w: f32[L, C, 4*C]  = normal(0.02 / sqrt(2*L));
+  param proj_b: f32[L, C]       = zeros;
+  param lnf_w:  f32[C]          = ones;
+  param lnf_b:  f32[C]          = zeros;
+}
+
+fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
+  return x @ w.T + b;                                  // .T swaps the last two axes
+}
+
+fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
+  let mu  = mean(x, -1, keep);
+  let xc  = x - mu;
+  let var = mean(xc * xc, -1, keep);
+  return xc * rsqrt(var + 1e-5) * w + b;
+}
+
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));
+}
+
+fn attention(qkv: f32[B, T, 3*C]) -> f32[B, T, C] {
+  let q = qkv[:, :, 0:C    ].reshape(B, T, NH, HS).permute(0, 2, 1, 3);   // [B,NH,T,HS]
+  let k = qkv[:, :, C:2*C  ].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+  let v = qkv[:, :, 2*C:3*C].reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);           // [B,NH,T,T]
+  return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+}
+
+fn forward(m: GPT2, idx: i32[B, T]) -> f32[B, T, Vp] {
+  var x = m.wte[idx] + m.wpe[0:T];                     // gather + broadcast
+  for l in 0..L {                                      // static: unrolled, nodes tagged layer=l
+    let h = layernorm(x, m.ln1_w[l], m.ln1_b[l]);
+    x = x + linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l])), m.attn_w[l], m.attn_b[l]);
+    let h = layernorm(x, m.ln2_w[l], m.ln2_b[l]);
+    x = x + linear(gelu(linear(h, m.fc_w[l], m.fc_b[l])), m.proj_w[l], m.proj_b[l]);
+  }
+  return layernorm(x, m.lnf_w, m.lnf_b) @ m.wte.T;     // tied LM head
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;                                     // one per param, same shape
+  state v = zeros;                                     // storage dtype: planner's choice if allowed
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train gpt2_tinystories {
+  model     GPT2 from "gpt2_124M.bin";                 // llm.c checkpoint format
+  data      train = tokens("TinyStories_train.bin", B, T),
+            val   = tokens("TinyStories_val.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 1e-4);                          // lr and t are runtime scalars
+  steps     40;
+  eval      every 10 on val batches 5;
+  budget    none;
+}
