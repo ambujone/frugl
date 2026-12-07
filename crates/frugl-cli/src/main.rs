@@ -116,13 +116,15 @@ options for train:
   --sample N                   generate N tokens at the end, characters
                                for text (default: 100, or 0 for token
                                files without --tokenizer). With a
-                               tokenizer, a sample stops at the
-                               end-of-text token
+                               tokenizer, a sample stops at a token
+                               that ends a document, such as
+                               end-of-text
   --sample-every-eval          also generate them at every evaluation
   --prompt TEXT                the text to continue (default: the first
                                character of the training text, or for
                                token files nothing: sampling starts after
-                               the end-of-text token)
+                               the token that starts a document, such
+                               as end-of-text)
   --tokenizer FILE             llm.c's gpt2_tokenizer.bin or a Hugging Face
                                tokenizer.json with a byte-level BPE model,
                                which turns the tokens of token files into
@@ -134,8 +136,9 @@ options for sample:
                                checkpoint, an llm.c GPT-2 model file or a
                                safetensors file
   --tokens N                   number of tokens (default: 200). With a
-                               tokenizer, a sample stops at the
-                               end-of-text token
+                               tokenizer, a sample stops at a token
+                               that ends a document, such as
+                               end-of-text
   --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
   --seed N                     seed for the draws (default: 0)
@@ -150,8 +153,9 @@ options for encode:
                                tokenizer.json with a byte-level BPE model,
                                or llm.c's gpt2_tokenizer.bin
   -o FILE                      the token file to write (required): the
-                               end-of-text token, then the tokens of the
-                               text
+                               token that starts a document
+                               (end-of-text, or begin-of-text for Llama
+                               3), then the tokens of the text
 options for new:
   -o FILE                      the program to write (required)
   --batch B                    rows in a batch, the program's B (default: 4)
@@ -1306,7 +1310,7 @@ fn encode(path: &str, args: &[String]) -> Result<(), String> {
     let out = out.ok_or("encode needs -o FILE")?;
     let text = std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e))?;
     let tk = frugl_train::Tokenizer::read(Path::new(tokenizer))?;
-    let mut tokens = vec![tk.eot];
+    let mut tokens = vec![tk.start];
     tokens.extend(tk.encoder().encode(&text).map_err(|c| {
         format!("{path}: the text has {c:?}, which the tokenizer has no token for")
     })?);
