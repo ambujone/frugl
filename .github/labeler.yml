@@ -1,0 +1,83 @@
+# Labels for pull requests by the files they change. Keep this in step with
+# the crate table in CONTRIBUTING.md.
+
+front:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-front/**
+
+ir:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-ir/**
+
+autodiff:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-autodiff/**
+
+interp:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-interp/**
+
+sched:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-sched/**
+
+plan:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-plan/**
+
+codegen-c:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-codegen-c/**
+
+metal:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-codegen-gpu/**
+
+cuda:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-codegen-cuda/**
+
+train:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-train/**
+
+cli:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-cli/**
+
+web:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-web/**
+      - docs/*.html
+      - docs/*.js
+      - docs/*.wasm
+
+examples:
+  - changed-files:
+    - any-glob-to-any-file:
+      - examples/**
+      - docs/tiny/**
+      - docs/gpt2/**
+      - docs/models/**
+
+documentation:
+  - changed-files:
+    - any-glob-to-any-file:
+      - '**/*.md'
+
+ci:
+  - changed-files:
+    - any-glob-to-any-file:
+      - .github/**

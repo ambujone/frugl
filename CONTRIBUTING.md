@@ -19,6 +19,9 @@ explains what makes a change easy to review and merge.
   self-contained. Leave a comment on the issue before you start, so two
   people don't do the same work.
 
+Questions go in [Discussions](https://github.com/ambujone/frugl/discussions),
+so issues stay for bugs and planned work.
+
 For anything bigger, such as a new op, a language change, a new backend or
 a change to the planner, open an issue first and describe what you want to
 do. That way we can agree on the design before you write the code.
@@ -113,9 +116,17 @@ feat(front): accept SI units in memory budgets
 docs: describe mapped token files and the driver's notes
 ```
 
-Common types are `fix`, `feat`, `perf`, `docs`, `test` and `chore`. Pull
-requests are squash-merged, so the title of the pull request becomes the
-commit on `main`. Write it in the same style.
+Common types are `fix`, `feat`, `perf`, `docs`, `test` and `chore`. After
+the subject line, the body says why the change is needed and how it was
+tested. Pull requests are usually squash-merged, so the title becomes
+the commit on `main`. Write it in the same style.
+
+## Changelog
+
+If your change is something users will notice, such as a new feature, a
+fixed bug or a change in output, add a line under Unreleased in
+[CHANGELOG.md](CHANGELOG.md). Say what changed for the user in one or two
+sentences. Releases take their notes from that section.
 
 ## AI tools
 
@@ -129,6 +140,15 @@ I try to reply to issues and pull requests within a few days. If a pull
 request has had no reply for a week, a comment on it is welcome. When a
 review asks for changes, push new commits to the same branch instead of
 opening a new pull request.
+
+Every change goes through a pull request and CI, including the
+maintainer's. A pull request is merged only when CI has passed on its last
+commit. A bot labels each pull request by the crates it touches, so the
+labels show which parts of frugl it changes.
+
+If a change on `main` breaks the build or the tests, it is reverted first
+and relanded later with a fix. A revert is not a judgment of the change.
+It keeps `main` working for everyone while the fix is found.
 
 ## License
 

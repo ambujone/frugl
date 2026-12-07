@@ -1,0 +1,44 @@
+name: new pull requests
+
+# pull_request_target runs with write access to the repository. This is safe
+# because no job checks out or runs code from the pull request.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  greet:
+    # Only the first pull request of someone new to frugl. Checking for
+    # FIRST_TIME_CONTRIBUTOR is not enough: it is FIRST_TIMER for someone new
+    # to GitHub, so rule out the associations that mean they are not new.
+    if: >-
+      github.event.action == 'opened' &&
+      github.event.pull_request.author_association != 'OWNER' &&
+      github.event.pull_request.author_association != 'MEMBER' &&
+      github.event.pull_request.author_association != 'COLLABORATOR' &&
+      github.event.pull_request.author_association != 'CONTRIBUTOR'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Welcome the author
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr comment "$PR" --body "Thanks for your first pull request to frugl!
+
+          GitHub asks the maintainer to approve CI for a first pull request, so the tests may take a while to start. A review usually comes within a few days. If there is no reply after a week, a comment here is welcome.
+
+          When the review asks for changes, push new commits to this branch. [CONTRIBUTING.md](https://github.com/ambujone/frugl/blob/main/CONTRIBUTING.md) says what a pull request needs, including the checks CI runs."
+
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/labeler@v5
