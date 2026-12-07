@@ -14,7 +14,7 @@ GPT, with nothing to install. frugl also loads the real
 [Llama 3.2 1B](docs/guide.md#llama-32-1b-from-hugging-face) weights from
 Hugging Face. Their logits are within 1.4e-4 and 1.1e-4 of transformers'.
 
-<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 weights, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
+<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
 *The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
 
@@ -150,7 +150,7 @@ shasum -a 256 -c --ignore-missing SHA256SUMS
 tar -xzf frugl-macos-arm64.tar.gz && cd frugl-macos-arm64
 ```
 
-On Linux x86_64:
+On Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later):
 
 ```
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
@@ -215,7 +215,9 @@ checkpoints and the data formats.
 
 - Pre-alpha, with one author.
 - Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
-  SmolLM2-135M and Qwen2.5-0.5B) and next-token data only.
+  SmolLM2-135M, Qwen2.5-0.5B and Llama 3.2 1B) and next-token data only.
+- Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
+  come, do not load yet.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2,

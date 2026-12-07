@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Docs: the web page no longer says Qwen2.5-3B and 7B can be trained, since their weights come in several files. The README names the glibc the Linux binary needs.
+
 ## 0.3.0 (2026-12-07)
 
 frugl now loads and fine-tunes Llama 3.2 1B from Hugging Face.
