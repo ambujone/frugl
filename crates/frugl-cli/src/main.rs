@@ -1079,9 +1079,10 @@ enum Engine<'a> {
     Native(&'a Common<'a>),
 }
 
-/// Trains and prints the losses, the time and a sample of `s.tokens`
-/// tokens, then writes the checkpoint of the trained model to `save` if
-/// it is given.
+/// Trains and prints the losses, writes the checkpoint of the trained
+/// model to `save` if it is given, then prints the time and a sample of
+/// `s.tokens` tokens. The checkpoint comes first so that a failed sample
+/// does not lose the run.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
@@ -1179,28 +1180,28 @@ fn train_with(
             // twice and int8 state is never all held as f32.
             let mut run = t.train_c(c, o, log)?;
             let wall = wall.elapsed();
-            let text = sample.then(|| run.sample(s)).transpose()?;
             if let Some(path) = save {
                 run.save(path, last)?;
             }
+            let text = sample.then(|| run.sample(s)).transpose()?;
             (run.times, wall, text)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
             let wall = wall.elapsed();
-            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
             if let Some(path) = save {
-                t.checkpoint(run.env, last)?.write(path)?;
+                t.checkpoint(run.env.clone(), last)?.write(path)?;
             }
+            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
             (run.times, wall, text)
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
             let wall = wall.elapsed();
-            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
             if let Some(path) = save {
-                t.checkpoint(run.env, last)?.write(path)?;
+                t.checkpoint(run.env.clone(), last)?.write(path)?;
             }
+            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
             (run.times, wall, text)
         }
     };

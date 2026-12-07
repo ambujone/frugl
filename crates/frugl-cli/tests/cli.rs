@@ -489,6 +489,51 @@ fn train_runs_the_c_step_by_default() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// `frugl train` writes its checkpoint before it samples, so a run that
+/// stops while sampling keeps the trained model.
+#[test]
+fn train_saves_before_it_samples() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let dir = std::env::temp_dir().join(format!("frugl-cli-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ck = dir.join("tiny.ck");
+    // Sampling this many tokens takes much longer than the test waits.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", tiny, "--steps", "2", "--sample", "100000000"])
+        .arg("--save")
+        .arg(&ck)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let running = |c: &mut std::process::Child| c.try_wait().unwrap().is_none();
+    while !ck.exists() && running(&mut child) && start.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sampling = running(&mut child);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(ck.exists(), "no checkpoint");
+    assert!(sampling, "the checkpoint was written after sampling");
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", tiny, "--steps", "1", "--sample", "0", "--load"])
+        .arg(&ck)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("resuming after step 2\n"), "{stdout}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The driver of `--emit-main` runs one batch for each step, so `build`
 /// rejects it for a program that accumulates gradients, and builds the
 /// step without it.

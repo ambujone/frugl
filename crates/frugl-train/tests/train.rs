@@ -260,8 +260,9 @@ fn c_and_interpreter_samples_match_with_the_portable_gemm() {
 }
 
 /// A run of the compiled step samples where its params are, without a
-/// copy of them. That gives the same text as sampling a copy. It leaves
-/// the params and optimizer state as they were.
+/// copy of them. That gives the same text as sampling a copy, also after
+/// a save, as `frugl train` saves first. Sampling leaves the params and
+/// optimizer state as they were.
 #[test]
 fn compiled_runs_sample_in_place() {
     if !have_cc() {
@@ -282,13 +283,16 @@ fn compiled_runs_sample_in_place() {
         seed: 5,
         ..greedy(40)
     };
+    let (a, b) = (temp_file("in-place"), temp_file("copied"));
+    run.save(&a, 30).unwrap();
+    let before = std::fs::read(&a).unwrap();
     for s in [greedy(40), warm] {
         assert_eq!(run.sample(&s).unwrap(), t.sample_c(&c, &env, &s).unwrap());
     }
-    let (a, b) = (temp_file("in-place"), temp_file("copied"));
     run.save(&a, 30).unwrap();
     t.checkpoint(env, 30).unwrap().write(&b).unwrap();
-    let same = std::fs::read(&a).unwrap() == std::fs::read(&b).unwrap();
+    let after = std::fs::read(&a).unwrap();
+    let same = before == after && after == std::fs::read(&b).unwrap();
     std::fs::remove_file(&a).unwrap();
     std::fs::remove_file(&b).unwrap();
     assert!(same, "sampling changed the params or the optimizer state");
