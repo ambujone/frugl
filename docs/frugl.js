@@ -444,6 +444,9 @@ const HF = [
   ["Qwen2.5-1.5B", "Qwen/Qwen2.5-1.5B"],
   ["Qwen2.5-3B", "Qwen/Qwen2.5-3B"],
   ["Qwen2.5-7B", "Qwen/Qwen2.5-7B"],
+  ["Llama-3.2-1B", "unsloth/Llama-3.2-1B"],
+  ["Llama-3.2-3B", "unsloth/Llama-3.2-3B"],
+  ["Llama-3.1-8B", "unsloth/Meta-Llama-3.1-8B"],
   ["Mistral-7B-v0.3", "mistralai/Mistral-7B-v0.3"],
 ];
 const GIB = 2 ** 30;
