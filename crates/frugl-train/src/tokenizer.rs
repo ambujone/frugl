@@ -4,6 +4,7 @@
 //! into token ids.
 
 use crate::json::Json;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -30,13 +31,28 @@ struct Bpe {
     merges: HashMap<(u32, u32), (u32, u32)>,
     /// The token of each single byte, for the bytes that have one.
     bytes: Vec<Option<u32>>,
-    /// Whether every number character is a word of its own, as the
-    /// `Digits` pre-tokenizer with `individual_digits` makes it.
-    digits: bool,
+    /// Whether the text is put in Unicode normalization form C first.
+    nfc: bool,
+    /// How the text is split into words.
+    split: Split,
     /// The added tokens, such as `<|endoftext|>`, as text and id. Their
     /// text in a string becomes the token.
     added: Vec<(String, u32)>,
 }
+
+/// The pattern that splits text into words.
+#[derive(Copy, Clone, PartialEq, Debug)]
+enum Split {
+    /// GPT-2's pattern. With `digits` every number character is a word of
+    /// its own first, as the `Digits` pre-tokenizer with
+    /// `individual_digits` makes it.
+    Gpt2 { digits: bool },
+    /// Qwen2's pattern, which `qwen2_word_len` describes.
+    Qwen2,
+}
+
+/// The pattern of the `Split` pre-tokenizer in Qwen2's `tokenizer.json`.
+const QWEN2_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 impl Tokenizer {
     /// Reads llm.c's `gpt2_tokenizer.bin` or a Hugging Face
@@ -99,10 +115,12 @@ impl Tokenizer {
     }
 
     /// Parses a Hugging Face `tokenizer.json` with a byte-level BPE model,
-    /// the kind GPT-2 and SmolLM2 have: no normalizer, a `ByteLevel`
-    /// pre-tokenizer that splits words by GPT-2's pattern, maybe after a
-    /// `Digits` pre-tokenizer that makes every digit a word, and a `BPE`
-    /// model with its vocabulary and merges. Anything else is an error.
+    /// the kind GPT-2, SmolLM2 and Qwen2 have: no normalizer or `NFC`, a
+    /// pre-tokenizer and a `BPE` model with its vocabulary and merges. The
+    /// pre-tokenizer is `ByteLevel` that splits words by GPT-2's pattern,
+    /// maybe after a `Digits` pre-tokenizer that makes every digit a word,
+    /// or Qwen2's `Split` before a `ByteLevel` that does not split.
+    /// Anything else is an error.
     ///
     /// A token of the vocabulary is written with one character for each
     /// byte: the byte's own character if it prints, or else a character
@@ -111,7 +129,9 @@ impl Tokenizer {
     /// put tokens around a text, is not applied.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
         let unsupported = |what: &str| {
-            format!("{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's")
+            format!(
+                "{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's or Qwen2's"
+            )
         };
         let root = Json::parse(text)?;
         let kind = |v: &Json| v.get("type").and_then(Json::as_str).map(str::to_string);
@@ -120,9 +140,15 @@ impl Tokenizer {
             None => true,
             Some(_) => false,
         };
-        if root.get("normalizer").is_some() {
-            return Err(unsupported("the tokenizer has a normalizer"));
-        }
+        let nfc = match root.get("normalizer") {
+            None => false,
+            Some(n) if kind(n).as_deref() == Some("NFC") => true,
+            Some(_) => {
+                return Err(unsupported(
+                    "the tokenizer has a normalizer other than `NFC`",
+                ));
+            }
+        };
         let pre = root.get("pre_tokenizer");
         let steps: Vec<&Json> = match pre {
             Some(p) if kind(p).as_deref() == Some("Sequence") => match p.get("pretokenizers") {
@@ -132,22 +158,36 @@ impl Tokenizer {
             Some(p) => vec![p],
             None => Vec::new(),
         };
-        let byte_level = |p: &Json| {
+        let byte_level = |p: &Json, regex: bool| {
             kind(p).as_deref() == Some("ByteLevel")
                 && is(p, "add_prefix_space", false)
-                && is(p, "use_regex", true)
+                && match regex {
+                    true => is(p, "use_regex", true),
+                    false => p.get("use_regex") == Some(&Json::Bool(false)),
+                }
         };
         let digit = |p: &Json| {
             kind(p).as_deref() == Some("Digits")
                 && p.get("individual_digits") == Some(&Json::Bool(true))
         };
-        let digits = match steps[..] {
-            [p] if byte_level(p) => false,
-            [d, p] if digit(d) && byte_level(p) => true,
+        let qwen2 = |p: &Json| {
+            kind(p).as_deref() == Some("Split")
+                && p.get("pattern")
+                    .and_then(|r| r.get("Regex"))
+                    .and_then(Json::as_str)
+                    == Some(QWEN2_PATTERN)
+                && p.get("behavior").and_then(Json::as_str) == Some("Isolated")
+                && is(p, "invert", false)
+        };
+        let split = match steps[..] {
+            [p] if byte_level(p, true) => Split::Gpt2 { digits: false },
+            [d, p] if digit(d) && byte_level(p, true) => Split::Gpt2 { digits: true },
+            [q, p] if qwen2(q) && byte_level(p, false) => Split::Qwen2,
             _ => {
                 return Err(unsupported(
                     "the pre-tokenizer is not `ByteLevel` without a prefix space, \
-                     alone or after `Digits` with `individual_digits`",
+                     alone or after `Digits` with `individual_digits`, \
+                     or Qwen2's `Split` before `ByteLevel`",
                 ));
             }
         };
@@ -276,7 +316,8 @@ impl Tokenizer {
             bpe: Some(Bpe {
                 merges,
                 bytes,
-                digits,
+                nfc,
+                split,
                 added,
             }),
         })
@@ -364,7 +405,7 @@ impl Encoder<'_> {
     /// For a `tokenizer.json` the tokens are the ones Hugging Face's
     /// tokenizer gives without its post-processor. The text of an added
     /// token, such as `<|endoftext|>`, becomes that token. The text
-    /// between added tokens is split into words on its own.
+    /// between added tokens is normalized and split into words on its own.
     ///
     /// Fails with the first character that has a byte without a token.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, char> {
@@ -394,8 +435,22 @@ impl Encoder<'_> {
 
     /// Appends the tokens of `text`, in which no added token is looked for.
     fn encode_plain(&self, text: &str, out: &mut Vec<u32>) -> Result<(), char> {
-        let digits = self.tokens.bpe.as_ref().is_some_and(|b| b.digits);
-        let mut rest = text;
+        let bpe = self.tokens.bpe.as_ref();
+        let text = match bpe {
+            Some(b) if b.nfc => crate::nfc::nfc(text),
+            _ => Cow::Borrowed(text),
+        };
+        let split = bpe.map_or(Split::Gpt2 { digits: false }, |b| b.split);
+        let mut rest = &*text;
+        if split == Split::Qwen2 {
+            while !rest.is_empty() {
+                let (word, r) = rest.split_at(qwen2_word_len(rest));
+                rest = r;
+                self.encode_word(word, out)?;
+            }
+            return Ok(());
+        }
+        let digits = split == Split::Gpt2 { digits: true };
         while !rest.is_empty() {
             // With `digits`, a number character is a piece of its own and
             // the words of a piece end where the piece ends.
@@ -501,6 +556,70 @@ fn word_len(s: &str) -> usize {
     } else {
         end
     }
+}
+
+/// The length in bytes of the first word of `s`, which is not empty, as
+/// the pattern of Qwen2's `tokenizer.json` splits it:
+///
+/// ```text
+/// (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
+/// ```
+///
+/// A word is a contraction ending in either case, a run of letters with
+/// at most one character before it that is no letter, number or line
+/// break, a single number, a run of other characters with at most one
+/// space before it and the line breaks after it, or whitespace. Whitespace
+/// up to its last line break is a word. Other whitespace leaves its last
+/// character to the next word, unless the text ends there.
+fn qwen2_word_len(s: &str) -> usize {
+    if let Some(n) = contraction(s) {
+        return n;
+    }
+    let run = |from: usize, class: Class| {
+        let end = s[from..].find(|c| Class::of(c) != class);
+        end.map_or(s.len(), |end| from + end)
+    };
+    let mut chars = s.chars();
+    let first = chars.next().unwrap();
+    let second = chars.next().map(Class::of);
+    let line_break = |c: char| c == '\r' || c == '\n';
+    // Other characters from `from` on and the line breaks after them.
+    let others = |from: usize| {
+        let end = run(from, Class::Other);
+        end + s[end..].find(|c| !line_break(c)).unwrap_or(s.len() - end)
+    };
+    match Class::of(first) {
+        Class::Letter => run(0, Class::Letter),
+        Class::Number => first.len_utf8(),
+        _ if !line_break(first) && second == Some(Class::Letter) => {
+            run(first.len_utf8(), Class::Letter)
+        }
+        Class::Other => others(0),
+        Class::Space if first == ' ' && second == Some(Class::Other) => others(1),
+        Class::Space => {
+            let end = run(0, Class::Space);
+            if let Some(i) = s[..end].rfind(line_break) {
+                return i + 1;
+            }
+            let last = s[..end].chars().next_back().unwrap().len_utf8();
+            if end < s.len() && last < end {
+                end - last
+            } else {
+                end
+            }
+        }
+    }
+}
+
+/// The length of the contraction ending that starts `s`, if any. Each
+/// letter matches in either case. The long s U+017F, which Unicode folds
+/// to `s`, does not match: tokenizers' regex engine does not fold it here.
+fn contraction(s: &str) -> Option<usize> {
+    let rest = s.strip_prefix('\'')?.as_bytes();
+    ["s", "t", "re", "ve", "m", "ll", "d"]
+        .iter()
+        .find(|e| rest.len() >= e.len() && rest[..e.len()].eq_ignore_ascii_case(e.as_bytes()))
+        .map(|e| 1 + e.len())
 }
 
 /// The character classes of GPT-2's pattern.
@@ -682,6 +801,56 @@ mod tests {
     }
 
     #[test]
+    fn splits_words_as_qwen2s_pattern_does() {
+        // The words that tokenizers 0.23 gives with Qwen2's pattern.
+        let cases: &[(&str, &[&str])] = &[
+            ("Hello, world!", &["Hello", ",", " world", "!"]),
+            (
+                "don't WE'LL I'M it'S",
+                &["don", "'t", " WE", "'LL", " I", "'M", " it", "'S"],
+            ),
+            (
+                "'send x'Re '\u{17f} '\u{17f}t",
+                &["'s", "end", " x", "'Re", " '", "\u{17f}", " '", "\u{17f}t"],
+            ),
+            // Every number is a word of its own.
+            ("abc123 4.5", &["abc", "1", "2", "3", " ", "4", ".", "5"]),
+            ("a  b", &["a", " ", " b"]),
+            ("a   \nb", &["a", "   \n", "b"]),
+            ("a\n\n b \t", &["a", "\n\n", " b", " \t"]),
+            ("a \n", &["a", " \n"]),
+            (" ?! x", &[" ?!", " x"]),
+            ("  ", &["  "]),
+            // Any one character but a letter, number or line break may
+            // start a run of letters.
+            (" \tfoo", &[" ", "\tfoo"]),
+            (
+                "\tfoo (bar) [baz",
+                &["\tfoo", " (", "bar", ")", " [", "baz"],
+            ),
+            ("...hello", &["...", "hello"]),
+            ("a\u{a0}b \u{a0}c", &["a", "\u{a0}b", " ", "\u{a0}c"]),
+            ("a\u{2028}b", &["a", "\u{2028}b"]),
+            // Line breaks join the other characters or whitespace before
+            // them.
+            ("end!\n\n\nnext", &["end", "!\n\n\n", "next"]),
+            ("  \n  x", &["  \n", " ", " x"]),
+            ("x\r\n\r\ny", &["x", "\r\n\r\n", "y"]),
+            ("x\u{2167}\u{bd}y", &["x", "\u{2167}", "\u{bd}", "y"]),
+        ];
+        for (text, want) in cases {
+            let mut words = Vec::new();
+            let mut rest = *text;
+            while !rest.is_empty() {
+                let (word, r) = rest.split_at(qwen2_word_len(rest));
+                words.push(word);
+                rest = r;
+            }
+            assert_eq!(words, *want, "{text:?}");
+        }
+    }
+
+    #[test]
     fn the_marks_are_sorted_ranges_of_alphabetic_characters() {
         assert!(ALPHABETIC_MARKS.is_sorted_by(|a, b| a < b));
         for range in ALPHABETIC_MARKS.chunks(2) {
@@ -828,14 +997,53 @@ mod tests {
         assert_eq!(enc.encode("ab 1 a2"), Ok(vec![7, 4, 5, 9, 6]));
     }
 
+    /// Qwen2's tokenizer has an `NFC` normalizer, splits words by its own
+    /// pattern and has more than 65,536 tokens.
+    #[test]
+    fn a_qwen2_tokenizer_json_normalizes_and_splits_by_its_pattern() {
+        let pattern = QWEN2_PATTERN.replace('\\', "\\\\");
+        let pre = format!(
+            r#"{{"type": "Sequence", "pretokenizers": [
+                {{"type": "Split", "pattern": {{"Regex": "{pattern}"}}, "behavior": "Isolated", "invert": false}},
+                {{"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": false}}]}}"#
+        );
+        // The bytes of U+E9 and filler up to the added token 70000.
+        let mut more = String::from(r#""\u00c3": 13, "\u00a9": 14"#);
+        for i in 15..70_000 {
+            more += &format!(r#", "x{i}": {i}"#);
+        }
+        let end = r#"im_end|>", "single_word": false, "lstrip": false, "rstrip": false"#;
+        let text = json(&pre)
+            .replacen(
+                r#""normalizer": null"#,
+                r#""normalizer": {"type": "NFC"}"#,
+                1,
+            )
+            .replacen(r#""\u010a": 12"#, &format!(r#""\u010a": 12, {more}"#), 1)
+            .replacen(
+                r#""added_tokens": ["#,
+                &format!(r#""added_tokens": [{{"id": 70000, "content": "<|{end}}}, "#),
+                1,
+            );
+        let tk = Tokenizer::parse_json(text.as_bytes()).unwrap();
+        assert_eq!((tk.len(), tk.eot), (70_001, 0));
+        let enc = tk.encoder();
+        assert_eq!(enc.encode("12"), Ok(vec![5, 6]));
+        assert_eq!(enc.encode("ab 1\n"), Ok(vec![7, 4, 5, 12]));
+        // e and a combining acute become U+E9, which has tokens.
+        assert_eq!(enc.encode("e\u{301}"), Ok(vec![13, 14]));
+        assert_eq!(enc.encode("ab<|im_end|>ab"), Ok(vec![7, 70_000, 7]));
+        assert_eq!(tk.decode(&[70_000, 13, 14]), "<|im_end|>\u{e9}");
+    }
+
     #[test]
     fn other_tokenizer_json_files_are_rejected() {
         let good = json("bytes");
         let cases = [
             (
                 r#""normalizer": null"#,
-                r#""normalizer": {"type": "NFC"}"#,
-                "the tokenizer has a normalizer",
+                r#""normalizer": {"type": "NFKC"}"#,
+                "the tokenizer has a normalizer other than `NFC`",
             ),
             (
                 r#""add_prefix_space": false"#,

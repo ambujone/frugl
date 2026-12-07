@@ -21,6 +21,7 @@ mod hf;
 mod json;
 mod kv;
 mod native;
+mod nfc;
 pub mod safetensors;
 mod sample;
 mod tokenizer;
