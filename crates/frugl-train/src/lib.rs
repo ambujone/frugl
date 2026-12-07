@@ -32,7 +32,9 @@ pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use hf::{NewOptions, hf_program};
 pub use kv::Kv;
-pub use native::{COptions, Compiled, Device, MapLarge, check_cuda, check_metal, default_cache};
+pub use native::{
+    COptions, Compiled, Device, MapLarge, NativeRun, check_cuda, check_metal, default_cache,
+};
 use sample::Feed;
 pub use sample::Sampling;
 pub use tokenizer::{Encoder, Tokenizer};
