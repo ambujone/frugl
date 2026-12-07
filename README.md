@@ -12,6 +12,13 @@ in the backward pass to fit it, or it rejects the program and says why the
 step does not fit and what would make it fit. The budget covers the step
 itself: the params, the optimizer state and the temporary buffers.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
+  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, frugl 3.13 GiB.">
+</picture>
+
+*GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU.*
+
 Why a language and not a Python library? A frugl program is the whole
 training step with static shapes, so the compiler sees every value before
 anything runs. That is what lets it plan the memory ahead of time and turn
