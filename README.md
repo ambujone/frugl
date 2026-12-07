@@ -138,16 +138,33 @@ are in the planner's docs.
 
 ## Try it in 5 minutes
 
-Take the tarball for macOS arm64 or Linux x86_64 from the
-[releases page](https://github.com/ambujone/frugl/releases). Unpack it and
-go into its folder, which has the binary and the examples. The commands
-below run there. You need a C compiler, since frugl compiles each training
-step with `cc`. The macOS binary is not notarized, so clear the quarantine
-flag first. If `xattr` answers "No such xattr", the flag was not set and
-nothing is wrong:
+Download the latest release, check it and unpack it. On macOS with Apple
+silicon:
 
 ```
-cd frugl-v*/
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+tar -xzf frugl-macos-arm64.tar.gz && cd frugl-macos-arm64
+```
+
+On Linux x86_64:
+
+```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
+```
+
+Run the commands below in that folder, which has the examples. Older
+versions are on the
+[releases page](https://github.com/ambujone/frugl/releases). You need a C
+compiler, since frugl compiles each training step with `cc`. The macOS
+binary is not notarized, so clear the quarantine flag first. If `xattr`
+answers "No such xattr", the flag was not set and nothing is wrong:
+
+```
 xattr -d com.apple.quarantine frugl
 export PATH="$PWD:$PATH"
 ```
