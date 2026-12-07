@@ -159,7 +159,7 @@ pub struct Lowered {
     /// Conversions the step adds, one FLOP per element.
     pub flops: u64,
     /// Planned bytes of the same step with the values in f32.
-    pub f32_bytes: usize,
+    pub f32_bytes: u64,
 }
 
 /// The optimizer state a step stores in int8.
@@ -170,7 +170,7 @@ pub struct Quantized {
     /// other ops.
     pub flops: u64,
     /// Planned bytes of the same step with the state in f32.
-    pub f32_bytes: usize,
+    pub f32_bytes: u64,
 }
 
 /// A training step that fits a budget, or the smallest one found.
@@ -195,7 +195,7 @@ pub struct Fit {
     /// Floating-point operations of the step without recomputation.
     pub base_flops: u64,
     /// Planned bytes of the step without recomputation.
-    pub base_bytes: usize,
+    pub base_bytes: u64,
 }
 
 impl Fit {
@@ -204,7 +204,7 @@ impl Fit {
     }
 
     /// Persistent plus planned transient bytes.
-    pub fn total_bytes(&self) -> usize {
+    pub fn total_bytes(&self) -> u64 {
         self.plan.layout.persistent_bytes + self.plan.layout.transient_bytes
     }
 
@@ -222,8 +222,8 @@ impl Fit {
         match budget {
             Some(b) => s.push_str(&format!(
                 "budget {}: fits, {} to spare\n",
-                fmt_bytes(b as usize),
-                fmt_bytes(b as usize - self.total_bytes())
+                fmt_bytes(b),
+                fmt_bytes(b - self.total_bytes())
             )),
             None => s.push_str("no budget\n"),
         }
@@ -323,9 +323,9 @@ impl fmt::Display for FitError {
                 writeln!(
                     f,
                     "training step does not fit: budget {}, smallest plan {}, over by {}",
-                    fmt_bytes(*budget as usize),
+                    fmt_bytes(*budget),
                     fmt_bytes(total),
-                    fmt_bytes(total - *budget as usize)
+                    fmt_bytes(total - *budget)
                 )?;
                 writeln!(f, "  recomputing {}", best.recompute)?;
                 if let Some(l) = &best.lowered {
@@ -349,7 +349,7 @@ impl fmt::Display for FitError {
                             "\n  with `{}` the smallest plan is {}, still over by {}",
                             allow.line(),
                             fmt_bytes(best.total_bytes()),
-                            fmt_bytes(best.total_bytes() - *budget as usize)
+                            fmt_bytes(best.total_bytes() - *budget)
                         )?,
                         Err(_) => {}
                     }
@@ -445,10 +445,10 @@ struct Way {
     /// The extra work.
     work: u64,
     /// The planned bytes, once the plan was made.
-    bytes: Option<usize>,
+    bytes: Option<u64>,
     /// A lower bound on its planned transient bytes (see
     /// [`transient_floor`]).
-    floor: usize,
+    floor: u64,
 }
 
 /// The budget search of [`fit`] for one step graph. It keeps the planned
@@ -468,7 +468,7 @@ pub struct Planner<'a> {
     /// The persistent bytes of each way to store the step, once a plan
     /// stored that way was made. Every recomputation has the same params
     /// and states.
-    persistent: Vec<(Store, usize)>,
+    persistent: Vec<(Store, u64)>,
 }
 
 impl<'a> Planner<'a> {
@@ -685,7 +685,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The planned bytes of plan `k` stored as `s`, if it was made.
-    fn bytes(&self, k: usize, s: Store) -> Option<usize> {
+    fn bytes(&self, k: usize, s: Store) -> Option<u64> {
         let x = self.plans[k].ways.iter().find(|x| x.store == s)?;
         x.bytes
     }
@@ -709,7 +709,7 @@ impl<'a> Planner<'a> {
 
     /// The least planned bytes that plan `k` stored as `s` can take, if
     /// known without making it.
-    fn least(&self, k: usize, s: Store) -> Option<usize> {
+    fn least(&self, k: usize, s: Store) -> Option<u64> {
         let persistent = self.persistent.iter().find(|x| x.0 == s)?.1;
         let way = self.plans[k].ways.iter().find(|x| x.store == s)?;
         Some(persistent + way.floor)
@@ -717,7 +717,7 @@ impl<'a> Planner<'a> {
 
     /// The planned bytes of the smallest plan made so far that is stored
     /// in one of `stores`.
-    fn smallest(&self, stores: &[Store]) -> Option<usize> {
+    fn smallest(&self, stores: &[Store]) -> Option<u64> {
         let ways = self.plans.iter().flat_map(|p| &p.ways);
         ways.filter(|w| stores.contains(&w.store))
             .filter_map(|w| w.bytes)
@@ -738,7 +738,7 @@ impl<'a> Planner<'a> {
         let Some(least) = self.least(k, s) else {
             return Ok(false);
         };
-        if budget.is_none_or(|b| least as u64 <= b) {
+        if budget.is_none_or(|b| least <= b) {
             return Ok(false);
         }
         if self.smallest(stores).is_none_or(|u| least <= u) {
@@ -749,7 +749,7 @@ impl<'a> Planner<'a> {
         Ok(self.smallest(stores).is_some_and(|u| least > u))
     }
 
-    fn make_bytes(&mut self, k: usize, s: Store) -> Result<usize, FitError> {
+    fn make_bytes(&mut self, k: usize, s: Store) -> Result<u64, FitError> {
         match self.bytes(k, s) {
             Some(b) => Ok(b),
             None => Ok(self.make(k, s)?.total_bytes()),
@@ -787,7 +787,7 @@ impl<'a> Planner<'a> {
         let mut more = true;
         let mut next = vec![0; stores.len()];
         // The smallest plan tried so far, made if it was made in this search.
-        let mut best: Option<(usize, usize, Store, Option<Fit>)> = None;
+        let mut best: Option<(u64, usize, Store, Option<Fit>)> = None;
         loop {
             while more && self.plans.len() <= *next.iter().max().unwrap() {
                 more = self.reach();
@@ -818,7 +818,7 @@ impl<'a> Planner<'a> {
                     (fit.total_bytes(), Some(fit))
                 }
             };
-            if budget.is_none_or(|b| bytes as u64 <= b) {
+            if budget.is_none_or(|b| bytes <= b) {
                 let mut fit = match made {
                     Some(fit) => fit,
                     None => self.make(k, s)?,
@@ -847,7 +847,7 @@ impl<'a> Planner<'a> {
 /// reads are all alive after its kernels. So no layout places them in less
 /// than their sizes summed. Values whose buffer may move into a param or
 /// state (see [`update_in_place`]) do not count.
-fn transient_floor(g: &Graph) -> usize {
+fn transient_floor(g: &Graph) -> u64 {
     let n = g.nodes.len();
     let own = own_buffers(g);
     let mut moves = vec![false; n];
@@ -869,9 +869,9 @@ fn transient_floor(g: &Graph) -> usize {
             last[a.index()] = j;
         }
     }
-    let mut delta = vec![0isize; n + 1];
+    let mut delta = vec![0i64; n + 1];
     for i in (0..n).filter(|&i| own[i] && !moves[i] && last[i] > i) {
-        let b = aligned(g.nodes[i].ty.bytes()) as isize;
+        let b = aligned(g.nodes[i].ty.bytes()) as i64;
         delta[i] += b;
         delta[last[i]] -= b;
     }
@@ -880,7 +880,7 @@ fn transient_floor(g: &Graph) -> usize {
         cur += d;
         most = most.max(cur);
     }
-    most as usize
+    most as u64
 }
 
 /// The planned step that recomputes what `marks` marks and stores what

@@ -866,11 +866,19 @@ impl<'a> Model<'a> {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
                 },
-                persistent: p.persistent.iter().map(|&b| p.buffer(b).bytes()).collect(),
+                // Every buffer lies in the arena, so its size fits a usize.
+                persistent: p
+                    .persistent
+                    .iter()
+                    .map(|&b| p.buffer(b).bytes() as usize)
+                    .collect(),
                 outputs: p
                     .outputs
                     .iter()
-                    .map(|(n, b)| (n.clone(), p.buffer(*b).dtype, p.buffer(*b).bytes()))
+                    .map(|(n, b)| {
+                        let buf = p.buffer(*b);
+                        (n.clone(), buf.dtype, buf.bytes() as usize)
+                    })
                     .collect(),
                 inputs: [input(inputs[0])?, input(inputs[1])?],
                 scalar_names: p

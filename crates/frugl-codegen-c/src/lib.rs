@@ -134,7 +134,7 @@ pub fn emit_host(
 }
 
 /// The byte offset of every buffer from the start of the arena.
-pub fn addresses(p: &KernelProgram, layout: &Layout) -> Vec<usize> {
+pub fn addresses(p: &KernelProgram, layout: &Layout) -> Vec<u64> {
     let model = emit::Model::new(p, layout, "", &[]);
     (0..p.buffers.len())
         .map(|i| model.addr(frugl_sched::BufferId(i as u32)))

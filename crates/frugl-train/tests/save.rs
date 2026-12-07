@@ -63,7 +63,7 @@ fn int8() -> Trainer {
         optimizer: Some(DType::I8),
     };
     let smallest = match frugl_plan::fit(&t.step, Some(1), Allow::default()) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     };
     t.fit(Some(smallest - 1)).unwrap();

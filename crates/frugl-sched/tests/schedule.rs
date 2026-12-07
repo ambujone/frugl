@@ -114,7 +114,7 @@ fn no_reuse_layout_separates_arenas() {
     let l = Layout::no_reuse(&p);
     assert_eq!(l.of(p.persistent[0]), (Arena::Persistent, 0));
     assert_eq!(l.persistent_bytes, 64);
-    let mut ranges: Vec<(usize, usize)> = p
+    let mut ranges: Vec<(u64, u64)> = p
         .buffers
         .iter()
         .enumerate()

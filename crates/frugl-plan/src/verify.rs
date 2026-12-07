@@ -54,7 +54,7 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
         )
     };
     // (offset, end, live interval, buffer) per arena.
-    let mut arenas: [Vec<(usize, usize, Interval, usize)>; 2] = [Vec::new(), Vec::new()];
+    let mut arenas: [Vec<(u64, u64, Interval, usize)>; 2] = [Vec::new(), Vec::new()];
     for (b, buf) in p.buffers.iter().enumerate() {
         let (arena, off) = layout.place[b];
         let (want, size) = if buf.kind.is_persistent() {
@@ -88,10 +88,10 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
     }
     for mut items in arenas {
         items.sort_unstable_by_key(|x| (x.0, x.3));
-        let mut active: Vec<(usize, usize, Interval, usize)> = Vec::new();
+        let mut active: Vec<(u64, u64, Interval, usize)> = Vec::new();
         for x in items {
             active.retain(|a| a.1 > x.0);
-            let shared = |a: &(usize, usize, Interval, usize)| {
+            let shared = |a: &(u64, u64, Interval, usize)| {
                 let takes = |b: usize, o: usize| live.takes[b] == Some(BufferId(o as u32));
                 a.0 == x.0
                     && ((takes(x.3, a.3) && a.2.last == x.2.first)

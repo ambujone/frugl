@@ -125,7 +125,7 @@ fn the_buffers_live_at_the_peak_add_up_to_it() {
     for (name, p) in programs() {
         let plan = plan(&p);
         let peak = plan.liveness.peak(&p);
-        let sum: usize = peak
+        let sum: u64 = peak
             .live
             .iter()
             .map(|&b| p.buffer(b).bytes().div_ceil(ALIGN) * ALIGN)
@@ -145,12 +145,12 @@ fn the_summary_of_the_peak_adds_up() {
     let r = Report::new(&p, &plan);
     let s = r.summary(5);
     let (_, items) = s.split_once("largest live at the peak:\n").unwrap();
-    let bytes = |l: &str| -> usize {
+    let bytes = |l: &str| -> u64 {
         let (n, rest) = l.trim_start().split_once(' ').unwrap();
         assert!(rest.starts_with("B  "), "{l}");
         n.parse().unwrap()
     };
-    assert_eq!(items.lines().map(bytes).sum::<usize>(), r.peak.bytes, "{s}");
+    assert_eq!(items.lines().map(bytes).sum::<u64>(), r.peak.bytes, "{s}");
     assert!(s.ends_with("         408 B  alignment padding\n"), "{s}");
 }
 

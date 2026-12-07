@@ -169,7 +169,7 @@ fn resuming_continues_the_run_exactly() {
 /// The smallest budget any plan of `t` fits on `target`.
 fn smallest(t: &Trainer, target: Target) -> u64 {
     match frugl_plan::fit_for(&t.step, Some(1), t.allow, target) {
-        Err(FitError::TooBig { best, .. }) => best.total_bytes() as u64,
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
         r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
     }
 }
@@ -190,7 +190,7 @@ fn steps_run_on_the_target_they_were_fitted_for() {
     };
     let c = t.build_metal(&opts).unwrap();
     // The arena holds a 64-byte header before the planned memory.
-    assert_eq!(c.step_arena_bytes, f.total_bytes() + 64);
+    assert_eq!(c.step_arena_bytes as u64, f.total_bytes() + 64);
     let e = t.build_c(&opts).err().unwrap();
     assert!(e.contains("fitted to its budget for a GPU"), "{e}");
 }
@@ -206,9 +206,7 @@ fn recomputed_steps_give_the_same_bits() {
     let mut base = trainer(TINY, Allow::default());
     let plain = base.fit_for(None, gpu).unwrap();
     let mut first = trainer(TINY, Allow::default());
-    let f = first
-        .fit_for(Some(plain.total_bytes() as u64 - 1), gpu)
-        .unwrap();
+    let f = first.fit_for(Some(plain.total_bytes() - 1), gpu).unwrap();
     assert_eq!(f.recompute.to_string(), "cheap ops in layer 0");
     let mut least = trainer(TINY, Allow::default());
     let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();

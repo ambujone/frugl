@@ -20,7 +20,7 @@ fn tiny() -> Graph {
 }
 
 /// Transient bytes live while the last backward kernel of `p` runs.
-fn live_at_backward_end(p: &KernelProgram) -> usize {
+fn live_at_backward_end(p: &KernelProgram) -> u64 {
     let t = 1 + p
         .kernels
         .iter()
@@ -129,12 +129,12 @@ fn tiers_choose_what_to_recompute() {
 fn smaller_budgets_recompute_more() {
     let g = tiny();
     let base = fit(&g, None, Allow::default()).unwrap();
-    let mut budget = base.total_bytes() as u64;
+    let mut budget = base.total_bytes();
     let mut last = base.flops;
     let mut seen = Vec::new();
     while let Ok(f) = fit(&g, Some(budget), Allow::default()) {
         f.graph.validate().unwrap();
-        assert!(f.total_bytes() as u64 <= budget);
+        assert!(f.total_bytes() <= budget);
         assert!(f.flops >= last);
         assert_eq!(f.base_flops, base.flops);
         assert_eq!(f.base_bytes, base.total_bytes());
@@ -147,7 +147,7 @@ fn smaller_budgets_recompute_more() {
         assert_eq!(recomputed, f.recomputed);
         last = f.flops;
         seen.push(f.recompute.to_string());
-        budget = f.total_bytes() as u64 - 1;
+        budget = f.total_bytes() - 1;
     }
     assert_eq!(
         seen,
@@ -170,8 +170,8 @@ fn the_smallest_plan_is_reported() {
         panic!("{e}")
     };
     assert_eq!(*budget, 512 << 10);
-    assert!(fit(&g, Some(best.total_bytes() as u64), Allow::default()).is_ok());
-    assert!(fit(&g, Some(best.total_bytes() as u64 - 1), Allow::default()).is_err());
+    assert!(fit(&g, Some(best.total_bytes()), Allow::default()).is_ok());
+    assert!(fit(&g, Some(best.total_bytes() - 1), Allow::default()).is_err());
     let msg = e.to_string();
     let first = msg.lines().next().unwrap();
     assert!(
@@ -206,7 +206,7 @@ fn the_smallest_budget_that_fits_is_reported() {
         )),
         "{msg}"
     );
-    assert!(fit(&g, Some(n as u64), both).is_ok());
+    assert!(fit(&g, Some(n), both).is_ok());
 
     let r = best.report();
     let padding = r.persistent_bytes() - r.params_bytes - r.states_bytes;
@@ -332,8 +332,8 @@ fn skipped_plans_change_no_result() {
         sizes.push(every.fit(None, allow).unwrap().total_bytes());
     }
     let (lo, hi) = (*sizes.iter().min().unwrap(), *sizes.iter().max().unwrap());
-    let mut budgets: Vec<u64> = (1..4).map(|i| (lo + (hi - lo) * i / 4) as u64).collect();
-    budgets.extend(sizes.iter().flat_map(|&n| [n as u64 - 1, n as u64]));
+    let mut budgets: Vec<u64> = (1..4).map(|i| lo + (hi - lo) * i / 4).collect();
+    budgets.extend(sizes.iter().flat_map(|&n| [n - 1, n]));
     budgets.sort_unstable();
     budgets.dedup();
     for b in budgets {
@@ -408,7 +408,7 @@ const BF16: Allow = Allow {
 fn lowering_is_used_only_when_needed() {
     let g = tiny();
     let base = fit(&g, None, Allow::default()).unwrap();
-    for budget in [None, Some(base.total_bytes() as u64)] {
+    for budget in [None, Some(base.total_bytes())] {
         let f = fit(&g, budget, BF16).unwrap();
         assert!(f.lowered.is_none());
         assert_eq!(f.graph, base.graph);
@@ -426,7 +426,7 @@ fn lowering_is_used_only_when_allowed() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
         panic!("a budget of 1 byte fits")
     };
-    let budget = best.total_bytes() as u64 - 1;
+    let budget = best.total_bytes() - 1;
     let e = fit(&g, Some(budget), Allow::default()).unwrap_err();
     let FitError::TooBig { more, .. } = &e else {
         panic!("{e}")
@@ -438,14 +438,14 @@ fn lowering_is_used_only_when_allowed() {
         .1
         .as_ref()
         .unwrap();
-    assert!(with.total_bytes() as u64 <= budget);
+    assert!(with.total_bytes() <= budget);
     assert!(
         e.to_string()
             .contains("\n  with `allow store bf16 for activations` it fits: "),
         "{e}"
     );
     let f = fit(&g, Some(budget), BF16).unwrap();
-    assert!(f.total_bytes() as u64 <= budget);
+    assert!(f.total_bytes() <= budget);
     assert_eq!(f.graph, with.graph);
     let l = f.lowered.as_ref().unwrap();
     assert_eq!(l.dtype, DType::BF16);
@@ -486,7 +486,7 @@ fn is_view(op: &Op) -> bool {
 #[test]
 fn the_cheapest_plan_that_fits_is_chosen() {
     let g = tiny();
-    let mut budget = fit(&g, None, Allow::default()).unwrap().total_bytes() as u64;
+    let mut budget = fit(&g, None, Allow::default()).unwrap().total_bytes();
     let (mut f32_plans, mut bf16_plans) = (0, 0);
     while let Ok(a) = fit(&g, Some(budget), BF16) {
         let f = fit(&g, Some(budget), Allow::default());
@@ -502,7 +502,7 @@ fn the_cheapest_plan_that_fits_is_chosen() {
             (Some(_), Err(_)) => bf16_plans += 1,
             (None, Err(e)) => panic!("{e}"),
         }
-        budget = a.total_bytes() as u64 - 1;
+        budget = a.total_bytes() - 1;
     }
     assert!(
         f32_plans >= 2 && bf16_plans >= 2,
@@ -524,14 +524,14 @@ fn int8_state_is_used_only_when_needed() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
         panic!("a budget of 1 byte fits")
     };
-    for budget in [None, Some(base.total_bytes() as u64)] {
+    for budget in [None, Some(base.total_bytes())] {
         let f = fit(&g, budget, INT8).unwrap();
         assert!(f.quantized.is_none());
         assert_eq!(f.graph, base.graph);
         assert_eq!(f.program, base.program);
         assert_eq!(f.plan.layout, base.plan.layout);
     }
-    let budget = best.total_bytes() as u64;
+    let budget = best.total_bytes();
     let (a, b) = (
         fit(&g, Some(budget), INT8),
         fit(&g, Some(budget), Allow::default()),
@@ -550,7 +550,7 @@ fn int8_state_is_used_only_when_allowed() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
         panic!("a budget of 1 byte fits")
     };
-    let budget = best.total_bytes() as u64 - 1;
+    let budget = best.total_bytes() - 1;
     let e = fit(&g, Some(budget), Allow::default()).unwrap_err();
     let FitError::TooBig { more, .. } = &e else {
         panic!("{e}")
@@ -569,7 +569,7 @@ fn int8_state_is_used_only_when_allowed() {
     );
     assert!(!e.to_string().contains("smallest budget that fits"), "{e}");
     let f = fit(&g, Some(budget), INT8).unwrap();
-    assert!(f.total_bytes() as u64 <= budget);
+    assert!(f.total_bytes() <= budget);
     assert_eq!(f.graph, with.graph);
     assert!(f.lowered.is_none());
     f.graph.validate().unwrap();

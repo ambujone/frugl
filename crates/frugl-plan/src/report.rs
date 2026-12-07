@@ -10,10 +10,10 @@ use std::fmt::Write;
 pub struct Report<'a> {
     p: &'a KernelProgram,
     plan: &'a Plan,
-    pub params_bytes: usize,
-    pub states_bytes: usize,
+    pub params_bytes: u64,
+    pub states_bytes: u64,
     /// Transient arena of [`Layout::no_reuse`].
-    pub no_reuse_bytes: usize,
+    pub no_reuse_bytes: u64,
     pub peak: Peak,
 }
 
@@ -36,16 +36,16 @@ impl<'a> Report<'a> {
         }
     }
 
-    pub fn persistent_bytes(&self) -> usize {
+    pub fn persistent_bytes(&self) -> u64 {
         self.plan.layout.persistent_bytes
     }
 
-    pub fn transient_bytes(&self) -> usize {
+    pub fn transient_bytes(&self) -> u64 {
         self.plan.layout.transient_bytes
     }
 
     /// Persistent plus planned transient bytes.
-    pub fn total_bytes(&self) -> usize {
+    pub fn total_bytes(&self) -> u64 {
         self.persistent_bytes() + self.transient_bytes()
     }
 
@@ -55,7 +55,7 @@ impl<'a> Report<'a> {
     /// gets a line of its own.
     pub fn summary(&self, top: usize) -> String {
         let mut s = String::new();
-        let line = |s: &mut String, what: &str, n: usize, rest: &str| {
+        let line = |s: &mut String, what: &str, n: u64, rest: &str| {
             writeln!(s, "{what:<20} {:>10}  ({n} bytes){rest}", fmt_bytes(n)).unwrap()
         };
         writeln!(
@@ -79,7 +79,7 @@ impl<'a> Report<'a> {
     /// buffers live at the peak, one per line and indented.
     pub fn breakdown(&self, top: usize) -> String {
         let mut s = String::new();
-        let row = |s: &mut String, what: &str, n: usize, rest: &str| {
+        let row = |s: &mut String, what: &str, n: u64, rest: &str| {
             writeln!(s, "  {what:<18} {:>10}{rest}", fmt_bytes(n)).unwrap()
         };
         row(&mut s, "persistent", self.persistent_bytes(), &self.split());
@@ -135,7 +135,7 @@ impl<'a> Report<'a> {
             )
             .unwrap();
         }
-        let live: usize = self
+        let live: u64 = self
             .peak
             .live
             .iter()
@@ -173,7 +173,7 @@ impl<'a> Report<'a> {
 }
 
 /// Formats a byte count with a binary unit, such as `474.83 MiB`.
-pub fn fmt_bytes(n: usize) -> String {
+pub fn fmt_bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if n < 1024 {
         return format!("{n} B");

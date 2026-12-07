@@ -70,8 +70,8 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub fn bytes(&self) -> usize {
-        self.elems * self.dtype.size()
+    pub fn bytes(&self) -> u64 {
+        self.elems as u64 * self.dtype.size() as u64
     }
 }
 

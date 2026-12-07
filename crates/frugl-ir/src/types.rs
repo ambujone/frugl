@@ -98,8 +98,10 @@ impl TensorType {
         self.shape.iter().product()
     }
 
-    pub fn bytes(&self) -> usize {
-        self.elems() * self.dtype.size()
+    /// Size in bytes. Sizes are 64-bit on every target, so that a step is
+    /// planned the same way in 32-bit WebAssembly.
+    pub fn bytes(&self) -> u64 {
+        self.elems() as u64 * self.dtype.size() as u64
     }
 
     pub fn with_dtype(&self, dtype: DType) -> TensorType {

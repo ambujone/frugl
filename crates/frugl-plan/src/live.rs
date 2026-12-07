@@ -141,19 +141,19 @@ impl Liveness {
     /// arena is smaller than the peak. A buffer that takes over another's
     /// memory counts from the time after.
     pub fn peak(&self, p: &KernelProgram) -> Peak {
-        let mut delta = vec![0isize; self.exit + 2];
+        let mut delta = vec![0i64; self.exit + 2];
         for (i, (b, iv)) in p.buffers.iter().zip(&self.live).enumerate() {
             if let Some(iv) = iv {
-                let n = aligned(b.bytes()) as isize;
+                let n = aligned(b.bytes()) as i64;
                 delta[iv.first + self.takes[i].is_some() as usize] += n;
                 delta[iv.last + 1] -= n;
             }
         }
-        let (mut time, mut bytes, mut cur) = (0, 0, 0isize);
+        let (mut time, mut bytes, mut cur) = (0, 0, 0i64);
         for (t, d) in delta.iter().enumerate().take(self.exit + 1) {
             cur += d;
-            if cur as usize > bytes {
-                (time, bytes) = (t, cur as usize);
+            if cur as u64 > bytes {
+                (time, bytes) = (t, cur as u64);
             }
         }
         let mut live: Vec<BufferId> = self
@@ -182,11 +182,11 @@ impl Liveness {
 pub struct Peak {
     pub time: usize,
     /// Live transient bytes at `time`, each buffer rounded up to [`ALIGN`].
-    pub bytes: usize,
+    pub bytes: u64,
     /// Buffers live at `time`, largest first.
     pub live: Vec<BufferId>,
 }
 
-pub(crate) fn aligned(n: usize) -> usize {
+pub(crate) fn aligned(n: u64) -> u64 {
     n.div_ceil(ALIGN) * ALIGN
 }

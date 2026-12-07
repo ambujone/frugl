@@ -22,7 +22,7 @@ const PRELUDE: &str = include_str!("frugl_rt.metal");
 /// on the GPU, a table of their functions, offsets and threadgroup counts,
 /// a table of the GEMMs that run in Metal Performance Shaders, and
 /// `<name>_external`.
-pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<Launch>]) -> String {
+pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Launch>]) -> String {
     let mut fns: Vec<String> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut offsets: Vec<i64> = Vec::new();
@@ -157,11 +157,10 @@ pub fn host(p: &KernelProgram, addr: &[usize], name: &str, launches: &[Option<La
 /// time, in any order, and give the same bits. Kernels that index check
 /// their indices and may all write the same error code to the step status,
 /// which no kernel reads.
-fn barriers(p: &KernelProgram, addr: &[usize]) -> Vec<bool> {
+fn barriers(p: &KernelProgram, addr: &[u64]) -> Vec<bool> {
     let range = |b: BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
-    let hits = |set: &[(usize, usize)], (lo, hi): (usize, usize)| {
-        set.iter().any(|&(a, b)| a < hi && lo < b)
-    };
+    let hits =
+        |set: &[(u64, u64)], (lo, hi): (u64, u64)| set.iter().any(|&(a, b)| a < hi && lo < b);
     let (mut read, mut written) = (Vec::new(), Vec::new());
     p.kernels
         .iter()
@@ -239,7 +238,7 @@ impl Ptrs {
     }
 
     /// The byte offset of each pointer in the arena.
-    fn offsets(&self, p: &KernelProgram, addr: &[usize]) -> Vec<i64> {
+    fn offsets(&self, p: &KernelProgram, addr: &[u64]) -> Vec<i64> {
         self.list
             .iter()
             .map(|&(b, off, _)| {
@@ -250,7 +249,7 @@ impl Ptrs {
 }
 
 /// The text of a kernel after its name and the offsets of its pointers.
-fn kernel(p: &KernelProgram, addr: &[usize], l: &LoopNest, launch: Launch) -> (String, Vec<i64>) {
+fn kernel(p: &KernelProgram, addr: &[u64], l: &LoopNest, launch: Launch) -> (String, Vec<i64>) {
     let ptrs = Ptrs::new(l);
     let mut w = String::new();
     match launch {
@@ -582,7 +581,7 @@ fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, launch
 }
 
 /// The arena offset of the first element of `m`.
-fn matrix_offset(addr: &[usize], m: &Matrix) -> i64 {
+fn matrix_offset(addr: &[u64], m: &Matrix) -> i64 {
     addr[m.buf.index()] as i64 + m.offset as i64 * 4
 }
 
@@ -655,7 +654,7 @@ const PAD: usize = 4;
 /// transposed. C goes through threadgroup memory on its way out, so tiles
 /// at the edges store only the elements inside C. Each element sums its
 /// products in the same order on every run.
-fn tiled_gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
+fn tiled_gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let (t, d) = (TILE, DEPTH);
     let (tm, tn) = (g.m.div_ceil(t), g.n.div_ceil(t));
     // Staged A is [t][d] as stored, or [d][t] with ta, and B [d][t], or
@@ -877,7 +876,7 @@ fn tiled_gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
 /// in order of k, with `alpha` applied to each element of A and `beta` to
 /// the old element of C, as the portable C GEMM does element by element.
 /// Returns the text after the kernel's name and the offsets of A, B and C.
-fn gemm(addr: &[usize], g: &Gemm) -> (String, Vec<i64>) {
+fn gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let mut w = String::new();
     let threads = g.batch * g.m * g.n;
     writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
