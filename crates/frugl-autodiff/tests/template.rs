@@ -1,6 +1,8 @@
 //! A program's own optimizer, instantiated for every parameter.
 
-use frugl_autodiff::{Optimizer, build_step, build_template_step};
+use frugl_autodiff::{
+    Optimizer, StepOptions, build_step, build_template_step, build_template_step_with,
+};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Phase, text};
 
@@ -11,13 +13,13 @@ fn tiny() -> frugl_front::Module {
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", TINY)))
 }
 
-/// Runs three steps on fixed batches and returns every param and state by
-/// name.
-fn train(g: &Graph, lr: f64) -> Vec<(String, Vec<f64>)> {
+/// Runs `steps` steps on fixed batches and returns every param and state
+/// by name.
+fn train(g: &Graph, lr: f64, steps: usize) -> Vec<(String, Vec<f64>)> {
     let mut env = Env::<f64>::new(g, 7);
     let shape = g.inputs[0].ty.shape.clone();
     let n: usize = shape.iter().product();
-    for t in 1..=3 {
+    for t in 1..=steps {
         let tok = |k: usize| ((k * 7 + t * 3) % 11) as f64;
         let idx: Vec<f64> = (0..n).map(tok).collect();
         let tgt: Vec<f64> = (1..=n).map(tok).collect();
@@ -60,7 +62,7 @@ fn program_adamw_matches_the_built_in_adamw() {
     assert_eq!(&text::parse(&text::print(g)).unwrap(), g);
     assert_eq!(ours.grads, reference.grads);
 
-    let (got, want) = (train(g, 1e-3), train(&reference.graph, 1e-3));
+    let (got, want) = (train(g, 1e-3, 3), train(&reference.graph, 1e-3, 3));
     let names = |v: &[(String, Vec<f64>)]| v.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
     assert_eq!(names(&got), names(&want));
     assert!(got.iter().any(|(n, _)| n == "m.qkv_w.1"));
@@ -69,6 +71,67 @@ fn program_adamw_matches_the_built_in_adamw() {
             assert!((x - y).abs() <= 1e-12, "{name}: {x} vs {y}");
         }
     }
+}
+
+#[test]
+fn params_of_a_group_use_its_step() {
+    let src = TINY.replacen("wd = 0.1);", "wd = 0.1) with wd = 0 for ln*, *_b;", 1);
+    let m = frugl_front::compile(&src).unwrap();
+    let step = m.step.unwrap();
+    let group = &step.groups[0];
+    let ours = build_template_step_with(
+        &m.graph,
+        "loss",
+        &step.graph,
+        &[(&group.params, &group.graph)],
+        &StepOptions::default(),
+    )
+    .unwrap();
+    ours.graph.validate().unwrap();
+    // Each step computes its own 1 - b1 ** t and 1 - b2 ** t once.
+    let pows = ours
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.op == Op::Binary(frugl_ir::BinaryOp::Pow))
+        .count();
+    assert_eq!(pows, 4);
+    let adamw = |weight_decay| Optimizer::AdamW {
+        beta1: 0.9,
+        beta2: 0.999,
+        eps: 1e-8,
+        weight_decay,
+    };
+    // After one step each param has moved by its own rule. Later steps
+    // would read gradients that the other params' rules changed.
+    let run = |g: &Graph| train(g, 1e-3, 1);
+    let decay = run(&build_step(&m.graph, "loss", adamw(0.1)).unwrap().graph);
+    let none = run(&build_step(&m.graph, "loss", adamw(0.0)).unwrap().graph);
+    let got = run(&ours.graph);
+    assert_eq!(got.len(), decay.len());
+    let mut in_group = 0;
+    for (((name, a), (_, d)), (_, n)) in got.iter().zip(&decay).zip(&none) {
+        // `qkv_b.1`, `m.qkv_b.1` and `v.lnf_w` belong to the declared
+        // params `qkv_b` and `lnf_w`.
+        let param = name.trim_start_matches("m.").trim_start_matches("v.");
+        let param = param.split('.').next().unwrap();
+        let want = if group.params.iter().any(|p| p == param) {
+            in_group += 1;
+            n
+        } else {
+            d
+        };
+        for (x, y) in a.iter().zip(want) {
+            assert!((x - y).abs() <= 1e-12, "{name}: {x} vs {y}");
+        }
+    }
+    // 8 params split in 2 layers: the stacked param, its 2 slices and their
+    // m and v. 2 params that are not split, with their m and v.
+    assert_eq!(in_group, 8 * (1 + 2 + 2 * 2) + 2 * 3);
+    // Decay moves the norm weights, so the test can tell the two apart.
+    let lnf_w = |v: &[(String, Vec<f64>)]| v.iter().find(|x| x.0 == "lnf_w").unwrap().1.clone();
+    let (a, b) = (lnf_w(&decay), lnf_w(&none));
+    assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() > 1e-7));
 }
 
 #[test]

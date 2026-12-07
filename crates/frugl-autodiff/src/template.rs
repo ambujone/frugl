@@ -4,7 +4,7 @@ use crate::emit::Emit;
 use crate::gather::{StepOptions, gather};
 use crate::optim::{differentiate, scalar, state, update_origin};
 use crate::{AdError, Step};
-use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
+use frugl_ir::{DType, Graph, NodeId, Op, Origin, ParamSource, Persistent, TensorType};
 
 /// Builds one training step like [`build_step`](crate::build_step), with the
 /// update given by `template`, an optimizer's step for a single parameter.
@@ -21,11 +21,16 @@ use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
 /// correction `1 - b1 ** t`, are computed once for all parameters and
 /// broadcast where an update reads them.
 pub fn build_template_step(fwd: &Graph, loss: &str, template: &Graph) -> Result<Step, AdError> {
-    build_template_step_with(fwd, loss, template, &StepOptions::default())
+    build_template_step_with(fwd, loss, template, &[], &StepOptions::default())
 }
 
-/// As [`build_template_step`], with the gradient that each update reads
-/// accumulated over batches and clipped as `o` says.
+/// As [`build_template_step`], with groups of params that use other
+/// templates and with the gradient that each update reads accumulated over
+/// batches and clipped as `o` says.
+///
+/// Each group lists the params that use its template by their names in
+/// `fwd`. A param that param split makes from a slice of `P`, such as
+/// `P.0`, uses the template of `P`. A param in no group uses `template`.
 ///
 /// A step that accumulates runs once for each batch, with the runtime
 /// scalar [`MICRO`](crate::MICRO) counting the batches from 1. Every run
@@ -36,20 +41,41 @@ pub fn build_template_step_with(
     fwd: &Graph,
     loss: &str,
     template: &Graph,
+    groups: &[(&[String], &Graph)],
     o: &StepOptions,
 ) -> Result<Step, AdError> {
-    check(template)?;
+    let templates: Vec<&Graph> = std::iter::once(template)
+        .chain(groups.iter().map(|g| g.1))
+        .collect();
+    for t in &templates {
+        check(t)?;
+    }
+    let uniforms: Vec<Vec<bool>> = templates.iter().map(|t| uniform(t)).collect();
+    let mut shared: Vec<Vec<Option<NodeId>>> = templates
+        .iter()
+        .map(|t| vec![None; t.nodes.len()])
+        .collect();
     let mut step = differentiate(fwd, loss)?;
     let (ds, last) = gather(&mut step, o)?;
-    let mut inst = Instance {
-        g: &mut step.graph,
-        t: template,
-        uniform: uniform(template),
-        shared: vec![None; template.nodes.len()],
-        last,
-    };
     for (&(p, _), d) in step.grads.iter().zip(ds) {
-        inst.param(p, d)?;
+        let g = &step.graph;
+        let root = match g.params[p as usize].source {
+            ParamSource::Slice { parent, .. } => parent,
+            ParamSource::Init(_) => p,
+        };
+        let name = &g.params[root as usize].name;
+        let k = groups
+            .iter()
+            .position(|(params, _)| params.contains(name))
+            .map_or(0, |i| i + 1);
+        Instance {
+            g: &mut step.graph,
+            t: templates[k],
+            uniform: &uniforms[k],
+            shared: &mut shared[k],
+            last,
+        }
+        .param(p, d)?;
     }
     Ok(step)
 }
@@ -89,9 +115,9 @@ fn uniform(t: &Graph) -> Vec<bool> {
 struct Instance<'a> {
     g: &'a mut Graph,
     t: &'a Graph,
-    uniform: Vec<bool>,
+    uniform: &'a [bool],
     /// The step graph's node for each uniform template node, once built.
-    shared: Vec<Option<NodeId>>,
+    shared: &'a mut [Option<NodeId>],
     /// The bool scalar that is true when the step applies its updates, for
     /// a step that accumulates gradients.
     last: Option<NodeId>,

@@ -1,4 +1,4 @@
-use frugl_autodiff::{Optimizer, build_step, build_template_step_with};
+use frugl_autodiff::{Optimizer, build_step};
 use frugl_codegen_c::{DriverScalar, GemmLib};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
@@ -287,9 +287,8 @@ fn run(args: &[String]) -> Result<(), String> {
         let s = m
             .step
             .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-        let step =
-            build_template_step_with(&m.graph, "loss", &s.graph, &frugl_train::step_options(&t))
-                .map_err(|e| format!("{path}: {e}"))?;
+        let step = frugl_train::build_step(&m.graph, "loss", &s, &frugl_train::step_options(&t))
+            .map_err(|e| format!("{path}: {e}"))?;
         Ok((step.graph, t, s))
     };
     match cmd {
@@ -374,7 +373,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     .as_ref()
                     .map(frugl_train::step_options)
                     .unwrap_or_default();
-                build_template_step_with(&m.graph, loss, &s.graph, &o)
+                frugl_train::build_step(&m.graph, loss, &s, &o)
             } else {
                 build_step(&load()?, loss, opt.unwrap_or_else(Optimizer::adamw))
             };
