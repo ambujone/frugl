@@ -75,7 +75,7 @@ train gpt_3m {
   data      train = tokens("../examples/tiny/rhymes.txt", B, T),
             val   = tokens("../examples/tiny/rhymes_val.txt", B, T);
   loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
-  optimizer AdamW(lr = 1e-3, wd = 0.1);
+  optimizer AdamW(lr = 1e-3, wd = 0.1) with wd = 0 for ln*, *_b;
   steps     200;
   eval      every 50 on val batches 1;
 }
