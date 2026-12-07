@@ -9,7 +9,7 @@ time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
 
 <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 weights, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
-*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The 16 second plan search is sped up, and seed 7 was picked from 12 tries.*
+*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The 16 second plan search is sped up and seed 7 was picked from 12 tries.*
 
 You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
@@ -33,7 +33,7 @@ Today frugl trains small models on a laptop. The aim is to become a
 language people pick to write and train LLMs. It is pre-alpha: about
 18,000 lines of Rust (not counting tests, comments and blank lines) with no
 third-party crates. It calls the system C compiler, plus Accelerate on
-macOS, and runs on macOS and Linux. The
+macOS. It runs on macOS and Linux. The
 [language reference](docs/language.md) covers the syntax and the builtins.
 
 ## The language
@@ -121,8 +121,8 @@ a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 
 Training the `3.1GiB` row on the CPU of the M4, the whole frugl process
-peaks at 3.13 GiB. PyTorch 2.15 in eager mode peaks at 6.90 GiB, and at
-5.32 GiB with activation checkpointing in every layer. Without a budget
+peaks at 3.13 GiB. PyTorch 2.15 in eager mode peaks at 6.90 GiB. With
+activation checkpointing in every layer it peaks at 5.32 GiB. Without a budget
 frugl peaks at 8.91 GiB, more than PyTorch, because it keeps values that
 PyTorch's fused kernels do not. The
 [method and commands](docs/memory-planning.md#measured-against-pytorch)
@@ -153,7 +153,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 
 The first run compiles the step with `cc`, which takes about 7 seconds on
 an idle M4 and longer on a busy one. frugl keeps the compiled step in
-`~/.cache/frugl`, and after that the 200 steps take well under a second.
+`~/.cache/frugl`. After that the 200 steps take well under a second.
 `sample` compiles its own step the first time, which takes as long.
 The loss falls from 3.42 to 2.44, with 2.50 on the held-out rhymes. The
 text is shaped like the rhymes but is not real words. For real text, try
@@ -172,7 +172,7 @@ stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the la
 ```
 
 `tiny.frugl` allows bf16, so the loss at step 200 moves from 2.4419 to
-2.4415. With `--budget 100KB` nothing fits, and the same command fails
+2.4415. With `--budget 100KB` nothing fits and the same command fails
 with a report like the one above: the smallest plan is 580.38 KiB.
 
 You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
@@ -185,8 +185,8 @@ checkpoints and the data formats.
 - Pre-alpha, with one author.
 - Static shapes, GPT-style models (the examples are GPT-2, a small Llama
   and SmolLM2-135M) and next-token data only.
-- Three tokenizers for text input, and no others: one token per character,
-  GPT-2's byte-pair encoding from llm.c's tokenizer file, and a Hugging
+- Three tokenizers for text input and no others: one token per character,
+  GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a byte-level BPE model of at most 65,536
   tokens. There is no SentencePiece and token ids are 16 bits, so Llama
   2 and Llama 3 do not load yet.
@@ -228,7 +228,7 @@ The trained model is on the
 [v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1). To
 read its stories without training, download it (92 MB) with the tokenizer
 and sample, starting from the folder of the tarball or the clone. The first
-run compiles the model in about 10 seconds, and after that a story takes
+run compiles the model in about 10 seconds and after that a story takes
 under a second:
 
 ```
@@ -266,11 +266,11 @@ The capital of France is Paris. It is the largest city in France and the capital
 The first run compiles the model, which takes a minute or more.
 
 On a batch of 4x128 tokens, frugl's logits are within 1.4e-4 of Hugging
-Face transformers' (the largest logit is 36.4), and its gradients within
+Face transformers' (the largest logit is 36.4) and its gradients within
 7.6e-4. The tokenizer gives the same tokens as Hugging Face's on 728,368
 test strings. Fine-tuned for 200 steps on tiny Shakespeare under a 2.25
 GiB budget, the held-out loss fell from 3.57 to 3.27, the process peaked
-at 2.52 GB, and transformers loaded the exported result. The
+at 2.52 GB and transformers loaded the exported result. The
 [guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
 
 ## Speed
@@ -302,7 +302,7 @@ that gap is Accelerate's matrix multiply.
 
 Each op's backward rule is checked against central differences. With
 frugl's own GEMM, the generated C matches the interpreter bit for bit on
-every test graph, and plans that reuse memory or recompute activations give
+every test graph. Plans that reuse memory or recompute activations give
 the same bits as a plan with no reuse. CI runs the tests on macOS and
 Linux. Loaded with the GPT-2 124M weights, frugl matches the values that
 llm.c's `test_gpt2.c` checks llm.c against. Largest differences from
@@ -338,7 +338,7 @@ fit.
 
 Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 [docs/how-it-works.md](docs/how-it-works.md) follows one line of the tiny
-model from source to the generated C, and
+model from source to the generated C.
 [docs/architecture.md](docs/architecture.md) says what each crate does.
 Next on the roadmap: a fast Metal backend, then larger Llama-family models
 from Hugging Face (SentencePiece and vocabularies over 65,536 tokens).

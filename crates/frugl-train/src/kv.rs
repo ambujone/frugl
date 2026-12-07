@@ -25,7 +25,7 @@
 //! position axes of `idx` through every op, and lets a sum run over
 //! positions only as the keys of an attention whose scores are causally
 //! masked before their softmax. A graph that does anything else gets no
-//! [`Kv`], and sampling runs the whole forward graph instead.
+//! [`Kv`] and sampling runs the whole forward graph instead.
 
 use crate::LOGITS;
 use frugl_ir::{BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, TensorType};

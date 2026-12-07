@@ -248,7 +248,7 @@ output m = %m
 
 /// A dropout is one kernel that reads its operand, the step and the run's
 /// seed and writes its output. Its mask comes from the element's row-major
-/// index, so no buffer holds it, and the `exp` only it reads is computed in
+/// index, so no buffer holds it. The `exp` only it reads is computed in
 /// its loop.
 #[test]
 fn dropout_has_no_mask_buffer() {

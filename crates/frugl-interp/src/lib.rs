@@ -1,7 +1,7 @@
 //! Reference interpreter for frugl Graph IR.
 //!
 //! [`eval_nodes`] computes every node of a graph in f32 or f64. It is the
-//! numerical reference for later passes, and [`gradcheck`] uses it to check
+//! numerical reference for later passes. [`gradcheck`] uses it to check
 //! gradients by central differences.
 //!
 //! Every value is stored as the interpreter's float type `F`, whatever its
@@ -239,7 +239,7 @@ pub fn eval_nodes<F: Float>(g: &Graph, env: &Env<F>) -> Result<Vec<Tensor<F>>, E
     Ok(vals)
 }
 
-/// Runs one step: evaluates the graph, applies its updates to `env`, and
+/// Runs one step: evaluates the graph, applies its updates to `env` and
 /// returns the outputs in declaration order.
 pub fn eval_graph<F: Float>(g: &Graph, env: &mut Env<F>) -> Result<Vec<Tensor<F>>, EvalError> {
     let vals = eval_nodes(g, env)?;

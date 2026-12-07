@@ -7,7 +7,7 @@
 // GPT-2's 4x MLP, so the two programs have nearly the same size.
 //
 // The LM head is tied to the token embedding, as in stories.frugl. At this
-// size the embedding holds 6.4M of the 7.6M params, and a second table for
+// size the embedding holds 6.4M of the 7.6M params and a second table for
 // the head would almost double the model.
 //
 // Put the data files of stories.frugl next to this program and run it the
@@ -44,7 +44,7 @@ fn swiglu(h: f32[B, T, 2*H]) -> f32[B, T, H] {
 
 // RoPE rotates each pair (x[i], x[i+R]) of a head by the angle pos * f_i,
 // where f_i = 10000^(-i/R). ct and st hold the cosines and sines of these
-// angles, and rope_lo and rope_hi are the rotated first and second halves.
+// angles. rope_lo and rope_hi are the rotated first and second halves.
 // The halves are never joined: q . k is the sum of the dot products of the
 // halves. Which dims form a pair does not matter for a model trained from
 // scratch.

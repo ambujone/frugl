@@ -24,7 +24,7 @@ pub enum Tier {
 /// `tier` gives for its layer (`None` for nodes outside the layers).
 ///
 /// The backward pass needs some forward values. Each one is either kept
-/// from the forward pass or recomputed from kept values, and every value
+/// from the forward pass or recomputed from kept values. Every value
 /// kept costs its bytes. The choice is a minimum cut (as in the "min-cut
 /// rematerialization" of PyTorch's AOTAutograd): the cheapest set of
 /// values to keep such that everything else the backward pass reads can be

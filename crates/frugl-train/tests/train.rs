@@ -114,7 +114,7 @@ fn too_many_characters_are_rejected() {
 }
 
 /// Plain SGD never reads the step number, so the step has no scalar for it.
-/// It trains in the interpreter, and in C with the same losses.
+/// It trains in the interpreter and in C with the same losses.
 #[test]
 fn an_optimizer_that_ignores_the_step_number_trains() {
     let sgd = "optimizer SGD(lr: f32) {\n  step(p, g, t) {\n    p = p - lr * g;\n  }\n}\n\ntrain";
@@ -279,7 +279,7 @@ fn temp_file(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("frugl-{name}-{}.bin", std::process::id()))
 }
 
-/// A checkpoint written and read back holds the same values, and restores
+/// A checkpoint written and read back holds the same values and restores
 /// the trained params and optimizer state.
 #[test]
 fn checkpoints_round_trip() {

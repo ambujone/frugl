@@ -4,7 +4,7 @@
  * run on the GPU and defines <model>_external, which the step in
  * <model>.c calls for each sequence of them. Build with -fobjc-arc
  * -framework Metal -framework Foundation -framework
- * MetalPerformanceShaders, and the macOS 15 SDK or later.
+ * MetalPerformanceShaders and the macOS 15 SDK or later.
  *
  * The first call compiles the kernels in safe math mode. Kernels receive
  * the arena offsets of their buffers as arguments, so identical kernels
@@ -17,7 +17,7 @@
  * barriers touch no common memory that any of them writes, so they give
  * the same bits in any order. A GEMM of the program's GEMM table runs in
  * Metal Performance Shaders (MPS) on the same buffer: the encoder ends, MPS
- * encodes the GEMM in the command buffer, and the kernels after it get a
+ * encodes the GEMM in the command buffer and the kernels after it get a
  * new encoder. After every FRUGL_MTL_GEMMS such GEMMs the call commits the
  * command buffer and goes on in a new one. It returns when the last
  * command buffer is done. The C kernels between calls then see the
@@ -43,7 +43,7 @@ enum { FRUGL_ERR_GPU = 2 };
 
 /* MPS GEMMs per command buffer. Encoding a GEMM with MPS takes the CPU
  * tens of microseconds, so a step with more of them goes to the GPU in
- * parts, and the GPU runs one part while the CPU encodes the next. */
+ * parts and the GPU runs one part while the CPU encodes the next. */
 #define FRUGL_MTL_GEMMS 8
 
 /* How the step runs a kernel: Metal function `fn`, or -1 for a kernel

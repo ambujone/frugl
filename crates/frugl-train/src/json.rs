@@ -1,5 +1,5 @@
 //! The little JSON that safetensors headers and `tokenizer.json` files
-//! need: a parser for any JSON text, and string quoting for writing one.
+//! need: a parser for any JSON text and string quoting for writing one.
 
 /// A JSON value. Numbers keep their text, so that integers of any size
 /// read exactly.

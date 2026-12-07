@@ -12,7 +12,7 @@ pub struct Plan {
 
 /// Plans `p`'s memory. Persistent buffers are placed as by
 /// [`Layout::no_reuse`]. A buffer that takes over another's memory (see
-/// [`Liveness::takes`]) joins it, and a chain of them is placed as one
+/// [`Liveness::takes`]) joins it and a chain of them is placed as one
 /// buffer live over all their intervals. Transient buffers are taken
 /// largest first (ties by first use, then buffer order) and each goes into
 /// the smallest gap that fits it among the already placed buffers whose

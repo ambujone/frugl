@@ -151,7 +151,7 @@ fn options(name: &str) -> Options {
     }
 }
 
-/// How many loop kernels of a build run which way, and its GEMMs.
+/// How many loop kernels of a build run which way and its GEMMs.
 #[derive(Copy, Clone, PartialEq, Debug, Default)]
 struct Counts {
     elementwise: usize,
@@ -255,7 +255,7 @@ fn tanh_of_large_inputs() {
     assert_eq!(n.serial, 0);
 }
 
-/// No dropout kernel runs on one thread, and each drops the elements the
+/// No dropout kernel runs on one thread and each drops the elements the
 /// interpreter drops: a wrong mask bit would be an error of the size of
 /// the element.
 #[test]
@@ -341,7 +341,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
-    // -0 is below +0 in either order, and in the reduction.
+    // -0 is below +0 in either order and in the reduction.
     let bits = |o: usize, i: usize| (got[o][i] as f32).to_bits();
     let neg = 0x8000_0000;
     let (zero_neg, neg_zero) = (7 + 2, 2 * 7 + 1);
@@ -549,8 +549,8 @@ fn large_gemm_and_parallel_loops() {
 ///
 /// AdamW divides each gradient by the root of its running square plus
 /// `eps`. With the program's `eps` of 1e-8 a rounding difference in a
-/// gradient close to zero moves the param by up to the learning rate, and
-/// no bound holds. With an `eps` of 1e-3 the update is in proportion to
+/// gradient close to zero moves the param by up to the learning rate.
+/// No bound holds. With an `eps` of 1e-3 the update is in proportion to
 /// such gradients. An update can still be ten times more sensitive than
 /// its gradient, relative to the largest of each, so the bound is ten
 /// times the one for single ops.
@@ -598,8 +598,8 @@ fn tiny_gpt_sgd_step() {
     assert!(n.elementwise > 0 && n.rows > 0 && n.gemm > 0);
 }
 
-/// Kernels that differ only in where their buffers live share a function,
-/// and the three kernels of each AdamW update are merged into one, so the
+/// Kernels that differ only in where their buffers live share a function.
+/// The three kernels of each AdamW update are merged into one, so the
 /// tiny GPT's step has far fewer functions than kernels.
 #[test]
 fn kernels_share_functions() {

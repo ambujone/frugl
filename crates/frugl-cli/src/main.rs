@@ -168,7 +168,7 @@ Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
 
 /// Training frees the params it starts from once they are in the step's
-/// arena, and this gives their memory back to the system.
+/// arena. This gives their memory back to the system.
 #[global_allocator]
 static ALLOC: frugl_train::MapLarge = frugl_train::MapLarge;
 
@@ -182,7 +182,7 @@ fn stop_on_closed_pipe() {
     unsafe extern "C" {
         fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
     }
-    // SAFETY: `signal` is the C library's, and SIG_DFL is a valid handler.
+    // SAFETY: `signal` is the C library's and SIG_DFL is a valid handler.
     unsafe { signal(SIGPIPE, SIG_DFL) };
 }
 
@@ -1111,7 +1111,7 @@ fn train_with(
                 Device::Metal => "Metal tiled".into(),
                 _ => c.gemm.describe(),
             };
-            // Evaluation and sampling run in the step's arena, and may need
+            // Evaluation and sampling run in the step's arena and may need
             // more memory than the step.
             let mut arena = frugl_plan::fmt_bytes(c.step_arena_bytes);
             if c.arena_bytes > c.step_arena_bytes {

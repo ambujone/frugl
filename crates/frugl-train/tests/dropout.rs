@@ -48,7 +48,7 @@ const FROZEN: [(&str, &str); 2] = [
     ("eval      every 50", "eval      every 2"),
 ];
 
-/// The small tiny example with `edits`, and with dropout if `dropout`.
+/// The small tiny example with `edits` and with dropout if `dropout`.
 fn trainer(dropout: bool, edits: &[(&str, &str)]) -> Trainer {
     let mut src = TINY.to_string();
     let dropout = if dropout { &DROPOUT[..] } else { &[] };

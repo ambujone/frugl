@@ -20,7 +20,7 @@ If the step does not fit, the compiler has three ways to make it smaller:
 - It recomputes activations in the backward pass instead of keeping them
   from the forward pass. The step still gives the same losses and params,
   bit for bit, so this is always allowed. GPT-2 124M at batch 4x64 fits in
-  1.59 GiB with 15% more FLOPs, and at batch 16x256 it goes from 8.87 GiB
+  1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 8.87 GiB
   to 3.08 GiB with 16% more.
 - It stores the activations kept for the backward pass in bf16 (bfloat16,
   a 16-bit float with the range of f32) or f16. GPT-2 at batch 16x256 then
@@ -30,7 +30,7 @@ If the step does not fit, the compiler has three ways to make it smaller:
   1.93 GiB with bf16 activations as well.
 
 The last two change results a little. The compiler uses them only where
-the train block has an `allow` line, and only when no plan with as little
+the train block has an `allow` line and only when no plan with as little
 extra work fits.
 
 The compiler tries its plans in order of extra work and picks the first one
@@ -63,7 +63,7 @@ Cheap ops are elementwise arithmetic, reductions such as a layernorm's mean
 and variance, masks and views: everything but matmuls, softmax and ops like
 `exp` and `tanh`. Then it recomputes whole layers from their input, which
 keeps only the residual stream at layer boundaries. Each plan is scheduled
-and packed, and the first one whose real planned size fits is used. A short
+and packed. The first one whose real planned size fits is used. A short
 chain of arithmetic ops is recomputed inside each kernel that reads it, so
 it needs no memory of its own. Tests check that the recomputed step gives
 bit-identical losses and params on the tiny and Shakespeare models, in the
@@ -77,10 +77,10 @@ instead of f32. Arithmetic stays f32: a store rounds to nearest, ties to
 even, and a load widens exactly. The generated C converts with plain bit
 operations. Each value is rounded once, right after the forward pass
 computes it. Matmuls in the backward pass read an f32 copy that lives only
-while they run, and other ops read the narrow copy directly. The budget
+while they run. Other ops read the narrow copy directly. The budget
 search counts one FLOP per element converted and merges these plans into
 its list by extra work, with the f32 plan first on a tie, so a step that
-fits without them keeps every value in f32. Params and gradients stay f32,
+fits without them keeps every value in f32. Params and gradients stay f32
 and `allow` items for them are ignored with a note. Tests check that a
 lowered step gives the same bits in the interpreter and in C with the
 portable GEMM, and that the tiny model trained for 200 steps with bf16
@@ -97,7 +97,7 @@ divide the state) keeps its largest magnitude as an f32 scale. A value is
 stored as the fourth root of its ratio to the scale, times 127 and rounded,
 and read back as the code over 127 to the fourth power, times the scale.
 
-A linear map would round small values to zero, and that hurts Adam's second
+A linear map would round small values to zero and that hurts Adam's second
 moment `v` most: it is a mean of squared gradients, so its values in one
 block can differ by many orders of magnitude, and Adam divides by its
 square root. 8-bit Adam in bitsandbytes uses a nonlinear map for this
@@ -169,7 +169,7 @@ How to read the report:
 - `live at the peak` lists the largest buffers in use at that kernel. A
   line gives the size, the graph node the buffer holds (`n3674`), its type
   and number of elements, where it comes from in the program
-  (`bwd/forward` is the backward pass of `forward`, and `l0` is layer 0)
+  (`bwd/forward` is the backward pass of `forward` and `l0` is layer 0)
   and the first and last kernel that use it. The lines add up to the peak.
 - Each `with` line says what an `allow` line the train block does not have
   would give. If none of them makes the step fit, the last line gives the
@@ -236,9 +236,9 @@ the 950 MiB of optimizer state in lower precision. The failure report at
 
 With `allow store int8 for optimizer;` the state takes 241 MiB instead of
 950 MiB. The step needs no recomputation down to 1.24 GiB, at 8.85% more
-work: at batch 4x64 the step does little work per param, and the int8
+work: at batch 4x64 the step does little work per param and the int8
 update reads each state value several times. The smallest plan is 924 MiB,
-which also recomputes every op in layers 0-11, and a 1 GiB budget fits in
+which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 1018 MiB.
 
 ## Measured against PyTorch
@@ -267,10 +267,10 @@ pages that macOS compressed.
 Each frugl process peaks at most 0.07 GiB above its plan. With
 `--budget 5.5GiB` frugl recomputes cheap ops in every layer, for 0.05% more
 FLOPs, and peaks below PyTorch eager. With `--budget 3.1GiB`, the smallest
-budget that fits, it recomputes every op in every layer, for 16% more FLOPs,
-and its max RSS is 2.19 GiB below PyTorch's with checkpointing. Part of
+budget that fits, it recomputes every op in every layer, for 16% more FLOPs.
+Its max RSS is 2.19 GiB below PyTorch's with checkpointing. Part of
 that gap does not depend on the plan: PyTorch's process holds about 0.3 GiB besides the params
-before training starts, and PyTorch keeps every gradient, 0.46 GiB, until
+before training starts and PyTorch keeps every gradient, 0.46 GiB, until
 `opt.step()`. frugl applies each update as soon as its gradient is
 complete.
 
@@ -280,8 +280,8 @@ the 48 MiB attention matrix of each layer and the steps of each gelu.
 PyTorch's fused attention and gelu kernels do not keep them.
 
 Recomputation changes no result here either. Every frugl row in the table
-gives the same loss at each step, 10.9791 at step 1 and 10.9743 at step 5,
-and the params and AdamW state saved after the `5.5GiB` and `4GiB` runs are
+gives the same loss at each step, 10.9791 at step 1 and 10.9743 at step 5.
+The params and AdamW state saved after the `5.5GiB` and `4GiB` runs are
 the same bytes. PyTorch gives 10.9781 and 10.9716, with and without
 checkpointing. Started from PyTorch's initial weights, frugl gives 10.9781
 and 10.9716 too, to the four decimals both print. That run reads the
@@ -290,7 +290,7 @@ run from random weights. The Mac ran on battery in Low Power Mode, so these
 runs do not compare time.
 
 To rerun, put an llm.c token file in `TOKENS.bin`. The runs above used 2^20
-random tokens below 50257, and the memory does not depend on the tokens.
+random tokens below 50257 and the memory does not depend on the tokens.
 Run one process at a time on an otherwise idle machine. When memory is
 short, macOS compresses or swaps pages and the max RSS comes out too low.
 `gpt2_rand.frugl` is `examples/gpt2-124m/gpt2_16x256.frugl` with

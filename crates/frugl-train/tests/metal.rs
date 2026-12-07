@@ -111,7 +111,7 @@ fn close(what: &str, got: &[Log], want: &[Log], tol: f64) -> f64 {
 }
 
 /// With the whole step on the GPU, the losses stay close to the
-/// interpreter's, and two runs give the same bits.
+/// interpreter's. Two runs give the same bits.
 #[test]
 fn tiny_is_close_to_the_interpreter() {
     if !can_run() {
@@ -126,7 +126,7 @@ fn tiny_is_close_to_the_interpreter() {
     eprintln!("50 steps, two runs identical: max relative loss error {worst:.1e}");
 }
 
-/// The 3.2M-param GPT of bench/ stays close to the C step, and two runs
+/// The 3.2M-param GPT of bench/ stays close to the C step. Two runs
 /// give the same bits. Its losses are sensitive to rounding: from step 14
 /// on, those of the C step with Accelerate differ from the portable GEMM's
 /// by up to 6e-4, and the GPU's by up to 4e-3.

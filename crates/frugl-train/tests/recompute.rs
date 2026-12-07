@@ -23,7 +23,7 @@ fn trainer(src: &str) -> Trainer {
     t
 }
 
-/// The program's step planned with no budget, and planned within the
+/// The program's step planned with no budget and planned within the
 /// budgets of two plans that recompute: the first one tried, which
 /// recomputes cheap ops in layer 0, and the smallest, which
 /// recomputes whole layers.

@@ -479,7 +479,7 @@ impl<'a> Model<'a> {
     }
 
     /// The body of a loop kernel. With `rows`, the body of its rows
-    /// function: the first outer loop runs from `lo` to `hi`, and index
+    /// function: the first outer loop runs from `lo` to `hi` and index
     /// errors go to the `status` argument.
     fn loop_nest(&self, w: &mut String, l: &LoopNest, rows: bool) {
         // One pointer per buffer, writable if any store targets it.

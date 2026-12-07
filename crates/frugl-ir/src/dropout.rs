@@ -3,7 +3,7 @@
 //! A dropout mask is a pure function of the op's seed, the run's seed, the
 //! step number and the element index. It is computed with a counter-based
 //! generator, so no state is carried from one element or step to the next.
-//! The interpreter calls these functions, and the C and Metal backends emit
+//! The interpreter calls these functions. The C and Metal backends emit
 //! the same integer arithmetic, so all of them drop the same elements.
 
 /// Philox2x32 with 10 rounds (Salmon, Moraes, Dror and Shaw, "Parallel
@@ -31,7 +31,7 @@ pub fn run_seed(seed: u64) -> f32 {
 }
 
 /// The Philox key of the dropout with `seed` in a run with the seed `run`.
-/// Two dropouts of one run have different keys, and so does one dropout in
+/// Two dropouts of one run have different keys and so does one dropout in
 /// two runs.
 pub fn key(seed: u32, run: i32) -> u32 {
     seed ^ (run as u32).wrapping_mul(0x85EB_CA6B)

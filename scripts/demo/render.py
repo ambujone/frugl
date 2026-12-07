@@ -5,8 +5,8 @@
 
 The SVG holds the whole transcript once. Three CSS animations replay it:
 one scrolls the text, one moves a cover that hides the rows not printed
-yet, and one moves the cursor with a cover for the rest of its row. A wait
-inside a command's output longer than MAX_IDLE is shown as SKIP seconds,
+yet and one moves the cursor with a cover for the rest of its row. A wait
+inside a command's output longer than MAX_IDLE is shown as SKIP seconds
 and the title bar says how long the real wait was. Rows that match
 HIGHLIGHTS get a tinted background. Only append-only output is supported:
 text, newlines and color codes, which are dropped.

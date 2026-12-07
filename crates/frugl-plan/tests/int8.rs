@@ -19,7 +19,7 @@ const STEP: &str = "param p: f32[3,256] = zeros\n\
                     output y = %y\n\
                     update m.p = %x\n";
 
-/// Values over 12 orders of magnitude, of both signs, with zeros, and a
+/// Values over 12 orders of magnitude, of both signs, with zeros and a
 /// block of zeros.
 fn values() -> Vec<f32> {
     let mut seed = 7u64;

@@ -25,7 +25,7 @@ fn c_step_with_a_cblas_library_is_close_to_the_portable_gemm() {
         eprintln!("skipped, no CBLAS library found");
         return;
     };
-    // SAFETY: this is the only test of this process, and nothing has read
+    // SAFETY: this is the only test of this process and nothing has read
     // the variable yet.
     unsafe { std::env::set_var(BLAS_VAR, CBLAS_REQUEST) };
     let m = frugl_front::compile(TINY).unwrap();

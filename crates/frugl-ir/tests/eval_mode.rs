@@ -1,7 +1,7 @@
 use frugl_ir::{Graph, Op, text};
 
 /// A forward graph with two dropouts in a row, one of them read twice, a
-/// step computed from the scalar `t`, and a node nothing reads.
+/// step computed from the scalar `t` and a node nothing reads.
 const TRAIN: &str = r#"
 param w: f32[3] = ones
 input x: f32[2,3]
@@ -45,7 +45,7 @@ fn dropouts(g: &Graph) -> usize {
     g.nodes.iter().filter(is).count()
 }
 
-/// Evaluation reads the operand of each dropout, and the nodes that only
+/// Evaluation reads the operand of each dropout. The nodes that only
 /// gave a dropout its step or its run seed are gone, the reads of the two
 /// scalars included.
 #[test]

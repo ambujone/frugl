@@ -76,8 +76,8 @@ fn int8_steps_match_between_interpreter_and_c() {
 
 /// Checkpoints hold the f32 values of int8 state. Resuming one gives the
 /// same codes and scales, so 10 steps and 10 more give the same model as
-/// 20, in the interpreter and in C. The f32 program loads the checkpoint,
-/// and the int8 program loads a checkpoint of the f32 program.
+/// 20, in the interpreter and in C. The f32 program loads the checkpoint.
+/// The int8 program loads a checkpoint of the f32 program.
 #[test]
 fn int8_checkpoints_resume_exactly() {
     let (t, base) = (int8(), f32());

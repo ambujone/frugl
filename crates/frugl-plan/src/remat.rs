@@ -1,4 +1,4 @@
-//! The order of a training step graph, and recomputation of forward values
+//! The order of a training step graph and recomputation of forward values
 //! in the backward pass.
 
 use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
@@ -161,7 +161,7 @@ impl Builder<'_> {
     /// must follow.
     fn order(&self) -> Vec<usize> {
         let n = self.nodes.len();
-        // Position of each non-update node, and the param or state each
+        // Position of each non-update node and the param or state each
         // node reads or views directly.
         let mut pos = vec![0usize; n];
         let mut aliases: Vec<Option<Persistent>> = vec![None; n];

@@ -5,7 +5,7 @@
 //! forward graph, its gradients and the program's own optimizer step for
 //! every parameter. It reads the `train` block's data sources as text, one
 //! token per character, or as llm.c token files. [`Trainer::run`] then
-//! trains for a number of steps on random windows of the first source, and
+//! trains for a number of steps on random windows of the first source and
 //! evaluates on the source named in the `eval` clause. [`Trainer::build_c`]
 //! and [`Trainer::run_c`] run the same loop with the step compiled to C. A
 //! run can start from a [`Checkpoint`] and its result can be saved as one.
@@ -229,7 +229,7 @@ pub struct RunOptions<'a> {
     /// initial params. The batches continue where that run stopped, so in
     /// f32, training `n` steps and resuming for `m` trains the same as
     /// `n + m`. Checkpoints hold f32, so an f64 run resumes rounded. The
-    /// run takes the values, and their memory goes back as they are used.
+    /// run takes the values and their memory goes back as they are used.
     pub resume: Option<Checkpoint>,
     /// Start from these params, as [`Trainer::load_from`] reads them, with
     /// fresh optimizer state at step 0. Not used with `resume`. The run
@@ -279,7 +279,7 @@ impl Trainer {
     }
 
     /// Prepares `module` for sampling and export, which need no tokens: a
-    /// token file that does not exist is not read, and the trainer cannot
+    /// token file that does not exist is not read and the trainer cannot
     /// train. Text files are read, since they give the vocabulary.
     pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
         Trainer::build(module, |k, file| {
@@ -518,7 +518,7 @@ impl Trainer {
     }
 
     /// Binds the runtime scalars that keep one value for the whole run:
-    /// those of the optimizer, and the seed that dropout reads in a run
+    /// those of the optimizer and the seed that dropout reads in a run
     /// with `seed`.
     fn set_values<F: Float>(&self, env: &mut Env<F>, seed: u64) -> Result<(), String> {
         for (name, v) in &self.values {
@@ -834,7 +834,7 @@ impl<F: Float> Session<F> {
         self.done
     }
 
-    /// Runs the next step, and the evaluation if the `eval` clause asks
+    /// Runs the next step and the evaluation if the `eval` clause asks
     /// for one at that step.
     pub fn step(&mut self) -> Result<Log, String> {
         let t = &self.trainer;

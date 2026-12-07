@@ -2,7 +2,7 @@
 using namespace metal;
 
 /* Metal versions of the frugl_rt.h helpers that kernels use, with the same
-   results. Math is compiled in safe mode, and results must not depend on
+   results. Math is compiled in safe mode and results must not depend on
    how ops were grouped into expressions. */
 #pragma METAL fp contract(off)
 
@@ -118,7 +118,7 @@ static inline uint16_t frugl_f16_store(float x)
 
 #define FRUGL_ERR_INDEX 1
 
-/* An index error goes to the step status in the arena header, and the
+/* An index error goes to the step status in the arena header. The
    access reads element 0 instead. */
 static inline long frugl_index(device int *status, int32_t i, long bound)
 {

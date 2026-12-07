@@ -28,7 +28,7 @@ fn mlp_step<F: Float>() {
     assert_eq!(outs[1].to_f64(), [7.25, 1.625, 1.25, 2.125]);
     // d = pred - y = [[0.25, 0.125], [0.25, 0.125]], loss = sum(d^2) / 4
     assert_eq!(outs[0].to_f64(), [0.0390625]);
-    // db2 = sum over rows of d / 2, and b2 <- b2 - 0.5 * db2
+    // db2 = sum over rows of d / 2 and b2 <- b2 - 0.5 * db2
     assert_eq!(outs[5].to_f64(), [0.25, 0.125]);
     assert_eq!(
         env.get(&g, Leaf::Param(3)).unwrap().to_f64(),
@@ -433,7 +433,7 @@ fn dropout_at<F: Float>(g: &Graph, x: &[f64], at: Option<[f64; 2]>) -> Vec<F> {
 }
 
 /// Kept elements are `x / (1 - p)` and the others 0. The mask is the same
-/// in f32 and f64 and when the step is run again, and it changes with the
+/// in f32 and f64 and when the step is run again. It changes with the
 /// step, with the seed and with the run's seed.
 #[test]
 fn dropout_masks_by_seed_and_step() {
@@ -486,7 +486,7 @@ fn dropout_keeps_one_minus_p() {
     }
 }
 
-/// With `p = 0`, and in the evaluation form with any `p`, the output has
+/// With `p = 0` and in the evaluation form with any `p`, the output has
 /// the bits of the input. The evaluation form does not read the step.
 #[test]
 fn dropout_is_identity_with_p_zero_and_in_eval_mode() {

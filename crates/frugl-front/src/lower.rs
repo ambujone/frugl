@@ -4,7 +4,7 @@
 //! monomorphised by binding its shape variables from the argument types and
 //! is inlined into the graph. Static `for` loops are unrolled. Each check
 //! happens on the concrete types of one instantiation, so a shape error
-//! names real dims, and a note names the call that bound them.
+//! names real dims and a note names the call that bound them.
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
@@ -1085,7 +1085,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `concat(a, b, ..., axis)` joins two or more tensors along one axis.
-    /// The axis may be written `axis = n`, and it is required.
+    /// The axis may be written `axis = n` and it is required.
     fn concat(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         if self.phase == Phase::Update {
             return err(f.span, "`concat` cannot be used in `step`");
@@ -1157,7 +1157,7 @@ impl<'a> Lowerer<'a> {
                 return err(
                     e.span,
                     format!(
-                        "shape mismatch in `concat`: {t0} and {t} differ at axis {a} ({} vs {}), and only axis {k} may differ",
+                        "shape mismatch in `concat`: {t0} and {t} differ at axis {a} ({} vs {}) and only axis {k} may differ",
                         t0.shape[a], t.shape[a]
                     ),
                 );
@@ -1280,7 +1280,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Inlines a call of `f`: binds its shape variables from the argument
-    /// types, lowers the body, and checks the result against the signature.
+    /// types, lowers the body and checks the result against the signature.
     fn call_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>, span: Span) -> R<Val> {
         let name = &f.name.name;
         if args.len() != f.params.len() {

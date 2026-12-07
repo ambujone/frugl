@@ -179,7 +179,7 @@ const STEP: &str = "frugl_train_step";
 const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
-/// The inputs of the forward model, and of the models of [`Kv`].
+/// The inputs of the forward model and of the models of [`Kv`].
 const BATCH: [&str; 2] = ["idx", "tgt"];
 const TOKENS: [&str; 2] = ["idx", "pos"];
 
@@ -281,7 +281,7 @@ impl Trainer {
             }
         }
         let gemm_flags = gemm_lib.flags();
-        // The compiler, and the flags after the sources.
+        // The compiler and the flags after the sources.
         let (cc, flags) = if device == Device::Cuda {
             let cc = Compiler {
                 program: "nvcc",
@@ -537,7 +537,7 @@ fn share(
     frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
 }
 
-/// The program that compiles a step, and its flags that go before the
+/// The program that compiles a step and its flags that go before the
 /// source files.
 struct Compiler {
     program: &'static str,
@@ -966,7 +966,7 @@ impl Drop for Model<'_> {
     }
 }
 
-/// Size granule of an arena: a memory page on Apple silicon, and a whole
+/// Size granule of an arena: a memory page on Apple silicon and a whole
 /// number of pages elsewhere, so that a GPU can use the arena's pages
 /// without copying them.
 const PAGE: usize = 1 << 14;
@@ -1054,7 +1054,7 @@ impl Drop for Arena {
 
 /// The system allocator, except that blocks of 16 MiB or more are mapped
 /// from the system and unmapped when freed. macOS's malloc keeps freed
-/// large blocks for reuse, and they count as the process's memory until it
+/// large blocks for reuse and they count as the process's memory until it
 /// reuses them. A program that trains with frugl can make it its global
 /// allocator, so that the params a run starts from, which it copies into
 /// the step's arena and frees, do not stay in memory for the whole run.

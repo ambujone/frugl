@@ -77,7 +77,7 @@ pub fn liveness(p: &KernelProgram) -> Liveness {
 /// - every load of `a` in the kernel reads the element that the same
 ///   iteration then writes to `b`.
 ///
-/// Each iteration then reads its element of `a` before writing it, and no
+/// Each iteration then reads its element of `a` before writing it. No
 /// other iteration reads it, so the results do not change. A buffer is
 /// taken over at most once.
 fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<BufferId>> {

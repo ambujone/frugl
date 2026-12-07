@@ -130,7 +130,7 @@ pub unsafe extern "C" fn frugl_plans_new(src: *const u8, src_len: usize) -> *mut
 
 /// Writes the memory plan of the step as JSON to the text buffer (see
 /// [`Plans::plan`]). `budget` is a size as `--budget` takes it, or empty
-/// for the program's own budget, and `add` adds [`crate::ADD_BF16`] and
+/// for the program's own budget. `add` adds [`crate::ADD_BF16`] and
 /// [`crate::ADD_INT8`] to the program's `allow` line. A step that does not
 /// fit its budget is not a failure: the JSON then has the report that
 /// says why.

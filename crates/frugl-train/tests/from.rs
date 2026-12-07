@@ -261,7 +261,7 @@ fn safetensors_files_round_trip_bit_exact() {
 
 /// The tensors of a Hugging Face GPT-2 model with the params `p` of the
 /// small program, written out by hand: per-layer tensors under `h.<l>.`,
-/// linear weights transposed to `[in, out]`, and `wte` without its padded
+/// linear weights transposed to `[in, out]` and `wte` without its padded
 /// rows.
 fn hf_tensors(p: &[Saved]) -> Vec<(String, Vec<usize>, Vec<f32>)> {
     let names = [
@@ -349,7 +349,7 @@ fn hugging_face_gpt2_files_map_onto_the_params() {
     write_hf(&path, &lm);
     assert_eq!(t.load_from(&path).unwrap(), want);
 
-    // Export writes the same tensors, and they load back.
+    // Export writes the same tensors and they load back.
     t.write_safetensors(&want, &path, true).unwrap();
     let mut st = SafeTensors::open(&path).unwrap();
     assert_eq!(st.metadata, [("format".into(), "pt".into())]);
@@ -396,7 +396,7 @@ fn hugging_face_gpt2_files_map_onto_the_params() {
     untied.push(("lm_head.weight".into(), hf[0].1.clone(), head));
     let e = err(&untied);
     assert!(
-        e.ends_with("`lm_head.weight` is not `wte.weight`, and frugl's GPT-2 ties the two"),
+        e.ends_with("`lm_head.weight` is not `wte.weight` and frugl's GPT-2 ties the two"),
         "{e}"
     );
 
@@ -421,7 +421,7 @@ fn hugging_face_gpt2_files_map_onto_the_params() {
 type HfTensor = (String, Vec<usize>, Vec<f32>);
 
 /// A model whose params name their tensors in a model file with `from`:
-/// one name, one name per layer, and a param without a name.
+/// one name, one name per layer and a param without a name.
 const NAMED: &str = r#"
 const V = 30;  const C = 4;  const L = 2;  const B = 2;  const T = 4;
 model M {

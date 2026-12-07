@@ -1,6 +1,6 @@
 // Two SGD updates. A node after the update of w reads the old w, so w is
 // still copied at the end of the step. Nothing reads the old v after its
-// update, so v is updated in place, and the node that reads the new v
+// update, so v is updated in place. The node that reads the new v
 // reads it from v's own storage.
 param w: f32[2,3] = [1, -2, 3, 0.5, 0, -1]
 param v: f32[3] = [0.25, 4, -3]

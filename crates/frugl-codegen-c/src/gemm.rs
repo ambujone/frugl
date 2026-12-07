@@ -1,4 +1,4 @@
-//! Which GEMM a generated model is built with, and the `cc` flags for it.
+//! Which GEMM a generated model is built with and the `cc` flags for it.
 //!
 //! `frugl_sgemm` in `frugl_rt.h` calls Accelerate on macOS, the
 //! `cblas_sgemm` of a CBLAS library such as OpenBLAS, or the portable GEMM.
@@ -260,7 +260,7 @@ mod tests {
         );
     }
 
-    /// A library that does not exist is an error when asked for by name,
+    /// A library that does not exist is an error when asked for by name
     /// and `auto` never fails.
     #[test]
     fn a_missing_library_fails_only_when_named() {

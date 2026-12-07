@@ -9,11 +9,11 @@ use frugl_ir::{Graph, Node, NodeId, Op, ParamInfo, ParamSource, Persistent};
 /// and the whole of every other axis. Params that are read by an output or
 /// an update, are updated, or own optimizer state stay whole. A qualifying
 /// param gets `n` children `w.0 .. w.{n-1}` of type `[..s]`, views of the
-/// same storage (see [`ParamSource::Slice`]), and each slice `w[l]` becomes
+/// same storage (see [`ParamSource::Slice`]). Each slice `w[l]` becomes
 /// a reshape of `param(w.l)` to the slice type. The children are appended to the
 /// parameter list, so existing parameter indices are unchanged.
 ///
-/// Gradients are then per index, and no gradient of the full stacked shape
+/// Gradients are then per index and no gradient of the full stacked shape
 /// is built.
 pub fn split_params(g: &Graph) -> Graph {
     let mut child_base: Vec<Option<u32>> = vec![None; g.params.len()];

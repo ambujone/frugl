@@ -220,7 +220,7 @@ fn reuse_shrinks_the_tiny_gpt_arena() {
     let p = tiny_gpt();
     let plan = plan(&p);
     let r = Report::new(&p, &plan);
-    // Packing stays within 25% of the lower bound, and reuse saves more
+    // Packing stays within 25% of the lower bound and reuse saves more
     // than half of the transient memory.
     assert!(plan.layout.transient_bytes * 4 <= r.peak.bytes * 5);
     assert!(plan.layout.transient_bytes * 2 <= r.no_reuse_bytes);
@@ -272,7 +272,7 @@ fn only_updates_whose_old_value_is_dead_are_in_place() {
         "{}",
         writes_v[0].label
     );
-    // The sub that writes v, and the broadcast add that reads the new v.
+    // The sub that writes v and the broadcast add that reads the new v.
     assert_eq!(reads_v, 2);
     verify(&p, &plan(&p).layout).unwrap();
 }

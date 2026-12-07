@@ -23,7 +23,7 @@ frugl-codegen-c = { path = "crates/frugl-codegen-c" }
 frugl-codegen-gpu = { path = "crates/frugl-codegen-gpu" }
 frugl-codegen-cuda = { path = "crates/frugl-codegen-cuda" }
 
-# The WebAssembly build for the web page: small, and as fast as release.
+# The WebAssembly build for the web page: small and as fast as release.
 [profile.web]
 inherits = "release"
 lto = true

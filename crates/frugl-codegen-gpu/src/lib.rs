@@ -6,7 +6,7 @@
 //! `frugl_mtl.h`. The host embeds the kernels as Metal source, compiles
 //! them when the first step runs and dispatches them on the caller's arena
 //! without copying it. So the model has the C backend's API and arena
-//! layout, and its params start with the same bits. Build all `.c` and `.m`
+//! layout. Its params start with the same bits. Build all `.c` and `.m`
 //! files with `cc` and [`FLAGS`].
 //!
 //! Loop kernels run on the GPU in one of four ways. A parallel kernel
@@ -205,7 +205,7 @@ fn launch(p: &KernelProgram, addr: &[usize], k: &Kernel, gemm: GemmKernel) -> Op
             if gemm == GemmKernel::Mps {
                 return Some(Launch::MpsGemm);
             }
-            // With few tiles, few of the GPU's cores would work, and one
+            // With few tiles, few of the GPU's cores would work and one
             // thread per element is faster.
             let t = metal::TILE;
             let tiles = batch * m.div_ceil(t) * n.div_ceil(t);

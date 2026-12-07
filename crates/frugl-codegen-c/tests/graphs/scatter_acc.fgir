@@ -1,7 +1,7 @@
 // scatter_add into an accumulator. The first adds to a matmul result that
 // nothing else reads, in place, as the gradient of a tied embedding does.
 // The others start from a copy: of a value that is also an output, along
-// axis 1, of a param, and of a view of a matmul result that is an output.
+// axis 1, of a param and of a view of a matmul result that is an output.
 param table: f32[5,4] = normal(1.0)
 input idx: i32[2,3]
 input idx1: i32[3]

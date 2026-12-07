@@ -8,7 +8,7 @@ use frugl_ir::{
 };
 
 /// The update applied to each parameter `p` with gradient `g`. The learning
-/// rate is the runtime scalar `lr`, and AdamW also reads the runtime scalar
+/// rate is the runtime scalar `lr`. AdamW also reads the runtime scalar
 /// `t`, the 1-based step number.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Optimizer {

@@ -51,7 +51,7 @@ fn random_env(g: &Graph, ranges: &[(&str, f64, f64)], seed: u64) -> Env<f64> {
 }
 
 /// Checks the VJP of output `y` of `src` with respect to every float input,
-/// for a random cotangent, and returns the largest relative error.
+/// for a random cotangent and returns the largest relative error.
 fn check(name: &str, src: &str, ranges: &[(&str, f64, f64)]) -> f64 {
     let mut g = text::parse(src).unwrap_or_else(|e| panic!("{name}: {e}"));
     let y = g.output("y").unwrap();
@@ -113,7 +113,7 @@ fn unary_ops() {
     }
 }
 
-/// Dropout scales the kept elements and zeroes the others, and so does its
+/// Dropout scales the kept elements and zeroes the others and so does its
 /// gradient, which is the same op on `dy`: it makes the mask again from
 /// the seeds and the step and reads no forward value.
 #[test]
@@ -134,8 +134,8 @@ fn dropout() {
     assert_eq!(d.index(), forward + 1);
     assert_eq!(g.node(d).op, g.node(y).op);
     assert_eq!(g.node(d).args, [seed, t, r]);
-    // The gradient is 1 / (1 - p) where the output is kept and 0 elsewhere,
-    // and both happen.
+    // The gradient is 1 / (1 - p) where the output is kept and 0 elsewhere.
+    // Both happen.
     let env = random_env(&g, &[], 2);
     let vals = eval_nodes(&g, &env).unwrap();
     let (yv, dv) = (vals[y.index()].to_f64(), vals[d.index()].to_f64());

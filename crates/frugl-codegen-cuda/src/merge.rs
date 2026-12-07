@@ -21,7 +21,7 @@ type Accesses<'k> = Vec<(&'k Access, bool)>;
 /// `p` with each run of mergeable kernels merged into one.
 pub fn merge(p: &KernelProgram, addr: &[usize]) -> KernelProgram {
     let mut kernels: Vec<Kernel> = Vec::new();
-    // Extents of the last merged kernel, and the accesses of its parts.
+    // Extents of the last merged kernel and the accesses of its parts.
     let mut open: Option<(Vec<usize>, Accesses)> = None;
     for k in &p.kernels {
         let Some((ext, accesses)) = elementwise(p, addr, k) else {

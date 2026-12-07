@@ -60,7 +60,7 @@ fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, 
 
 // Query head h reads key/value head h / G, as `repeat_kv` gives it in
 // Hugging Face. The keys and values keep an axis of size 1 where the
-// queries have their group, and `@` broadcasts it.
+// queries have their group. `@` broadcasts it.
 fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
   let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
   let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]

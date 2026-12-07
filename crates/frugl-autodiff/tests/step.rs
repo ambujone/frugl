@@ -1,5 +1,5 @@
 //! Whole training steps: the MLP example against its hand-written backward
-//! pass, AdamW against a hand computation, and a tiny GPT.
+//! pass, AdamW against a hand computation and a tiny GPT.
 
 use frugl_autodiff::{Optimizer, build_step, split_params};
 use frugl_interp::gradcheck::{self, Tolerance};

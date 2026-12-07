@@ -7,7 +7,7 @@ use frugl_ir::{Graph, Leaf, Node, NodeId, Op, Origin, Phase};
 
 /// Appends the gradient of the scalar `loss` with respect to each leaf in
 /// `wrt` and returns the gradient nodes in the order of `wrt`. A leaf the
-/// loss does not depend on gets `None`, and no node is added for it.
+/// loss does not depend on gets `None` and no node is added for it.
 pub fn grad(g: &mut Graph, loss: NodeId, wrt: &[Leaf]) -> Result<Vec<Option<NodeId>>, AdError> {
     check_node(g, loss)?;
     if g.ty(loss).rank() != 0 {
@@ -51,7 +51,7 @@ fn check_node(g: &Graph, id: NodeId) -> Result<(), AdError> {
 /// Walks the nodes up to `output` in reverse order. A node gets a gradient
 /// only if it is on a path from a `wrt` leaf to `output`: it must depend on a
 /// `wrt` leaf through float values in differentiable argument positions
-/// ("active"), and its gradient must be reached from `output`. Gradients
+/// ("active") and its gradient must be reached from `output`. Gradients
 /// from several consumers are summed. `seed = None` means a constant 1,
 /// created only if `output` is active.
 fn sweep(

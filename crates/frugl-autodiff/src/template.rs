@@ -10,13 +10,13 @@ use frugl_ir::{DType, Graph, NodeId, Op, Origin, ParamSource, Persistent, Tensor
 /// update given by `template`, an optimizer's step for a single parameter.
 ///
 /// In the template every value is a scalar: `params[0]` is the parameter,
-/// `inputs[0]` its gradient, every state belongs to `params[0]`, and the
+/// `inputs[0]` its gradient, every state belongs to `params[0]` and the
 /// updates give the new values of the parameter and its states. For each
 /// parameter `P` with gradient `G` the template is copied with `params[0]`
 /// read as `P` and `inputs[0]` as `G`. Each state `s` becomes the state
 /// `s.P` with `P`'s shape and the template's init. Runtime scalars are
 /// shared with the step graph by name. Elementwise ops are applied at `P`'s
-/// shape, and constants they read become constants of `P`'s shape. Values
+/// shape. Constants they read become constants of `P`'s shape. Values
 /// that depend only on runtime scalars and constants, such as the bias
 /// correction `1 - b1 ** t`, are computed once for all parameters and
 /// broadcast where an update reads them.
@@ -124,7 +124,7 @@ struct Instance<'a> {
 }
 
 /// The type of a template value of type `t` in the update of a parameter of
-/// type `p`: `p`'s shape, and `p`'s dtype in place of f32.
+/// type `p`: `p`'s shape and `p`'s dtype in place of f32.
 fn at(p: &TensorType, t: &TensorType) -> TensorType {
     let dtype = if t.dtype == DType::F32 {
         p.dtype
