@@ -14,7 +14,7 @@ Hugging Face. Its logits are within 1.4e-4 of transformers'.
 
 <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 weights, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
-*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The 16 second plan search is sped up and seed 7 was picked from 12 tries.*
+*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
 
 You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
@@ -108,11 +108,11 @@ error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 Gi
   with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
 ```
 
-A failing search tries every plan. This one takes under 30 seconds on an
-Apple M4. Recomputation gives the same losses and params, bit for bit. bf16
-activations and int8 optimizer state change results a little, so the
-planner uses them only where the train block has an `allow` line. Each row
-below is one command, at batch 16x256:
+A failing search has to rule out every plan. It skips the plans that a
+lower bound on their size already rules out. Recomputation gives the same
+losses and params, bit for bit. bf16 activations and int8 optimizer state
+change results a little, so the planner uses them only where the train
+block has an `allow` line. Each row below is one command, at batch 16x256:
 `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |
@@ -124,7 +124,7 @@ below is one command, at batch 16x256:
 | also optimizer state in int8 | 1.93 GiB | 17% | `2GiB` (fails) |
 
 The file has no `allow` line, so the last two rows come from the failure
-report at `2GiB`, a search that takes about a minute. FLOPs are not time: on
+report at `2GiB`. FLOPs are not time: on
 a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 

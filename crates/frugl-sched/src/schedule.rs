@@ -327,9 +327,19 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         state_buf: Vec::new(),
     };
     s.declare();
+    let own = cfg!(debug_assertions).then(|| own_buffers(g));
     for (i, n) in g.nodes.iter().enumerate() {
         s.made.push(s.p.buffers.len() as u32);
         let v = s.node(NodeId(i as u32), n);
+        if let Some(own) = &own
+            && own[i]
+        {
+            let b = s.whole_temp(&v, n.ty.dtype);
+            assert!(
+                b.is_some_and(|b| b.0 >= s.made[i]),
+                "n{i} has no buffer of its own"
+            );
+        }
         s.vals.push(v);
     }
     s.outputs();
@@ -385,6 +395,37 @@ fn fusable(g: &Graph) -> Vec<bool> {
         }
     }
     fuse
+}
+
+/// The nodes whose value [`schedule_for`] writes, for any target, into a
+/// new temp buffer of the value's type, in a kernel it makes while it
+/// schedules the node. Fused ops get no buffer. Views and casts of stored
+/// bf16, f16 or i8 values to f32 share their argument's buffer, and a
+/// scatter-add may add into its accumulator's.
+pub fn own_buffers(g: &Graph) -> Vec<bool> {
+    let fuse = fusable(g);
+    let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
+    g.nodes
+        .iter()
+        .zip(fuse)
+        .map(|(n, fused)| match n.op {
+            Op::Cast => !fused && !cast_back(n),
+            Op::Unary(_) | Op::Binary(_) | Op::Where => !fused,
+            Op::Iota { .. }
+            | Op::Pad { .. }
+            | Op::Concat { .. }
+            | Op::Reduce { .. }
+            | Op::MatMul { .. }
+            | Op::Gather { .. }
+            | Op::Softmax
+            | Op::SoftmaxBwd
+            | Op::CausalMask { .. }
+            | Op::SoftmaxXent { .. }
+            | Op::SoftmaxXentBwd { .. }
+            | Op::Dropout { .. } => true,
+            _ => false,
+        })
+        .collect()
 }
 
 fn check_dtypes(g: &Graph) -> Result<(), SchedError> {

@@ -104,9 +104,9 @@ recomputed in the backward pass: cheap ops in layers 0-10
   759 values, 95.20 MFLOP more per step (+0.05%), 1.93 GiB planned without recomputation
 ```
 
-If no plan fits, `plan` fails with an itemised report. That search tries
-every plan, so it can take a minute. frugl says so on stderr after 2
-seconds. [memory-planning.md](memory-planning.md) shows the
+If no plan fits, `plan` fails with an itemised report. That search has to
+rule out every plan. If it is still running after 2 seconds, frugl says
+so on stderr. [memory-planning.md](memory-planning.md) shows the
 report and more examples.
 
 ## The tiny example

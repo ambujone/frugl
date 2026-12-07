@@ -284,6 +284,96 @@ fn a_reused_planner_plans_as_a_fresh_search() {
     check(&mut warm, &budgets);
 }
 
+/// SmolLM2 scaled down to 4 layers of 64 channels: a Llama-shaped step
+/// that plans in a moment.
+fn small_llama() -> Graph {
+    let mut src = include_str!("../../../examples/smollm2/smollm2.frugl").to_string();
+    for (from, to) in [
+        ("const V = 49152;", "const V = 512;"),
+        ("const C = 576;", "const C = 64;"),
+        ("const L = 30;", "const L = 4;"),
+        ("const NH = 9;", "const NH = 4;"),
+        ("const NKV = 3;", "const NKV = 2;"),
+        ("const H = 1536;", "const H = 128;"),
+        ("const B = 4;", "const B = 2;"),
+        ("const T = 128;", "const T = 32;"),
+    ] {
+        assert!(src.contains(from), "{from}");
+        src = src.replace(from, to);
+    }
+    step(&src)
+}
+
+/// A search does not make the plans that its lower bounds show to be
+/// over the budget and bigger than a plan it made. It gives the plans of
+/// a planner that made every plan, at budgets around each plan's size.
+#[test]
+fn skipped_plans_change_no_result() {
+    let g = small_llama();
+    let both = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    let text = |r: Result<Fit, FitError>, budget| match r {
+        Ok(f) => format!("{} {}", f.plan_text(budget), f.flops),
+        Err(e) => e.to_string(),
+    };
+    let mut every = Planner::new(Cow::Borrowed(&g), Target::Cpu);
+    while every.warm(both).unwrap() {}
+    let mut sizes = Vec::new();
+    for allow in [Allow::default(), both] {
+        if let Err(FitError::TooBig { best, more, .. }) = every.fit(Some(1), allow) {
+            sizes.push(best.total_bytes());
+            sizes.extend(more.iter().filter_map(|m| match &m.1 {
+                Err(FitError::TooBig { best, .. }) => Some(best.total_bytes()),
+                _ => None,
+            }));
+        }
+        sizes.push(every.fit(None, allow).unwrap().total_bytes());
+    }
+    let (lo, hi) = (*sizes.iter().min().unwrap(), *sizes.iter().max().unwrap());
+    let mut budgets: Vec<u64> = (1..4).map(|i| (lo + (hi - lo) * i / 4) as u64).collect();
+    budgets.extend(sizes.iter().flat_map(|&n| [n as u64 - 1, n as u64]));
+    budgets.sort_unstable();
+    budgets.dedup();
+    for b in budgets {
+        for allow in [Allow::default(), both] {
+            let fresh = Planner::new(Cow::Borrowed(&g), Target::Cpu).fit(Some(b), allow);
+            assert_eq!(
+                text(fresh, Some(b)),
+                text(every.fit(Some(b), allow), Some(b)),
+                "budget {b}, {allow:?}"
+            );
+        }
+    }
+}
+
+/// The plans of a Llama-shaped step stay as they are.
+#[test]
+fn a_llama_step_keeps_its_plans() {
+    let g = small_llama();
+    let both = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), both) else {
+        panic!("a 1-byte budget fits")
+    };
+    assert_eq!(best.total_bytes(), 1597056);
+    assert_eq!(
+        best.recompute.to_string(),
+        "cheap ops in layer 3 and outside the layers, every op in layers 0-2"
+    );
+    assert_eq!(best.lowered.as_ref().unwrap().values, 19);
+    assert_eq!(best.quantized.as_ref().unwrap().states.len(), 76);
+    let fit = fit(&g, Some(1700000), both).unwrap();
+    assert_eq!(fit.total_bytes(), 1626752);
+    assert_eq!(
+        fit.recompute.to_string(),
+        "cheap ops in layers 2-3 and outside the layers, every op in layers 0-1"
+    );
+}
+
 /// A step with no recomputation and its updates moved up computes what
 /// the original graph does. Recomputing everything only adds nodes in
 /// the recompute phase.

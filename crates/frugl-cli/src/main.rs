@@ -1349,9 +1349,8 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `plan`, which fits a step in `budget`. The search can take a
-/// minute when few plans fit, so if it is still running after 2 seconds,
-/// this says so on stderr.
+/// Runs `plan`, which fits a step in `budget`. If the search is still
+/// running after 2 seconds, this says so on stderr.
 fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
     let Some(b) = budget else {
         return plan();
@@ -1361,7 +1360,7 @@ fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
         s.spawn(move || {
             if let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_secs(2)) {
                 eprintln!(
-                    "searching for a plan that fits {}, which can take a minute...",
+                    "searching for a plan that fits {}...",
                     frugl_plan::fmt_bytes(b as usize)
                 );
             }
