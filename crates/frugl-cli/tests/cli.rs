@@ -147,6 +147,20 @@ fn unknown_command_is_a_short_error() {
     }
 }
 
+/// `frugl check` lists the params of each optimizer group.
+#[test]
+fn check_lists_the_params_of_each_group() {
+    let gpt = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/gpt_3m.frugl");
+    let out = frugl(&["check", gpt]);
+    assert!(out.status.success());
+    let out = String::from_utf8(out.stdout).unwrap();
+    let groups: Vec<&str> = out.lines().skip(1).collect();
+    assert_eq!(
+        groups,
+        ["  group 1: ln1_w, ln1_b, qkv_b, attn_b, ln2_w, ln2_b, fc_b, proj_b, lnf_w, lnf_b"]
+    );
+}
+
 /// Running a command on a file of the wrong kind names the kinds it takes.
 #[test]
 fn wrong_file_kinds_are_named() {
