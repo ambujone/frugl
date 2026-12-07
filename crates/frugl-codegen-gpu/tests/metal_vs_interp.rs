@@ -727,7 +727,7 @@ fn stored(rows: usize, cols: usize, t: bool) -> (usize, usize) {
 
 /// Adds the buffers and kernels of GEMM `s` to `p`: inputs for A, B and
 /// the old C, a copy of the old C into C, and the GEMM. Operands start at
-/// an element offset and have rows longer than they use, and C's unused
+/// an element offset and have rows longer than they use. C's unused
 /// elements must keep their values.
 fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
     let mut buffer = |name: String, elems: usize, kind: BufKind| {
@@ -842,7 +842,7 @@ const GEMM_TOL: f64 = 1e-5;
 /// The tiled, the reference and the MPS GEMM on odd sizes, every
 /// transpose, batches with separate and shared operands, alpha and beta,
 /// and operands with padded rows. All stay within [`GEMM_TOL`] of an f64
-/// GEMM and leave the rest of C alone, and the tiled and the reference
+/// GEMM and leave the rest of C alone. The tiled and the reference
 /// GEMM give the same bits on two runs.
 #[test]
 fn gemm_sweep_matches_an_f64_gemm() {
@@ -956,7 +956,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
             // The last two cases have too few tiles to run tiled.
             GemmKernel::Tiled => assert_eq!(tiled, cases.len() - 2),
             GemmKernel::Reference => assert_eq!(tiled, 0),
-            // MPS runs every case, and none is left to a Metal function.
+            // MPS runs every case and none is left to a Metal function.
             GemmKernel::Mps => {
                 assert_eq!(tiled, 0);
                 assert!(host.contains(&format!("gemms_[{}]", cases.len())));
@@ -1114,7 +1114,7 @@ const LOSS_TOL: f64 = 1e-5;
 
 /// The tiny example and the 3.2M-param GPT train with the MPS GEMM as
 /// with the tiled one, on the same tokens: the loss of every step is
-/// within [`LOSS_TOL`], and it falls.
+/// within [`LOSS_TOL`] and it falls.
 #[test]
 fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
     if !have_mps() {

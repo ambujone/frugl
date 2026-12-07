@@ -58,7 +58,7 @@ const planner = new Worker("worker.js");
 let model = "gpt2";
 let gpt2Src = null;
 let plansReady = false;
-// The id of the last request, and of the first request for the current
+// The id of the last request and of the first request for the current
 // program: answers to earlier programs are dropped.
 let lastId = 0;
 let modelId = 0;

@@ -3,7 +3,7 @@ check in crates/frugl-train/tests/smollm2.rs.
 
     python reference.py MODEL TEXT OUT_DIR
 
-MODEL is a directory with the model's files or its name on the Hub, and TEXT
+MODEL is a directory with the model's files or its name on the Hub and TEXT
 is a UTF-8 text file of at least 513 tokens. Needs torch and transformers.
 
 OUT_DIR/reference.bin holds, little-endian: the i32 values B, T, V and the

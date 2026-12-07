@@ -1,4 +1,4 @@
-//! Canonical printer. `parse(print(p))` gives back `p` up to spans, and
+//! Canonical printer. `parse(print(p))` gives back `p` up to spans and
 //! printing is idempotent. Comments are not kept.
 
 use crate::ast::*;

@@ -183,7 +183,7 @@ fn barriers(p: &KernelProgram, addr: &[usize]) -> Vec<bool> {
 
 /// The memory a kernel reads and writes: one pointer `b{k}` per pair of
 /// buffer and element offset, in order of first use, to the element at that
-/// offset. Accesses then index from 0, and the text does not depend on
+/// offset. Accesses then index from 0 and the text does not depend on
 /// where buffers live.
 struct Ptrs {
     list: Vec<(BufferId, isize, bool)>,
@@ -249,7 +249,7 @@ impl Ptrs {
     }
 }
 
-/// The text of a kernel after its name, and the offsets of its pointers.
+/// The text of a kernel after its name and the offsets of its pointers.
 fn kernel(p: &KernelProgram, addr: &[usize], l: &LoopNest, launch: Launch) -> (String, Vec<i64>) {
     let ptrs = Ptrs::new(l);
     let mut w = String::new();

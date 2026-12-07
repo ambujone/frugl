@@ -46,7 +46,7 @@ fn tensor_names_of_params() {
     fails(
         &model("a.{}", "f32"),
         "\"a.",
-        "`{}` is the index of the first axis, and this param is a scalar",
+        "`{}` is the index of the first axis and this param is a scalar",
     );
     assert!(compile(&model("layers.{}.w", "f32[2, 3]")).is_ok());
 }
@@ -241,7 +241,7 @@ fn concat_arguments() {
     fails(
         &f("concat(x, y, 0)"),
         "y, 0",
-        "shape mismatch in `concat`: f32[2,3] and f32[2,1] differ at axis 1 (3 vs 1), and only axis 0 may differ",
+        "shape mismatch in `concat`: f32[2,3] and f32[2,1] differ at axis 1 (3 vs 1) and only axis 0 may differ",
     );
     fails(
         &f("concat(x, y[0], 1)"),

@@ -174,7 +174,7 @@ function plan(m) {
 }
 
 // Makes one plan ahead of time while no request is waiting. Each call
-// takes up to a few hundred milliseconds, and messages are handled
+// takes up to a few hundred milliseconds and messages are handled
 // between calls.
 function warm() {
   warming = false;

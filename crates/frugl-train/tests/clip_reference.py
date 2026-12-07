@@ -4,7 +4,7 @@ The model is the one in that test: an embedding, one tanh layer and a tied
 head, with the same fixed weights and tokens. Each case runs one SGD step
 with lr 1 in float64, so the new weights are the old ones minus the
 gradient that the optimizer saw. The gradient is clipped with
-torch.nn.utils.clip_grad_norm_, and accumulated the usual way: the loss of
+torch.nn.utils.clip_grad_norm_ and accumulated the usual way: the loss of
 each batch is divided by the number of batches before backward().
 
     python crates/frugl-train/tests/clip_reference.py

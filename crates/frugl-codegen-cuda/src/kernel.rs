@@ -153,7 +153,7 @@ impl Ptrs {
         }
     }
 
-    /// Declares the pointers, and the step status for a kernel that
+    /// Declares the pointers and the step status for a kernel that
     /// checks runtime indices.
     fn declare(&self, w: &mut String, p: &KernelProgram, l: &LoopNest) {
         for (k, &(b, _, written)) in self.list.iter().enumerate() {
@@ -339,7 +339,7 @@ fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads
         writeln!(w, "    FRUGL_SYNC;\n    FRUGL_PHASE({phase}) {{").unwrap();
     };
     let mut ix = 0;
-    // Accumulators of earlier passes, and the next free slot of `acc_`.
+    // Accumulators of earlier passes and the next free slot of `acc_`.
     let mut done: Vec<u32> = Vec::new();
     writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
     for (i, pass) in l.passes.iter().enumerate() {

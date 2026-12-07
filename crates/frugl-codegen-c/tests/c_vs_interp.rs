@@ -375,7 +375,7 @@ int main(void)
 "#;
 
 /// An out-of-range gather index fails the step instead of reading outside
-/// the table, and the step stops before it updates the table.
+/// the table. The step stops before it updates the table.
 #[test]
 fn bad_index_fails_the_step() {
     if !have_cc() {
@@ -632,7 +632,7 @@ fn kept(outputs: &[(String, Vec<f64>)], name: &str) -> Vec<bool> {
 }
 
 /// The C step drops the elements the interpreter drops, at every rank and
-/// step. The mask changes with the step and with the run's seed, and it
+/// step. The mask changes with the step and with the run's seed. It
 /// follows the row-major index of the output, whatever the strides of the
 /// operand.
 #[test]
@@ -692,7 +692,7 @@ fn dropout_step() -> Graph {
 }
 
 /// A step with dropout trains to the same bits in C and in the
-/// interpreter, and its hidden layer is masked differently at every step.
+/// interpreter. Its hidden layer is masked differently at every step.
 #[test]
 fn dropout_trains_like_the_interpreter() {
     let g = dropout_step();
@@ -782,7 +782,7 @@ const PAD: &str = "input x: f32[2,3,4]\n\
      output p = %p\n";
 
 /// Scheduled for a GPU, the kernels that accumulate into memory give each
-/// element to one outer iteration, and the C step gives the same bits as
+/// element to one outer iteration. The C step gives the same bits as
 /// when scheduled for a CPU.
 #[test]
 fn gpu_schedule_gives_the_same_bits() {
@@ -960,7 +960,7 @@ fn thread_count_does_not_change_results() {
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
-/// infinities: a NaN operand gives the other one, and -0 is below +0 in
+/// infinities: a NaN operand gives the other one and -0 is below +0 in
 /// either order.
 #[test]
 fn max_and_min_of_nan_zeros_and_infinities() {

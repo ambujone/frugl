@@ -2,10 +2,10 @@
 //!
 //! Each block keeps the largest magnitude of its values, the absmax, as its
 //! scale. A value `x` with `r = |x| / scale` is stored as the code
-//! `round(127 * r^(1/4))` with the sign of `x`, and read back as
+//! `round(127 * r^(1/4))` with the sign of `x` and read back as
 //! `scale * (code / 127)^4`. The fourth root gives small values more
-//! codes than a linear map: the smallest code is 4*10^-9 of the scale, and
-//! a value at 10^-4 of the scale is off by at most 17%. Adam's second
+//! codes than a linear map: the smallest code is 4*10^-9 of the scale.
+//! A value at 10^-4 of the scale is off by at most 17%. Adam's second
 //! moment needs this: it is a mean of squared gradients, which spans many
 //! orders of magnitude within a block, and a linear map would round much of
 //! it to zero. A value that is not zero never gets code 0, so where the second
@@ -399,7 +399,7 @@ impl Builder<'_> {
     /// Node `i` of `g` computed again as `shape`. Its elementwise ops that
     /// belong to the update, or that only one node reads, are copied, so
     /// they fuse into the copy's reader. Stored states are read back from
-    /// their codes, and other values are viewed as `shape`, the new value
+    /// their codes. Other values are viewed as `shape`, the new value
     /// of a state that belongs to no param among them.
     fn copy_as(&mut self, i: usize, shape: [usize; 2]) -> NodeId {
         self.copy_rec(i, shape, &mut Vec::new())

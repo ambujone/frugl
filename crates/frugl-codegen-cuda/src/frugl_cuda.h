@@ -7,7 +7,7 @@
  *       The kernels run on the GPU and the GEMMs in cuBLAS.
  *   cc -x c -DFRUGL_CUDA_EMULATE <model>.cu
  *       The same source as plain C. Each launch runs the blocks and
- *       threads of its kernel one after another on the CPU, and the GEMMs
+ *       threads of its kernel one after another on the CPU. The GEMMs
  *       run in frugl_sgemm. With FRUGL_CUDA_REVERSE as well, blocks and
  *       threads run from last to first. A kernel is only correct on a GPU
  *       if both orders give the same bits.
@@ -56,7 +56,7 @@ enum { FRUGL_ERR_GPU = 2 };
 /* A kernel is a function that runs once per thread and finds its place in
  * blockIdx and threadIdx. A kernel whose threads wait for each other is
  * split at each FRUGL_SYNC into phases: FRUGL_PHASE(n) guards the code
- * between two of them, and a launch runs phase n for every thread of a
+ * between two of them. A launch runs phase n for every thread of a
  * block before phase n + 1. Only memory outlives a phase, so such a
  * kernel keeps what later phases need in FRUGL_SHARED memory. */
 typedef struct {
@@ -264,7 +264,7 @@ static inline int frugl_cuda_blas(frugl_cuda_model *m)
 }
 
 /* cuBLAS stores matrices by column. A row-major matrix is the transpose
- * of the column-major matrix with the same storage, and C = A B is
+ * of the column-major matrix with the same storage. C = A B is
  * C^T = B^T A^T, so the operands swap places and m swaps with n. */
 static inline void frugl_cuda_sgemm(frugl_cuda_model *m, int ta, int tb, int mm, int n, int k,
                                     float alpha, const float *a, int lda, const float *b,

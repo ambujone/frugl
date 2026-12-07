@@ -743,7 +743,7 @@ fn dropout_masks(g: &Graph, step: f64, run: f64) -> Vec<Vec<bool>> {
 /// Every dropout that ends up in the graph has its own seed, also when one
 /// call is inlined for several layers, so the layers drop different
 /// elements. All of them read the step number under the optimizer's name
-/// for it, and the seed of the run. A dropout with probability 0 leaves no
+/// for it and the seed of the run. A dropout with probability 0 leaves no
 /// node.
 #[test]
 fn every_dropout_site_has_its_own_seed() {
@@ -790,8 +790,8 @@ train run {
     assert_eq!(g.node(run).op, Op::Scalar(1));
     assert!(drops.iter().all(|n| n.args[1..] == [step, run]));
 
-    // The two layers get the same input and drop different elements of it,
-    // and each of them drops other elements at the next step and in a run
+    // The two layers get the same input and drop different elements of it.
+    // Each of them drops other elements at the next step and in a run
     // with another seed.
     let differ = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| a != b).count();
     let (now, next) = (dropout_masks(g, 1.0, 0.0), dropout_masks(g, 2.0, 0.0));

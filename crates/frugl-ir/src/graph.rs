@@ -5,7 +5,7 @@
 //! - Shapes are static. Every dimension is at least 1.
 //! - Axes are absolute, non-negative indices (`0..rank`). The front end
 //!   resolves negative axes before building the graph.
-//! - Elementwise ops do not broadcast. Operands have identical types, and a
+//! - Elementwise ops do not broadcast. Operands have identical types and a
 //!   broadcast is an explicit [`Op::Broadcast`] node.
 //! - There is no implicit dtype promotion. Float arithmetic is computed in f32
 //!   and the result is rounded to the node's dtype.
@@ -185,7 +185,7 @@ impl ReduceOp {
     }
 }
 
-/// A Graph IR operation. "args" lists the operands in order, and `x[i, j]`
+/// A Graph IR operation. "args" lists the operands in order and `x[i, j]`
 /// denotes element access with a multi-index.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Op {
@@ -225,7 +225,7 @@ pub enum Op {
     /// `0..rank`.
     Permute(Vec<usize>),
     /// Declared. NumPy `broadcast_to`: shapes are aligned from the right, the
-    /// input has rank at most the output rank, and each input dim is 1 or
+    /// input has rank at most the output rank and each input dim is 1 or
     /// equal to the output dim. Missing leading dims are broadcast.
     Broadcast,
     /// `out[i] = in[i + start]`, `out.shape = end - start`, with
@@ -236,7 +236,7 @@ pub enum Op {
     Pad { start: Vec<usize> },
     /// Two or more args of one dtype whose shapes are equal except on
     /// `axis`, joined along it in order (NumPy `concatenate`).
-    /// `out.shape[axis]` is the sum of theirs, and arg `k` fills the
+    /// `out.shape[axis]` is the sum of theirs and arg `k` fills the
     /// indices of `axis` that follow those of the args before it.
     Concat { axis: usize },
     /// Reduces float input over `axes`, which are strictly increasing and in
@@ -453,7 +453,7 @@ pub enum ParamSource {
     Init(Init),
     /// A view of `params[parent][index]` along axis 0, produced by param
     /// split. The parent is a root parameter of shape `[n, ..s]` with
-    /// `index < n`, and this parameter has type `[..s]` and the same dtype.
+    /// `index < n`. This parameter has type `[..s]` and the same dtype.
     /// Once a parameter has split children it is storage only: no
     /// [`Op::Param`] node reads it and no update targets it.
     Slice { parent: u32, index: usize },

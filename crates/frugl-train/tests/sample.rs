@@ -88,7 +88,7 @@ fn bits<F: Float>(v: &[F]) -> Vec<u64> {
 }
 
 /// The prefill and step graphs give the forward graph's logits for row 0,
-/// bit for bit: prefill at every position, steps from an empty cache, and
+/// bit for bit: prefill at every position, steps from an empty cache and
 /// steps that continue a prefill of the first 3 tokens.
 fn same_logits<F: Float>(t: &Trainer) {
     let kv = t.kv.as_ref().unwrap();

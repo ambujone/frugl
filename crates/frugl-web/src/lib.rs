@@ -85,7 +85,7 @@ impl Plans {
             "" => self.budget,
             b => frugl_front::parse_budget(b).map_err(|e| format!("bad budget `{b}`: {e}"))?,
         };
-        // The module addresses 4 GiB, and sizes are counted in its `usize`.
+        // The module addresses 4 GiB and sizes are counted in its `usize`.
         if budget.is_some_and(|b| usize::try_from(b).is_err()) {
             return Err("this page plans budgets below 4 GiB".into());
         }

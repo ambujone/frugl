@@ -201,7 +201,7 @@ fn accumulation_with_dropout_and_clipping_is_close_to_c() {
 
 /// Training 30 steps, saving and resuming for 20 more gives exactly the
 /// losses and values of training 50 steps. The trained values come from
-/// device memory, and a resumed run uploads them again.
+/// device memory and a resumed run uploads them again.
 #[test]
 fn resuming_continues_the_run_exactly() {
     if !have_cc() {
@@ -267,7 +267,7 @@ fn dropout_trains_like_c() {
 }
 
 /// Sampling at each evaluation runs the KV models in the step's arena on
-/// the trained params, gives C's text, and leaves the run as it was.
+/// the trained params, gives C's text and leaves the run as it was.
 #[test]
 fn sampling_during_training_leaves_the_run_unchanged() {
     if !have_cc() {

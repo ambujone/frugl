@@ -10,8 +10,8 @@ use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin};
 /// Each such value is cast to `dtype` right after it is computed. Every
 /// node after the forward pass that reads it, directly or through forward
 /// views, reads its own cast back to f32 instead, made right before it.
-/// The f32 value is then free once the forward pass is done with it, and
-/// only the narrow copy stays alive until the backward pass. The scheduler
+/// The f32 value is then free once the forward pass is done with it.
+/// Only the narrow copy stays alive until the backward pass. The scheduler
 /// fuses each cast back into the elementwise op that reads it, so only
 /// ops like matmuls get an f32 copy, alive just while they run. Outputs
 /// and update values stay as they are.

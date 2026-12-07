@@ -14,7 +14,7 @@ planner reuses memory, recomputes activations and, where a program allows
 it, stores activations in bf16 or f16 and optimizer state in int8 to fit
 a budget. `frugl train` runs the generated C by default, the interpreter
 with `--backend interp`, on Apple silicon the GPU with
-`--backend metal`, and an NVIDIA GPU with `--backend cuda`. Metal runs
+`--backend metal` and an NVIDIA GPU with `--backend cuda`. Metal runs
 every example. It is faster than the C backend on the 3.2M-param GPT and
 GPT-2 124M and slower on the tiny model.
 

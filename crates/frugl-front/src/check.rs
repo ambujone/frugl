@@ -5,7 +5,7 @@
 //! and the rules for shape variables in signatures. These checks cover
 //! generic functions that no call instantiates. Shape and dtype checks then
 //! happen while lowering: every non-generic function is lowered on its own,
-//! every optimizer once, and the `train` block builds the forward graph.
+//! every optimizer once and the `train` block builds the forward graph.
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
@@ -152,7 +152,7 @@ fn is_int(p: &FnParam) -> bool {
 }
 
 /// Checks the tensor name `from` of a param of rank `rank`: it is not
-/// empty, and it has `{}` at most once and no other brace. With `{}` the
+/// empty and it has `{}` at most once and no other brace. With `{}` the
 /// param needs a first axis to index.
 fn tensor_name(from: &str, rank: usize) -> Result<(), String> {
     let (head, tail) = from.split_once("{}").unwrap_or((from, ""));
@@ -163,7 +163,7 @@ fn tensor_name(from: &str, rank: usize) -> Result<(), String> {
         );
     }
     if from.contains("{}") && rank == 0 {
-        return Err("`{}` is the index of the first axis, and this param is a scalar".into());
+        return Err("`{}` is the index of the first axis and this param is a scalar".into());
     }
     Ok(())
 }

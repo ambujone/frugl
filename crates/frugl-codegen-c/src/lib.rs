@@ -5,7 +5,7 @@
 //! `<name>_arena_bytes()` bytes: a 64-byte header holding the step status,
 //! then the persistent arena (params and optimizer state), then the transient
 //! arena (inputs, scalars and every value of the step). Every buffer address
-//! is a constant offset into it. Each kernel becomes one `static` function,
+//! is a constant offset into it. Each kernel becomes one `static` function
 //! and `<name>_step` copies the inputs into the arena, runs the kernels in
 //! order and returns the loss.
 
@@ -72,7 +72,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
 /// is true. The step runs each sequence of such kernels, `first` to
 /// `end - 1`, by calling `void <name>_external(uint8_t *arena, int first,
 /// int end)`, which another file must define. It must have finished them
-/// when it returns, and may report a failure in the step status.
+/// when it returns and may report a failure in the step status.
 pub fn emit_external(
     p: &KernelProgram,
     layout: &Layout,

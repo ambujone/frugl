@@ -25,7 +25,7 @@ impl std::error::Error for SchedError {}
 
 /// The register type used to compute on values stored as `d`. Values
 /// stored as bf16, f16 or i8 are computed in f32: a load widens them
-/// exactly, and a store converts with the rules of `Op::Cast`.
+/// exactly and a store converts with the rules of `Op::Cast`.
 pub fn compute_dtype(d: DType) -> Option<DType> {
     match d {
         DType::F32 | DType::I32 | DType::Bool => Some(d),
@@ -188,7 +188,7 @@ impl Lb {
     }
 
     /// Loads `v`, stored as `dtype`, with the loop strides chosen by
-    /// `strides`. Constants become [`Inst::Const`], and a fused op loads its
+    /// `strides`. Constants become [`Inst::Const`] and a fused op loads its
     /// arguments with the same strides and computes its value. A fused op
     /// that `v` reads more than once is computed once.
     fn load(&mut self, v: &Val, dtype: DType, strides: impl Fn(&View) -> Vec<isize>) -> Reg {
@@ -835,7 +835,7 @@ impl Sched<'_> {
                     // the batch. Reading `x` in memory order and adding each
                     // element into its output keeps the order of additions
                     // of every output, so the results do not change. A GPU
-                    // reads in order across threads instead, and keeps the
+                    // reads in order across threads instead and keeps the
                     // reduction.
                     let os = contiguous(&outer);
                     lb.pass(outer.clone());
@@ -942,7 +942,7 @@ impl Sched<'_> {
                 let mut lb = Lb::default();
                 if self.target == Target::Gpu {
                     // Each outer iteration owns one position on the axes
-                    // around the indexed one, and adds the rows of `x` to
+                    // around the indexed one and adds the rows of `x` to
                     // it in order, so the results do not change.
                     let around: Vec<usize> = (0..axis).chain(axis + q..axis + q + suffix).collect();
                     let outer: Vec<usize> = around.iter().map(|&k| sty.shape[k]).collect();
@@ -1313,7 +1313,7 @@ fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
 
 /// Folds the batch of a GEMM into its rows when the batches of `A` and `C`
 /// follow each other row by row and `B` is shared, as in `x @ w.T` with `x`
-/// of shape `[B, T, C]`. One larger product runs faster, and each element
+/// of shape `[B, T, C]`. One larger product runs faster and each element
 /// of `C` is still the product of the same row of `A` and column of `B`.
 fn fold_batch(g: &mut Gemm) {
     if g.batch > 1
@@ -1330,7 +1330,7 @@ fn fold_batch(g: &mut Gemm) {
 }
 
 /// The single stride that walks the flattened batch dims, if there is one.
-/// Size-1 dims are ignored, and an operand without batch dims (or with only
+/// Size-1 dims are ignored and an operand without batch dims (or with only
 /// size-1 ones) has stride 0.
 fn batch_stride(shape: &[usize], strides: &[isize]) -> Option<usize> {
     let dims: Vec<(usize, isize)> = shape

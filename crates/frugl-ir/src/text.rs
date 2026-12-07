@@ -16,7 +16,7 @@
 //! update w = %12
 //! ```
 //!
-//! Node names after `%` may be any identifier, and the printer numbers nodes from
+//! Node names after `%` may be any identifier and the printer numbers nodes from
 //! 0. Each node states its result type, which the parser checks. Op
 //! attributes follow the operands: `axis=`, `perm=`, `start=`, `end=`,
 //! `axes=`, `classes=`, `fill=`, `p=`, `seed=` and the flags `keep`, `ta`

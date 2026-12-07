@@ -123,7 +123,7 @@ fn trains_and_evaluates_on_token_files() {
 }
 
 /// Sampling needs no token files: a trainer for the model alone samples
-/// what one with the data does, and cannot train. Text files are still
+/// what one with the data does and cannot train. Text files are still
 /// read, since they give the vocabulary.
 #[test]
 fn samples_without_token_files() {
@@ -174,7 +174,7 @@ fn samples_token_models_with_a_tokenizer() {
         temperature: 0.0,
         seed: 0,
     };
-    // Each token k is followed by k + 7 mod 30, and the end-of-text token
+    // Each token k is followed by k + 7 mod 30 and the end-of-text token
     // is 0, so a trained model continues with 7, 14, 21, 28, 5 and 12.
     assert_eq!(t.sample(&run.env, &s).unwrap(), "hov}fm");
     // The prompt is tokens 2 and 9, which 16, 23, 0, 7, 14 and 21 follow.

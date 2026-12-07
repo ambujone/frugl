@@ -64,7 +64,7 @@ fn loss_falls_well_below_a_uniform_guess() {
 }
 
 /// With the portable GEMM the C step computes exactly what the f32
-/// interpreter does, and both backends sample the same text.
+/// interpreter does and both backends sample the same text.
 #[test]
 fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
     if !have_cc() {

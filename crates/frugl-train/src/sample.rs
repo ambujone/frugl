@@ -24,7 +24,7 @@ impl Trainer {
         self.start(s).map(|_| ())
     }
 
-    /// The tokens sampling starts from, and the number of tokens it draws
+    /// The tokens sampling starts from and the number of tokens it draws
     /// from.
     fn start(&self, s: &Sampling) -> Result<(Vec<u16>, usize), String> {
         if !(s.temperature >= 0.0 && s.temperature.is_finite()) {

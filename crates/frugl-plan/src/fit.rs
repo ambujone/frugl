@@ -11,7 +11,7 @@ use frugl_sched::{KernelProgram, Target, schedule_for};
 use std::borrow::Cow;
 use std::fmt;
 
-/// What a step recomputes, by group of forward nodes: each unrolled layer,
+/// What a step recomputes, by group of forward nodes: each unrolled layer
 /// and `None` for the nodes outside the layers.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Recompute {
@@ -378,7 +378,7 @@ impl std::error::Error for FitError {}
 /// The step always gets its optimizer updates moved up (see
 /// [`rewrite`]), which costs nothing. If it then does not fit, plans that
 /// recompute more and more forward values in the backward pass are tried
-/// in order of extra work, and the first that fits is returned:
+/// in order of extra work and the first that fits is returned:
 ///
 /// 1. cheap ops (see [`Tier::Cheap`]), such as layernorms and bias adds,
 ///    in layer 0, then layers 0 and 1, and so on through every layer, then
@@ -397,7 +397,7 @@ impl std::error::Error for FitError {}
 /// when they tie, then bf16 activations, then int8 state, so lower
 /// precision is used only when no plan that is as cheap fits.
 ///
-/// Each plan is scheduled for the CPU and packed, and its real planned size
+/// Each plan is scheduled for the CPU and packed. Its real planned size
 /// is what counts. If none fits, the error holds the smallest plan and what each
 /// permission the program does not have would give.
 pub fn fit(g: &Graph, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
@@ -815,7 +815,7 @@ fn make(
 }
 
 /// Schedules `g` for `target`, moves its updates in place and plans and
-/// checks its memory. This makes the program that a backend runs, and the
+/// checks its memory. This makes the program that a backend runs and the
 /// one whose planned size [`fit`] compares with the budget.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let mut program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;

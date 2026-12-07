@@ -14,7 +14,7 @@ explains what makes a change easy to review and merge.
   silicon. Results from Linux, x86-64 or other GPUs help, even when
   everything works.
 - **Add an example.** A model or dataset that frugl cannot handle yet is a
-  good issue, and one it can handle is a good example.
+  good issue and one it can handle is a good example.
 - **Fix something.** Issues labeled `good first issue` are small and
   self-contained. Leave a comment on the issue before you start, so two
   people don't do the same work.
@@ -88,14 +88,14 @@ says more about each crate.
   op needs a gradient check and a test that the C backend matches the
   interpreter.
 - **The same bits.** The generated C must match the interpreter bit for bit
-  with the portable GEMM, and a plan that reuses or recomputes memory must
+  with the portable GEMM. A plan that reuses or recomputes memory must
   give the same bits as one that doesn't. If your change moves a number on
   purpose, say why in the description.
 - **No new dependencies.** frugl uses only the Rust standard library. If you
   think a crate is worth it, ask in an issue first.
 - **Docs that match.** If you change output that the README or `docs/`
   quotes, update those numbers in the same pull request.
-- **Code in the style of the file.** Comments say why, not what, and there
+- **Code in the style of the file.** Comments say why, not what. There
   is no dead code.
 
 ## Commit messages

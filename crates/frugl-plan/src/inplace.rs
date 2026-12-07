@@ -44,7 +44,7 @@ impl fmt::Display for InPlace {
 ///   iteration, as in `p = p - lr * u`.
 ///
 /// Then `W` stores into `R`, every read of `B` reads `R` instead, the copy
-/// is removed and `B` is dropped from the program. Results are unchanged,
+/// is removed and `B` is dropped from the program. Results are unchanged
 /// and `B` no longer takes transient memory.
 pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
     let mut res = InPlace::default();

@@ -28,7 +28,7 @@ pub trait Float:
     fn cos(self) -> Self;
     fn abs(self) -> Self;
     fn powf(self, e: Self) -> Self;
-    /// The IR's max: a NaN operand gives the other one, and -0 is below
+    /// The IR's max: a NaN operand gives the other one and -0 is below
     /// +0, whatever the order of the operands.
     fn max(self, o: Self) -> Self;
     /// The IR's min, with the rules of `max`.

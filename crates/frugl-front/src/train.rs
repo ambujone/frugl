@@ -59,7 +59,7 @@ pub struct Eval {
 /// An optimizer's `step` for a single parameter, as a Graph IR template in
 /// which every value is an `f32[]` scalar. Because `step` is elementwise,
 /// the template applies to a parameter of any shape: replace each scalar
-/// node with the same op at the parameter's shape, and broadcast the
+/// node with the same op at the parameter's shape and broadcast the
 /// runtime scalars.
 ///
 /// - `params[0]` is the parameter and `inputs[0]` its gradient.
@@ -106,7 +106,7 @@ fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
 ///
 /// With `group`, its number `K` and arguments, those override the call's.
 /// A runtime hyperparameter that the group gives a value becomes the
-/// runtime scalar `NAME.K`, and only such values are returned.
+/// runtime scalar `NAME.K` and only such values are returned.
 pub(crate) fn lower_step(
     cx: &Ctx,
     o: &OptDecl,
@@ -339,7 +339,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let mut step = lower_step(cx, o, Some((args, name.span)), None)?;
     let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
-    // The group of each param, and the pattern that put it there.
+    // The group of each param and the pattern that put it there.
     let mut owner: Vec<Option<(usize, Span)>> = vec![None; declared.len()];
     for (k, g) in groups.iter().enumerate() {
         let mut params = Vec::new();

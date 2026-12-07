@@ -6,7 +6,7 @@
 //! and inlined and static loops are unrolled, so the graph has no calls or
 //! loops. Every node carries an [`frugl_ir::Origin`] with its source span
 //! (file 0), a scope path such as `fwd/forward/l1/gelu`, the index of the
-//! outermost loop iteration it belongs to, and its phase.
+//! outermost loop iteration it belongs to and its phase.
 //!
 //! The optimizer's `step` is lowered separately, as a per-parameter
 //! template ([`Step`]) for autodiff to instantiate.

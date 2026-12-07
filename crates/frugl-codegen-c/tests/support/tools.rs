@@ -1,4 +1,4 @@
-//! The tools some tests need: a C compiler, on macOS a Metal device, and
+//! The tools some tests need: a C compiler, on macOS a Metal device and
 //! elsewhere a CBLAS library. A test whose tool is missing passes with a
 //! note, unless `FRUGL_REQUIRE_TOOLS=1` is set, as in CI, where it fails
 //! instead. Test crates of other packages include this file with `#[path]`.
@@ -11,7 +11,7 @@ use std::process::Command;
 /// Returns false, or fails the test if `FRUGL_REQUIRE_TOOLS=1` is set.
 fn missing(tool: &str) -> bool {
     if std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1") {
-        panic!("no {tool} found, and FRUGL_REQUIRE_TOOLS=1 requires it");
+        panic!("no {tool} found and FRUGL_REQUIRE_TOOLS=1 requires it");
     }
     false
 }

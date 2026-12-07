@@ -3,7 +3,7 @@
 //! [`Graph`] is the Graph IR: SSA tensor operations in topological order,
 //! produced by the front end and transformed by autodiff, simplification and
 //! fusion. Each [`Op`] documents its exact semantics. [`text`] defines the
-//! `.fgir` text format, and [`Graph::validate`] checks all invariants.
+//! `.fgir` text format and [`Graph::validate`] checks all invariants.
 
 mod builder;
 pub mod dropout;

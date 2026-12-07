@@ -114,7 +114,7 @@ fn no_command_lists_the_commands() {
 }
 
 /// An unknown command gets a short error with the closest command, not
-/// the whole usage, and a known one without its file says so.
+/// the whole usage. A known one without its file says so.
 #[test]
 fn unknown_command_is_a_short_error() {
     let cases = [
@@ -264,7 +264,7 @@ fn file_errors_leave_out_the_error_code() {
     );
 }
 
-/// `--budget` takes SI and binary units, and asks which one a bare `G`
+/// `--budget` takes SI and binary units and asks which one a bare `G`
 /// means.
 #[test]
 fn budget_takes_si_and_binary_units() {
@@ -289,7 +289,7 @@ fn budget_takes_si_and_binary_units() {
 }
 
 /// `--budget` takes a number of bytes without a unit, such as the one a
-/// report gives for the smallest plan, and says what it takes when the
+/// report gives for the smallest plan. It says what it takes when the
 /// value is not a size.
 #[test]
 fn budget_takes_bytes_without_a_unit() {
@@ -441,7 +441,7 @@ fn missing_files_are_all_named_in_their_source() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `frugl train` runs the C step when there is a C compiler, and falls back
+/// `frugl train` runs the C step when there is a C compiler and falls back
 /// to the interpreter with a note when there is none.
 #[test]
 fn train_runs_the_c_step_by_default() {
@@ -468,7 +468,7 @@ fn train_runs_the_c_step_by_default() {
     );
     if have_cc() {
         // The first run says that it compiles the step, which takes
-        // seconds, and the second loads it from the cache.
+        // seconds. The second loads it from the cache.
         let out = train(&std::env::var("PATH").unwrap());
         assert!(out.status.success(), "{out:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
@@ -622,7 +622,7 @@ fn build_of_a_program_emits_its_training_step() {
     );
     assert!(losses.windows(2).all(|w| w[1] < w[0]), "{losses:?}");
 
-    // The driver's saves and frugl's checkpoints are different formats, and
+    // The driver's saves and frugl's checkpoints are different formats and
     // each side says so when given the other.
     got(&["--save", "c.ck"]);
     let out = frugl(&["sample", tiny, "--load", dir.join("c.ck").to_str().unwrap()]);
@@ -684,7 +684,7 @@ fn driver_names_the_scalars_it_sets_to_zero() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `--backend metal` trains on a Mac with a Metal GPU, and elsewhere fails
+/// `--backend metal` trains on a Mac with a Metal GPU and elsewhere fails
 /// and says why.
 #[test]
 fn metal_backend_trains_or_says_why_not() {
@@ -718,7 +718,7 @@ fn metal_backend_trains_or_says_why_not() {
 }
 
 /// `--gemm mps` runs the Metal step's GEMMs in Metal Performance Shaders,
-/// whose losses are close to the tiled kernel's, and needs `--backend metal`.
+/// whose losses are close to the tiled kernel's. It needs `--backend metal`.
 #[test]
 fn gemm_mps_trains_on_metal() {
     let tiny = concat!(
@@ -767,7 +767,7 @@ fn gemm_mps_trains_on_metal() {
 }
 
 /// `--backend cuda` trains and samples on a machine with `nvcc` and a CUDA
-/// GPU, and elsewhere fails and says what is missing.
+/// GPU and elsewhere fails and says what is missing.
 #[test]
 fn cuda_backend_trains_or_says_why_not() {
     let tiny = concat!(
@@ -796,7 +796,7 @@ fn cuda_backend_trains_or_says_why_not() {
     assert!(stdout.contains("\n   3  "), "{stdout}");
 }
 
-/// `frugl export` writes a checkpoint's params to a safetensors file, and
+/// `frugl export` writes a checkpoint's params to a safetensors file and
 /// `frugl sample` gives the same text from either file.
 #[test]
 fn export_writes_params_that_sample_reads() {

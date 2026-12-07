@@ -94,7 +94,7 @@ fn report(json: &str) -> String {
 }
 
 /// The page's plan has the report that `frugl plan` prints for the shipped
-/// program: one that fits, and the one that says why 100 KB is too small.
+/// program: one that fits and the one that says why 100 KB is too small.
 /// The same planner plans every budget.
 #[test]
 fn plan_reports_the_budget() {
@@ -181,7 +181,7 @@ fn plans_gpt2_without_its_files() {
 }
 
 /// An `allow` item the page adds lets a budget fit that does not fit
-/// without it, and the report without it says what it would give.
+/// without it. The report without it says what it would give.
 #[test]
 fn added_allow_items_are_used() {
     let line = "  allow     store bf16 for activations, store int8 for optimizer;\n";

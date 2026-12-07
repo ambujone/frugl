@@ -5,7 +5,7 @@ through the compiler: the query, key and value projection in layer 0 of
 the tiny GPT. It shows what each stage makes of that line, from the source
 to the generated C. Every block below is real output of the command above
 it, run from the repository root after `cargo build --release` and
-trimmed with `...` where it is long. The stages, and the crates that own
+trimmed with `...` where it is long. The stages and the crates that own
 them:
 
 ```
@@ -69,7 +69,7 @@ kernels, report memory and group layers for recomputation. The whole
 forward graph has 252 nodes in SSA form (each value is assigned once),
 with static shapes.
 
-Source: [lower.rs](../crates/frugl-front/src/lower.rs) does the lowering, [graph.rs](../crates/frugl-ir/src/graph.rs) documents every op,
+Source: [lower.rs](../crates/frugl-front/src/lower.rs) does the lowering, [graph.rs](../crates/frugl-ir/src/graph.rs) documents every op
 and [text.rs](../crates/frugl-ir/src/text.rs) defines the `.fgir` format.
 
 ## 3. The backward pass and the update: `frugl grad`
@@ -102,13 +102,13 @@ param qkv_w.1: f32[96,32] = qkv_w[1]
 The pass is source to source: the backward pass is made of ordinary graph
 nodes, so every later stage sees one graph. First, param split replaces each
 stacked param that is only read one layer at a time with per-layer views
-such as `qkv_w.0`. Each layer then gets its own gradient, and no gradient
+such as `qkv_w.0`. Each layer then gets its own gradient and no gradient
 of the full `[2,96,32]` tensor is built. The sweep walks the graph
 backwards and applies one rule per op. Attention sliced q, k and v out of
-`%39`, and the rule for a slice is a pad, so the gradient of `%39` is the
+`%39`. The rule for a slice is a pad, so the gradient of `%39` is the
 sum of three pads (`%516`, `%520`). The broadcast of the bias turns into a
 `reduce_sum` over the batch axes (`%521`). The matmul gives two matmuls:
-`%522` is the gradient of `h`, and `%525` is the gradient of the weight,
+`%522` is the gradient of `h` and `%525` is the gradient of the weight,
 with the 8x16 batch folded into 128 rows so it is one product. `%525`
 reads `%30`, so `h` must survive until the backward pass reaches it.
 
@@ -135,7 +135,7 @@ update m.qkv_w.0 = %802
 update v.qkv_w.0 = %808
 ```
 
-`%529` is the weight gradient `%525` reshaped back to `[96,32]`, and
+`%529` is the weight gradient `%525` reshaped back to `[96,32]` and
 `%802` is the new `m`. Values that depend only on runtime scalars and
 constants, such as the bias correction `1 - b1 ** t` (`%579`), are
 computed once per step and broadcast where an update reads them. The
@@ -188,8 +188,8 @@ share memory, which takes the step from 3.99 MiB of temporary buffers to
 bounds.
 
 The buffer table at the top of the generated C shows this for our piece.
-The projection's output and its gradient start at the same offset, and
-several other values use that memory in between:
+The projection's output and its gradient start at the same offset.
+Several other values use that memory in between:
 
 ```
    b87    1405504 temp   n460 f32[4096] fwd/forward/l0/layernorm (fwd) layer 0
@@ -233,7 +233,7 @@ same bits, so it is always allowed.
 
 For our piece, the backward pass now keeps the centered input `xc` of
 the layernorm and recomputes the variance, `rsqrt` and `h` right before
-the weight gradient needs them. `frugl build` takes the same budget, and
+the weight gradient needs them. `frugl build` takes the same budget and
 the kernel list of the generated C shows the recomputation right before
 the GEMM:
 
@@ -341,10 +341,10 @@ FRUGL_KERNEL void k13(uint8_t *A_)
 
 Every buffer is a constant offset into one arena that the caller
 allocates: a 64-byte header, then params and optimizer state, then the
-transient buffers from offset 324160. `A_ + 1405504` is `h`, and
+transient buffers from offset 324160. `A_ + 1405504` is `h` and
 `A_ + 6720` is the start of `qkv_w`, which is also `qkv_w.0`: the slice
 became an offset. The GEMM folds the 8x16 batch into 128 rows, because
-every row uses the same weight, and the second argument, `1`, is the `tb`
+every row uses the same weight. The second argument, `1`, is the `tb`
 flag. `frugl_sgemm` in [frugl_rt.h](../crates/frugl-codegen-c/src/frugl_rt.h)
 calls Accelerate's `cblas_sgemm` on macOS, OpenBLAS's on Linux when it is
 installed, and otherwise a portable blocked GEMM. In k13 the bias broadcast is `b5[i2]`, an access with stride 0

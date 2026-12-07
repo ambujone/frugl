@@ -1,7 +1,7 @@
 # Using frugl
 
 This page walks through every command, the example programs, the data
-formats and checkpoints. The [README](../README.md) has the short version,
+formats and checkpoints. The [README](../README.md) has the short version
 and the [language reference](language.md) covers the syntax and the
 builtins. Run the commands from the repository root.
 
@@ -37,7 +37,7 @@ It is macOS only:
 ```
 
 Metal runs every example. Tests cover the tiny model and the 3.2M-param
-GPT, and the llm.c GPT-2 check runs on Metal with
+GPT. The llm.c GPT-2 check runs on Metal with
 `FRUGL_LLMC_BACKEND=metal`. `--gemm mps` runs the step's matrix
 multiplies in Metal Performance Shaders instead of frugl's own tiled
 kernel. MPS adds the products in its own order, so the losses are close to
@@ -83,7 +83,7 @@ cc -std=c99 -O2 -ffp-contract=off mlp.c mlp_main.c -o mlp -lm -pthread -framewor
 
 Elsewhere the command ends with `-DFRUGL_GEMM_CBLAS -lopenblas` if
 OpenBLAS is installed, and with `-DFRUGL_GEMM_PORTABLE` if not. `./mlp -n 3`
-runs 3 steps,
+runs 3 steps
 and the comment at the top of `mlp_main.c` lists its options. Without
 `--feed`, the inputs are zero and `lr` is 0, and the driver says so.
 With `./mlp -n 3 --scalar lr=0.5` the loss falls.
@@ -105,7 +105,7 @@ recomputed in the backward pass: cheap ops in layers 0-10
 ```
 
 If no plan fits, `plan` fails with an itemised report. That search tries
-every plan, so it can take a minute, and frugl says so on stderr after 2
+every plan, so it can take a minute. frugl says so on stderr after 2
 seconds. [memory-planning.md](memory-planning.md) shows the
 report and more examples.
 
@@ -131,12 +131,12 @@ and cours the puve athe ilg
 
 A uniform guess over 30 characters has a loss of ln 30 = 3.40. The held-out
 rhymes reach 2.50. The time is for the C backend on an Apple M4, from one
-run with the default threads, and it counts the first steps: 0.85 ms per
+run with the default threads. It counts the first steps: 0.85 ms per
 step. The 0.47 ms per step in the README is the median of 7 runs of
 2,000 steps on one thread after 10 warmup steps. The first run also
 compiles the step with `cc`, which takes about 7 seconds on an idle M4 and
 longer on a busy one. The compiled step is kept in `~/.cache/frugl` (or
-`$XDG_CACHE_HOME/frugl`), and later runs load it.
+`$XDG_CACHE_HOME/frugl`) and later runs load it.
 At the end, `train` prints 100 characters the model generates after the
 first character of the text.
 Options set the steps, the seed, another text file, f32 and the sample
@@ -145,20 +145,20 @@ Options set the steps, the seed, another text file, f32 and the sample
 ## Checkpoints and sampling
 
 `--save FILE` writes the trained params and optimizer state to a
-checkpoint, and `--load FILE` resumes from one. Checkpoints hold f32, so in
+checkpoint and `--load FILE` resumes from one. Checkpoints hold f32, so in
 f32 and with the C backend, training 200 steps and resuming for 200 more
 gives the same model as training 400. That holds with int8 optimizer
 state too. The format is a short text header
 with the step, the vocabulary and each tensor's name and shape, then the
 values as little-endian f32. It is documented in
 `crates/frugl-train/src/checkpoint.rs`. A C program from `frugl build
---emit-main` saves and loads its own raw format instead, and each side
+--emit-main` saves and loads its own raw format instead. Each side
 says so when given the other's file.
 
 `sample` generates text with a checkpoint. It runs the forward model in C
 by default or in the interpreter with `--backend interp`. `--tokens`,
-`--temperature` and `--seed` set the length, the variety and the draws,
-and the same seed gives the same text. At `--temperature 0` it always
+`--temperature` and `--seed` set the length, the variety and the draws.
+The same seed gives the same text. At `--temperature 0` it always
 takes the most likely character.
 
 ## Shakespeare
@@ -251,7 +251,7 @@ end-of-text token, then the tokens of the text.
 On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
 TinyStories in 85 minutes: 12,000 steps of 16x128 tokens, with other jobs
 running on the machine. The loss fell from 10.85 at the first step to 2.13
-on held-out stories (2.10 on the last training batch), and the model writes
+on held-out stories (2.10 on the last training batch) and the model writes
 stories like this one (temperature 0.8, as generated, cut after two
 paragraphs):
 
@@ -265,14 +265,14 @@ paragraphs):
 > explained, "Don't worry, we can fix it fix it together."
 
 The program is
-[examples/tinystories/stories.frugl](../examples/tinystories/stories.frugl),
+[examples/tinystories/stories.frugl](../examples/tinystories/stories.frugl)
 and [examples/tinystories/train.log](../examples/tinystories/train.log) is the
 log of that run.
 
 To reproduce it, make the data with [llm.c](https://github.com/karpathy/llm.c).
 In an llm.c checkout, `python dev/data/tinystories.py` writes
-`TinyStories_train.bin` and `TinyStories_val.bin` to `dev/data/tinystories/`,
-and `python train_gpt2.py` writes `gpt2_tokenizer.bin`. Copy the three files
+`TinyStories_train.bin` and `TinyStories_val.bin` to `dev/data/tinystories/`.
+`python train_gpt2.py` writes `gpt2_tokenizer.bin`. Copy the three files
 to `examples/tinystories/` and run:
 
 ```
@@ -338,7 +338,7 @@ file as llm.c's `train_gpt2.py` writes it (f32 or bf16), or a safetensors
 file. That includes Hugging Face's GPT-2 `model.safetensors`, so
 `model GPT2 from "model.safetensors"` starts from
 [openai-community/gpt2](https://huggingface.co/openai-community/gpt2)
-directly. The program declares its params in llm.c's order, and frugl
+directly. The program declares its params in llm.c's order and frugl
 checks every shape against the file. `--load` resumes a checkpoint
 instead.
 
@@ -347,7 +347,7 @@ writes trained params as a Hugging Face GPT-2 model. Put GPT-2's
 `config.json` next to it and `GPT2LMHeadModel.from_pretrained(dir)` loads
 it. Without `--hf-gpt2` the file keeps frugl's names. On a batch of 4x64
 tokens, frugl's GPT-2 logits from the Hugging Face weights match
-transformers' to within 2.2e-4 (the largest logit is 128), and exporting
+transformers' to within 2.2e-4 (the largest logit is 128) and exporting
 the downloaded file gives back every tensor bit for bit.
 
 ## SmolLM2-135M from Hugging Face
@@ -375,7 +375,7 @@ One run wrote:
 
 The first run compiles the model with `cc`, which took about 70 seconds
 on an M4 with other jobs running, and up to 3.5 minutes when the machine
-was busy. After that the 60 tokens take about 3 seconds, and the process
+was busy. After that the 60 tokens take about 3 seconds and the process
 peaks at 1.16 GB. `--backend interp` needs no compiler and no wait: it wrote 8
 tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
 
@@ -409,7 +409,7 @@ tiny Shakespeare:
 The gradients are those of the embedding, the final norm and every tensor
 of layers 0, 15 and 29. Most of the loss difference is PyTorch's float32
 sum: computed in float64 from transformers' own logits, the loss is
-3.549181, and frugl gives 3.549180. At temperature 0, frugl and `generate` in
+3.549181 and frugl gives 3.549180. At temperature 0, frugl and `generate` in
 transformers wrote the same 40 tokens after "The capital of France is".
 
 The tokenizer was checked on 728,386 strings: every line and word of tiny
@@ -417,7 +417,7 @@ Shakespeare, every token of the vocabulary alone and after a space, random
 token sequences, and every Unicode character below U+30000 in three
 contexts. frugl gave the tokens of tokenizers 0.22 for 728,368 of them.
 The other 18 hold one of 6 control characters that the vocabulary has no
-token for. Hugging Face drops such a character, and frugl reports it as an
+token for. Hugging Face drops such a character and frugl reports it as an
 error.
 
 To rerun the check, put the model's `config.json`, `model.safetensors`,
@@ -481,11 +481,11 @@ to it:
 ./target/release/frugl export examples/smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
 ```
 
-`AutoModelForCausalLM.from_pretrained("tuned")` loaded that file, and at
+`AutoModelForCausalLM.from_pretrained("tuned")` loaded that file and at
 temperature 0 its `generate` wrote the same 40 tokens after "ROMEO:" as
 `frugl sample --load tuned.ck`.
 
-Not checked yet: a longer run, other SmolLM2 sizes, and a context longer
+Not checked yet: a longer run, other SmolLM2 sizes and a context longer
 than the 128 tokens the program sets with `T`.
 
 ## Against PyTorch
@@ -554,7 +554,7 @@ cuda`) on the same machine:
 
 frugl's times are the median step after 2 warmup steps. GPT-2 ran 8
 steps with frugl. PyTorch's times are the mean step after its warmup
-steps: 190 steps after 10 for the 3.2M-param GPT, and 10 steps after 2 for
+steps: 190 steps after 10 for the 3.2M-param GPT and 10 steps after 2 for
 GPT-2. Both leave out evaluation and use the same batch shapes. The loss
 difference is relative to the C backend's loss, over every training and
 evaluation loss of the run. The losses of the 3.2M-param GPT are sensitive

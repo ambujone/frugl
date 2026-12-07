@@ -1,7 +1,7 @@
 // A small GPT-2 that learns to write short stories from TinyStories, in
 // GPT-2 tokens: 6 layers, 128 channels, 4 heads and a context of 128
 // tokens, about 7.6M params, most of them in the token embedding. The
-// program is the same as examples/gpt2-124m/gpt2.frugl with small sizes,
+// program is the same as examples/gpt2-124m/gpt2.frugl with small sizes
 // and its AdamW has a learning-rate schedule: a linear warmup, then a
 // cosine decay to a tenth of the rate at the last step.
 //

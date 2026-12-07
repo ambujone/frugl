@@ -25,7 +25,7 @@ fn trainer(activations: Option<DType>) -> Trainer {
 }
 
 /// The tiny program planned within the largest budget that needs
-/// activations in `dtype`, and within the smallest budget any plan fits.
+/// activations in `dtype` and within the smallest budget any plan fits.
 fn lowered(dtype: DType) -> [Trainer; 2] {
     let mut first = trainer(Some(dtype));
     let mut budget = first.fit(None).unwrap().total_bytes() as u64;

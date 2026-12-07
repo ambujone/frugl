@@ -76,7 +76,7 @@ To rerun the frugl rows, put three files in `examples/gpt2-124m`:
 `gpt2_124M.bin` and `tiny_shakespeare_train.bin` from the starter pack, and
 `TinyStories_val.bin`, which the program evaluates on (the
 [guide](guide.md#tinystories) shows how to get it). Then run this with N
-set to 4 or 1, and add `--portable-gemm` for the second row:
+set to 4 or 1 and add `--portable-gemm` for the second row:
 
 ```
 cd examples/gpt2-124m
@@ -92,7 +92,7 @@ long as llm.c and about 10 times as long as with Accelerate. The portable
 GEMM is plain C99 that the compiler vectorizes. It packs blocks of both
 matrices to fit the caches and splits each large product over the thread
 pool by tiles of the output. It used to run a single product on one
-thread, and then the same runs took 7,875 ms per step on 4 threads and
+thread and then the same runs took 7,875 ms per step on 4 threads and
 10,811 ms on 1. It does every multiply and add separately, without fused
 multiply-add, so it still matches the interpreter bit for bit. On one M4
 core it does about 29 GFLOP/s on GPT-2's matrix shapes.

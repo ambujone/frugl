@@ -53,7 +53,7 @@ fn interp<F: Float>(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<F>) {
     (logs, run)
 }
 
-/// The largest difference between the losses of two runs, and between
+/// The largest difference between the losses of two runs and between
 /// their params.
 fn gap<F: Float, G: Float>(a: &Run<F>, b: &Run<G>) -> [f64; 2] {
     let max = |x: &[f64], y: &[f64]| {
@@ -139,7 +139,7 @@ fn a_step_draws_all_its_batches() {
     assert_eq!(s.steps(), 6);
 }
 
-/// The gradient sums are f32 state the size of the params, and the plan
+/// The gradient sums are f32 state the size of the params. The plan
 /// and the budget count them.
 #[test]
 fn the_budget_counts_the_gradient_sums() {
@@ -175,7 +175,7 @@ fn the_budget_counts_the_gradient_sums() {
 }
 
 /// With accumulation and clipping, a budget that needs int8 optimizer
-/// state keeps the gradient sums in f32, and the interpreter and C give
+/// state keeps the gradient sums in f32. The interpreter and C give
 /// the same bits.
 #[test]
 fn int8_state_goes_with_accumulation_and_clipping() {
@@ -194,7 +194,7 @@ fn int8_state_goes_with_accumulation_and_clipping() {
     let sums: Vec<_> = (t.step.states.iter())
         .filter(|s| s.name.starts_with(ACCUM))
         .collect();
-    // Both AdamW states of every param, and no sum.
+    // Both AdamW states of every param and no sum.
     assert_eq!(stored.len(), 2 * sums.len());
     assert!(stored.iter().all(|s| !s.name.starts_with(ACCUM)));
     assert!(sums.iter().all(|s| s.ty.dtype == DType::F32));
@@ -218,7 +218,7 @@ fn int8_state_goes_with_accumulation_and_clipping() {
     assert_eq!(c_run.env.states, run.env.states);
 }
 
-/// A checkpoint holds no gradient sums, and resuming one continues the
+/// A checkpoint holds no gradient sums and resuming one continues the
 /// run exactly: 4 steps and 3 more give the losses and params of 7, in
 /// the interpreter and in C.
 #[test]

@@ -6,7 +6,7 @@ body:
     id: problem
     attributes:
       label: What you want to do
-      description: The model or task you are trying to train, and what stops you today.
+      description: The model or task you are trying to train and what stops you today.
     validations:
       required: true
   - type: textarea

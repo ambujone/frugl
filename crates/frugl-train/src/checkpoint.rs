@@ -50,7 +50,7 @@
 //! `param up_w: f32[L, H, C] = normal(0.02) from "model.layers.{}.up.weight"`,
 //! reads any other safetensors file by those names, such as a Hugging Face
 //! Llama model. A name with `{}` stands for one tensor for each index of
-//! the param's first axis, and a param without a name reads the tensor
+//! the param's first axis. A param without a name reads the tensor
 //! with its own name. [`Trainer::write_safetensors`] writes the same
 //! names.
 
@@ -115,7 +115,7 @@ const MAGIC: &str = "frugl checkpoint 1";
 /// raw arena and are not checkpoints.
 const C_MAGIC: &[u8] = b"FRUGLP01";
 const C_SAVE: &str = "this file was saved by a generated C program (its --save or \
-                      _save), and frugl reads only checkpoints written by `frugl train --save`";
+                      _save) and frugl reads only checkpoints written by `frugl train --save`";
 
 impl Checkpoint {
     pub fn write(&self, path: &Path) -> Result<(), String> {
@@ -307,7 +307,7 @@ impl Trainer {
 
     /// The training step environment with the params and optimizer state of
     /// `ck`. Every root param and state of the program must be in `ck` with
-    /// the same shape, and `ck` must hold nothing else.
+    /// the same shape. `ck` must hold nothing else.
     pub fn restore<F: Float>(&self, ck: Checkpoint) -> Result<Env<F>, String> {
         self.start_env_of(self.resume_start(ck)?)
     }
@@ -770,7 +770,7 @@ impl Trainer {
             let tied = t.shape == [v, c] && st.read(&t)? == out[0].data[..v * c];
             if !tied {
                 return Err(format!(
-                    "`{HEAD}` is not `wte.weight`, and frugl's GPT-2 ties the two"
+                    "`{HEAD}` is not `wte.weight` and frugl's GPT-2 ties the two"
                 ));
             }
         }

@@ -1,5 +1,5 @@
 //! Fitting a training step into a budget: updates moved up, outputs that
-//! take over the memory of dying inputs, and recomputation.
+//! take over the memory of dying inputs and recomputation.
 
 use frugl_ir::{DType, Graph, Op, Phase};
 use frugl_plan::{
@@ -36,7 +36,7 @@ fn live_at_backward_end(p: &KernelProgram) -> usize {
 }
 
 /// Each update runs as soon as its gradient is complete, so gradients no
-/// longer stay alive until the end of the step, and every update is still
+/// longer stay alive until the end of the step. Every update is still
 /// written in place.
 #[test]
 fn moving_updates_up_frees_the_gradients() {
@@ -75,7 +75,7 @@ fn moving_updates_up_frees_the_gradients() {
 
 /// An elementwise kernel may write its output over an input that dies in
 /// it, such as a gradient sum over one of its terms. The pair shares an
-/// offset, and the peak counts it once.
+/// offset and the peak counts it once.
 #[test]
 fn outputs_take_over_dying_inputs() {
     let f = fit(&tiny(), None, Allow::default()).unwrap();
@@ -254,7 +254,7 @@ fn a_reused_planner_plans_as_a_fresh_search() {
         Ok(f) => format!("{} {}", f.plan_text(budget), f.flops),
         Err(e) => e.to_string(),
     };
-    // Without an `allow` line, a failure searches with each one, and with
+    // Without an `allow` line, a failure searches with each one. With
     // both the search merges every way to store a plan.
     let both = Allow {
         activations: Some(DType::BF16),
@@ -285,7 +285,7 @@ fn a_reused_planner_plans_as_a_fresh_search() {
 }
 
 /// A step with no recomputation and its updates moved up computes what
-/// the original graph does, and recomputing everything only adds nodes in
+/// the original graph does. Recomputing everything only adds nodes in
 /// the recompute phase.
 #[test]
 fn rewrite_keeps_outputs_and_updates() {
@@ -312,7 +312,7 @@ const BF16: Allow = Allow {
     optimizer: None,
 };
 
-/// A step that fits keeps every value in f32 even where bf16 is allowed,
+/// A step that fits keeps every value in f32 even where bf16 is allowed
 /// and gets the same plan as without the permission.
 #[test]
 fn lowering_is_used_only_when_needed() {
@@ -328,7 +328,7 @@ fn lowering_is_used_only_when_needed() {
 }
 
 /// Below the smallest f32 plan, only a plan with activations in bf16
-/// fits, and only if the program allows it. Without the permission, the
+/// fits and only if the program allows it. Without the permission, the
 /// error says that bf16 would fit.
 #[test]
 fn lowering_is_used_only_when_allowed() {
@@ -391,7 +391,7 @@ fn is_view(op: &Op) -> bool {
 
 /// As the budget shrinks, each plan is the one with the least extra work
 /// that fits: a plan that stores activations in bf16 is chosen only when
-/// every f32 plan that fits needs more work, and otherwise the plan is the
+/// every f32 plan that fits needs more work. Otherwise the plan is the
 /// one chosen without the permission.
 #[test]
 fn the_cheapest_plan_that_fits_is_chosen() {
@@ -426,7 +426,7 @@ const INT8: Allow = Allow {
 };
 
 /// A step that fits keeps its optimizer state in f32 even where int8 is
-/// allowed, and gets the same plan as without the permission.
+/// allowed and gets the same plan as without the permission.
 #[test]
 fn int8_state_is_used_only_when_needed() {
     let g = tiny();
@@ -450,10 +450,10 @@ fn int8_state_is_used_only_when_needed() {
     assert_eq!(b.unwrap().total_bytes(), best.total_bytes());
 }
 
-/// Below the smallest f32 plan, a plan with optimizer state in int8 fits,
+/// Below the smallest f32 plan, a plan with optimizer state in int8 fits
 /// and only if the program allows it. Without the permission, the error
-/// says that int8 would fit. Each state becomes i8 codes and f32 scales,
-/// and no f32 copy of a whole state is stored.
+/// says that int8 would fit. Each state becomes i8 codes and f32 scales.
+/// No f32 copy of a whole state is stored.
 #[test]
 fn int8_state_is_used_only_when_allowed() {
     let g = tiny();

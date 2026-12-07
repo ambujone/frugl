@@ -187,7 +187,7 @@ int main(int argc, char **argv)
     m = MODEL_create(arena, seed);
     if (load && MODEL_load(m, load)) {
         if (starts_with(load, "frugl checkpoint"))
-            fprintf(stderr, "cannot load %s: it is a checkpoint from `frugl train --save`, and this "
+            fprintf(stderr, "cannot load %s: it is a checkpoint from `frugl train --save` and this "
                             "program loads only files written by its own --save\n", load);
         else
             fprintf(stderr, "cannot load %s\n", load);

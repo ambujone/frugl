@@ -11,7 +11,7 @@ use std::path::Path;
 ///
 /// llm.c's `gpt2_tokenizer.bin` has no merge list. Encoding does not need
 /// one, because GPT-2 numbers its tokens in merge order. A `tokenizer.json`
-/// lists its merges, and encoding follows them.
+/// lists its merges and encoding follows them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Tokenizer {
     /// The bytes of token `i`.
@@ -56,7 +56,7 @@ impl Tokenizer {
     /// header of 256 little-endian `u32` holding the magic number 20240328,
     /// the version and the number of tokens, then each token as one byte
     /// giving its length and that many bytes. Version 2 gives the
-    /// end-of-text token in the fourth word. Version 1 has none, and
+    /// end-of-text token in the fourth word. Version 1 has none and
     /// llm.c takes GPT-2's 50257 tokens with end-of-text 50256.
     pub fn parse(bytes: &[u8]) -> Result<Tokenizer, String> {
         const HEADER: usize = 256 * 4;
@@ -155,7 +155,7 @@ impl Tokenizer {
             }
         };
         let model = root.get("model").ok_or("bad tokenizer.json: no `model`")?;
-        // Older files give the model no type, and one with merges is BPE.
+        // Older files give the model no type and one with merges is BPE.
         let bpe = match kind(model) {
             Some(k) => k == "BPE",
             None => model.get("merges").is_some(),
@@ -294,7 +294,7 @@ impl Tokenizer {
     }
 
     /// The text of `tokens`. A character can span tokens, so the bytes are
-    /// joined before they are read as UTF-8, and bytes that do not form
+    /// joined before they are read as UTF-8. Bytes that do not form
     /// UTF-8 become U+FFFD.
     pub fn decode(&self, tokens: &[u16]) -> String {
         let bytes: Vec<u8> = tokens
@@ -322,7 +322,7 @@ impl Tokenizer {
 
 /// The byte of each character that a byte-level vocabulary writes a byte
 /// as, the inverse of `bytes_to_unicode` in OpenAI's `encoder.py`: a byte
-/// that prints in Latin-1 is its own character, and the others are the
+/// that prints in Latin-1 is its own character and the others are the
 /// characters from U+0100 on, in byte order.
 fn byte_chars() -> HashMap<char, u8> {
     let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
@@ -351,7 +351,7 @@ pub struct Encoder<'a> {
 impl Encoder<'_> {
     /// The tokens of `text` in the tokenizer's byte-pair encoding.
     ///
-    /// The text is split into words by GPT-2's pattern, and each word
+    /// The text is split into words by GPT-2's pattern and each word
     /// starts as one token per byte. Then pairs of neighbors merge into
     /// one token, the earliest merge of the vocabulary first and the
     /// leftmost pair first, until no two neighbors merge.
@@ -366,7 +366,7 @@ impl Encoder<'_> {
     ///
     /// For a `tokenizer.json` the tokens are the ones Hugging Face's
     /// tokenizer gives without its post-processor. The text of an added
-    /// token, such as `<|endoftext|>`, becomes that token, and the text
+    /// token, such as `<|endoftext|>`, becomes that token. The text
     /// between added tokens is split into words on its own.
     ///
     /// Fails with the first character that has a byte without a token.
@@ -400,7 +400,7 @@ impl Encoder<'_> {
         let digits = self.tokens.bpe.as_ref().is_some_and(|b| b.digits);
         let mut rest = text;
         while !rest.is_empty() {
-            // With `digits`, a number character is a piece of its own, and
+            // With `digits`, a number character is a piece of its own and
             // the words of a piece end where the piece ends.
             let piece = match digits {
                 true => {
@@ -700,7 +700,7 @@ mod tests {
         let tokens: [&[u8]; 9] = [b"a", b"b", b"c", b"abc", b"bc", b"ab", b"abc", b" a", b" "];
         let tk = Tokenizer::parse(&file(&[20240328, 2, 9, 3], &tokens)).unwrap();
         let encoder = tk.encoder();
-        // `bc` merges before `ab`, and `a` with `bc` gives token 6, since
+        // `bc` merges before `ab` and `a` with `bc` gives token 6, since
         // token 3 is not for text.
         assert_eq!(encoder.encode("abc").unwrap(), [6]);
         assert_eq!(encoder.encode("ab abcb").unwrap(), [5, 8, 6, 1]);
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(enc.encode("abc"), Ok(vec![10]));
         assert_eq!(enc.encode("ab cb a\n"), Ok(vec![7, 4, 3, 2, 9, 12]));
         assert_eq!(enc.encode("12 a1"), Ok(vec![11, 9, 5]));
-        // The text of an added token is that token, and splits the words.
+        // The text of an added token is that token and splits the words.
         assert_eq!(enc.encode("ab<|endoftext|>ab"), Ok(vec![7, 0, 7]));
         assert_eq!(enc.encode("<|endoftext|><|endoftext|>"), Ok(vec![0, 0]));
         assert_eq!(enc.encode("ab<|endoftext"), Err('<'));
@@ -920,7 +920,7 @@ mod tests {
             ],
             [b'A', b' ', b'\n', 0xe9, 0]
         );
-        // 0x7f to 0xa0 and 0xad do not print, and come after the 33 below '!'.
+        // 0x7f to 0xa0 and 0xad do not print and come after the 33 below '!'.
         assert_eq!(
             [chars[&'\u{121}'], chars[&'\u{142}'], chars[&'\u{143}']],
             [0x7f, 0xa0, 0xad]

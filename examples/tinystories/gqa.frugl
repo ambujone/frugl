@@ -2,7 +2,7 @@
 // attention has fewer key and value heads than query heads. This is
 // llama.frugl next to it with 4 query heads and 2 key/value heads, so each
 // key/value head serves a group of 2 query heads. The key and value
-// projections are half as wide, and the model has 98,304 fewer params.
+// projections are half as wide and the model has 98,304 fewer params.
 // In a large model the gain is in sampling: the cache of keys and values is
 // half the size.
 //
@@ -46,7 +46,7 @@ fn swiglu(h: f32[B, T, 2*H]) -> f32[B, T, H] {
 
 // RoPE rotates each pair (x[i], x[i+R]) of a head by the angle pos * f_i,
 // where f_i = 10000^(-i/R). ct and st hold the cosines and sines of these
-// angles, and rope_lo and rope_hi are the rotated first and second halves.
+// angles. rope_lo and rope_hi are the rotated first and second halves.
 // The halves are never joined: q . k is the sum of the dot products of the
 // halves. Which dims form a pair does not matter for a model trained from
 // scratch. M is the group axis: G for the queries and 1 for the keys.

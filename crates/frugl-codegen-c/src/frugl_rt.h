@@ -22,7 +22,7 @@
  * environment variable is a positive number. Otherwise it has one thread
  * per performance core on macOS and one per online CPU elsewhere. The
  * outer iterations are split into contiguous blocks, each block runs on
- * one thread, and each iteration runs exactly as on one thread, so results
+ * one thread and each iteration runs exactly as on one thread, so results
  * do not depend on the thread count.
  */
 #ifndef FRUGL_RT_H
@@ -62,7 +62,7 @@
 #elif defined(FRUGL_GEMM_CBLAS)
 #define FRUGL_GEMM_BLAS 1
 /* Declared here because where cblas.h lives differs between systems. The
- * enums of CBLAS are passed as ints, and their values are part of its
+ * enums of CBLAS are passed as ints and their values are part of its
  * interface. */
 enum { CblasRowMajor = 101, CblasNoTrans = 111, CblasTrans = 112 };
 void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
@@ -111,7 +111,7 @@ FRUGL_FN int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
-/* The IR's max and min: a NaN operand gives the other one, and -0 is below
+/* The IR's max and min: a NaN operand gives the other one and -0 is below
  * +0, as in IEEE 754-2019 maximumNumber and minimumNumber. On arm64 fmaxf
  * and fminf already order the zeros so, and loops of them vectorize.
  * Elsewhere they may return either zero, as x86-64 and CUDA do. */
@@ -162,7 +162,7 @@ FRUGL_FN int8_t frugl_i8_store(float x)
     return (int8_t)x;
 }
 
-/* bf16 and f16 are storage formats. A load widens to f32 exactly, and a
+/* bf16 and f16 are storage formats. A load widens to f32 exactly and a
  * store rounds to nearest, ties to even, with portable bit operations. */
 FRUGL_FN uint32_t frugl_bits(float x)
 {
@@ -256,7 +256,7 @@ typedef void (*frugl_rows_fn)(uint8_t *A_, long lo, long hi, int *status);
 #define FRUGL_BLOCKS_PER_THREAD 4
 
 /* Polls before a thread sleeps: a worker waiting for the next job, or the
- * caller waiting for the last block. Kernels often run back to back, and
+ * caller waiting for the last block. Kernels often run back to back and
  * waking a sleeping thread takes longer than many of them. */
 #define FRUGL_SPIN 20000
 
@@ -500,7 +500,7 @@ static inline double frugl_rng_normal(frugl_rng *r)
 
 /* Portable GEMM: C = alpha * op(A) * op(B) + beta * C, row-major.
  *
- * C is split into tiles of up to FRUGL_MC x FRUGL_NC, and a pool splits
+ * C is split into tiles of up to FRUGL_MC x FRUGL_NC and a pool splits
  * the tiles over its threads. For every FRUGL_KC values of k, a tile packs
  * its rows of alpha * op(A) in panels of FRUGL_MR rows and its columns of
  * op(B) in panels of FRUGL_NR columns, so the micro-kernel reads both
