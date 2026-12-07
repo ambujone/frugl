@@ -1072,15 +1072,15 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert!(stdout.contains("(1100048384 values)"), "{stdout}");
 
-    let llama3 = tinyllama.replace(
+    let yarn = tinyllama.replace(
         r#""rope_scaling": null"#,
-        r#""rope_scaling": {"factor": 32.0, "rope_type": "llama3"}"#,
+        r#""rope_scaling": {"factor": 4.0, "rope_type": "yarn"}"#,
     );
-    std::fs::write(&config, llama3).unwrap();
+    std::fs::write(&config, yarn).unwrap();
     for (args, want) in [
         (
             &["new", &config, "-o", &out][..],
-            "`rope_scaling.rope_type` is llama3, which frugl new cannot write a program for",
+            "`rope_scaling.rope_type` is yarn, which frugl new cannot write a program for",
         ),
         (&["new", &config], "new needs -o FILE.frugl"),
         (
