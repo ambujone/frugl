@@ -259,6 +259,41 @@ fn c_and_interpreter_samples_match_with_the_portable_gemm() {
     assert_ne!(t.sample_c(&c, &env, &other).unwrap(), want);
 }
 
+/// A run of the compiled step samples where its params are, without a
+/// copy of them. That gives the same text as sampling a copy. It leaves
+/// the params and optimizer state as they were.
+#[test]
+fn compiled_runs_sample_in_place() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = small();
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = t.build_c(&opts).unwrap();
+    let o = RunOptions::new(30, 0);
+    let env = t.run_c(&c, o.clone(), |_| {}).unwrap().env;
+    let mut run = t.train_c(&c, o, |_| {}).unwrap();
+    let warm = Sampling {
+        temperature: 0.8,
+        seed: 5,
+        ..greedy(40)
+    };
+    for s in [greedy(40), warm] {
+        assert_eq!(run.sample(&s).unwrap(), t.sample_c(&c, &env, &s).unwrap());
+    }
+    let (a, b) = (temp_file("in-place"), temp_file("copied"));
+    run.save(&a, 30).unwrap();
+    t.checkpoint(env, 30).unwrap().write(&b).unwrap();
+    let same = std::fs::read(&a).unwrap() == std::fs::read(&b).unwrap();
+    std::fs::remove_file(&a).unwrap();
+    std::fs::remove_file(&b).unwrap();
+    assert!(same, "sampling changed the params or the optimizer state");
+}
+
 /// Training samples at every evaluation when asked to.
 #[test]
 fn evaluations_can_sample() {
