@@ -48,23 +48,50 @@ impl fmt::Display for InPlace {
 /// and `B` no longer takes transient memory.
 pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
     let mut res = InPlace::default();
-    let mut dropped = Vec::new();
-    let mut c = 0;
-    while c < p.kernels.len() {
-        if let Some(copy) = copy_of(p, c) {
-            res.total += 1;
-            if let Some(w) = writer(p, c, &copy)
-                && safe(p, w, c, &copy)
-            {
-                retarget(p, &copy);
-                p.kernels.remove(c);
-                dropped.push(copy.src);
-                res.done += 1;
-                continue;
-            }
+    // The kernels that write each buffer and every access of each buffer,
+    // as kernel and element range. Kernels keep their index until the end,
+    // when the removed copies go.
+    let mut writers = vec![Vec::new(); p.buffers.len()];
+    let mut touched = vec![Vec::new(); p.buffers.len()];
+    for (k, kernel) in p.kernels.iter().enumerate() {
+        for b in kernel.writes() {
+            writers[b.index()].push(k);
         }
-        c += 1;
+        for (b, s) in spans(p, kernel) {
+            touched[b.index()].push((k, s));
+        }
     }
+    let mut removed = vec![false; p.kernels.len()];
+    let mut dropped = Vec::new();
+    for c in 0..p.kernels.len() {
+        let Some(copy) = copy_of(p, c) else { continue };
+        res.total += 1;
+        let Some(w) = writer(p, c, &copy, &writers[copy.src.index()]) else {
+            continue;
+        };
+        if !safe(p, w, c, &copy, &touched[copy.dst.index()], &removed) {
+            continue;
+        }
+        // Only `src` changes buffer, so only the kernels that access it
+        // touch more of `dst`.
+        let mut users: Vec<usize> = touched[copy.src.index()].iter().map(|x| x.0).collect();
+        users.dedup();
+        retarget(p, &copy, &users);
+        for &k in &users {
+            let new = spans(p, &p.kernels[k])
+                .into_iter()
+                .filter(|x| x.0 == copy.dst);
+            touched[copy.dst.index()].extend(new.map(|(_, s)| (k, s)));
+        }
+        removed[c] = true;
+        dropped.push(copy.src);
+        res.done += 1;
+    }
+    let mut k = 0;
+    p.kernels.retain(|_| {
+        k += 1;
+        !removed[k - 1]
+    });
     drop_buffers(p, &dropped);
     res
 }
@@ -127,9 +154,9 @@ pub(crate) fn contiguous(a: &Access, extents: &[usize], elems: usize) -> bool {
 
 /// The one loop kernel that writes `copy.src`, if it is the only writer,
 /// comes before the copy and stores contiguously without accumulating.
-fn writer(p: &KernelProgram, c: usize, copy: &UpdateCopy) -> Option<usize> {
-    let mut ws =
-        (0..p.kernels.len()).filter(|&k| k != c && p.kernels[k].writes().contains(&copy.src));
+/// `writers` are the kernels that write `copy.src`.
+fn writer(p: &KernelProgram, c: usize, copy: &UpdateCopy, writers: &[usize]) -> Option<usize> {
+    let mut ws = writers.iter().copied().filter(|&k| k != c);
     let w = ws.next()?;
     if ws.next().is_some() || w > c {
         return None;
@@ -149,16 +176,21 @@ fn writer(p: &KernelProgram, c: usize, copy: &UpdateCopy) -> Option<usize> {
 }
 
 /// Whether `W` may write the new values into `copy`'s range of the
-/// persistent buffer.
-fn safe(p: &KernelProgram, w: usize, c: usize, copy: &UpdateCopy) -> bool {
+/// persistent buffer. `touched` are the accesses of `copy.dst`, as kernel
+/// and element range, and `removed` the kernels already removed.
+fn safe(
+    p: &KernelProgram,
+    w: usize,
+    c: usize,
+    copy: &UpdateCopy,
+    touched: &[(usize, (isize, isize))],
+    removed: &[bool],
+) -> bool {
     let r = copy.range();
     let overlaps = |(lo, hi): (isize, isize)| lo < r.1 && r.0 < hi;
-    let later = (w + 1..p.kernels.len()).filter(|&k| k != c);
-    for k in later {
-        let touched = spans(p, &p.kernels[k]);
-        if touched.iter().any(|&(b, s)| b == copy.dst && overlaps(s)) {
-            return false;
-        }
+    let later = |k: usize| k > w && k != c && !removed[k];
+    if touched.iter().any(|&(k, s)| later(k) && overlaps(s)) {
+        return false;
     }
     let KernelBody::Loop(l) = &p.kernels[w].body else {
         return false;
@@ -246,17 +278,17 @@ fn matrix_span(m: &Matrix, rows: usize, cols: usize, batch: usize) -> (isize, is
     (m.offset as isize, (m.offset + last) as isize)
 }
 
-/// Makes every access to `copy.src` access `copy.dst` at the shifted
-/// offset.
-fn retarget(p: &mut KernelProgram, copy: &UpdateCopy) {
+/// Makes every access to `copy.src` in kernels `users` access `copy.dst`
+/// at the shifted offset.
+fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
     let access = |a: &mut Access| {
         if a.buf == copy.src {
             a.buf = copy.dst;
             a.offset += copy.shift;
         }
     };
-    for k in &mut p.kernels {
-        match &mut k.body {
+    for &k in users {
+        match &mut p.kernels[k].body {
             KernelBody::Loop(l) => each_access(l, access),
             KernelBody::Gemm(g) => {
                 for m in [&mut g.a, &mut g.b, &mut g.c] {
