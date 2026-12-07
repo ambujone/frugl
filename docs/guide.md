@@ -392,12 +392,12 @@ holds bf16 values, which frugl reads as f32.
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
 or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
-`Digits`, or Qwen2's `Split`. That covers the files of GPT-2, SmolLM2
-and Qwen2.5. With the `tokenizer.json` of openai-community/gpt2, frugl gave
-the same 338,025 tokens for tiny Shakespeare as tokenizers. It does not
-cover SentencePiece models or Llama 3's pattern. The text of an added token in a prompt, such as
-`<|endoftext|>`, becomes that token. Sampling starts after
-`<|endoftext|>`, as for GPT-2.
+`Digits`, or the `Split` of Qwen2 or Llama 3. That covers the files of
+GPT-2, SmolLM2, Qwen2.5 and Llama 3. With the `tokenizer.json` of
+openai-community/gpt2, frugl gave the same 338,025 tokens for tiny
+Shakespeare as tokenizers. It does not cover SentencePiece models. The
+text of an added token in a prompt, such as `<|endoftext|>`, becomes that
+token. Sampling starts after `<|endoftext|>`, as for GPT-2.
 
 ### Checked against transformers
 
@@ -532,7 +532,7 @@ The search took under a second on an M4 MacBook Air. It took 18 seconds before 0
 `Qwen2ForCausalLM` configs, with tied or separate LM heads and
 grouped-query attention. It writes a program only when the program
 computes what transformers computes. Otherwise it stops and names the
-config field it cannot follow: `rope_scaling` as in Llama 3, a
+config field it cannot follow: a `rope_scaling` other than Llama 3's, a
 `sliding_window` shorter than the context, an activation other than
 SiLU, extra biases and a `head_dim` that differs from the hidden size
 over the heads. It also refuses other architectures, such as
@@ -551,6 +551,8 @@ These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 - For Mistral, only a small random `MistralForCausalLM` with a separate
   LM head was checked: logits within 3.1e-5. No real Mistral weights were
   checked, since the smallest are 14 GB.
+- For Llama 3.2 1B, with Llama 3's RoPE scaling, see
+  [its own section](#llama-32-1b-from-hugging-face).
 
 To check another model, run `reference.py` as for
 [SmolLM2](#checked-against-transformers). If a batch of 4x128 needs too
@@ -661,6 +663,111 @@ The gradients were checked with the program that `frugl new` writes, as
 [Other Llama-family models](#other-llama-family-models) says. Not checked
 yet: other Qwen2.5 sizes and a context longer than the 128 tokens the
 program sets with `T`.
+
+## Llama 3.2 1B from Hugging Face
+
+[Llama 3.2 1B](https://huggingface.co/meta-llama/Llama-3.2-1B) has
+1,235,814,400 params: 16 layers, 2048 channels, 32 query heads over 8
+key/value heads, RoPE with base 500000 scaled as Llama 3 scales it and an
+LM head tied to the embedding. Its tokenizer has 128,256 tokens. There is
+no example program: `frugl new` writes one from the model's `config.json`.
+Meta's repository asks you to accept its license first. The copy at
+`unsloth/Llama-3.2-1B`, which these checks used, needs no sign-in.
+Download the config, the weights (2.47 GB) and the tokenizer, then
+continue a prompt:
+
+```
+curl -L -o config.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/config.json
+curl -L -o model.safetensors https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/model.safetensors
+curl -L -o tokenizer.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/tokenizer.json
+./target/release/frugl new config.json -o llama3.2-1b.frugl --batch 1 --context 128
+./target/release/frugl sample llama3.2-1b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
+```
+
+```
+The capital of France is Paris. It is the most populous city in France and the country’s capital and largest city. Paris is the most populous urban area in the European Union and the world’s 4th most populous urban
+```
+
+These are the 40 tokens that transformers picks. The run took 22 seconds
+on an M4 with 2 threads, compiling included. The process peaked at 10.05
+GB. frugl keeps the params in f32, about 5 GB for a 1B model, and sampling
+holds a second copy of them.
+
+Llama 3 scales RoPE so that the model reads contexts longer than its
+training. `frugl new` writes the scaling into the program as a function,
+`rope_freq`, that computes the frequency of each pair of channels as
+transformers does. Llama 3's `tokenizer.json` splits words by Qwen2's
+pattern, except that a word of numbers holds up to three. A word that is a
+token of the vocabulary becomes that token without merges. A document
+starts with `<|begin_of_text|>`. Sampling stops at `<|end_of_text|>`,
+`<|eot_id|>` or `<|eom_id|>`.
+
+### Checked against transformers
+
+`crates/frugl-train/tests/llama3.rs` compares the program that `frugl new`
+writes with transformers 5.26, tokenizers 0.23.3 and PyTorch 2.15 in
+float32. On a batch of 1x128 tokens of tiny Shakespeare the logits differ
+by at most 1.1e-4, with logits up to 28.6. At temperature 0, frugl wrote
+the same tokens as transformers after 4 prompts: "The capital of France
+is", "def fibonacci(n):", "Once upon a time, there was a little dragon
+who" and a Chinese prompt, whose continuation ends after 27 tokens.
+
+The tokenizer was checked on 1,324,062 strings, made as for Qwen2.5 with
+more slices of the text, more random token sequences and runs of digits.
+frugl gave the tokens of tokenizers for all of them.
+
+To rerun the check, put the model's `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
+reference script peaked at 9.2 GB. The check took 37 seconds and peaked at
+11.1 GB:
+
+```
+curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python crates/frugl-train/tests/llama3_reference.py DIR DIR/input.txt DIR
+FRUGL_LLAMA3_DIR=DIR cargo test --release -p frugl-train --test llama3 -- --ignored --nocapture --test-threads 1
+```
+
+### Fine-tuning
+
+In float32 with AdamW the step at batch 1x128 plans 15.40 GiB. With bf16
+activations and int8 optimizer state it fits in 8.25 GiB. This run used the
+program above with its `allow` line on and `eval every 10 on val batches
+10`:
+
+```
+examples/shakespeare/fetch.sh
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+./target/release/frugl train llama3.2-1b.frugl --backend c --threads 2 --budget 8.25GiB --tokenizer tokenizer.json --steps 50 --seed 1
+```
+
+```
+budget 8.25 GiB: planned 8.25 GiB
+recomputed in the backward pass: cheap ops in layers 0-1
+  156 values, 27.27 MFLOP more per step (+0.00%), 15.40 GiB planned without recomputation
+stored in bf16 for the backward pass: 354 values in layers 0-15 and outside the layers
+  256.03 MiB less than in f32, 401.23 MFLOP of conversions per step (+0.04%)
+optimizer state stored in int8: 292 states, with a scale per block of up to 256 values
+  6.87 GiB less than in f32, 170.54 GFLOP more per step to read and store it (+17.47%)
+```
+
+The loss on 10 held-out batches is 3.777 with the downloaded weights, the
+loss of a run with `lr = 0.0`. It fell to 3.772 after 10 steps, 3.759
+after 20, 3.749 after 30, 3.701 after 40 and 3.678 after 50. The steps
+took 2.9 seconds each on an M4 with 2 threads and the process peaked at
+9.0 GB. Not checked yet: a longer run, the gradients against transformers
+and a context longer than 128 tokens.
+
+The same program plans the larger Llama 3 models. At batch 1x256, these
+are plans, not runs:
+
+| | as written | smallest in f32 | with bf16 and int8 |
+|---|---|---|---|
+| Llama 3.2 1B | 16.06 GiB | 14.95 GiB | 8.07 GiB |
+| Llama 3.2 3B | 39.69 GiB | 37.61 GiB | 19.75 GiB |
+| Llama 3.1 8B | 95.78 GiB | 91.96 GiB | 47.30 GiB |
+
+Their weights come in several files, which frugl does not read yet.
 
 ## Against PyTorch
 
