@@ -97,7 +97,19 @@ fn clause(c: &ClauseKind) -> String {
             format!("data {}", s.join(", "))
         }
         ClauseKind::Loss(e) => format!("loss {}", expr(e)),
-        ClauseKind::Optimizer { name, args: a } => format!("optimizer {}{}", name.name, args(a)),
+        ClauseKind::Optimizer {
+            name,
+            args: a,
+            groups,
+        } => {
+            let mut s = format!("optimizer {}{}", name.name, args(a));
+            for g in groups {
+                let a = args(&g.args);
+                let p: Vec<&str> = g.params.iter().map(|p| p.name.as_str()).collect();
+                s += &format!(" with {} for {}", &a[1..a.len() - 1], p.join(", "));
+            }
+            s
+        }
         ClauseKind::ClipGradNorm(e) => format!("clip_grad_norm {}", expr(e)),
         ClauseKind::Accumulate(e) => format!("accumulate {}", expr(e)),
         ClauseKind::Steps(e) => format!("steps {}", expr(e)),

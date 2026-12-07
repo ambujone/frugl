@@ -157,8 +157,13 @@ pub enum ClauseKind {
     Data(Vec<(Ident, Expr)>),
     /// `loss mean(...);`
     Loss(Expr),
-    /// `optimizer AdamW(lr = 1e-4);`
-    Optimizer { name: Ident, args: Vec<Arg> },
+    /// `optimizer AdamW(lr = 1e-4);`, or with groups of params that use
+    /// other values, `optimizer AdamW(lr = 1e-4, wd = 0.1) with wd = 0 for ln*, *_b;`
+    Optimizer {
+        name: Ident,
+        args: Vec<Arg>,
+        groups: Vec<OptGroup>,
+    },
     /// `clip_grad_norm 1.0;`
     ClipGradNorm(Expr),
     /// `accumulate 4;`
@@ -175,6 +180,16 @@ pub enum ClauseKind {
     Budget(Option<(Expr, Ident)>),
     /// `allow store bf16 for activations, store int8 for optimizer;`
     Allow(Vec<AllowItem>),
+}
+
+/// `with wd = 0 for ln*, *_b` in an `optimizer` clause: the arguments that
+/// change for the params whose names match one of the patterns.
+#[derive(Clone, PartialEq, Debug)]
+pub struct OptGroup {
+    /// Named arguments, as in `wd = 0`.
+    pub args: Vec<Arg>,
+    /// Param names, in which `*` matches any run of characters.
+    pub params: Vec<Ident>,
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -97,7 +97,7 @@ pub fn compile(src: &str, prog: &Program) -> Result<Module, Vec<Diagnostic>> {
             Item::Fn(f) if f.generics.is_empty() && !f.params.iter().any(is_int) => {
                 lower_fn(&cx, f)
             }
-            Item::Optimizer(o) => train::lower_step(&cx, o, None).map(|_| ()),
+            Item::Optimizer(o) => train::lower_step(&cx, o, None, None).map(|_| ()),
             _ => Ok(()),
         };
         if let Err(d) = r {

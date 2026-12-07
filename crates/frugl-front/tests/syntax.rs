@@ -85,6 +85,15 @@ fn gradient_clauses_round_trip() {
 }
 
 #[test]
+fn optimizer_groups_round_trip() {
+    let src = "train t {\n  optimizer AdamW(lr = 0.001, wd = 0.1) with wd = 0 for ln*, *_b with lr = 0.01, b2 = 0.9 for wte;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+    // `*` joins the names next to it, but not across a space.
+    let spaced = "train t {\n  optimizer AdamW(lr = 0.001) with wd = 0 for ln *;\n}\n";
+    assert!(parse(spaced).is_err());
+}
+
+#[test]
 fn tensor_names_of_params_round_trip() {
     let src = "model M {\n  param w: f32[2, 3] = normal(0.02) from \"layers.{}.w\";\n  param b: f32[3] = zeros;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);
