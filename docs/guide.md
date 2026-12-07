@@ -430,7 +430,7 @@ GB of memory:
 ```
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 python examples/smollm2/reference.py DIR DIR/input.txt DIR
-FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture
+FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture --test-threads 1
 ```
 
 ### Fine-tuning
@@ -488,6 +488,81 @@ temperature 0 its `generate` wrote the same 40 tokens after "ROMEO:" as
 
 Not checked yet: a longer run, other SmolLM2 sizes and a context longer
 than the 128 tokens the program sets with `T`.
+
+## Other Llama-family models
+
+`frugl new` writes a program like `smollm2.frugl` for another model on
+Hugging Face. It reads only the model's `config.json`. `frugl plan` then
+says whether a full fine-tune fits in your memory and what it takes.
+Planning needs no weights and no tokenizer, so nothing else has to be
+downloaded:
+
+```
+curl -L -o config.json https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B/resolve/main/config.json
+./target/release/frugl new config.json -o smollm2-1.7b.frugl
+./target/release/frugl plan smollm2-1.7b.frugl --budget 12GiB
+```
+
+The program trains at batch 4x128 with AdamW. `--batch` and `--context`
+set other sizes. Without a budget, the 1.7B step plans 22.99 GiB. The
+params and AdamW state alone take 19.13 GiB, so nothing fits in 12 GiB.
+The program has an `allow` line, commented out, that lets the planner
+store activations in bf16 and the optimizer state in int8. Remove the `//`
+in front of it and the same command fits:
+
+```
+persistent             9.61 GiB  (10321741952 bytes)  params 6.38 GiB, optimizer state 3.24 GiB, alignment padding 3.06 KiB
+...
+total planned         11.97 GiB  (12856185472 bytes)
+...
+budget 12.00 GiB: fits, 27.39 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-23
+  1800 values, 1.31 GFLOP more per step (+0.02%), 22.99 GiB planned without recomputation
+optimizer state stored in int8: 436 states, with a scale per block of up to 256 values
+  9.51 GiB less than in f32, 236.17 GFLOP more per step to read and store it (+4.43%)
+```
+
+The search took 19 seconds on an M4 with other jobs running.
+
+`frugl new` takes `LlamaForCausalLM`, `MistralForCausalLM` and
+`Qwen2ForCausalLM` configs, with tied or separate LM heads and
+grouped-query attention. It writes a program only when the program
+computes what transformers computes. Otherwise it stops and names the
+config field it cannot follow: `rope_scaling` as in Llama 3, a
+`sliding_window` shorter than the context, an activation other than
+SiLU, extra biases and a `head_dim` that differs from the hidden size
+over the heads. It also refuses other architectures, such as
+mixture-of-experts models.
+
+These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
+5.26 in float32:
+
+- For SmolLM2-135M, the program builds the same graph as
+  `examples/smollm2/smollm2.frugl` and plans the same step. Both programs
+  gave the same numbers in the check against transformers.
+- For Qwen2.5-0.5B, with the biases of its query, key and value
+  projections, on a batch of 1x128 tokens: logits within 1.5e-4 (the
+  largest is 25.3), loss within 1.2e-6 of transformers' logits summed in
+  float64 and gradients within 1.0e-3 (the largest is 3.8).
+- For Mistral, only a small random `MistralForCausalLM` with a separate
+  LM head was checked: logits within 3.1e-5. No real Mistral weights were
+  checked, since the smallest are 14 GB.
+
+To check another model, run `reference.py` as for
+[SmolLM2](#checked-against-transformers). If a batch of 4x128 needs too
+much memory, give a smaller one after the directory, as in `DIR 1 128`.
+Then:
+
+```
+FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
+```
+
+Planning works for any model that `frugl new` takes. Training needs more:
+the weights in one `model.safetensors` and a tokenizer frugl reads, a
+byte-level BPE `tokenizer.json` with at most 65,536 tokens. Qwen2.5 has
+151,936 tokens and TinyLlama uses a SentencePiece tokenizer, so frugl can
+plan their fine-tunes but cannot run them yet. The program's header says
+so when the vocabulary is too large.
 
 ## Against PyTorch
 
