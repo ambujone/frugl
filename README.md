@@ -106,7 +106,7 @@ below is one command, at batch 16x256:
 
 The file has no `allow` line, so the last two rows come from the failure
 report at `2GiB`, a search that takes about a minute. FLOPs are not time: on
-a 3.2M-param GPT, 17.5% more FLOPs made a step 40% slower (101 to 141 ms).
+a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 
 Training the `3.1GiB` row on the CPU of the M4, the whole frugl process
@@ -191,9 +191,10 @@ checkpoints and the data formats.
 - Speed has only been measured on Apple silicon. On Linux install
   OpenBLAS (`libopenblas-dev`): without it frugl uses its own GEMM, which
   is about 10x slower than Accelerate at GPT-2 size.
-- A GPU framework is much faster for big models. The Metal backend
-  (`--backend metal`, macOS only) runs every example but is not fast yet:
-  on the tiny model it is slower than the C backend.
+- The Metal backend (`--backend metal`, macOS only) runs every example.
+  With `--gemm mps` it is about 2x faster than the C backend at GPT-2
+  size, but on the tiny model it is slower. It has not been compared with
+  a GPU framework.
 
 ## TinyStories
 
@@ -258,20 +259,28 @@ at 2.52 GB, and transformers loaded the exported result. The
 
 ## Speed
 
-Measured on an Apple M4 against PyTorch 2.15 in eager mode, without
-`torch.compile`. The fair comparison is the 3.2M-param GPT
-(`bench/gpt_3m.frugl`, batch 16x64): frugl takes 61 ms/step and PyTorch 58
-on one thread, and 38 against 40 on four. On the 27k-param tiny model
-frugl takes 0.47 ms/step and PyTorch 0.94, but that mostly measures
-PyTorch's overhead per op. Max RSS at 3.2M params is 233 MB against 451
-MB. PyTorch holds about 330 MB even for the tiny model, so this shows a
+Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
+eager mode, without `torch.compile`. A Mac with fans or a bigger M-series
+chip should be faster. The fair comparison is the 3.2M-param GPT
+(`bench/gpt_3m.frugl`, batch 16x64): frugl takes 56 ms/step and PyTorch 53
+on one thread, and 31 against 30 on four. On the 27k-param tiny model
+frugl takes 0.47 ms/step and PyTorch 0.91, but that mostly measures
+PyTorch's overhead per op. Max RSS at 3.2M params is 231 MB against 437
+MB. PyTorch holds about 315 MB even for the tiny model, so this shows a
 smaller footprint, not a better plan. The [guide](docs/guide.md#against-pytorch)
 has the method and the commands.
 
+On the same Mac's GPU (`--backend metal`), a GPT-2 124M step at batch
+4x64 takes 178 ms with frugl's tiled GEMM kernel, the default, and 137 ms
+with `--gemm mps`, against 268 ms for the C backend. The 3.2M-param GPT
+takes 23 and 18 ms/step on the GPU, against 31 on the CPU. On the tiny
+model the GPU is slower: 0.95 ms/step with the tiled kernel and 2.2 with
+MPS, against 0.47 for the C backend.
+
 Against llm.c's CPU trainer on GPT-2 124M (batch 4x64, 4 threads), frugl
-with its own GEMM takes 2,700 ms/step and llm.c 2,700 ms/step. With
-Accelerate frugl takes 277 ms/step. Most of that gap is Accelerate's matrix
-multiply.
+with its own GEMM took 2,700 ms/step and llm.c 2,700 ms/step in older runs
+with other jobs running. With Accelerate frugl takes 269 ms/step. Most of
+that gap is Accelerate's matrix multiply.
 
 ## How it is checked
 

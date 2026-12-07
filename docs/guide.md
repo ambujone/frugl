@@ -38,12 +38,17 @@ It is macOS only:
 
 Metal runs every example. Tests cover the tiny model and the 3.2M-param
 GPT, and the llm.c GPT-2 check runs on Metal with
-`FRUGL_LLMC_BACKEND=metal`. It is not fast yet: in one check on a busy M4,
-a Metal step of the tiny model took about 3 times as long as a C step.
-`--gemm mps` runs the step's matrix multiplies in Metal Performance
-Shaders instead of frugl's own tiled kernel. MPS adds the products in its
-own order, so the losses are close to the tiled kernel's but not the same
-bits.
+`FRUGL_LLMC_BACKEND=metal`. `--gemm mps` runs the step's matrix
+multiplies in Metal Performance Shaders instead of frugl's own tiled
+kernel. MPS adds the products in its own order, so the losses are close to
+the tiled kernel's but not the same bits.
+
+On a fanless MacBook Air (M4, 16 GB), the GPU is faster than the C backend
+on the larger models and slower on the tiny one. A GPT-2 124M step takes
+178 ms with the tiled kernel, 137 ms with `--gemm mps` and 268 ms with the
+C backend. A tiny-model step takes 0.95 ms with the tiled kernel, 2.2 ms
+with MPS and 0.47 ms with the C backend. The README's
+[Speed](../README.md#speed) section has the 3.2M-param GPT too.
 
 The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
 on macOS and Linux, and about 12 minutes on a busy laptop.
@@ -124,10 +129,10 @@ and cours the puve athe ilg
 A uniform guess over 30 characters has a loss of ln 30 = 3.40. The held-out
 rhymes reach 2.50. The time is for the C backend on an Apple M4, from one
 run with the default threads, and it counts the first steps: 0.85 ms per
-step. The 0.47 ms per step in the README's table is the median of 3 runs
-on one thread after 10 warmup steps. The first run also compiles the step
-with `cc`, which takes about 7 seconds on an idle M4 and longer on a busy
-one. The compiled step is kept in `~/.cache/frugl` (or
+step. The 0.47 ms per step in the README is the median of 7 runs of
+2,000 steps on one thread after 10 warmup steps. The first run also
+compiles the step with `cc`, which takes about 7 seconds on an idle M4 and
+longer on a busy one. The compiled step is kept in `~/.cache/frugl` (or
 `$XDG_CACHE_HOME/frugl`), and later runs load it.
 At the end, `train` prints 100 characters the model generates after the
 first character of the text.
@@ -367,8 +372,8 @@ One run wrote:
 
 The first run compiles the model with `cc`, which took about 70 seconds
 on an M4 with other jobs running, and up to 3.5 minutes when the machine
-was busy. After that the 60 tokens take 7 seconds, and the process peaks
-at 1.16 GB. `--backend interp` needs no compiler and no wait: it wrote 8
+was busy. After that the 60 tokens take about 3 seconds, and the process
+peaks at 1.16 GB. `--backend interp` needs no compiler and no wait: it wrote 8
 tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
 
 Each param of the program names its tensor in `model.safetensors`, as in
@@ -449,9 +454,9 @@ The loss on 10 held-out batches is 3.566 with the downloaded weights. It
 fell to 3.364 after 50 steps, 3.322 after 100, 3.285 after 150 and 3.272
 after 200. The step plans 2.24 GiB, which is 2.41 GB, and the process
 peaked at a 2.52 GB memory footprint. The 200 steps took 12 minutes on an
-M4 with 3 threads and other jobs running, after 5 minutes to compile the
-step. After them the model continued "ROMEO:" like this at temperature
-0.8:
+M4 with 3 threads and other jobs running. Compiling the step first takes
+about 1.5 minutes on a busy M4. After the 200 steps the model continued
+"ROMEO:" like this at temperature 0.8:
 
 ```
 ROMEO:
@@ -482,36 +487,38 @@ than the 128 tokens the program sets with `T`.
 
 ## Against PyTorch
 
-Measured on an Apple M4 against PyTorch 2.15 in eager mode (no
-`torch.compile`), one thread each:
+Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
+eager mode (no `torch.compile`), one thread each:
 
 | Model | frugl, C backend | PyTorch 2.15, eager |
 |---|---|---|
-| GPT, 3.2M params, batch 16x64 | 61 ms/step, 233 MB | 58 ms/step, 451 MB |
-| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 21 MB | 0.94 ms/step, 332 MB |
+| GPT, 3.2M params, batch 16x64 | 56 ms/step, 231 MB | 53 ms/step, 437 MB |
+| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 23 MB | 0.91 ms/step, 315 MB |
 
-The 3.2M-param GPT is the fair comparison. There PyTorch is about 5% faster
-on one thread. With 4 threads each, frugl is about 5% faster: 38 against 40
-ms/step. On the tiny example frugl is about 2x faster, which mostly
-measures PyTorch's overhead per op. At 27k params most of PyTorch's memory
-is its own runtime, not the model, so the 233 MB against 451 MB at 3.2M
-params shows a smaller footprint, not a better plan. frugl runs large
-kernels on a thread pool. With the portable GEMM the results are the same
-bits for any thread count. Accelerate's GEMM, the default on macOS, does
-not promise that, and neither does OpenBLAS's, the default on Linux when
-OpenBLAS is installed (`libopenblas-dev` on Debian and Ubuntu). The
-environment variable `FRUGL_BLAS` picks the GEMM: `auto`, `portable`,
-`accelerate`, or the name of a CBLAS library to link, such as `openblas`.
-frugl sets OpenBLAS to one thread and splits large matrix products over
-its own pool, so `--threads` and `FRUGL_THREADS` apply and
+The 3.2M-param GPT is the fair comparison. There PyTorch is about 4%
+faster on one thread. With 4 threads each, PyTorch is still slightly
+faster: 30 against 31 ms/step. On the tiny example frugl is about 2x
+faster, which mostly measures PyTorch's overhead per op. At 27k params
+most of PyTorch's memory is its own runtime, not the model, so the 231 MB
+against 437 MB at 3.2M params shows a smaller footprint, not a better
+plan. frugl runs large kernels on a thread pool. With the portable GEMM
+the results are the same bits for any thread count. Accelerate's GEMM, the
+default on macOS, does not promise that, and neither does OpenBLAS's, the
+default on Linux when OpenBLAS is installed (`libopenblas-dev` on Debian
+and Ubuntu). The environment variable `FRUGL_BLAS` picks the GEMM: `auto`,
+`portable`, `accelerate`, or the name of a CBLAS library to link, such as
+`openblas`. frugl sets OpenBLAS to one thread and splits large matrix
+products over its own pool, so `--threads` and `FRUGL_THREADS` apply and
 `OPENBLAS_NUM_THREADS` has no effect.
 
-Both use float32 and the same data, with the median of 3 runs after 10
-warmup steps. Memory is the max RSS (resident set size: the most memory the
-process held) that `/usr/bin/time -l` reports. To rerun:
+Both use float32 and the same data, with the median of 5 runs after 10
+warmup steps, or 7 runs of 2,000 steps for the tiny model. Memory is the
+max RSS (resident set size: the most memory the process held) that
+`/usr/bin/time -l` reports. To rerun:
 `frugl train <program> --backend c --warmup 10 --threads 1` and
 `python bench/torch_gpt.py --config <tiny|3m> --threads 1`, both under
-`VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. The programs are
+`VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l` and with `--steps 2000` for
+the tiny model. The programs are
 `examples/tiny/tiny.frugl` and `bench/gpt_3m.frugl`.
 
 For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-against-pytorch)

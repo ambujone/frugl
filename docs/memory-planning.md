@@ -336,19 +336,18 @@ run without a budget.
 `train` and `build` take `--budget` too and use the planned step, with the
 recomputation the budget needs. `build` with `--no-reuse` gives every
 buffer its own memory instead. What recomputation costs on the 3.2M-param
-GPT (`bench/gpt_3m.frugl`), trained with the C backend on one M4 core. Max
-RSS (resident set size) is the most memory the whole process held:
+GPT (`bench/gpt_3m.frugl`), trained with the C backend on one core of a
+fanless MacBook Air (M4, 16 GB). Max RSS (resident set size) is the most
+memory the whole process held:
 
 | `--budget` | planned | recomputed | extra FLOPs | ms/step | max RSS |
 |---|---|---|---|---|---|
-| none | 198.5 MiB | nothing | 0 | 101 | 233 MB |
-| `110MiB` | 109.5 MiB | cheap ops in every layer | 0.23% | 103 | 137 MB |
-| `68MiB` | 67.5 MiB | also every op in layers 0-2 | 17.5% | 141 | 93 MB |
+| none | 198.5 MiB | nothing | 0 | 56 | 231 MB |
+| `110MiB` | 109.5 MiB | cheap ops in every layer | 0.23% | 57 | 135 MB |
+| `68MiB` | 67.5 MiB | also every op in layers 0-2 | 17.5% | 76 | 92 MB |
 
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
-`--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`. Other jobs
-were running on the machine, so every time is higher than the 61 ms/step in
-the README, and the 2% for cheap ops is within the noise. Max RSS was
-measured again on 2026-12-06, from runs that loaded the compiled step from
-the cache. To rerun:
+`--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`, from runs
+that loaded the compiled step from the cache. Recomputing the cheap ops
+made a step about 2% slower, more than the spread of the 5 runs. To rerun:
 `frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB`.
