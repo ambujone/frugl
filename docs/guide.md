@@ -543,23 +543,28 @@ is missing. `frugl sample --backend cuda` runs the forward model the same
 way. `--portable-gemm` and `--threads` do not apply.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
-against the C backend on the same machine:
+against the C backend and PyTorch 2.11.0 (`bench/torch_gpt.py --device
+cuda`) on the same machine:
 
-| Model | CUDA | C backend | Largest loss difference |
-|---|---|---|---|
-| tiny GPT, 27k params, batch 8x16, 200 steps | 1.18 ms/step | 5.08 ms/step | 4.9e-7 |
-| GPT, 3.2M params, batch 16x64, 200 steps | 11.0 ms/step | 239 ms/step | 1.6e-2 |
-| GPT-2 124M, batch 4x64, 8 steps | 81 ms/step | 1,932 ms/step | 5.7e-7 |
+| Model | CUDA | PyTorch on the T4 | C backend | Largest loss difference |
+|---|---|---|---|---|
+| tiny GPT, 27k params, batch 8x16, 200 steps | 1.35 ms/step | not run | 4.85 ms/step | 4.9e-7 |
+| GPT, 3.2M params, batch 16x64, 200 steps | 10.9 ms/step | 9.7 ms/step | 224 ms/step | 1.6e-2 |
+| GPT-2 124M, batch 4x64 | 82.5 ms/step | 156 ms/step | 1,839 ms/step | 5.7e-7 |
 
-The times are the median step after 2 warmup steps. The loss difference is
-relative to the C backend's loss, over every training and evaluation loss
-of the run. The losses of the 3.2M-param GPT are sensitive to rounding:
-the two backends agree to 5.4e-7 for the first 6 steps and then drift apart.
-The GPT-2 run starts from random params and reads the nursery rhymes as
-characters, so it measures the step, not training.
+frugl's times are the median step after 2 warmup steps. GPT-2 ran 8
+steps with frugl. PyTorch's times are the mean step after its warmup
+steps: 190 steps after 10 for the 3.2M-param GPT, and 10 steps after 2 for
+GPT-2. Both leave out evaluation and use the same batch shapes. The loss
+difference is relative to the C backend's loss, over every training and
+evaluation loss of the run. The losses of the 3.2M-param GPT are sensitive
+to rounding: the two backends agree to 5.4e-7 for the first 6 steps and
+then drift apart. The GPT-2 runs start from random params and read the
+nursery rhymes as characters, so they measure the step, not training.
 
 The same tests run in two ways. In CI the generated CUDA file is compiled
 as C, which runs the threads of every kernel one after another on the
 CPU, so no GPU is needed. `scripts/kaggle-cuda.sh` builds them with `nvcc`
 and runs them on a Kaggle GPU, then trains the three models above with
-`cargo run --release -p frugl-codegen-cuda --example cuda_train`.
+`cargo run --release -p frugl-codegen-cuda --example cuda_train` and runs
+the two PyTorch models.

@@ -188,18 +188,18 @@ checkpoints and the data formats.
   process peaks at 2.12 GB as the example runs it, starting from
   `gpt2_124M.bin` with evaluation. Both are peak memory footprints on
   macOS.
-- Speed has only been measured on Apple silicon. On Linux install
-  OpenBLAS (`libopenblas-dev`): without it frugl uses its own GEMM, which
-  is about 10x slower than Accelerate at GPT-2 size.
+- On Linux install OpenBLAS (`libopenblas-dev`): without it frugl uses
+  its own GEMM, which is about 10x slower than Accelerate at GPT-2 size.
 - The Metal backend (`--backend metal`, macOS only) runs every example.
   With `--gemm mps` it is about 2x faster than the C backend at GPT-2
   size, but on the tiny model it is slower. It has not been compared with
   a GPU framework.
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
-  new and has only been measured on one Tesla T4, where a GPT-2 124M step
-  at batch 4x64 took 81 ms against 1,932 ms for the C backend on that
-  machine's 4 CPUs (see [the guide](docs/guide.md#cuda)). It has not been
-  compared with a GPU framework.
+  new and has only been measured on one Tesla T4. There a GPT-2 124M step
+  at batch 4x64 took 82.5 ms, against 156 ms for PyTorch 2.11.0 on the
+  same GPU and 1,839 ms for the C backend on that machine's 4 CPUs. On a
+  3.2M-param GPT PyTorch was a little faster: 9.7 ms against 10.9 ms (see
+  [the guide](docs/guide.md#cuda)).
 
 ## TinyStories
 
