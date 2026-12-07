@@ -586,6 +586,28 @@ from its `classes`, and every token in the data must be below it.
 **`optimizer NAME(lr = 1e-4, ...);`** picks the optimizer. The arguments
 are named, and their values are compile-time numbers.
 
+**`with ARGS for PARAMS`** after the arguments gives some params other
+values, as a param group does in PyTorch. This line decays the weight
+matrices and the embeddings, but not the biases and the LayerNorm weights,
+as nanoGPT does:
+
+```
+  optimizer AdamW(lr = 3e-3, wd = 0.1) with wd = 0 for ln*, *_b;
+```
+
+The group's arguments replace those of the call for its params, and the
+other arguments stay as the call gives them. A param name may contain
+`*`, which matches any run of characters: `ln*` matches `ln1_w` and
+`lnf_b`, and `*_b` matches every name that ends in `_b`. Names are those
+the model declares, so `ln1_w` covers every layer of a stacked param. Pick
+params by name, not by shape: a stacked LayerNorm weight `f32[L, C]` has
+two axes. More groups can follow, as in
+`with wd = 0 for ln*, *_b with lr = 1e-3 for wte`. A name that matches no
+param is an error, and so is a param in two groups. `frugl check` lists
+the params of each group. A group that gives a runtime hyperparameter a
+value reads it from its own runtime scalar, such as `lr.2` in the second
+group.
+
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the
 sum of squares over the gradients of all params. If it is above `MAX`,
@@ -688,9 +710,8 @@ Data and training:
 - One model, one loss and one `train` block for each program.
 - `dropout` is the only random op in the graph. Other randomness is
   limited to initializers and to the choice of training windows.
-- One `step` rule for all params. There are no param groups, so weight
-  decay and the learning rate apply to every param, biases and norm
-  weights included.
+- One optimizer for all params. A `with` group changes its arguments,
+  not its `step`.
 - No learning rate schedule beyond what `step` can compute from `t`.
 - No metrics other than the loss.
 - Initializers are `zeros`, `ones` and `normal(std)`.
