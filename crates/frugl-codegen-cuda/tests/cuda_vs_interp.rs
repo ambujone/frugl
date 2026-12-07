@@ -83,6 +83,18 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, reverse: bo
     run(cc.args(sources).args(["-o", exe, "-lm"]));
 }
 
+/// The program `exe` built in `dir`, to run there. malloc fills the
+/// memory it returns with nonzero bytes, as reused memory can hold, so a
+/// model that reads an arena it did not set fails here too.
+fn driver(dir: &Path, exe: &str) -> Command {
+    let mut prog = Command::new(dir.join(exe));
+    prog.current_dir(dir)
+        .env("MallocScribble", "1")
+        .env("MallocPreScribble", "1")
+        .env("MALLOC_PERTURB_", "165");
+    prog
+}
+
 /// Runs `steps` steps of the program `exe` built in `dir` on `feed.bin`
 /// and returns the driver's dump, written to `file`.
 fn dump(
@@ -94,9 +106,8 @@ fn dump(
     file: &str,
     more: &[&str],
 ) -> Vec<u8> {
-    let mut prog = Command::new(dir.join(exe));
-    prog.current_dir(dir)
-        .args(["-q", "-n", &steps.to_string()])
+    let mut prog = driver(dir, exe);
+    prog.args(["-q", "-n", &steps.to_string()])
         .args(["--seed", &seed.to_string()])
         .args(["--feed", "feed.bin", "--dump", file])
         .args(more);
@@ -649,15 +660,15 @@ fn bad_index_fails_the_step() {
         std::fs::write(dir.join("feed.bin"), &feed).unwrap();
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         build(&dir, n, &src.files, n, false);
-        let out = Command::new(dir.join(n))
+        let out = driver(&dir, n)
             .args(["--feed", "feed.bin"])
-            .current_dir(&dir)
             .output()
             .unwrap();
-        assert!(!out.status.success(), "{n}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
-            String::from_utf8_lossy(&out.stderr).contains("failed with error 1"),
-            "{n}"
+            out.status.code() == Some(1) && stderr.contains("failed with error 1"),
+            "{n}: {}\n{stderr}",
+            out.status
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
