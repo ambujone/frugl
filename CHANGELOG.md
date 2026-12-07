@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.3.0 (2026-12-07)
+
+frugl now loads and fine-tunes Llama 3.2 1B from Hugging Face.
+
 - Llama 3: `frugl new` writes a training program from a Llama 3 config.json, with Llama 3's RoPE scaling. Llama 3.2 1B loads from its Hugging Face files. Its logits are within 1.1e-4 of transformers' and greedy decoding gives the same tokens. A full fine-tune with bf16 activations and int8 optimizer state fits in an 8.25 GiB plan on a 16 GB MacBook Air. The web page also plans Llama 3.2 1B, Llama 3.2 3B and Llama 3.1 8B.
 - Llama 3's tokenizer.json loads. It gives the same tokens as Hugging Face's tokenizers on 1,324,062 test strings.
 - Byte-level BPE tokenizers class characters by Unicode 16, as Hugging Face's tokenizers does. Before, some characters that newer Unicode counts as digits were split differently.
