@@ -23,6 +23,11 @@ frugl-codegen-c = { path = "crates/frugl-codegen-c" }
 frugl-codegen-gpu = { path = "crates/frugl-codegen-gpu" }
 frugl-codegen-cuda = { path = "crates/frugl-codegen-cuda" }
 
+# The tests run the interpreter and the planner many times faster with
+# optimizations. Overflow checks and debug asserts stay on.
+[profile.test]
+opt-level = 1
+
 # The WebAssembly build for the web page: small and as fast as release.
 [profile.web]
 inherits = "release"
