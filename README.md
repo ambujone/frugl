@@ -193,13 +193,13 @@ checkpoints and the data formats.
 ## Limits
 
 - Pre-alpha, with one author.
-- Static shapes, GPT-style models (the examples are GPT-2, a small Llama
-  and SmolLM2-135M) and next-token data only.
+- Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
+  SmolLM2-135M and Qwen2.5-0.5B) and next-token data only.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
-  Face `tokenizer.json` with a byte-level BPE model of at most 65,536
-  tokens. There is no SentencePiece and token ids are 16 bits, so Llama
-  2 and Llama 3 do not load yet.
+  Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2 and
+  Qwen2.5 have. There is no SentencePiece and Llama 3's pre-tokenizer is
+  not supported, so Llama 2 and Llama 3 do not load yet.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
@@ -293,6 +293,10 @@ from the model's `config.json`. `frugl plan --budget` then says whether a
 full fine-tune fits, with no weights to download. The
 [guide](docs/guide.md#other-llama-family-models) shows SmolLM2-1.7B.
 
+Qwen2.5-0.5B loads straight from Hugging Face and matches transformers'
+logits and greedy tokens. It fine-tunes in a 4.5 GiB plan on a 16 GB
+MacBook Air ([guide](docs/guide.md#qwen25-05b-from-hugging-face)).
+
 ## Speed
 
 Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
@@ -356,7 +360,7 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 model from source to the generated C.
 [docs/architecture.md](docs/architecture.md) says what each crate does.
 Next on the roadmap: faster Metal kernels, then larger Llama-family models
-from Hugging Face (SentencePiece and vocabularies over 65,536 tokens).
+from Hugging Face (SentencePiece and Llama 3's tokenizer).
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
