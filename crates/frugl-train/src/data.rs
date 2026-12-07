@@ -1,6 +1,6 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 /// The character vocabulary of a set of texts: their distinct characters
@@ -292,8 +292,10 @@ pub fn write_tokens(path: &Path, tokens: &[u32], vocab: usize) -> Result<(), Str
             false => bytes.extend(k.to_le_bytes()),
         }
     }
-    std::fs::write(path, bytes)
-        .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))
+    crate::write_file(path, |file| {
+        file.write_all(&bytes)
+            .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))
+    })
 }
 
 /// A read-only `mmap` of a token file. The file's little-endian tokens are

@@ -748,21 +748,36 @@ static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
 }
 
 /* Saves or loads tensors as raw native-endian bytes after an 8-byte magic
- * and the total byte count. Returns 0 on success. */
+ * and the total byte count. Returns 0 on success. Saving writes to
+ * `path` with ".tmp" added and then renames that file to `path`, so a
+ * failed save leaves the old file as it was. */
 static inline int frugl_save(const char *path, const frugl_tensor_info *t, int count,
                              const uint8_t *const *data)
 {
     uint64_t total = 0;
     int i, ok;
-    FILE *f = fopen(path, "wb");
-    if (!f)
+    size_t n = strlen(path);
+    char *tmp = (char *)malloc(n + 5);
+    FILE *f;
+    if (!tmp)
         return -1;
+    memcpy(tmp, path, n);
+    memcpy(tmp + n, ".tmp", 5);
+    f = fopen(tmp, "wb");
+    if (!f) {
+        free(tmp);
+        return -1;
+    }
     for (i = 0; i < count; i++)
         total += t[i].bytes;
     ok = fwrite("FRUGLP01", 1, 8, f) == 8 && fwrite(&total, sizeof total, 1, f) == 1;
     for (i = 0; ok && i < count; i++)
         ok = fwrite(data[i], 1, t[i].bytes, f) == t[i].bytes;
-    return fclose(f) == 0 && ok ? 0 : -1;
+    ok = fclose(f) == 0 && ok && rename(tmp, path) == 0;
+    if (!ok)
+        remove(tmp);
+    free(tmp);
+    return ok ? 0 : -1;
 }
 
 static inline int frugl_load(const char *path, const frugl_tensor_info *t, int count,
