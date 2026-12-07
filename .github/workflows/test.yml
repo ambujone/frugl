@@ -10,19 +10,22 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Most test time is the interpreter and the planner, which run many
+  # times faster with optimizations. Overflow checks and debug asserts
+  # stay on.
+  CARGO_PROFILE_TEST_OPT_LEVEL: 1
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # Each OS runs half of the tests in each of two jobs.
+        part: [1, 2]
     runs-on: ${{ matrix.os }}
-    env:
-      # Most test time is the interpreter and the planner, which run several
-      # times faster with optimizations. Overflow checks and debug asserts
-      # stay on.
-      CARGO_PROFILE_TEST_OPT_LEVEL: 1
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
@@ -37,26 +40,40 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: matrix.part == 1
+        run: cargo fmt --check
+      - if: matrix.part == 1
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo nextest run --workspace --no-fail-fast
+      - run: cargo nextest run --workspace --no-fail-fast --partition slice:${{ matrix.part }}/2
         env:
           FRUGL_REQUIRE_TOOLS: 1
       # nextest does not run doc tests.
-      - run: cargo test --workspace --doc
-      # The default GEMM is OpenBLAS's above. This covers the fallback for
-      # machines without it.
-      - name: Test training with the portable GEMM as the default
-        if: runner.os == 'Linux'
-        run: cargo nextest run -p frugl-train --test train --test recompute --no-fail-fast
-        env:
-          FRUGL_REQUIRE_TOOLS: 1
-          FRUGL_BLAS: portable
+      - if: matrix.part == 1
+        run: cargo test --workspace --doc
       - name: Check that the web demo's copies of the examples are current
+        if: matrix.part == 1
         run: |
           for f in tiny.frugl rhymes.txt rhymes_val.txt; do
             cmp examples/tiny/$f docs/tiny/$f
           done
           cmp examples/gpt2-124m/gpt2.frugl docs/gpt2/gpt2.frugl
+
+  # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
+  # fallback for machines without it.
+  portable-gemm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenBLAS
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Test training with the portable GEMM as the default
+        run: cargo nextest run -p frugl-train --test train --test recompute --no-fail-fast
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+          FRUGL_BLAS: portable
