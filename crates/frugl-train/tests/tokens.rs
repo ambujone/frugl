@@ -3,7 +3,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_train::{COptions, Checkpoint, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
+use frugl_train::{COptions, Checkpoint, Ids, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
 use std::path::{Path, PathBuf};
 use tools::have_cc;
 
@@ -28,6 +28,15 @@ fn write_tokens(path: &Path, header: [i32; 3], tokens: &[u16]) {
 /// A valid GPT-2 token file.
 fn gpt2_tokens(path: &Path, tokens: &[u16]) {
     write_tokens(path, [20240520, 1, tokens.len() as i32], tokens);
+}
+
+/// A token file with 32-bit tokens, as llm.c writes them for Llama 3.
+fn long_tokens(path: &Path, tokens: &[u32]) {
+    let mut words = [0i32; 256];
+    words[..3].copy_from_slice(&[20240801, 7, tokens.len() as i32]);
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    bytes.extend(tokens.iter().flat_map(|t| t.to_le_bytes()));
+    std::fs::write(path, bytes).unwrap();
 }
 
 /// `n` tokens below 30 in which each token gives the next.
@@ -78,7 +87,10 @@ fn trains_and_evaluates_on_token_files() {
     let dir = data("train");
     let t = Trainer::new(&program(), &dir, None).unwrap();
     assert_eq!(t.vocab, None);
-    assert_eq!(t.sources[0].1[..], pattern(2000));
+    assert_eq!(
+        t.sources[0].1.ids(),
+        frugl_train::Ids::Short(&pattern(2000))
+    );
     let mut vals = Vec::new();
     let run = t
         .run::<f32>(RunOptions::new(100, 0), |l| vals.extend(l.val))
@@ -225,6 +237,38 @@ fn c_step_matches_the_interpreter_on_token_files() {
     assert_eq!(native.env.params, interp.env.params);
 }
 
+/// A file of 32-bit tokens trains as the same tokens in 16 bits do, and
+/// `write_tokens` writes 16 bits for a vocabulary that fits them.
+#[test]
+fn trains_the_same_on_32_bit_token_files() {
+    let short = data("short");
+    let long = temp_dir("long");
+    let wide = |n| pattern(n).into_iter().map(u32::from).collect::<Vec<u32>>();
+    frugl_train::write_tokens(&long.join("train.bin"), &wide(2000), 1 << 17).unwrap();
+    long_tokens(&long.join("val.bin"), &wide(300));
+    let written = std::fs::read(long.join("train.bin")).unwrap();
+    assert_eq!(
+        written[..8],
+        [20240801u32.to_le_bytes(), 7u32.to_le_bytes()].concat()
+    );
+    assert_eq!(written.len(), 1024 + 4 * 2000);
+    frugl_train::write_tokens(&long.join("short.bin"), &wide(2000), 1 << 16).unwrap();
+    let same = std::fs::read(long.join("short.bin")).unwrap();
+    assert_eq!(same, std::fs::read(short.join("train.bin")).unwrap());
+    let e = frugl_train::write_tokens(&long.join("short.bin"), &[3, 30], 30).unwrap_err();
+    assert_eq!(e, "token 30 is not below the 30 tokens of the vocabulary");
+
+    let m = program();
+    let a = Trainer::new(&m, &short, None).unwrap();
+    let b = Trainer::new(&m, &long, None).unwrap();
+    assert!(matches!(b.sources[0].1.ids(), Ids::Long(_)));
+    assert_eq!(a.sources, b.sources);
+    let run = |t: &Trainer| t.run::<f32>(RunOptions::new(20, 5), |_| {}).unwrap();
+    assert_eq!(run(&a).losses, run(&b).losses);
+    std::fs::remove_dir_all(&short).unwrap();
+    std::fs::remove_dir_all(&long).unwrap();
+}
+
 #[test]
 fn bad_token_files_are_rejected() {
     let dir = data("bad");
@@ -238,11 +282,15 @@ fn bad_token_files_are_rejected() {
     let n = tokens.len() as i32;
     let cases = [
         ([1234, 1, n], "not an llm.c token file (magic 1234)"),
-        ([20240801, 7, n], "llama-3 token files are not supported"),
         ([20240520, 2, n], "unknown token file version 2"),
+        ([20240801, 1, n], "unknown token file version 1"),
         (
             [20240520, 1, n + 1],
             "the header gives 21 tokens (42 bytes), but 40 bytes follow it",
+        ),
+        (
+            [20240801, 7, n],
+            "the header gives 20 tokens (80 bytes), but 40 bytes follow it",
         ),
     ];
     for (header, want) in cases {
@@ -266,6 +314,16 @@ fn bad_token_files_are_rejected() {
     let e = Trainer::new(&m, &dir, Some(&file)).err().unwrap();
     assert!(
         e.ends_with("bad.bin: token 31 at position 2100000, but the loss has 30 classes"),
+        "{e}"
+    );
+
+    // A 32-bit token file can hold a token past 16 bits.
+    let mut long: Vec<u32> = long.iter().map(|&k| k as u32).collect();
+    long[2_100_000] = 70_000;
+    long_tokens(&file, &long);
+    let e = Trainer::new(&m, &dir, Some(&file)).err().unwrap();
+    assert!(
+        e.ends_with("bad.bin: token 70000 at position 2100000, but the loss has 30 classes"),
         "{e}"
     );
 

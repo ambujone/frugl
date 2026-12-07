@@ -85,12 +85,12 @@ fn encodes_as_hugging_face_does() {
         let n = b.u32();
         let text = std::str::from_utf8(b.take(n)).unwrap();
         let n = b.u32();
-        let want: Vec<u16> = b
+        let want: Vec<u32> = b
             .take(2 * n)
             .as_chunks()
             .0
             .iter()
-            .map(|&b| u16::from_le_bytes(b))
+            .map(|&b| u16::from_le_bytes(b).into())
             .collect();
         match enc.encode(text) {
             Ok(got) if got == want => {

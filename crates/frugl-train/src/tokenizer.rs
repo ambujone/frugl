@@ -17,7 +17,7 @@ pub struct Tokenizer {
     /// The bytes of token `i`.
     pub tokens: Vec<Vec<u8>>,
     /// The end-of-text token, which comes before every document.
-    pub eot: u16,
+    pub eot: u32,
     /// What a `tokenizer.json` gives besides the tokens.
     bpe: Option<Bpe>,
 }
@@ -27,15 +27,15 @@ pub struct Tokenizer {
 struct Bpe {
     /// For each pair of tokens that merge, the rank of the merge and the
     /// token it gives. The lowest rank merges first.
-    merges: HashMap<(u16, u16), (u32, u16)>,
+    merges: HashMap<(u32, u32), (u32, u32)>,
     /// The token of each single byte, for the bytes that have one.
-    bytes: Vec<Option<u16>>,
+    bytes: Vec<Option<u32>>,
     /// Whether every number character is a word of its own, as the
     /// `Digits` pre-tokenizer with `individual_digits` makes it.
     digits: bool,
     /// The added tokens, such as `<|endoftext|>`, as text and id. Their
     /// text in a string becomes the token.
-    added: Vec<(String, u16)>,
+    added: Vec<(String, u32)>,
 }
 
 impl Tokenizer {
@@ -74,9 +74,6 @@ impl Tokenizer {
             2 => word(3) as usize,
             v => return Err(format!("unknown tokenizer file version {v}")),
         };
-        if n > 1 << 16 {
-            return Err(format!("{n} tokens, frugl supports at most 65536"));
-        }
         if eot >= n {
             return Err(format!("end-of-text token {eot} is not below {n}"));
         }
@@ -96,7 +93,7 @@ impl Tokenizer {
         }
         Ok(Tokenizer {
             tokens,
-            eot: eot as u16,
+            eot: eot as u32,
             bpe: None,
         })
     }
@@ -205,8 +202,8 @@ impl Tokenizer {
         let n = vocab
             .len()
             .max(added.iter().map(|a| a.1 as usize + 1).max().unwrap_or(0));
-        if n > 1 << 16 {
-            return Err(format!("{n} tokens, frugl supports at most 65536"));
+        if n > u32::MAX as usize {
+            return Err(format!("bad tokenizer.json: {n} tokens"));
         }
         let unmap = byte_chars();
         let mut tokens: Vec<Option<Vec<u8>>> = vec![None; n];
@@ -228,7 +225,7 @@ impl Tokenizer {
             if tokens[id].replace(bytes).is_some() {
                 return Err(format!("bad tokenizer.json: two tokens have the id {id}"));
             }
-            ids.insert(text.as_str(), id as u16);
+            ids.insert(text.as_str(), id as u32);
         }
         for (text, id) in &added {
             tokens[*id as usize] = Some(text.clone().into_bytes());
@@ -240,7 +237,7 @@ impl Tokenizer {
         let eot = added.iter().find(|a| a.0 == "<|endoftext|>");
         let eot = eot
             .ok_or_else(|| unsupported("no added token `<|endoftext|>`"))?
-            .1 as u16;
+            .1 as u32;
 
         let Some(Json::Arr(list)) = model.get("merges") else {
             return Err("bad tokenizer.json: the model has no `merges` array".into());
@@ -270,8 +267,8 @@ impl Tokenizer {
             bytes[*b as usize] = ids.get(&*c.encode_utf8(&mut [0; 4])).copied();
         }
         // The longest added token that starts at a position is the match.
-        let mut added: Vec<(String, u16)> =
-            added.into_iter().map(|(t, id)| (t, id as u16)).collect();
+        let mut added: Vec<(String, u32)> =
+            added.into_iter().map(|(t, id)| (t, id as u32)).collect();
         added.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         Ok(Tokenizer {
             tokens,
@@ -296,7 +293,7 @@ impl Tokenizer {
     /// The text of `tokens`. A character can span tokens, so the bytes are
     /// joined before they are read as UTF-8. Bytes that do not form
     /// UTF-8 become U+FFFD.
-    pub fn decode(&self, tokens: &[u16]) -> String {
+    pub fn decode(&self, tokens: &[u32]) -> String {
         let bytes: Vec<u8> = tokens
             .iter()
             .flat_map(|&t| &self.tokens[t as usize])
@@ -312,7 +309,7 @@ impl Tokenizer {
             ids.reserve(self.tokens.len());
             for (i, t) in self.tokens.iter().enumerate() {
                 if i != self.eot as usize {
-                    ids.entry(t.as_slice()).or_insert(i as u16);
+                    ids.entry(t.as_slice()).or_insert(i as u32);
                 }
             }
         }
@@ -345,7 +342,7 @@ pub struct Encoder<'a> {
     tokens: &'a Tokenizer,
     /// For llm.c's tokenizer file, the id of each token's bytes, without
     /// the end-of-text token.
-    ids: HashMap<&'a [u8], u16>,
+    ids: HashMap<&'a [u8], u32>,
 }
 
 impl Encoder<'_> {
@@ -370,7 +367,7 @@ impl Encoder<'_> {
     /// between added tokens is split into words on its own.
     ///
     /// Fails with the first character that has a byte without a token.
-    pub fn encode(&self, text: &str) -> Result<Vec<u16>, char> {
+    pub fn encode(&self, text: &str) -> Result<Vec<u32>, char> {
         let Some(bpe) = &self.tokens.bpe else {
             let mut out = Vec::new();
             self.encode_plain(text, &mut out)?;
@@ -396,7 +393,7 @@ impl Encoder<'_> {
     }
 
     /// Appends the tokens of `text`, in which no added token is looked for.
-    fn encode_plain(&self, text: &str, out: &mut Vec<u16>) -> Result<(), char> {
+    fn encode_plain(&self, text: &str, out: &mut Vec<u32>) -> Result<(), char> {
         let digits = self.tokens.bpe.as_ref().is_some_and(|b| b.digits);
         let mut rest = text;
         while !rest.is_empty() {
@@ -424,7 +421,7 @@ impl Encoder<'_> {
     }
 
     /// Appends the tokens of one word.
-    fn encode_word(&self, word: &str, out: &mut Vec<u16>) -> Result<(), char> {
+    fn encode_word(&self, word: &str, out: &mut Vec<u32>) -> Result<(), char> {
         let tokens = &self.tokens.tokens;
         let bpe = self.tokens.bpe.as_ref();
         let start = out.len();
@@ -454,7 +451,7 @@ impl Encoder<'_> {
                         joined.extend_from_slice(&tokens[out[i] as usize]);
                         joined.extend_from_slice(&tokens[out[i + 1] as usize]);
                         let id = *self.ids.get(joined.as_slice())?;
-                        Some((id as u32, i, id))
+                        Some((id, i, id))
                     }
                 })
                 .min();
@@ -738,7 +735,6 @@ mod tests {
             ),
             (file(&[20240328, 2, 2, 1], &[b"a", b""]), "token 1 is empty"),
             (file(&[20240328, 2, 4, 3], &TOKENS), "15 bytes follow"),
-            (file(&[20240328, 2, 70000, 0], &[]), "at most 65536"),
         ];
         for (bytes, want) in cases {
             let e = error(bytes);

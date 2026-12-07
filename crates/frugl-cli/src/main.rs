@@ -844,7 +844,7 @@ impl<'a> Common<'a> {
         frugl_train::Sampling {
             prompt: match (self.prompt, &t.vocab) {
                 (Some(p), _) => p.to_string(),
-                (None, Some(v)) => v.decode(&t.sources[0].1[..1]),
+                (None, Some(v)) => v.decode(&[t.sources[0].1.get(0)]),
                 (None, None) => String::new(),
             },
             tokens,
@@ -1306,7 +1306,7 @@ fn encode(path: &str, args: &[String]) -> Result<(), String> {
     tokens.extend(tk.encoder().encode(&text).map_err(|c| {
         format!("{path}: the text has {c:?}, which the tokenizer has no token for")
     })?);
-    frugl_train::write_tokens(out, &tokens)?;
+    frugl_train::write_tokens(out, &tokens, tk.len())?;
     println!("wrote {}: {} tokens", out.display(), tokens.len());
     Ok(())
 }

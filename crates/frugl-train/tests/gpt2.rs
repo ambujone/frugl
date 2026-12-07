@@ -35,7 +35,7 @@ fn gpt2() -> Tokenizer {
 
 #[test]
 fn encodes_as_tiktoken_does() {
-    let cases: [(&str, &[u16]); 8] = [
+    let cases: [(&str, &[u32]); 8] = [
         (
             "Once upon a time, there was a little girl named Lily.",
             &[

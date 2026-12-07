@@ -192,7 +192,7 @@ fn runs_start_from_loaded_params() {
     assert_eq!(params, ck.params);
 
     let tokens = pattern(100);
-    let fixed = batch(&tokens, 8, &[0, 9, 20, 41]);
+    let fixed = batch(&tokens.into(), 8, &[0, 9, 20, 41]);
     let o = RunOptions {
         from: Some(params.clone()),
         batch: Some(&fixed),
