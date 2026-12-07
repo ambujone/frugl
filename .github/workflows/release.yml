@@ -50,13 +50,14 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match \`$version\`" >&2
             exit 1
           fi
-      # The tarball has no docs, so its README links to them on GitHub at
-      # this tag.
+      # The tarball has the README's images but no docs, so its README
+      # links to the docs on GitHub at this tag.
       - name: Pack the tarballs
         run: |
-          mkdir "$NAME"
+          mkdir -p "$NAME/docs"
           cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE "$NAME/"
           cp -R examples assets "$NAME/"
+          cp -R docs/img "$NAME/docs/"
           sed -E "s#]\((docs/|CONTRIBUTING\.md)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
             README.md > "$NAME/README.md"
           tar -czf "$NAME.tar.gz" "$NAME"
@@ -70,8 +71,8 @@ jobs:
           diff -r "unpacked/$NAME" "unpacked/$LATEST"
           # Each relative link in the packed README must be in the tarball.
           cd "unpacked/$NAME"
-          grep -oE '(]\(|src=")[^)"#:]+[)"#]' README.md |
-            sed -E 's/^(]\(|src=")//; s/.$//' | sort -u |
+          grep -oE '(]\(|src="|srcset=")[^)"#:]+[)"#]' README.md |
+            sed -E 's/^(]\(|src="|srcset=")//; s/.$//' | sort -u |
             while read -r path; do
               if [ ! -e "$path" ]; then
                 echo "README.md links to $path, which is not in the tarball" >&2
