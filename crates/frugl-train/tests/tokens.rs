@@ -172,11 +172,6 @@ fn samples_token_models_with_a_tokenizer() {
     let mut t = Trainer::new(&program(), &dir, None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(!t.can_sample());
-    let e = t.set_tokenizer(letters(29)).unwrap_err();
-    assert_eq!(
-        e,
-        "the tokenizer has 29 tokens, but the loss has 30 classes"
-    );
     t.set_tokenizer(letters(30)).unwrap();
     assert!(t.can_sample());
     let run = t.run::<f32>(RunOptions::new(100, 0), |_| {}).unwrap();
@@ -202,6 +197,15 @@ fn samples_token_models_with_a_tokenizer() {
         "the prompt has 'a', which the tokenizer has no token for"
     );
     assert_eq!(t.sample(&run.env, &s).unwrap_err(), e);
+
+    // A tokenizer may have fewer tokens than the loss has classes. Token 22
+    // is followed by 29, which 29 letters have no token for, so sampling
+    // draws the most likely of the others.
+    t.set_tokenizer(letters(29)).unwrap();
+    s.prompt = "w".into();
+    s.tokens = 1;
+    let got = t.sample(&run.env, &s).unwrap();
+    assert!(got.len() <= 1 && !got.contains('~'), "{got:?}");
 
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let mut text = Trainer::new(&frugl_front::compile(TINY).unwrap(), &tiny, None).unwrap();

@@ -46,7 +46,7 @@ impl Trainer {
                 let prompt = tk.encoder().encode(&s.prompt).map_err(|c| {
                     format!("the prompt has {c:?}, which the tokenizer has no token for")
                 })?;
-                Ok(([vec![tk.eot], prompt].concat(), self.classes))
+                Ok(([vec![tk.eot], prompt].concat(), self.classes.min(tk.len())))
             }
             (None, None) => Err(
                 "cannot generate text: the model trains on .bin token files, \
