@@ -204,6 +204,53 @@ fn added_allow_items_are_used() {
     unsafe { frugl_plans_drop(p) };
 }
 
+/// The page plans a Hugging Face model from its config.json, as `frugl new`
+/// writes it and `frugl plan` plans it. SmolLM2-360M has 4.04 GiB of params
+/// and optimizer state, more than a 32-bit `usize` counts.
+#[test]
+fn plans_a_model_from_its_config() {
+    let config = include_str!("../../../docs/models/SmolLM2-360M.json");
+    let p = unsafe { frugl_plans_new_hf(config.as_ptr(), config.len(), 1, 256) };
+    assert!(!p.is_null(), "{}", text());
+    let o = frugl_train::NewOptions {
+        batch: 1,
+        context: 256,
+        file: "model.frugl".into(),
+    };
+    assert_eq!(
+        text(),
+        frugl_train::hf_program(config.as_bytes(), &o).unwrap()
+    );
+
+    let (status, json) = plan(p, "", 0);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""persistent":4341853440,"#), "{json}");
+    let r = report(&json);
+    assert!(
+        r.contains("total planned          5.11 GiB  (5486836224 bytes)\n"),
+        "{r}"
+    );
+
+    let both = frugl_web::ADD_BF16 | frugl_web::ADD_INT8;
+    let (status, json) = plan(p, "2GiB", both);
+    assert_eq!(status, 0, "{json}");
+    assert!(
+        json.contains(r#""fits":false,"plan":{"total":2439537664,"#),
+        "{json}"
+    );
+    assert!(
+        report(&json).contains("the smallest budget that fits is 2.27 GiB (2439537664 bytes)"),
+        "{json}"
+    );
+    let (status, json) = plan(p, "2439537664", both);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""fits":true,"#), "{json}");
+    unsafe { frugl_plans_drop(p) };
+
+    let p = unsafe { frugl_plans_new_hf(config.as_ptr(), 10, 1, 256) };
+    assert!(p.is_null());
+}
+
 #[test]
 fn errors_come_back_as_text() {
     let w = new("model {", "", 0);

@@ -365,6 +365,7 @@ planner.onmessage = (e) => {
   if (m.type === "ready") {
     plansReady = true;
     if (gpt2Src !== null) selectModel(model);
+    fitRequest();
   } else if (m.type === "plan") {
     inflight = false;
     clearTimeout(busyTimer);
@@ -375,17 +376,22 @@ planner.onmessage = (e) => {
       if (!queued) show(m.plan, m.ms);
     }
     if (queued) request();
+  } else if (m.type === "fit") {
+    fitAnswer(m);
   } else if (m.type === "error") {
     // After a trap the worker starts over, so send the program again.
     needSrc = true;
+    if (m.kind === "fit") return;
     $("verdict").className = "verdict";
     $("verdict").textContent = "The compiler failed: " + m.message;
   }
 };
 
 planner.onerror = (e) => {
-  $("verdict").className = "verdict";
-  $("verdict").textContent = "The planner failed: " + (e.message || "worker.js did not load");
+  for (const id of ["verdict", "fit-verdict"]) {
+    $(id).className = "verdict";
+    $(id).textContent = "The planner failed: " + (e.message || "worker.js did not load");
+  }
 };
 
 $("budget").addEventListener("input", () => {
@@ -424,6 +430,247 @@ $("track").addEventListener("focusin", (e) => {
   tipFor(e.target, r.left + r.width / 2, r.top);
 });
 $("track").addEventListener("focusout", () => tipFor(null));
+
+// ---------------------------------------------------------------------------
+// Will it fit: full fine-tunes of Hugging Face models.
+
+// The models whose config.json `frugl new` takes as it is, from their
+// Hugging Face pages.
+const HF = [
+  ["SmolLM2-135M", "HuggingFaceTB/SmolLM2-135M"],
+  ["SmolLM2-360M", "HuggingFaceTB/SmolLM2-360M"],
+  ["SmolLM2-1.7B", "HuggingFaceTB/SmolLM2-1.7B"],
+  ["Qwen2.5-0.5B", "Qwen/Qwen2.5-0.5B"],
+  ["Qwen2.5-1.5B", "Qwen/Qwen2.5-1.5B"],
+  ["Qwen2.5-3B", "Qwen/Qwen2.5-3B"],
+  ["Qwen2.5-7B", "Qwen/Qwen2.5-7B"],
+  ["Mistral-7B-v0.3", "mistralai/Mistral-7B-v0.3"],
+];
+const GIB = 2 ** 30;
+const fit = {
+  configs: new Map(),
+  // Answers by model, shape, budget and allow items.
+  cache: new Map(),
+  // The program `frugl new` writes, by model and shape.
+  sources: new Map(),
+  // The plan without a budget, by model and shape, which sets the slider.
+  written: new Map(),
+  lastId: 0,
+  inflight: null,
+  queued: false,
+  timer: 0,
+};
+
+function fitShape() {
+  return {
+    model: $("fit-model").value,
+    batch: Number($("fit-batch").value),
+    context: Number($("fit-context").value),
+  };
+}
+
+function fitAdd() {
+  return ($("fit-bf16").checked ? 1 : 0) | ($("fit-int8").checked ? 2 : 0);
+}
+
+const shapeKey = (s) => `${s.model} ${s.batch}x${s.context}`;
+
+function gib(n) {
+  return `${(n / GIB).toFixed(2)} GiB`;
+}
+
+// What to ask the planner next: the plan without a budget for a new model
+// and shape, then the plan for the budget on the slider.
+function fitNext() {
+  const s = fitShape();
+  const key = shapeKey(s);
+  if (!fit.written.has(key)) return { ...s, key, budget: "", add: 0 };
+  return { ...s, key, budget: `${$("fit-budget").value}GiB`, add: fitAdd() };
+}
+
+const answerKey = (q) => `${q.key} ${q.budget} ${q.add}`;
+
+// Asks the planner for the current choice, or shows it from the cache. A
+// change while the planner works waits for its answer, so that only the
+// latest choice is planned next.
+function fitRequest() {
+  if (!plansReady) return;
+  const q = fitNext();
+  const config = fit.configs.get(q.model);
+  if (config === undefined) return;
+  const cached = fit.cache.get(answerKey(q));
+  if (cached) {
+    fitShow(q, cached);
+    return;
+  }
+  if (fit.inflight) {
+    fit.queued = true;
+    return;
+  }
+  fit.inflight = q;
+  fit.queued = false;
+  planner.postMessage({ type: "fit", id: ++fit.lastId, config, ...q });
+  clearTimeout(fit.timer);
+  const t0 = performance.now();
+  const tick = () => {
+    const s = ((performance.now() - t0) / 1000).toFixed(0);
+    $("fit-timing").textContent =
+      `Planning ${q.model} at ${q.batch}x${q.context}... ${s} s. ` +
+      "A budget that is too small takes longest, since the compiler must rule out every plan.";
+    fit.timer = setTimeout(tick, 1000);
+  };
+  fit.timer = setTimeout(() => {
+    $("fit-result").classList.add("busy");
+    tick();
+  }, 150);
+}
+
+function fitAnswer(m) {
+  const q = fit.inflight;
+  fit.inflight = null;
+  clearTimeout(fit.timer);
+  $("fit-result").classList.remove("busy");
+  if (m.failed) {
+    $("fit-verdict").className = "verdict";
+    $("fit-verdict").textContent = "The compiler failed: " + (m.error || "unknown error");
+    $("fit-timing").textContent = "";
+  } else {
+    if (m.src) fit.sources.set(q.key, m.src);
+    fit.cache.set(answerKey(q), { plan: m.plan, ms: m.ms });
+    if (q.budget === "") fit.written.set(q.key, m.plan);
+  }
+  // The answer is shown from the cache if it is still the current choice.
+  if (!m.failed || fit.queued) fitRequest();
+}
+
+// The slider runs from 1 GiB to a little above the step as written, in
+// quarters of a GiB. It reaches at least 24 GiB.
+function fitRange(written) {
+  const b = $("fit-budget");
+  const max = Math.max(24, Math.ceil((written.plan.total * 1.1) / GIB));
+  if (Number(b.max) !== max) {
+    const v = Number(b.value);
+    b.max = max;
+    b.value = Math.min(v, max);
+    fitBudgetLabel();
+  }
+  b.disabled = false;
+}
+
+function fitBudgetLabel() {
+  const v = `${Number($("fit-budget").value).toFixed(2)} GiB`;
+  $("fit-budget-value").textContent = v;
+  $("fit-budget").setAttribute("aria-valuetext", v);
+  for (const p of document.querySelectorAll(".presets button")) {
+    p.setAttribute("aria-pressed", String(Number(p.dataset.gib) === Number($("fit-budget").value)));
+  }
+}
+
+function fitShow(q, a) {
+  const written = fit.written.get(q.key);
+  if (written) fitRange(written);
+  const src = fit.sources.get(q.key);
+  if (src) {
+    $("fit-src").textContent = src;
+    const params = src.match(/ ([0-9,]+) params\./);
+    $("fit-params").textContent = params ? `, ${params[1]} params` : "";
+  }
+  if (q.budget === "") return;
+  const p = a.plan;
+  const plan = p.plan;
+  const v = $("fit-verdict");
+  const budget = p.budget;
+  if (p.fits) {
+    v.className = "verdict fits";
+    v.innerHTML = ICON_OK;
+    v.append(` Fits in ${gib(budget)}: the step plans ${gib(plan.total)}.`);
+  } else {
+    v.className = "verdict over";
+    v.innerHTML = ICON_NO;
+    v.append(` Does not fit in ${gib(budget)}: the smallest plan is ${gib(plan.total)}.`);
+  }
+  $("fit-timing").textContent = `Planned in ${(a.ms / 1000).toFixed(1)} s in this page.`;
+
+  const scale = Math.max(written.plan.total, budget, plan.total);
+  const pct = (n) => `${((100 * n) / scale).toFixed(2)}%`;
+  $("fit-bar-plan").style.width = pct(plan.total);
+  $("fit-bar-plan").classList.toggle("over", !p.fits);
+  $("fit-bar-written").style.width = pct(written.plan.total);
+  $("fit-plan-value").textContent = gib(plan.total);
+  $("fit-written-value").textContent = gib(written.plan.total);
+  for (const id of ["fit-line-plan", "fit-line-written"]) $(id).style.left = pct(budget);
+  $("fit-line-plan").title = $("fit-line-written").title = `budget ${gib(budget)}`;
+
+  $("fit-parts").textContent =
+    `params ${gib(plan.params)}, optimizer state ${gib(plan.persistent - plan.params)}, ` +
+    `activations and temporaries ${gib(plan.transient)}`;
+  const extra = plan.flops - plan.base_flops;
+  $("fit-recompute").textContent =
+    plan.recompute === "nothing"
+      ? "nothing"
+      : `${plan.recompute}, for ${((100 * extra) / plan.base_flops).toFixed(1)}% more FLOPs`;
+  const used = [];
+  if (plan.lowered) used.push("store bf16 for activations");
+  if (plan.int8_states) used.push("store int8 for optimizer");
+  $("fit-allow").textContent = used.length ? `allow ${used.join(", ")};` : "none, everything in f32";
+
+  const file = "model.frugl";
+  const lines = [`$ frugl new config.json -o ${file} --batch ${q.batch} --context ${q.context}`];
+  const add = [];
+  if (q.add & 1) add.push("store bf16 for activations");
+  if (q.add & 2) add.push("store int8 for optimizer");
+  if (add.length) lines.push(`# with \`allow ${add.join(", ")};\` in its train block`);
+  lines.push(`$ frugl plan ${file} --budget ${p.budget / GIB}GiB`);
+  $("fit-report").textContent =
+    lines.join("\n") + "\n" + p.report.replace(/^training step/, `${file}: training step`);
+}
+
+for (const id of ["fit-model", "fit-batch", "fit-context"]) {
+  $(id).addEventListener("change", () => {
+    $("fit-src").textContent = "";
+    $("fit-params").textContent = "";
+    loadConfig();
+  });
+}
+for (const id of ["fit-bf16", "fit-int8"]) $(id).addEventListener("change", fitRequest);
+$("fit-budget").addEventListener("input", () => {
+  fitBudgetLabel();
+  fitRequest();
+});
+for (const p of document.querySelectorAll(".presets button")) {
+  p.addEventListener("click", () => {
+    $("fit-budget").value = p.dataset.gib;
+    fitBudgetLabel();
+    fitRequest();
+  });
+}
+
+function loadConfig() {
+  const name = $("fit-model").value;
+  const source = HF.find((h) => h[0] === name)[1];
+  $("fit-source").href = `https://huggingface.co/${source}/blob/main/config.json`;
+  $("fit-source").textContent = `${source}/config.json`;
+  if (fit.configs.has(name)) {
+    fitRequest();
+    return;
+  }
+  fetchText(`models/${name}.json`)
+    .then((c) => {
+      fit.configs.set(name, c);
+      if ($("fit-model").value === name) fitRequest();
+    })
+    .catch((e) => {
+      $("fit-verdict").textContent = "Cannot load the config: " + e.message;
+    });
+}
+
+for (const [name] of HF) {
+  const o = document.createElement("option");
+  o.value = o.textContent = name;
+  $("fit-model").append(o);
+}
+$("fit-model").value = "SmolLM2-1.7B";
+fitBudgetLabel();
 
 // ---------------------------------------------------------------------------
 // Training.
@@ -670,3 +917,4 @@ fetchText("gpt2/gpt2.frugl")
 
 $("model-note").textContent = MODELS[model].note;
 draw();
+loadConfig();

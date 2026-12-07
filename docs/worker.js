@@ -9,6 +9,11 @@ let x = null;
 let session = 0;
 let run = null;
 let plans = 0;
+// The planners of Hugging Face models, by model and shape, oldest first.
+let models = new Map();
+const MODELS_KEPT = 6;
+// The planner that plans ahead while the worker is idle: the last one used.
+let current = 0;
 let warming = false;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -31,6 +36,8 @@ async function reset() {
   x = (await WebAssembly.instantiate(module)).exports;
   session = 0;
   plans = 0;
+  models = new Map();
+  current = 0;
 }
 
 function text() {
@@ -61,7 +68,8 @@ function check(status) {
 // Runs f and reports its error. `stopped` tells the page whether training
 // has stopped: a failed sample leaves a run going, a trap ends it. A failed
 // plan says nothing about training, so it passes `training` as false.
-async function guard(f, training = true) {
+// `kind` tells the page which request failed.
+async function guard(f, training = true, kind = null) {
   try {
     f();
   } catch (e) {
@@ -76,7 +84,7 @@ async function guard(f, training = true) {
     } else if (!(e instanceof Failure)) {
       throw e;
     }
-    postMessage({ type: "error", message, stopped: training && run === null });
+    postMessage({ type: "error", message, stopped: training && run === null, kind });
   }
 }
 
@@ -147,26 +155,66 @@ function sample(m) {
 // Compiles a program for planning. Its plans start from nothing.
 function newPlans(m) {
   if (plans) x.frugl_plans_drop(plans);
+  if (current === plans) current = 0;
   plans = withStrings([m.src], (src) => x.frugl_plans_new(src[0], src[1]));
   if (!plans) throw new Failure(text());
 }
 
+// Returns the planner of a Hugging Face model at one shape and, if it is
+// new, the program's source. The planner is made from the model's
+// config.json as `frugl new` makes the program. The planners of the last
+// few models and shapes are kept with the plans they have made.
+function modelPlans(m) {
+  const key = `${m.model} ${m.batch}x${m.context}`;
+  let p = models.get(key);
+  if (p) {
+    models.delete(key);
+    models.set(key, p);
+    return [p, null];
+  }
+  p = withStrings([m.config], (c) => x.frugl_plans_new_hf(c[0], c[1], m.batch, m.context));
+  if (!p) throw new Failure(text());
+  const src = text();
+  models.set(key, p);
+  if (models.size > MODELS_KEPT) {
+    const [oldest, q] = models.entries().next().value;
+    models.delete(oldest);
+    if (current === q) current = 0;
+    x.frugl_plans_drop(q);
+  }
+  return [p, src];
+}
+
 // Plans the step for one budget and posts the plan with the time it took,
-// or a failure, so that the page stops waiting either way.
+// or a failure with its message, so that the page stops waiting either
+// way. A request with `config` plans a Hugging Face model. The answer has
+// the type of the request.
 function plan(m) {
   let posted = false;
+  let error = null;
   try {
-    if (m.src !== undefined) newPlans(m);
-    if (!plans) throw new Failure("no program to plan");
+    let p = plans;
+    let src = null;
+    if (m.config !== undefined) {
+      [p, src] = modelPlans(m);
+    } else if (m.src !== undefined) {
+      newPlans(m);
+      p = plans;
+    }
+    if (!p) throw new Failure("no program to plan");
+    current = p;
     const t = performance.now();
-    const status = withStrings([m.budget], (b) => x.frugl_plans_plan(plans, b[0], b[1], m.add));
+    const status = withStrings([m.budget], (b) => x.frugl_plans_plan(p, b[0], b[1], m.add));
     const ms = performance.now() - t;
     check(status);
-    postMessage({ type: "plan", id: m.id, plan: JSON.parse(text()), ms });
+    postMessage({ type: m.type, id: m.id, plan: JSON.parse(text()), ms, src });
     posted = true;
+  } catch (e) {
+    error = e.message;
+    throw e;
   } finally {
-    if (!posted) postMessage({ type: "plan", id: m.id, failed: true });
-    if (plans && !warming) {
+    if (!posted) postMessage({ type: m.type, id: m.id, failed: true, error });
+    if (current && !warming) {
       warming = true;
       setTimeout(warm, 0);
     }
@@ -178,9 +226,9 @@ function plan(m) {
 // between calls.
 function warm() {
   warming = false;
-  if (!plans) return;
+  if (!current) return;
   guard(() => {
-    const status = x.frugl_plans_warm(plans);
+    const status = x.frugl_plans_warm(current);
     if (status === 1) throw new Failure(text());
     if (status === 2) {
       warming = true;
@@ -196,7 +244,7 @@ onmessage = (e) => {
     if (run) postMessage({ type: "stopped" });
     run = null;
   } else if (m.type === "sample") guard(() => sample(m));
-  else if (m.type === "plan") guard(() => plan(m), false);
+  else if (m.type === "plan" || m.type === "fit") guard(() => plan(m), false, m.type);
 };
 
 load().catch((e) => postMessage({ type: "error", message: "cannot load frugl.wasm: " + e.message }));
