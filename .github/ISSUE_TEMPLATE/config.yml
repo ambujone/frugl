@@ -3,3 +3,6 @@ contact_links:
   - name: How frugl works
     url: https://github.com/ambujone/frugl/blob/main/docs/how-it-works.md
     about: A walk through every stage of the compiler, from source to C.
+  - name: Ask a question
+    url: https://github.com/ambujone/frugl/discussions/categories/q-a
+    about: Questions about using frugl or how it works.

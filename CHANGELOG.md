@@ -1,0 +1,78 @@
+# Changelog
+
+User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
+
+## Unreleased
+
+## 0.2.0 (2026-12-07)
+
+frugl now trains models from Hugging Face. `frugl new` writes a training program from a model's config.json, and Qwen2.5-0.5B and SmolLM2-135M load from their own files. This release also adds a CUDA backend, a web page that says whether a full fine-tune fits your memory and faster planning. The downloads now also have names without the version, so the README's curl commands always get the latest release.
+
+- `frugl new config.json -o model.frugl` writes a training program for a Llama, Mistral or Qwen2 model from its Hugging Face config.json, with the tensor names of its model.safetensors. `frugl plan --budget` then says whether a full fine-tune fits, with no weights to download. A config that asks for something frugl cannot compute exactly, such as Llama 3's rope_scaling, is refused with the field that asks for it.
+- Qwen2.5-0.5B: examples/qwen2.5 loads the model and its tokenizer.json from Hugging Face. Its logits are within 2.8e-4 of transformers' and greedy decoding gives the same tokens. It fine-tunes in a 4.5 GiB plan on a 16 GB MacBook Air. Token ids are now 32 bits, so vocabularies over 65,536 tokens load. Qwen2's tokenizer gives the same tokens as Hugging Face's on 1,311,558 test strings.
+- SmolLM2-135M: examples/smollm2 reads the model's model.safetensors and tokenizer.json as they come from Hugging Face. A param names its tensor in the file with `from`, and `frugl export` writes the same names back. Its logits are within 1.4e-4 of transformers'. `frugl encode` writes a token file from your own text with a model's tokenizer.
+- Planning is faster. A search skips the plans that a lower bound on their size rules out, so a budget that nothing fits no longer makes every plan. It also keeps the sizes of the plans it has made, so planning the same step at another budget only makes the new ones. Finding in-place updates, packing buffers and scheduling also do less repeated work.
+- The [web page](https://ambujone.github.io/frugl/) says whether a full fine-tune of a Hugging Face model fits a budget. Pick SmolLM2, Qwen2.5 up to 7B or Mistral 7B with a batch and a context, then drag the budget. It writes the program as `frugl new` does and plans it in your browser, with no weights to download. It also plans a GPT-2 124M training step live as you move a budget slider and shows what each layer recomputes. Nothing to install.
+- `--backend cuda` runs the step on an NVIDIA GPU, with the matrix products in cuBLAS. It needs `nvcc` and the NVIDIA driver. On a Tesla T4 a GPT-2 124M step at batch 4x64 took 82.5 ms, against 156 ms for eager PyTorch 2.11.0 on the same GPU. On a 3.2M-param GPT eager PyTorch was a little faster: 9.7 ms against 10.9 ms. It has only been measured on that one GPU.
+- Param groups: `optimizer AdamW(lr = 3e-3, wd = 0.1) with wd = 0 for ln*, *_b;` gives the matching params their own optimizer arguments, as a PyTorch param group does. This is how GPT scripts leave biases and LayerNorm weights out of weight decay. `frugl check` lists the params of each group.
+- `clip_grad_norm 1.0;` and `accumulate 4;` in a train block clip the gradients by their global norm and average them over several batches per optimizer step. Both are checked against PyTorch.
+- With a tokenizer, sampling stops at the end-of-text token. Before, a TinyStories sample printed the token and ran on into a second story.
+- Saving and sampling after training use less memory. `frugl train --save` writes int8 optimizer state without expanding it to f32, and sampling runs on the trained params where they are instead of on a copy. For SmolLM2-1.7B with int8 AdamW state, saving no longer grows 9.6 GiB of params and state to about 19 GiB, and sampling no longer holds its 6.4 GiB of params twice.
+
+Fixes:
+- `frugl train --save` writes the checkpoint before it samples. Before, a failed or interrupted sample lost the trained run.
+- Checkpoints, safetensors exports and token files go to a temporary file that then replaces the old one. A crash while saving over a checkpoint no longer loses it.
+- `frugl train ... | head` no longer ends with a Rust panic.
+- `frugl train --backend metal` names the GEMM kernel it ran instead of always saying Accelerate.
+- The README in the tarball links to the docs on GitHub and has its images.
+
+## 0.1.2 (2026-12-06)
+
+Uses less real memory: GPT-2 124M now peaks at 2.12 GB, close to its 2.07 GB plan. Models trained on GPT-2 token files can continue a prompt with `frugl sample --prompt`. Adds `concat`, and the downloads now include the examples.
+
+Pull requests:
+
+- docs: download the trained TinyStories model and sample it (#28)
+- Start the README from the release tarball (#29)
+- Add concat, and order -0 below +0 in max and min (#30)
+- Cut the real GPT-2 peak from 3.64 GB to 2.12 GB (#31)
+- Continue a prompt with models trained on GPT-2 token files (#32)
+- Release 0.1.2 (#33)
+
+## 0.1.1 (2026-12-06)
+
+The first release with prebuilt binaries: `frugl` for macOS arm64 and Linux x86_64. The macOS binary is not notarized, so run `xattr -d com.apple.quarantine frugl` first.
+
+`stories.ck` is the 7.6M-param GPT from the README, trained on TinyStories in 85 minutes on a MacBook CPU. `gpt2_tokenizer.bin` is the GPT-2 tokenizer file from llm.c. With both next to `examples/tinystories/stories.frugl`, `frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin` prints its stories.
+
+Pull requests:
+
+- docs: name prior art, define planned memory and fix stale outputs (#5)
+- feat: read and write safetensors, including Hugging Face GPT-2 (#6)
+- fix: clearer first-run errors, SI budget units and memory-mapped token files (#7)
+- perf: keep one gradient buffer for a tied embedding (#8)
+- Faster Metal steps, and the llm.c GPT-2 check on Metal (#9)
+- docs: add a contributing guide and issue and pull request templates (#10)
+- feat(sample): generate text with a KV cache (#11)
+- docs: add a language reference (#13)
+- fix(train): train an optimizer that ignores the step number in the interpreter (#12)
+- docs: shorten the README and move the detail into docs (#14)
+- fix(cli): clearer errors and help for every command (#15)
+- Language fixes: max/min, int arguments and clearer errors (#16)
+- Clearer budget report, a sturdier browser demo and docs fixes (#17)
+- Release tarballs on version tags, and a grouped-query attention example (#18)
+- Cut GPT-2 training memory from 5.6 GB to 2.3 GB (#19)
+- Metal: optional GEMM through Metal Performance Shaders (#20)
+- Launch fixes: budget in bytes, plan in the demo, README aim and limits (#21)
+- perf(sched): fuse values whose every use ends up in one kernel (#22)
+- test, docs: update the tiny plan numbers after the fusion change (#24)
+- Add dropout (#23)
+- feat(c): use OpenBLAS for GEMMs on Linux (#25)
+- fix(cli): sample and export without the token files (#26)
+- Release 0.1.1 (#27)
+
+## 0.1.0 (2026-12-05)
+
+First tagged release. frugl compiles a small language for GPT training to C: it derives the backward pass, plans the memory of every buffer in the step, fits a memory budget by recomputing activations or says why it cannot, and trains on the CPU or, on Apple silicon, the GPU.
+
+Install with `cargo install --git https://github.com/ambujone/frugl --tag v0.1.0 frugl-cli`, or clone the repository for the examples. See the README to train the tiny model in three commands.
