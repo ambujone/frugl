@@ -297,14 +297,21 @@ fn run(args: &[String]) -> Result<(), String> {
             let g = &m.graph;
             let elems: usize = g.params.iter().map(|p| p.ty.elems()).sum();
             match (&m.train, &m.step) {
-                (Some(t), step) => println!(
-                    "{path}: ok: train `{}`: {} params ({elems} values), loss {}, {} nodes, optimizer {}",
-                    t.name,
-                    g.params.len(),
-                    g.ty(g.output("loss").unwrap()),
-                    g.nodes.len(),
-                    step.as_ref().map_or("none", |s| &s.optimizer)
-                ),
+                (Some(t), step) => {
+                    println!(
+                        "{path}: ok: train `{}`: {} params ({elems} values), loss {}, {} nodes, optimizer {}",
+                        t.name,
+                        g.params.len(),
+                        g.ty(g.output("loss").unwrap()),
+                        g.nodes.len(),
+                        step.as_ref().map_or("none", |s| &s.optimizer)
+                    );
+                    // The params of each `with ... for ...` group, so that the
+                    // patterns can be checked.
+                    for (k, gr) in step.iter().flat_map(|s| &s.groups).enumerate() {
+                        println!("  group {}: {}", k + 1, gr.params.join(", "));
+                    }
+                }
                 (None, _) => println!("{path}: ok: no train block"),
             }
             Ok(())
