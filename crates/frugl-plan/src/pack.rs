@@ -58,20 +58,11 @@ pub fn plan(p: &KernelProgram) -> Plan {
             top = top.max(aligned(buf.bytes()));
         }
     }
-    // (offset, end, live interval) of each placed buffer.
+    // (offset, end, live interval) of each placed buffer, by offset and end.
     let mut placed: Vec<(usize, usize, Interval)> = Vec::with_capacity(order.len());
-    let mut near = Vec::new();
     for (size, iv, b) in order {
-        near.clear();
-        near.extend(
-            placed
-                .iter()
-                .filter(|x| x.2.overlaps(iv))
-                .map(|x| (x.0, x.1)),
-        );
-        near.sort_unstable();
         let (mut best, mut best_gap, mut prev) = (None, usize::MAX, 0);
-        for &(off, end) in &near {
+        for &(off, end, _) in placed.iter().filter(|x| x.2.overlaps(iv)) {
             if off >= prev + size && off - prev < best_gap {
                 (best, best_gap) = (Some(prev), off - prev);
             }
@@ -79,7 +70,8 @@ pub fn plan(p: &KernelProgram) -> Plan {
         }
         let off = best.unwrap_or(prev);
         layout.place[b.index()] = (Arena::Transient, off);
-        placed.push((off, off + size, iv));
+        let at = placed.partition_point(|x| (x.0, x.1) <= (off, off + size));
+        placed.insert(at, (off, off + size, iv));
         top = top.max(off + size);
     }
     for b in 0..p.buffers.len() {

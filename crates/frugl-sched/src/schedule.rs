@@ -695,8 +695,8 @@ impl Sched<'_> {
             .collect();
         let arg = |k: usize| args[k].clone();
         let aty = |k: usize| g.ty(n.args[k]);
-        let label = format!("{} {ty}", n.op.name());
-        let name = format!("n{}", id.0);
+        let label = || format!("{} {ty}", n.op.name());
+        let name = || format!("n{}", id.0);
         let out_dt = cdt(ty.dtype);
         let ew_view = |b: BufferId| Val::View(View::whole(b, &ty.shape));
         match &n.op {
@@ -707,7 +707,7 @@ impl Sched<'_> {
             Op::Const(v) => Val::Const(*v),
             Op::Iota { axis } => {
                 let axis = *axis;
-                ew_view(self.ew(&src, label, name, ty, |lb| {
+                ew_view(self.ew(&src, label(), name(), ty, |lb| {
                     let i = lb.def(DType::I32, Inst::Index(axis));
                     if out_dt == DType::I32 {
                         i
@@ -749,7 +749,7 @@ impl Sched<'_> {
                 if self.fuse[id.index()] {
                     return f;
                 }
-                ew_view(self.compute(&f, ty, &src, label, name))
+                ew_view(self.compute(&f, ty, &src, label(), name()))
             }
             Op::Reshape => match arg(0) {
                 Val::Const(c) => Val::Const(c),
@@ -806,7 +806,7 @@ impl Sched<'_> {
             },
             Op::Pad { start } => {
                 let parts = [(arg(0), aty(0), start.clone())];
-                ew_view(self.place(&src, label, name, ty, true, &parts))
+                ew_view(self.place(&src, label(), name(), ty, true, &parts))
             }
             Op::Concat { axis } => {
                 let mut at = 0;
@@ -817,14 +817,14 @@ impl Sched<'_> {
                     at += aty(k).shape[*axis];
                     parts.push((v.clone(), aty(k), start));
                 }
-                ew_view(self.place(&src, label, name, ty, false, &parts))
+                ew_view(self.place(&src, label(), name(), ty, false, &parts))
             }
             Op::Reduce { op, axes, .. } => {
                 let (x, xty) = (arg(0), aty(0));
                 let kept: Vec<usize> = (0..xty.rank()).filter(|k| !axes.contains(k)).collect();
                 let outer: Vec<usize> = kept.iter().map(|&k| xty.shape[k]).collect();
                 let inner: Vec<usize> = axes.iter().map(|&k| xty.shape[k]).collect();
-                let out = self.temp(name, ty, &src.origin);
+                let out = self.temp(name(), ty, &src.origin);
                 let mut lb = Lb::default();
                 if *op == ReduceOp::Sum
                     && xty.dtype == DType::F32
@@ -848,7 +848,7 @@ impl Sched<'_> {
                     let mut st = vec![0; axes.len()];
                     st.extend(os);
                     lb.store(access(out, 0, st), v, true);
-                    self.push(&src, label, KernelBody::Loop(lb.finish(vec![], false)));
+                    self.push(&src, label(), KernelBody::Loop(lb.finish(vec![], false)));
                     return ew_view(out);
                 }
                 lb.pass(inner);
@@ -858,7 +858,7 @@ impl Sched<'_> {
                 let acc = lb.reduce(*op, v);
                 lb.pass(vec![]);
                 lb.store(access(out, 0, contiguous(&outer)), acc, false);
-                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
             Op::MatMul { ta, tb } => {
@@ -873,7 +873,7 @@ impl Sched<'_> {
                 };
                 let (a, ta) = self.matrix(&arg(0), aty_, *ta, &src);
                 let (b, tb) = self.matrix(&arg(1), bty, *tb, &src);
-                let out = self.temp(name, ty, &src.origin);
+                let out = self.temp(name(), ty, &src.origin);
                 let mut gemm = Gemm {
                     batch: ty.shape[..r - 2].iter().product(),
                     m,
@@ -893,7 +893,7 @@ impl Sched<'_> {
                     beta: 0.0,
                 };
                 fold_batch(&mut gemm);
-                self.push(&src, label, KernelBody::Gemm(gemm));
+                self.push(&src, label(), KernelBody::Gemm(gemm));
                 ew_view(out)
             }
             Op::Gather { axis } => {
@@ -902,7 +902,7 @@ impl Sched<'_> {
                 let t = self.view_of(&arg(0), tty, &src, "gather");
                 let idx = arg(1);
                 let (q, suffix) = (ity.rank(), tty.rank() - axis - 1);
-                ew_view(self.ew(&src, label, name, ty, |lb| {
+                ew_view(self.ew(&src, label(), name(), ty, |lb| {
                     let i = lb.load(&idx, DType::I32, |w| {
                         let mut s = vec![0; axis];
                         s.extend(&w.strides);
@@ -932,10 +932,10 @@ impl Sched<'_> {
                 // The sum starts from 0 or from the accumulator, which it
                 // adds to in place when nothing else reads it.
                 let (out, init) = match *has_acc {
-                    false => (self.temp(name, ty, &src.origin), Some(Val::Const(0.0))),
+                    false => (self.temp(name(), ty, &src.origin), Some(Val::Const(0.0))),
                     true => match self.dying_temp(n.args[2], &args[2]) {
                         Some(b) => (b, None),
-                        None => (self.temp(name, ty, &src.origin), Some(arg(2))),
+                        None => (self.temp(name(), ty, &src.origin), Some(arg(2))),
                     },
                 };
                 let os = contiguous(&ty.shape);
@@ -982,7 +982,7 @@ impl Sched<'_> {
                         ..access(out, 0, st)
                     };
                     lb.store(acc, v, true);
-                    self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                    self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                     return ew_view(out);
                 }
                 if let Some(init) = &init {
@@ -1011,13 +1011,13 @@ impl Sched<'_> {
                     ..access(out, 0, strides)
                 };
                 lb.store(acc, v, true);
-                self.push(&src, label, KernelBody::Loop(lb.finish(vec![], false)));
+                self.push(&src, label(), KernelBody::Loop(lb.finish(vec![], false)));
                 ew_view(out)
             }
             Op::Softmax => {
                 let (x, xd) = (arg(0), aty(0).dtype);
                 let (outer, n_) = rows(&ty.shape);
-                let out = self.temp(name, ty, &src.origin);
+                let out = self.temp(name(), ty, &src.origin);
                 let os = contiguous(&ty.shape);
                 let mut lb = Lb::default();
                 lb.pass(vec![n_]);
@@ -1033,13 +1033,13 @@ impl Sched<'_> {
                 let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
                 let y = lb.bin(BinaryOp::Div, e, s);
                 lb.store(access(out, 0, os), y, false);
-                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
             Op::SoftmaxBwd => {
                 let (y, dy, xd) = (arg(0), arg(1), aty(0).dtype);
                 let (outer, n_) = rows(&ty.shape);
-                let out = self.temp(name, ty, &src.origin);
+                let out = self.temp(name(), ty, &src.origin);
                 let mut lb = Lb::default();
                 lb.pass(vec![n_]);
                 let p = lb.load_same(&y, xd);
@@ -1052,12 +1052,12 @@ impl Sched<'_> {
                 let t = lb.bin(BinaryOp::Sub, d, dot);
                 let o = lb.bin(BinaryOp::Mul, p, t);
                 lb.store(access(out, 0, contiguous(&ty.shape)), o, false);
-                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
             Op::CausalMask { fill } => {
                 let (x, xd, r, fill) = (arg(0), aty(0).dtype, ty.rank(), *fill);
-                ew_view(self.ew(&src, label, name, ty, |lb| {
+                ew_view(self.ew(&src, label(), name(), ty, |lb| {
                     let i = lb.def(DType::I32, Inst::Index(r - 2));
                     let j = lb.def(DType::I32, Inst::Index(r - 1));
                     let keep = lb.bin(BinaryOp::Le, j, i);
@@ -1071,7 +1071,7 @@ impl Sched<'_> {
                 let lg = self.view_of(&arg(0), lty, &src, "softmax_xent");
                 let (outer, rs, sv) = row_view(&lg);
                 let c = *classes;
-                let out = self.temp(name, ty, &src.origin);
+                let out = self.temp(name(), ty, &src.origin);
                 let mut lb = Lb::default();
                 let (m, s) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
                 lb.pass(vec![]);
@@ -1091,7 +1091,7 @@ impl Sched<'_> {
                 let a = lb.bin(BinaryOp::Add, m, ls);
                 let o = lb.bin(BinaryOp::Sub, a, xt);
                 lb.store(access(out, 0, contiguous(&outer)), o, false);
-                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
             Op::SoftmaxXentBwd { classes } => {
@@ -1099,7 +1099,7 @@ impl Sched<'_> {
                 let lg = self.view_of(&arg(0), lty, &src, "softmax_xent_bwd");
                 let (outer, rs, sv) = row_view(&lg);
                 let (c, v) = (*classes, *ty.shape.last().unwrap());
-                let out = self.temp(name, ty, &src.origin);
+                let out = self.temp(name(), ty, &src.origin);
                 let os = contiguous(&ty.shape);
                 let with_zero = |w: &View| {
                     let mut s = w.strides.clone();
@@ -1139,7 +1139,7 @@ impl Sched<'_> {
                     let z = lb.def(out_dt, Inst::Const(0.0));
                     lb.store(access(out, c as isize, os), z, false);
                 }
-                self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+                self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
             Op::Dropout { p, seed } => {
@@ -1148,7 +1148,7 @@ impl Sched<'_> {
                 let strides = contiguous(&ty.shape);
                 // The mask comes from the element's index, not from memory,
                 // so the kernel has no mask buffer.
-                ew_view(self.ew(&src, label, name, ty, |lb| {
+                ew_view(self.ew(&src, label(), name(), ty, |lb| {
                     let mut int = |v: &Val| {
                         let f = lb.load(v, DType::F32, |_| vec![0; rank]);
                         lb.def(DType::I32, Inst::Cast(f))

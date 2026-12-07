@@ -173,14 +173,19 @@ pub(crate) fn quantize(g: &Graph) -> (Graph, Vec<Int8State>) {
         kept,
         stored: &stored,
         q: &q,
-        nodes: Vec::with_capacity(g.nodes.len() * 2),
+        // Each stored state adds about 140 nodes.
+        nodes: Vec::with_capacity(g.nodes.len() + 160 * stored.len()),
         map: vec![None; g.nodes.len()],
         reshaped: vec![None; g.nodes.len()],
         updates: Vec::new(),
     };
+    // Groups in the order they are computed, by node and then as listed.
+    let mut order: Vec<&Group> = groups.iter().collect();
+    order.sort_by_key(|x| x.at);
+    let mut next = order.into_iter().peekable();
     for i in 0..g.nodes.len() {
         b.copy(i);
-        for x in groups.iter().filter(|x| x.at == i) {
+        while let Some(x) = next.next_if(|x| x.at == i) {
             b.group(x);
         }
     }
@@ -463,6 +468,7 @@ fn keep_needed(
             stack.extend(nodes[i].args.iter().map(|a| a.index()));
         }
     }
+    out.nodes.reserve(live.iter().filter(|&&l| l).count());
     let mut new = vec![None; nodes.len()];
     for (i, mut n) in nodes.into_iter().enumerate() {
         if !live[i] {

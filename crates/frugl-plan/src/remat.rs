@@ -246,6 +246,7 @@ pub(crate) fn finish(
         scalars: g.scalars.clone(),
         ..Graph::default()
     };
+    out.nodes.reserve(live.iter().filter(|&&l| l).count());
     let mut new = vec![None; nodes.len()];
     let mut nodes: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
     for &i in order.iter().filter(|&&i| live[i]) {
