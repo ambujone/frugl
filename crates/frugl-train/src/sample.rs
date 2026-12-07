@@ -28,7 +28,7 @@ impl Trainer {
 
     /// The tokens sampling starts from and the number of tokens it draws
     /// from.
-    fn start(&self, s: &Sampling) -> Result<(Vec<u16>, usize), String> {
+    fn start(&self, s: &Sampling) -> Result<(Vec<u32>, usize), String> {
         if !(s.temperature >= 0.0 && s.temperature.is_finite()) {
             return Err(format!("bad temperature {}", s.temperature));
         }
@@ -89,7 +89,7 @@ impl Trainer {
             // Once the context is longer than T, every token moves the
             // window and so the position of every token in it.
             seen = if len <= t { len } else { 0 };
-            let next = pick(&row[..n], s.temperature, &mut rng) as u16;
+            let next = pick(&row[..n], s.temperature, &mut rng) as u32;
             if Some(next) == eot {
                 break;
             }
@@ -106,9 +106,9 @@ impl Trainer {
 /// What the model is fed to compute the logits of the next token.
 pub(crate) enum Feed<'a> {
     /// At most `T` tokens, from position 0.
-    Window(&'a [u16]),
+    Window(&'a [u32]),
     /// One token and its position, after the tokens fed before.
-    Next(u16, usize),
+    Next(u32, usize),
 }
 
 /// Draws a token from the softmax of `logits / temperature`, or takes the

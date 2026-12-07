@@ -27,7 +27,7 @@ mod tokenizer;
 
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Saved};
-pub use data::{Batch, Data, Rng, Tokens, Vocab, batch, read_data, write_tokens};
+pub use data::{Batch, Data, Ids, Rng, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use hf::{NewOptions, hf_program};
@@ -400,13 +400,15 @@ impl Trainer {
         for (name, label, d) in data {
             let (tokens, what) = match d {
                 Some(Data::Text(text)) => {
+                    // At most 65,536 characters, so 16 bits hold each one.
                     let tokens = vocab.as_ref().unwrap().encode(&text).unwrap();
-                    (tokens.into(), "characters")
+                    let short: Vec<u16> = tokens.into_iter().map(|k| k as u16).collect();
+                    (short.into(), "characters")
                 }
                 Some(Data::Tokens(tokens)) => (tokens, "tokens"),
                 None => {
                     has_data = false;
-                    sources.push((name, Vec::new().into()));
+                    sources.push((name, Vec::<u16>::new().into()));
                     continue;
                 }
             };
@@ -414,7 +416,7 @@ impl Trainer {
             if let Some(i) = bad.map_err(|e| format!("{label}: {e}"))? {
                 return Err(format!(
                     "{label}: token {} at position {i}, but the loss has {classes} classes",
-                    tokens[i]
+                    tokens.get(i)
                 ));
             }
             if tokens.len() <= bt {
