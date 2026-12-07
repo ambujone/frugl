@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a pull request cancels the run of its old commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
@@ -12,6 +17,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Most test time is the interpreter and the planner, which run several
+      # times faster with optimizations. Overflow checks and debug asserts
+      # stay on.
+      CARGO_PROFILE_TEST_OPT_LEVEL: 1
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
@@ -21,18 +32,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # cargo test runs one test binary at a time. nextest runs each test in
+      # its own process and runs the tests of all binaries in parallel.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo test --workspace
+      - run: cargo nextest run --workspace --no-fail-fast
         env:
           FRUGL_REQUIRE_TOOLS: 1
+      # nextest does not run doc tests.
+      - run: cargo test --workspace --doc
       # The default GEMM is OpenBLAS's above. This covers the fallback for
       # machines without it.
       - name: Test training with the portable GEMM as the default
         if: runner.os == 'Linux'
-        run: cargo test -p frugl-train --test train --test recompute
+        run: cargo nextest run -p frugl-train --test train --test recompute --no-fail-fast
         env:
           FRUGL_REQUIRE_TOOLS: 1
           FRUGL_BLAS: portable
