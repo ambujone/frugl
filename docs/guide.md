@@ -526,7 +526,7 @@ optimizer state stored in int8: 436 states, with a scale per block of up to 256 
   9.51 GiB less than in f32, 236.17 GFLOP more per step to read and store it (+4.43%)
 ```
 
-The search took 19 seconds on an M4 with other jobs running.
+The search took under a second on an M4 MacBook Air. It took 18 seconds before 0.2.0.
 
 `frugl new` takes `LlamaForCausalLM`, `MistralForCausalLM` and
 `Qwen2ForCausalLM` configs, with tied or separate LM heads and
