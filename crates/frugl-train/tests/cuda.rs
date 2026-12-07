@@ -1,8 +1,8 @@
 //! Training with the CUDA step. The losses stay close to the interpreter's
 //! and the C step's, two runs give the same bits, resuming continues a run
-//! exactly, and steps with dropout, steps that recompute and steps that
-//! store activations in bf16 or f16 or optimizer state in int8 train as
-//! they do in C.
+//! exactly, and steps with dropout, steps that accumulate gradients, steps
+//! that recompute and steps that store activations in bf16 or f16 or
+//! optimizer state in int8 train as they do in C.
 //!
 //! Without a GPU the step is compiled as C, which runs the threads of
 //! every kernel one after another on the CPU. With `FRUGL_CUDA_NVCC=1` it
@@ -165,6 +165,38 @@ fn gpt_3m_is_close_to_c() {
     let o = RunOptions::new(4, 0);
     let worst = close("gpt_3m", &cuda(&t, &o).0, &c_step(&t, &o), 1e-4);
     eprintln!("gpt_3m, 4 steps: largest loss error {worst:.1e} against C");
+}
+
+/// A step that accumulates the gradients of 2 batches and clips them
+/// gives each batch its number and its own dropout masks, as the
+/// interpreter and the C step do: a wrong mask changes a loss by far more
+/// than rounding does.
+#[test]
+fn accumulation_with_dropout_and_clipping_is_close_to_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let grads = [
+        (
+            "  steps     200;",
+            "  accumulate 2; clip_grad_norm 1.0;\n  steps     200;",
+        ),
+        ("eval      every 50", "eval      every 10"),
+    ];
+    let edits = [&SIZES[..], &DROPOUT[..], &grads[..]].concat();
+    let t = trainer(TINY, &edits, Allow::default());
+    assert_eq!(t.accumulate, 2);
+    let o = RunOptions::new(30, 2);
+    let got = cuda(&t, &o);
+    assert!(got.0.iter().any(|l| l.val.is_some()));
+    let mut interp = Vec::new();
+    t.run::<f32>(o.clone(), |l| interp.push(l.clone())).unwrap();
+    let a = close("accumulate against the interpreter", &got.0, &interp, 1e-4);
+    let b = close("accumulate against C", &got.0, &c_step(&t, &o), 1e-4);
+    eprintln!(
+        "accumulate, 30 steps: largest loss error {a:.1e} against the interpreter, {b:.1e} against C"
+    );
 }
 
 /// Training 30 steps, saving and resuming for 20 more gives exactly the
