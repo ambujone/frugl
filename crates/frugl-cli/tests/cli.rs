@@ -58,7 +58,7 @@ fn command_help_prints_its_options() {
     );
     for cmd in [
         "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
-        "encode",
+        "encode", "new",
     ] {
         let out = frugl(&["help", cmd]);
         assert!(out.status.success(), "{cmd}: {out:?}");
@@ -966,6 +966,76 @@ fn encode_writes_a_token_file() {
         (
             &["encode", &text, "--tokenizer", &text, "-o", &out],
             "too short for the header of an llm.c tokenizer file",
+        ),
+    ] {
+        let run = frugl(args);
+        assert!(!run.status.success(), "{args:?}");
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn new_writes_a_program_for_a_hugging_face_config() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (config, out) = (path("config.json"), path("tinyllama.frugl"));
+    // The sizes of TinyLlama-1.1B, with no tied LM head.
+    let tinyllama = r#"{"architectures": ["LlamaForCausalLM"], "hidden_act": "silu",
+        "hidden_size": 2048, "intermediate_size": 5632, "num_attention_heads": 32,
+        "num_hidden_layers": 22, "num_key_value_heads": 4, "rms_norm_eps": 1e-05,
+        "rope_scaling": null, "rope_theta": 10000.0, "tie_word_embeddings": false,
+        "vocab_size": 32000}"#;
+    std::fs::write(&config, tinyllama).unwrap();
+    let run = frugl(&[
+        "new",
+        &config,
+        "-o",
+        &out,
+        "--batch",
+        "2",
+        "--context",
+        "256",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        format!("wrote {out}\n")
+    );
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(src.contains("const B = 2;  const T = 256;"), "{src}");
+    assert!(
+        src.contains("frugl plan tinyllama.frugl --budget 12GiB"),
+        "{src}"
+    );
+    let run = frugl(&["check", &out]);
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert!(stdout.contains("(1100048384 values)"), "{stdout}");
+
+    let llama3 = tinyllama.replace(
+        r#""rope_scaling": null"#,
+        r#""rope_scaling": {"factor": 32.0, "rope_type": "llama3"}"#,
+    );
+    std::fs::write(&config, llama3).unwrap();
+    for (args, want) in [
+        (
+            &["new", &config, "-o", &out][..],
+            "`rope_scaling.rope_type` is llama3, which frugl new cannot write a program for",
+        ),
+        (&["new", &config], "new needs -o FILE.frugl"),
+        (
+            &["new", &config, "-o", &config],
+            "the program needs a .frugl name",
+        ),
+        (
+            &["new", &config, "-o", &out, "--batch", "0"],
+            "bad --batch `0`",
+        ),
+        (
+            &["new", &config, "-o", &out, "--contxt", "8"],
+            "did you mean `--context`?",
         ),
     ] {
         let run = frugl(args);

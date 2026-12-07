@@ -54,6 +54,14 @@ impl Json {
             _ => None,
         }
     }
+
+    /// The value as the nearest `f64`, for a number.
+    pub(crate) fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => n.parse().ok(),
+            _ => None,
+        }
+    }
 }
 
 /// `s` as a JSON string, with its quotes.
