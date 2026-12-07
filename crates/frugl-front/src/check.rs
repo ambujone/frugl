@@ -243,9 +243,7 @@ fn tables<'a>(
             if ty.dtype != frugl_ir::DType::F32 {
                 return Err(Diagnostic::new(
                     p.ty.span,
-                    format!(
-                        "params must be f32, got {ty} (`allow store bf16 for params` stores them in bf16)"
-                    ),
+                    format!("params must be f32, got {ty}"),
                 ));
             }
             if let Some((from, span)) = &p.from {
