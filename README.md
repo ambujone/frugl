@@ -7,8 +7,9 @@ the model, the loss and the optimizer in 84 lines. The compiler
 derives the backward pass, plans every buffer of the training step ahead of
 time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
 
-You can [train a tiny GPT in your browser](https://ambujone.github.io/frugl/)
-with nothing to install. frugl also loads the real
+In your browser you can [see whether a full fine-tune of a Hugging Face
+model fits your memory](https://ambujone.github.io/frugl/) or train a tiny
+GPT, with nothing to install. frugl also loads the real
 [SmolLM2-135M](#a-llama-family-model-from-hugging-face) weights from
 Hugging Face. Its logits are within 1.4e-4 of transformers'.
 
@@ -39,7 +40,7 @@ error at run time.
 
 Today frugl trains small models on a laptop. The aim is to become a
 language people pick to write and train LLMs. It is pre-alpha: about
-22,000 lines of Rust (not counting tests, comments and blank lines) with no
+24,000 lines of Rust (not counting tests, comments and blank lines) with no
 third-party crates. It calls the system C compiler, plus Accelerate on
 macOS. It runs on macOS and Linux. The
 [language reference](docs/language.md) covers the syntax and the builtins.
