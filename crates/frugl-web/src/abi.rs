@@ -9,7 +9,7 @@
 //! leaves its message there, starting with `internal error: `, before the
 //! module traps.
 
-use crate::Web;
+use crate::{Plans, Web};
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -111,30 +111,69 @@ pub unsafe extern "C" fn frugl_new(
     }
 }
 
-/// Writes the memory plan of the program `src` to the text buffer, with
-/// `data` as for [`frugl_new`]. `budget` is a size as `--budget` takes it,
-/// or empty for the program's own budget. A step that does not fit its
-/// budget is not a failure: the text is then the report that says why.
+/// Compiles the program `src` and builds its training step for planning.
+/// Returns the planner, or null with the error in the text buffer.
 ///
 /// # Safety
-/// The pointers must point to that many readable bytes.
+/// `src` must point to `src_len` readable bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn frugl_plan(
-    src: *const u8,
-    src_len: usize,
-    data: *const u8,
-    data_len: usize,
+pub unsafe extern "C" fn frugl_plans_new(src: *const u8, src_len: usize) -> *mut Plans {
+    report_panics();
+    match unsafe { text(src, src_len) }.and_then(Plans::new) {
+        Ok(p) => Box::into_raw(Box::new(p)),
+        Err(e) => {
+            put(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Writes the memory plan of the step as JSON to the text buffer (see
+/// [`Plans::plan`]). `budget` is a size as `--budget` takes it, or empty
+/// for the program's own budget, and `add` adds [`crate::ADD_BF16`] and
+/// [`crate::ADD_INT8`] to the program's `allow` line. A step that does not
+/// fit its budget is not a failure: the JSON then has the report that
+/// says why.
+///
+/// # Safety
+/// `p` must be a live planner and `budget` must point to `budget_len`
+/// readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_plans_plan(
+    p: *mut Plans,
     budget: *const u8,
     budget_len: usize,
+    add: u32,
 ) -> i32 {
-    report_panics();
-    status((|| {
-        let src = unsafe { text(src, src_len)? };
-        let data = unsafe { text(data, data_len)? };
-        let budget = unsafe { text(budget, budget_len)? };
-        let texts: Vec<&str> = data.split('\0').collect();
-        crate::plan(src, &texts, budget)
-    })())
+    let p = unsafe { &mut *p };
+    status(unsafe { text(budget, budget_len) }.and_then(|b| p.plan(b, add)))
+}
+
+/// Makes one plan that a later [`frugl_plans_plan`] may need. Returns 2 if
+/// there are more to make, 0 when there are none and 1 on failure, with
+/// the error in the text buffer.
+///
+/// # Safety
+/// `p` must be a live planner.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_plans_warm(p: *mut Plans) -> i32 {
+    match unsafe { &mut *p }.warm() {
+        Ok(true) => 2,
+        Ok(false) => 0,
+        Err(e) => {
+            put(e);
+            1
+        }
+    }
+}
+
+/// Frees a planner.
+///
+/// # Safety
+/// `p` must come from [`frugl_plans_new`] and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_plans_drop(p: *mut Plans) {
+    drop(unsafe { Box::from_raw(p) });
 }
 
 /// Frees a session.

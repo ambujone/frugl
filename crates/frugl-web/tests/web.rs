@@ -75,73 +75,133 @@ fn steps_match_the_native_interpreter() {
     unsafe { frugl_drop(w) };
 }
 
-fn plan(src: &str, data: &str, budget: &str) -> (i32, String) {
-    let status = unsafe {
-        frugl_plan(
-            src.as_ptr(),
-            src.len(),
-            data.as_ptr(),
-            data.len(),
-            budget.as_ptr(),
-            budget.len(),
-        )
-    };
+fn plans(src: &str) -> *mut frugl_web::Plans {
+    unsafe { frugl_plans_new(src.as_ptr(), src.len()) }
+}
+
+fn plan(p: *mut frugl_web::Plans, budget: &str, add: u32) -> (i32, String) {
+    let status = unsafe { frugl_plans_plan(p, budget.as_ptr(), budget.len(), add) };
     (status, text())
 }
 
-/// The page's plan is the report that `frugl plan` prints for the shipped
+/// The report in the page's plan, a JSON string, with its escapes undone.
+fn report(json: &str) -> String {
+    let (_, r) = json.split_once(r#""report":""#).expect(json);
+    r.strip_suffix("\"}")
+        .unwrap()
+        .replace("\\n", "\n")
+        .replace("\\\"", "\"")
+}
+
+/// The page's plan has the report that `frugl plan` prints for the shipped
 /// program: one that fits, and the one that says why 100 KB is too small.
+/// The same planner plans every budget.
 #[test]
 fn plan_reports_the_budget() {
-    let data = format!("{RHYMES}\0{VAL}");
-    let (status, report) = plan(TINY, &data, "");
-    assert_eq!(status, 0, "{report}");
+    let p = plans(TINY);
+    assert!(!p.is_null(), "{}", text());
+    let (status, json) = plan(p, "", 0);
+    assert_eq!(status, 0, "{json}");
+    assert!(
+        json.starts_with(r#"{"budget":67108864,"layers":2,"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""fits":true,"plan":{"total":1742208,"#),
+        "{json}"
+    );
+    let r = report(&json);
     for line in [
         "training step with AdamW\n",
         "param and optimizer state updates: 84 of 84 written in place\n",
         "total planned          1.66 MiB  (1742208 bytes)\n",
         "budget 64.00 MiB: fits, 62.34 MiB to spare\n",
     ] {
-        assert!(report.contains(line), "no `{line}` in {report}");
+        assert!(r.contains(line), "no `{line}` in {r}");
     }
 
-    let (status, report) = plan(TINY, &data, "1 MiB");
-    assert_eq!(status, 0, "{report}");
+    let (status, json) = plan(p, "1 MiB", 0);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""cheap":[0,1],"all":[]"#), "{json}");
+    let r = report(&json);
     assert!(
-        report.contains("budget 1.00 MiB: fits, 30.62 KiB to spare\n"),
-        "{report}"
+        r.contains("budget 1.00 MiB: fits, 30.62 KiB to spare\n"),
+        "{r}"
     );
     assert!(
-        report.contains("recomputed in the backward pass: cheap ops in layers 0-1\n"),
-        "{report}"
+        r.contains("recomputed in the backward pass: cheap ops in layers 0-1\n"),
+        "{r}"
     );
 
-    let (status, report) = plan(TINY, &data, "100KB");
-    assert_eq!(status, 0, "{report}");
+    let (status, json) = plan(p, "100KB", 0);
+    assert_eq!(status, 0, "{json}");
     assert!(
-        report.contains(
-            "training step does not fit: budget 97.66 KiB, smallest plan 580.38 KiB, \
+        json.contains(r#""fits":false,"plan":{"total":594304,"#),
+        "{json}"
+    );
+    assert!(
+        report(&json).contains(
+            "error: training step does not fit: budget 97.66 KiB, smallest plan 580.38 KiB, \
              over by 482.72 KiB"
         ),
-        "{report}"
+        "{json}"
     );
-    let (status, report) = plan(TINY, &data, "594304");
-    assert_eq!(status, 0, "{report}");
+    let (status, json) = plan(p, "594304", 0);
+    assert_eq!(status, 0, "{json}");
     assert!(
-        report.contains("budget 580.38 KiB: fits, 0 B to spare\n"),
-        "{report}"
+        report(&json).contains("budget 580.38 KiB: fits, 0 B to spare\n"),
+        "{json}"
     );
 
     assert_eq!(
-        plan(TINY, &data, "2G"),
+        plan(p, "2G", 0),
         (
             1,
             "bad budget `2G`: unit `G` is ambiguous, use GiB (binary) or GB (SI)".into()
         )
     );
-    let (status, error) = plan("model {", &data, "");
-    assert_eq!(status, 1);
-    assert!(error.contains("program.frugl:1:"), "{error}");
+    unsafe { frugl_plans_drop(p) };
+    assert!(plans("model {").is_null());
+    assert!(text().contains("program.frugl:1:"), "{}", text());
+}
+
+/// The page plans GPT-2 124M without its weights or data.
+#[test]
+fn plans_gpt2_without_its_files() {
+    let p = plans(include_str!("../../../examples/gpt2-124m/gpt2.frugl"));
+    assert!(!p.is_null(), "{}", text());
+    let (status, json) = plan(p, "2GiB", 0);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""layers":12,"#), "{json}");
+    assert!(
+        report(&json).contains("budget 2.00 GiB: fits, 72.94 MiB to spare\n"),
+        "{json}"
+    );
+    unsafe { frugl_plans_drop(p) };
+}
+
+/// An `allow` item the page adds lets a budget fit that does not fit
+/// without it, and the report without it says what it would give.
+#[test]
+fn added_allow_items_are_used() {
+    let line = "  allow     store bf16 for activations, store int8 for optimizer;\n";
+    assert!(TINY.contains(line), "tiny.frugl no longer has `{line}`");
+    let p = plans(&TINY.replace(line, ""));
+    let (status, json) = plan(p, "700KiB", 0);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""fits":false,"#), "{json}");
+    assert!(
+        json.contains(r#"{"allow":"allow store int8 for optimizer","fits":true,"#),
+        "{json}"
+    );
+    let (status, json) = plan(p, "700KiB", frugl_web::ADD_INT8);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""fits":true,"#), "{json}");
+    assert!(
+        json.contains(r#""allow":"allow store int8 for optimizer","#),
+        "{json}"
+    );
+    unsafe { frugl_plans_drop(p) };
 }
 
 #[test]
