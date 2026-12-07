@@ -288,6 +288,11 @@ Shakespeare under a 2.25 GiB budget, the held-out loss fell from 3.57 to
 result. The
 [guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
 
+For another Llama, Mistral or Qwen2 model, `frugl new` writes this program
+from the model's `config.json`. `frugl plan --budget` then says whether a
+full fine-tune fits, with no weights to download. The
+[guide](docs/guide.md#other-llama-family-models) shows SmolLM2-1.7B.
+
 ## Speed
 
 Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
