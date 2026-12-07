@@ -19,9 +19,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        # Each OS runs half of the tests in each of two jobs.
-        part: [1, 2]
+        # Linux runs half of the tests in each of two jobs. macOS runs them
+        # in one job because free macOS runners are scarce, and a second job
+        # often waited for one until GitHub cancelled it.
+        include:
+          - { os: ubuntu-latest, part: 1, parts: 2 }
+          - { os: ubuntu-latest, part: 2, parts: 2 }
+          - { os: macos-latest, part: 1, parts: 1 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +47,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo nextest run --workspace --no-fail-fast --partition slice:${{ matrix.part }}/2
+      - run: cargo nextest run --workspace --no-fail-fast --partition slice:${{ matrix.part }}/${{ matrix.parts }}
         env:
           FRUGL_REQUIRE_TOOLS: 1
       # nextest does not run doc tests.
@@ -66,6 +70,12 @@ jobs:
       - name: Install OpenBLAS
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # The web page's planner and trainer. This job is the shortest, so the
+      # build adds no time to the run.
+      - name: Build the web page's WebAssembly module
+        run: cargo build -p frugl-web --target wasm32-unknown-unknown --profile web
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
