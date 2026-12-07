@@ -564,8 +564,8 @@ FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generat
 ```
 
 Planning works for any model that `frugl new` takes. Training needs more:
-the weights in one `model.safetensors` and a tokenizer frugl reads, a
-byte-level BPE `tokenizer.json`. TinyLlama uses a SentencePiece tokenizer,
+the weights, in one `model.safetensors` or in several files with an index,
+and a tokenizer frugl reads, a byte-level BPE `tokenizer.json`. TinyLlama uses a SentencePiece tokenizer,
 so frugl can plan its fine-tune but cannot run it yet.
 
 For Qwen2.5-0.5B, `frugl new` writes the same model as
@@ -767,7 +767,15 @@ are plans, not runs:
 | Llama 3.2 3B | 39.69 GiB | 37.61 GiB | 19.75 GiB |
 | Llama 3.1 8B | 95.78 GiB | 91.96 GiB | 47.30 GiB |
 
-Their weights come in several files, which frugl does not read yet.
+Their weights come in several safetensors files, with an index,
+`model.safetensors.index.json`, that names the file of each tensor. frugl
+reads them through the index. Download `config.json` and the index to one
+directory before `frugl new`, and the program it writes reads its weights
+from the index. For Qwen2.5-3B, Qwen2.5-7B, Llama 3.2 3B and Llama 3.1 8B,
+the tensor names of that program match the index exactly. Loading split
+weights was checked on SmolLM2-135M split into two files: the params, the
+losses and a greedy sample were the same as from its one file. No model
+this large has been loaded yet, since its params in f32 take 12 GB or more.
 
 ## Against PyTorch
 

@@ -193,6 +193,8 @@ own name. Every shape must match and the file must hold no tensor that no
 param names. `frugl export` writes the params back under the same names.
 The names say nothing about layout: a linear weight must be stored as
 `[out, in]`, as `torch.nn.Linear` stores it.
+Weights split across several safetensors files read the same way from
+their index, as in `model Qwen2 from "model.safetensors.index.json"`.
 [smollm2.frugl](../examples/smollm2/smollm2.frugl) loads a Hugging Face
 Llama model this way.
 

@@ -130,6 +130,7 @@ fn generated_program_matches_transformers() {
         batch: b,
         context: t,
         file: "model.frugl".into(),
+        sharded: false,
     };
     matches_transformers("model.frugl", &hf_program(&config, &o).unwrap());
 }

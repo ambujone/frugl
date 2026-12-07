@@ -53,8 +53,13 @@
 //! the param's first axis. A param without a name reads the tensor
 //! with its own name. [`Trainer::write_safetensors`] writes the same
 //! names.
+//!
+//! The file can also be a safetensors index, such as a Hugging Face
+//! model's `model.safetensors.index.json`, for weights split across
+//! several safetensors files. The params are read from those files as
+//! from one.
 
-use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
+use crate::safetensors::{self, Out, SafeTensors, Values, is_index, is_safetensors};
 use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
 use frugl_interp::{Env, Float, Tensor, persistents, round_to};
@@ -166,6 +171,13 @@ impl Checkpoint {
             return Err("this safetensors file has params but no optimizer state: \
                         start a run from it with `model M from \"FILE\"`"
                 .into());
+        }
+        if is_index(bytes) {
+            return Err(
+                "this safetensors index names params but no optimizer state: \
+                        start a run from it with `model M from \"FILE\"`"
+                    .into(),
+            );
         }
         const END: &[u8] = b"\nend\n";
         let head = bytes
@@ -497,8 +509,8 @@ impl Trainer {
     }
 
     /// Reads the params that a `model ... from "file"` clause names: a
-    /// frugl checkpoint, an llm.c GPT-2 model file or a safetensors file.
-    /// The params of an llm.c file or a Hugging Face GPT-2 file take the
+    /// frugl checkpoint, an llm.c GPT-2 model file, a safetensors file or a
+    /// safetensors index. The params of an llm.c file or a Hugging Face GPT-2 file take the
     /// names of the program's params.
     pub fn load_from(&self, path: &Path) -> Result<Vec<Saved>, String> {
         let at = |e: String| format!("{}: {e}", path.display());
@@ -517,6 +529,10 @@ impl Trainer {
         if is_safetensors(&head) {
             let len = file.metadata().map_err(|e| at(io_message(&e)))?.len();
             let mut st = SafeTensors::new(file, len).map_err(at)?;
+            return self.read_safetensors(&mut st).map_err(at);
+        }
+        if is_index(&head) {
+            let mut st = SafeTensors::open_index(path).map_err(at)?;
             return self.read_safetensors(&mut st).map_err(at);
         }
         if head.starts_with(&C_MAGIC[..4]) {

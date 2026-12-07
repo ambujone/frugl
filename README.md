@@ -217,7 +217,9 @@ checkpoints and the data formats.
 - Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
   SmolLM2-135M, Qwen2.5-0.5B and Llama 3.2 1B) and next-token data only.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
-  come, do not load yet.
+  come, load through their `model.safetensors.index.json`. That was
+  checked on SmolLM2-135M split into two files. No model larger than
+  Llama 3.2 1B has been loaded yet.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2,

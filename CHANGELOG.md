@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Docs: the web page no longer says Qwen2.5-3B and 7B can be trained, since their weights come in several files. The README names the glibc the Linux binary needs.
+- Weights split across several safetensors files load through their index: `model M from "model.safetensors.index.json"`, or `--load` with the index. `frugl new` names the index when it is next to the config.json and `model.safetensors` is not. Loading SmolLM2-135M split into two files gives the same params as its one file, bit for bit.
 
 ## 0.3.0 (2026-12-07)
 

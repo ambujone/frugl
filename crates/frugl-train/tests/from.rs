@@ -495,3 +495,93 @@ fn params_load_from_the_tensors_they_name() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn split_weights_load_from_their_index() {
+    let dir = temp_dir("index");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let m = frugl_front::compile(NAMED)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "named.frugl", NAMED)));
+    let t = Trainer::new(&m, &dir, None).unwrap();
+    let want = params(&t, 5);
+    let [emb, w, out] = &want[..] else {
+        panic!("three params")
+    };
+    let file = vec![
+        ("tok.weight".to_string(), vec![30, 4], emb.data.clone()),
+        ("layers.1.w".into(), vec![4, 4], w.data[16..].to_vec()),
+        ("layers.0.w".into(), vec![4, 4], w.data[..16].to_vec()),
+        ("out".into(), vec![30, 4], out.data.clone()),
+    ];
+    let one = dir.join("model.safetensors");
+    write_hf(&one, &file);
+    write_hf(&dir.join("model-1.safetensors"), &file[..2]);
+    write_hf(&dir.join("model-2.safetensors"), &file[2..]);
+    let index = dir.join("model.safetensors.index.json");
+    let write_index = |map: &str| {
+        let text = format!(
+            "{{\n  \"metadata\": {{\"total_size\": 1088}},\n  \"weight_map\": {{{map}}}\n}}\n"
+        );
+        std::fs::write(&index, text).unwrap();
+    };
+    let map = r#""layers.0.w": "model-2.safetensors", "layers.1.w": "model-1.safetensors",
+                 "out": "model-2.safetensors", "tok.weight": "model-1.safetensors""#;
+    write_index(map);
+    let bits = |p: &[Saved]| -> Vec<Vec<u32>> {
+        p.iter()
+            .map(|s| s.data.iter().map(|v| v.to_bits()).collect())
+            .collect()
+    };
+    let split = t.load_from(&index).unwrap();
+    assert_eq!(split, t.load_from(&one).unwrap());
+    assert_eq!(bits(&split), bits(&want));
+
+    let mut st = SafeTensors::open_index(&index).unwrap();
+    let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["layers.0.w", "layers.1.w", "out", "tok.weight"]);
+    assert_eq!(st.metadata, [("format".into(), "pt".into())]);
+    let x = st.get("layers.1.w").unwrap().clone();
+    assert_eq!(st.read(&x).unwrap(), w.data[16..]);
+    let e = Checkpoint::read(&index).unwrap_err();
+    assert!(
+        e.contains("safetensors index names params but no optimizer state"),
+        "{e}"
+    );
+
+    let bad = |map: &str, err: &str| {
+        write_index(map);
+        let e = t.load_from(&index).unwrap_err();
+        assert!(e.ends_with(err), "{e}");
+    };
+    bad(
+        &map.replace("\"out\": \"model-2", "\"out\": \"model-3"),
+        "model-3.safetensors: No such file or directory",
+    );
+    bad(
+        &map.replace("\"out\": \"model-2", "\"out\": \"model-1"),
+        "model-1.safetensors has no `out`, which the index puts there",
+    );
+    bad(
+        &map.replace(r#""out": "model-2.safetensors","#, ""),
+        "model-2.safetensors holds `out`, which the index does not list",
+    );
+    bad(
+        &map.replace(r#""model-1.safetensors""#, "1"),
+        "bad safetensors index: the file of `layers.1.w` is not a string",
+    );
+    for (text, err) in [
+        (
+            "{\"weight_map\": ",
+            "bad safetensors index: bad JSON at byte 15",
+        ),
+        (
+            "{\"metadata\": {}}",
+            "bad safetensors index: no `weight_map` object",
+        ),
+    ] {
+        std::fs::write(&index, text).unwrap();
+        let e = t.load_from(&index).unwrap_err();
+        assert!(e.contains(err), "{e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
