@@ -208,8 +208,11 @@ GLOUCESTER:
 Data files ending in `.bin` hold tokens in the format of llm.c's
 `dev/data` scripts: a header of 256 little-endian int32 values (the magic
 number 20240520, the version 1 and the number of tokens), then the tokens as
-uint16. Every token must be below the `classes` of the loss. frugl maps
-the file from disk instead of reading it into memory. It was checked on the
+uint16. For a vocabulary of more than 65,536 tokens, such as Qwen2.5's, the
+header holds the magic number 20240801 and the version 7 and the tokens are
+uint32, as llm.c writes them for Llama 3. Every token must be below the
+`classes` of the loss. frugl maps the file from disk instead of reading it
+into memory. It was checked on the
 tinyshakespeare files that llm.c's `dev/data/tinyshakespeare.py` writes:
 a small GPT trains on them in both backends.
 
@@ -241,7 +244,8 @@ BPE model, which lists its merges. The section on
 There is no SentencePiece or other tokenizer.
 
 `frugl encode` writes a token file from a text with either tokenizer: the
-end-of-text token, then the tokens of the text.
+end-of-text token, then the tokens of the text. It writes uint16 tokens for
+a vocabulary of at most 65,536 tokens and uint32 tokens for a larger one.
 
 ```
 ./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
@@ -386,12 +390,12 @@ Each param of the program names its tensor in `model.safetensors`, as in
 holds bf16 values, which frugl reads as f32.
 
 The tokenizer is the model's `tokenizer.json`. frugl reads a
-`tokenizer.json` with a byte-level BPE model: no normalizer, the
-`ByteLevel` pre-tokenizer of GPT-2, alone or after `Digits`, and a
-vocabulary of at most 65,536 tokens. That covers GPT-2's file and
-SmolLM2's. With the `tokenizer.json` of openai-community/gpt2, frugl gave
+`tokenizer.json` with a byte-level BPE model. Its normalizer must be none
+or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
+`Digits`, or Qwen2's `Split`. That covers the files of GPT-2, SmolLM2
+and Qwen2.5. With the `tokenizer.json` of openai-community/gpt2, frugl gave
 the same 338,025 tokens for tiny Shakespeare as tokenizers. It does not
-cover SentencePiece models or Llama 3, whose vocabulary is larger. The text of an added token in a prompt, such as
+cover SentencePiece models or Llama 3's pattern. The text of an added token in a prompt, such as
 `<|endoftext|>`, becomes that token. Sampling starts after
 `<|endoftext|>`, as for GPT-2.
 
@@ -559,10 +563,104 @@ FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generat
 
 Planning works for any model that `frugl new` takes. Training needs more:
 the weights in one `model.safetensors` and a tokenizer frugl reads, a
-byte-level BPE `tokenizer.json` with at most 65,536 tokens. Qwen2.5 has
-151,936 tokens and TinyLlama uses a SentencePiece tokenizer, so frugl can
-plan their fine-tunes but cannot run them yet. The program's header says
-so when the vocabulary is too large.
+byte-level BPE `tokenizer.json`. TinyLlama uses a SentencePiece tokenizer,
+so frugl can plan its fine-tune but cannot run it yet.
+
+For Qwen2.5-0.5B, `frugl new` writes the same model as
+[`examples/qwen2.5/qwen2.5.frugl`](#qwen25-05b-from-hugging-face). Its loss
+covers all 151,936 rows of the embedding, as transformers' loss does. The
+example leaves out the 271 padding rows past the tokenizer's 151,665
+tokens with `classes = V`, as the GPT-2 examples do.
+
+## Qwen2.5-0.5B from Hugging Face
+
+`examples/qwen2.5/qwen2.5.frugl` is
+[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B), with 494,032,768
+params: 24 layers, 896 channels, 14 query heads over 2 key/value heads,
+biases on the query, key and value projections, RoPE with base 1000000 and
+an LM head tied to the embedding. Its tokenizer has 151,665 tokens, so its
+token files hold uint32 tokens. The embedding has 151,936 rows. The forward
+model gives the logits of all of them, as transformers does. The loss
+leaves out the padding rows with `classes = V`. Download the weights (988
+MB) and the tokenizer, then continue a prompt:
+
+```
+curl -L -o examples/qwen2.5/model.safetensors https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/model.safetensors
+curl -L -o examples/qwen2.5/tokenizer.json https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/tokenizer.json
+./target/release/frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
+```
+
+The 40 tokens are the ones transformers picks.
+
+Qwen2's `tokenizer.json` puts text in Unicode normalization form C (NFC)
+and splits words by its own pattern: every digit is a word, a word of
+letters may start with any one character that is no letter, number or
+line break, and line breaks join the characters before them. frugl uses
+the NFC tables of Unicode 9.0, the version tokenizers normalizes by.
+
+### Checked against transformers
+
+`crates/frugl-train/tests/qwen2.rs` compares frugl with transformers 5.26,
+tokenizers 0.23.3 and PyTorch 2.15 in float32. On a batch of 4x128 tokens
+of tiny Shakespeare the logits differ by at most 2.8e-4, with logits up to
+25.3. At temperature 0, frugl wrote the same 40 tokens as transformers
+after 4 prompts: "The capital of France is", "def fibonacci(n):", "Once
+upon a time, there was a little dragon who" and a Chinese prompt whose
+continuation has tokens above 65,535.
+
+The tokenizer was checked on 1,311,558 strings: every line and word of
+tiny Shakespeare, every token of the vocabulary alone and after a space,
+random token sequences, every Unicode character below U+30000 in five
+contexts and Hangul letters that compose into syllables. frugl gave the
+tokens of tokenizers for all of them. NFC changes 200,553 of them.
+
+To rerun the check, put the model's `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The check
+takes about a minute and 5.5 GB of memory:
+
+```
+curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python examples/qwen2.5/reference.py DIR DIR/input.txt DIR
+FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignored --nocapture
+```
+
+### Fine-tuning
+
+In float32 with AdamW the step plans 8.08 GiB. The train block allows int8
+optimizer state, so with a budget of 4.5 GiB it fits on a 16 GB Mac:
+
+```
+examples/shakespeare/fetch.sh
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/val.bin
+./target/release/frugl train examples/qwen2.5/qwen2.5.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer examples/qwen2.5/tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
+```
+
+```
+budget 4.50 GiB: planned 4.47 GiB
+recomputed in the backward pass: cheap ops in layers 1-23 and outside the layers, every op in layer 0
+  1964 values, 11.78 GFLOP more per step (+0.76%), 8.08 GiB planned without recomputation
+optimizer state stored in int8: 580 states, with a scale per block of up to 256 values
+  2.75 GiB less than in f32, 68.18 GFLOP more per step to read and store it (+4.41%)
+```
+
+The loss on 10 held-out batches is 4.143 with the downloaded weights and
+3.785 after 50 steps. The first is the loss of a run with `lr = 0.0` and
+`eval every 1`. After the 50 steps the model continued "ROMEO:" like this at
+temperature 0.8:
+
+```
+ROMEO: But what shall I do?
+
+Coriolanus:
+This is the way: I'll stay here till the time
+The cover of night shall be sprung on me.
+```
+
+The gradients were checked with the program that `frugl new` writes, as
+[Other Llama-family models](#other-llama-family-models) says. Not checked
+yet: other Qwen2.5 sizes and a context longer than the 128 tokens the
+program sets with `T`.
 
 ## Against PyTorch
 
