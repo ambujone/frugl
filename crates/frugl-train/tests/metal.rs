@@ -12,7 +12,7 @@ use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
-use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
+use frugl_train::{COptions, Checkpoint, Log, Run, RunOptions, Sampling, Trainer};
 use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -164,6 +164,43 @@ fn resuming_continues_the_run_exactly() {
     assert_eq!(rest.0[..], whole.0[30..]);
     assert_eq!(rest.1.env.params, whole.1.env.params);
     assert_eq!(rest.1.env.states, whole.1.env.states);
+}
+
+/// A run on the GPU saves its checkpoint and then samples where its params
+/// are, as `frugl train` does. The checkpoint holds the trained values and
+/// sampling from it gives the same text.
+#[test]
+fn runs_save_then_sample() {
+    if !can_run() {
+        return;
+    }
+    let t = small();
+    let opts = COptions {
+        portable_gemm: false,
+        ..COptions::default()
+    };
+    let c = t.build_metal(&opts).unwrap();
+    let o = RunOptions::new(10, 0);
+    let s = Sampling {
+        prompt: "mary ".into(),
+        tokens: 20,
+        temperature: 0.0,
+        seed: 0,
+    };
+    let path = std::env::temp_dir().join(format!("frugl-metal-{}.ck", std::process::id()));
+    let mut run = t.train_c(&c, o.clone(), |_| {}).unwrap();
+    run.save(&path, 10).unwrap();
+    let text = run.sample(&s).unwrap();
+    drop(run);
+    let ck = Checkpoint::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(ck.step, 10);
+    let env = t.restore::<f32>(ck).unwrap();
+    let want = metal(&t, &o).1.env;
+    assert_eq!(env.params, want.params);
+    assert_eq!(env.states, want.states);
+    assert_eq!(text.chars().count(), 20);
+    assert_eq!(t.sample_c(&c, &env, &s).unwrap(), text);
 }
 
 /// The smallest budget any plan of `t` fits on `target`.
