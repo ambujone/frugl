@@ -4,10 +4,11 @@
 //! The program is that of `examples/smollm2/smollm2.frugl` with the sizes
 //! of the config. It covers the Llama family as transformers computes it:
 //! `LlamaForCausalLM`, `MistralForCausalLM` and `Qwen2ForCausalLM`, which
-//! adds biases to the query, key and value projections. A config that asks
-//! for anything else, such as scaled RoPE or a sliding window shorter than
-//! the context, is refused with the field that asks for it, so that a
-//! program never computes a different model than transformers does.
+//! adds biases to the query, key and value projections. RoPE may be scaled
+//! as Llama 3 scales it. A config that asks for anything else, such as
+//! another RoPE scaling or a sliding window shorter than the context, is
+//! refused with the field that asks for it, so that a program never
+//! computes a different model than transformers does.
 
 use crate::json::Json;
 
@@ -61,8 +62,22 @@ struct Config {
     kv_heads: u64,
     mlp: u64,
     theta: f64,
+    /// RoPE scaling with `rope_type` llama3, if the config asks for it.
+    llama3: Option<Llama3Rope>,
     eps: f64,
     tied: bool,
+}
+
+/// The fields of a `rope_type` llama3 RoPE scaling. transformers'
+/// `_compute_llama3_parameters` divides the frequency of a pair by
+/// `factor` where its wavelength is above `old / low`, keeps it where the
+/// wavelength is below `old / high` and blends the two between them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Llama3Rope {
+    factor: f64,
+    low: f64,
+    high: f64,
+    old: f64,
 }
 
 /// The program for the model of `config`, the bytes of a `config.json`.
@@ -166,17 +181,20 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
     if act != Some("silu") {
         return Err(refused("hidden_act", "is not silu"));
     }
-    // RoPE: plain RoPE over the whole head with base rope_theta. Newer
-    // configs give the base and the kind in `rope_parameters`.
+    // RoPE over the whole head with base rope_theta, plain or scaled as
+    // Llama 3 scales it. Newer configs give the base and the kind in
+    // `rope_parameters`.
     let mut theta = number(&j, "rope_theta")?;
-    let rope_kind = |field: &str, v: &Json| -> Result<(), String> {
+    let rope_kind = |field: &str, v: &Json| -> Result<Option<Llama3Rope>, String> {
         let kind = v.get("rope_type").or_else(|| v.get("type"));
         match kind.map(Json::as_str) {
-            None | Some(Some("default")) => Ok(()),
+            None | Some(Some("default")) => Ok(None),
+            Some(Some("llama3")) => llama3_rope(field, v).map(Some),
             Some(Some(k)) => Err(refused(&format!("{field}.rope_type"), &format!("is {k}"))),
             Some(None) => Err(refused(&format!("{field}.rope_type"), "is not a name")),
         }
     };
+    let mut llama3 = None;
     if let Some(p) = j.get("rope_parameters") {
         let Json::Obj(members) = p else {
             return Err(refused("rope_parameters", "is not an object"));
@@ -187,14 +205,20 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
                 "gives RoPE for some layers",
             ));
         }
-        rope_kind("rope_parameters", p)?;
+        llama3 = rope_kind("rope_parameters", p)?;
         theta = number(p, "rope_theta")?.or(theta);
         if number(p, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
             return Err(refused("rope_parameters.partial_rotary_factor", "is not 1"));
         }
     }
-    if let Some(s) = j.get("rope_scaling") {
-        rope_kind("rope_scaling", s)?;
+    // transformers takes `rope_scaling` over `rope_parameters` unless it
+    // is null. Both must then give the same scaling.
+    if let Some(s) = j.get("rope_scaling").filter(|s| **s != Json::Null) {
+        let scaling = rope_kind("rope_scaling", s)?;
+        if j.get("rope_parameters").is_some() && scaling != llama3 {
+            return Err(refused("rope_scaling", "differs from `rope_parameters`"));
+        }
+        llama3 = scaling;
     }
     if number(&j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
         return Err(refused("partial_rotary_factor", "is not 1"));
@@ -256,9 +280,44 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         kv_heads,
         mlp,
         theta,
+        llama3,
         eps,
         tied: flag("tie_word_embeddings")?,
     })
+}
+
+/// The fields of the `rope_type` llama3 scaling in `v`, the object of the
+/// config's `field`.
+fn llama3_rope(field: &str, v: &Json) -> Result<Llama3Rope, String> {
+    let get = |name: &str| -> Result<f64, String> {
+        let at = format!("{field}.{name}");
+        match v.get(name) {
+            None => Err(refused(
+                &format!("{field}.rope_type"),
+                &format!("is llama3 without `{name}`"),
+            )),
+            Some(x) => x
+                .as_f64()
+                .filter(|x| x.is_finite() && *x > 0.0)
+                .ok_or_else(|| refused(&at, "is not a number above 0")),
+        }
+    };
+    let r = Llama3Rope {
+        factor: get("factor")?,
+        low: get("low_freq_factor")?,
+        high: get("high_freq_factor")?,
+        old: get("original_max_position_embeddings")?,
+    };
+    if r.factor < 1.0 {
+        return Err(refused(&format!("{field}.factor"), "is below 1"));
+    }
+    if r.high <= r.low {
+        return Err(refused(
+            &format!("{field}.high_freq_factor"),
+            "is not above `low_freq_factor`",
+        ));
+    }
+    Ok(r)
 }
 
 /// The error for a config whose `field` asks for what the program cannot
@@ -332,15 +391,21 @@ fn program(c: &Config, o: &NewOptions) -> String {
     } else {
         "a separate LM head"
     };
+    let rope = match c.llama3 {
+        None => format!("RoPE with base {}", c.theta),
+        Some(r) => format!(
+            "RoPE with base {} scaled as Llama 3 scales it (factor {})",
+            c.theta, r.factor
+        ),
+    };
     let file = &o.file;
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
-         {} layers, {} channels, {heads}, RMSNorm, SwiGLU, RoPE with base {}, \
+         {} layers, {} channels, {heads}, RMSNorm, SwiGLU, {rope}, \
          {biases} and {lm_head}. {} params.",
         c.arch.hf_name(),
         c.layers,
         c.hidden,
-        c.theta,
         grouped(c.params()),
     ));
     s += "//\n";
@@ -373,10 +438,18 @@ fn program(c: &Config, o: &NewOptions) -> String {
          const C = {};  const L = {};  const NH = {};  const HS = C / NH;  const R = HS / 2;\n\
          const NKV = {};  const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels\n\
          const H = {};\n\
-         const THETA = {:?};   // rope_theta\n\
-         const B = {};  const T = {};\n\n",
-        c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta, o.batch, o.context
+         const THETA = {:?};   // rope_theta\n",
+        c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta
     );
+    if let Some(r) = c.llama3 {
+        s += &format!(
+            "const FACTOR = {:?};  const LOW = {:?};  const HIGH = {:?};   \
+             // rope_scaling: factor, low_freq_factor, high_freq_factor\n\
+             const OLD = {:?};   // rope_scaling: original_max_position_embeddings\n",
+            r.factor, r.low, r.high, r.old
+        );
+    }
+    s += &format!("const B = {};  const T = {};\n\n", o.batch, o.context);
 
     // The program starts from the model's weights, so the initializers
     // matter only without them. They are those of smollm2.frugl.
@@ -474,9 +547,35 @@ fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
 fn silu[..S](x: f32[..S]) -> f32[..S] {
   return x * (0.5 + 0.5 * tanh(0.5 * x));       // x * sigmoid(x), without exp overflow
 }
+"#;
+    let freq = match c.llama3 {
+        None => {
+            s += r#"
+// RoPE as in Hugging Face's Llama: the pair (x[i], x[i+R]) of a head turns
+// by the angle pos * THETA^(-i/R)."#;
+            "exp(arange(R) * (-log(THETA) / R))"
+        }
+        Some(_) => {
+            s += r#"
+// The frequency of each pair of channels with Llama 3's RoPE scaling, as
+// transformers' `_compute_llama3_parameters` computes it. A pair whose
+// wavelength is above OLD / LOW turns FACTOR times slower. One whose
+// wavelength is below OLD / HIGH keeps its frequency. Between them the two
+// frequencies are blended.
+fn rope_freq() -> f32[R] {
+  let f = exp(arange(R) * (-log(THETA) / R));                 // THETA^(-i/R)
+  let wavelen = 2.0 * pi / f;
+  let smooth = (OLD / wavelen - LOW) / (HIGH - LOW);
+  let mid = (1.0 - smooth) * f / FACTOR + smooth * f;
+  return where(wavelen > OLD / LOW, f / FACTOR, where(wavelen < OLD / HIGH, f, mid));
+}
 
 // RoPE as in Hugging Face's Llama: the pair (x[i], x[i+R]) of a head turns
-// by the angle pos * THETA^(-i/R). rope_lo and rope_hi are the rotated
+// by the angle pos * rope_freq()[i]."#;
+            "rope_freq()"
+        }
+    };
+    s += r#" rope_lo and rope_hi are the rotated
 // first and second halves. They are never joined: q . k is the sum of the
 // dot products of the halves. M is the group axis: G for the queries and 1
 // for the keys.
@@ -517,7 +616,7 @@ fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R],
     s += &format!(
         "
 fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
-  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]
+  let angle = arange(T).reshape(T, 1) * {freq};   // [T, R]
   let ct = cos(angle);
   let st = sin(angle);
   var x = m.wte[idx];
@@ -705,18 +804,150 @@ mod tests {
         );
     }
 
+    /// The RoPE scaling of Llama 3.2 1B's config.json.
+    const LLAMA3: &str = r#"{"factor": 32.0, "high_freq_factor": 4.0, "low_freq_factor": 1.0,
+        "original_max_position_embeddings": 8192, "rope_type": "llama3"}"#;
+
+    /// A config with Llama 3.2 1B's heads and RoPE at toy size: one layer
+    /// with two heads of 64 channels.
+    fn llama3_toy(rope: &str) -> String {
+        edited(&format!(r#""rope_scaling": {rope}"#))
+            .replace(r#""hidden_size": 576"#, r#""hidden_size": 128"#)
+            .replace(r#""num_attention_heads": 9"#, r#""num_attention_heads": 2"#)
+            .replace(r#""num_key_value_heads": 3"#, r#""num_key_value_heads": 1"#)
+            .replace(r#""num_hidden_layers": 30"#, r#""num_hidden_layers": 1"#)
+            .replace(r#""intermediate_size": 1536"#, r#""intermediate_size": 64"#)
+            .replace(r#""vocab_size": 49152"#, r#""vocab_size": 32"#)
+            .replace(r#""rope_theta": 100000"#, r#""rope_theta": 500000.0"#)
+    }
+
+    /// The frequencies that the program's `rope_freq` computes.
+    fn rope_freqs(src: &str) -> Vec<f64> {
+        let o = NewOptions {
+            batch: 1,
+            context: 4,
+            file: "model.frugl".into(),
+        };
+        let m = compile(&hf_program(src.as_bytes(), &o).unwrap());
+        let g = &m.graph;
+        let mut env = frugl_interp::Env::<f32>::new(g, 0);
+        for (i, input) in g.inputs.iter().enumerate() {
+            let zeros = vec![0.0; input.ty.elems()];
+            env.inputs[i] = Some(frugl_interp::Tensor::new(input.ty.shape.clone(), zeros));
+        }
+        let vals = frugl_interp::eval_nodes(g, &env).unwrap();
+        let last = g
+            .nodes
+            .iter()
+            .rposition(|n| n.origin.scope.ends_with("rope_freq"));
+        vals[last.expect("no node of rope_freq")].to_f64()
+    }
+
+    #[test]
+    fn llama3_rope_scaling_matches_transformers() {
+        let src = hf_program(llama3_toy(LLAMA3).as_bytes(), &opts()).unwrap();
+        assert!(src.contains("as Llama 3 scales it (factor 32)"), "{src}");
+        assert!(src.contains("const FACTOR = 32.0;  const LOW = 1.0;  const HIGH = 4.0;"));
+        assert!(src.contains("const OLD = 8192.0;"));
+        let f = rope_freqs(&llama3_toy(LLAMA3));
+        assert_eq!(f.len(), 32);
+        // transformers 5.26 for Llama 3.2 1B: pairs 0 to 14 keep their
+        // frequency, 15 to 17 are blended and 18 on are 32 times slower.
+        for (i, want) in [
+            (0, 1.0),
+            (1, 0.663601279258728),
+            (14, 0.0032114461064338684),
+            (15, 0.0012905480107292533),
+            (16, 0.000429556705057621),
+            (17, 9.708286233944818e-05),
+            (18, 1.9461638657958247e-05),
+            (31, 9.418306490260875e-08),
+        ] {
+            assert!(
+                (f[i] - want).abs() <= 2e-6 * want,
+                "pair {i}: {} {want}",
+                f[i]
+            );
+        }
+        // Newer configs give the scaling in rope_parameters, which
+        // rope_scaling may repeat.
+        let both = llama3_toy(LLAMA3).replacen(
+            '{',
+            &format!(
+                r#"{{"rope_parameters": {},"#,
+                LLAMA3.replace('}', r#", "rope_theta": 500000.0}"#)
+            ),
+            1,
+        );
+        assert_eq!(rope_freqs(&both), f);
+        // Llama 3.1 8B scales by 8 and its heads have 128 channels.
+        let src = llama3_toy(&LLAMA3.replace("32.0", "8.0"))
+            .replace(r#""hidden_size": 128"#, r#""hidden_size": 256"#);
+        let f = rope_freqs(&src);
+        for (i, want) in [
+            (28, 0.0032114461064338684),
+            (29, 0.0021665706299245358),
+            (34, 0.0001785077911335975),
+            (35, 9.556212171446532e-05),
+            (63, 3.068925877869333e-07),
+        ] {
+            assert!(
+                (f[i] - want).abs() <= 2e-6 * want,
+                "pair {i}: {} {want}",
+                f[i]
+            );
+        }
+    }
+
     #[test]
     fn refusals_name_the_field() {
-        let rope3 = r#""rope_scaling": {"factor": 32.0, "rope_type": "llama3"}"#;
         for (edit, field) in [
-            (rope3, "`rope_scaling.rope_type` is llama3"),
             (
                 r#""rope_scaling": {"type": "linear", "factor": 2.0}"#,
                 "`rope_scaling.rope_type` is linear",
             ),
             (
+                r#""rope_scaling": {"rope_type": "dynamic", "factor": 2.0}"#,
+                "`rope_scaling.rope_type` is dynamic",
+            ),
+            (
                 r#""rope_parameters": {"rope_type": "yarn"}"#,
                 "`rope_parameters.rope_type` is yarn",
+            ),
+            (
+                r#""rope_scaling": {"rope_type": "longrope"}"#,
+                "`rope_scaling.rope_type` is longrope",
+            ),
+            (
+                r#""rope_scaling": {"factor": 32.0, "rope_type": "llama3"}"#,
+                "`rope_scaling.rope_type` is llama3 without `low_freq_factor`",
+            ),
+            (
+                &format!(r#""rope_scaling": {}"#, LLAMA3.replace("4.0", "1.0")),
+                "`rope_scaling.high_freq_factor` is not above `low_freq_factor`",
+            ),
+            (
+                &format!(r#""rope_scaling": {}"#, LLAMA3.replace("32.0", "0.5")),
+                "`rope_scaling.factor` is below 1",
+            ),
+            (
+                &format!(r#""rope_scaling": {}"#, LLAMA3.replace("8192", "-1")),
+                "`rope_scaling.original_max_position_embeddings` is not a number above 0",
+            ),
+            (
+                &format!(
+                    r#""rope_scaling": {}, "rope_parameters": {}"#,
+                    LLAMA3,
+                    LLAMA3.replace("32.0", "8.0")
+                ),
+                "`rope_scaling` differs from `rope_parameters`",
+            ),
+            (
+                &format!(
+                    r#""rope_scaling": {{"rope_type": "default"}}, "rope_parameters": {}"#,
+                    LLAMA3
+                ),
+                "`rope_scaling` differs from `rope_parameters`",
             ),
             (
                 r#""architectures": ["MixtralForCausalLM"]"#,
