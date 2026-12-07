@@ -8,7 +8,9 @@ pub struct Sampling {
     /// The text to continue. A model trained on token files starts after
     /// the end-of-text token, as llm.c does, so its prompt can be empty.
     pub prompt: String,
-    /// How many tokens to generate: characters for text data.
+    /// How many tokens to generate: characters for text data. With a
+    /// tokenizer, sampling stops early at the end-of-text token, which
+    /// ends a document, and leaves it out.
     pub tokens: usize,
     /// Divides the logits before the softmax. 0 picks the most likely
     /// token every time.
@@ -55,7 +57,7 @@ impl Trainer {
         }
     }
 
-    /// Generates `s.tokens` tokens after `s.prompt`. `logits` runs the
+    /// Generates up to `s.tokens` tokens after `s.prompt`. `logits` runs the
     /// model and returns the logits that follow the tokens it was fed. The
     /// model sees at most the last `T` tokens, from position 0. With
     /// `cache`, the model keeps what it computed for the tokens of the
@@ -68,6 +70,10 @@ impl Trainer {
         mut logits: impl FnMut(Feed) -> Result<Vec<f64>, String>,
     ) -> Result<String, String> {
         let (mut tokens, n) = self.start(s)?;
+        let eot = match (&self.vocab, &self.tokenizer) {
+            (None, Some(tk)) => Some(tk.eot),
+            _ => None,
+        };
         let t = self.shape[1];
         let mut rng = Rng(s.seed);
         let start = tokens.len();
@@ -83,7 +89,11 @@ impl Trainer {
             // Once the context is longer than T, every token moves the
             // window and so the position of every token in it.
             seen = if len <= t { len } else { 0 };
-            tokens.push(pick(&row[..n], s.temperature, &mut rng) as u16);
+            let next = pick(&row[..n], s.temperature, &mut rng) as u16;
+            if Some(next) == eot {
+                break;
+            }
+            tokens.push(next);
         }
         let new = &tokens[start..];
         Ok(match (&self.vocab, &self.tokenizer) {

@@ -177,10 +177,11 @@ fn samples_token_models_with_a_tokenizer() {
     // Each token k is followed by k + 7 mod 30 and the end-of-text token
     // is 0, so a trained model continues with 7, 14, 21, 28, 5 and 12.
     assert_eq!(t.sample(&run.env, &s).unwrap(), "hov}fm");
-    // The prompt is tokens 2 and 9, which 16, 23, 0, 7, 14 and 21 follow.
+    // The prompt is tokens 2 and 9, which 16, 23 and then the end-of-text
+    // token 0 follow. A sample ends there, before the next document.
     s.prompt = "cj".into();
     t.check_sampling(&s).unwrap();
-    assert_eq!(t.sample(&run.env, &s).unwrap(), "qxahov");
+    assert_eq!(t.sample(&run.env, &s).unwrap(), "qx");
     // `a` is the end-of-text token, which no text encodes to.
     s.prompt = "ca".into();
     let e = t.check_sampling(&s).unwrap_err();
