@@ -1,0 +1,1660 @@
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget none
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+no budget
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 10.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 10.50 GiB: fits, 1.63 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 10.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 10.40 GiB: fits, 1.53 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 10.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 10.30 GiB: fits, 1.43 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 10.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 10.20 GiB: fits, 1.33 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 10.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 10.10 GiB: fits, 1.23 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 10GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 10.00 GiB: fits, 1.13 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.90 GiB: fits, 1.03 GiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.80 GiB: fits, 953.87 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.70 GiB: fits, 851.47 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.60 GiB: fits, 749.07 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.50 GiB: fits, 646.67 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.40 GiB: fits, 544.27 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.30 GiB: fits, 441.87 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.20 GiB: fits, 339.47 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.10 GiB: fits, 237.07 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 9.00 GiB: fits, 134.67 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1568 kernels, 1439 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.55 GiB  (20987406784 bytes)
+transient planned      7.48 GiB  (8028750144 bytes)
+peak live              7.48 GiB  (8028750144 bytes)  at k509 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.87 GiB  (9522460992 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k504..k509
+    786.00 MiB  n3659 f32[206045184]  bwd  live k509..k511
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k21..k1521
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k36..k1482
+     48.00 MiB  n2332 f32[12582912]  fwd/forward/l0/gelu  live k37..k1482
+      5.80 GiB  and 273 smaller buffers
+         300 B  alignment padding
+budget 8.90 GiB: fits, 32.27 MiB to spare
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1571 kernels, 1442 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.45 GiB  (20886776256 bytes)
+transient planned      7.20 GiB  (7726694720 bytes)
+peak live              7.20 GiB  (7726694720 bytes)  at k501 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.59 GiB  (9220405568 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k496..k501
+    786.00 MiB  n3659 f32[206045184]  bwd  live k501..k503
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1519
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1475
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1475
+      5.52 GiB  and 258 smaller buffers
+         300 B  alignment padding
+budget 8.80 GiB: fits, 217.94 MiB to spare
+recomputed in the backward pass: cheap ops in layer 0
+  69 values, 138.48 MFLOP more per step (+0.00%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1571 kernels, 1442 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.45 GiB  (20886776256 bytes)
+transient planned      7.20 GiB  (7726694720 bytes)
+peak live              7.20 GiB  (7726694720 bytes)  at k501 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.59 GiB  (9220405568 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k496..k501
+    786.00 MiB  n3659 f32[206045184]  bwd  live k501..k503
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1519
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1475
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1475
+      5.52 GiB  and 258 smaller buffers
+         300 B  alignment padding
+budget 8.70 GiB: fits, 115.54 MiB to spare
+recomputed in the backward pass: cheap ops in layer 0
+  69 values, 138.48 MFLOP more per step (+0.00%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1571 kernels, 1442 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.45 GiB  (20886776256 bytes)
+transient planned      7.20 GiB  (7726694720 bytes)
+peak live              7.20 GiB  (7726694720 bytes)  at k501 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.59 GiB  (9220405568 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k496..k501
+    786.00 MiB  n3659 f32[206045184]  bwd  live k501..k503
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1519
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1475
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1475
+      5.52 GiB  and 258 smaller buffers
+         300 B  alignment padding
+budget 8.60 GiB: fits, 13.14 MiB to spare
+recomputed in the backward pass: cheap ops in layer 0
+  69 values, 138.48 MFLOP more per step (+0.00%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1574 kernels, 1445 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.36 GiB  (20786145728 bytes)
+transient planned      6.91 GiB  (7424639296 bytes)
+peak live              6.91 GiB  (7424639296 bytes)  at k493 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.31 GiB  (8918350144 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k488..k493
+    786.00 MiB  n3659 f32[206045184]  bwd  live k493..k495
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1522
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1478
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1478
+      5.24 GiB  and 243 smaller buffers
+         300 B  alignment padding
+budget 8.50 GiB: fits, 198.80 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-1
+  138 values, 276.96 MFLOP more per step (+0.01%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1574 kernels, 1445 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.36 GiB  (20786145728 bytes)
+transient planned      6.91 GiB  (7424639296 bytes)
+peak live              6.91 GiB  (7424639296 bytes)  at k493 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.31 GiB  (8918350144 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k488..k493
+    786.00 MiB  n3659 f32[206045184]  bwd  live k493..k495
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1522
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1478
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1478
+      5.24 GiB  and 243 smaller buffers
+         300 B  alignment padding
+budget 8.40 GiB: fits, 96.40 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-1
+  138 values, 276.96 MFLOP more per step (+0.01%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1577 kernels, 1448 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.26 GiB  (20685515200 bytes)
+transient planned      6.63 GiB  (7122583872 bytes)
+peak live              6.63 GiB  (7122583872 bytes)  at k485 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.02 GiB  (8616294720 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k480..k485
+    786.00 MiB  n3659 f32[206045184]  bwd  live k485..k487
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1525
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1481
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1481
+      4.96 GiB  and 228 smaller buffers
+         300 B  alignment padding
+budget 8.30 GiB: fits, 282.06 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-2
+  207 values, 415.43 MFLOP more per step (+0.01%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1577 kernels, 1448 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.26 GiB  (20685515200 bytes)
+transient planned      6.63 GiB  (7122583872 bytes)
+peak live              6.63 GiB  (7122583872 bytes)  at k485 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.02 GiB  (8616294720 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k480..k485
+    786.00 MiB  n3659 f32[206045184]  bwd  live k485..k487
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1525
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1481
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1481
+      4.96 GiB  and 228 smaller buffers
+         300 B  alignment padding
+budget 8.20 GiB: fits, 179.66 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-2
+  207 values, 415.43 MFLOP more per step (+0.01%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1577 kernels, 1448 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.26 GiB  (20685515200 bytes)
+transient planned      6.63 GiB  (7122583872 bytes)
+peak live              6.63 GiB  (7122583872 bytes)  at k485 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          8.02 GiB  (8616294720 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k480..k485
+    786.00 MiB  n3659 f32[206045184]  bwd  live k485..k487
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1525
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1481
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1481
+      4.96 GiB  and 228 smaller buffers
+         300 B  alignment padding
+budget 8.10 GiB: fits, 77.26 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-2
+  207 values, 415.43 MFLOP more per step (+0.01%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1580 kernels, 1451 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.17 GiB  (20584884672 bytes)
+transient planned      6.35 GiB  (6820528448 bytes)
+peak live              6.35 GiB  (6820528448 bytes)  at k477 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.74 GiB  (8314239296 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k472..k477
+    786.00 MiB  n3659 f32[206045184]  bwd  live k477..k479
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1528
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1484
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1484
+      4.68 GiB  and 213 smaller buffers
+         300 B  alignment padding
+budget 8.00 GiB: fits, 262.92 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-3
+  276 values, 553.91 MFLOP more per step (+0.02%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1580 kernels, 1451 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.17 GiB  (20584884672 bytes)
+transient planned      6.35 GiB  (6820528448 bytes)
+peak live              6.35 GiB  (6820528448 bytes)  at k477 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.74 GiB  (8314239296 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k472..k477
+    786.00 MiB  n3659 f32[206045184]  bwd  live k477..k479
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1528
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1484
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1484
+      4.68 GiB  and 213 smaller buffers
+         300 B  alignment padding
+budget 7.90 GiB: fits, 160.52 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-3
+  276 values, 553.91 MFLOP more per step (+0.02%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1580 kernels, 1451 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.17 GiB  (20584884672 bytes)
+transient planned      6.35 GiB  (6820528448 bytes)
+peak live              6.35 GiB  (6820528448 bytes)  at k477 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.74 GiB  (8314239296 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k472..k477
+    786.00 MiB  n3659 f32[206045184]  bwd  live k477..k479
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1528
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1484
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1484
+      4.68 GiB  and 213 smaller buffers
+         300 B  alignment padding
+budget 7.80 GiB: fits, 58.12 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-3
+  276 values, 553.91 MFLOP more per step (+0.02%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1583 kernels, 1454 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.08 GiB  (20484254144 bytes)
+transient planned      6.07 GiB  (6518473024 bytes)
+peak live              6.07 GiB  (6518473024 bytes)  at k469 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.46 GiB  (8012183872 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k464..k469
+    786.00 MiB  n3659 f32[206045184]  bwd  live k469..k471
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1531
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1487
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1487
+      4.40 GiB  and 198 smaller buffers
+         300 B  alignment padding
+budget 7.70 GiB: fits, 243.79 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-4
+  345 values, 692.39 MFLOP more per step (+0.02%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1583 kernels, 1454 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.08 GiB  (20484254144 bytes)
+transient planned      6.07 GiB  (6518473024 bytes)
+peak live              6.07 GiB  (6518473024 bytes)  at k469 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.46 GiB  (8012183872 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k464..k469
+    786.00 MiB  n3659 f32[206045184]  bwd  live k469..k471
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1531
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1487
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1487
+      4.40 GiB  and 198 smaller buffers
+         300 B  alignment padding
+budget 7.60 GiB: fits, 141.39 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-4
+  345 values, 692.39 MFLOP more per step (+0.02%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1583 kernels, 1454 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.08 GiB  (20484254144 bytes)
+transient planned      6.07 GiB  (6518473024 bytes)
+peak live              6.07 GiB  (6518473024 bytes)  at k469 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.46 GiB  (8012183872 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k464..k469
+    786.00 MiB  n3659 f32[206045184]  bwd  live k469..k471
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1531
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1487
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1487
+      4.40 GiB  and 198 smaller buffers
+         300 B  alignment padding
+budget 7.50 GiB: fits, 38.99 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-4
+  345 values, 692.39 MFLOP more per step (+0.02%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1586 kernels, 1457 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.98 GiB  (20383623616 bytes)
+transient planned      5.79 GiB  (6216417600 bytes)
+peak live              5.79 GiB  (6216417600 bytes)  at k461 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.18 GiB  (7710128448 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k456..k461
+    786.00 MiB  n3659 f32[206045184]  bwd  live k461..k463
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1534
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1490
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1490
+      4.11 GiB  and 183 smaller buffers
+         300 B  alignment padding
+budget 7.40 GiB: fits, 224.65 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-5
+  414 values, 830.87 MFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1586 kernels, 1457 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.98 GiB  (20383623616 bytes)
+transient planned      5.79 GiB  (6216417600 bytes)
+peak live              5.79 GiB  (6216417600 bytes)  at k461 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.18 GiB  (7710128448 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k456..k461
+    786.00 MiB  n3659 f32[206045184]  bwd  live k461..k463
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1534
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1490
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1490
+      4.11 GiB  and 183 smaller buffers
+         300 B  alignment padding
+budget 7.30 GiB: fits, 122.25 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-5
+  414 values, 830.87 MFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1586 kernels, 1457 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.98 GiB  (20383623616 bytes)
+transient planned      5.79 GiB  (6216417600 bytes)
+peak live              5.79 GiB  (6216417600 bytes)  at k461 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          7.18 GiB  (7710128448 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k456..k461
+    786.00 MiB  n3659 f32[206045184]  bwd  live k461..k463
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1534
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1490
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1490
+      4.11 GiB  and 183 smaller buffers
+         300 B  alignment padding
+budget 7.20 GiB: fits, 19.85 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-5
+  414 values, 830.87 MFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1589 kernels, 1460 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.89 GiB  (20282993088 bytes)
+transient planned      5.51 GiB  (5914362176 bytes)
+peak live              5.51 GiB  (5914362176 bytes)  at k453 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.90 GiB  (7408073024 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k448..k453
+    786.00 MiB  n3659 f32[206045184]  bwd  live k453..k455
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1537
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1493
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1493
+      3.83 GiB  and 168 smaller buffers
+         300 B  alignment padding
+budget 7.10 GiB: fits, 205.51 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-6
+  483 values, 969.34 MFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1589 kernels, 1460 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.89 GiB  (20282993088 bytes)
+transient planned      5.51 GiB  (5914362176 bytes)
+peak live              5.51 GiB  (5914362176 bytes)  at k453 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.90 GiB  (7408073024 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k448..k453
+    786.00 MiB  n3659 f32[206045184]  bwd  live k453..k455
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1537
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1493
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1493
+      3.83 GiB  and 168 smaller buffers
+         300 B  alignment padding
+budget 7.00 GiB: fits, 103.11 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-6
+  483 values, 969.34 MFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1589 kernels, 1460 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.89 GiB  (20282993088 bytes)
+transient planned      5.51 GiB  (5914362176 bytes)
+peak live              5.51 GiB  (5914362176 bytes)  at k453 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.90 GiB  (7408073024 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k448..k453
+    786.00 MiB  n3659 f32[206045184]  bwd  live k453..k455
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1537
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1493
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1493
+      3.83 GiB  and 168 smaller buffers
+         300 B  alignment padding
+budget 6.90 GiB: fits, 728.09 KiB to spare
+recomputed in the backward pass: cheap ops in layers 0-6
+  483 values, 969.34 MFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1592 kernels, 1463 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.80 GiB  (20182362560 bytes)
+transient planned      5.23 GiB  (5612306752 bytes)
+peak live              5.23 GiB  (5612306752 bytes)  at k445 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.62 GiB  (7106017600 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k440..k445
+    786.00 MiB  n3659 f32[206045184]  bwd  live k445..k447
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1540
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1496
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1496
+      3.55 GiB  and 153 smaller buffers
+         300 B  alignment padding
+budget 6.80 GiB: fits, 186.37 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-7
+  552 values, 1.11 GFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1592 kernels, 1463 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.80 GiB  (20182362560 bytes)
+transient planned      5.23 GiB  (5612306752 bytes)
+peak live              5.23 GiB  (5612306752 bytes)  at k445 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.62 GiB  (7106017600 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k440..k445
+    786.00 MiB  n3659 f32[206045184]  bwd  live k445..k447
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1540
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1496
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1496
+      3.55 GiB  and 153 smaller buffers
+         300 B  alignment padding
+budget 6.70 GiB: fits, 83.97 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-7
+  552 values, 1.11 GFLOP more per step (+0.03%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1595 kernels, 1466 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.70 GiB  (20081732032 bytes)
+transient planned      4.95 GiB  (5310251328 bytes)
+peak live              4.95 GiB  (5310251328 bytes)  at k437 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.34 GiB  (6803962176 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k432..k437
+    786.00 MiB  n3659 f32[206045184]  bwd  live k437..k439
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1543
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1499
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1499
+      3.27 GiB  and 138 smaller buffers
+         300 B  alignment padding
+budget 6.60 GiB: fits, 269.64 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-8
+  621 values, 1.25 GFLOP more per step (+0.04%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1595 kernels, 1466 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.70 GiB  (20081732032 bytes)
+transient planned      4.95 GiB  (5310251328 bytes)
+peak live              4.95 GiB  (5310251328 bytes)  at k437 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.34 GiB  (6803962176 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k432..k437
+    786.00 MiB  n3659 f32[206045184]  bwd  live k437..k439
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1543
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1499
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1499
+      3.27 GiB  and 138 smaller buffers
+         300 B  alignment padding
+budget 6.50 GiB: fits, 167.24 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-8
+  621 values, 1.25 GFLOP more per step (+0.04%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1595 kernels, 1466 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.70 GiB  (20081732032 bytes)
+transient planned      4.95 GiB  (5310251328 bytes)
+peak live              4.95 GiB  (5310251328 bytes)  at k437 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.34 GiB  (6803962176 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k432..k437
+    786.00 MiB  n3659 f32[206045184]  bwd  live k437..k439
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1543
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1499
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1499
+      3.27 GiB  and 138 smaller buffers
+         300 B  alignment padding
+budget 6.40 GiB: fits, 64.84 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-8
+  621 values, 1.25 GFLOP more per step (+0.04%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1598 kernels, 1469 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.61 GiB  (19981101504 bytes)
+transient planned      4.66 GiB  (5008195904 bytes)
+peak live              4.66 GiB  (5008195904 bytes)  at k429 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.06 GiB  (6501906752 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k424..k429
+    786.00 MiB  n3659 f32[206045184]  bwd  live k429..k431
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1546
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1502
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1502
+      2.99 GiB  and 123 smaller buffers
+         300 B  alignment padding
+budget 6.30 GiB: fits, 250.50 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-9
+  690 values, 1.38 GFLOP more per step (+0.04%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1598 kernels, 1469 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.61 GiB  (19981101504 bytes)
+transient planned      4.66 GiB  (5008195904 bytes)
+peak live              4.66 GiB  (5008195904 bytes)  at k429 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.06 GiB  (6501906752 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k424..k429
+    786.00 MiB  n3659 f32[206045184]  bwd  live k429..k431
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1546
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1502
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1502
+      2.99 GiB  and 123 smaller buffers
+         300 B  alignment padding
+budget 6.20 GiB: fits, 148.10 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-9
+  690 values, 1.38 GFLOP more per step (+0.04%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1598 kernels, 1469 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.61 GiB  (19981101504 bytes)
+transient planned      4.66 GiB  (5008195904 bytes)
+peak live              4.66 GiB  (5008195904 bytes)  at k429 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          6.06 GiB  (6501906752 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k424..k429
+    786.00 MiB  n3659 f32[206045184]  bwd  live k429..k431
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1546
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1502
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1502
+      2.99 GiB  and 123 smaller buffers
+         300 B  alignment padding
+budget 6.10 GiB: fits, 45.70 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-9
+  690 values, 1.38 GFLOP more per step (+0.04%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1601 kernels, 1472 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.52 GiB  (19880470976 bytes)
+transient planned      4.38 GiB  (4706140480 bytes)
+peak live              4.38 GiB  (4706140480 bytes)  at k421 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.77 GiB  (6199851328 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k416..k421
+    786.00 MiB  n3659 f32[206045184]  bwd  live k421..k423
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1549
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1505
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1505
+      2.71 GiB  and 108 smaller buffers
+         300 B  alignment padding
+budget 6.00 GiB: fits, 231.36 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-10
+  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1601 kernels, 1472 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.52 GiB  (19880470976 bytes)
+transient planned      4.38 GiB  (4706140480 bytes)
+peak live              4.38 GiB  (4706140480 bytes)  at k421 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.77 GiB  (6199851328 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k416..k421
+    786.00 MiB  n3659 f32[206045184]  bwd  live k421..k423
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1549
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1505
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1505
+      2.71 GiB  and 108 smaller buffers
+         300 B  alignment padding
+budget 5.90 GiB: fits, 128.96 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-10
+  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1601 kernels, 1472 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.52 GiB  (19880470976 bytes)
+transient planned      4.38 GiB  (4706140480 bytes)
+peak live              4.38 GiB  (4706140480 bytes)  at k421 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.77 GiB  (6199851328 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k416..k421
+    786.00 MiB  n3659 f32[206045184]  bwd  live k421..k423
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1549
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1505
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1505
+      2.71 GiB  and 108 smaller buffers
+         300 B  alignment padding
+budget 5.80 GiB: fits, 26.56 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-10
+  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1604 kernels, 1475 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.42 GiB  (19779840448 bytes)
+transient planned      4.10 GiB  (4404085056 bytes)
+peak live              4.10 GiB  (4404085056 bytes)  at k413 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.49 GiB  (5897795904 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k408..k413
+    786.00 MiB  n3659 f32[206045184]  bwd  live k413..k415
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1552
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1508
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1508
+      2.43 GiB  and 93 smaller buffers
+         300 B  alignment padding
+budget 5.70 GiB: fits, 212.22 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-11
+  828 values, 1.66 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1604 kernels, 1475 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.42 GiB  (19779840448 bytes)
+transient planned      4.10 GiB  (4404085056 bytes)
+peak live              4.10 GiB  (4404085056 bytes)  at k413 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.49 GiB  (5897795904 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k408..k413
+    786.00 MiB  n3659 f32[206045184]  bwd  live k413..k415
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1552
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1508
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1508
+      2.43 GiB  and 93 smaller buffers
+         300 B  alignment padding
+budget 5.60 GiB: fits, 109.82 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-11
+  828 values, 1.66 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1604 kernels, 1475 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.42 GiB  (19779840448 bytes)
+transient planned      4.10 GiB  (4404085056 bytes)
+peak live              4.10 GiB  (4404085056 bytes)  at k413 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.49 GiB  (5897795904 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k408..k413
+    786.00 MiB  n3659 f32[206045184]  bwd  live k413..k415
+     48.00 MiB  n2284 f32[12582912]  fwd/forward/l0/attention  live k19..k1552
+     48.00 MiB  n2330 f32[12582912]  fwd/forward/l0/linear  live k32..k1508
+     48.00 MiB  n2340 f32[12582912]  fwd/forward/l0/gelu  live k33..k1508
+      2.43 GiB  and 93 smaller buffers
+         300 B  alignment padding
+budget 5.50 GiB: fits, 7.42 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-11
+  828 values, 1.66 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1623 kernels, 1494 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.78 GiB  (20169992640 bytes)
+transient planned      3.88 GiB  (4164976960 bytes)
+peak live              3.88 GiB  (4164976960 bytes)  at k409 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.27 GiB  (5658687808 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k404..k409
+    786.00 MiB  n3659 f32[206045184]  bwd  live k409..k414
+     48.00 MiB  n2400 f32[12582912]  fwd/forward/l1/attention  live k50..k1454
+     48.00 MiB  n2446 f32[12582912]  fwd/forward/l1/linear  live k63..k1410
+     48.00 MiB  n2456 f32[12582912]  fwd/forward/l1/gelu  live k64..k1410
+      2.20 GiB  and 83 smaller buffers
+         300 B  alignment padding
+budget 5.40 GiB: fits, 133.05 MiB to spare
+recomputed in the backward pass: cheap ops in layers 1-11 and outside the layers, every op in layer 0
+  928 values, 44.02 GFLOP more per step (+1.39%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1623 kernels, 1494 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    18.78 GiB  (20169992640 bytes)
+transient planned      3.88 GiB  (4164976960 bytes)
+peak live              3.88 GiB  (4164976960 bytes)  at k409 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.27 GiB  (5658687808 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k404..k409
+    786.00 MiB  n3659 f32[206045184]  bwd  live k409..k414
+     48.00 MiB  n2400 f32[12582912]  fwd/forward/l1/attention  live k50..k1454
+     48.00 MiB  n2446 f32[12582912]  fwd/forward/l1/linear  live k63..k1410
+     48.00 MiB  n2456 f32[12582912]  fwd/forward/l1/gelu  live k64..k1410
+      2.20 GiB  and 83 smaller buffers
+         300 B  alignment padding
+budget 5.30 GiB: fits, 30.65 MiB to spare
+recomputed in the backward pass: cheap ops in layers 1-11 and outside the layers, every op in layer 0
+  928 values, 44.02 GFLOP more per step (+1.39%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1641 kernels, 1512 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.15 GiB  (20560128448 bytes)
+transient planned      3.68 GiB  (3951067456 bytes)
+peak live              3.68 GiB  (3951067456 bytes)  at k407 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.07 GiB  (5444778304 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k402..k407
+    786.00 MiB  n3659 f32[206045184]  bwd  live k407..k412
+     48.00 MiB  n2516 f32[12582912]  fwd/forward/l2/attention  live k81..k1355
+     48.00 MiB  n2562 f32[12582912]  fwd/forward/l2/linear  live k94..k1311
+     48.00 MiB  n2572 f32[12582912]  fwd/forward/l2/gelu  live k95..k1311
+      2.00 GiB  and 77 smaller buffers
+         300 B  alignment padding
+budget 5.20 GiB: fits, 132.25 MiB to spare
+recomputed in the backward pass: cheap ops in layers 2-11 and outside the layers, every op in layers 0-1
+  1011 values, 86.36 GFLOP more per step (+2.73%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1641 kernels, 1512 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.15 GiB  (20560128448 bytes)
+transient planned      3.68 GiB  (3951067456 bytes)
+peak live              3.68 GiB  (3951067456 bytes)  at k407 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          5.07 GiB  (5444778304 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k402..k407
+    786.00 MiB  n3659 f32[206045184]  bwd  live k407..k412
+     48.00 MiB  n2516 f32[12582912]  fwd/forward/l2/attention  live k81..k1355
+     48.00 MiB  n2562 f32[12582912]  fwd/forward/l2/linear  live k94..k1311
+     48.00 MiB  n2572 f32[12582912]  fwd/forward/l2/gelu  live k95..k1311
+      2.00 GiB  and 77 smaller buffers
+         300 B  alignment padding
+budget 5.10 GiB: fits, 29.85 MiB to spare
+recomputed in the backward pass: cheap ops in layers 2-11 and outside the layers, every op in layers 0-1
+  1011 values, 86.36 GFLOP more per step (+2.73%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1659 kernels, 1530 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.51 GiB  (20950264256 bytes)
+transient planned      3.48 GiB  (3737157952 bytes)
+peak live              3.48 GiB  (3737157952 bytes)  at k405 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.87 GiB  (5230868800 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k400..k405
+    786.00 MiB  n3659 f32[206045184]  bwd  live k405..k410
+     48.00 MiB  n2632 f32[12582912]  fwd/forward/l3/attention  live k112..k1256
+     48.00 MiB  n2678 f32[12582912]  fwd/forward/l3/linear  live k125..k1212
+     48.00 MiB  n2688 f32[12582912]  fwd/forward/l3/gelu  live k126..k1212
+      1.80 GiB  and 71 smaller buffers
+         300 B  alignment padding
+budget 5.00 GiB: fits, 131.45 MiB to spare
+recomputed in the backward pass: cheap ops in layers 3-11 and outside the layers, every op in layers 0-2
+  1094 values, 128.70 GFLOP more per step (+4.07%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1659 kernels, 1530 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.51 GiB  (20950264256 bytes)
+transient planned      3.48 GiB  (3737157952 bytes)
+peak live              3.48 GiB  (3737157952 bytes)  at k405 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.87 GiB  (5230868800 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k400..k405
+    786.00 MiB  n3659 f32[206045184]  bwd  live k405..k410
+     48.00 MiB  n2632 f32[12582912]  fwd/forward/l3/attention  live k112..k1256
+     48.00 MiB  n2678 f32[12582912]  fwd/forward/l3/linear  live k125..k1212
+     48.00 MiB  n2688 f32[12582912]  fwd/forward/l3/gelu  live k126..k1212
+      1.80 GiB  and 71 smaller buffers
+         300 B  alignment padding
+budget 4.90 GiB: fits, 29.05 MiB to spare
+recomputed in the backward pass: cheap ops in layers 3-11 and outside the layers, every op in layers 0-2
+  1094 values, 128.70 GFLOP more per step (+4.07%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1677 kernels, 1548 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.87 GiB  (21340400064 bytes)
+transient planned      3.28 GiB  (3523248448 bytes)
+peak live              3.28 GiB  (3523248448 bytes)  at k403 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.67 GiB  (5016959296 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k398..k403
+    786.00 MiB  n3659 f32[206045184]  bwd  live k403..k408
+     48.00 MiB  n2748 f32[12582912]  fwd/forward/l4/attention  live k143..k1157
+     48.00 MiB  n2794 f32[12582912]  fwd/forward/l4/linear  live k156..k1113
+     48.00 MiB  n2804 f32[12582912]  fwd/forward/l4/gelu  live k157..k1113
+      1.61 GiB  and 65 smaller buffers
+         300 B  alignment padding
+budget 4.80 GiB: fits, 130.65 MiB to spare
+recomputed in the backward pass: cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
+  1177 values, 171.03 GFLOP more per step (+5.40%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1677 kernels, 1548 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    19.87 GiB  (21340400064 bytes)
+transient planned      3.28 GiB  (3523248448 bytes)
+peak live              3.28 GiB  (3523248448 bytes)  at k403 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.67 GiB  (5016959296 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k398..k403
+    786.00 MiB  n3659 f32[206045184]  bwd  live k403..k408
+     48.00 MiB  n2748 f32[12582912]  fwd/forward/l4/attention  live k143..k1157
+     48.00 MiB  n2794 f32[12582912]  fwd/forward/l4/linear  live k156..k1113
+     48.00 MiB  n2804 f32[12582912]  fwd/forward/l4/gelu  live k157..k1113
+      1.61 GiB  and 65 smaller buffers
+         300 B  alignment padding
+budget 4.70 GiB: fits, 28.25 MiB to spare
+recomputed in the backward pass: cheap ops in layers 4-11 and outside the layers, every op in layers 0-3
+  1177 values, 171.03 GFLOP more per step (+5.40%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1695 kernels, 1566 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    20.24 GiB  (21730535872 bytes)
+transient planned      3.08 GiB  (3309338944 bytes)
+peak live              3.08 GiB  (3309338944 bytes)  at k401 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.47 GiB  (4803049792 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k396..k401
+    786.00 MiB  n3659 f32[206045184]  bwd  live k401..k406
+     48.00 MiB  n2864 f32[12582912]  fwd/forward/l5/attention  live k174..k1058
+     48.00 MiB  n2910 f32[12582912]  fwd/forward/l5/linear  live k187..k1014
+     48.00 MiB  n2920 f32[12582912]  fwd/forward/l5/gelu  live k188..k1014
+      1.41 GiB  and 59 smaller buffers
+         300 B  alignment padding
+budget 4.60 GiB: fits, 129.85 MiB to spare
+recomputed in the backward pass: cheap ops in layers 5-11 and outside the layers, every op in layers 0-4
+  1260 values, 213.37 GFLOP more per step (+6.74%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1695 kernels, 1566 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    20.24 GiB  (21730535872 bytes)
+transient planned      3.08 GiB  (3309338944 bytes)
+peak live              3.08 GiB  (3309338944 bytes)  at k401 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.47 GiB  (4803049792 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k396..k401
+    786.00 MiB  n3659 f32[206045184]  bwd  live k401..k406
+     48.00 MiB  n2864 f32[12582912]  fwd/forward/l5/attention  live k174..k1058
+     48.00 MiB  n2910 f32[12582912]  fwd/forward/l5/linear  live k187..k1014
+     48.00 MiB  n2920 f32[12582912]  fwd/forward/l5/gelu  live k188..k1014
+      1.41 GiB  and 59 smaller buffers
+         300 B  alignment padding
+budget 4.50 GiB: fits, 27.45 MiB to spare
+recomputed in the backward pass: cheap ops in layers 5-11 and outside the layers, every op in layers 0-4
+  1260 values, 213.37 GFLOP more per step (+6.74%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1713 kernels, 1584 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    20.60 GiB  (22120671680 bytes)
+transient planned      2.88 GiB  (3095429440 bytes)
+peak live              2.88 GiB  (3095429440 bytes)  at k399 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.27 GiB  (4589140288 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k394..k399
+    786.00 MiB  n3659 f32[206045184]  bwd  live k399..k404
+     48.00 MiB  n2980 f32[12582912]  fwd/forward/l6/attention  live k205..k959
+     48.00 MiB  n3026 f32[12582912]  fwd/forward/l6/linear  live k218..k915
+     48.00 MiB  n3036 f32[12582912]  fwd/forward/l6/gelu  live k219..k915
+      1.21 GiB  and 53 smaller buffers
+         300 B  alignment padding
+budget 4.40 GiB: fits, 129.05 MiB to spare
+recomputed in the backward pass: cheap ops in layers 6-11 and outside the layers, every op in layers 0-5
+  1343 values, 255.71 GFLOP more per step (+8.08%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1713 kernels, 1584 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    20.60 GiB  (22120671680 bytes)
+transient planned      2.88 GiB  (3095429440 bytes)
+peak live              2.88 GiB  (3095429440 bytes)  at k399 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.27 GiB  (4589140288 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k394..k399
+    786.00 MiB  n3659 f32[206045184]  bwd  live k399..k404
+     48.00 MiB  n2980 f32[12582912]  fwd/forward/l6/attention  live k205..k959
+     48.00 MiB  n3026 f32[12582912]  fwd/forward/l6/linear  live k218..k915
+     48.00 MiB  n3036 f32[12582912]  fwd/forward/l6/gelu  live k219..k915
+      1.21 GiB  and 53 smaller buffers
+         300 B  alignment padding
+budget 4.30 GiB: fits, 26.65 MiB to spare
+recomputed in the backward pass: cheap ops in layers 6-11 and outside the layers, every op in layers 0-5
+  1343 values, 255.71 GFLOP more per step (+8.08%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1731 kernels, 1602 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    20.96 GiB  (22510807488 bytes)
+transient planned      2.68 GiB  (2881519936 bytes)
+peak live              2.68 GiB  (2881519936 bytes)  at k397 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.07 GiB  (4375230784 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k392..k397
+    786.00 MiB  n3659 f32[206045184]  bwd  live k397..k402
+     48.00 MiB  n3096 f32[12582912]  fwd/forward/l7/attention  live k236..k860
+     48.00 MiB  n3142 f32[12582912]  fwd/forward/l7/linear  live k249..k816
+     48.00 MiB  n3152 f32[12582912]  fwd/forward/l7/gelu  live k250..k816
+      1.01 GiB  and 47 smaller buffers
+         300 B  alignment padding
+budget 4.20 GiB: fits, 128.25 MiB to spare
+recomputed in the backward pass: cheap ops in layers 7-11 and outside the layers, every op in layers 0-6
+  1426 values, 298.05 GFLOP more per step (+9.42%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1731 kernels, 1602 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    20.96 GiB  (22510807488 bytes)
+transient planned      2.68 GiB  (2881519936 bytes)
+peak live              2.68 GiB  (2881519936 bytes)  at k397 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          4.07 GiB  (4375230784 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k392..k397
+    786.00 MiB  n3659 f32[206045184]  bwd  live k397..k402
+     48.00 MiB  n3096 f32[12582912]  fwd/forward/l7/attention  live k236..k860
+     48.00 MiB  n3142 f32[12582912]  fwd/forward/l7/linear  live k249..k816
+     48.00 MiB  n3152 f32[12582912]  fwd/forward/l7/gelu  live k250..k816
+      1.01 GiB  and 47 smaller buffers
+         300 B  alignment padding
+budget 4.10 GiB: fits, 25.85 MiB to spare
+recomputed in the backward pass: cheap ops in layers 7-11 and outside the layers, every op in layers 0-6
+  1426 values, 298.05 GFLOP more per step (+9.42%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1749 kernels, 1620 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    21.33 GiB  (22900943296 bytes)
+transient planned      2.48 GiB  (2667610432 bytes)
+peak live              2.48 GiB  (2667610432 bytes)  at k395 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.88 GiB  (4161321280 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k390..k395
+    786.00 MiB  n3659 f32[206045184]  bwd  live k395..k400
+     48.00 MiB  n3212 f32[12582912]  fwd/forward/l8/attention  live k267..k761
+     48.00 MiB  n3258 f32[12582912]  fwd/forward/l8/linear  live k280..k717
+     48.00 MiB  n3268 f32[12582912]  fwd/forward/l8/gelu  live k281..k717
+    828.03 MiB  and 41 smaller buffers
+         300 B  alignment padding
+budget 4.00 GiB: fits, 127.45 MiB to spare
+recomputed in the backward pass: cheap ops in layers 8-11 and outside the layers, every op in layers 0-7
+  1509 values, 340.39 GFLOP more per step (+10.75%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.9GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1749 kernels, 1620 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    21.33 GiB  (22900943296 bytes)
+transient planned      2.48 GiB  (2667610432 bytes)
+peak live              2.48 GiB  (2667610432 bytes)  at k395 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.88 GiB  (4161321280 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k390..k395
+    786.00 MiB  n3659 f32[206045184]  bwd  live k395..k400
+     48.00 MiB  n3212 f32[12582912]  fwd/forward/l8/attention  live k267..k761
+     48.00 MiB  n3258 f32[12582912]  fwd/forward/l8/linear  live k280..k717
+     48.00 MiB  n3268 f32[12582912]  fwd/forward/l8/gelu  live k281..k717
+    828.03 MiB  and 41 smaller buffers
+         300 B  alignment padding
+budget 3.90 GiB: fits, 25.05 MiB to spare
+recomputed in the backward pass: cheap ops in layers 8-11 and outside the layers, every op in layers 0-7
+  1509 values, 340.39 GFLOP more per step (+10.75%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.8GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1767 kernels, 1638 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    21.69 GiB  (23291079104 bytes)
+transient planned      2.29 GiB  (2453700928 bytes)
+peak live              2.29 GiB  (2453700928 bytes)  at k393 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.68 GiB  (3947411776 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k388..k393
+    786.00 MiB  n3659 f32[206045184]  bwd  live k393..k398
+     48.00 MiB  n3328 f32[12582912]  fwd/forward/l9/attention  live k298..k662
+     48.00 MiB  n3374 f32[12582912]  fwd/forward/l9/linear  live k311..k618
+     48.00 MiB  n3384 f32[12582912]  fwd/forward/l9/gelu  live k312..k618
+    624.03 MiB  and 35 smaller buffers
+         300 B  alignment padding
+budget 3.80 GiB: fits, 126.65 MiB to spare
+recomputed in the backward pass: cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+  1592 values, 382.73 GFLOP more per step (+12.09%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.7GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1767 kernels, 1638 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    21.69 GiB  (23291079104 bytes)
+transient planned      2.29 GiB  (2453700928 bytes)
+peak live              2.29 GiB  (2453700928 bytes)  at k393 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.68 GiB  (3947411776 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k388..k393
+    786.00 MiB  n3659 f32[206045184]  bwd  live k393..k398
+     48.00 MiB  n3328 f32[12582912]  fwd/forward/l9/attention  live k298..k662
+     48.00 MiB  n3374 f32[12582912]  fwd/forward/l9/linear  live k311..k618
+     48.00 MiB  n3384 f32[12582912]  fwd/forward/l9/gelu  live k312..k618
+    624.03 MiB  and 35 smaller buffers
+         300 B  alignment padding
+budget 3.70 GiB: fits, 24.25 MiB to spare
+recomputed in the backward pass: cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+  1592 values, 382.73 GFLOP more per step (+12.09%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.6GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1785 kernels, 1656 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    22.05 GiB  (23681214912 bytes)
+transient planned      2.09 GiB  (2239791424 bytes)
+peak live              2.09 GiB  (2239791424 bytes)  at k391 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.48 GiB  (3733502272 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k386..k391
+    786.00 MiB  n3659 f32[206045184]  bwd  live k391..k396
+     48.00 MiB  n3444 f32[12582912]  fwd/forward/l10/attention  live k329..k563
+     48.00 MiB  n3490 f32[12582912]  fwd/forward/l10/linear  live k342..k519
+     48.00 MiB  n3500 f32[12582912]  fwd/forward/l10/gelu  live k343..k519
+    420.03 MiB  and 29 smaller buffers
+         300 B  alignment padding
+budget 3.60 GiB: fits, 125.85 MiB to spare
+recomputed in the backward pass: cheap ops in layers 10-11 and outside the layers, every op in layers 0-9
+  1675 values, 425.06 GFLOP more per step (+13.43%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.5GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1785 kernels, 1656 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    22.05 GiB  (23681214912 bytes)
+transient planned      2.09 GiB  (2239791424 bytes)
+peak live              2.09 GiB  (2239791424 bytes)  at k391 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.48 GiB  (3733502272 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k386..k391
+    786.00 MiB  n3659 f32[206045184]  bwd  live k391..k396
+     48.00 MiB  n3444 f32[12582912]  fwd/forward/l10/attention  live k329..k563
+     48.00 MiB  n3490 f32[12582912]  fwd/forward/l10/linear  live k342..k519
+     48.00 MiB  n3500 f32[12582912]  fwd/forward/l10/gelu  live k343..k519
+    420.03 MiB  and 29 smaller buffers
+         300 B  alignment padding
+budget 3.50 GiB: fits, 23.45 MiB to spare
+recomputed in the backward pass: cheap ops in layers 10-11 and outside the layers, every op in layers 0-9
+  1675 values, 425.06 GFLOP more per step (+13.43%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.4GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1803 kernels, 1674 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    22.42 GiB  (24071350720 bytes)
+transient planned      1.89 GiB  (2025881920 bytes)
+peak live              1.89 GiB  (2025881920 bytes)  at k389 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.28 GiB  (3519592768 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k384..k389
+    786.00 MiB  n3659 f32[206045184]  bwd  live k389..k394
+     48.00 MiB  n3560 f32[12582912]  fwd/forward/l11/attention  live k360..k464
+     48.00 MiB  n3606 f32[12582912]  fwd/forward/l11/linear  live k373..k420
+     48.00 MiB  n3616 f32[12582912]  fwd/forward/l11/gelu  live k374..k420
+    216.03 MiB  and 23 smaller buffers
+         300 B  alignment padding
+budget 3.40 GiB: fits, 125.05 MiB to spare
+recomputed in the backward pass: cheap ops in layer 11 and outside the layers, every op in layers 0-10
+  1758 values, 467.40 GFLOP more per step (+14.77%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1803 kernels, 1674 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    22.42 GiB  (24071350720 bytes)
+transient planned      1.89 GiB  (2025881920 bytes)
+peak live              1.89 GiB  (2025881920 bytes)  at k389 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.28 GiB  (3519592768 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k384..k389
+    786.00 MiB  n3659 f32[206045184]  bwd  live k389..k394
+     48.00 MiB  n3560 f32[12582912]  fwd/forward/l11/attention  live k360..k464
+     48.00 MiB  n3606 f32[12582912]  fwd/forward/l11/linear  live k373..k420
+     48.00 MiB  n3616 f32[12582912]  fwd/forward/l11/gelu  live k374..k420
+    216.03 MiB  and 23 smaller buffers
+         300 B  alignment padding
+budget 3.30 GiB: fits, 22.65 MiB to spare
+recomputed in the backward pass: cheap ops in layer 11 and outside the layers, every op in layers 0-10
+  1758 values, 467.40 GFLOP more per step (+14.77%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.2GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1821 kernels, 1692 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    22.78 GiB  (24461486528 bytes)
+transient planned      1.69 GiB  (1811972416 bytes)
+peak live              1.69 GiB  (1811972416 bytes)  at k387 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.08 GiB  (3305683264 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k382..k387
+    786.00 MiB  n3659 f32[206045184]  bwd  live k387..k392
+     12.00 MiB  n2237 f32[3145728]  fwd/forward  live k3..k1802
+     12.00 MiB  n2353 f32[3145728]  fwd/forward/l0  live k34..k1685
+     12.00 MiB  n2469 f32[3145728]  fwd/forward/l1  live k65..k1568
+    120.03 MiB  and 17 smaller buffers
+         300 B  alignment padding
+budget 3.20 GiB: fits, 124.25 MiB to spare
+recomputed in the backward pass: cheap ops outside the layers, every op in layers 0-11
+  1841 values, 509.74 GFLOP more per step (+16.10%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.1GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+param and optimizer state updates: 444 of 444 written in place
+1821 kernels, 1692 buffers
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient no reuse    22.78 GiB  (24461486528 bytes)
+transient planned      1.69 GiB  (1811972416 bytes)
+peak live              1.69 GiB  (1811972416 bytes)  at k387 (softmax_xent_bwd f32[16,256,50304], bwd)
+total planned          3.08 GiB  (3305683264 bytes)
+largest live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k382..k387
+    786.00 MiB  n3659 f32[206045184]  bwd  live k387..k392
+     12.00 MiB  n2237 f32[3145728]  fwd/forward  live k3..k1802
+     12.00 MiB  n2353 f32[3145728]  fwd/forward/l0  live k34..k1685
+     12.00 MiB  n2469 f32[3145728]  fwd/forward/l1  live k65..k1568
+    120.03 MiB  and 17 smaller buffers
+         300 B  alignment padding
+budget 3.10 GiB: fits, 21.85 MiB to spare
+recomputed in the backward pass: cheap ops outside the layers, every op in layers 0-11
+  1841 values, 509.74 GFLOP more per step (+16.10%), 8.87 GiB planned without recomputation
+[exit 0]
+
+$ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3GiB
+examples/gpt2-124m/gpt2_16x256.frugl: training step with AdamW
+error: examples/gpt2-124m/gpt2_16x256.frugl: training step does not fit: budget 3.00 GiB, smallest plan 3.08 GiB, over by 80.55 MiB
+  recomputing cheap ops outside the layers, every op in layers 0-11
+  persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
+  transient planned    1.69 GiB
+  peak live            1.69 GiB  at k387 (softmax_xent_bwd f32[16,256,50304], bwd)
+  live at the peak:
+    786.00 MiB  n3650 f32[206045184]  fwd/forward  live k382..k387
+    786.00 MiB  n3659 f32[206045184]  bwd  live k387..k392
+     12.00 MiB  n2237 f32[3145728]  fwd/forward  live k3..k1802
+     12.00 MiB  n2353 f32[3145728]  fwd/forward/l0  live k34..k1685
+     12.00 MiB  n2469 f32[3145728]  fwd/forward/l1  live k65..k1568
+     12.00 MiB  n2585 f32[3145728]  fwd/forward/l2  live k96..k1451
+     12.00 MiB  n2701 f32[3145728]  fwd/forward/l3  live k127..k1334
+     12.00 MiB  n2817 f32[3145728]  fwd/forward/l4  live k158..k1217
+     12.00 MiB  n2933 f32[3145728]  fwd/forward/l5  live k189..k1100
+     12.00 MiB  n3049 f32[3145728]  fwd/forward/l6  live k220..k983
+     60.03 MiB  and 12 smaller buffers
+         300 B  alignment padding
+  with `allow store bf16 for activations` it fits: 2.92 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+  with `allow store int8 for optimizer` it fits: 2.98 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+[exit 1]
+
