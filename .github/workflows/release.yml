@@ -1,9 +1,12 @@
 name: release
 
 # Pushing a tag such as v0.1.0 builds the `frugl` binary for macOS arm64 and
-# Linux x86_64 and creates a GitHub release with one tarball per platform
-# and a SHA256SUMS file. Other release files, such as a model checkpoint,
-# are uploaded by hand afterwards.
+# Linux x86_64 and creates a GitHub release with a SHA256SUMS file and two
+# tarballs per platform with the same files: one with the version in its
+# name and one without, such as frugl-macos-arm64.tar.gz, so that
+# releases/latest/download/frugl-macos-arm64.tar.gz always gets the latest
+# release. Other release files, such as a model checkpoint, are uploaded by
+# hand afterwards.
 
 on:
   push:
@@ -19,14 +22,17 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
+            platform: macos-arm64
           # An older Ubuntu, so the binary also runs on systems with an
           # older glibc.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
       NAME: frugl-${{ github.ref_name }}-${{ matrix.target }}
+      LATEST: frugl-${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
       - name: Install the stable Rust toolchain
@@ -44,12 +50,34 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match \`$version\`" >&2
             exit 1
           fi
-      - name: Pack the tarball
+      # The tarball has no docs, so its README links to them on GitHub at
+      # this tag.
+      - name: Pack the tarballs
         run: |
           mkdir "$NAME"
-          cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE README.md "$NAME/"
-          cp -R examples "$NAME/"
+          cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE "$NAME/"
+          cp -R examples assets "$NAME/"
+          sed -E "s#]\((docs/|CONTRIBUTING\.md)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
+            README.md > "$NAME/README.md"
           tar -czf "$NAME.tar.gz" "$NAME"
+          cp -R "$NAME" "$LATEST"
+          tar -czf "$LATEST.tar.gz" "$LATEST"
+      - name: Check the packed files
+        run: |
+          mkdir unpacked
+          tar -xzf "$NAME.tar.gz" -C unpacked
+          tar -xzf "$LATEST.tar.gz" -C unpacked
+          diff -r "unpacked/$NAME" "unpacked/$LATEST"
+          # Each relative link in the packed README must be in the tarball.
+          cd "unpacked/$NAME"
+          grep -oE '(]\(|src=")[^)"#:]+[)"#]' README.md |
+            sed -E 's/^(]\(|src=")//; s/.$//' | sort -u |
+            while read -r path; do
+              if [ ! -e "$path" ]; then
+                echo "README.md links to $path, which is not in the tarball" >&2
+                exit 1
+              fi
+            done
       # The binary runs from the tarball. Training compiles the step with
       # `cc`, plus Accelerate on macOS, as it does for a user.
       - name: Try the packed binary
@@ -69,7 +97,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: ${{ env.NAME }}.tar.gz
+          path: |
+            ${{ env.NAME }}.tar.gz
+            ${{ env.LATEST }}.tar.gz
           if-no-files-found: error
 
   release:
