@@ -285,8 +285,9 @@ data, the runtime and the compiled step (see
 <a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
 f32. These numbers are plans, not measured runs. For GPT-2 124M there is a measured
 run: its step at batch 4x64 plans 1.93 GiB and the whole process peaked at 2.12 GB on
-macOS. frugl plans every model here. It can train the SmolLM2 and Qwen2.5 models
-and Llama-3.2-1B.
+macOS. frugl plans every model here. It can train the SmolLM2 models,
+Qwen2.5-0.5B and 1.5B and Llama-3.2-1B. Qwen2.5-3B and 7B come in several weight files,
+which frugl does not read yet.
 Mistral uses a SentencePiece tokenizer, which frugl does not read yet, so it can
 only be planned.</p>
 <h3>The smallest budget for each model</h3>
