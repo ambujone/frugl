@@ -55,7 +55,7 @@
 //! names.
 
 use crate::safetensors::{self, Out, SafeTensors, Values, is_safetensors};
-use crate::{Trainer, Vocab, io_message};
+use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
 use frugl_interp::{Env, Float, Tensor, persistents, round_to};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
@@ -265,21 +265,22 @@ pub(crate) fn write_parts<'a>(
     }
     out += "end\n";
     let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path).map_err(io)?);
-    file.write_all(out.as_bytes()).map_err(io)?;
-    for (i, &(_, name, shape)) in heads.iter().enumerate() {
-        let data = values(i)?;
-        if data.len() != shape.iter().product::<usize>() {
-            return Err(format!(
-                "internal error: `{name}` has {} values",
-                data.len()
-            ));
+    write_file(path, |file| {
+        file.write_all(out.as_bytes()).map_err(io)?;
+        for (i, &(_, name, shape)) in heads.iter().enumerate() {
+            let data = values(i)?;
+            if data.len() != shape.iter().product::<usize>() {
+                return Err(format!(
+                    "internal error: `{name}` has {} values",
+                    data.len()
+                ));
+            }
+            for v in data.iter() {
+                file.write_all(&v.to_le_bytes()).map_err(io)?;
+            }
         }
-        for v in data.iter() {
-            file.write_all(&v.to_le_bytes()).map_err(io)?;
-        }
-    }
-    file.flush().map_err(io)
+        Ok(())
+    })
 }
 
 impl Trainer {
@@ -939,11 +940,10 @@ impl Trainer {
                 }
             }
         }
-        let at = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
-        let file = std::fs::File::create(path).map_err(at)?;
-        let mut w = std::io::BufWriter::new(file);
-        safetensors::write(&mut w, &meta, &tensors).map_err(at)?;
-        std::io::Write::flush(&mut w).map_err(at)
+        write_file(path, |w| {
+            safetensors::write(w, &meta, &tensors)
+                .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
+        })
     }
 }
 

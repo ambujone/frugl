@@ -45,6 +45,8 @@ use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Output, dropout};
 use frugl_sched::Target;
+use std::fs::File;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -188,6 +190,31 @@ pub fn io_message(e: &std::io::Error) -> String {
             .to_string(),
         None => s,
     }
+}
+
+/// Writes the file at `path` with `write`. The bytes go to a temporary
+/// file next to it, which then replaces `path`, so a failed or interrupted
+/// write leaves the old file as it was. The temporary file is removed when
+/// the write fails.
+pub(crate) fn write_file(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+    let written = (|| {
+        let mut file = BufWriter::new(File::create(&tmp).map_err(io)?);
+        write(&mut file)?;
+        let file = file.into_inner().map_err(|e| io(e.into_error()))?;
+        file.sync_all().map_err(io)?;
+        std::fs::rename(&tmp, path).map_err(io)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// How the gradients of `train` reach its optimizer step.
@@ -924,4 +951,36 @@ fn set<F: Float>(
 ) -> Result<(), String> {
     env.set(g, name, Tensor::from_f64(shape, vals))
         .map_err(|e| e.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A write that fails partway leaves the old file and no temporary
+    /// file. One that succeeds replaces the old file.
+    #[test]
+    fn failed_writes_keep_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("frugl-write-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("run.ck");
+        std::fs::write(&path, "old").unwrap();
+        let e = write_file(&path, |f| {
+            f.write_all(&[7; 100_000]).unwrap();
+            Err("failed".into())
+        });
+        assert_eq!(e, Err("failed".into()));
+        let names = |dir: &Path| -> Vec<_> {
+            (std::fs::read_dir(dir).unwrap())
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(names(&dir), ["run.ck"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        write_file(&path, |f| f.write_all(b"new").map_err(|e| e.to_string())).unwrap();
+        assert_eq!(names(&dir), ["run.ck"]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

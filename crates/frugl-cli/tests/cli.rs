@@ -642,6 +642,19 @@ fn build_of_a_program_emits_its_training_step() {
         stderr.contains("checkpoint from `frugl train --save`"),
         "{stderr}"
     );
+
+    // A save goes to a temporary file that then replaces the old one. A
+    // failed save removes it.
+    got(&["--load", "c.ck", "--save", "c.ck"]);
+    std::fs::create_dir(dir.join("d.ck")).unwrap();
+    let out = Command::new(dir.join("tiny"))
+        .args(["--save", "d.ck"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.ends_with("\ncannot save d.ck\n"), "{stderr}");
+    assert!(!dir.join("c.ck.tmp").exists() && !dir.join("d.ck.tmp").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
