@@ -710,6 +710,34 @@ fn train_blocks() {
         "optimizer `SGD` needs a value for `lr`",
     );
     fails(
+        &train("lr = 0.1);", "lr = 0.1) with wd = 0 for x*;"),
+        "x*",
+        "no param of `M` matches `x*`",
+    );
+    fails(
+        &train(
+            "lr = 0.1);",
+            "lr = 0.1) with wd = 0 for w with wd = 1 for w*;",
+        ),
+        "w*",
+        "param `w` is already in another group",
+    );
+    fails(
+        &train("lr = 0.1);", "lr = 0.1) with rate = 0 for w;"),
+        "rate",
+        "optimizer `SGD` has no parameter `rate`",
+    );
+    fails(
+        &train("lr = 0.1);", "lr = 0.1) with wd = 0;"),
+        ";\n}",
+        "expected `for`, found `;`",
+    );
+    fails(
+        &train("lr = 0.1);", "lr = 0.1) with wd = 0 for ;"),
+        ";\n}",
+        "expected a param name, such as `ln*` or `*_b`, found `;`",
+    );
+    fails(
         &train(
             "tokens(\"d.bin\", B, T)",
             "tokens(\"d.bin\", B, T), e = tokens(\"e.bin\", B, 4)",

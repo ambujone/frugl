@@ -400,6 +400,31 @@ fn adamw_step_matches_its_formula() {
 }
 
 #[test]
+fn optimizer_groups_pick_params_by_name() {
+    let groups = "wd = 0.1) with wd = 0 for ln*, *_b with lr = 1e-3 for wte;";
+    let m = frugl_front::compile(&TINY.replacen("wd = 0.1);", groups, 1)).unwrap();
+    let s = m.step.unwrap();
+    let names = |g: &frugl_ir::Graph| g.scalars.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    // Declaration order, each param once although `ln1_b` matches both
+    // patterns.
+    assert_eq!(
+        s.groups[0].params,
+        [
+            "ln1_w", "ln1_b", "qkv_b", "attn_b", "ln2_w", "ln2_b", "fc_b", "proj_b", "lnf_w",
+            "lnf_b"
+        ]
+    );
+    assert_eq!(s.groups[1].params, ["wte"]);
+    // A group that gives `lr` a value reads it from its own scalar.
+    assert_eq!(names(&s.groups[0].graph), ["t", "lr"]);
+    assert_eq!(names(&s.groups[1].graph), ["t", "lr.2"]);
+    assert_eq!(
+        s.values,
+        [("lr".to_string(), 3e-3), ("lr.2".to_string(), 1e-3)]
+    );
+}
+
+#[test]
 fn train_settings_are_recorded() {
     let t = tiny().train.unwrap();
     assert_eq!(t.name, "tiny");

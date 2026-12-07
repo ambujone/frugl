@@ -165,6 +165,52 @@ impl Parser {
         Ok(id)
     }
 
+    /// `with wd = 0, b2 = 0.95 for ln*, *_b` after the arguments of an
+    /// `optimizer` clause.
+    fn opt_group(&mut self) -> Result<OptGroup, Diagnostic> {
+        self.expect_kw("with")?;
+        let mut args = Vec::new();
+        loop {
+            let name = self.ident()?;
+            self.expect("=")?;
+            args.push(Arg {
+                name: Some(name),
+                value: self.expr()?,
+            });
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect_kw("for")?;
+        let mut params = vec![self.pattern()?];
+        while self.eat(",") {
+            params.push(self.pattern()?);
+        }
+        Ok(OptGroup { args, params })
+    }
+
+    /// A param name in which `*` matches any run of characters, as in
+    /// `ln*` or `*_b`: names and `*` with no space between them.
+    fn pattern(&mut self) -> Result<Ident, Diagnostic> {
+        let mut name = String::new();
+        let mut span = self.span();
+        loop {
+            let next = self.span();
+            if !name.is_empty() && next.lo != span.hi {
+                break;
+            }
+            match self.peek() {
+                Tok::Ident(s) => name.push_str(s),
+                Tok::Punct(p @ ("*" | "**")) => name.push_str(p),
+                _ if name.is_empty() => return self.error("a param name, such as `ln*` or `*_b`"),
+                _ => break,
+            }
+            self.bump();
+            span = span.to(next);
+        }
+        Ok(Ident { name, span })
+    }
+
     /// `open item (sep item)* sep? close`
     fn list<T>(
         &mut self,
@@ -344,7 +390,11 @@ impl Parser {
                 "optimizer" => {
                     let name = self.ident()?;
                     let args = self.args()?;
-                    ClauseKind::Optimizer { name, args }
+                    let mut groups = Vec::new();
+                    while self.is_kw("with") {
+                        groups.push(self.opt_group()?);
+                    }
+                    ClauseKind::Optimizer { name, args, groups }
                 }
                 "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
                 "accumulate" => ClauseKind::Accumulate(self.expr()?),

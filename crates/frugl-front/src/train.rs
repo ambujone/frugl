@@ -75,8 +75,22 @@ pub struct Step {
     pub optimizer: String,
     pub graph: Graph,
     /// Values the `train` block gives to the runtime hyperparameters, such as
-    /// `lr = 1e-4`.
+    /// `lr = 1e-4`, with those of the groups.
     pub values: Vec<(String, f64)>,
+    /// The groups of params that use other values, as in `with wd = 0 for
+    /// ln*, *_b`. The params of no group use `graph`.
+    pub groups: Vec<Group>,
+}
+
+/// Params whose `step` uses other values of the hyperparameters.
+#[derive(Clone, Debug)]
+pub struct Group {
+    /// The model's params in the group, as declared, in declaration order.
+    pub params: Vec<String>,
+    /// The step with the group's values, as [`Step::graph`]. A runtime
+    /// hyperparameter that the group gives a value is the runtime scalar
+    /// `NAME.K`, for group `K` counted from 1.
+    pub graph: Graph,
 }
 
 type R<T> = Result<T, Diagnostic>;
@@ -89,32 +103,37 @@ fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
 /// `AdamW(lr = 1e-4)` at `site`, they override defaults and every
 /// hyperparameter without a default needs a value. Without, only the types
 /// are checked.
-pub(crate) fn lower_step(cx: &Ctx, o: &OptDecl, call: Option<(&[Arg], Span)>) -> R<Step> {
+///
+/// With `group`, its number `K` and arguments, those override the call's.
+/// A runtime hyperparameter that the group gives a value becomes the
+/// runtime scalar `NAME.K`, and only such values are returned.
+pub(crate) fn lower_step(
+    cx: &Ctx,
+    o: &OptDecl,
+    call: Option<(&[Arg], Span)>,
+    group: Option<(usize, &[Arg])>,
+) -> R<Step> {
     let args = call.map(|c| c.0);
     let name = &o.name.name;
     let mut lw = Lowerer::new(cx, &format!("update/{name}"), Phase::Update);
-    let given = |p: &str| {
-        args.and_then(|a| {
-            a.iter()
-                .find(|a| a.name.as_ref().is_some_and(|n| n.name == p))
-        })
-    };
-    if let Some(args) = args {
-        for a in args {
-            match &a.name {
-                Some(n) if o.params.iter().any(|p| p.name.name == n.name) => {}
-                Some(n) => {
-                    return err(
-                        n.span,
-                        format!("optimizer `{name}` has no parameter `{}`", n.name),
-                    );
-                }
-                None => {
-                    return err(
-                        a.value.span,
-                        "optimizer arguments must be named, as in `lr = 1e-4`",
-                    );
-                }
+    let in_group = |p: &str| group.and_then(|(_, a)| named_arg(a, p));
+    let given = |p: &str| in_group(p).or_else(|| args.and_then(|a| named_arg(a, p)));
+    // The call's arguments are checked when it is lowered without a group.
+    let checked = group.map_or(args.unwrap_or_default(), |g| g.1);
+    for a in checked {
+        match &a.name {
+            Some(n) if o.params.iter().any(|p| p.name.name == n.name) => {}
+            Some(n) => {
+                return err(
+                    n.span,
+                    format!("optimizer `{name}` has no parameter `{}`", n.name),
+                );
+            }
+            None => {
+                return err(
+                    a.value.span,
+                    "optimizer arguments must be named, as in `lr = 1e-4`",
+                );
             }
         }
     }
@@ -146,15 +165,27 @@ pub(crate) fn lower_step(cx: &Ctx, o: &OptDecl, call: Option<(&[Arg], Span)>) ->
                 Val::Num(Num::Float(lw.num(e)?.to_f64()))
             }
             (None, a) => {
-                if let Some(a) = a {
-                    values.push((hp.name.name.clone(), lw.num(&a.value)?.to_f64()));
-                } else if let Some((_, site)) = call {
-                    return err(
-                        site,
-                        format!("optimizer `{name}` needs a value for `{}`", hp.name.name),
-                    );
+                let mut scalar = hp.name.name.clone();
+                match (in_group(&scalar), a, group) {
+                    (Some(a), _, Some((k, _))) => {
+                        scalar = format!("{scalar}.{k}");
+                        values.push((scalar.clone(), lw.num(&a.value)?.to_f64()));
+                    }
+                    (_, Some(a), None) => {
+                        values.push((scalar.clone(), lw.num(&a.value)?.to_f64()));
+                    }
+                    // The call's value, which the step without a group returns.
+                    (_, Some(_), Some(_)) => {}
+                    (_, None, _) => {
+                        if let Some((_, site)) = call {
+                            return err(
+                                site,
+                                format!("optimizer `{name}` needs a value for `{}`", hp.name.name),
+                            );
+                        }
+                    }
                 }
-                Val::Tensor(lw.scalar(&hp.name.name, hp.name.span)?)
+                Val::Tensor(lw.scalar(&scalar, hp.name.span)?)
             }
         };
         lw.bind(&hp.name.name, v, Binding::Hyper);
@@ -176,6 +207,7 @@ pub(crate) fn lower_step(cx: &Ctx, o: &OptDecl, call: Option<(&[Arg], Span)>) ->
         optimizer: name.clone(),
         graph,
         values,
+        groups: Vec::new(),
     })
 }
 
@@ -284,7 +316,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
 
     let defined_here =
         "optimizers are defined in the program, examples/tiny/tiny.frugl defines AdamW";
-    let ClauseKind::Optimizer { name, args } = &find("optimizer")
+    let ClauseKind::Optimizer { name, args, groups } = &find("optimizer")
         .ok_or_else(|| {
             Diagnostic::new(
                 t.name.span,
@@ -305,7 +337,50 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 .with_note(None, defined_here),
         );
     };
-    let step = Some(lower_step(cx, o, Some((args, name.span)))?);
+    let mut step = lower_step(cx, o, Some((args, name.span)), None)?;
+    let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
+    // The group of each param, and the pattern that put it there.
+    let mut owner: Vec<Option<(usize, Span)>> = vec![None; declared.len()];
+    for (k, g) in groups.iter().enumerate() {
+        let mut params = Vec::new();
+        for pat in &g.params {
+            let mut matched = false;
+            for (i, p) in declared.iter().enumerate() {
+                if !glob(&pat.name, &p.name) {
+                    continue;
+                }
+                matched = true;
+                match owner[i] {
+                    Some((other, first)) if other != k => {
+                        return Err(Diagnostic::new(
+                            pat.span,
+                            format!("param `{}` is already in another group", p.name),
+                        )
+                        .with_note(Some(first), "first given here"));
+                    }
+                    Some(_) => {}
+                    None => {
+                        owner[i] = Some((k, pat.span));
+                        params.push(i);
+                    }
+                }
+            }
+            if !matched {
+                return err(
+                    pat.span,
+                    format!("no param of `{}` matches `{}`", model.name, pat.name),
+                );
+            }
+        }
+        params.sort();
+        let s = lower_step(cx, o, Some((args, name.span)), Some((k + 1, &g.args)))?;
+        step.values.extend(s.values);
+        step.groups.push(Group {
+            params: params.iter().map(|&i| declared[i].name.clone()).collect(),
+            graph: s.graph,
+        });
+    }
+    let step = Some(step);
 
     let clip_grad_norm = match find("clip_grad_norm").map(|c| &c.kind) {
         Some(ClauseKind::ClipGradNorm(e)) => {
@@ -484,6 +559,27 @@ pub(crate) fn size_unit(unit: &str) -> Result<u64, String> {
             ));
         }
     })
+}
+
+/// The argument named `p` in `a`.
+fn named_arg<'a>(a: &'a [Arg], p: &str) -> Option<&'a Arg> {
+    a.iter()
+        .find(|a| a.name.as_ref().is_some_and(|n| n.name == p))
+}
+
+/// Whether `name` matches `pattern`, in which `*` matches any run of
+/// characters.
+fn glob(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, rest)) => {
+            let Some(name) = name.strip_prefix(head) else {
+                return false;
+            };
+            let rest = rest.trim_start_matches('*');
+            (0..=name.len()).any(|i| name.is_char_boundary(i) && glob(rest, &name[i..]))
+        }
+    }
 }
 
 fn clause_name(c: &ClauseKind) -> &'static str {
