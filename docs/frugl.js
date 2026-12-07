@@ -451,7 +451,10 @@ const HF = [
 ];
 const GIB = 2 ** 30;
 const fit = {
+  // The config.json of each model, by name or Hugging Face id.
   configs: new Map(),
+  // The id whose config.json is being read from Hugging Face.
+  fetching: null,
   // Answers by model, shape, budget and allow items.
   cache: new Map(),
   // The program `frugl new` writes, by model and shape.
@@ -534,16 +537,17 @@ function fitAnswer(m) {
   clearTimeout(fit.timer);
   $("fit-result").classList.remove("busy");
   if (m.failed) {
-    $("fit-verdict").className = "verdict";
-    $("fit-verdict").textContent = "The compiler failed: " + (m.error || "unknown error");
-    $("fit-timing").textContent = "";
+    // A config that `frugl new` refuses fails the same way each time.
+    let error = m.error || "unknown error";
+    if (error.length > 300) error = error.slice(0, 300) + "...";
+    fit.cache.set(answerKey(q), { error });
   } else {
     if (m.src) fit.sources.set(q.key, m.src);
     fit.cache.set(answerKey(q), { plan: m.plan, ms: m.ms });
     if (q.budget === "") fit.written.set(q.key, m.plan);
   }
   // The answer is shown from the cache if it is still the current choice.
-  if (!m.failed || fit.queued) fitRequest();
+  fitRequest();
 }
 
 // The slider runs from 1 GiB to a little above the step as written, in
@@ -570,6 +574,13 @@ function fitBudgetLabel() {
 }
 
 function fitShow(q, a) {
+  if (a.error) {
+    $("fit-verdict").className = "verdict";
+    $("fit-verdict").textContent = "The compiler failed: " + a.error;
+    $("fit-timing").textContent = "";
+    $("fit-result").hidden = true;
+    return;
+  }
   const written = fit.written.get(q.key);
   if (written) fitRange(written);
   const src = fit.sources.get(q.key);
@@ -579,6 +590,7 @@ function fitShow(q, a) {
     $("fit-params").textContent = params ? `, ${params[1]} params` : "";
   }
   if (q.budget === "") return;
+  $("fit-result").hidden = false;
   const p = a.plan;
   const plan = p.plan;
   const v = $("fit-verdict");
@@ -628,13 +640,17 @@ function fitShow(q, a) {
     lines.join("\n") + "\n" + p.report.replace(/^training step/, `${file}: training step`);
 }
 
-for (const id of ["fit-model", "fit-batch", "fit-context"]) {
-  $(id).addEventListener("change", () => {
-    $("fit-src").textContent = "";
-    $("fit-params").textContent = "";
-    loadConfig();
-  });
+function fitChanged() {
+  $("fit-src").textContent = "";
+  $("fit-params").textContent = "";
+  loadConfig();
 }
+for (const id of ["fit-model", "fit-batch", "fit-context"]) $(id).addEventListener("change", fitChanged);
+// A model picked from the list replaces one being read from Hugging Face.
+$("fit-model").addEventListener("change", () => {
+  fit.fetching = null;
+  idNote("");
+});
 for (const id of ["fit-bf16", "fit-int8"]) $(id).addEventListener("change", fitRequest);
 $("fit-budget").addEventListener("input", () => {
   fitBudgetLabel();
@@ -650,7 +666,8 @@ for (const p of document.querySelectorAll(".presets button")) {
 
 function loadConfig() {
   const name = $("fit-model").value;
-  const source = HF.find((h) => h[0] === name)[1];
+  // A model typed by its Hugging Face id is named by that id.
+  const source = (HF.find((h) => h[0] === name) || [name, name])[1];
   $("fit-source").href = `https://huggingface.co/${source}/blob/main/config.json`;
   $("fit-source").textContent = `${source}/config.json`;
   if (fit.configs.has(name)) {
@@ -666,6 +683,87 @@ function loadConfig() {
       $("fit-verdict").textContent = "Cannot load the config: " + e.message;
     });
 }
+
+// Any model on Hugging Face, by its id. Its config.json is read from
+// Hugging Face and the model joins the list as its last item.
+const typed = document.createElement("option");
+const HF_ID = /^\w(?:[\w.-]*\w)?\/\w(?:[\w.-]*\w)?$/;
+
+function idNote(text, error = false) {
+  $("fit-id-note").textContent = text;
+  $("fit-id-note").classList.toggle("error", error);
+}
+
+function pickModel(name) {
+  if (!HF.some((h) => h[0] === name)) {
+    typed.value = typed.textContent = name;
+    $("fit-model").append(typed);
+  }
+  $("fit-model").value = name;
+  fitChanged();
+}
+
+// Reads a model's config.json from Hugging Face, or fails with what a
+// visitor can do about it. Hugging Face answers 401 both for a gated model
+// and for one that does not exist or is private.
+async function fetchConfig(id) {
+  let r;
+  try {
+    r = await fetch(`https://huggingface.co/${id}/resolve/main/config.json`, {
+      signal: AbortSignal.timeout?.(20000),
+    });
+    if (r.ok) return await r.text();
+  } catch {
+    throw new Error("Cannot reach Hugging Face. Check your connection and try again.");
+  }
+  const code = r.headers.get("x-error-code");
+  if (code === "GatedRepo") {
+    throw new Error(
+      `${id} is gated, and this page cannot read gated models. Try an ungated copy, such as one from unsloth.`,
+    );
+  }
+  if (code === "EntryNotFound") throw new Error(`${id} has no config.json.`);
+  if ([401, 403, 404].includes(r.status)) {
+    throw new Error(`Hugging Face has no public model ${id}. Check the id. Private models cannot be read here.`);
+  }
+  throw new Error(`Hugging Face answered ${r.status} for ${id}/config.json. Try again later.`);
+}
+
+$("fit-hf").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const id = $("fit-id")
+    .value.trim()
+    .replace(/^https?:\/\/(www\.)?huggingface\.co\//, "")
+    .replace(/\/+$/, "");
+  const listed = HF.find((h) => h[1].toLowerCase() === id.toLowerCase());
+  fit.fetching = null;
+  if (listed) {
+    idNote("");
+    pickModel(listed[0]);
+  } else if (!HF_ID.test(id) || /--|\.\./.test(id) || id.length > 96) {
+    idNote("A Hugging Face model id looks like Qwen/Qwen2.5-Coder-1.5B.", true);
+  } else if (fit.configs.has(id)) {
+    idNote("");
+    pickModel(id);
+  } else {
+    fit.fetching = id;
+    idNote(`Reading ${id}/config.json from Hugging Face...`);
+    fetchConfig(id).then(
+      (c) => {
+        fit.configs.set(id, c);
+        if (fit.fetching !== id) return;
+        fit.fetching = null;
+        idNote("");
+        pickModel(id);
+      },
+      (err) => {
+        if (fit.fetching !== id) return;
+        fit.fetching = null;
+        idNote(err.message, true);
+      },
+    );
+  }
+});
 
 for (const [name] of HF) {
   const o = document.createElement("option");
