@@ -45,23 +45,32 @@ The llm.c numbers come from `make test_gpt2` and
 
 ## Speed
 
-Speed on the same M4 (GPT-2 124M, batch 4 x 64 tokens, mean time per step
-after warmup, on tiny Shakespeare):
+Speed of GPT-2 124M at batch 4 x 64 tokens on tiny Shakespeare, on a
+fanless MacBook Air (M4, 16 GB). Each number is the mean time per step
+after warmup:
 
 | | 4 threads | 1 thread |
 |---|---|---|
 | llm.c `train_gpt2` | 2,700 ms | 7,678 ms |
 | frugl, C backend with its portable GEMM | 2,700 ms | 7,453 ms |
-| frugl, C backend with Accelerate | 277 ms | 513 ms |
+| frugl, C backend with Accelerate | 269 ms | 502 ms |
 
 The first two rows compare like with like: plain C loops against plain C
-loops. The 4-thread numbers for llm.c and for frugl with Accelerate are
-the median of 3 runs, and the other numbers are one run each. Other jobs
-were running on the machine, so treat these as rough. Most of the gap is
-the matrix multiply: frugl calls
-Accelerate's `cblas_sgemm`, while llm.c's CPU trainer is a readable
-reference written in plain C loops. llm.c's numbers come from
-`OMP_NUM_THREADS=N ./train_gpt2` at the same commit.
+loops. They are older numbers: the 4-thread llm.c number is the median of
+3 runs and the others are one run each. Other jobs were running on the
+machine, so treat them as rough. The Accelerate row was measured again on
+2026-12-06, each run waiting for the 1-minute load average to fall below
+2.5. It is the median of 4 runs on 4 threads and 3 runs on 1 thread, each
+the mean of 35 steps after 5 warmup steps. Most of the gap between the
+rows is the matrix multiply: frugl calls Accelerate's `cblas_sgemm`, while
+llm.c's CPU trainer is a readable reference written in plain C loops.
+llm.c's numbers come from `OMP_NUM_THREADS=N ./train_gpt2` at the same
+commit.
+
+On the same Mac's GPU (`--backend metal`), the step takes 178 ms with
+frugl's tiled GEMM kernel and 137 ms with `--gemm mps`, against 268 ms for
+the C backend with its default threads, in runs taken with the Accelerate
+row.
 
 To rerun the frugl rows, put three files in `examples/gpt2-124m`:
 `gpt2_124M.bin` and `tiny_shakespeare_train.bin` from the starter pack, and
@@ -89,7 +98,7 @@ multiply-add, so it still matches the interpreter bit for bit. On one M4
 core it does about 29 GFLOP/s on GPT-2's matrix shapes.
 
 On the 3.2M-param GPT (`bench/gpt_3m.frugl`), the portable GEMM step
-takes 353 ms on 4 threads and 786 ms on 1, down from 778 ms and 812 ms.
-The tiny example's matrices are too small to split, so its step time did
-not change. The 3.2M numbers are means of 20 steps after 10 warmup steps,
-one run each, with other jobs running.
+takes 129 ms on 4 threads and 398 ms on 1, against 31 ms and 56 ms with
+Accelerate. These are medians of 3 runs, each the mean of 20 steps after
+10 warmup steps. The tiny example's matrices are too small to split over
+the threads.
