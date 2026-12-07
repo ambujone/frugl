@@ -111,7 +111,9 @@ options for train:
                                safetensors file
   --sample N                   generate N tokens at the end, characters
                                for text (default: 100, or 0 for token
-                               files without --tokenizer)
+                               files without --tokenizer). With a
+                               tokenizer, a sample stops at the
+                               end-of-text token
   --sample-every-eval          also generate them at every evaluation
   --prompt TEXT                the text to continue (default: the first
                                character of the training text, or for
@@ -127,7 +129,9 @@ options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file or a
                                safetensors file
-  --tokens N                   number of tokens (default: 200)
+  --tokens N                   number of tokens (default: 200). With a
+                               tokenizer, a sample stops at the
+                               end-of-text token
   --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
   --seed N                     seed for the draws (default: 0)

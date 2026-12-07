@@ -216,7 +216,8 @@ a small GPT trains on them in both backends.
 To turn tokens into text, `train` and `sample` take `--tokenizer` with the
 `gpt2_tokenizer.bin` that llm.c's `train_gpt2.py` writes. Like llm.c,
 sampling starts after the end-of-text token 50256, which also separates the
-stories in TinyStories.
+stories in TinyStories. Sampling stops at the next end-of-text token, so a
+sample is one story.
 
 With the tokenizer, `--prompt` gives the text to continue. frugl splits it
 into GPT-2 tokens with GPT-2's byte-pair encoding and puts them after the
