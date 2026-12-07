@@ -759,6 +759,12 @@ impl NativeRun<'_> {
         Run { losses, env, times }
     }
 
+    /// Generates text with the trained params where the step left them,
+    /// as [`Trainer::sample_c`] does with a copy of them.
+    pub fn sample(&mut self, s: &Sampling) -> Result<String, String> {
+        self.engine.sample(s)
+    }
+
     /// Writes the checkpoint of the trained params and optimizer state
     /// after `step` steps to `path`, as [`Trainer::checkpoint`] makes it.
     /// It reads them from the step's memory one tensor at a time.

@@ -1171,18 +1171,16 @@ fn train_with(
     let sample = s.tokens > 0 && !sampled_last;
     let (times, wall, sampled) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
+            // Sampling and saving read the trained params and optimizer
+            // state where the step left them, so the params are not held
+            // twice and int8 state is never all held as f32.
             let mut run = t.train_c(c, o, log)?;
             let wall = wall.elapsed();
-            // The checkpoint comes from the step's memory one tensor at a
-            // time, so int8 optimizer state is never all held as f32.
+            let text = sample.then(|| run.sample(s)).transpose()?;
             if let Some(path) = save {
                 run.save(path, last)?;
             }
-            let times = std::mem::take(&mut run.times);
-            let text = sample
-                .then(|| t.sample_c(c, &run.into_run().env, s))
-                .transpose()?;
-            (times, wall, text)
+            (run.times, wall, text)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
