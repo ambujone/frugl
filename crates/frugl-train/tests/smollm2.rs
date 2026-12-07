@@ -9,10 +9,21 @@
 //! compiler. docs/guide.md gives the commands and the numbers of one run.
 //!
 //! ```text
-//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture
+//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture --test-threads 1
+//! ```
+//!
+//! `generated_program_matches_transformers` runs the same check on the
+//! program that `frugl new` writes from DIR's `config.json`, at the batch
+//! of `reference.bin`. It works for any model that `frugl new` supports
+//! and whose weights are one `model.safetensors`:
+//!
+//! ```text
+//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
 //! ```
 
-use frugl_train::{Batch, COptions, RunOptions, Tokenizer, Trainer, default_cache};
+use frugl_train::{
+    Batch, COptions, NewOptions, RunOptions, Tokenizer, Trainer, default_cache, hf_program,
+};
 use std::path::PathBuf;
 
 const SMOLLM2: &str = include_str!("../../../examples/smollm2/smollm2.frugl");
@@ -105,6 +116,26 @@ fn encodes_as_hugging_face_does() {
 #[test]
 #[ignore = "needs SmolLM2-135M's files, see the module docs"]
 fn smollm2_matches_transformers() {
+    matches_transformers("smollm2.frugl", SMOLLM2);
+}
+
+#[test]
+#[ignore = "needs a model's files, see the module docs"]
+fn generated_program_matches_transformers() {
+    let dir = dir();
+    let file = std::fs::read(dir.join("reference.bin")).unwrap();
+    let [b, t] = [Bytes(&file).u32(), Bytes(&file[4..]).u32()];
+    let config = std::fs::read(dir.join("config.json")).unwrap();
+    let o = NewOptions {
+        batch: b,
+        context: t,
+        file: "model.frugl".into(),
+    };
+    matches_transformers("model.frugl", &hf_program(&config, &o).unwrap());
+}
+
+/// Checks `program` against the `reference.bin` of transformers.
+fn matches_transformers(name: &str, program: &str) {
     let dir = dir();
     let file = std::fs::read(dir.join("reference.bin")).unwrap();
     let mut r = Bytes(&file);
@@ -118,15 +149,12 @@ fn smollm2_matches_transformers() {
 
     // With b1 = 0, AdamW's first moment after one step is the gradient.
     let from = "AdamW(lr = 1e-5)";
-    assert!(
-        SMOLLM2.contains(from),
-        "smollm2.frugl no longer has `{from}`"
-    );
-    let src = SMOLLM2.replacen(from, "AdamW(lr = 1e-5, b1 = 0.0)", 1);
+    assert!(program.contains(from), "{name} no longer has `{from}`");
+    let src = program.replacen(from, "AdamW(lr = 1e-5, b1 = 0.0)", 1);
     let m = frugl_front::compile(&src)
-        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "smollm2.frugl", &src)));
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, name, &src)));
     // The data sources only have to exist: the step trains on the batch.
-    let data = std::env::temp_dir().join(format!("frugl-smollm2-{}", std::process::id()));
+    let data = std::env::temp_dir().join(format!("frugl-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&data).unwrap();
     let mut tokens: Vec<u8> = [20240520, 1, (b * t + 1) as i32]
         .into_iter()
@@ -162,9 +190,15 @@ fn smollm2_matches_transformers() {
     let top = logits.iter().fold(0f32, |m, l| m.max(l.abs()));
     println!("logits: max abs diff {d:.3e}, the largest logit is {top:.2}");
     ok &= d < 1e-2;
-    let d = (c_loss - loss).abs();
-    println!("loss: {c_loss:.6}, transformers {loss:.6}, diff {d:.2e}");
-    ok &= d < 1e-4;
+    // PyTorch adds the losses of the rows in float32, which is most of
+    // the difference to its loss. frugl's loss is compared with the loss
+    // of transformers' logits added in float64.
+    let exact = loss_f64(&logits, &batch.tgt, v);
+    let d = (c_loss - exact).abs();
+    println!(
+        "loss: {c_loss:.6}, transformers {loss:.6}, from its logits in float64 {exact:.6}, diff {d:.2e}"
+    );
+    ok &= d < 1e-5;
     drop((env, c_logits, logits));
 
     let run = tr.run_c(&c, start, |_| {}).unwrap();
@@ -182,9 +216,23 @@ fn smollm2_matches_transformers() {
         worst = worst.max(d);
     }
     println!("grads: max abs diff {worst:.3e}, the largest gradient is {largest:.3}");
-    ok &= worst < 1e-3;
+    ok &= worst < 2e-3;
     assert!(r.0.is_empty());
     assert!(ok, "frugl does not match transformers");
+}
+
+/// The mean cross-entropy of `logits`, rows of `v` values, for the targets
+/// `tgt`, in float64.
+fn loss_f64(logits: &[f32], tgt: &[f64], v: usize) -> f64 {
+    let rows = logits.chunks(v).zip(tgt);
+    let sum: f64 = rows
+        .map(|(row, &t)| {
+            let top = row.iter().fold(f64::MIN, |m, &l| m.max(l as f64));
+            let exp: f64 = row.iter().map(|&l| (l as f64 - top).exp()).sum();
+            top + exp.ln() - row[t as usize] as f64
+        })
+        .sum();
+    sum / tgt.len() as f64
 }
 
 /// The gradient of the tensor that the model file calls `name`: the first

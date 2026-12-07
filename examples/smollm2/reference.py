@@ -1,20 +1,25 @@
-"""Writes what Hugging Face transformers computes for SmolLM2-135M, for the
-check in crates/frugl-train/tests/smollm2.rs.
+"""Writes what Hugging Face transformers computes for SmolLM2-135M, or
+another model that `frugl new` writes a program for, for the checks in
+crates/frugl-train/tests/smollm2.rs.
 
-    python reference.py MODEL TEXT OUT_DIR
+    python reference.py MODEL TEXT OUT_DIR [B T]
 
 MODEL is a directory with the model's files or its name on the Hub and TEXT
-is a UTF-8 text file of at least 513 tokens. Needs torch and transformers.
+is a UTF-8 text file of at least B * T + 1 tokens. The batch is B rows of T
+tokens, 4 of 128 by default. Needs torch and transformers.
 
 OUT_DIR/reference.bin holds, little-endian: the i32 values B, T, V and the
 number of gradients, then the tokens and targets as i32[B, T], the logits as
 f32[B, T, V], the loss as f32, and each gradient as the length of its name
 (u32), its name, the number of values (u32) and the f32 values. The
-gradients are those of the embedding, the final norm and layers 0, 15 and 29.
+gradients are those of the embedding, the LM head if it is not tied, the
+final norm and the first, middle and last layers: 0, 15 and 29 for
+SmolLM2-135M.
 
 OUT_DIR/encodings.bin holds strings and their tokens: for each string its
 length in bytes (u32), its UTF-8 bytes, the number of tokens (u32) and the
-tokens as u16.
+tokens as u16. It is written only for a vocabulary of at most 65,536
+tokens, as frugl's tokenizer holds.
 """
 
 import random
@@ -24,10 +29,8 @@ import sys
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-B, T = 4, 128
 
-
-def reference(model, tok, text, out):
+def reference(model, tok, text, out, B, T):
     ids = tok(text)["input_ids"]
     assert len(ids) > B * T, f"the text has {len(ids)} tokens, need {B * T + 1}"
     idx = torch.tensor(ids[: B * T]).view(B, T)
@@ -36,10 +39,12 @@ def reference(model, tok, text, out):
     v = logits.shape[-1]
     loss = torch.nn.functional.cross_entropy(logits.view(-1, v), tgt.view(-1))
     loss.backward()
+    n = model.config.num_hidden_layers
+    layers = {str(l) for l in (0, n // 2, n - 1)}
     grads = [
         (name, p.grad)
         for name, p in model.named_parameters()
-        if "layers." not in name or name.split(".")[2] in ("0", "15", "29")
+        if "layers." not in name or name.split(".")[2] in layers
     ]
     with open(out, "wb") as f:
         f.write(struct.pack("<4i", B, T, v, len(grads)))
@@ -79,12 +84,16 @@ def strings(tok, text):
 
 
 def main():
-    name, text_path, out = sys.argv[1:]
+    name, text_path, out, *bt = sys.argv[1:]
+    B, T = map(int, bt) if bt else (4, 128)
     torch.manual_seed(0)
     tok = AutoTokenizer.from_pretrained(name)
     model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=torch.float32)
     text = open(text_path, encoding="utf-8").read()
-    reference(model, tok, text, f"{out}/reference.bin")
+    reference(model, tok, text, f"{out}/reference.bin", B, T)
+    if len(tok) > 65536:
+        print(f"no encodings.bin: the vocabulary has {len(tok)} tokens")
+        return
     cases = strings(tok, text)
     with open(f"{out}/encodings.bin", "wb") as f:
         for s, ids in zip(cases, tok(cases)["input_ids"]):
