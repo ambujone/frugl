@@ -132,6 +132,9 @@
 
   /* Will it fit. */
   .fit select { font: inherit; }
+  #fit-id { width: min(18em, 55vw); }
+  #fit-id-note { margin: 0; }
+  #fit-id-note.error { color: var(--error); }
   .presets { margin: 6px 0 0; gap: 8px; }
   .presets button { min-width: 0; padding: 2px 12px; font-size: 14px; }
   .presets button[aria-pressed="true"] { font-weight: 600; }
@@ -189,6 +192,8 @@
     .facts .label { margin: 0; }
     .stats { grid-template-columns: 1fr 1fr; }
     .budget-row { grid-template-columns: 1fr auto; }
+    #fit-hf label { flex-wrap: wrap; }
+    #fit-id { width: 15em; }
     .budget-row input { grid-column: 1 / -1; grid-row: 2; }
     .card { padding: 12px; margin: 16px -4px; }
     /* iOS zooms the page when a field with text under 16px gets the focus. */
@@ -224,7 +229,8 @@ recompute so the step fits, or rejects the program and says why.</p>
 
 <section class="fit" aria-labelledby="fit-title">
 <h2 id="fit-title">Will a full fine-tune fit?</h2>
-<p>Pick a model from Hugging Face and drag the budget. The page writes the
+<p>Pick a model, or type the id of any Llama, Mistral or Qwen2 model on Hugging
+Face, and drag the budget. The page writes the
 training program from the model's config.json as <code>frugl new</code> does.
 Then it plans one step of a full fine-tune with AdamW. To fit the budget, the
 compiler picks which activations to recompute. Where you allow it, it also
@@ -236,6 +242,12 @@ downloaded.</p>
   <label>Batch <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
   <label>Context <select id="fit-context"><option>128</option><option selected>256</option><option>512</option><option>1024</option></select></label>
 </div>
+<form class="row" id="fit-hf">
+  <label>or a Hugging Face id <input id="fit-id" type="text" placeholder="Qwen/Qwen2.5-Coder-1.5B"
+    spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+  <button type="submit">Plan</button>
+</form>
+<p id="fit-id-note" class="small" role="status" aria-live="polite"></p>
 <p class="muted small">From <a id="fit-source" href="https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B/blob/main/config.json">HuggingFaceTB/SmolLM2-1.7B/config.json</a><span id="fit-params"></span></p>
 <div class="budget-row">
   <label for="fit-budget">Budget</label>
