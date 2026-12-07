@@ -37,7 +37,7 @@ mod verify;
 
 pub use cut::{Tier, choose};
 pub use fit::{
-    Allow, Fit, FitError, Lowered, Quantized, Recompute, fit, fit_for, fmt_flops, prepare,
+    Allow, Fit, FitError, Lowered, Planner, Quantized, Recompute, fit, fit_for, fmt_flops, prepare,
 };
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};

@@ -2,8 +2,11 @@
 //! take over the memory of dying inputs, and recomputation.
 
 use frugl_ir::{DType, Graph, Op, Phase};
-use frugl_plan::{Allow, FitError, Tier, choose, fit, fmt_bytes, liveness, rewrite, verify};
-use frugl_sched::{BufKind, KernelProgram, schedule};
+use frugl_plan::{
+    Allow, Fit, FitError, Planner, Tier, choose, fit, fmt_bytes, liveness, rewrite, verify,
+};
+use frugl_sched::{BufKind, KernelProgram, Target, schedule};
+use std::borrow::Cow;
 
 fn step(src: &str) -> Graph {
     let m = frugl_front::compile(src).unwrap();
@@ -239,6 +242,46 @@ fn the_smallest_budget_without_new_allow_lines_is_reported() {
         )),
         "{msg}"
     );
+}
+
+/// A planner that keeps the sizes of the plans it made gives the plans
+/// and reports of a fresh search, for budgets in any order and with any
+/// `allow` line, before and after it makes every plan ahead of time.
+#[test]
+fn a_reused_planner_plans_as_a_fresh_search() {
+    let g = tiny();
+    let text = |r: Result<Fit, FitError>, budget| match r {
+        Ok(f) => format!("{} {}", f.plan_text(budget), f.flops),
+        Err(e) => e.to_string(),
+    };
+    // Without an `allow` line, a failure searches with each one, and with
+    // both the search merges every way to store a plan.
+    let both = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    let budgets = [Some(1), Some(700 << 10), None, Some(1 << 20)];
+    let check = |planner: &mut Planner, budgets: &[Option<u64>]| {
+        for &budget in budgets {
+            for allow in [Allow::default(), both] {
+                assert_eq!(
+                    text(planner.fit(budget, allow), budget),
+                    text(fit(&g, budget, allow), budget),
+                    "budget {budget:?}, {allow:?}"
+                );
+            }
+        }
+    };
+    check(&mut Planner::new(Cow::Borrowed(&g), Target::Cpu), &budgets);
+    let mut warm = Planner::new(Cow::Borrowed(&g), Target::Cpu);
+    let mut made = 0;
+    while warm.warm(both).unwrap() {
+        made += 1;
+    }
+    assert!(made > 4, "{made}");
+    let mut budgets = budgets;
+    budgets.reverse();
+    check(&mut warm, &budgets);
 }
 
 /// A step with no recomputation and its updates moved up computes what
