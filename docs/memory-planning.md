@@ -321,8 +321,8 @@ on 8 batches:
 | | f32 state | int8 state |
 |---|---|---|
 | tiny GPT, step 200 | 2.4419, val 2.5016 | 2.4421, val 2.5014 |
-| 3.2M GPT, step 200 | 1.5337, val 2.4775 | 1.5355, val 2.4250 |
-| 3.2M GPT, step 1000 | 0.1281, val 4.5482 | 0.1553, val 4.4896 |
+| 3.2M GPT, step 200 | 1.5153, val 2.4271 | 1.4986, val 2.3780 |
+| 3.2M GPT, step 1000 | 0.1533, val 4.7108 | 0.1420, val 4.6751 |
 
 The 3.2M GPT learns the 3.6 KB of rhymes by heart after about 200 steps, so
 its validation loss then rises in both runs. To rerun, use only
