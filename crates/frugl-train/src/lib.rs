@@ -11,7 +11,9 @@
 //! run can start from a [`Checkpoint`] and its result can be saved as one.
 //! [`Trainer::sample`] and [`Trainer::sample_c`] generate text with the
 //! trained params when the data is text, or when it is GPT-2 tokens and
-//! the trainer has llm.c's [`Tokenizer`]. [`Session`] trains in the
+//! the trainer has llm.c's [`Tokenizer`]. [`Trainer::sample_from`] does
+//! it with the params of a checkpoint and the compiled models of a
+//! [`Sampler`], which need no memory for training. [`Session`] trains in the
 //! interpreter one step at a time, for callers that cannot block for a
 //! whole run, such as a web page.
 
@@ -34,7 +36,8 @@ pub use frugl_codegen_gpu::GemmKernel;
 pub use hf::{NewOptions, hf_program};
 pub use kv::Kv;
 pub use native::{
-    COptions, Compiled, Device, MapLarge, NativeRun, check_cuda, check_metal, default_cache,
+    COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal,
+    default_cache,
 };
 use sample::Feed;
 pub use sample::{SamplePlan, Sampling, plan_sampling};

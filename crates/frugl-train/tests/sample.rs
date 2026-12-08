@@ -6,8 +6,8 @@ mod tools;
 
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_sched::{ALIGN, BufKind, KernelProgram, Layout, Target};
-use frugl_train::{Batch, COptions, RunOptions, Sampling, Trainer, plan_sampling};
+use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
+use frugl_train::{Batch, COptions, Device, RunOptions, Sampling, Trainer, plan_sampling};
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -201,47 +201,98 @@ fn grouped_query_cache_holds_each_key_value_head_once() {
     assert_eq!(cached, 2 * l * nkv * hs * tokens);
 }
 
-/// `frugl plan --sample` plans the memory of the compiled sampler. The
-/// sampler runs in the training step's arena, after its header, and keeps
-/// its KV cache after the step's optimizer state, so its arena is larger
-/// by those bytes and nothing else.
+/// `frugl sample` runs the models that `frugl plan --sample` plans, on
+/// their own. Their arena is a 64-byte header and the planned memory: the
+/// params, the KV cache and the larger transient memory of the prefill
+/// and next-token models. It has no room for the training step's
+/// optimizer state.
 #[test]
-fn sampling_plan_matches_the_compiled_sampler() {
+fn sampler_arena_is_the_sampling_plan() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    // The end of the params, which come first in each program.
-    let params_end = |p: &KernelProgram, l: &Layout| -> u64 {
-        let params = p
-            .persistent
-            .iter()
-            .filter(|&&b| p.buffer(b).kind == BufKind::Param);
-        params
-            .map(|&b| l.of(b).1 + p.buffer(b).bytes())
-            .max()
-            .unwrap()
+    let bytes = |p: &KernelProgram, kind: BufKind| -> u64 {
+        (p.persistent.iter().map(|&b| p.buffer(b)))
+            .filter(|b| b.kind == kind)
+            .map(|b| b.bytes().next_multiple_of(ALIGN))
+            .sum()
     };
-    let header = 64;
     for (m, t) in [
         (module(TINY, &[]), tiny()),
         (module(QWEN2, &SMALL_QWEN2), qwen2()),
     ] {
         let plan = plan_sampling(&m, Target::Cpu).unwrap();
         assert!(plan.no_kv.is_none());
-        let (_, sp, sl) = &plan.models[0];
-        let c = t.build_c(&COptions::default()).unwrap();
-        let (step, _, step_plan) = frugl_plan::prepare(&t.step, Target::Cpu).unwrap();
-        let state = step_plan.layout.persistent_bytes.next_multiple_of(ALIGN)
-            - params_end(sp, &sl.layout).next_multiple_of(ALIGN);
+        let sampler = t
+            .build_sampler(&COptions::default(), Device::Cpu, || {})
+            .unwrap();
+        assert_eq!(sampler.arena_bytes as u64, 64 + plan.total_bytes());
+        // The persistent memory is the params and the KV cache.
+        let (_, p, pre) = &plan.models[0];
+        let kv = t.kv.as_ref().unwrap();
+        let cache: u64 = (kv.step.states.iter())
+            .map(|s| (s.ty.elems() * 4).next_multiple_of(ALIGN as usize) as u64)
+            .sum();
+        assert_eq!(bytes(p, BufKind::State), cache);
         assert_eq!(
-            params_end(&step, &step_plan.layout),
-            params_end(sp, &sl.layout)
+            pre.layout.persistent_bytes,
+            bytes(p, BufKind::Param) + cache
         );
-        let persistent = sl.layout.persistent_bytes;
-        let planned = plan.total_bytes() - persistent + persistent.next_multiple_of(ALIGN);
-        assert_eq!(c.sample_arena_bytes as u64, header + planned + state);
+        // The step keeps optimizer state, which sampling leaves out.
+        let (step, _, step_plan) = frugl_plan::prepare(&t.step, Target::Cpu).unwrap();
+        let state = step_plan.layout.persistent_bytes - bytes(&step, BufKind::Param);
+        assert!(state >= 2 * bytes(p, BufKind::Param), "AdamW keeps m and v");
     }
+}
+
+/// The sampler generates from the params that it reads one at a time the
+/// same text as the models in the training step's arena, for models with
+/// and without a KV cache.
+#[test]
+fn sampler_samples_match_the_training_arena() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    for t in [tiny(), qwen2(), without_kv(tiny())] {
+        let c = t.build_c(&opts).unwrap();
+        let sampler = t.build_sampler(&opts, Device::Cpu, || {}).unwrap();
+        let env = Env::<f32>::new(&t.step, 1);
+        for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+            let params = t.checkpoint(env.clone(), 0).unwrap().params;
+            let text = t.sample_from(&sampler, params, &s).unwrap();
+            assert_eq!(text, t.sample_c(&c, &env, &s).unwrap());
+        }
+    }
+    // A param that the file does not hold starts from its init, drawn with
+    // the seed, as it does in the training arena.
+    let t = tiny();
+    let c = t.build_c(&opts).unwrap();
+    let sampler = t.build_sampler(&opts, Device::Cpu, || {}).unwrap();
+    let mut params = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
+    params.retain(|p| p.name != "qkv_w");
+    assert_eq!(t.missing_params(&params), ["qkv_w"]);
+    for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+        let text = t.sample_from(&sampler, params.clone(), &s).unwrap();
+        let start = RunOptions {
+            from: Some(params.clone()),
+            ..RunOptions::new(1, s.seed)
+        };
+        let env = t.start_env::<f32>(start).unwrap();
+        assert_eq!(text, t.sample_c(&c, &env, &s).unwrap());
+    }
+    // Params that the program does not have fail.
+    let t = tiny();
+    let sampler = t.build_sampler(&opts, Device::Cpu, || {}).unwrap();
+    let mut params = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
+    params[0].name = "nope".into();
+    let e = t.sample_from(&sampler, params, &sampling(5, 0.0, 0));
+    assert!(e.unwrap_err().contains("params the program does not"));
 }
 
 fn sampling(tokens: usize, temperature: f64, seed: u64) -> Sampling {

@@ -850,21 +850,31 @@ impl<'a> Common<'a> {
     /// says so first.
     fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
         let opts = self.c_options();
+        t.build_native(&opts, self.device(), || self.compiling(&opts))
+    }
+
+    /// As [`Common::build`], but only the models that sample, on their
+    /// own.
+    fn build_sampler(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Sampler, String> {
+        let opts = self.c_options();
+        t.build_sampler(&opts, self.device(), || self.compiling(&opts))
+    }
+
+    /// Says that a step is being compiled, which takes seconds.
+    fn compiling(&self, opts: &frugl_train::COptions) {
         let device = self.device();
-        t.build_native(&opts, device, || {
-            let cc = match device {
-                Device::Cuda => "nvcc",
-                _ => "cc",
-            };
-            let kept = match &opts.cache {
-                Some(dir) => format!(" (cached in {})", home_relative(dir)),
-                None => String::new(),
-            };
-            eprintln!(
-                "compiling the {} step with {cc}{kept}...",
-                step_name(device)
-            );
-        })
+        let cc = match device {
+            Device::Cuda => "nvcc",
+            _ => "cc",
+        };
+        let kept = match &opts.cache {
+            Some(dir) => format!(" (cached in {})", home_relative(dir)),
+            None => String::new(),
+        };
+        eprintln!(
+            "compiling the {} step with {cc}{kept}...",
+            step_name(device)
+        );
     }
 
     /// Where the kernels of a compiled step run.
@@ -1299,16 +1309,16 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
-    let start = frugl_train::RunOptions {
-        from: Some(params),
-        seed: o.seed,
-        ..Default::default()
-    };
-    let env = t.start_env::<f32>(start)?;
     let text = if o.backend != Some(Backend::Interp) {
-        t.sample_c(&o.build(&t)?, &env, &s)?
+        // The params go straight into the sampler's memory.
+        t.sample_from(&o.build_sampler(&t)?, params, &s)?
     } else {
-        t.sample(&env, &s)?
+        let start = frugl_train::RunOptions {
+            from: Some(params),
+            seed: o.seed,
+            ..Default::default()
+        };
+        t.sample(&t.start_env::<f32>(start)?, &s)?
     };
     println!("{}{text}", s.prompt);
     Ok(())

@@ -12,7 +12,7 @@ use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
-use frugl_train::{COptions, Checkpoint, Log, Run, RunOptions, Sampling, Trainer};
+use frugl_train::{COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Trainer};
 use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -168,7 +168,8 @@ fn resuming_continues_the_run_exactly() {
 
 /// A run on the GPU saves its checkpoint and then samples where its params
 /// are, as `frugl train` does. The checkpoint holds the trained values and
-/// sampling from it gives the same text.
+/// sampling from it gives the same text, in the step's arena and with the
+/// models that sample on their own, as `frugl sample` does.
 #[test]
 fn runs_save_then_sample() {
     if !can_run() {
@@ -195,12 +196,15 @@ fn runs_save_then_sample() {
     let ck = Checkpoint::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(ck.step, 10);
+    let params = ck.params.clone();
     let env = t.restore::<f32>(ck).unwrap();
     let want = metal(&t, &o).1.env;
     assert_eq!(env.params, want.params);
     assert_eq!(env.states, want.states);
     assert_eq!(text.chars().count(), 20);
     assert_eq!(t.sample_c(&c, &env, &s).unwrap(), text);
+    let sampler = t.build_sampler(&opts, Device::Metal, || {}).unwrap();
+    assert_eq!(t.sample_from(&sampler, params, &s).unwrap(), text);
 }
 
 /// The smallest budget any plan of `t` fits on `target`.

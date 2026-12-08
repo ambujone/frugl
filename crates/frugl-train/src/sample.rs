@@ -2,7 +2,7 @@
 
 use crate::{Kv, Rng, Trainer, forward_model};
 use frugl_front::Module;
-use frugl_ir::Leaf;
+use frugl_ir::{Graph, Leaf};
 use frugl_plan::{Plan, Report, fmt_bytes, prepare};
 use frugl_sched::{KernelProgram, Target};
 
@@ -128,18 +128,29 @@ pub struct SamplePlan {
 /// `target`. It reads no data and no weights.
 pub fn plan_sampling(module: &Module, target: Target) -> Result<SamplePlan, String> {
     let (fwd, _, kv) = forward_model(&module.graph)?;
+    plan_models(&fwd, &kv, target)
+}
+
+/// Plans the models that sample with the forward graph `fwd` and its
+/// graphs `kv`, scheduled for `target`. [`Trainer::build_sampler`] compiles
+/// the same programs with the same plans.
+pub(crate) fn plan_models(
+    fwd: &Graph,
+    kv: &Result<Kv, String>,
+    target: Target,
+) -> Result<SamplePlan, String> {
     let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
         unreachable!("the forward graph reads the batch as `idx`")
     };
     let [b, t] = fwd.inputs[i as usize].ty.shape[..] else {
         unreachable!("batches are [B, T]")
     };
-    let graphs = match &kv {
+    let graphs = match kv {
         Ok(Kv { prefill, step }) => vec![
             (format!("prefill of up to {t} tokens"), prefill),
             ("next token".to_string(), step),
         ],
-        Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), &fwd)],
+        Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), fwd)],
     };
     let mut models = Vec::new();
     for (what, g) in graphs {
@@ -148,7 +159,7 @@ pub fn plan_sampling(module: &Module, target: Target) -> Result<SamplePlan, Stri
     }
     Ok(SamplePlan {
         models,
-        no_kv: kv.err(),
+        no_kv: kv.as_ref().err().cloned(),
         context: t,
     })
 }

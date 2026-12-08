@@ -15,14 +15,19 @@
 //! and optimizer state. So evaluation and sampling run in the step's arena,
 //! on the trained params, without a copy of them. Their other memory takes
 //! the step's transient memory, which holds nothing between steps.
+//! [`Trainer::build_sampler`] compiles the models that sample on their own,
+//! for sampling from a checkpoint with no training step. Their arena holds
+//! the params, the KV cache and their transient memory, and no optimizer
+//! state.
 
-use crate::checkpoint::{Source, write_parts};
-use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Trainer};
+use crate::checkpoint::{Source, Start, write_parts};
+use crate::sample::plan_models;
+use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Saved, Trainer};
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor, persistents};
-use frugl_ir::{DType, dropout};
+use frugl_ir::{DType, Persistent, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -168,16 +173,29 @@ pub struct Compiled {
     /// evaluation or sampling needs more memory than the step's transient
     /// memory.
     pub arena_bytes: usize,
-    /// Bytes of the arena up to the end of the memory that sampling uses:
-    /// the step's persistent memory, the KV cache and the larger transient
-    /// memory of the prefill and next-token models, or that of the
-    /// forward model if there is no KV cache.
-    pub sample_arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
     /// The GEMM of the C in the library. A step of [`Device::Cuda`] calls
     /// cuBLAS instead.
     pub gemm: GemmLib,
+    /// Where the kernels run.
+    pub device: Device,
+    lib: Library,
+}
+
+/// The compiled models that sample on their own, from the params of a
+/// checkpoint: the prefill and next-token models of [`Kv`], or the forward
+/// model if there are none. [`Trainer::build_sampler`] builds them and
+/// [`Trainer::sample_from`] runs them.
+pub struct Sampler {
+    /// `[prefill, next]`, or `[forward]`.
+    models: Vec<KernelProgram>,
+    /// Bytes of the arena: a header, the params, the KV cache and the
+    /// larger transient memory of the models, as [`crate::plan_sampling`]
+    /// plans them.
+    pub arena_bytes: usize,
+    /// True if the library came from the cache.
+    pub cached: bool,
     /// Where the kernels run.
     pub device: Device,
     lib: Library,
@@ -214,11 +232,7 @@ impl Trainer {
         device: Device,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
-        match device {
-            Device::Metal => check_metal()?,
-            Device::Cuda => check_cuda()?,
-            Device::Cpu | Device::CudaEmulated => {}
-        }
+        check_device(device)?;
         let target = device.target();
         if let Some(fitted) = self.fitted
             && fitted != target
@@ -245,136 +259,126 @@ impl Trainer {
         if let Some([(pre, _, pre_plan), (next, _, next_plan)]) = &mut kv {
             share(&step, &step_plan.layout, pre, &mut pre_plan.layout)?;
             share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
-            // The step model reads the cache where the prefill model writes it.
-            let at = |p: &KernelProgram, l: &Layout| -> Vec<_> {
-                p.persistent.iter().map(|&b| l.of(b)).collect()
-            };
-            if at(pre, &pre_plan.layout) != at(next, &next_plan.layout) {
-                return Err("internal error: the prefill and step models differ".into());
-            }
+            same_cache(pre, &pre_plan.layout, next, &next_plan.layout)?;
         }
-        let mut files = Vec::new();
-        // The C of a CUDA step runs no GEMM.
-        let gemm_lib = if opts.portable_gemm || device == Device::Cuda {
-            GemmLib::Portable
-        } else {
-            GemmLib::from_env()?
-        };
-        let gemm = if gemm_lib == GemmLib::Portable {
-            GemmKernel::Reference
-        } else {
-            opts.gpu_gemm
-        };
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let kv_models = kv
             .iter()
             .flat_map(|[(a, _, pa), (b, _, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
-        for (name, p, plan) in models.chain(kv_models) {
-            let opts = Options {
-                name: name.to_string(),
-                emit_main: false,
-                driver_scalars: Vec::new(),
-            };
-            let src = match device {
-                Device::Cpu => emit(p, &plan.layout, &opts),
-                Device::Metal => frugl_codegen_gpu::emit_with(p, &plan.layout, &opts, gemm),
-                Device::Cuda | Device::CudaEmulated => {
-                    frugl_codegen_cuda::emit(p, &plan.layout, &opts)
-                }
-            };
-            for f in src.map_err(|e| e.0)?.files {
-                if !files.contains(&f) {
-                    files.push(f);
-                }
-            }
-        }
-        let gemm_flags = gemm_lib.flags();
-        // The compiler and the flags after the sources.
-        let (cc, flags) = if device == Device::Cuda {
-            let cc = Compiler {
-                program: "nvcc",
-                first: &[],
-            };
-            let flags = [
-                frugl_codegen_cuda::NVCC_FLAGS,
-                frugl_codegen_cuda::NVCC_LIBS,
-            ];
-            (cc, flags.concat())
-        } else {
-            let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC", "-ffp-contract=off"];
-            // The step is compiled on the machine that runs it, so it may
-            // use that CPU's vector units. Contraction stays off, so the
-            // bits do not change. arm64 always has NEON, so only x86-64
-            // needs the flag.
-            if cfg!(target_arch = "x86_64") {
-                flags.push("-march=native");
-            }
-            flags.extend(gemm_flags.iter().map(String::as_str));
-            if device == Device::Metal {
-                flags.extend(frugl_codegen_gpu::FLAGS);
-            }
-            flags.push("-lm");
-            let first: &[&str] = match device {
-                Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
-                _ => &[],
-            };
-            let cc = Compiler {
-                program: "cc",
-                first,
-            };
-            (cc, flags)
-        };
-
-        let mut key = Fnv::default();
-        key.write(cc.program.as_bytes());
-        for f in cc.first.iter().chain(&flags) {
-            key.write(f.as_bytes());
-        }
-        for (name, text) in &files {
-            key.write(name.as_bytes());
-            key.write(text.as_bytes());
-        }
-        let kept = opts
-            .cache
-            .as_ref()
-            .map(|d| d.join(format!("step-{:016x}.so", key.0)));
-        let (lib, cached) = match kept {
-            Some(path) if path.exists() => {
-                // Mark it as used, so that pruning keeps it longer.
-                if let Ok(f) = std::fs::File::open(&path) {
-                    let _ = f.set_modified(std::time::SystemTime::now());
-                }
-                (Library::open(&path)?, true)
-            }
-            kept => {
-                compiling();
-                let lib = compile(&files, &cc, &flags, kept.as_deref())?;
-                if let Some(dir) = &opts.cache {
-                    prune(dir, CACHE_KEEP);
-                }
-                (lib, false)
-            }
-        };
+        let models = models
+            .chain(kv_models)
+            .map(|(n, p, plan)| (n, p, &plan.layout));
+        let (lib, cached, gemm) = load(opts, device, models, compiling)?;
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
-        let sample_arena_bytes = if kv.is_some() {
-            bytes(PREFILL)?.max(bytes(NEXT)?)
-        } else {
-            bytes(FWD)?
-        };
-        let arena_bytes = step_arena_bytes.max(bytes(FWD)?).max(sample_arena_bytes);
+        let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
+        if kv.is_some() {
+            arena_bytes = arena_bytes.max(bytes(PREFILL)?).max(bytes(NEXT)?);
+        }
         Ok(Compiled {
             step,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             step_arena_bytes,
             arena_bytes,
-            sample_arena_bytes,
             cached,
-            gemm: gemm_lib,
+            gemm,
             device,
             lib,
         })
+    }
+
+    /// Compiles the models that sample, for `device`, to run on their own
+    /// with [`Trainer::sample_from`], or loads them from the cache. They are
+    /// the programs that [`crate::plan_sampling`] plans, with the same
+    /// memory plans, so their arena has no room for optimizer state. Calls
+    /// `compiling` just before it compiles models that are not in the
+    /// cache.
+    pub fn build_sampler(
+        &self,
+        opts: &COptions,
+        device: Device,
+        compiling: impl FnOnce(),
+    ) -> Result<Sampler, String> {
+        check_device(device)?;
+        let plan = plan_models(&self.fwd, &self.kv, device.target())?;
+        let (models, layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
+            .map(|(_, p, plan)| (p, plan.layout))
+            .unzip();
+        self.check_params(&models[0])?;
+        if let ([pre, next], [a, b]) = (&models[..], &layouts[..]) {
+            same_cache(pre, a, next, b)?;
+        }
+        let names = sampler_names(&models);
+        let programs = (names.iter().zip(&models).zip(&layouts)).map(|((n, p), l)| (n.0, p, l));
+        let (lib, cached, _) = load(opts, device, programs, compiling)?;
+        let mut arena_bytes = 0;
+        for (name, _) in names {
+            let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
+            arena_bytes = arena_bytes.max(bytes);
+        }
+        Ok(Sampler {
+            models,
+            arena_bytes,
+            cached,
+            device,
+            lib,
+        })
+    }
+
+    /// Fails unless the first persistent tensors of `p` are the params of
+    /// the training step, in the order of [`persistents`], which is where
+    /// [`Trainer::sample_from`] writes them.
+    fn check_params(&self, p: &KernelProgram) -> Result<(), String> {
+        let params: Vec<_> = persistents(&self.step)
+            .filter_map(|(x, ty, _)| match x {
+                Persistent::Param(k) => Some((&self.step.params[k as usize].name, ty.elems())),
+                Persistent::State(_) => None,
+            })
+            .collect();
+        let kept = p.persistent.iter().map(|&b| p.buffer(b));
+        let kept: Vec<_> = kept.take_while(|b| b.kind == BufKind::Param).collect();
+        let same = kept.len() == params.len()
+            && (kept.iter().zip(&params)).all(|(b, (name, n))| b.name == **name && b.elems == *n);
+        if !same {
+            return Err("internal error: the step and sampler params differ".into());
+        }
+        Ok(())
+    }
+
+    /// Generates text with `sampler` and `params`, such as those that
+    /// [`Trainer::load_from`] reads. Each param goes into the sampler's
+    /// arena as soon as it is converted, and its memory goes back, so the
+    /// params are never held twice.
+    pub fn sample_from(
+        &self,
+        sampler: &Sampler,
+        params: Vec<Saved>,
+        s: &Sampling,
+    ) -> Result<String, String> {
+        let arena = Rc::new(Arena::new(sampler.arena_bytes)?);
+        let (name, inputs) = sampler_names(&sampler.models)[0];
+        let p = &sampler.models[0];
+        let mut m = Model::new(&sampler.lib, sampler.device, name, p, &arena, None, inputs)?;
+        let mut start = Start::from(params, s.seed, self.stored.len());
+        // The params come first, in the order of the sampler's params.
+        for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
+            if let Persistent::State(_) = x {
+                break;
+            }
+            let t = self.start_value::<f32>(&mut start, x, ty, init)?;
+            m.write(p, i, &t.data)?;
+        }
+        self.finish_start(&start)?;
+        drop(m);
+        generate(
+            &sampler.lib,
+            sampler.device,
+            &sampler.models,
+            self,
+            s,
+            &arena,
+        )
     }
 
     /// Trains with the compiled C step like [`Trainer::run`] does in the
@@ -440,7 +444,8 @@ impl Trainer {
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
         // The models of sampling keep their params where the forward model
         // does.
-        Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?.write_params(&c.fwd, env)?;
+        Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?
+            .write_params(&c.fwd, env)?;
         c.sample(self, s, &arena)
     }
 
@@ -455,7 +460,7 @@ impl Trainer {
     ) -> Result<(f64, Vec<f32>), String> {
         self.check_batch(batch, 1)?;
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
-        let mut fwd = Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?;
+        let mut fwd = Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?;
         fwd.write_params(&c.fwd, env)?;
         let out = fwd.logits()?;
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
@@ -471,8 +476,16 @@ impl Trainer {
         Ok(Native {
             t: self,
             c,
-            step: Model::new(c, STEP, &c.step, &arena, init.then_some(seed), BATCH)?,
-            fwd: Model::new(c, FWD, &c.fwd, &arena, None, BATCH)?,
+            step: Model::new(
+                &c.lib,
+                c.device,
+                STEP,
+                &c.step,
+                &arena,
+                init.then_some(seed),
+                BATCH,
+            )?,
+            fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?,
             arena,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
@@ -485,38 +498,207 @@ impl Compiled {
     /// Generates text with the models of [`Kv`], or with the forward model
     /// if there are none, in `arena`, which holds the params.
     fn sample(&self, t: &Trainer, s: &Sampling, arena: &Rc<Arena>) -> Result<String, String> {
-        let Some([pre, next]) = &self.kv else {
-            return Model::new(self, FWD, &self.fwd, arena, None, BATCH)?.decode(t, s);
+        let models = match &self.kv {
+            Some(kv) => kv.as_slice(),
+            None => std::slice::from_ref(&self.fwd),
         };
-        let mut a = Model::new(self, PREFILL, pre, arena, None, TOKENS)?;
-        let mut b = Model::new(self, NEXT, next, arena, None, TOKENS)?;
-        // The cache starts as zeros, as in a new arena. The first token may
-        // go to the step model, whose attention multiplies the values of
-        // the positions after it by zero.
-        for i in self.fwd.persistent.len()..a.persistent_count() {
+        generate(&self.lib, self.device, models, t, s, arena)
+    }
+}
+
+/// Generates text with `models` of `lib`, the prefill and next-token
+/// models of [`Kv`] or the forward model alone, named as
+/// [`sampler_names`] names them. They run in `arena`, which holds the
+/// params.
+fn generate(
+    lib: &Library,
+    device: Device,
+    models: &[KernelProgram],
+    t: &Trainer,
+    s: &Sampling,
+    arena: &Rc<Arena>,
+) -> Result<String, String> {
+    let names = sampler_names(models);
+    let model = |k: usize| {
+        let (name, inputs) = names[k];
+        Model::new(lib, device, name, &models[k], arena, None, inputs)
+    };
+    if models.len() == 1 {
+        return model(0)?.decode(t, s);
+    }
+    let (mut a, mut b) = (model(0)?, model(1)?);
+    // The cache starts as zeros, as in a new arena. The first token may
+    // go to the step model, whose attention multiplies the values of
+    // the positions after it by zero.
+    let pre = &models[0];
+    for (i, &k) in pre.persistent.iter().enumerate() {
+        if pre.buffer(k).kind != BufKind::Param {
             a.persistent(i).fill(0);
         }
-        let outs = [a.logits()?, b.logits()?];
-        let mut idx = vec![0; t.shape[1]];
-        t.decode(s, true, |feed| {
-            let m = match feed {
-                Feed::Window(ctx) => {
-                    idx.fill(0);
-                    for (d, &k) in idx.iter_mut().zip(ctx) {
-                        *d = k as i32;
-                    }
-                    a.run(&idx, &[ctx.len() as i32 - 1])?;
-                    0
-                }
-                Feed::Next(k, pos) => {
-                    b.run(&[k as i32], &[pos as i32])?;
-                    1
-                }
-            };
-            let out = [&a, &b][m].output_data(outs[m]);
-            Ok(out.iter().map(|&v| v as f64).collect())
-        })
     }
+    let outs = [a.logits()?, b.logits()?];
+    let mut idx = vec![0; t.shape[1]];
+    t.decode(s, true, |feed| {
+        let m = match feed {
+            Feed::Window(ctx) => {
+                idx.fill(0);
+                for (d, &k) in idx.iter_mut().zip(ctx) {
+                    *d = k as i32;
+                }
+                a.run(&idx, &[ctx.len() as i32 - 1])?;
+                0
+            }
+            Feed::Next(k, pos) => {
+                b.run(&[k as i32], &[pos as i32])?;
+                1
+            }
+        };
+        let out = [&a, &b][m].output_data(outs[m]);
+        Ok(out.iter().map(|&v| v as f64).collect())
+    })
+}
+
+/// Checks that this machine can run the kernels of `device`.
+fn check_device(device: Device) -> Result<(), String> {
+    match device {
+        Device::Metal => check_metal(),
+        Device::Cuda => check_cuda(),
+        Device::Cpu | Device::CudaEmulated => Ok(()),
+    }
+}
+
+/// Fails unless the next-token model `next` reads the KV cache where the
+/// prefill model `pre` writes it.
+fn same_cache(
+    pre: &KernelProgram,
+    pre_layout: &Layout,
+    next: &KernelProgram,
+    next_layout: &Layout,
+) -> Result<(), String> {
+    let at = |p: &KernelProgram, l: &Layout| -> Vec<_> {
+        p.persistent.iter().map(|&b| l.of(b)).collect()
+    };
+    if at(pre, pre_layout) != at(next, next_layout) {
+        return Err("internal error: the prefill and step models differ".into());
+    }
+    Ok(())
+}
+
+/// The names and inputs of the models of a [`Sampler`].
+fn sampler_names(models: &[KernelProgram]) -> &'static [(&'static str, [&'static str; 2])] {
+    match models.len() {
+        2 => &[(PREFILL, TOKENS), (NEXT, TOKENS)],
+        _ => &[(FWD, BATCH)],
+    }
+}
+
+/// Emits `models`, each a name, a program and its memory layout, for
+/// `device` and compiles them into one library, or loads it from the
+/// cache. Gives the library, whether it came from the cache and the GEMM
+/// of its C. Calls `compiling` just before it compiles.
+fn load<'p>(
+    opts: &COptions,
+    device: Device,
+    models: impl Iterator<Item = (&'static str, &'p KernelProgram, &'p Layout)>,
+    compiling: impl FnOnce(),
+) -> Result<(Library, bool, GemmLib), String> {
+    let mut files = Vec::new();
+    // The C of a CUDA step runs no GEMM.
+    let gemm_lib = if opts.portable_gemm || device == Device::Cuda {
+        GemmLib::Portable
+    } else {
+        GemmLib::from_env()?
+    };
+    let gemm = if gemm_lib == GemmLib::Portable {
+        GemmKernel::Reference
+    } else {
+        opts.gpu_gemm
+    };
+    for (name, p, layout) in models {
+        let opts = Options {
+            name: name.to_string(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+        };
+        let src = match device {
+            Device::Cpu => emit(p, layout, &opts),
+            Device::Metal => frugl_codegen_gpu::emit_with(p, layout, &opts, gemm),
+            Device::Cuda | Device::CudaEmulated => frugl_codegen_cuda::emit(p, layout, &opts),
+        };
+        for f in src.map_err(|e| e.0)?.files {
+            if !files.contains(&f) {
+                files.push(f);
+            }
+        }
+    }
+    let gemm_flags = gemm_lib.flags();
+    // The compiler and the flags after the sources.
+    let (cc, flags) = if device == Device::Cuda {
+        let cc = Compiler {
+            program: "nvcc",
+            first: &[],
+        };
+        let flags = [
+            frugl_codegen_cuda::NVCC_FLAGS,
+            frugl_codegen_cuda::NVCC_LIBS,
+        ];
+        (cc, flags.concat())
+    } else {
+        let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC", "-ffp-contract=off"];
+        // The step is compiled on the machine that runs it, so it may
+        // use that CPU's vector units. Contraction stays off, so the
+        // bits do not change. arm64 always has NEON, so only x86-64
+        // needs the flag.
+        if cfg!(target_arch = "x86_64") {
+            flags.push("-march=native");
+        }
+        flags.extend(gemm_flags.iter().map(String::as_str));
+        if device == Device::Metal {
+            flags.extend(frugl_codegen_gpu::FLAGS);
+        }
+        flags.push("-lm");
+        let first: &[&str] = match device {
+            Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
+            _ => &[],
+        };
+        let cc = Compiler {
+            program: "cc",
+            first,
+        };
+        (cc, flags)
+    };
+
+    let mut key = Fnv::default();
+    key.write(cc.program.as_bytes());
+    for f in cc.first.iter().chain(&flags) {
+        key.write(f.as_bytes());
+    }
+    for (name, text) in &files {
+        key.write(name.as_bytes());
+        key.write(text.as_bytes());
+    }
+    let kept = opts
+        .cache
+        .as_ref()
+        .map(|d| d.join(format!("step-{:016x}.so", key.0)));
+    let (lib, cached) = match kept {
+        Some(path) if path.exists() => {
+            // Mark it as used, so that pruning keeps it longer.
+            if let Ok(f) = std::fs::File::open(&path) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+            (Library::open(&path)?, true)
+        }
+        kept => {
+            compiling();
+            let lib = compile(&files, &cc, &flags, kept.as_deref())?;
+            if let Some(dir) = &opts.cache {
+                prune(dir, CACHE_KEEP);
+            }
+            (lib, false)
+        }
+    };
+    Ok((lib, cached, gemm_lib))
 }
 
 /// Places the params of program `p`, which are the first persistent
@@ -832,7 +1014,8 @@ impl<'a> Model<'a> {
     /// that shares them with another one. [`Model::run`] takes the inputs
     /// named `inputs`, in that order.
     fn new(
-        c: &'a Compiled,
+        lib: &'a Library,
+        device: Device,
         name: &str,
         p: &KernelProgram,
         arena: &Rc<Arena>,
@@ -850,7 +1033,6 @@ impl<'a> Model<'a> {
                 "internal error: the C step must have the inputs {inputs:?}"
             ));
         }
-        let lib = &c.lib;
         unsafe {
             if lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() > arena.bytes {
                 return Err(format!(
@@ -861,7 +1043,7 @@ impl<'a> Model<'a> {
                 Some(seed) => lib.sym::<CreateFn>(name, "create")?(arena.ptr.cast(), seed),
                 None => lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast()),
             };
-            if matches!(c.device, Device::Cuda | Device::CudaEmulated) {
+            if matches!(device, Device::Cuda | Device::CudaEmulated) {
                 arena.device_copy.set(Some(lib.sym(name, "release")?));
             }
             Ok(Model {
@@ -870,7 +1052,7 @@ impl<'a> Model<'a> {
                 error: lib.sym(name, "error")?,
                 data: lib.sym(name, "persistent_data")?,
                 output: lib.sym(name, "output")?,
-                release: match c.device {
+                release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
                 },
@@ -898,10 +1080,6 @@ impl<'a> Model<'a> {
                 _lib: PhantomData,
             })
         }
-    }
-
-    fn persistent_count(&self) -> usize {
-        self.persistent.len()
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {
