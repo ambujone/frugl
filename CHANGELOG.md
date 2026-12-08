@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The KV cache of a model with grouped-query attention holds each key/value head once, not once for each query head. For Llama 3.2 1B it is 4 times smaller, 64 KiB per token instead of 256 KiB. Its logits do not change.
 - Docs: the web page and README lead with the main results: GPT-2 124M trained in 3.13 GiB against 6.90 GiB for eager PyTorch, a full fine-tune of Llama 3.2 1B on a 16 GB MacBook Air and the T4 times against torch.compile and llm.c. While the compiler loads, the page says what it is doing instead of showing empty values. Qwen2.5-3B loads from its split weight files and was checked against transformers on a Kaggle CPU machine, so the page now lists it among the models frugl can train.
 - Docs: the README names the glibc the Linux binary needs.
 - Weights split across several safetensors files load through their index: `model M from "model.safetensors.index.json"`, or `--load` with the index. `frugl new` names the index when it is next to the config.json and `model.safetensors` is not. Loading SmolLM2-135M split into two files gives the same params as its one file, bit for bit.
