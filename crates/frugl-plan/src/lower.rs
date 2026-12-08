@@ -1,7 +1,7 @@
 //! Lower-precision storage of the forward values the backward pass reads.
 
 use crate::remat::{finish, forward, is_given, is_view};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin};
+use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, Persistent};
 
 /// Stores the f32 forward values that the rest of the step reads in
 /// `dtype` instead. Returns the new graph and the nodes of `g` it stores
@@ -110,4 +110,45 @@ fn replay(
     let node = &g.nodes[a];
     let inner = replay(g, nodes, node.args[0].index(), b, nb, dtype, o);
     push(nodes, node.op.clone(), inner, node.ty.with_dtype(dtype), o)
+}
+
+/// Stores the params of `g`, a graph that reads its params and updates
+/// none of them, in `dtype` instead of f32, as a model that samples may
+/// keep them. Each node that reads a param reads it in `dtype` and casts it
+/// to f32 right after, so every op still computes in f32. The scheduler
+/// makes each cast a view of the param, so a load widens each value
+/// where it is read, and a GEMM reads a bf16 `B` as it is.
+pub fn store_params(g: &Graph, dtype: DType) -> Graph {
+    assert!(
+        g.updates
+            .iter()
+            .all(|u| matches!(u.target, Persistent::State(_))),
+        "a graph that stores its params narrow updates none of them"
+    );
+    let mut nodes: Vec<Node> = Vec::with_capacity(g.nodes.len() + g.params.len());
+    let mut map: Vec<NodeId> = Vec::with_capacity(g.nodes.len());
+    for node in &g.nodes {
+        let mut n = Node {
+            args: node.args.iter().map(|a| map[a.index()]).collect(),
+            ..node.clone()
+        };
+        let read = matches!(n.op, Op::Param(_)) && n.ty.dtype == DType::F32;
+        if read {
+            n.ty = n.ty.with_dtype(dtype);
+        }
+        nodes.push(n);
+        let mut id = NodeId(nodes.len() as u32 - 1);
+        if read {
+            id = push(&mut nodes, Op::Cast, id, node.ty.clone(), &node.origin);
+        }
+        map.push(id);
+    }
+    let order: Vec<usize> = (0..nodes.len()).collect();
+    let mut out = finish(g, nodes, &order, |i| map[i]);
+    for p in &mut out.params {
+        if p.ty.dtype == DType::F32 {
+            p.ty = p.ty.with_dtype(dtype);
+        }
+    }
+    out
 }

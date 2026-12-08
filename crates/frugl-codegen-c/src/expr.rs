@@ -38,8 +38,21 @@ pub fn literal(v: f64, d: DType) -> String {
         },
         DType::I8 => (f as i8).to_string(),
         DType::Bool => if f != 0.0 { "1" } else { "0" }.into(),
+        // The bits of a bf16 value in memory, rounded as frugl_bf16_store
+        // rounds.
+        DType::BF16 => format!("0x{:04x}", bf16_bits(f)),
         _ => unreachable!("the scheduler rejects {d} storage"),
     }
+}
+
+/// The bits of `x` rounded to bf16, to nearest even, as `frugl_rt.h`'s
+/// `frugl_bf16_store` gives them.
+fn bf16_bits(x: f32) -> u16 {
+    let u = x.to_bits();
+    if x.is_nan() {
+        return ((u >> 16) | 0x40) as u16;
+    }
+    ((u + 0x7FFF + ((u >> 16) & 1)) >> 16) as u16
 }
 
 /// The lvalue of an access in loops indexed `i0`, `i1`, ..., with the

@@ -180,11 +180,14 @@ pub struct LoopNest {
 }
 
 /// A row-major matrix operand: element `(r, c)` of batch `p` is at
-/// `offset + p * batch_stride + r * ld + c`. `batch_stride` is 0 for an
-/// operand shared across the batch.
+/// `offset + p * batch_stride + r * ld + c`, in elements of `dtype`.
+/// `batch_stride` is 0 for an operand shared across the batch.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Matrix {
     pub buf: BufferId,
+    /// The dtype of the buffer's elements: f32, or bf16 for a `B` that is
+    /// a param stored in bf16. A bf16 element widens to f32 exactly.
+    pub dtype: DType,
     pub offset: usize,
     pub ld: usize,
     pub batch_stride: usize,
@@ -192,7 +195,8 @@ pub struct Matrix {
 
 /// For each batch `p`: `C = alpha * op(A) * op(B) + beta * C`, where `op(A)`
 /// is `[m, k]` and `op(B)` is `[k, n]`. With `ta`, `A` is stored as `[k, m]`,
-/// and with `tb`, `B` is stored as `[n, k]`. Operands are f32.
+/// and with `tb`, `B` is stored as `[n, k]`. Operands are f32, except that
+/// `B` may be bf16. The products and sums are f32.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Gemm {
     pub batch: usize,

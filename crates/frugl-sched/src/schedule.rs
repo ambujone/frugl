@@ -307,7 +307,8 @@ struct Sched<'g> {
 /// Lowers a validated graph to a kernel program with one kernel per
 /// computing op, apart from fused elementwise ops. Fails if the graph uses a storage dtype the backend does not
 /// support yet: bf16, f16 or i8 anywhere but in casts and views, and as
-/// the type of a declaration other than an i8 state.
+/// the type of a declaration other than an i8 state or a bf16 param that
+/// no update writes.
 pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
     schedule_for(g, Target::Cpu)
 }
@@ -435,14 +436,21 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
             ty.dtype
         )))
     };
-    let decls = g
-        .params
-        .iter()
-        .map(|p| (&p.name, &p.ty))
-        .chain(g.inputs.iter().map(|i| (&i.name, &i.ty)));
+    let decls = g.inputs.iter().map(|i| (&i.name, &i.ty));
     for (name, ty) in decls {
         if narrow(ty.dtype) {
             return unsupported(format!("`{name}`"), ty);
+        }
+    }
+    // Params may be stored in bf16 for a model that only reads them, such
+    // as one that samples.
+    for (i, p) in g.params.iter().enumerate() {
+        let updated = g
+            .updates
+            .iter()
+            .any(|u| u.target == Persistent::Param(i as u32));
+        if narrow(p.ty.dtype) && (p.ty.dtype != DType::BF16 || updated) {
+            return unsupported(format!("`{}`", p.name), &p.ty);
         }
     }
     // Optimizer state may be stored in i8, as codes the step reads back.
@@ -452,7 +460,7 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
         }
     }
     // bf16, f16 and i8 values are kept in memory, not computed on: they may
-    // only be made by casts and views, or read from state.
+    // only be made by casts and views, or read from params and state.
     let stores = |op: &Op| {
         matches!(
             op,
@@ -461,6 +469,7 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
                 | Op::Permute(_)
                 | Op::Broadcast
                 | Op::Slice { .. }
+                | Op::Param(_)
                 | Op::State(_)
         )
     };
@@ -912,8 +921,8 @@ impl Sched<'_> {
                 } else {
                     aty_.shape[ra - 1]
                 };
-                let (a, ta) = self.matrix(&arg(0), aty_, *ta, &src);
-                let (b, tb) = self.matrix(&arg(1), bty, *tb, &src);
+                let (a, ta) = self.matrix(&arg(0), aty_, *ta, false, &src);
+                let (b, tb) = self.matrix(&arg(1), bty, *tb, true, &src);
                 let out = self.temp(name(), ty, &src.origin);
                 let mut gemm = Gemm {
                     batch: ty.shape[..r - 2].iter().product(),
@@ -926,6 +935,7 @@ impl Sched<'_> {
                     b,
                     c: Matrix {
                         buf: out,
+                        dtype: DType::F32,
                         offset: 0,
                         ld: nn,
                         batch_stride: m * nn,
@@ -1219,14 +1229,26 @@ impl Sched<'_> {
     /// A GEMM operand for `v` of type `ty` (`[..batch, rows, cols]`), stored
     /// transposed if `trans`. Strided views are used in place when they are a
     /// row-major matrix or its transpose with one batch stride. Otherwise the
-    /// operand is copied, as is a view of a bf16 or f16 buffer. Returns the
-    /// matrix and the transpose flag to use.
-    fn matrix(&mut self, v: &Val, ty: &TensorType, trans: bool, src: &Src) -> (Matrix, bool) {
+    /// operand is copied, as is a view of a bf16 or f16 buffer, unless it is
+    /// `B` (`is_b`) and a param stored in bf16, which the GEMM reads as it
+    /// is. Returns the matrix and the transpose flag to use.
+    fn matrix(
+        &mut self,
+        v: &Val,
+        ty: &TensorType,
+        trans: bool,
+        is_b: bool,
+        src: &Src,
+    ) -> (Matrix, bool) {
         let r = ty.rank();
         let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
+        let readable = |b: &Buffer| {
+            b.dtype == ty.dtype || (is_b && b.kind == BufKind::Param && b.dtype == DType::BF16)
+        };
         if let Val::View(w) = v
-            && self.p.buffer(w.buf).dtype == ty.dtype
+            && readable(self.p.buffer(w.buf))
         {
+            let dtype = self.p.buffer(w.buf).dtype;
             let (mut sr, mut sc) = (w.strides[r - 2], w.strides[r - 1]);
             if cols == 1 {
                 sc = 1;
@@ -1238,6 +1260,7 @@ impl Sched<'_> {
             if let (Some(bs), Ok(offset)) = (bs, usize::try_from(w.offset)) {
                 let m = |ld: isize| Matrix {
                     buf: w.buf,
+                    dtype,
                     offset,
                     ld: ld as usize,
                     batch_stride: bs,
@@ -1253,6 +1276,7 @@ impl Sched<'_> {
         let buf = self.materialize(v, ty, src, "matmul");
         let m = Matrix {
             buf,
+            dtype: ty.dtype,
             offset: 0,
             ld: cols,
             batch_stride: if r > 2 { rows * cols } else { 0 },

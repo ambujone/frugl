@@ -188,10 +188,39 @@ impl<R: Read + Seek> SafeTensors<R> {
         m.map(|m| m.1.as_str())
     }
 
+    /// The values of `t`, a tensor of these files: bf16 values as they
+    /// are, and others as f32, which holds f16 values exactly.
+    pub fn read_data(&mut self, t: &TensorInfo) -> Result<crate::SavedData, String> {
+        if t.dtype != "BF16" {
+            return self.read(t).map(crate::SavedData::F32);
+        }
+        let mut out = Vec::with_capacity(((t.end - t.start) / 2) as usize);
+        self.read_bytes(t, |bytes| {
+            out.extend(bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)))
+        })?;
+        Ok(crate::SavedData::Bf16(out))
+    }
+
+    /// Passes the bytes of `t` to `f`, in pieces of an even length.
+    fn read_bytes(&mut self, t: &TensorInfo, mut f: impl FnMut(&[u8])) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));
+        let n = (t.end - t.start) as usize;
+        let (file, data_at) = &mut self.files[t.file];
+        file.seek(SeekFrom::Start(*data_at + t.start)).map_err(io)?;
+        let mut buf = vec![0; n.min(1 << 16)];
+        let mut left = n;
+        while left > 0 {
+            let k = left.min(buf.len());
+            file.read_exact(&mut buf[..k]).map_err(io)?;
+            f(&buf[..k]);
+            left -= k;
+        }
+        Ok(())
+    }
+
     /// The values of `t`, a tensor of these files, as f32. f16 and bf16
     /// values convert exactly.
     pub fn read(&mut self, t: &TensorInfo) -> Result<Vec<f32>, String> {
-        let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));
         let n = (t.end - t.start) as usize;
         let half: Option<fn(u16) -> f32> = match t.dtype.as_str() {
             "F32" => None,
@@ -204,27 +233,17 @@ impl<R: Read + Seek> SafeTensors<R> {
                 ));
             }
         };
-        let (file, data_at) = &mut self.files[t.file];
-        file.seek(SeekFrom::Start(*data_at + t.start)).map_err(io)?;
-        let mut buf = vec![0; n.min(1 << 16)];
         let mut out = Vec::with_capacity(n / if half.is_some() { 2 } else { 4 });
-        let mut left = n;
-        while left > 0 {
-            let k = left.min(buf.len());
-            file.read_exact(&mut buf[..k]).map_err(io)?;
-            let bytes = &buf[..k];
-            match half {
-                None => out.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
-                Some(f) => out.extend(
-                    bytes
-                        .as_chunks()
-                        .0
-                        .iter()
-                        .map(|&b| f(u16::from_le_bytes(b))),
-                ),
-            }
-            left -= k;
-        }
+        self.read_bytes(t, |bytes| match half {
+            None => out.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
+            Some(f) => out.extend(
+                bytes
+                    .as_chunks()
+                    .0
+                    .iter()
+                    .map(|&b| f(u16::from_le_bytes(b))),
+            ),
+        })?;
         Ok(out)
     }
 }

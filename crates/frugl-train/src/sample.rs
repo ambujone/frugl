@@ -2,9 +2,42 @@
 
 use crate::{Kv, Rng, Trainer, forward_model};
 use frugl_front::Module;
-use frugl_ir::{Graph, Leaf};
-use frugl_plan::{Plan, Report, fmt_bytes, prepare};
+use frugl_ir::{DType, Graph, Leaf};
+use frugl_plan::{Plan, Report, fmt_bytes, prepare, store_params};
 use frugl_sched::{KernelProgram, Target};
+use std::borrow::Cow;
+
+/// How the models that sample store their params. Every op still
+/// computes in f32: a param widens to f32 exactly where it is read.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Weights {
+    /// f32, as training keeps them.
+    F32,
+    /// bf16, the default: half the memory and half the bytes each token
+    /// reads. A weight from a bf16 file, such as most Hugging Face models,
+    /// keeps its exact value. An f32 weight is rounded to nearest even.
+    #[default]
+    Bf16,
+}
+
+impl Weights {
+    /// The dtype the params are stored in.
+    pub fn dtype(self) -> DType {
+        match self {
+            Weights::F32 => DType::F32,
+            Weights::Bf16 => DType::BF16,
+        }
+    }
+
+    /// The weights that `--weights NAME` asks for: `f32` or `bf16`.
+    pub fn parse(name: &str) -> Option<Weights> {
+        match name {
+            "f32" => Some(Weights::F32),
+            "bf16" => Some(Weights::Bf16),
+            _ => None,
+        }
+    }
+}
 
 /// What to generate.
 #[derive(Clone, PartialEq, Debug)]
@@ -122,22 +155,31 @@ pub struct SamplePlan {
     /// The tokens the model sees at once, its `T`, which the KV cache
     /// holds.
     pub context: usize,
+    /// How the params are stored.
+    pub weights: Weights,
 }
 
 /// Plans the memory of sampling with the model of `module`, scheduled for
-/// `target`. It reads no data and no weights.
-pub fn plan_sampling(module: &Module, target: Target) -> Result<SamplePlan, String> {
+/// `target`, with its params stored as `weights`. It reads no data and no
+/// weights.
+pub fn plan_sampling(
+    module: &Module,
+    target: Target,
+    weights: Weights,
+) -> Result<SamplePlan, String> {
     let (fwd, _, kv) = forward_model(&module.graph)?;
-    plan_models(&fwd, &kv, target)
+    plan_models(&fwd, &kv, target, weights)
 }
 
 /// Plans the models that sample with the forward graph `fwd` and its
-/// graphs `kv`, scheduled for `target`. [`Trainer::build_sampler`] compiles
-/// the same programs with the same plans.
+/// graphs `kv`, scheduled for `target`, with params stored as `weights`.
+/// [`Trainer::build_sampler`] compiles the same programs with the same
+/// plans.
 pub(crate) fn plan_models(
     fwd: &Graph,
     kv: &Result<Kv, String>,
     target: Target,
+    weights: Weights,
 ) -> Result<SamplePlan, String> {
     let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
         unreachable!("the forward graph reads the batch as `idx`")
@@ -154,13 +196,18 @@ pub(crate) fn plan_models(
     };
     let mut models = Vec::new();
     for (what, g) in graphs {
-        let (p, _, plan) = prepare(g, target).map_err(|e| e.to_string())?;
+        let g = match weights.dtype() {
+            DType::F32 => Cow::Borrowed(g),
+            d => Cow::Owned(store_params(g, d)),
+        };
+        let (p, _, plan) = prepare(&g, target).map_err(|e| e.to_string())?;
         models.push((what, p, plan));
     }
     Ok(SamplePlan {
         models,
         no_kv: kv.as_ref().err().cloned(),
         context: t,
+        weights,
     })
 }
 
@@ -210,14 +257,15 @@ impl SamplePlan {
         Report::new(p, plan).naming_states("KV cache")
     }
 
-    /// The KV cache, or why there is none.
+    /// The weights and the KV cache, or why there is none.
     fn about(&self) -> String {
+        let weights = self.weights.dtype();
         match &self.no_kv {
-            Some(why) => {
-                format!("no KV cache, so every token runs the whole forward model: {why}")
-            }
+            Some(why) => format!(
+                "{weights} weights and no KV cache, so every token runs the whole forward model: {why}"
+            ),
             None => format!(
-                "a KV cache of {} tokens, {} per token",
+                "{weights} weights and a KV cache of {} tokens, {} per token",
                 self.context,
                 fmt_bytes(self.report(0).states_bytes / self.context as u64)
             ),

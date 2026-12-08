@@ -108,6 +108,12 @@ pub fn round_to<F: Float>(dtype: DType, v: F) -> F {
     F::from_f64(r)
 }
 
+/// The bits of `x` rounded to bf16, to nearest even. A NaN stays a NaN,
+/// made quiet.
+pub fn to_bf16(x: f32) -> u16 {
+    bf16_bits(x) as u16
+}
+
 /// Upper 16 bits of `x` rounded to nearest even, as bf16 bits.
 fn bf16_bits(x: f32) -> u32 {
     let b = x.to_bits();

@@ -59,10 +59,10 @@
 //! several safetensors files. The params are read from those files as
 //! from one.
 
-use crate::safetensors::{self, Out, SafeTensors, Values, is_index, is_safetensors};
+use crate::safetensors::{self, Out, SafeTensors, Values, bf16_to_f32, is_index, is_safetensors};
 use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
-use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to};
+use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to, to_bf16};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
@@ -85,7 +85,89 @@ pub struct Checkpoint {
 pub struct Saved {
     pub name: String,
     pub shape: Vec<usize>,
-    pub data: Vec<f32>,
+    pub data: SavedData,
+}
+
+/// The values of a saved tensor, row-major, in the type the file holds
+/// them in: f32, or bf16 as it is in the file, so that a model that
+/// stores its params in bf16 gets their exact bits and the params of a
+/// bf16 file take half the memory until they are used. f16 values are
+/// read as f32, which holds them exactly.
+#[derive(Clone, PartialEq, Debug)]
+pub enum SavedData {
+    F32(Vec<f32>),
+    /// The bits of each bf16 value.
+    Bf16(Vec<u16>),
+}
+
+impl Default for SavedData {
+    fn default() -> SavedData {
+        SavedData::F32(Vec::new())
+    }
+}
+
+impl FromIterator<f32> for SavedData {
+    fn from_iter<I: IntoIterator<Item = f32>>(it: I) -> SavedData {
+        SavedData::F32(it.into_iter().collect())
+    }
+}
+
+impl From<Vec<f32>> for SavedData {
+    fn from(v: Vec<f32>) -> SavedData {
+        SavedData::F32(v)
+    }
+}
+
+impl SavedData {
+    pub fn len(&self) -> usize {
+        match self {
+            SavedData::F32(v) => v.len(),
+            SavedData::Bf16(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The values as f32. bf16 values widen exactly.
+    pub fn to_f32(&self) -> Cow<'_, [f32]> {
+        match self {
+            SavedData::F32(v) => Cow::Borrowed(v),
+            SavedData::Bf16(v) => Cow::Owned(v.iter().map(|&b| bf16_to_f32(b)).collect()),
+        }
+    }
+
+    /// As [`SavedData::to_f32`], without a copy of f32 values.
+    pub fn into_f32(self) -> Vec<f32> {
+        match self {
+            SavedData::F32(v) => v,
+            SavedData::Bf16(v) => v.iter().map(|&b| bf16_to_f32(b)).collect(),
+        }
+    }
+
+    /// The values as bf16: f32 values are rounded to nearest even, and
+    /// bf16 values stay as they are.
+    pub fn into_bf16(self) -> SavedData {
+        match self {
+            SavedData::F32(v) => SavedData::Bf16(v.iter().map(|&x| to_bf16(x)).collect()),
+            bf16 => bf16,
+        }
+    }
+
+    /// Appends `more`. The values stay bf16 while both are bf16, and
+    /// become f32 otherwise.
+    fn extend(&mut self, more: SavedData) {
+        match (&mut *self, more) {
+            (SavedData::Bf16(a), SavedData::Bf16(b)) => a.extend(b),
+            (SavedData::F32(a), more) => a.extend(more.to_f32().iter()),
+            (SavedData::Bf16(_), more) => {
+                let mut a = std::mem::take(self).into_f32();
+                a.extend(more.to_f32().iter());
+                *self = SavedData::F32(a);
+            }
+        }
+    }
 }
 
 /// Saved params, and maybe optimizer state, that a run starts from. The
@@ -170,7 +252,7 @@ impl Checkpoint {
             .map(|(param, s)| (*param, s.name.as_str(), s.shape.as_slice()))
             .collect();
         write_parts(path, self.step, &self.vocab, &heads, |i| {
-            Ok(Cow::Borrowed(&tensors[i].1.data))
+            Ok(tensors[i].1.data.to_f32())
         })
     }
 
@@ -245,10 +327,11 @@ impl Checkpoint {
                     let s = Saved {
                         name: name.to_string(),
                         shape,
-                        data: mine
-                            .chunks(4)
-                            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                            .collect(),
+                        data: SavedData::F32(
+                            mine.chunks(4)
+                                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                                .collect(),
+                        ),
                     };
                     match kind {
                         "param" => ck.params.push(s),
@@ -386,7 +469,7 @@ impl Trainer {
             list.push(Saved {
                 name: part.name,
                 shape: part.shape,
-                data,
+                data: SavedData::F32(data),
             });
         }
         Ok(Checkpoint {
@@ -490,7 +573,7 @@ impl Trainer {
         if kind == "param" {
             start.params_used += 1;
         }
-        let values = std::mem::take(&mut s.data);
+        let values = std::mem::take(&mut s.data).into_f32();
         let data = match stored {
             Some(k) => {
                 let (codes, scales) = self.stored[k].quantize(&values);
@@ -500,6 +583,36 @@ impl Trainer {
             None => floats(values),
         };
         Ok(Tensor::new(ty.shape.clone(), data))
+    }
+
+    /// The value of root param `i` of type `ty` and init `init`, as
+    /// [`Trainer::start_value`] gives it in f32, but in the type the file
+    /// holds it in. A bf16 value then reaches a param stored in bf16
+    /// without a copy in f32. Call it in the same order.
+    pub(crate) fn start_param(
+        &self,
+        start: &mut Start,
+        i: u32,
+        ty: &TensorType,
+        init: &Init,
+    ) -> Result<SavedData, String> {
+        let name = &self.step.params[i as usize].name;
+        let Some(s) = start.params.iter_mut().find(|s| s.name == *name) else {
+            return match start.seed {
+                Some(seed) => Ok(SavedData::F32(
+                    init_tensor::<f32>(ty, init, param_seed(seed, name)).data,
+                )),
+                None => Err(format!("the checkpoint has no param `{name}`")),
+            };
+        };
+        if s.shape != ty.shape {
+            return Err(format!(
+                "param `{name}` has shape {:?} in the checkpoint, {:?} in the program",
+                s.shape, ty.shape
+            ));
+        }
+        start.params_used += 1;
+        Ok(std::mem::take(&mut s.data))
     }
 
     /// Fails if `start` holds params or state that the program does not,
@@ -653,26 +766,28 @@ impl Trainer {
         let mut out = Vec::with_capacity(params.len());
         for (p, shape) in params.iter().zip(shapes) {
             let n = shape.iter().product::<usize>();
-            let mut data = Vec::with_capacity(n);
+            let mut data = match elem {
+                4 => SavedData::F32(Vec::with_capacity(n)),
+                _ => SavedData::Bf16(Vec::with_capacity(n)),
+            };
             while data.len() < n {
                 let k = ((n - data.len()) * elem).min(buf.len());
                 file.read_exact(&mut buf[..k]).map_err(io)?;
-                if elem == 4 {
-                    data.extend(
+                match &mut data {
+                    SavedData::F32(d) => d.extend(
                         buf[..k]
                             .as_chunks()
                             .0
                             .iter()
                             .map(|&b| f32::from_le_bytes(b)),
-                    );
-                } else {
-                    data.extend(
+                    ),
+                    SavedData::Bf16(d) => d.extend(
                         buf[..k]
                             .as_chunks()
                             .0
                             .iter()
-                            .map(|&b| f32::from_bits((u16::from_le_bytes(b) as u32) << 16)),
-                    );
+                            .map(|&b| u16::from_le_bytes(b)),
+                    ),
                 }
             }
             out.push(Saved {
@@ -730,7 +845,7 @@ impl Trainer {
         let mut out = Vec::with_capacity(st.tensors.len());
         for t in st.tensors.clone() {
             out.push(Saved {
-                data: st.read(&t)?,
+                data: st.read_data(&t)?,
                 name: t.name,
                 shape: t.shape,
             });
@@ -782,7 +897,14 @@ impl Trainer {
             if names.iter().all(|n| st.get(n).is_none()) {
                 continue;
             }
-            let mut data = Vec::with_capacity(p.ty.shape.iter().product());
+            let n = p.ty.shape.iter().product();
+            let bf16 = names
+                .iter()
+                .all(|name| st.get(name).is_some_and(|t| t.dtype == "BF16"));
+            let mut data = match bf16 {
+                true => SavedData::Bf16(Vec::with_capacity(n)),
+                false => SavedData::F32(Vec::with_capacity(n)),
+            };
             for name in &names {
                 let t = st
                     .get(name)
@@ -796,7 +918,7 @@ impl Trainer {
                         t.shape, p.name
                     ));
                 }
-                data.extend(st.read(&t)?);
+                data.extend(st.read_data(&t)?);
                 used += 1;
             }
             out.push(Saved {
@@ -898,11 +1020,11 @@ impl Trainer {
             out.push(Saved {
                 name: p.name.clone(),
                 shape: shape.clone(),
-                data,
+                data: SavedData::F32(data),
             });
         }
         if let Some(t) = st.get(HEAD).cloned() {
-            let tied = t.shape == [v, c] && st.read(&t)? == out[0].data[..v * c];
+            let tied = t.shape == [v, c] && st.read(&t)? == out[0].data.to_f32()[..v * c];
             if !tied {
                 return Err(format!(
                     "`{HEAD}` is not `wte.weight` and frugl's GPT-2 ties the two"
@@ -939,6 +1061,7 @@ impl Trainer {
         if params.len() != mine.len() {
             return Err("the checkpoint has params the program does not".into());
         }
+        let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
         let mut tensors = Vec::new();
         let vocab = self.vocab.as_ref().map(|v| {
             let codes: Vec<String> = v.chars.iter().map(|&c| (c as u32).to_string()).collect();
@@ -954,14 +1077,14 @@ impl Trainer {
             let [_, l, c, _] = self.gpt2_dims("Hugging Face")?;
             let v = self.classes;
             for (k, names) in hf_names(l).into_iter().enumerate() {
-                let p = mine[k];
-                let n = p.data.len() / names.len();
+                let p = &f32s[k];
+                let n = p.len() / names.len();
                 for (i, name) in names.into_iter().enumerate() {
-                    let layer = &p.data[i * n..][..n];
+                    let layer = &p[i * n..][..n];
                     let mut shape = if layered(k) {
-                        p.shape[1..].to_vec()
+                        mine[k].shape[1..].to_vec()
                     } else {
-                        p.shape.clone()
+                        mine[k].shape.clone()
                     };
                     let data: Values = if k == 0 {
                         shape[0] = v;
@@ -980,11 +1103,11 @@ impl Trainer {
             if let Some(v) = &vocab {
                 meta.push((VOCAB_KEY, v));
             }
-            for (p, info) in mine.iter().zip(&self.fwd.params) {
+            for (p, info) in f32s.iter().zip(&self.fwd.params) {
                 let (names, shape) = self.file_tensors(info);
-                let n = p.data.len() / names.len();
+                let n = p.len() / names.len();
                 for (i, name) in names.into_iter().enumerate() {
-                    let part = &p.data[i * n..][..n];
+                    let part = &p[i * n..][..n];
                     tensors.push(Out {
                         name,
                         shape: shape.clone(),

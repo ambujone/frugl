@@ -529,9 +529,16 @@ typedef struct {
     int ta, tb, m, n, k, lda, ldb, ldc;
     float alpha, beta;
     const float *a, *b;
+    const uint16_t *bh; /* B in bf16, read instead of b if set */
     float *c;
     long tiles_m; /* tiles in a column of tiles, or row blocks for a library */
 } frugl_gemm;
+
+/* Element i of B, which widens exactly from bf16 if B is stored so. */
+static inline float frugl_gemm_b(const frugl_gemm *g, long i)
+{
+    return g->bh ? frugl_bf16_load(g->bh[i]) : g->b[i];
+}
 
 /* Packs rows [i0, i0 + mc) and k values [k0, k0 + kc) of alpha * op(A) in
  * panels of FRUGL_MR rows, padded with zeros. */
@@ -564,20 +571,20 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
     int jr, jj, l;
     for (jr = 0; jr < nc; jr += FRUGL_NR, bp += (long)FRUGL_NR * kc) {
         int nr = nc - jr < FRUGL_NR ? nc - jr : FRUGL_NR;
-        const float *s[FRUGL_NR];
+        long s[FRUGL_NR];
         long step = g->tb ? 1 : g->ldb;
-        if (!g->tb && nr == FRUGL_NR) {
+        if (!g->tb && nr == FRUGL_NR && !g->bh) {
             for (l = 0; l < kc; l++)
                 memcpy(bp + l * FRUGL_NR, g->b + (long)(k0 + l) * g->ldb + j0 + jr,
                        sizeof(float) * FRUGL_NR);
             continue;
         }
         for (jj = 0; jj < FRUGL_NR; jj++)
-            s[jj] = g->tb ? g->b + (long)(j0 + jr + (jj < nr ? jj : 0)) * g->ldb + k0
-                          : g->b + (long)k0 * g->ldb + j0 + jr + (jj < nr ? jj : 0);
+            s[jj] = g->tb ? (long)(j0 + jr + (jj < nr ? jj : 0)) * g->ldb + k0
+                          : (long)k0 * g->ldb + j0 + jr + (jj < nr ? jj : 0);
         for (l = 0; l < kc; l++)
             for (jj = 0; jj < FRUGL_NR; jj++)
-                bp[l * FRUGL_NR + jj] = s[jj][l * step];
+                bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, s[jj] + l * step);
         for (jj = nr; jj < FRUGL_NR; jj++)
             for (l = 0; l < kc; l++)
                 bp[l * FRUGL_NR + jj] = 0.0f;
@@ -621,7 +628,7 @@ static inline void frugl_gemm_naive(const frugl_gemm *g, long lo, long hi)
                 float acc = g->beta != 0.0f ? g->beta * g->c[(long)i * g->ldc + j] : 0.0f;
                 for (l = 0; l < g->k; l++) {
                     float x = g->ta ? g->a[(long)l * g->lda + i] : g->a[(long)i * g->lda + l];
-                    float y = g->tb ? g->b[(long)j * g->ldb + l] : g->b[(long)l * g->ldb + j];
+                    float y = frugl_gemm_b(g, g->tb ? (long)j * g->ldb + l : (long)l * g->ldb + j);
                     acc = acc + (g->alpha == 1.0f ? x : g->alpha * x) * y;
                 }
                 g->c[(long)i * g->ldc + j] = acc;
@@ -683,7 +690,7 @@ static inline long frugl_gemm_init(frugl_gemm *g, int ta, int tb, int m, int n, 
     g->ta = ta, g->tb = tb, g->m = m, g->n = n, g->k = k;
     g->lda = lda, g->ldb = ldb, g->ldc = ldc;
     g->alpha = alpha, g->beta = beta;
-    g->a = a, g->b = b, g->c = c;
+    g->a = a, g->b = b, g->bh = NULL, g->c = c;
     g->tiles_m = (m + FRUGL_MC - 1) / FRUGL_MC;
     return g->tiles_m * ((n + FRUGL_NC - 1) / FRUGL_NC);
 }
@@ -745,6 +752,145 @@ static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
     else
         frugl_gemm_tiles((uint8_t *)&g, 0, tiles, &g.status);
 #endif
+}
+
+/* C = alpha * op(A) * op(B) + beta * C with B in bf16, as a param that a
+ * model keeps in bf16. Each value of B widens to f32 exactly where it is
+ * read, so no f32 copy of B is made.
+ *
+ * The portable GEMM reads B through frugl_gemm_b and adds the products in
+ * the same order as frugl_sgemm, so the result has the same bits as
+ * frugl_sgemm on the widened B. With a library, a GEMM of at most
+ * FRUGL_BF16_DOT_ROWS rows of C, such as the next token of a sampler,
+ * computes each element of C as a dot product with FRUGL_BF16_LANES
+ * partial sums, which compilers vectorize, and the pool splits the
+ * columns of C. A larger GEMM widens blocks of FRUGL_BF16_FLOATS values
+ * of op(B) into a buffer of its own and multiplies each block with the
+ * library. */
+#define FRUGL_BF16_DOT_ROWS 8
+#define FRUGL_BF16_LANES 16
+#define FRUGL_BF16_FLOATS 65536
+
+/* The dot product of the k values of op(A) row i and op(B) column j. */
+static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
+{
+    float acc[FRUGL_BF16_LANES], sum = 0.0f;
+    long sa = g->ta ? g->lda : 1, sb = g->tb ? 1 : g->ldb;
+    const float *a = g->ta ? g->a + i : g->a + (long)i * g->lda;
+    const uint16_t *b = g->tb ? g->bh + (long)j * g->ldb : g->bh + j;
+    int l, r, k4 = g->k / FRUGL_BF16_LANES * FRUGL_BF16_LANES;
+    for (r = 0; r < FRUGL_BF16_LANES; r++)
+        acc[r] = 0.0f;
+    if (sa == 1 && sb == 1) {
+        for (l = 0; l < k4; l += FRUGL_BF16_LANES)
+            for (r = 0; r < FRUGL_BF16_LANES; r++)
+                acc[r] = acc[r] + a[l + r] * frugl_bf16_load(b[l + r]);
+    } else {
+        for (l = 0; l < k4; l += FRUGL_BF16_LANES)
+            for (r = 0; r < FRUGL_BF16_LANES; r++)
+                acc[r] = acc[r] + a[(l + r) * sa] * frugl_bf16_load(b[(l + r) * sb]);
+    }
+    for (l = k4; l < g->k; l++)
+        acc[l - k4] = acc[l - k4] + a[l * sa] * frugl_bf16_load(b[l * sb]);
+    for (r = 0; r < FRUGL_BF16_LANES; r++)
+        sum = sum + acc[r];
+    return sum;
+}
+
+/* Columns [lo, hi) of C, as dot products. */
+static inline void frugl_bf16_dot_cols(uint8_t *args, long lo, long hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    long j;
+    int i;
+    (void)status;
+    for (j = lo; j < hi; j++)
+        for (i = 0; i < g->m; i++) {
+            float *c = g->c + (long)i * g->ldc + j;
+            float v = g->alpha * frugl_bf16_dot(g, i, (int)j);
+            *c = g->beta != 0.0f ? v + g->beta * *c : v;
+        }
+}
+
+#if defined(FRUGL_GEMM_BLAS)
+/* Blocks [lo, hi) of g->tiles_m columns of C: each widens its columns of
+ * op(B) and multiplies them with the library. */
+static inline void frugl_bf16_blocks(uint8_t *args, long lo, long hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    long cols = g->tiles_m, t;
+    float *w = (float *)malloc(sizeof(float) * cols * g->k);
+    if (!w) {
+        frugl_bf16_dot_cols(args, lo * cols, hi * cols < g->n ? hi * cols : g->n, status);
+        return;
+    }
+    for (t = lo; t < hi; t++) {
+        long j0 = t * cols, nb = g->n - j0 < cols ? g->n - j0 : cols, jj, l;
+        /* op(B) columns j0.. as stored: rows of B with tb, else columns. */
+        if (g->tb) {
+            for (jj = 0; jj < nb; jj++)
+                for (l = 0; l < g->k; l++)
+                    w[jj * g->k + l] = frugl_bf16_load(g->bh[(j0 + jj) * g->ldb + l]);
+        } else {
+            for (l = 0; l < g->k; l++)
+                for (jj = 0; jj < nb; jj++)
+                    w[l * nb + jj] = frugl_bf16_load(g->bh[l * g->ldb + j0 + jj]);
+        }
+        cblas_sgemm(CblasRowMajor, g->ta ? CblasTrans : CblasNoTrans,
+                    g->tb ? CblasTrans : CblasNoTrans, g->m, (int)nb, g->k, g->alpha, g->a,
+                    g->lda, w, g->tb ? g->k : (int)nb, g->beta, g->c + j0, g->ldc);
+    }
+    free(w);
+}
+#endif
+
+/* Sets up the bf16 GEMM and returns how many blocks of columns of C it
+ * runs in, for fn. */
+static inline long frugl_bf16_init(frugl_gemm *g, frugl_rows_fn *fn, int ta, int tb, int m,
+                                   int n, int k, float alpha, const float *a, int lda,
+                                   const uint16_t *b, int ldb, float beta, float *c, int ldc)
+{
+    long tiles = frugl_gemm_init(g, ta, tb, m, n, k, alpha, a, lda, NULL, ldb, beta, c, ldc);
+    g->bh = b;
+#if defined(FRUGL_GEMM_BLAS)
+    (void)tiles;
+    if (m > FRUGL_BF16_DOT_ROWS) {
+        long cols = FRUGL_BF16_FLOATS / (k > 0 ? k : 1);
+        g->tiles_m = cols < 1 ? 1 : cols;
+        *fn = frugl_bf16_blocks;
+        return (n + g->tiles_m - 1) / g->tiles_m;
+    }
+    *fn = frugl_bf16_dot_cols;
+    return n;
+#else
+    *fn = frugl_gemm_tiles;
+    return tiles;
+#endif
+}
+
+static inline void frugl_sgemm_bf16(int ta, int tb, int m, int n, int k, float alpha,
+                                    const float *a, int lda, const uint16_t *b, int ldb,
+                                    float beta, float *c, int ldc)
+{
+    frugl_gemm g;
+    frugl_rows_fn fn;
+    long count = frugl_bf16_init(&g, &fn, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    fn((uint8_t *)&g, 0, count, &g.status);
+}
+
+/* frugl_sgemm_bf16 with its blocks split over the pool's threads. */
+static inline void frugl_sgemm_bf16_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
+                                          float alpha, const float *a, int lda,
+                                          const uint16_t *b, int ldb, float beta, float *c,
+                                          int ldc)
+{
+    frugl_gemm g;
+    frugl_rows_fn fn;
+    long count = frugl_bf16_init(&g, &fn, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    if (count > 1)
+        frugl_parallel(pool, fn, (uint8_t *)&g, count);
+    else
+        fn((uint8_t *)&g, 0, count, &g.status);
 }
 
 /* Saves or loads tensors as raw native-endian bytes after an 8-byte magic

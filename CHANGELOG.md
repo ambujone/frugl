@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- `frugl sample` and `frugl plan --sample` keep the params in bf16 by default, and every op still computes in f32. Weights from a bf16 file keep their exact values, and f32 weights are rounded to nearest even. On a fanless M4 MacBook Air, SmolLM2-135M plans 267 MiB instead of 524 MiB, peaks at 372 MB instead of 640 MB and takes 5.7 ms per token instead of 10.1 ms on the CPU (7.4 ms instead of 11.3 ms on Metal). Greedy text is unchanged. `--weights f32` keeps the old behavior.
+
 ## 0.4.0 (2026-12-08)
 
 frugl now fine-tunes with LoRA, and `frugl sample` matches transformers on the prompt and allocates only the memory that `frugl plan --sample` plans.

@@ -582,22 +582,27 @@ fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, launch
 
 /// The arena offset of the first element of `m`.
 fn matrix_offset(addr: &[u64], m: &Matrix) -> i64 {
-    addr[m.buf.index()] as i64 + m.offset as i64 * 4
+    addr[m.buf.index()] as i64 + m.offset as i64 * m.dtype.size() as i64
 }
 
-/// Declares `float *{name}`, the operand `m` in batch `{batch}`, from
-/// offset `k` of the kernel's arguments.
+/// Declares `{name}`, a pointer to the operand `m` in batch `{batch}` of
+/// its storage type, from offset `k` of the kernel's arguments.
 fn operand(w: &mut String, k: usize, name: &str, m: &Matrix, written: bool, batch: &str) {
     let q = if written { "device " } else { "device const " };
+    let ty = storage_ty(m.dtype);
     let batch = match m.batch_stride {
         0 => String::new(),
         s => format!(" + {batch} * {s}"),
     };
-    writeln!(
-        w,
-        "    {q}float *{name} = ({q}float *)(A_ + o_[{k}]){batch};"
-    )
-    .unwrap();
+    writeln!(w, "    {q}{ty} *{name} = ({q}{ty} *)(A_ + o_[{k}]){batch};").unwrap();
+}
+
+/// The value of B at `at` as f32: a bf16 B widens where it is read.
+fn b_value(g: &Gemm, at: String) -> String {
+    match g.b.dtype {
+        DType::BF16 => format!("frugl_bf16_load({at})"),
+        _ => at,
+    }
 }
 
 /// The row of the host's GEMM table for `g`: its sizes, transposes and
@@ -723,7 +728,10 @@ fn tiled_gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         if !ncols.is_multiple_of(cols) {
             conds.push(format!("{col0} + y < {ncols}"));
         }
-        let load = format!("{src}[({row0} + x) * {ld} + {col0} + y]");
+        let mut load = format!("{src}[({row0} + x) * {ld} + {col0} + y]");
+        if src == "b" {
+            load = b_value(g, load);
+        }
         let v = if conds.is_empty() {
             load
         } else {
@@ -891,11 +899,14 @@ fn gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     } else {
         format!("a[i1 * {lda} + l]")
     };
-    let y = if g.tb {
-        format!("b[i2 * {ldb} + l]")
-    } else {
-        format!("b[l * {ldb} + i2]")
-    };
+    let y = b_value(
+        g,
+        if g.tb {
+            format!("b[i2 * {ldb} + l]")
+        } else {
+            format!("b[l * {ldb} + i2]")
+        },
+    );
     let f32 = |v: f32| literal(v as f64, DType::F32);
     let acc = if g.beta == 0.0 {
         "0.0f".to_string()

@@ -120,27 +120,40 @@ no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
 ```
 ./target/release/frugl new config.json -o llama-3.2-1b.frugl --context 2048
 ./target/release/frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
-llama-3.2-1b.frugl: sampling with a KV cache of 2048 tokens, 64.00 KiB per token
-persistent             4.73 GiB  (5077475328 bytes)  params 4.60 GiB, KV cache 128.00 MiB
+llama-3.2-1b.frugl: sampling with bf16 weights and a KV cache of 2048 tokens, 64.00 KiB per token
+persistent             2.43 GiB  (2605846528 bytes)  params 2.30 GiB, KV cache 128.00 MiB
 prefill of up to 2048 tokens:
   transient planned    1.09 GiB
 ...
 next token:
   transient planned   16.27 MiB
 ...
-total planned          5.82 GiB  (6248231232 bytes)
-budget 8.00 GiB: fits, 2.18 GiB to spare
+total planned          3.52 GiB  (3776602432 bytes)
+budget 8.00 GiB: fits, 4.48 GiB to spare
 ```
 
+Sampling keeps the params in bf16, so they take half the memory of
+f32, and each new token reads half the bytes. Every op still computes
+in f32. Most Hugging Face models come as bf16, and their weights keep
+their exact values. Weights from an f32 checkpoint are rounded to the
+nearest bf16 value. `--weights f32` keeps them in f32, for both `plan
+--sample` and `sample`. With f32 weights this plan is 5.82 GiB.
+
 The prefill computes attention over all T tokens at once, so its memory
-grows with the square of T. At 4096 tokens the same model plans 9.03 GiB
-and does not fit in 8 GiB. `frugl sample` runs these models on their
-own, in the memory of this plan and a 64-byte header. It keeps no
-optimizer state, and the weights move into that memory one tensor at a
-time, so they are held once. For Llama 3.2 1B with a context of 256
-the plan is 4.65 GiB, and sampling on the CPU of the M4 peaks at
-5.68 GiB. Most of the rest is the largest tensor, the 1 GiB embedding,
-which is held twice while it is copied in.
+grows with the square of T. At 4096 tokens the same model plans 6.73 GiB,
+or 9.03 GiB with f32 weights, which does not fit in 8 GiB. `frugl
+sample` runs these models on their own, in the memory of this plan and
+a 64-byte header. It keeps no optimizer state, and the weights move into
+that memory one tensor at a time, so they are held once. For Llama 3.2
+1B with a context of 256 the plan is 2.34 GiB, or 4.65 GiB with f32
+weights.
+
+SmolLM2-135M plans 267 MiB with bf16 weights and 524 MiB with f32. On a
+fanless M4 MacBook Air, sampling it peaks at 372 MB on the CPU and 380 MB
+on Metal, against 640 MB and 650 MB with f32. Each new token takes 5.7
+ms on the CPU and 7.4 ms on Metal, against 10.1 ms and 11.3 ms with f32.
+These are medians of 3 runs of 40 greedy tokens, and both give the same
+text.
 
 ## The tiny example
 
@@ -323,7 +336,12 @@ The last command continues the prompt. The model of that run wrote, with
 `--seed 1`:
 
 > The little dragon didn't want to stop playing inside. He felt scared and
-> didn't know what to do. He knew he had to be inside the house.
+> didn't know what to do. He decided to rest under a big tree to find a plan.
+
+That text comes from bf16 weights, the default. With `--weights f32` the
+third sentence is "He knew he had to be inside the house." Rounding the
+weights moves the sampled tokens a little, so a seeded sample can take
+another path after a few words.
 
 frugl maps the token files from disk instead of reading them into memory.
 That run predates the change and peaked at 3.8 GB. The same program now
@@ -412,14 +430,15 @@ One run wrote:
 
 The first run compiles the model with `cc`, which took about 70 seconds
 on an M4 with other jobs running, and up to 3.5 minutes when the machine
-was busy. After that the 60 tokens take about 3 seconds and the process
-peaks at 1.16 GB. `--backend interp` needs no compiler and no wait: it wrote 8
+was busy. After that the 60 tokens take under a second and the process
+peaks at 371 MB. `--backend interp` needs no compiler and no wait: it wrote 8
 tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
 
 Each param of the program names its tensor in `model.safetensors`, as in
 `from "model.layers.{}.self_attn.q_proj.weight"`. The
 [language reference](language.md#models) describes these names. The file
-holds bf16 values, which frugl reads as f32.
+holds bf16 values. Sampling keeps them in bf16, and training reads them
+as f32.
 
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
