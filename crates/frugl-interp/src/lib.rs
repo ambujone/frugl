@@ -87,20 +87,8 @@ impl<F: Float> Env<F> {
     /// Initializes params and states from their [`Init`]. `Normal` draws from
     /// a fixed generator seeded with `seed`.
     pub fn new(g: &Graph, seed: u64) -> Env<F> {
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let Ok(env) = Env::try_from_fn(g, |_, ty, init| {
-            let data = match init {
-                Init::Zeros => vec![0.0; ty.elems()],
-                Init::Ones => vec![1.0; ty.elems()],
-                Init::Normal { std } => (0..ty.elems()).map(|_| rng.normal() * std).collect(),
-                Init::Values(v) => v.clone(),
-            };
-            let data = data
-                .into_iter()
-                .map(|v| round_to(ty.dtype, F::from_f64(v)))
-                .collect();
-            Ok::<_, Infallible>(Tensor::new(ty.shape.clone(), data))
-        });
+        let mut rng = Rng::new(seed);
+        let Ok(env) = Env::try_from_fn(g, |_, ty, init| Ok::<_, Infallible>(rng.tensor(ty, init)));
         env
     }
 
@@ -252,10 +240,36 @@ pub fn eval_graph<F: Float>(g: &Graph, env: &mut Env<F>) -> Result<Vec<Tensor<F>
         .collect())
 }
 
+/// A tensor of type `ty` with the values of `init`. `Normal` draws from a
+/// generator seeded with `seed`, which is not the generator of
+/// [`Env::new`]: it serves a tensor made on its own.
+pub fn init_tensor<F: Float>(ty: &TensorType, init: &Init, seed: u64) -> Tensor<F> {
+    Rng::new(seed).tensor(ty, init)
+}
+
 /// SplitMix64 with Box-Muller, used only to initialize `Normal` tensors.
 struct Rng(u64);
 
 impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    /// The next tensor of type `ty` with the values of `init`.
+    fn tensor<F: Float>(&mut self, ty: &TensorType, init: &Init) -> Tensor<F> {
+        let data = match init {
+            Init::Zeros => vec![0.0; ty.elems()],
+            Init::Ones => vec![1.0; ty.elems()],
+            Init::Normal { std } => (0..ty.elems()).map(|_| self.normal() * std).collect(),
+            Init::Values(v) => v.clone(),
+        };
+        let data = data
+            .into_iter()
+            .map(|v| round_to(ty.dtype, F::from_f64(v)))
+            .collect();
+        Tensor::new(ty.shape.clone(), data)
+    }
+
     fn next_f64(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;

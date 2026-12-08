@@ -62,7 +62,7 @@
 use crate::safetensors::{self, Out, SafeTensors, Values, is_index, is_safetensors};
 use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
-use frugl_interp::{Env, Float, Tensor, persistents, round_to};
+use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
@@ -95,6 +95,10 @@ pub(crate) struct Start {
     params: Vec<Saved>,
     /// The optimizer state, or `None` to start from its initial values.
     states: Option<Vec<Saved>>,
+    /// The seed of a run that starts from given params. A param that they
+    /// do not hold starts from its init, drawn with this seed. A run that
+    /// resumes a checkpoint has none and needs every param.
+    seed: Option<u64>,
     /// The scales of each int8 state, kept from storing its codes.
     scales: Vec<Option<Vec<f32>>>,
     /// The number of params taken.
@@ -102,12 +106,25 @@ pub(crate) struct Start {
 }
 
 impl Start {
-    /// The start from `params` and `states`, for a step that stores
-    /// `int8` of its optimizer states in int8.
-    pub(crate) fn new(params: Vec<Saved>, states: Option<Vec<Saved>>, int8: usize) -> Start {
+    /// The start that resumes `params` and `states`, for a step that
+    /// stores `int8` of its optimizer states in int8.
+    pub(crate) fn resume(params: Vec<Saved>, states: Vec<Saved>, int8: usize) -> Start {
         Start {
             params,
-            states,
+            states: Some(states),
+            seed: None,
+            scales: vec![None; int8],
+            params_used: 0,
+        }
+    }
+
+    /// The start of a run with `seed` from `params` and fresh optimizer
+    /// state, as for [`Start::resume`].
+    pub(crate) fn from(params: Vec<Saved>, seed: u64, int8: usize) -> Start {
+        Start {
+            params,
+            states: None,
+            seed: Some(seed),
             scales: vec![None; int8],
             params_used: 0,
         }
@@ -410,13 +427,14 @@ impl Trainer {
     /// [`Trainer::restore`].
     pub(crate) fn resume_start(&self, ck: Checkpoint) -> Result<Start, String> {
         self.same_data(&ck.vocab)?;
-        Ok(Start::new(ck.params, Some(ck.states), self.stored.len()))
+        Ok(Start::resume(ck.params, ck.states, self.stored.len()))
     }
 
     /// The value that the run of `start` gives the root param or state
     /// `p` of the training step, of type `ty` and initialized by `init`:
     /// the saved tensor of the same name, or without saved optimizer state,
-    /// the state's initial value. State that the step stores in int8 is
+    /// the state's initial value. A run from given params starts a param
+    /// they do not hold from its init. State that the step stores in int8 is
     /// stored from its f32 values. Call it for each tensor in the order of
     /// [`frugl_interp::persistents`], then [`Trainer::finish_start`]. It
     /// takes the saved values, so their memory goes back as they are used.
@@ -455,10 +473,14 @@ impl Trainer {
             Some(k) => (&self.stored[k].name, &self.stored[k].shape),
             None => (name, &ty.shape),
         };
-        let s = saved
-            .iter_mut()
-            .find(|s| s.name == *name)
-            .ok_or_else(|| format!("the checkpoint has no {kind} `{name}`"))?;
+        let Some(s) = saved.iter_mut().find(|s| s.name == *name) else {
+            return match (p, start.seed) {
+                (Persistent::Param(_), Some(seed)) => {
+                    Ok(init_tensor(ty, init, param_seed(seed, name)))
+                }
+                _ => Err(format!("the checkpoint has no {kind} `{name}`")),
+            };
+        };
         if s.shape != *shape {
             return Err(format!(
                 "{kind} `{name}` has shape {:?} in the checkpoint, {:?} in the program",
@@ -716,6 +738,15 @@ impl Trainer {
         Ok(out)
     }
 
+    /// The program's root params that `params` does not hold, in
+    /// declaration order. A run from `params` starts them from their init.
+    pub fn missing_params(&self, params: &[Saved]) -> Vec<String> {
+        (self.fwd.params.iter())
+            .filter(|p| !params.iter().any(|s| s.name == p.name))
+            .map(|p| p.name.clone())
+            .collect()
+    }
+
     /// The names and shape of the tensors that hold root param `p` in a
     /// model file: the name its `from` gives, once for each index of the
     /// first axis if the name has `{}`, or else the param's own name.
@@ -736,7 +767,10 @@ impl Trainer {
     /// Reads the params of a model file whose tensors have the names that
     /// the program's params give with `from`, such as a Hugging Face Llama
     /// model. The file must hold every tensor the params name, with the
-    /// shape the program gives it, and no other tensor.
+    /// shape the program gives it, and no other tensor. A param none of
+    /// whose tensors is in the file is left out, so that the run starts it
+    /// from its init. A param with `{}` in its name needs all of its
+    /// tensors or none.
     fn read_named<R: Read + std::io::Seek>(
         &self,
         st: &mut SafeTensors<R>,
@@ -745,6 +779,9 @@ impl Trainer {
         let mut out = Vec::with_capacity(self.fwd.params.len());
         for p in &self.fwd.params {
             let (names, want) = self.file_tensors(p);
+            if names.iter().all(|n| st.get(n).is_none()) {
+                continue;
+            }
             let mut data = Vec::with_capacity(p.ty.shape.iter().product());
             for name in &names {
                 let t = st
@@ -1047,6 +1084,15 @@ fn parse_vocab(v: &str) -> Result<Vocab, String> {
         })
         .collect::<Result<_, _>>()?;
     Ok(Vocab { chars })
+}
+
+/// The seed of the values of param `name` in a run with `seed` that starts
+/// it from its init: the run seed mixed with the name, so that each param
+/// draws its own values.
+fn param_seed(seed: u64, name: &str) -> u64 {
+    name.bytes().fold(seed ^ 0xCBF2_9CE4_8422_2325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01B3)
+    })
 }
 
 /// The initial value of optimizer state `name` in a run that starts from

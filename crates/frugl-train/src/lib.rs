@@ -292,8 +292,10 @@ pub struct RunOptions<'a> {
     /// run takes the values and their memory goes back as they are used.
     pub resume: Option<Checkpoint>,
     /// Start from these params, as [`Trainer::load_from`] reads them, with
-    /// fresh optimizer state at step 0. Not used with `resume`. The run
-    /// takes them as it does those of `resume`.
+    /// fresh optimizer state at step 0. A param they do not hold starts
+    /// from its init, drawn with `seed`. [`Trainer::missing_params`] names
+    /// them. Not used with `resume`. The run takes the params as it does
+    /// those of `resume`.
     pub from: Option<Vec<Saved>>,
     /// Train on this batch at every step instead of on random windows. A
     /// program that accumulates gradients over `n` batches takes the rows
@@ -554,7 +556,7 @@ impl Trainer {
     fn take_start(&self, o: &mut RunOptions) -> Result<Option<Start>, String> {
         Ok(match (o.resume.take(), o.from.take()) {
             (Some(ck), _) => Some(self.resume_start(ck)?),
-            (None, Some(params)) => Some(Start::new(params, None, self.stored.len())),
+            (None, Some(params)) => Some(Start::from(params, o.seed, self.stored.len())),
             (None, None) => None,
         })
     }
