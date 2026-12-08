@@ -84,6 +84,18 @@ static inline uint16_t frugl_bf16_store(float x)
     return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
 }
 
+/* Four consecutive elements as f32, from an address aligned to the
+   element only. */
+static inline float4 frugl_load4(device const float *p)
+{
+    return float4(*(device const packed_float4 *)p);
+}
+
+static inline float4 frugl_bf16_load4(device const uint16_t *p)
+{
+    return as_type<float4>(uint4(*(device const packed_ushort4 *)p) << 16);
+}
+
 static inline float frugl_f16_load(uint16_t h)
 {
     uint s = (uint)(h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF;

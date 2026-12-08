@@ -52,6 +52,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
         let (text, offs) = match &k.body {
             KernelBody::Loop(l) => kernel(p, addr, l, *launch),
             KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(addr, g),
+            KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(addr, g),
             KernelBody::Gemm(g) => gemm(addr, g),
         };
         let f = *seen.entry(text).or_insert_with_key(|text| {
@@ -256,7 +257,7 @@ fn kernel(p: &KernelProgram, addr: &[u64], l: &LoopNest, launch: Launch) -> (Str
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads),
         Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
-        Launch::Gemm | Launch::TiledGemm | Launch::MpsGemm => {
+        Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm => {
             unreachable!("a loop kernel is not a GEMM")
         }
     }
@@ -876,6 +877,258 @@ fn tiled_gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
 }}"
     )
     .unwrap();
+    let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
+    (w, offsets.to_vec())
+}
+
+/// Most rows of C that the GEMV kernels compute. Each row keeps its own
+/// sums, so B is read once for all of them.
+pub const GEMV_ROWS: usize = 8;
+
+/// Elements of B that a GEMV thread loads at once.
+const VEC: usize = 4;
+
+/// Most threads along n of a threadgroup of the GEMV with B as stored,
+/// so that a long row of C still spreads over many threadgroups.
+const GEMV_COLS: usize = 8;
+
+/// Threads per column of C of the GEMV that reads rows of a transposed B
+/// along k: a power of two up to a simdgroup, fewer for short rows.
+fn gemv_lanes(g: &Gemm) -> usize {
+    g.k.div_ceil(VEC).next_power_of_two().min(SIMD)
+}
+
+/// Threads along n of the GEMV with B as stored. Each loads `VEC`
+/// columns, and the other threads of the threadgroup split k, so more
+/// threads go along n if k is short.
+fn gemv_cols(g: &Gemm) -> usize {
+    let most = GEMV_COLS.max(GROUP / g.k.next_power_of_two().min(GROUP));
+    g.n.div_ceil(VEC).next_power_of_two().min(most)
+}
+
+/// Threadgroups of the GEMV of `g`.
+pub fn gemv_groups(g: &Gemm) -> usize {
+    if g.tb {
+        (g.batch * g.n * gemv_lanes(g)).div_ceil(GROUP)
+    } else {
+        g.batch * g.n.div_ceil(VEC * gemv_cols(g))
+    }
+}
+
+/// The value of C after the GEMM at `at`, from the sum `v` of products.
+fn gemv_out(g: &Gemm, at: &str, v: &str) -> String {
+    let f32 = |v: f32| literal(v as f64, DType::F32);
+    let mut v = v.to_string();
+    if g.alpha != 1.0 {
+        v = format!("{} * {v}", f32(g.alpha));
+    }
+    if g.beta != 0.0 {
+        v = format!("{} * {at} + {v}", f32(g.beta));
+    }
+    v
+}
+
+/// Declares A, B and C of `g` in batch `p_`, which only a GEMM of more
+/// than one batch defines.
+fn operands(w: &mut String, g: &Gemm) {
+    let p = if g.batch > 1 { "p_" } else { "0" };
+    operand(w, 0, "a", &g.a, false, p);
+    operand(w, 1, "b", &g.b, false, p);
+    operand(w, 2, "c", &g.c, true, p);
+}
+
+/// The GEMV: C has at most [`GEMV_ROWS`] rows, so the GEMM is that many
+/// matrix-vector products that share the loads of B. Threads load `VEC`
+/// elements of B at a time, next to those of their neighbours. With a
+/// transposed B, whose rows run along k, [`gemv_lanes`] threads of a
+/// simdgroup take each column of C, split its row of B and add their
+/// sums with an xor butterfly. With B as stored, the threads of a
+/// threadgroup take [`gemv_cols`] times `VEC` columns of C and split k
+/// over the rest, and their sums meet in threadgroup memory. Either way
+/// each element of C adds its products in the same order on every run.
+/// Returns the text after the kernel's name and the offsets of A, B and C.
+fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
+    let mut w = String::new();
+    let (k, n, m) = (g.k, g.n, g.m);
+    let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
+    let load4 = match g.b.dtype {
+        DType::BF16 => "frugl_bf16_load4",
+        _ => "frugl_load4",
+    };
+    // Element l of row i of op(A).
+    let x = |i: usize, l: &str| {
+        if g.ta {
+            format!("a[({l}) * {lda} + {i}]")
+        } else {
+            format!("a[{i} * {lda} + {l}]")
+        }
+    };
+    if g.tb {
+        let lanes = gemv_lanes(g);
+        let outs = g.batch * n;
+        writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
+        // Threads past the last column run the last column again, so that
+        // every lane takes part in the butterfly, and do not store.
+        let live = !(outs * lanes).is_multiple_of(GROUP);
+        if live {
+            writeln!(w, "    bool live_ = t_ < {}u;", outs * lanes).unwrap();
+            writeln!(w, "    uint u_ = min(t_ / {lanes}u, {}u);", outs - 1).unwrap();
+        } else {
+            writeln!(w, "    uint u_ = t_ / {lanes}u;").unwrap();
+        }
+        writeln!(w, "    uint l_ = t_ % {lanes}u;").unwrap();
+        if g.batch > 1 {
+            writeln!(w, "    uint p_ = u_ / {n}u, j_ = u_ % {n}u;").unwrap();
+        } else {
+            writeln!(w, "    uint j_ = u_;").unwrap();
+        }
+        operands(&mut w, g);
+        writeln!(w, "    b += (long)j_ * {ldb};").unwrap();
+        for i in 0..m {
+            writeln!(w, "    float4 s{i} = 0.0f;").unwrap();
+        }
+        let chunks = k / VEC;
+        if chunks > 0 {
+            writeln!(
+                w,
+                "    for (long q = l_ * {VEC}u; q < {}; q += {}) {{",
+                chunks * VEC,
+                lanes * VEC
+            )
+            .unwrap();
+            writeln!(w, "        float4 y = {load4}(b + q);").unwrap();
+            for i in 0..m {
+                let xv = if g.ta {
+                    let e: Vec<String> = (0..VEC).map(|e| x(i, &format!("q + {e}"))).collect();
+                    format!("float4({})", e.join(", "))
+                } else {
+                    format!("frugl_load4(a + {i} * {lda} + q)")
+                };
+                writeln!(w, "        s{i} = s{i} + {xv} * y;").unwrap();
+            }
+            writeln!(w, "    }}").unwrap();
+        }
+        if !k.is_multiple_of(VEC) {
+            writeln!(
+                w,
+                "    for (long q = {} + l_; q < {k}; q += {lanes}) {{",
+                chunks * VEC
+            )
+            .unwrap();
+            writeln!(w, "        float y = {};", b_value(g, "b[q]".into())).unwrap();
+            for i in 0..m {
+                writeln!(w, "        s{i}.x = s{i}.x + {} * y;", x(i, "q")).unwrap();
+            }
+            writeln!(w, "    }}").unwrap();
+        }
+        for i in 0..m {
+            writeln!(w, "    float v{i} = (s{i}.x + s{i}.y) + (s{i}.z + s{i}.w);").unwrap();
+        }
+        if lanes > 1 {
+            writeln!(w, "    for (ushort d = {}; d > 0; d >>= 1) {{", lanes / 2).unwrap();
+            for i in 0..m {
+                writeln!(w, "        v{i} = v{i} + simd_shuffle_xor(v{i}, d);").unwrap();
+            }
+            writeln!(w, "    }}").unwrap();
+        }
+        let cond = match (lanes > 1, live) {
+            (true, true) => Some("l_ == 0 && live_"),
+            (true, false) => Some("l_ == 0"),
+            (false, true) => Some("live_"),
+            (false, false) => None,
+        };
+        let pad = match cond {
+            Some(c) => {
+                writeln!(w, "    if ({c}) {{").unwrap();
+                "        "
+            }
+            None => "    ",
+        };
+        for i in 0..m {
+            let at = format!("c[{i} * {ldc} + j_]");
+            writeln!(w, "{pad}{at} = {};", gemv_out(g, &at, &format!("v{i}"))).unwrap();
+        }
+        if cond.is_some() {
+            writeln!(w, "    }}").unwrap();
+        }
+        writeln!(w, "}}").unwrap();
+    } else {
+        let cols = gemv_cols(g);
+        let slices = GROUP / cols;
+        let blocks = n.div_ceil(VEC * cols);
+        writeln!(
+            w,
+            "({ARGS},\n    uint g_ [[threadgroup_position_in_grid]], uint t_ [[thread_index_in_threadgroup]])\n{{"
+        )
+        .unwrap();
+        writeln!(w, "    threadgroup float4 red_[{GROUP}];").unwrap();
+        if g.batch > 1 {
+            writeln!(w, "    uint p_ = g_ / {blocks}u, b_ = g_ % {blocks}u;").unwrap();
+        } else {
+            writeln!(w, "    uint b_ = g_;").unwrap();
+        }
+        writeln!(
+            w,
+            "    uint j_ = b_ * {}u + t_ % {cols}u * {VEC}u, s_ = t_ / {cols}u;",
+            VEC * cols
+        )
+        .unwrap();
+        operands(&mut w, g);
+        for i in 0..m {
+            writeln!(w, "    float4 s{i} = 0.0f;").unwrap();
+        }
+        // Columns past the end of C load zeros.
+        let edge = !n.is_multiple_of(VEC * cols);
+        writeln!(w, "    for (long l = s_; l < {k}; l += {slices}) {{").unwrap();
+        writeln!(
+            w,
+            "        device const {} *r = b + l * {ldb} + j_;",
+            storage_ty(g.b.dtype)
+        )
+        .unwrap();
+        if edge {
+            let e: Vec<String> = (0..VEC)
+                .map(|e| format!("j_ + {e} < {n}u ? {} : 0.0f", b_value(g, format!("r[{e}]"))))
+                .collect();
+            writeln!(
+                w,
+                "        float4 y = j_ + {VEC}u <= {n}u ? {load4}(r) : float4({});",
+                e.join(", ")
+            )
+            .unwrap();
+        } else {
+            writeln!(w, "        float4 y = {load4}(r);").unwrap();
+        }
+        for i in 0..m {
+            writeln!(w, "        s{i} = s{i} + {} * y;", x(i, "l")).unwrap();
+        }
+        writeln!(w, "    }}").unwrap();
+        for i in 0..m {
+            if i > 0 {
+                writeln!(w, "    threadgroup_barrier(mem_flags::mem_threadgroup);").unwrap();
+            }
+            writeln!(w, "    red_[t_] = s{i};").unwrap();
+            writeln!(w, "    threadgroup_barrier(mem_flags::mem_threadgroup);").unwrap();
+            writeln!(w, "    if (t_ < {cols}u) {{").unwrap();
+            writeln!(w, "        float4 v = red_[t_];").unwrap();
+            writeln!(
+                w,
+                "        for (uint q = 1; q < {slices}u; q++)\n            v = v + red_[q * {cols}u + t_];"
+            )
+            .unwrap();
+            for e in 0..VEC {
+                let at = format!("c[{i} * {ldc} + j_ + {e}]");
+                let st = format!("{at} = {};", gemv_out(g, &at, &format!("v[{e}]")));
+                if edge {
+                    writeln!(w, "        if (j_ + {e} < {n}u)\n            {st}").unwrap();
+                } else {
+                    writeln!(w, "        {st}").unwrap();
+                }
+            }
+            writeln!(w, "    }}").unwrap();
+        }
+        writeln!(w, "}}").unwrap();
+    }
     let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
     (w, offsets.to_vec())
 }

@@ -24,10 +24,13 @@
 //! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
 //! GPU's 8x8 matrix multiply units on tiles of A and B staged in
 //! threadgroup memory. Each element of C sums its products in a fixed order,
-//! so runs give the same bits. A GEMM with too few tiles to keep the GPU
-//! busy, or every GEMM with [`GemmKernel::Reference`], runs one thread per
-//! element of C instead, which adds the products in order of k as the
-//! portable C GEMM does. With [`GemmKernel::Mps`], Metal Performance Shaders
+//! so runs give the same bits. A GEMM whose C has at most 8 rows, as each
+//! matmul of a model that decodes one token at a time, runs as that many
+//! matrix-vector products instead: neighbouring threads load neighbouring
+//! elements of B, four at a time, split k, and add their sums in a fixed
+//! order. Any other GEMM with too few tiles to keep the GPU busy, or every
+//! GEMM with [`GemmKernel::Reference`], runs one thread per element of C,
+//! which adds the products in order of k as the portable C GEMM does. With [`GemmKernel::Mps`], Metal Performance Shaders
 //! (MPS) multiplies the matrices where they lie in the arena instead. It
 //! adds the products in its own order, so its results are within rounding
 //! of the other kernels', not the same bits. Kernels too large to index
@@ -71,7 +74,8 @@ const SIMD: usize = 32;
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum GemmKernel {
     /// Tiles on the matrix multiply units, for GEMMs with enough tiles,
-    /// and the reference kernel for the others.
+    /// matrix-vector products for C of a few rows, and the reference
+    /// kernel for the others.
     #[default]
     Tiled,
     /// One thread per element of C, adding the products in order of k.
@@ -144,6 +148,9 @@ enum Launch {
     Serial,
     /// One thread per element of the GEMM's C.
     Gemm,
+    /// The GEMM's few rows of C as matrix-vector products, with the threads
+    /// of a column of C splitting k (see [`metal::gemv_groups`]).
+    Gemv,
     /// One threadgroup per [`metal::TILE`] by `TILE` tile of the GEMM's C.
     TiledGemm,
     /// The GEMM runs in Metal Performance Shaders, outside the kernels'
@@ -160,6 +167,7 @@ impl Launch {
                 return g.batch * g.m.div_ceil(t) * g.n.div_ceil(t);
             }
             KernelBody::Gemm(_) if self == Launch::MpsGemm => return 0,
+            KernelBody::Gemm(g) if self == Launch::Gemv => return metal::gemv_groups(g),
             KernelBody::Gemm(g) => g.batch * g.m * g.n,
             KernelBody::Loop(l) => {
                 let rows: usize = l.outer.iter().product();
@@ -167,7 +175,11 @@ impl Launch {
                     Launch::Elementwise => rows * inner(l, 0),
                     Launch::Rows { threads } => rows * threads,
                     Launch::Threads => rows,
-                    Launch::Serial | Launch::Gemm | Launch::TiledGemm | Launch::MpsGemm => 1,
+                    Launch::Serial
+                    | Launch::Gemm
+                    | Launch::Gemv
+                    | Launch::TiledGemm
+                    | Launch::MpsGemm => 1,
                 }
             }
         };
@@ -207,6 +219,14 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
             // kernel of frugl's own.
             if gemm == GemmKernel::Mps && g.b.dtype == DType::F32 {
                 return Some(Launch::MpsGemm);
+            }
+            // One thread per element of C would walk a row of B alone,
+            // and its neighbours' loads would be far apart.
+            if gemm != GemmKernel::Reference
+                && *m <= metal::GEMV_ROWS
+                && batch.checked_mul(*n)?.checked_mul(SIMD)? <= max
+            {
+                return Some(Launch::Gemv);
             }
             // With few tiles, few of the GPU's cores would work and one
             // thread per element is faster.
