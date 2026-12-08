@@ -15,7 +15,7 @@ mod tools;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
-use frugl_train::{Batch, COptions, Device, Log, Run, RunOptions, Sampling, Trainer};
+use frugl_train::{Batch, COptions, Device, Log, Run, RunOptions, Sampling, Trainer, Weights};
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -265,9 +265,24 @@ fn dropout_trains_like_c() {
     };
     let text = t.sample_c(&g, env, &s).unwrap();
     assert_eq!(text, t.sample_c(&c, env, &s).unwrap());
-    let sampler = t.build_sampler(&portable(), device(), || {}).unwrap();
+    let sampler = t
+        .build_sampler(&portable(), device(), Weights::F32, || {})
+        .unwrap();
     let params = t.checkpoint(env.clone(), 0).unwrap().params;
-    assert_eq!(t.sample_from(&sampler, params, &s).unwrap(), text);
+    assert_eq!(t.sample_from(&sampler, params.clone(), &s).unwrap(), text);
+    // A bf16 B runs in frugl's own kernel, which adds the products in order
+    // of k as the portable C GEMM does, so the text is C's with bf16
+    // weights.
+    let bf16 = t
+        .build_sampler(&portable(), device(), Weights::Bf16, || {})
+        .unwrap();
+    let c_bf16 = t
+        .build_sampler(&portable(), Device::Cpu, Weights::Bf16, || {})
+        .unwrap();
+    assert_eq!(
+        t.sample_from(&bf16, params.clone(), &s).unwrap(),
+        t.sample_from(&c_bf16, params, &s).unwrap()
+    );
 }
 
 /// Sampling at each evaluation runs the KV models in the step's arena on

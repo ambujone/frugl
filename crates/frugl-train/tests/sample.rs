@@ -7,7 +7,11 @@ mod tools;
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
-use frugl_train::{Batch, COptions, Device, RunOptions, Sampling, Trainer, plan_sampling};
+use frugl_train::safetensors::SafeTensors;
+use frugl_train::{
+    Batch, COptions, Device, RunOptions, Sampling, Saved, SavedData, Trainer, Weights,
+    plan_sampling,
+};
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -205,7 +209,7 @@ fn grouped_query_cache_holds_each_key_value_head_once() {
 /// their own. Their arena is a 64-byte header and the planned memory: the
 /// params, the KV cache and the larger transient memory of the prefill
 /// and next-token models. It has no room for the training step's
-/// optimizer state.
+/// optimizer state. With bf16 weights the params take half the bytes.
 #[test]
 fn sampler_arena_is_the_sampling_plan() {
     if !have_cc() {
@@ -218,16 +222,31 @@ fn sampler_arena_is_the_sampling_plan() {
             .map(|b| b.bytes().next_multiple_of(ALIGN))
             .sum()
     };
-    for (m, t) in [
+    let cases = [
         (module(TINY, &[]), tiny()),
         (module(QWEN2, &SMALL_QWEN2), qwen2()),
-    ] {
-        let plan = plan_sampling(&m, Target::Cpu).unwrap();
+    ];
+    for ((m, t), weights) in cases
+        .iter()
+        .flat_map(|c| [(c, Weights::F32), (c, Weights::Bf16)])
+    {
+        let plan = plan_sampling(m, Target::Cpu, weights).unwrap();
         assert!(plan.no_kv.is_none());
         let sampler = t
-            .build_sampler(&COptions::default(), Device::Cpu, || {})
+            .build_sampler(&COptions::default(), Device::Cpu, weights, || {})
             .unwrap();
         assert_eq!(sampler.arena_bytes as u64, 64 + plan.total_bytes());
+        let size = match weights {
+            Weights::F32 => 4,
+            Weights::Bf16 => 2,
+        };
+        let params: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
+        let (_, p, _) = &plan.models[0];
+        let held: usize = (p.persistent.iter().map(|&b| p.buffer(b)))
+            .filter(|b| b.kind == BufKind::Param)
+            .map(|b| b.bytes() as usize)
+            .sum();
+        assert_eq!(held, size * params);
         // The persistent memory is the params and the KV cache.
         let (_, p, pre) = &plan.models[0];
         let kv = t.kv.as_ref().unwrap();
@@ -246,6 +265,126 @@ fn sampler_arena_is_the_sampling_plan() {
     }
 }
 
+/// The params of `t` drawn with seed 1, named as the program names them.
+fn drawn(t: &Trainer) -> Vec<Saved> {
+    t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params
+}
+
+/// `params` rounded to bf16.
+fn rounded(params: &[Saved]) -> Vec<Saved> {
+    let round = |p: &Saved| Saved {
+        data: p.data.clone().into_bf16(),
+        ..p.clone()
+    };
+    params.iter().map(round).collect()
+}
+
+/// With params stored in bf16 and the portable GEMM, the sampler generates
+/// the same text as the f32 sampler and the interpreter with the params
+/// rounded to bf16, for models with and without a KV cache.
+#[test]
+fn bf16_weights_sample_as_f32_on_rounded_params() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    for t in [tiny(), llama(), qwen2(), without_kv(tiny())] {
+        let bf16 = t
+            .build_sampler(&opts, Device::Cpu, Weights::Bf16, || {})
+            .unwrap();
+        let f32 = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        let params = drawn(&t);
+        for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+            let text = t.sample_from(&bf16, params.clone(), &s).unwrap();
+            assert_eq!(text, t.sample_from(&f32, rounded(&params), &s).unwrap());
+            let start = RunOptions {
+                from: Some(rounded(&params)),
+                ..RunOptions::new(1, s.seed)
+            };
+            let env = t.start_env::<f32>(start).unwrap();
+            assert_eq!(text, t.sample(&env, &s).unwrap());
+        }
+    }
+}
+
+/// A safetensors file of bf16 tensors, named as Hugging Face names them,
+/// loads as their bits, and a sampler with bf16 weights generates the same
+/// text from it as one with f32 weights, which widens each value exactly.
+#[test]
+fn bf16_files_keep_their_bits() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = qwen2();
+    let want = rounded(&drawn(&t));
+    // The file that `frugl export` writes, with each tensor made bf16.
+    let dir = std::env::temp_dir();
+    let (f32_path, path) = (
+        dir.join(format!("frugl-bf16-{}-f32.safetensors", std::process::id())),
+        dir.join(format!("frugl-bf16-{}.safetensors", std::process::id())),
+    );
+    let widened: Vec<Saved> = (want.iter())
+        .map(|p| Saved {
+            data: SavedData::F32(p.data.to_f32().into_owned()),
+            ..p.clone()
+        })
+        .collect();
+    t.write_safetensors(&widened, &f32_path, false).unwrap();
+    let mut st = SafeTensors::open(&f32_path).unwrap();
+    let (mut head, mut data) = (Vec::new(), Vec::new());
+    for info in st.tensors.clone() {
+        let start = data.len();
+        let values = st.read(&info).unwrap();
+        // Each value is a bf16 value, so its top 16 bits are all of it.
+        data.extend(
+            values
+                .iter()
+                .flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes()),
+        );
+        head.push(format!(
+            "\"{}\":{{\"dtype\":\"BF16\",\"shape\":{:?},\"data_offsets\":[{start},{}]}}",
+            info.name,
+            info.shape,
+            data.len()
+        ));
+    }
+    let meta: Vec<String> = (st.metadata.iter())
+        .map(|(k, v)| format!("\"{k}\":\"{v}\""))
+        .collect();
+    head.push(format!("\"__metadata__\":{{{}}}", meta.join(",")));
+    let head = format!("{{{}}}", head.join(","));
+    let mut file = (head.len() as u64).to_le_bytes().to_vec();
+    file.extend(head.as_bytes());
+    file.extend(data);
+    std::fs::write(&path, file).unwrap();
+    let loaded = t.load_from(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(&f32_path).unwrap();
+    assert_eq!(loaded, want);
+
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let bf16 = t
+        .build_sampler(&opts, Device::Cpu, Weights::Bf16, || {})
+        .unwrap();
+    let f32 = t
+        .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+        .unwrap();
+    for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+        let text = t.sample_from(&bf16, loaded.clone(), &s).unwrap();
+        assert_eq!(text, t.sample_from(&f32, loaded.clone(), &s).unwrap());
+    }
+}
+
 /// The sampler generates from the params that it reads one at a time the
 /// same text as the models in the training step's arena, for models with
 /// and without a KV cache.
@@ -261,7 +400,9 @@ fn sampler_samples_match_the_training_arena() {
     };
     for t in [tiny(), qwen2(), without_kv(tiny())] {
         let c = t.build_c(&opts).unwrap();
-        let sampler = t.build_sampler(&opts, Device::Cpu, || {}).unwrap();
+        let sampler = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
         let env = Env::<f32>::new(&t.step, 1);
         for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
             let params = t.checkpoint(env.clone(), 0).unwrap().params;
@@ -273,7 +414,9 @@ fn sampler_samples_match_the_training_arena() {
     // the seed, as it does in the training arena.
     let t = tiny();
     let c = t.build_c(&opts).unwrap();
-    let sampler = t.build_sampler(&opts, Device::Cpu, || {}).unwrap();
+    let sampler = t
+        .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+        .unwrap();
     let mut params = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
     params.retain(|p| p.name != "qkv_w");
     assert_eq!(t.missing_params(&params), ["qkv_w"]);
@@ -288,7 +431,9 @@ fn sampler_samples_match_the_training_arena() {
     }
     // Params that the program does not have fail.
     let t = tiny();
-    let sampler = t.build_sampler(&opts, Device::Cpu, || {}).unwrap();
+    let sampler = t
+        .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+        .unwrap();
     let mut params = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
     params[0].name = "nope".into();
     let e = t.sample_from(&sampler, params, &sampling(5, 0.0, 0));
@@ -360,11 +505,14 @@ fn models_that_read_later_tokens_have_no_cache() {
     let text = t.sample(&env, &sampling(20, 0.0, 0)).unwrap();
     assert_eq!(text.chars().count(), 20);
     // Its sampling plan is that of the forward model.
-    let plan = plan_sampling(&module(TINY, &edits), Target::Cpu).unwrap();
+    let plan = plan_sampling(&module(TINY, &edits), Target::Cpu, Weights::F32).unwrap();
     assert_eq!(plan.no_kv.as_ref(), Some(e));
     assert_eq!(plan.models.len(), 1);
     let text = plan.text(None).unwrap();
-    assert!(text.starts_with("sampling with no KV cache"), "{text}");
+    assert!(
+        text.starts_with("sampling with f32 weights and no KV cache"),
+        "{text}"
+    );
 }
 
 /// A sample at an evaluation during C training uses the params of that

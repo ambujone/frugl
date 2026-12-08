@@ -20,13 +20,14 @@
 //! the params, the KV cache and their transient memory, and no optimizer
 //! state.
 
-use crate::checkpoint::{Source, Start, write_parts};
-use crate::sample::plan_models;
+use crate::checkpoint::{SavedData, Source, Start, write_parts};
+use crate::safetensors::bf16_to_f32;
+use crate::sample::{Weights, plan_models};
 use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Saved, Trainer};
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
-use frugl_interp::{Env, Tensor, persistents};
+use frugl_interp::{Env, Tensor, persistents, to_bf16};
 use frugl_ir::{DType, Persistent, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
 use std::borrow::Cow;
@@ -291,17 +292,18 @@ impl Trainer {
     /// Compiles the models that sample, for `device`, to run on their own
     /// with [`Trainer::sample_from`], or loads them from the cache. They are
     /// the programs that [`crate::plan_sampling`] plans, with the same
-    /// memory plans, so their arena has no room for optimizer state. Calls
-    /// `compiling` just before it compiles models that are not in the
-    /// cache.
+    /// memory plans, so their arena has no room for optimizer state. They
+    /// store the params as `weights`. Calls `compiling` just before it
+    /// compiles models that are not in the cache.
     pub fn build_sampler(
         &self,
         opts: &COptions,
         device: Device,
+        weights: Weights,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
         check_device(device)?;
-        let plan = plan_models(&self.fwd, &self.kv, device.target())?;
+        let plan = plan_models(&self.fwd, &self.kv, device.target(), weights)?;
         let (models, layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
             .map(|(_, p, plan)| (p, plan.layout))
             .unzip();
@@ -363,11 +365,9 @@ impl Trainer {
         let mut start = Start::from(params, s.seed, self.stored.len());
         // The params come first, in the order of the sampler's params.
         for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
-            if let Persistent::State(_) = x {
-                break;
-            }
-            let t = self.start_value::<f32>(&mut start, x, ty, init)?;
-            m.write(p, i, &t.data)?;
+            let Persistent::Param(k) = x else { break };
+            let data = self.start_param(&mut start, k, ty, init)?;
+            m.write_data(p, i, &data)?;
         }
         self.finish_start(&start)?;
         drop(m);
@@ -858,6 +858,7 @@ fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
         .chunks(n)
         .map(|c| match dtype {
             DType::F32 => f32::from_ne_bytes(c.try_into().unwrap()),
+            DType::BF16 => f32::from_bits((u16::from_ne_bytes(c.try_into().unwrap()) as u32) << 16),
             DType::I32 => i32::from_ne_bytes(c.try_into().unwrap()) as f32,
             DType::I8 => c[0] as i8 as f32,
             _ => c[0] as f32,
@@ -1141,11 +1142,12 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Sets persistent tensor `i` of program `p`, stored as f32 or i8, to
-    /// `vals`.
+    /// Sets persistent tensor `i` of program `p`, stored as f32, bf16 or
+    /// i8, to `vals`. A bf16 tensor takes each value rounded to nearest
+    /// even, which keeps a value that came from bf16 exactly.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
         let b = p.buffer(p.persistent[i]);
-        if !matches!(b.dtype, DType::F32 | DType::I8) || b.elems != vals.len() {
+        if !matches!(b.dtype, DType::F32 | DType::BF16 | DType::I8) || b.elems != vals.len() {
             return Err(format!(
                 "internal error: `{}` is {} x {} in the C step, {} values given",
                 b.name,
@@ -1158,7 +1160,29 @@ impl<'a> Model<'a> {
         for (d, &v) in self.persistent(i).chunks_mut(size).zip(vals) {
             match size {
                 4 => d.copy_from_slice(&v.to_ne_bytes()),
+                2 => d.copy_from_slice(&to_bf16(v).to_ne_bytes()),
                 _ => d[0] = v as i8 as u8,
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets persistent tensor `i` of program `p` to `data`. bf16 values go
+    /// into a bf16 tensor as they are, and widen exactly into an f32 one,
+    /// value by value, so no f32 copy of the tensor is made.
+    fn write_data(&mut self, p: &KernelProgram, i: usize, data: &SavedData) -> Result<(), String> {
+        let b = p.buffer(p.persistent[i]);
+        let SavedData::Bf16(v) = data else {
+            return self.write(p, i, &data.to_f32());
+        };
+        let size = match b.dtype {
+            DType::BF16 | DType::F32 if b.elems == v.len() => b.dtype.size(),
+            _ => return self.write(p, i, &data.to_f32()),
+        };
+        for (d, &h) in self.persistent(i).chunks_mut(size).zip(v) {
+            match size {
+                2 => d.copy_from_slice(&h.to_ne_bytes()),
+                _ => d.copy_from_slice(&bf16_to_f32(h).to_ne_bytes()),
             }
         }
         Ok(())

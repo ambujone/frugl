@@ -19,6 +19,11 @@ const PARALLEL_MIN_WORK: usize = 1 << 15;
 /// GEMMs with fewer multiply-adds than this stay serial.
 const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 
+/// The same for a GEMM with a bf16 B. Its few rows of C, as for the next
+/// token of a sampler, are dot products that wait on memory, so smaller
+/// ones gain from threads.
+const PARALLEL_MIN_BF16: usize = 1 << 16;
+
 pub struct Model<'a> {
     p: &'a KernelProgram,
     layout: &'a Layout,
@@ -420,13 +425,14 @@ impl<'a> Model<'a> {
     fn gemm(&self, w: &mut String, g: &Gemm, rows: bool) {
         let ptr = |w: &mut String, name: &str, c: bool, m: &frugl_sched::Matrix| {
             let q = if c { "const " } else { "" };
+            let ty = storage_ty(m.dtype);
             let off = match m.offset {
                 0 => String::new(),
                 o => format!(" + {o}"),
             };
             writeln!(
                 w,
-                "    {q}float *{name} = ({q}float *)(A_ + {}){off};",
+                "    {q}{ty} *{name} = ({q}{ty} *)(A_ + {}){off};",
                 self.addr(m.buf)
             )
             .unwrap();
@@ -434,10 +440,12 @@ impl<'a> Model<'a> {
         ptr(w, "a", true, &g.a);
         ptr(w, "b", true, &g.b);
         ptr(w, "c", false, &g.c);
-        let callee = if parallel_tiles(g) {
-            "frugl_sgemm_split(&pool_, "
-        } else {
-            "frugl_sgemm("
+        // A bf16 B has a GEMM of its own.
+        let callee = match (parallel_tiles(g), g.b.dtype == DType::BF16) {
+            (true, false) => "frugl_sgemm_split(&pool_, ",
+            (false, false) => "frugl_sgemm(",
+            (true, true) => "frugl_sgemm_bf16_split(&pool_, ",
+            (false, true) => "frugl_sgemm_bf16(",
         };
         let call = |p: &str| {
             let at = |m: &frugl_sched::Matrix| {
@@ -734,6 +742,7 @@ impl<'a> Model<'a> {
                     let v = format!("frugl_rng_normal(&rng) * {std:?}");
                     fill(&match buf.dtype {
                         DType::F32 => format!("(float)({v})"),
+                        DType::BF16 => format!("frugl_bf16_store((float)({v}))"),
                         DType::I32 => format!("frugl_f2i((float)({v}))"),
                         DType::I8 => format!("frugl_i8_store((float)({v}))"),
                         _ => format!("(float)({v}) != 0.0f"),
@@ -921,7 +930,11 @@ fn parallel_rows(k: &Kernel) -> Option<usize> {
 /// Whether `g` is a single GEMM, not a batch of them, with enough work to
 /// split its tiles over the thread pool.
 fn parallel_tiles(g: &Gemm) -> bool {
-    g.batch == 1 && g.m * g.n * g.k >= PARALLEL_MIN_FLOPS
+    let min = match g.b.dtype {
+        DType::BF16 => PARALLEL_MIN_BF16,
+        _ => PARALLEL_MIN_FLOPS,
+    };
+    g.batch == 1 && g.m * g.n * g.k >= min
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {

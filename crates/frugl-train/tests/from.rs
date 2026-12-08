@@ -6,7 +6,7 @@
 mod tools;
 
 use frugl_train::safetensors::{self, Out, SafeTensors};
-use frugl_train::{COptions, Checkpoint, RunOptions, Saved, Trainer, batch};
+use frugl_train::{COptions, Checkpoint, RunOptions, Saved, SavedData, Trainer, batch};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use tools::have_cc;
@@ -77,7 +77,7 @@ fn write_llmc(path: &Path, version: i32, dims: [i32; 6], params: &[Saved]) {
     header[..2].copy_from_slice(&[20240326, version]);
     header[2..8].copy_from_slice(&dims);
     let mut bytes: Vec<u8> = header.iter().flat_map(|w| w.to_le_bytes()).collect();
-    for v in params.iter().flat_map(|p| &p.data) {
+    for v in params.iter().flat_map(|p| p.data.to_f32().into_owned()) {
         if version == 3 {
             bytes.extend(v.to_le_bytes());
         } else {
@@ -102,10 +102,17 @@ fn llmc_model_files_load_in_f32_and_bf16() {
     write_llmc(&path, 3, DIMS, &want);
     assert_eq!(t.load_from(&path).unwrap(), want);
 
+    // bf16 values load as they are in the file, bit for bit.
     write_llmc(&path, 5, DIMS, &want);
     let mut bf16 = want.clone();
-    for v in bf16.iter_mut().flat_map(|p| &mut p.data) {
-        *v = f32::from_bits(v.to_bits() & 0xffff_0000);
+    for p in &mut bf16 {
+        let bits = p
+            .data
+            .to_f32()
+            .iter()
+            .map(|v| (v.to_bits() >> 16) as u16)
+            .collect();
+        p.data = SavedData::Bf16(bits);
     }
     assert_eq!(t.load_from(&path).unwrap(), bf16);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -287,12 +294,16 @@ fn hf_tensors(p: &[Saved]) -> Vec<(String, Vec<usize>, Vec<f32>)> {
     let mut out = vec![(
         names[0].to_string(),
         vec![30, 16],
-        p[0].data[..30 * 16].to_vec(),
+        p[0].data.to_f32()[..30 * 16].to_vec(),
     )];
-    out.push((names[1].into(), p[1].shape.clone(), p[1].data.clone()));
+    out.push((
+        names[1].into(),
+        p[1].shape.clone(),
+        p[1].data.to_f32().to_vec(),
+    ));
     for (k, s) in p.iter().enumerate().take(14).skip(2) {
         // One layer: the param without its leading [1].
-        let (name, data) = (format!("h.0.{}", names[k]), s.data.clone());
+        let (name, data) = (format!("h.0.{}", names[k]), s.data.to_f32().to_vec());
         match s.shape[1..] {
             [o, i] => {
                 let t = (0..i).flat_map(|a| (0..o).map(move |b| (a, b)));
@@ -302,7 +313,11 @@ fn hf_tensors(p: &[Saved]) -> Vec<(String, Vec<usize>, Vec<f32>)> {
         }
     }
     for k in 14..16 {
-        out.push((names[k].into(), p[k].shape.clone(), p[k].data.clone()));
+        out.push((
+            names[k].into(),
+            p[k].shape.clone(),
+            p[k].data.to_f32().to_vec(),
+        ));
     }
     out
 }
@@ -326,7 +341,9 @@ fn hugging_face_gpt2_files_map_onto_the_params() {
     let t = trainer(&dir, false);
     let mut want = params(&t, 3);
     // The padded rows of `wte` load as zeros.
-    want[0].data[30 * 16..].fill(0.0);
+    let mut wte = want[0].data.to_f32().into_owned();
+    wte[30 * 16..].fill(0.0);
+    want[0].data = SavedData::F32(wte);
     let hf = hf_tensors(&want);
     let path = dir.join("model.safetensors");
     write_hf(&path, &hf);
@@ -386,7 +403,11 @@ fn hugging_face_gpt2_files_map_onto_the_params() {
         "{e}"
     );
     let mut vocab = hf.clone();
-    vocab[0] = ("wte.weight".into(), vec![32, 16], want[0].data.clone());
+    vocab[0] = (
+        "wte.weight".into(),
+        vec![32, 16],
+        want[0].data.to_f32().to_vec(),
+    );
     let e = err(&vocab);
     assert!(
         e.ends_with("needs [30, 16] for a vocabulary of 30, the classes of the loss"),
@@ -458,10 +479,18 @@ fn params_load_from_the_tensors_they_name() {
         panic!("three params")
     };
     let file = vec![
-        ("layers.1.w".to_string(), vec![4, 4], w.data[16..].to_vec()),
-        ("tok.weight".into(), vec![30, 4], emb.data.clone()),
-        ("out".into(), vec![30, 4], out.data.clone()),
-        ("layers.0.w".into(), vec![4, 4], w.data[..16].to_vec()),
+        (
+            "layers.1.w".to_string(),
+            vec![4, 4],
+            w.data.to_f32()[16..].to_vec(),
+        ),
+        ("tok.weight".into(), vec![30, 4], emb.data.to_f32().to_vec()),
+        ("out".into(), vec![30, 4], out.data.to_f32().to_vec()),
+        (
+            "layers.0.w".into(),
+            vec![4, 4],
+            w.data.to_f32()[..16].to_vec(),
+        ),
     ];
     let path = dir.join("model.safetensors");
     write_hf(&path, &file);
@@ -511,9 +540,21 @@ fn params_missing_from_the_file_start_from_their_init() {
         panic!("three params")
     };
     let file = vec![
-        ("tok.weight".to_string(), vec![30, 4], emb.data.clone()),
-        ("layers.0.w".into(), vec![4, 4], w.data[..16].to_vec()),
-        ("layers.1.w".into(), vec![4, 4], w.data[16..].to_vec()),
+        (
+            "tok.weight".to_string(),
+            vec![30, 4],
+            emb.data.to_f32().to_vec(),
+        ),
+        (
+            "layers.0.w".into(),
+            vec![4, 4],
+            w.data.to_f32()[..16].to_vec(),
+        ),
+        (
+            "layers.1.w".into(),
+            vec![4, 4],
+            w.data.to_f32()[16..].to_vec(),
+        ),
     ];
     let path = dir.join("model.safetensors");
     write_hf(&path, &file);
@@ -537,7 +578,7 @@ fn params_missing_from_the_file_start_from_their_init() {
     assert_ne!(a[2].data, c[2].data);
     // `out` is normal(0.1).
     let n = a[2].data.len() as f32;
-    let std = (a[2].data.iter().map(|x| x * x).sum::<f32>() / n).sqrt();
+    let std = (a[2].data.to_f32().iter().map(|x| x * x).sum::<f32>() / n).sqrt();
     assert!((0.08..0.12).contains(&std), "{std}");
 
     // The C backend starts from the same values.
@@ -571,10 +612,22 @@ fn split_weights_load_from_their_index() {
         panic!("three params")
     };
     let file = vec![
-        ("tok.weight".to_string(), vec![30, 4], emb.data.clone()),
-        ("layers.1.w".into(), vec![4, 4], w.data[16..].to_vec()),
-        ("layers.0.w".into(), vec![4, 4], w.data[..16].to_vec()),
-        ("out".into(), vec![30, 4], out.data.clone()),
+        (
+            "tok.weight".to_string(),
+            vec![30, 4],
+            emb.data.to_f32().to_vec(),
+        ),
+        (
+            "layers.1.w".into(),
+            vec![4, 4],
+            w.data.to_f32()[16..].to_vec(),
+        ),
+        (
+            "layers.0.w".into(),
+            vec![4, 4],
+            w.data.to_f32()[..16].to_vec(),
+        ),
+        ("out".into(), vec![30, 4], out.data.to_f32().to_vec()),
     ];
     let one = dir.join("model.safetensors");
     write_hf(&one, &file);
@@ -592,7 +645,7 @@ fn split_weights_load_from_their_index() {
     write_index(map);
     let bits = |p: &[Saved]| -> Vec<Vec<u32>> {
         p.iter()
-            .map(|s| s.data.iter().map(|v| v.to_bits()).collect())
+            .map(|s| s.data.to_f32().iter().map(|v| v.to_bits()).collect())
             .collect()
     };
     let split = t.load_from(&index).unwrap();
@@ -604,7 +657,7 @@ fn split_weights_load_from_their_index() {
     assert_eq!(names, ["layers.0.w", "layers.1.w", "out", "tok.weight"]);
     assert_eq!(st.metadata, [("format".into(), "pt".into())]);
     let x = st.get("layers.1.w").unwrap().clone();
-    assert_eq!(st.read(&x).unwrap(), w.data[16..]);
+    assert_eq!(st.read(&x).unwrap(), w.data.to_f32()[16..]);
     let e = Checkpoint::read(&index).unwrap_err();
     assert!(
         e.contains("safetensors index names params but no optimizer state"),

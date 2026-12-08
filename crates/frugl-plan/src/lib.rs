@@ -41,6 +41,7 @@ pub use fit::{
 };
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
+pub use lower::store_params;
 pub use pack::{Plan, plan};
 pub use quant::{BLOCK, Int8State};
 pub use remat::{flops, node_flops, rewrite};

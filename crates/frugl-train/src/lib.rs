@@ -29,7 +29,7 @@ mod sample;
 mod tokenizer;
 
 use checkpoint::Start;
-pub use checkpoint::{Checkpoint, Saved};
+pub use checkpoint::{Checkpoint, Saved, SavedData};
 pub use data::{Batch, Data, Ids, Rng, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
@@ -40,7 +40,7 @@ pub use native::{
     default_cache,
 };
 use sample::Feed;
-pub use sample::{SamplePlan, Sampling, plan_sampling};
+pub use sample::{SamplePlan, Sampling, Weights, plan_sampling};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};

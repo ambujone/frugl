@@ -337,9 +337,10 @@ fn budget_takes_bytes_without_a_unit() {
     }
 }
 
-/// `plan --sample` plans generating text: the params, a KV cache of the
-/// program's T tokens and the transient memory of the prefill and
-/// next-token models. It refuses a budget they do not fit in.
+/// `plan --sample` plans generating text: the params, in bf16 unless
+/// `--weights f32` asks for f32, a KV cache of the program's T tokens and
+/// the transient memory of the prefill and next-token models. It refuses
+/// a budget they do not fit in.
 #[test]
 fn plan_sample_checks_the_memory_of_generation() {
     let tiny = concat!(
@@ -350,7 +351,21 @@ fn plan_sample_checks_the_memory_of_generation() {
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     let head = format!(
-        "{tiny}: sampling with a KV cache of 16 tokens, 512 B per token\n\
+        "{tiny}: sampling with bf16 weights and a KV cache of 16 tokens, 512 B per token\n\
+         persistent            60.75 KiB  (62208 bytes)  params 52.75 KiB, KV cache 8.00 KiB\n\
+         prefill of up to 16 tokens:\n"
+    );
+    assert!(stdout.starts_with(&head), "{stdout}");
+    let tail = "total planned         77.31 KiB  (79168 bytes)\n\
+                budget 1.00 MiB: fits, 946.69 KiB to spare\n";
+    assert!(stdout.ends_with(tail), "{stdout}");
+
+    let f32 = ["plan", tiny, "--sample", "--weights", "f32"];
+    let out = frugl(&[&f32[..], &["--budget", "1MiB"]].concat());
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let head = format!(
+        "{tiny}: sampling with f32 weights and a KV cache of 16 tokens, 512 B per token\n\
          persistent           113.50 KiB  (116224 bytes)  params 105.50 KiB, KV cache 8.00 KiB\n\
          prefill of up to 16 tokens:\n"
     );
@@ -360,18 +375,18 @@ fn plan_sample_checks_the_memory_of_generation() {
                 budget 1.00 MiB: fits, 893.94 KiB to spare\n";
     assert!(stdout.ends_with(tail), "{stdout}");
 
-    let out = frugl(&["plan", tiny, "--sample", "--budget", "100KiB"]);
+    let out = frugl(&[&f32[..], &["--budget", "100KiB"]].concat());
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     let head = format!(
         "error: {tiny}: sampling does not fit: budget 100.00 KiB, planned 130.06 KiB, \
-         over by 30.06 KiB\n  sampling with a KV cache of 16 tokens, 512 B per token\n"
+         over by 30.06 KiB\n  sampling with f32 weights and a KV cache of 16 tokens, 512 B per token\n"
     );
     assert!(stderr.starts_with(&head), "{stderr}");
     let tail = "  the smallest budget that fits is 130.06 KiB (133184 bytes)\n";
     assert!(stderr.ends_with(tail), "{stderr}");
 
-    let out = frugl(&["plan", tiny, "--sample", "--budget", "133184"]);
+    let out = frugl(&[&f32[..], &["--budget", "133184"]].concat());
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.ends_with("budget 130.06 KiB: fits, 0 B to spare\n"),

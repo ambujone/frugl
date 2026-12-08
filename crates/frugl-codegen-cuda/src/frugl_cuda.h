@@ -311,6 +311,57 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
                          pc + p * sc, ldc);
 }
 
+#if !defined(FRUGL_CUDA_EMULATE)
+/* Element (p, i, j) of C for frugl_cuda_gemm_bf16, one thread each, with
+ * the products added in order of k as the portable C GEMM adds them. */
+__global__ static void frugl_cuda_bf16_k(int ta, int tb, long batch, int mm, int n, int k,
+                                         float alpha, const float *a, int lda, long sa,
+                                         const uint16_t *b, int ldb, long sb, float beta,
+                                         float *c, int ldc, long sc)
+{
+    long t = (long)blockIdx.x * blockDim.x + threadIdx.x, p, l;
+    int i, j;
+    float acc;
+    if (t >= batch * mm * n)
+        return;
+    p = t / ((long)mm * n);
+    i = (int)(t / n % mm);
+    j = (int)(t % n);
+    a += p * sa, b += p * sb, c += p * sc;
+    acc = beta != 0.0f ? beta * c[(long)i * ldc + j] : 0.0f;
+    for (l = 0; l < k; l++) {
+        float x = ta ? a[l * lda + i] : a[(long)i * lda + l];
+        float y = frugl_bf16_load(tb ? b[(long)j * ldb + l] : b[l * ldb + j]);
+        acc = acc + (alpha == 1.0f ? x : alpha * x) * y;
+    }
+    c[(long)i * ldc + j] = acc;
+}
+#endif
+
+/* frugl_cuda_gemm with B in bf16. cuBLAS has no GEMM of an f32 A and a
+ * bf16 B, so a kernel of frugl's own runs it, with one thread per element
+ * of C. A batch stride of B is in bf16 values. */
+static inline void frugl_cuda_gemm_bf16(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
+                                        int n, int k, float alpha, size_t a, int lda, long sa,
+                                        size_t b, int ldb, long sb, float beta, size_t c,
+                                        int ldc, long sc)
+{
+    const float *pa = (const float *)(m->dev + a);
+    const uint16_t *pb = (const uint16_t *)(m->dev + b);
+    float *pc = (float *)(m->dev + c);
+#if defined(FRUGL_CUDA_EMULATE)
+    long p;
+    for (p = 0; p < batch; p++)
+        frugl_sgemm_bf16(ta, tb, mm, n, k, alpha, pa + p * sa, lda, pb + p * sb, ldb, beta,
+                         pc + p * sc, ldc);
+#else
+    long threads = batch * mm * n;
+    frugl_cuda_bf16_k<<<(unsigned)((threads + 255) / 256), 256>>>(
+        ta, tb, batch, mm, n, k, alpha, pa, lda, sa, pb, ldb, sb, beta, pc, ldc, sc);
+    frugl_cuda_check(m);
+#endif
+}
+
 /* The index of the tensor at `at` in `r`, or -1. */
 static inline int frugl_cuda_find(const frugl_cuda_ranges *r, size_t at)
 {

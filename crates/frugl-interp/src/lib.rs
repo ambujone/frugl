@@ -14,7 +14,7 @@ mod float;
 pub mod gradcheck;
 mod ops;
 
-pub use float::{Float, round_to};
+pub use float::{Float, round_to, to_bf16};
 use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType};
 use std::convert::Infallible;
 use std::fmt;

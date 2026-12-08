@@ -40,10 +40,8 @@ fn only_lora_moved(before: &[Saved], after: &[Saved]) {
     assert_eq!(before.len(), after.len());
     for (a, b) in before.iter().zip(after) {
         assert_eq!(a.name, b.name);
-        let same = a
-            .data
-            .iter()
-            .zip(&b.data)
+        let same = (a.data.to_f32().iter())
+            .zip(b.data.to_f32().iter())
             .all(|(x, y)| x.to_bits() == y.to_bits());
         assert_eq!(same, !a.name.starts_with("lora_"), "{}", a.name);
     }

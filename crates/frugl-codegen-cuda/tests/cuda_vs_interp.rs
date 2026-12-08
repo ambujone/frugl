@@ -865,6 +865,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         let batch_stride = if batch > 1 { rows * ld } else { 0 };
         let m = Matrix {
             buf,
+            dtype: DType::F32,
             offset,
             ld,
             batch_stride,

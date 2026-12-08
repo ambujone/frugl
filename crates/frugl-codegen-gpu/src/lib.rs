@@ -43,6 +43,7 @@ mod merge;
 mod metal;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
+use frugl_ir::DType;
 use frugl_sched::{Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest};
 
 /// The fixed host header included by every generated `<name>_metal.m`.
@@ -198,18 +199,20 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
     let max = u32::MAX as usize;
     let l = match &k.body {
         KernelBody::Loop(l) => l,
-        KernelBody::Gemm(Gemm { batch, m, n, .. }) => {
+        KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
             if batch.checked_mul(*m)?.checked_mul(*n)? > max {
                 return None;
             }
-            if gemm == GemmKernel::Mps {
+            // MPS multiplies f32 matrices only, so a bf16 B runs in a
+            // kernel of frugl's own.
+            if gemm == GemmKernel::Mps && g.b.dtype == DType::F32 {
                 return Some(Launch::MpsGemm);
             }
             // With few tiles, few of the GPU's cores would work and one
             // thread per element is faster.
             let t = metal::TILE;
             let tiles = batch * m.div_ceil(t) * n.div_ceil(t);
-            let tiled = gemm == GemmKernel::Tiled && *m >= 16 && *n >= 16 && tiles >= 8;
+            let tiled = gemm != GemmKernel::Reference && *m >= 16 && *n >= 16 && tiles >= 8;
             return Some(if tiled {
                 Launch::TiledGemm
             } else {

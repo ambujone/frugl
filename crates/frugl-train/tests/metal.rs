@@ -12,7 +12,9 @@ use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
-use frugl_train::{COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Trainer};
+use frugl_train::{
+    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Saved, Trainer, Weights,
+};
 use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -203,8 +205,25 @@ fn runs_save_then_sample() {
     assert_eq!(env.states, want.states);
     assert_eq!(text.chars().count(), 20);
     assert_eq!(t.sample_c(&c, &env, &s).unwrap(), text);
-    let sampler = t.build_sampler(&opts, Device::Metal, || {}).unwrap();
-    assert_eq!(t.sample_from(&sampler, params, &s).unwrap(), text);
+    let sampler = t
+        .build_sampler(&opts, Device::Metal, Weights::F32, || {})
+        .unwrap();
+    assert_eq!(t.sample_from(&sampler, params.clone(), &s).unwrap(), text);
+    // With bf16 weights the GEMMs widen each weight where they read it, so
+    // the text is that of f32 weights rounded to bf16.
+    let bf16 = t
+        .build_sampler(&opts, Device::Metal, Weights::Bf16, || {})
+        .unwrap();
+    let rounded: Vec<_> = (params.iter())
+        .map(|p| Saved {
+            data: p.data.clone().into_bf16(),
+            ..p.clone()
+        })
+        .collect();
+    assert_eq!(
+        t.sample_from(&bf16, params, &s).unwrap(),
+        t.sample_from(&sampler, rounded, &s).unwrap()
+    );
 }
 
 /// The smallest budget any plan of `t` fits on `target`.

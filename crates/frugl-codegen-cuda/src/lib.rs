@@ -269,14 +269,19 @@ fn gemm(addr: &[u64], g: &Gemm) -> Result<String, CgError> {
     let operand = |m: &frugl_sched::Matrix| {
         format!(
             "{}, {}, {}",
-            addr[m.buf.index()] + m.offset as u64 * 4,
+            addr[m.buf.index()] + m.offset as u64 * m.dtype.size() as u64,
             m.ld,
             m.batch_stride
         )
     };
     let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
+    // A bf16 B has a GEMM of its own.
+    let callee = match g.b.dtype {
+        DType::BF16 => "frugl_cuda_gemm_bf16",
+        _ => "frugl_cuda_gemm",
+    };
     Ok(format!(
-        "frugl_cuda_gemm(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        "{callee}(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
         g.ta as u8,
         g.tb as u8,
         g.batch,

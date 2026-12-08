@@ -26,7 +26,7 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl plan FILE [--budget SIZE] [--sample]
+  frugl plan FILE [--budget SIZE] [--sample [--weights bf16|f32]]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -35,7 +35,8 @@ usage:
                                With --sample plan generating text instead:
                                the params, a KV cache of the program's T
                                tokens and the memory of its models, and
-                               check that they fit in SIZE
+                               check that they fit in SIZE, with the
+                               params stored as --weights gives
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -153,6 +154,11 @@ options for sample:
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
+  --weights bf16|f32           store the params in bf16 (default), which
+                               takes half the memory of f32. Each op still
+                               computes in f32. Weights from a bf16 file
+                               keep their values, and f32 values are
+                               rounded to nearest even
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
 options for encode:
@@ -447,14 +453,18 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "plan" => {
-            let (mut budget, mut sample) = (None, false);
+            let (mut budget, mut sample, mut weights) = (None, false, None);
             let mut rest = args[2..].iter();
             while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--budget" => budget = Some(parse_budget(rest.next())?),
                     "--sample" => sample = true,
+                    "--weights" => weights = Some(parse_weights(rest.next())?),
                     _ => return Err(unknown_option("plan", a)),
                 }
+            }
+            if weights.is_some() && !sample {
+                return Err("--weights needs --sample".into());
             }
             if sample {
                 if !frugl {
@@ -463,7 +473,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 // The train block's budget is for the training step.
                 let budget = budget.flatten();
                 let m = program()?.1;
-                let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu)
+                let weights = weights.unwrap_or_default();
+                let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
                     .map_err(|e| format!("{path}: {e}"))?;
                 let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
                 print!("{path}: {text}");
@@ -855,9 +866,13 @@ impl<'a> Common<'a> {
 
     /// As [`Common::build`], but only the models that sample, on their
     /// own.
-    fn build_sampler(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Sampler, String> {
+    fn build_sampler(
+        &self,
+        t: &frugl_train::Trainer,
+        weights: frugl_train::Weights,
+    ) -> Result<frugl_train::Sampler, String> {
         let opts = self.c_options();
-        t.build_sampler(&opts, self.device(), || self.compiling(&opts))
+        t.build_sampler(&opts, self.device(), weights, || self.compiling(&opts))
     }
 
     /// Says that a step is being compiled, which takes seconds.
@@ -1285,6 +1300,7 @@ fn train_with(
 fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut tokens = 200;
+    let mut weights = frugl_train::Weights::default();
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         if o.parse(a, &mut rest)? {
@@ -1292,6 +1308,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         }
         match a.as_str() {
             "--tokens" => tokens = num("--tokens", rest.next())? as usize,
+            "--weights" => weights = parse_weights(rest.next())?,
             _ => return Err(unknown_option("sample", a)),
         }
     }
@@ -1305,14 +1322,21 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "note: this model has no KV cache, so every token runs the whole forward model: {e}"
         );
     }
-    let params = t.load_from(load)?;
+    let mut params = t.load_from(load)?;
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
     let text = if o.backend != Some(Backend::Interp) {
         // The params go straight into the sampler's memory.
-        t.sample_from(&o.build_sampler(&t)?, params, &s)?
+        t.sample_from(&o.build_sampler(&t, weights)?, params, &s)?
     } else {
+        // The interpreter computes in f32 on the values the compiled
+        // models would hold.
+        if weights == frugl_train::Weights::Bf16 {
+            for p in &mut params {
+                p.data = std::mem::take(&mut p.data).into_bf16();
+            }
+        }
         let start = frugl_train::RunOptions {
             from: Some(params),
             seed: o.seed,
@@ -1322,6 +1346,12 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     };
     println!("{}{text}", s.prompt);
     Ok(())
+}
+
+/// The weights that `--weights` names.
+fn parse_weights(v: Option<&String>) -> Result<frugl_train::Weights, String> {
+    v.and_then(|v| frugl_train::Weights::parse(v))
+        .ok_or_else(|| "--weights needs bf16 or f32".into())
 }
 
 /// The line that names the params a run starts from their init because
