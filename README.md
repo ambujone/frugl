@@ -150,6 +150,7 @@ The file has no `allow` line, so the last two rows come from the failure
 report at `2GiB`. FLOPs are not time: on
 a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
+`frugl plan --sample` plans generating text instead: the params, the KV cache and the memory of the models that sample.
 
 Training the `3.1GiB` row on the CPU of the M4, the whole frugl process
 peaks at 3.13 GiB. PyTorch 2.15 in eager mode peaks at 6.90 GiB. With

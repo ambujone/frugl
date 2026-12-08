@@ -4,8 +4,10 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_train::{Batch, COptions, RunOptions, Sampling, Trainer};
+use frugl_sched::{ALIGN, BufKind, KernelProgram, Layout, Target};
+use frugl_train::{Batch, COptions, RunOptions, Sampling, Trainer, plan_sampling};
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -15,16 +17,20 @@ const QWEN2: &str = include_str!("../../../examples/qwen2.5/qwen2.5.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
-/// `src` with `edits`, trained on the nursery rhymes.
-fn trainer(src: &str, edits: &[(&str, &str)]) -> Trainer {
+/// `src` with `edits`, compiled.
+fn module(src: &str, edits: &[(&str, &str)]) -> Module {
     let mut src = src.to_string();
     for (from, to) in edits {
         assert!(src.contains(from), "the program no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
-    let m = frugl_front::compile(&src)
-        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "test.frugl", &src)));
-    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+    frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "test.frugl", &src)))
+}
+
+/// `src` with `edits`, trained on the nursery rhymes.
+fn trainer(src: &str, edits: &[(&str, &str)]) -> Trainer {
+    Trainer::from_texts(&module(src, edits), &[RHYMES, RHYMES_VAL]).unwrap()
 }
 
 fn tiny() -> Trainer {
@@ -195,6 +201,49 @@ fn grouped_query_cache_holds_each_key_value_head_once() {
     assert_eq!(cached, 2 * l * nkv * hs * tokens);
 }
 
+/// `frugl plan --sample` plans the memory of the compiled sampler. The
+/// sampler runs in the training step's arena, after its header, and keeps
+/// its KV cache after the step's optimizer state, so its arena is larger
+/// by those bytes and nothing else.
+#[test]
+fn sampling_plan_matches_the_compiled_sampler() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    // The end of the params, which come first in each program.
+    let params_end = |p: &KernelProgram, l: &Layout| -> u64 {
+        let params = p
+            .persistent
+            .iter()
+            .filter(|&&b| p.buffer(b).kind == BufKind::Param);
+        params
+            .map(|&b| l.of(b).1 + p.buffer(b).bytes())
+            .max()
+            .unwrap()
+    };
+    let header = 64;
+    for (m, t) in [
+        (module(TINY, &[]), tiny()),
+        (module(QWEN2, &SMALL_QWEN2), qwen2()),
+    ] {
+        let plan = plan_sampling(&m, Target::Cpu).unwrap();
+        assert!(plan.no_kv.is_none());
+        let (_, sp, sl) = &plan.models[0];
+        let c = t.build_c(&COptions::default()).unwrap();
+        let (step, _, step_plan) = frugl_plan::prepare(&t.step, Target::Cpu).unwrap();
+        let state = step_plan.layout.persistent_bytes.next_multiple_of(ALIGN)
+            - params_end(sp, &sl.layout).next_multiple_of(ALIGN);
+        assert_eq!(
+            params_end(&step, &step_plan.layout),
+            params_end(sp, &sl.layout)
+        );
+        let persistent = sl.layout.persistent_bytes;
+        let planned = plan.total_bytes() - persistent + persistent.next_multiple_of(ALIGN);
+        assert_eq!(c.sample_arena_bytes as u64, header + planned + state);
+    }
+}
+
 fn sampling(tokens: usize, temperature: f64, seed: u64) -> Sampling {
     Sampling {
         prompt: "ma".into(),
@@ -249,13 +298,22 @@ fn compiled_samples_match_the_forward_model() {
 /// forward graph.
 #[test]
 fn models_that_read_later_tokens_have_no_cache() {
-    let mask = "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)";
-    let t = trainer(TINY, &[(mask, "softmax(q @ k.T * (1.0 / sqrt(HS)), -1)")]);
+    let edits = [(
+        "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)",
+        "softmax(q @ k.T * (1.0 / sqrt(HS)), -1)",
+    )];
+    let t = trainer(TINY, &edits);
     let e = t.kv.as_ref().unwrap_err();
     assert!(e.contains("normalizes over"), "{e}");
     let env = Env::<f32>::new(&t.step, 1);
     let text = t.sample(&env, &sampling(20, 0.0, 0)).unwrap();
     assert_eq!(text.chars().count(), 20);
+    // Its sampling plan is that of the forward model.
+    let plan = plan_sampling(&module(TINY, &edits), Target::Cpu).unwrap();
+    assert_eq!(plan.no_kv.as_ref(), Some(e));
+    assert_eq!(plan.models.len(), 1);
+    let text = plan.text(None).unwrap();
+    assert!(text.starts_with("sampling with no KV cache"), "{text}");
 }
 
 /// A sample at an evaluation during C training uses the params of that

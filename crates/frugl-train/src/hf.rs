@@ -439,6 +439,8 @@ fn program(c: &Config, o: &NewOptions) -> String {
          B x T fits in 12 GiB and what it takes:",
     );
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
+    s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
+    s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
     s += &comment(&format!(
         "To fine-tune, download {download} and `tokenizer.json` from the \
          model's page to this directory and write tokens of your own text to \

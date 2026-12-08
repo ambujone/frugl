@@ -109,6 +109,35 @@ rule out every plan. If it is still running after 2 seconds, frugl says
 so on stderr. [memory-planning.md](memory-planning.md) shows the
 report and more examples.
 
+`plan --sample` plans generating text instead of a training step. It
+counts the params, a KV cache of the program's T tokens and the transient
+memory of the two models that sampling runs: the prefill, which reads the
+prompt, and the model that adds one token at a time. With `--budget` it
+says whether they fit and fails with the same report if not. The train
+block's budget is for training, so it does not count here. Planning needs
+no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
+
+```
+./target/release/frugl new config.json -o llama-3.2-1b.frugl --context 2048
+./target/release/frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
+llama-3.2-1b.frugl: sampling with a KV cache of 2048 tokens, 64.00 KiB per token
+persistent             4.73 GiB  (5077475328 bytes)  params 4.60 GiB, KV cache 128.00 MiB
+prefill of up to 2048 tokens:
+  transient planned    1.09 GiB
+...
+next token:
+  transient planned   16.27 MiB
+...
+total planned          5.82 GiB  (6248231232 bytes)
+budget 8.00 GiB: fits, 2.18 GiB to spare
+```
+
+The prefill computes attention over all T tokens at once, so its memory
+grows with the square of T. At 4096 tokens the same model plans 9.03 GiB
+and does not fit in 8 GiB. `frugl sample` runs these models in the
+training step's arena and keeps a copy of the weights it loaded, so it
+uses more memory than this plan.
+
 ## The tiny example
 
 `examples/tiny/tiny.frugl` is a 2-layer GPT with 27,008 params that learns

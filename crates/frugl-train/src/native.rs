@@ -168,6 +168,11 @@ pub struct Compiled {
     /// evaluation or sampling needs more memory than the step's transient
     /// memory.
     pub arena_bytes: usize,
+    /// Bytes of the arena up to the end of the memory that sampling uses:
+    /// the step's persistent memory, the KV cache and the larger transient
+    /// memory of the prefill and next-token models, or that of the
+    /// forward model if there is no KV cache.
+    pub sample_arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
     /// The GEMM of the C in the library. A step of [`Device::Cuda`] calls
@@ -352,16 +357,19 @@ impl Trainer {
         };
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
-        let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
-        if kv.is_some() {
-            arena_bytes = arena_bytes.max(bytes(PREFILL)?).max(bytes(NEXT)?);
-        }
+        let sample_arena_bytes = if kv.is_some() {
+            bytes(PREFILL)?.max(bytes(NEXT)?)
+        } else {
+            bytes(FWD)?
+        };
+        let arena_bytes = step_arena_bytes.max(bytes(FWD)?).max(sample_arena_bytes);
         Ok(Compiled {
             step,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
             step_arena_bytes,
             arena_bytes,
+            sample_arena_bytes,
             cached,
             gemm: gemm_lib,
             device,
