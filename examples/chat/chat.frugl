@@ -1,0 +1,133 @@
+// A pirate chat model: LoRA on SmolLM2-360M-Instruct
+// (HuggingFaceTB/SmolLM2-360M-Instruct, Apache-2.0), fine-tuned on the
+// short conversations of train.jsonl, in which the assistant answers like
+// a pirate. train.jsonl and val.jsonl were written for this example. The
+// program is the one `frugl new` writes from the model's config.json,
+// with the LoRA lines of examples/lora/lora.frugl, conversations as data,
+// a loss that counts only the replies (`batch.mask`) and 100 steps.
+//
+// Download `model.safetensors`, `tokenizer.json` and
+// `tokenizer_config.json` from the model's page to this directory. The
+// chat template comes from tokenizer_config.json. Then talk to the model
+// as it is, fine-tune it and talk to the result:
+//
+//   frugl chat chat.frugl --load model.safetensors --tokenizer tokenizer.json
+//   frugl train chat.frugl --tokenizer tokenizer.json --save pirate.ck
+//   frugl chat chat.frugl --load pirate.ck --tokenizer tokenizer.json
+//
+// Each line of train.jsonl and val.jsonl is one conversation. A batch
+// holds one conversation a row, cut at T + 1 tokens and padded. The loss
+// is the mean over the tokens of the replies and the token that ends
+// each, so the model learns to answer, not to ask. frugl chat reads the
+// conversation through the same T tokens, so with T = 128 a chat holds a
+// few short exchanges before it leaves out the oldest.
+const V = 49152;
+const C = 960;  const L = 32;  const NH = 15;  const HS = C / NH;  const R = HS / 2;
+const NKV = 5;  const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels
+const H = 2560;
+const THETA = 100000.0;   // rope_theta
+const B = 4;  const T = 128;
+const RANK = 8;  const SCALE = 2.0;   // LoRA rank, and alpha / rank with alpha = 16
+
+model Llama {
+  param wte:       f32[V, C]     = normal(0.02) from "model.embed_tokens.weight";
+  param attn_norm: f32[L, C]     = ones         from "model.layers.{}.input_layernorm.weight";
+  param q_w:       f32[L, C, C]  = normal(0.02) from "model.layers.{}.self_attn.q_proj.weight";
+  param k_w:       f32[L, KC, C] = normal(0.02) from "model.layers.{}.self_attn.k_proj.weight";
+  param v_w:       f32[L, KC, C] = normal(0.02) from "model.layers.{}.self_attn.v_proj.weight";
+  param o_w:       f32[L, C, C]  = normal(0.02) from "model.layers.{}.self_attn.o_proj.weight";
+  param mlp_norm:  f32[L, C]     = ones         from "model.layers.{}.post_attention_layernorm.weight";
+  param gate_w:    f32[L, H, C]  = normal(0.02) from "model.layers.{}.mlp.gate_proj.weight";
+  param up_w:      f32[L, H, C]  = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
+  param down_w:    f32[L, C, H]  = normal(0.02) from "model.layers.{}.mlp.down_proj.weight";
+  param norm_w:    f32[C]        = ones         from "model.norm.weight";
+  // LoRA on the query and value projections. model.safetensors does not
+  // hold these, so they start from their init: B is zero, so training
+  // starts from the downloaded model.
+  param q_a:       f32[L, RANK, C]  = normal(0.02);
+  param q_b:       f32[L, C, RANK]  = zeros;
+  param v_a:       f32[L, RANK, C]  = normal(0.02);
+  param v_b:       f32[L, KC, RANK] = zeros;
+}
+
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] {
+  return x * (0.5 + 0.5 * tanh(0.5 * x));       // x * sigmoid(x), without exp overflow
+}
+
+// RoPE as in Hugging Face's Llama: the pair (x[i], x[i+R]) of a head turns
+// by the angle pos * THETA^(-i/R). rope_lo and rope_hi are the rotated
+// first and second halves. They are never joined: q . k is the sum of the
+// dot products of the halves. M is the group axis: G for the queries and 1
+// for the keys.
+fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
+}
+
+fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
+}
+
+// Query head h reads key/value head h / G, as `repeat_kv` gives it in
+// Hugging Face. The keys and values keep an axis of size 1 where the
+// queries have their group. `@` broadcasts it.
+fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
+  let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
+  let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
+        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
+  let p = softmax(causal_mask(s * (1.0 / sqrt(HS))), -1);       // [B,NKV,G,T,T]
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, C);
+}
+
+// The low-rank update x @ (B @ A).T, computed without the full matrix.
+fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -> f32[..N, O] {
+  return (x @ a.T) @ b.T * SCALE;
+}
+
+fn forward(m: Llama, idx: i32[B, T]) -> f32[B, T, V] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {
+    let h = rmsnorm(x, m.attn_norm[l]);
+    let q = h @ m.q_w[l].T + lora(h, m.q_a[l], m.q_b[l]);
+    let v = h @ m.v_w[l].T + lora(h, m.v_a[l], m.v_b[l]);
+    x = x + attention(q, h @ m.k_w[l].T, v, ct, st) @ m.o_w[l].T;
+    let h = rmsnorm(x, m.mlp_norm[l]);
+    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+  }
+  return rmsnorm(x, m.norm_w) @ m.wte.T;               // tied LM head
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train finetune {
+  model     Llama from "model.safetensors";
+  data      train = tokens("train.jsonl", B, T),
+            val   = tokens("val.jsonl", B, T);
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
+  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune
+  freeze    wte, *_norm, *_w;           // train only the LoRA params
+  steps     100;
+  eval      every 50 on val batches 10;
+  budget    none;
+  // To fit a small budget, let the planner store activations in bf16 and
+  // the optimizer state in int8. This changes the results a little.
+  // allow     store bf16 for activations, store int8 for optimizer;
+}

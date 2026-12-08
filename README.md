@@ -236,7 +236,9 @@ checkpoints and the data formats.
 
 - Pre-alpha, with one author.
 - Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
-  SmolLM2-135M, Qwen2.5-0.5B and Llama 3.2 1B) and next-token data only.
+  SmolLM2-135M and 360M, Qwen2.5-0.5B and Llama 3.2 1B) and next-token
+  data only, from text or from conversations. Chat knows two templates:
+  ChatML (SmolLM2, Qwen2.5) and Llama 3.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
   come, load through their `model.safetensors.index.json`. That was
   checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
@@ -340,6 +342,13 @@ model in a few lines. Its step plans 1.10 GiB against 2.59 GiB for a full
 fine-tune, since the frozen weights stay in bf16, and the process peaked
 at 1.26 GB. The
 [guide](docs/guide.md#lora) compares the two.
+
+`frugl chat` talks to an instruct model from its Hugging Face directory.
+[examples/chat](examples/chat/chat.frugl) fine-tunes SmolLM2-360M-Instruct
+with LoRA on 207 short conversations, so that it answers like a pirate:
+"A dog has four legs, matey." The 100 steps took 1.7 minutes on a
+fanless M4 MacBook Air and the process peaked at 2.58 GB. The
+[guide](docs/guide.md#chat) shows the model before and after.
 
 For another Llama, Mistral or Qwen2 model, `frugl new` writes this program
 from the model's `config.json`. `frugl plan --budget` then says whether a

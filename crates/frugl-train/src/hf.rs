@@ -781,6 +781,37 @@ mod tests {
         assert_eq!(param_count(&lora), param_count(&new) + added);
     }
 
+    /// examples/chat is the program that `frugl new` writes for
+    /// SmolLM2-360M-Instruct with the LoRA of examples/lora, trained on
+    /// conversations with a loss that reads `batch.mask`.
+    #[test]
+    fn chat_example_is_lora_on_the_new_program() {
+        let mut config = SMOLLM2_135M.to_string();
+        for (a, b) in [
+            ("\"hidden_size\": 576", "\"hidden_size\": 960"),
+            ("\"intermediate_size\": 1536", "\"intermediate_size\": 2560"),
+            ("\"num_attention_heads\": 9", "\"num_attention_heads\": 15"),
+            ("\"num_hidden_layers\": 30", "\"num_hidden_layers\": 32"),
+            ("\"num_key_value_heads\": 3", "\"num_key_value_heads\": 5"),
+        ] {
+            config = config.replace(a, b);
+        }
+        let new = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
+        let chat = compile(include_str!("../../../examples/chat/chat.frugl"));
+        let names: Vec<&str> = new.graph.params.iter().map(|p| p.name.as_str()).collect();
+        let (a, b) = (chat.train.as_ref().unwrap(), new.train.as_ref().unwrap());
+        assert_eq!(a.frozen, names);
+        assert_eq!(a.tensors, b.tensors);
+        assert_eq!(param_count(&new), 361_821_120);
+        // Rank 8 on q (960 to 960) and v (960 to 320) in 32 layers.
+        let added = 32 * 8 * (960 + 960 + 960 + 320);
+        assert_eq!(param_count(&chat), param_count(&new) + added);
+        let files: Vec<&str> = a.data.iter().map(|d| d.1.as_str()).collect();
+        assert_eq!(files, ["train.jsonl", "val.jsonl"]);
+        let inputs: Vec<&str> = chat.graph.inputs.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(inputs, ["idx", "tgt", crate::MASK]);
+    }
+
     #[test]
     fn qwen2_has_biases_and_untied_models_an_lm_head() {
         let qwen = edited(r#""architectures": ["Qwen2ForCausalLM"]"#)
