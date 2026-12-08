@@ -1,9 +1,16 @@
 What this changes and why. Link the issue if there is one (`Fixes #123`).
+The title becomes the commit on `main`, so write it like
+`fix(train): keep at most 32 compiled steps in the cache`.
 
 How it was tested:
 
 - [ ] `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `FRUGL_REQUIRE_TOOLS=1 cargo test --workspace --release`
+- [ ] `FRUGL_REQUIRE_TOOLS=1 cargo test --workspace`
 - [ ] New or changed behavior has a test
 - [ ] Numbers quoted in the README or `docs/` still match
 - [ ] A user-visible change has a line under Unreleased in `CHANGELOG.md`
+- [ ] Any code taken from another project is under a license compatible with
+  MIT and Apache 2.0 and says where it came from
+
+By opening this pull request you agree that your contribution is licensed
+under MIT or Apache 2.0, as described in [CONTRIBUTING.md](https://github.com/ambujone/frugl/blob/main/CONTRIBUTING.md#license).

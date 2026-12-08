@@ -36,7 +36,7 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: OS, CPU or GPU, and the backend (C, interpreter or Metal).
+      description: OS, CPU or GPU, and the backend (C, interpreter, Metal or CUDA).
       placeholder: macOS 15, Apple M2, C backend
     validations:
       required: true

@@ -11,8 +11,8 @@ explains what makes a change easy to review and merge.
   crash, a plan that uses more memory than it reports and a confusing
   error message are all bugs.
 - **Try it on your machine.** Speed has only been measured on Apple
-  silicon. Results from Linux, x86-64 or other GPUs help, even when
-  everything works.
+  silicon and a Tesla T4. Results from Linux, x86-64 or other GPUs help,
+  even when everything works.
 - **Add an example.** A model or dataset that frugl cannot handle yet is a
   good issue and one it can handle is a good example.
 - **Fix something.** Issues labeled `good first issue` are small and
@@ -156,3 +156,8 @@ frugl is licensed under either the MIT license or the Apache License 2.0,
 at your option. Unless you say otherwise, any contribution you submit for
 inclusion in frugl is licensed the same way, with no additional terms or
 conditions.
+
+Only submit code you wrote or have the right to submit. If you port code
+from another project, its license must allow use under both MIT and
+Apache 2.0, and the pull request and a comment in the code say where it
+came from. Code under the GPL or with no license can't be merged.
