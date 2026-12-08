@@ -3,8 +3,9 @@
 use frugl_autodiff::{
     Optimizer, StepOptions, build_step, build_template_step, build_template_step_with,
 };
-use frugl_interp::{Env, Tensor, eval_graph};
-use frugl_ir::{Graph, Leaf, Op, Phase, text};
+use frugl_interp::gradcheck::{self, Tolerance};
+use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
+use frugl_ir::{Graph, Leaf, Op, Persistent, Phase, text};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -171,4 +172,138 @@ fn steps_with_non_scalar_values_are_rejected() {
     });
     let e = build_template_step(&m.graph, "loss", &t).unwrap_err();
     assert!(e.message.contains("scalar"), "{e}");
+}
+
+/// The tiny program with a low-rank term added to the query, key and value
+/// projection of each layer, as LoRA adds it, and with `freeze` on every
+/// other param.
+fn lora() -> frugl_front::Module {
+    let mut src = TINY.to_string();
+    for (from, to) in [
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, 4, C] = normal(0.1);\n  param lora_up:   f32[L, 3*C, 4] = normal(0.1);\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T)",
+        ),
+        ("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps"),
+    ] {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "lora.frugl", &src)))
+}
+
+/// Frozen params get no gradient, no update and no optimizer state, keep
+/// their values, and pass gradients on to the params before them.
+#[test]
+fn frozen_params_keep_their_values() {
+    let m = lora();
+    let train_block = m.train.unwrap();
+    let step = m.step.unwrap();
+    let o = StepOptions {
+        frozen: train_block.frozen.clone(),
+        ..StepOptions::default()
+    };
+    let frozen = build_template_step_with(&m.graph, "loss", &step.graph, &[], &o).unwrap();
+    let full = build_template_step(&m.graph, "loss", &step.graph).unwrap();
+    let g = &frozen.graph;
+    g.validate().unwrap();
+    let name = |g: &Graph, p: u32| g.params[p as usize].name.clone();
+    let trained: Vec<String> = frozen.grads.iter().map(|x| name(g, x.0)).collect();
+    assert_eq!(
+        trained,
+        ["lora_down.0", "lora_down.1", "lora_up.0", "lora_up.1"]
+    );
+    let states: Vec<&str> = g.states.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        states,
+        [
+            "m.lora_down.0",
+            "v.lora_down.0",
+            "m.lora_down.1",
+            "v.lora_down.1",
+            "m.lora_up.0",
+            "v.lora_up.0",
+            "m.lora_up.1",
+            "v.lora_up.1"
+        ]
+    );
+    for u in &g.updates {
+        if let Persistent::Param(p) = u.target {
+            assert!(name(g, p).starts_with("lora_"), "{}", name(g, p));
+        }
+    }
+
+    // The gradients of the params that train are those of the full step.
+    let bind = |g: &Graph| {
+        let mut env = Env::<f64>::new(g, 7);
+        let shape = g.inputs[0].ty.shape.clone();
+        let n: usize = shape.iter().product();
+        let tok = |k: usize| ((k * 7 + 3) % 11) as f64;
+        let idx: Vec<f64> = (0..n).map(tok).collect();
+        let tgt: Vec<f64> = (1..=n).map(tok).collect();
+        env.set(g, "idx", Tensor::from_f64(shape.clone(), &idx))
+            .unwrap();
+        env.set(g, "tgt", Tensor::from_f64(shape, &tgt)).unwrap();
+        for s in ["lr", "t"] {
+            if g.lookup(s).is_some() {
+                env.set(g, s, Tensor::from_f64([], &[1.0])).unwrap();
+            }
+        }
+        env
+    };
+    let grads = |s: &frugl_autodiff::Step| {
+        let vals = eval_nodes(&s.graph, &bind(&s.graph)).unwrap();
+        (s.grads.iter())
+            .map(|&(p, d)| (name(&s.graph, p), vals[d.index()].to_f64()))
+            .collect::<Vec<_>>()
+    };
+    let (got, all) = (grads(&frozen), grads(&full));
+    for (p, d) in &got {
+        let want = &all.iter().find(|x| x.0 == *p).unwrap().1;
+        for (x, y) in d.iter().zip(want) {
+            assert!((x - y).abs() <= 1e-12, "{p}: {x} vs {y}");
+        }
+    }
+    // Layer 0's gradient passes through frozen layer 1 and the frozen LM
+    // head. Check it against central differences of the loss.
+    let fwd = &m.graph;
+    let Some(Leaf::Param(a)) = fwd.lookup("lora_down") else {
+        panic!("lora_down is a param")
+    };
+    let analytic = &got.iter().find(|x| x.0 == "lora_down.0").unwrap().1;
+    let coords = [0, 7, 33, 100];
+    let picked: Vec<f64> = coords.iter().map(|&i| analytic[i]).collect();
+    let loss = fwd.output("loss").unwrap();
+    let r = gradcheck::check(
+        fwd,
+        &bind(fwd),
+        loss,
+        &Tensor::from_f64([], &[1.0]),
+        Leaf::Param(a),
+        &picked,
+        Some(&coords),
+        Tolerance {
+            rtol: 1e-5,
+            ..Tolerance::default()
+        },
+    )
+    .unwrap();
+    assert!(r.passed, "{r:?}");
+    assert!(picked.iter().all(|&x| x != 0.0), "{picked:?}");
+
+    // Training moves the low-rank params and leaves the others as they were.
+    let before = Env::<f64>::new(g, 7);
+    let after = train(g, 1e-2, 3);
+    let roots = (0..g.params.len() as u32).filter(|&p| before.params[p as usize].is_some());
+    for p in roots {
+        let n = name(g, p);
+        let was = before.params[p as usize].as_ref().unwrap().to_f64();
+        let now = &after.iter().find(|x| x.0 == n).unwrap().1;
+        assert_eq!(*now == was, !n.starts_with("lora_"), "{n}");
+    }
 }

@@ -959,6 +959,68 @@ fn export_writes_params_that_sample_reads() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// LoRA on the tiny model: a program that adds low-rank params to the model
+/// it loads names them as it starts them from their init, and freezing the
+/// other params makes the step plan less memory.
+#[test]
+fn lora_params_start_from_their_init_and_plan_less() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-lora-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
+    }
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    std::fs::write(dir.join("tiny.frugl"), &src).unwrap();
+    let (prog, ck) = (path("tiny.frugl"), path("tiny.ck"));
+    let args = ["--steps", "1", "--sample", "0", "--backend", "interp"];
+    let out = frugl(&[&["train", &prog, "--save", &ck], &args[..]].concat());
+    assert!(out.status.success(), "{out:?}");
+
+    let mut full = src;
+    for (from, to) in [
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, 4, C] = normal(0.02);\n  param lora_up:   f32[L, 3*C, 4] = zeros;\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T)",
+        ),
+        ("  model     GPT2;", "  model     GPT2 from \"tiny.ck\";"),
+    ] {
+        assert!(full.contains(from), "tiny.frugl no longer has `{from}`");
+        full = full.replacen(from, to, 1);
+    }
+    let lora = full.replacen("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps", 1);
+    std::fs::write(dir.join("full.frugl"), &full).unwrap();
+    std::fs::write(dir.join("lora.frugl"), &lora).unwrap();
+
+    let out = frugl(&[&["train", &path("lora.frugl")], &args[..]].concat());
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let want = format!(
+        "starting from {ck}\nparams not in the file start from their init: lora_down, lora_up\n"
+    );
+    assert!(stdout.contains(&want), "{stdout}");
+
+    // The bytes of the plan report line that starts with `what`.
+    let bytes = |prog: &str, what: &str| -> u64 {
+        let out = frugl(&["plan", &path(prog), "--budget", "none"]);
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let line = stdout.lines().find(|l| l.starts_with(what)).unwrap();
+        let n = line.split_once('(').unwrap().1.split_once(' ').unwrap().0;
+        n.parse().unwrap()
+    };
+    let (full_total, lora_total) = (bytes("full.frugl", "total"), bytes("lora.frugl", "total"));
+    let persistent = |p| bytes(p, "persistent");
+    assert!(lora_total < full_total, "{lora_total} vs {full_total}");
+    assert!(persistent("lora.frugl") < persistent("full.frugl"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `sample` says when a model has no KV cache and still samples with the
 /// whole forward model.
 #[test]

@@ -110,6 +110,10 @@ fn clause(c: &ClauseKind) -> String {
             }
             s
         }
+        ClauseKind::Freeze(pats) => {
+            let p: Vec<&str> = pats.iter().map(|p| p.name.as_str()).collect();
+            format!("freeze {}", p.join(", "))
+        }
         ClauseKind::ClipGradNorm(e) => format!("clip_grad_norm {}", expr(e)),
         ClauseKind::Accumulate(e) => format!("accumulate {}", expr(e)),
         ClauseKind::Steps(e) => format!("steps {}", expr(e)),

@@ -338,6 +338,9 @@ fn run(args: &[String]) -> Result<(), String> {
                     for (k, gr) in step.iter().flat_map(|s| &s.groups).enumerate() {
                         println!("  group {}: {}", k + 1, gr.params.join(", "));
                     }
+                    if !t.frozen.is_empty() {
+                        println!("  frozen: {}", t.frozen.join(", "));
+                    }
                 }
                 (None, _) => println!("{path}: ok: no train block"),
             }

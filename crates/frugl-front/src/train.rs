@@ -34,6 +34,9 @@ pub struct Train {
     /// Token files by data source name. Every source yields batches of
     /// shape `[B, T]`, the shape of the `idx` and `tgt` inputs.
     pub data: Vec<(String, String)>,
+    /// The params that keep their values (`freeze wte, *_w`), in
+    /// declaration order. They get no gradient and no optimizer state.
+    pub frozen: Vec<String>,
     /// The largest global norm of the gradients (`clip_grad_norm 1.0`).
     /// Larger gradients are scaled down to it before the optimizer step.
     pub clip_grad_norm: Option<f64>,
@@ -380,6 +383,48 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             graph: s.graph,
         });
     }
+    let mut frozen = vec![false; declared.len()];
+    if let Some(ClauseKind::Freeze(pats)) = find("freeze").map(|c| &c.kind) {
+        for pat in pats {
+            let mut matched = false;
+            for (i, p) in declared.iter().enumerate() {
+                if !glob(&pat.name, &p.name) {
+                    continue;
+                }
+                matched = true;
+                frozen[i] = true;
+                if let Some((_, first)) = owner[i] {
+                    return Err(Diagnostic::new(
+                        pat.span,
+                        format!(
+                            "param `{}` is frozen, so it cannot be in an optimizer group",
+                            p.name
+                        ),
+                    )
+                    .with_note(Some(first), "put in a group here"));
+                }
+            }
+            if !matched {
+                return err(
+                    pat.span,
+                    format!("no param of `{}` matches `{}`", model.name, pat.name),
+                );
+            }
+        }
+        if frozen.iter().all(|&f| f) {
+            return err(
+                find("freeze").unwrap().span,
+                format!(
+                    "every param of `{}` is frozen, so nothing would train",
+                    model.name
+                ),
+            );
+        }
+    }
+    let frozen: Vec<String> = (declared.iter().zip(frozen))
+        .filter(|x| x.1)
+        .map(|x| x.0.name.clone())
+        .collect();
     let step = Some(step);
 
     let clip_grad_norm = match find("clip_grad_norm").map(|c| &c.kind) {
@@ -463,6 +508,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 .filter_map(|p| Some((p.name.name.clone(), p.from.as_ref()?.0.clone())))
                 .collect(),
             data: files,
+            frozen,
             clip_grad_norm,
             accumulate,
             steps,
@@ -588,6 +634,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Data(_) => "data",
         ClauseKind::Loss(_) => "loss",
         ClauseKind::Optimizer { .. } => "optimizer",
+        ClauseKind::Freeze(_) => "freeze",
         ClauseKind::ClipGradNorm(_) => "clip_grad_norm",
         ClauseKind::Accumulate(_) => "accumulate",
         ClauseKind::Steps(_) => "steps",

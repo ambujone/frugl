@@ -7,8 +7,13 @@ use crate::{AdError, Step};
 use frugl_ir::{BinaryOp, DType, Init, NodeId, Op, Persistent, TensorType, UnaryOp};
 
 /// How the gradients of a `train` block reach its optimizer step.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct StepOptions {
+    /// The params, by name, that keep their values: they get no gradient,
+    /// no update and no optimizer state. Gradients still flow through
+    /// them to the params that train. A param that param split makes from
+    /// a slice of `P` is frozen with `P`.
+    pub frozen: Vec<String>,
     /// Scale the gradients down so that their global norm, the square root
     /// of the sum of squares over every param, is at most this, as
     /// PyTorch's `clip_grad_norm_` does: by `max / (norm + 1e-6)` when
@@ -22,6 +27,7 @@ pub struct StepOptions {
 impl Default for StepOptions {
     fn default() -> StepOptions {
         StepOptions {
+            frozen: Vec::new(),
             clip_grad_norm: None,
             accumulate: 1,
         }

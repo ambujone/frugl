@@ -617,6 +617,21 @@ the params of each group. A group that gives a runtime hyperparameter a
 value reads it from its own runtime scalar, such as `lr.2` in the second
 group.
 
+**`freeze PARAMS;`** keeps some params as they are, as `requires_grad =
+False` does in PyTorch. It picks params by name as a group does:
+
+```
+  freeze wte, *_w, *_norm;
+```
+
+A frozen param gets no gradient, no update and no optimizer state, so the
+step plans less memory. Gradients still flow through it to the params that
+train. A frozen param cannot be in a group, a name that matches no param
+is an error and at least one param must train. `frugl check` lists the
+frozen params. Checkpoints and `frugl export` still hold them. A group
+with `lr = 0` is not the same: its params keep their gradients and
+optimizer state.
+
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the
 sum of squares over the gradients of all params. If it is above `MAX`,

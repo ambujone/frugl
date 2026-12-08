@@ -248,6 +248,7 @@ pub(crate) fn write_file(
 /// How the gradients of `train` reach its optimizer step.
 pub fn step_options(train: &Train) -> StepOptions {
     StepOptions {
+        frozen: train.frozen.clone(),
         clip_grad_norm: train.clip_grad_norm,
         accumulate: train.accumulate,
     }
