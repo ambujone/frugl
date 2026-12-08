@@ -240,7 +240,7 @@ checkpoints and the data formats.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
   come, load through their `model.safetensors.index.json`. That was
   checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
-  Kaggle CPU machine. No larger model has been loaded yet.
+  Kaggle CPU machine. No other split model has been loaded yet.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2,
