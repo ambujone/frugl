@@ -197,6 +197,9 @@ pub struct Matrix {
 /// is `[m, k]` and `op(B)` is `[k, n]`. With `ta`, `A` is stored as `[k, m]`,
 /// and with `tb`, `B` is stored as `[n, k]`. Operands are f32, except that
 /// `B` may be bf16. The products and sums are f32.
+///
+/// The limits come from attention over a KV cache that is filled up to a
+/// position read at run time. A backend may stop at them or ignore them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Gemm {
     pub batch: usize,
@@ -210,6 +213,30 @@ pub struct Gemm {
     pub c: Matrix,
     pub alpha: f32,
     pub beta: f32,
+    /// No result depends on the columns of C from this limit on, so they
+    /// need not be computed.
+    pub n_limit: Option<Limit>,
+    /// The elements of op(A) from this limit on along k are zeros, so their
+    /// products need not be added. That changes no sum, except that a sum
+    /// of negative zeros can stay -0 where adding +0 would give +0, and a
+    /// NaN or infinity in B past the limit is left out instead of making
+    /// the sum NaN.
+    pub k_limit: Option<Limit>,
+}
+
+/// A loop bound read when the kernel runs: one more than the i32 element
+/// at `offset` of `buf`, clamped to `0..=n` for a loop of `n` iterations.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Limit {
+    pub buf: BufferId,
+    pub offset: usize,
+}
+
+impl Gemm {
+    /// The limits that are set.
+    pub fn limits(&self) -> impl Iterator<Item = &Limit> {
+        self.n_limit.iter().chain(&self.k_limit)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -252,6 +279,7 @@ impl Kernel {
                 if g.beta != 0.0 {
                     v.push(g.c.buf);
                 }
+                v.extend(g.limits().map(|l| l.buf));
             }
         }
         v.sort();

@@ -9,7 +9,7 @@ use crate::{GROUP, Launch, SIMD, inner};
 use frugl_codegen_c::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{DType, ReduceOp};
 use frugl_sched::{
-    Access, BufferId, Gemm, Inst, KernelBody, KernelProgram, LoopNest, Matrix, Pass,
+    Access, BufferId, Gemm, Inst, KernelBody, KernelProgram, Limit, LoopNest, Matrix, Pass,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -946,9 +946,11 @@ fn operands(w: &mut String, g: &Gemm) {
 /// threadgroup take [`gemv_cols`] times `VEC` columns of C and split k
 /// over the rest, and their sums meet in threadgroup memory. Either way
 /// each element of C adds its products in the same order on every run.
-/// Returns the text after the kernel's name and the offsets of A, B and C.
+/// Returns the text after the kernel's name and the offsets of A, B, C
+/// and the limits it reads.
 fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let mut w = String::new();
+    let mut offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m)).to_vec();
     let (k, n, m) = (g.k, g.n, g.m);
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
     let load4 = match g.b.dtype {
@@ -981,6 +983,12 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             writeln!(w, "    uint p_ = u_ / {n}u, j_ = u_ % {n}u;").unwrap();
         } else {
             writeln!(w, "    uint j_ = u_;").unwrap();
+        }
+        // All lanes of a column leave together, so the butterfly of the
+        // others still has every lane.
+        if let Some(l) = &g.n_limit {
+            let n_ = limit(&mut w, &mut offsets, addr, "n_", n, l);
+            writeln!(w, "    if ((int)j_ >= {n_})\n        return;").unwrap();
         }
         operands(&mut w, g);
         writeln!(w, "    b += (long)j_ * {ldb};").unwrap();
@@ -1074,6 +1082,10 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         )
         .unwrap();
         operands(&mut w, g);
+        let k = match &g.k_limit {
+            Some(l) => limit(&mut w, &mut offsets, addr, "k_", k, l),
+            None => k.to_string(),
+        };
         for i in 0..m {
             writeln!(w, "    float4 s{i} = 0.0f;").unwrap();
         }
@@ -1129,20 +1141,50 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         }
         writeln!(w, "}}").unwrap();
     }
-    let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
-    (w, offsets.to_vec())
+    (w, offsets)
+}
+
+/// Declares `name`, the iterations that limit `l` leaves of `n`, from the
+/// next offset of the kernel's arguments, which it adds to `offsets`.
+/// Returns the name.
+fn limit(
+    w: &mut String,
+    offsets: &mut Vec<i64>,
+    addr: &[u64],
+    name: &str,
+    n: usize,
+    l: &Limit,
+) -> String {
+    let o = offsets.len();
+    writeln!(
+        w,
+        "    int {name} = frugl_limit(*(device const int32_t *)(A_ + o_[{o}]), {n});"
+    )
+    .unwrap();
+    offsets.push(addr[l.buf.index()] as i64 + 4 * l.offset as i64);
+    name.into()
 }
 
 /// The reference GEMM: one thread per element of C, which adds the products
 /// in order of k, with `alpha` applied to each element of A and `beta` to
 /// the old element of C, as the portable C GEMM does element by element.
-/// Returns the text after the kernel's name and the offsets of A, B and C.
+/// Returns the text after the kernel's name and the offsets of A, B, C
+/// and the limits it reads.
 fn gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let mut w = String::new();
+    let mut offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m)).to_vec();
     let threads = g.batch * g.m * g.n;
     writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
     writeln!(w, "    if (t_ >= {threads}u)\n        return;").unwrap();
     digits(&mut w, "    ", "t_", &[g.batch, g.m, g.n], 0);
+    if let Some(l) = &g.n_limit {
+        let n_ = limit(&mut w, &mut offsets, addr, "n_", g.n, l);
+        writeln!(w, "    if (i2 >= {n_})\n        return;").unwrap();
+    }
+    let k = match &g.k_limit {
+        Some(l) => limit(&mut w, &mut offsets, addr, "k_", g.k, l),
+        None => g.k.to_string(),
+    };
     operand(&mut w, 0, "a", &g.a, false, "i0");
     operand(&mut w, 1, "b", &g.b, false, "i0");
     operand(&mut w, 2, "c", &g.c, true, "i0");
@@ -1172,10 +1214,9 @@ fn gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         format!("{} * x", f32(g.alpha))
     };
     writeln!(w, "    float acc = {acc};").unwrap();
-    writeln!(w, "    for (long l = 0; l < {}; l++) {{", g.k).unwrap();
+    writeln!(w, "    for (long l = 0; l < {k}; l++) {{").unwrap();
     writeln!(w, "        float x = {x};\n        float y = {y};").unwrap();
     writeln!(w, "        acc = acc + {ax} * y;\n    }}").unwrap();
     writeln!(w, "    c[i1 * {ldc} + i2] = acc;\n}}").unwrap();
-    let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
-    (w, offsets.to_vec())
+    (w, offsets)
 }

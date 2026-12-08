@@ -12,7 +12,7 @@ use frugl_codegen_c::{Options, emit};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{Tier, choose, rewrite};
-use frugl_sched::{KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
+use frugl_sched::{Gemm, KernelBody, KernelProgram, Layout, Target, schedule, schedule_for};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -434,6 +434,101 @@ fn bad_index_fails_the_step() {
             "-pthread",
         ]));
     run(&mut Command::new(dir.join("bad_step")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The GEMMs of attention over a KV cache, as the model that generates the
+/// next token runs it, stop at the filled positions and read each
+/// key/value head where the cache holds it. With the portable GEMM the
+/// results keep the interpreter's bits, the same as without the limits.
+#[test]
+fn kv_cache_attention_stops_at_the_filled_positions() {
+    let src = include_str!("graphs/kv_attention.fgir");
+    let case = || Case {
+        name: "kv_attention",
+        src,
+        steps: 8,
+        seed: 9,
+        int_bounds: &[("pos", 8)],
+        scalars: &[],
+    };
+    let g = text::parse(src).unwrap();
+    let mut p = schedule(&g).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let gemms: Vec<&Gemm> = (p.kernels.iter())
+        .filter_map(|k| match &k.body {
+            KernelBody::Gemm(g) => Some(g),
+            _ => None,
+        })
+        .collect();
+    let limits: Vec<_> = (gemms.iter())
+        .map(|g| (g.m, g.n_limit.is_some(), g.k_limit.is_some()))
+        .collect();
+    // The first half of the scores is an output, so all of it is computed.
+    assert_eq!(
+        limits,
+        [(2, false, false), (2, true, false), (2, false, true)]
+    );
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("copy")));
+    check(case());
+    let case = case();
+    if !have_cc() {
+        return;
+    }
+    let mut full = p.clone();
+    for k in &mut full.kernels {
+        if let KernelBody::Gemm(g) = &mut k.body {
+            (g.n_limit, g.k_limit) = (None, None);
+        }
+    }
+    same_dumps(
+        "kv_limits",
+        &g,
+        case.steps,
+        8,
+        &[],
+        [("limited", &p, &layout), ("full", &full, &layout)],
+    );
+    let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
+    let feeds: Vec<Feed> = (0..case.steps)
+        .map(|_| gen_feed(&g, &case, &mut rng))
+        .collect();
+    let expect = reference(&g, &case, &feeds);
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-kv_bits", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let opts = Options {
+        name: "kv_bits".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+    };
+    for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let feed = dir.join("feed.bin");
+    std::fs::write(&feed, feed_bytes(&g, &case, &feeds)).unwrap();
+    let dump = {
+        let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+        build_and_dump(
+            &dir,
+            "kv_bits",
+            case.steps,
+            case.seed,
+            &[],
+            &feed,
+            GemmImpl::Portable,
+        )
+    };
+    errors(
+        &parse_dump(&p, &dump, case.steps),
+        &expect,
+        |what, i, cv, rv, _| {
+            assert!(
+                cv.to_bits() == rv.to_bits(),
+                "{what}[{i}]: C {cv} vs interpreter {rv}"
+            );
+        },
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

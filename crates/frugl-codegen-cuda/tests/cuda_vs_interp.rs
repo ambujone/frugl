@@ -922,6 +922,8 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
             c: c.clone(),
             alpha: s.alpha,
             beta: s.beta,
+            n_limit: None,
+            k_limit: None,
         }),
         "gemm",
     ));

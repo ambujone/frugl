@@ -120,6 +120,13 @@ FRUGL_FN int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* The iterations that a limit of a GEMM leaves of n: one more than the
+ * position x read at run time, clamped to 0..n. */
+FRUGL_FN int frugl_limit(int32_t x, int n)
+{
+    return x < 0 ? 0 : x >= n ? n : x + 1;
+}
+
 /* The IR's max and min: a NaN operand gives the other one and -0 is below
  * +0, as in IEEE 754-2019 maximumNumber and minimumNumber. On arm64 fmaxf
  * and fminf already order the zeros so, and loops of them vectorize.

@@ -440,6 +440,20 @@ impl<'a> Model<'a> {
         ptr(w, "a", true, &g.a);
         ptr(w, "b", true, &g.b);
         ptr(w, "c", false, &g.c);
+        // A dimension with a limit runs only as far as the cache is filled.
+        let mut dim = |name: &str, n: usize, l: &Option<frugl_sched::Limit>| match l {
+            Some(l) => {
+                let at = self.addr(l.buf) + 4 * l.offset as u64;
+                writeln!(
+                    w,
+                    "    int {name} = frugl_limit(*(const int32_t *)(A_ + {at}), {n});"
+                )
+                .unwrap();
+                name.to_string()
+            }
+            None => n.to_string(),
+        };
+        let (n, k) = (dim("n_", g.n, &g.n_limit), dim("k_", g.k, &g.k_limit));
         // A bf16 B has a GEMM of its own.
         let callee = match (parallel_tiles(g), g.b.dtype == DType::BF16) {
             (true, false) => "frugl_sgemm_split(&pool_, ",
@@ -461,8 +475,8 @@ impl<'a> Model<'a> {
                 g.ta as u8,
                 g.tb as u8,
                 g.m,
-                g.n,
-                g.k,
+                n,
+                k,
                 literal(g.alpha as f64, DType::F32),
                 at(&g.a),
                 g.a.ld,

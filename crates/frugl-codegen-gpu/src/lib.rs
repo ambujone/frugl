@@ -33,7 +33,13 @@
 //! which adds the products in order of k as the portable C GEMM does. With [`GemmKernel::Mps`], Metal Performance Shaders
 //! (MPS) multiplies the matrices where they lie in the arena instead. It
 //! adds the products in its own order, so its results are within rounding
-//! of the other kernels', not the same bits. Kernels too large to index
+//! of the other kernels', not the same bits. The reference kernel stops at
+//! the limits of a GEMM (see [`frugl_sched::Gemm`]), and so does the GEMV
+//! at the limit on the columns of C of a transposed B and on k of B as
+//! stored, which are those of attention over a KV cache. The other kernels
+//! compute all of C. That gives the same results unless a cache slot past
+//! the limit holds a NaN or infinity, which only a model that already made
+//! one can write there. Kernels too large to index
 //! with 32 bits run as their C function between GPU command buffers. When
 //! all kernels run on the GPU, a step is one command buffer, or a few in a
 //! row with MPS GEMMs. A kernel waits for the kernels before it only if it

@@ -123,13 +123,13 @@ no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
 llama-3.2-1b.frugl: sampling with bf16 weights and a KV cache of 2048 tokens, 64.00 KiB per token
 persistent             2.43 GiB  (2605846528 bytes)  params 2.30 GiB, KV cache 128.00 MiB
 prefill of up to 2048 tokens:
-  transient planned    1.09 GiB
+  transient planned    1.08 GiB
 ...
 next token:
-  transient planned   16.27 MiB
+  transient planned    4.26 MiB
 ...
-total planned          3.52 GiB  (3776602432 bytes)
-budget 8.00 GiB: fits, 4.48 GiB to spare
+total planned          3.51 GiB  (3768213824 bytes)
+budget 8.00 GiB: fits, 4.49 GiB to spare
 ```
 
 Sampling keeps the params in bf16, so they take half the memory of
@@ -137,11 +137,11 @@ f32, and each new token reads half the bytes. Every op still computes
 in f32. Most Hugging Face models come as bf16, and their weights keep
 their exact values. Weights from an f32 checkpoint are rounded to the
 nearest bf16 value. `--weights f32` keeps them in f32, for both `plan
---sample` and `sample`. With f32 weights this plan is 5.82 GiB.
+--sample` and `sample`. With f32 weights this plan is 5.81 GiB.
 
 The prefill computes attention over all T tokens at once, so its memory
-grows with the square of T. At 4096 tokens the same model plans 6.73 GiB,
-or 9.03 GiB with f32 weights, which does not fit in 8 GiB. `frugl
+grows with the square of T. At 4096 tokens the same model plans 6.72 GiB,
+or 9.02 GiB with f32 weights, which does not fit in 8 GiB. `frugl
 sample` runs these models on their own, in the memory of this plan and
 a 64-byte header. It keeps no optimizer state, and the weights move into
 that memory one tensor at a time, so they are held once. For Llama 3.2
