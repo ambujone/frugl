@@ -18,7 +18,7 @@
 <style>
   :root {
     --fg: #191919; --muted: #666666; --bg: #ffffff; --panel: #f5f5f5; --line: #e7e7e7; --axis: #c2c2c2;
-    --s1: #257de0; --s2: #f47230; --s3: #00b894;
+    --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
     --good: #006c10; --bad: #dc3c3d; --error: #b00020; --link: #1b64be;
     color-scheme: light dark;
   }
@@ -37,6 +37,8 @@
   h2 { font-size: 22px; margin: 32px 0 8px; }
   h3 { font-size: 16px; margin: 24px 0 8px; }
   p { margin: 8px 0; }
+  /* Lines of about 70 characters read more easily than full-width ones. */
+  section > p, details > p, .card > p { max-width: 70ch; }
   .muted { color: var(--muted); }
   .small { font-size: 14px; }
   code, pre, textarea { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -85,7 +87,7 @@
   .chart.busy, .layers.busy, .stats.busy { opacity: 0.55; }
   .track { position: relative; height: 28px; }
   .seg { position: absolute; top: 0; height: 28px; border-radius: 4px; box-sizing: border-box;
-    color: #fff; font-size: 13px; line-height: 28px; padding: 0 6px; white-space: nowrap; overflow: visible; }
+    color: #191919; font-size: 13px; line-height: 28px; padding: 0 6px; white-space: nowrap; overflow: visible; }
   .seg span[hidden] { display: none; }
   .seg:hover, .seg:focus-visible { filter: brightness(1.08); }
   .seg.params { background: var(--s1); }
@@ -180,6 +182,17 @@
   textarea { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--fg);
     border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 
+  /* The next step and who made it. */
+  .next { margin-top: 40px; padding-top: 8px; border-top: 1px solid var(--line); }
+  footer { margin-top: 32px; font-size: 14px; color: var(--muted); }
+  footer a { color: inherit; }
+  /* Touch screens get targets of at least 44px. */
+  @media (pointer: coarse) {
+    button, .button, select, input[type=text], input[type=number] { min-height: 44px; box-sizing: border-box; }
+    .button { display: inline-flex; align-items: center; }
+    .allow label, .models label { min-height: 44px; }
+    .brand a, footer a { display: inline-block; padding: 10px 0; }
+  }
   @media (max-width: 640px) {
     main { padding-top: 16px; }
     .brand { margin-bottom: 10px; }
@@ -459,6 +472,21 @@ above shows when it plans the tiny GPT.</p>
   <textarea id="val" rows="6" spellcheck="false"></textarea>
 </details>
 </section>
+
+<section class="next" aria-labelledby="next-title">
+<h2 id="next-title">Run it on your machine</h2>
+<p>frugl is one binary for macOS on Apple silicon and Linux x86_64. You need a C
+compiler, since frugl compiles each training step with <code>cc</code>. The
+README shows how to download it, check it and train the tiny GPT in about 5 minutes.</p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Try it in 5 minutes</a>
+  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">Read the guide</a></p>
+</section>
+<footer>
+<p>Made by Ambuj A. MIT or Apache-2.0.</p>
+<p><a href="https://github.com/ambujone/frugl/releases">Releases</a> &middot;
+  <a href="https://github.com/ambujone/frugl/blob/main/CHANGELOG.md">Changelog</a> &middot;
+  <a href="https://github.com/ambujone/frugl/issues">Issues</a></p>
+</footer>
 </main>
 <div id="tip" class="tip" hidden></div>
 <script src="frugl.js"></script>
