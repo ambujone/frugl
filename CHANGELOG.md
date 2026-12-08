@@ -7,6 +7,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Docs: the web page no longer says Qwen2.5-3B and 7B can be trained, since their weights come in several files. The README names the glibc the Linux binary needs.
 - Weights split across several safetensors files load through their index: `model M from "model.safetensors.index.json"`, or `--load` with the index. `frugl new` names the index when it is next to the config.json and `model.safetensors` is not. Loading SmolLM2-135M split into two files gives the same params as its one file, bit for bit.
 - The web page plans any Llama, Mistral or Qwen2 model on Hugging Face by its id, such as `Qwen/Qwen2.5-Coder-1.5B`. It reads only the model's config.json, so gated models such as Meta's own Llama repos cannot be planned there.
+- Docs: the CUDA numbers on the Tesla T4 now include torch.compile and llm.c. `bench/torch_compile_gpt2.py` times the PyTorch side.
 
 ## 0.3.0 (2026-12-07)
 

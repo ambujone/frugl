@@ -242,10 +242,11 @@ checkpoints and the data formats.
   a GPU framework.
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
   new and has only been measured on one Tesla T4. There a GPT-2 124M step
-  at batch 4x64 took 82.5 ms, against 156 ms for PyTorch 2.11.0 on the
-  same GPU and 1,839 ms for the C backend on that machine's 4 CPUs. On a
-  3.2M-param GPT PyTorch was a little faster: 9.7 ms against 10.9 ms (see
-  [the guide](docs/guide.md#cuda)).
+  at batch 4x64 took 81 ms, against 107 ms for torch.compile (86 ms with
+  fused AdamW), 154 ms for eager PyTorch 2.11.0 and 77 ms for llm.c's fp32
+  CUDA trainer. The C backend took 1,839 ms on that machine's 4 CPUs. On a
+  3.2M-param GPT eager PyTorch was a little faster: 9.7 ms against 10.9 ms
+  (see [the guide](docs/guide.md#cuda)).
 
 ## TinyStories
 
