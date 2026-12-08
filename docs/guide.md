@@ -774,8 +774,13 @@ directory before `frugl new`, and the program it writes reads its weights
 from the index. For Qwen2.5-3B, Qwen2.5-7B, Llama 3.2 3B and Llama 3.1 8B,
 the tensor names of that program match the index exactly. Loading split
 weights was checked on SmolLM2-135M split into two files: the params, the
-losses and a greedy sample were the same as from its one file. No model
-this large has been loaded yet, since its params in f32 take 12 GB or more.
+losses and a greedy sample were the same as from its one file.
+
+Qwen2.5-3B was loaded from its two files on a Kaggle CPU machine. Over 128
+tokens its logits were within 1.6e-4 of transformers' in f32, and greedy
+text matched for 3 prompts. Five steps of a full fine-tune ran in a
+20.04 GiB plan, with bf16 activations and int8 optimizer state. No other
+split model has been loaded yet.
 
 ## Against PyTorch
 
