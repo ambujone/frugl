@@ -851,6 +851,24 @@ to rounding: the two backends agree to 5.4e-7 for the first 6 steps and
 then drift apart. The GPT-2 runs start from random params and read the
 nursery rhymes as characters, so they measure the step, not training.
 
+A second run on the same kind of Kaggle machine also timed torch.compile
+and llm.c on the GPT-2 124M step at batch 4x64. Everything ran in fp32 with
+TF32 off. The times are medians after 2 warmup steps, over 10 to 48 steps:
+
+| GPT-2 124M, batch 4x64, Tesla T4 | ms/step |
+|---|---|
+| frugl, CUDA backend | 80.9 |
+| llm.c `train_gpt2_fp32.cu` | 77.0 |
+| PyTorch 2.11.0, torch.compile with fused AdamW | 85.8 |
+| PyTorch 2.11.0, torch.compile | 107.1 |
+| PyTorch 2.11.0, torch.compile `max-autotune-no-cudagraphs` | 108.6 |
+| PyTorch 2.11.0, eager | 154.3 |
+
+On a cold start torch.compile took 27 s to compile the step and frugl
+25 s. llm.c reads tinyshakespeare as GPT-2 tokens instead of the rhymes
+as characters, which does not change the shapes of the step. The PyTorch
+times come from `bench/torch_compile_gpt2.py`.
+
 The same tests run in two ways. In CI the generated CUDA file is compiled
 as C, which runs the threads of every kernel one after another on the
 CPU, so no GPU is needed. `scripts/kaggle-cuda.sh` builds them with `nvcc`
