@@ -147,7 +147,8 @@ options for sample:
                                end-of-text
   --prompt TEXT, --tokenizer FILE, --temperature T, --data FILE
                                as for train
-  --seed N                     seed for the draws (default: 0)
+  --seed N                     seed for the draws and for params the
+                               file does not hold (default: 0)
   --backend c|interp|metal|cuda
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
@@ -1084,6 +1085,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             let file = program_dir(path).join(file);
             let params = t.load_from(&file)?;
             println!("starting from {}", file.display());
+            if let Some(line) = missing_line(&t, &params) {
+                println!("{line}");
+            }
             Some(params)
         }
         _ => None,
@@ -1289,8 +1293,12 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         );
     }
     let params = t.load_from(load)?;
+    if let Some(line) = missing_line(&t, &params) {
+        eprintln!("note: {line}");
+    }
     let start = frugl_train::RunOptions {
         from: Some(params),
+        seed: o.seed,
         ..Default::default()
     };
     let env = t.start_env::<f32>(start)?;
@@ -1301,6 +1309,18 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     };
     println!("{}{text}", s.prompt);
     Ok(())
+}
+
+/// The line that names the params a run starts from their init because
+/// the file it loads does not hold them, so that a typo in a name shows.
+fn missing_line(t: &frugl_train::Trainer, params: &[frugl_train::Saved]) -> Option<String> {
+    let missing = t.missing_params(params);
+    (!missing.is_empty()).then(|| {
+        format!(
+            "params not in the file start from their init: {}",
+            missing.join(", ")
+        )
+    })
 }
 
 fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {

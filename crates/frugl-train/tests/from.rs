@@ -167,13 +167,15 @@ fn bad_model_files_are_rejected() {
         "{e}"
     );
 
-    let mut missing = p.clone();
-    missing.remove(1);
+    // A run that resumes a checkpoint needs every param.
+    let env = t.start_env::<f32>(RunOptions::new(0, 0)).unwrap();
+    let mut ck = t.checkpoint(env, 1).unwrap();
+    ck.params.remove(1);
     let o = RunOptions {
-        from: Some(missing.clone()),
-        ..RunOptions::new(1, 0)
+        resume: Some(ck),
+        ..RunOptions::new(2, 0)
     };
-    let e = t.run::<f32>(o.clone(), |_| {}).err().unwrap();
+    let e = t.run::<f32>(o, |_| {}).err().unwrap();
     assert_eq!(e, "the checkpoint has no param `wpe`");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -493,6 +495,67 @@ fn params_load_from_the_tensors_they_name() {
         &|f| f.push(("layers.2.w".into(), vec![1], vec![0.0])),
         "no param of the program names the file's `layers.2.w`",
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A param that the file does not hold starts from its init, drawn with
+/// the seed of the run, and the others from the file.
+#[test]
+fn params_missing_from_the_file_start_from_their_init() {
+    let dir = temp_dir("missing");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let m = frugl_front::compile(NAMED).unwrap();
+    let t = Trainer::new(&m, &dir, None).unwrap();
+    let want = params(&t, 4);
+    let [emb, w, _] = &want[..] else {
+        panic!("three params")
+    };
+    let file = vec![
+        ("tok.weight".to_string(), vec![30, 4], emb.data.clone()),
+        ("layers.0.w".into(), vec![4, 4], w.data[..16].to_vec()),
+        ("layers.1.w".into(), vec![4, 4], w.data[16..].to_vec()),
+    ];
+    let path = dir.join("model.safetensors");
+    write_hf(&path, &file);
+    let loaded = t.load_from(&path).unwrap();
+    assert_eq!(loaded, want[..2]);
+    assert_eq!(t.missing_params(&loaded), ["out"]);
+    assert!(t.missing_params(&want).is_empty());
+
+    let start = |seed| {
+        let o = RunOptions {
+            from: Some(loaded.clone()),
+            ..RunOptions::new(1, seed)
+        };
+        t.checkpoint(t.start_env::<f32>(o).unwrap(), 0)
+            .unwrap()
+            .params
+    };
+    let (a, b, c) = (start(1), start(1), start(2));
+    assert_eq!(a, b);
+    assert_eq!(a[..2], want[..2]);
+    assert_ne!(a[2].data, c[2].data);
+    // `out` is normal(0.1).
+    let n = a[2].data.len() as f32;
+    let std = (a[2].data.iter().map(|x| x * x).sum::<f32>() / n).sqrt();
+    assert!((0.08..0.12).contains(&std), "{std}");
+
+    // The C backend starts from the same values.
+    if have_cc() {
+        let c = t
+            .build_c(&COptions {
+                portable_gemm: true,
+                ..COptions::default()
+            })
+            .unwrap();
+        let o = RunOptions {
+            from: Some(loaded.clone()),
+            ..RunOptions::new(1, 1)
+        };
+        let interp = t.run::<f32>(o.clone(), |_| {}).unwrap();
+        let native = t.run_c(&c, o, |_| {}).unwrap();
+        assert_eq!(native.losses, interp.losses);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -198,6 +198,12 @@ their index, as in `model Qwen2 from "model.safetensors.index.json"`.
 [smollm2.frugl](../examples/smollm2/smollm2.frugl) loads a Hugging Face
 Llama model this way.
 
+A param whose tensor is not in the file starts from its initializer, drawn
+with the run's `--seed`. This is how a program adds params to a model it
+loads, such as the low-rank params of LoRA. `frugl train` names these
+params in one line after `starting from`, so a typo in a name shows. A
+param with `{}` needs the tensors of all its layers or of none.
+
 ## Functions
 
 ```
