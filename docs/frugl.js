@@ -35,6 +35,23 @@ function tickStep(span, n) {
   return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw);
 }
 
+// Says in a verdict what is being planned, with the seconds since t0.
+// Returns the function that updates the seconds. They are hidden from
+// screen readers, which would read out each one.
+function planningVerdict(el, text, t0) {
+  el.className = "verdict";
+  el.textContent = text;
+  const secs = document.createElement("span");
+  secs.setAttribute("aria-hidden", "true");
+  el.append(secs);
+  const tick = () => {
+    const n = Math.round((performance.now() - t0) / 1000);
+    secs.textContent = n ? ` ${n} s` : "";
+  };
+  tick();
+  return tick;
+}
+
 // ---------------------------------------------------------------------------
 // The planner.
 
@@ -98,14 +115,24 @@ function request() {
     needSrc = false;
   }
   clearTimeout(busyTimer);
-  busyTimer = setTimeout(() => {
-    for (const id of ["chart", "stats", "layers"]) $(id).classList.add("busy");
+  if ($("plan-result").hidden) {
+    // Nothing is shown yet: say what is being planned and for how long.
+    const tick = planningVerdict($("verdict"), `Planning ${MODELS[model].name}...`, performance.now());
+    const loop = () => {
+      tick();
+      busyTimer = setTimeout(loop, 1000);
+    };
+    busyTimer = setTimeout(loop, 1000);
+  } else {
     busyTimer = setTimeout(() => {
-      $("timing").textContent =
-        "Planning. The first search of a budget can take a few seconds while the compiler " +
-        "makes plans it has not made before.";
-    }, 600);
-  }, 120);
+      for (const id of ["chart", "stats", "layers"]) $(id).classList.add("busy");
+      busyTimer = setTimeout(() => {
+        $("timing").textContent =
+          "Planning. The first search of a budget can take a few seconds while the compiler " +
+          "makes plans it has not made before.";
+      }, 600);
+    }, 120);
+  }
   planner.postMessage(m);
 }
 
@@ -121,10 +148,11 @@ function selectModel(name) {
     $(id).parentElement.title = "";
   }
   $("budget").disabled = true;
+  updateBudgetLabel();
   $("model-name").textContent = MODELS[name].name;
   $("model-note").textContent = MODELS[name].note;
   $("verdict").className = "verdict";
-  $("verdict").textContent = "Planning...";
+  $("verdict").textContent = `Planning ${MODELS[name].name}...`;
   // The tiny program is planned once it has loaded.
   if (name === "tiny" && !$("src").value) return;
   request();
@@ -164,6 +192,7 @@ const ICON_NO =
 
 function show(p, ms) {
   shown = p;
+  $("plan-result").hidden = false;
   const plan = p.plan;
   const budget = p.budget;
   const v = $("verdict");
@@ -381,6 +410,14 @@ planner.onmessage = (e) => {
   } else if (m.type === "error") {
     // After a trap the worker starts over, so send the program again.
     needSrc = true;
+    if (!plansReady) {
+      // frugl.wasm did not load, so neither planner can run.
+      for (const id of ["verdict", "fit-verdict"]) {
+        $(id).className = "verdict";
+        $(id).textContent = "The compiler did not load: " + m.message;
+      }
+      return;
+    }
     if (m.kind === "fit") return;
     $("verdict").className = "verdict";
     $("verdict").textContent = "The compiler failed: " + m.message;
@@ -465,6 +502,8 @@ const fit = {
   inflight: null,
   queued: false,
   timer: 0,
+  // When planning began while no result was shown.
+  since: null,
 };
 
 function fitShape() {
@@ -517,6 +556,18 @@ function fitRequest() {
   fit.queued = false;
   planner.postMessage({ type: "fit", id: ++fit.lastId, config, ...q });
   clearTimeout(fit.timer);
+  if ($("fit-result").hidden) {
+    // Nothing is shown yet: the verdict says what is being planned. The
+    // count runs on from the plan without a budget to the one with it.
+    fit.since ??= performance.now();
+    const tick = planningVerdict($("fit-verdict"), `Planning ${q.model} at ${q.batch}x${q.context}...`, fit.since);
+    const loop = () => {
+      tick();
+      fit.timer = setTimeout(loop, 1000);
+    };
+    fit.timer = setTimeout(loop, 1000);
+    return;
+  }
   const t0 = performance.now();
   const tick = () => {
     const s = ((performance.now() - t0) / 1000).toFixed(0);
@@ -574,7 +625,11 @@ function fitBudgetLabel() {
 }
 
 function fitShow(q, a) {
+  // An answer for the current choice replaces any planning message.
+  clearTimeout(fit.timer);
+  $("fit-result").classList.remove("busy");
   if (a.error) {
+    fit.since = null;
     $("fit-verdict").className = "verdict";
     $("fit-verdict").textContent = "The compiler failed: " + a.error;
     $("fit-timing").textContent = "";
@@ -590,6 +645,7 @@ function fitShow(q, a) {
     $("fit-params").textContent = params ? `, ${params[1]} params` : "";
   }
   if (q.budget === "") return;
+  fit.since = null;
   $("fit-result").hidden = false;
   const p = a.plan;
   const plan = p.plan;

@@ -2,21 +2,37 @@
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
-frugl is a small language and a compiler for training LLMs. You write
-the model, the loss and the optimizer in 84 lines. The compiler
-derives the backward pass, plans every buffer of the training step ahead of
-time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
+frugl is a small language and compiler for training LLMs that fits each
+training step in a memory budget you set.
 
-In your browser you can [see whether a full fine-tune of a Hugging Face
-model fits your memory](https://ambujone.github.io/frugl/) or train a tiny
-GPT, with nothing to install. frugl also loads the real
-[SmolLM2-135M](#a-llama-family-model-from-hugging-face) and
-[Llama 3.2 1B](docs/guide.md#llama-32-1b-from-hugging-face) weights from
-Hugging Face. Their logits are within 1.4e-4 and 1.1e-4 of transformers'.
+What it does today:
 
-<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
+- Under a 3.1 GiB budget, trains GPT-2 124M (batch 16x256) on an M4 CPU
+  with a 3.13 GiB process peak, against 6.90 GiB for eager PyTorch 2.15
+  and 5.32 GiB with checkpointing in every layer. Same losses, 16% more
+  FLOPs.
+  ([details](#the-memory-planner))
+- A step that cannot fit is a compile error that says how far over it is
+  and what would make it fit. ([example](#the-memory-planner))
+- Loads Llama 3.2 1B from its Hugging Face files, with logits within 1.1e-4
+  of transformers', and runs a full fine-tune in an 8.25 GiB plan on a
+  fanless 16 GB MacBook Air. ([details](#a-llama-family-model-from-hugging-face))
+- On one Tesla T4, a GPT-2 124M step at batch 4x64 in fp32 takes 81 ms with
+  the CUDA backend, against 107 ms for torch.compile (86 ms with fused
+  AdamW) and 77 ms for llm.c. ([details](docs/guide.md#cuda))
+- Plans a full fine-tune of any Llama, Mistral or Qwen2 model on Hugging
+  Face in your browser, by its id, with no weights to download.
 
-*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
+**[Try it in your browser](https://ambujone.github.io/frugl/)**: see whether
+a full fine-tune fits your memory, or train a tiny GPT, with nothing to
+install. To run it on your machine, see [Try it in 5 minutes](#try-it-in-5-minutes).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
+  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, frugl 3.13 GiB.">
+</picture>
+
+*GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU.*
 
 You can give the step a memory budget. The compiler recomputes activations
 in the backward pass to fit it, or it rejects the program and says why the
@@ -26,12 +42,17 @@ Recomputing activations to fit memory is not a new idea. See
 [Prior art](#prior-art) for how frugl relates to torch.compile, XLA and
 Checkmate.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
-  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, frugl 3.13 GiB.">
-</picture>
+<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
-*GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU.*
+*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
+
+You write the model, the loss and the optimizer in 84 lines. The compiler
+derives the backward pass, plans every buffer of the training step ahead of
+time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
+frugl loads the real
+[SmolLM2-135M](#a-llama-family-model-from-hugging-face) and
+[Llama 3.2 1B](docs/guide.md#llama-32-1b-from-hugging-face) weights from
+Hugging Face. Their logits are within 1.4e-4 and 1.1e-4 of transformers'.
 
 Why a language and not a Python library? A frugl program is the whole
 training step with static shapes, so the compiler sees every value before
@@ -218,8 +239,8 @@ checkpoints and the data formats.
   SmolLM2-135M, Qwen2.5-0.5B and Llama 3.2 1B) and next-token data only.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
   come, load through their `model.safetensors.index.json`. That was
-  checked on SmolLM2-135M split into two files. No model larger than
-  Llama 3.2 1B has been loaded yet.
+  checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
+  Kaggle CPU machine. No larger model has been loaded yet.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2,
@@ -322,6 +343,11 @@ full fine-tune fits, with no weights to download. The
 Qwen2.5-0.5B loads straight from Hugging Face and matches transformers'
 logits and greedy tokens. It fine-tunes in a 4.5 GiB plan on a 16 GB
 MacBook Air ([guide](docs/guide.md#qwen25-05b-from-hugging-face)).
+Qwen2.5-3B loads from its two weight files through the index. On a Kaggle
+CPU machine its logits were within 1.6e-4 of transformers', its greedy
+text matched on 3 prompts and 5 steps of a full fine-tune ran in a 20.04
+GiB plan with bf16 activations and int8 optimizer state. Qwen2.5-7B has not
+been run.
 
 Llama 3.2 1B needs no example file. `frugl new` writes its program from
 `config.json`, with Llama 3's RoPE scaling. Its logits are within 1.1e-4 of
