@@ -972,6 +972,192 @@ fn gemm_sweep_matches_an_f64_gemm() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `v` rounded to bf16 as `frugl_bf16_store` rounds it, to nearest even.
+fn bf16_round(v: f64) -> f64 {
+    let u = (v as f32).to_bits();
+    f32::from_bits((u + 0x7FFF + ((u >> 16) & 1)) >> 16 << 16) as f64
+}
+
+/// Makes the B of the GEMM that `add_gemm` just added a bf16 copy of it,
+/// stored by a kernel before the GEMM.
+fn bf16_b(p: &mut KernelProgram, i: usize, b: &Matrix) {
+    let elems = p.buffer(b.buf).elems;
+    p.buffers.push(Buffer {
+        name: format!("b{i}h"),
+        dtype: DType::BF16,
+        elems,
+        kind: BufKind::Temp,
+        init: None,
+        origin: Default::default(),
+    });
+    let half = BufferId(p.buffers.len() as u32 - 1);
+    let access = |buf| Access {
+        buf,
+        offset: 0,
+        strides: vec![1],
+        index: None,
+    };
+    let at = p.kernels.len() - 1;
+    p.kernels.insert(
+        at,
+        Kernel {
+            body: KernelBody::Loop(LoopNest {
+                outer: vec![elems],
+                parallel: true,
+                regs: vec![DType::F32],
+                passes: vec![Pass {
+                    insts: vec![(Reg(0), Inst::Load(access(b.buf)))],
+                    stores: vec![Store {
+                        access: access(half),
+                        value: Reg(0),
+                        accumulate: false,
+                    }],
+                    ..Pass::default()
+                }],
+            }),
+            label: "to bf16".into(),
+            origin: Default::default(),
+            nodes: Vec::new(),
+        },
+    );
+    let KernelBody::Gemm(g) = &mut p.kernels[at + 1].body else {
+        unreachable!("add_gemm adds the GEMM last");
+    };
+    g.b.buf = half;
+    g.b.dtype = DType::BF16;
+}
+
+/// The GEMV, for C of one to a few rows, on odd sizes with f32 and bf16
+/// B, every transpose, batches with separate and shared operands, alpha
+/// and beta, and operands with padded rows: within [`GEMM_TOL`] of an f64
+/// GEMM on the same (for bf16, rounded) B, the same bits on two runs, and
+/// the rest of C left alone. The reference GEMM runs the same program.
+#[test]
+fn gemv_matches_an_f64_gemm() {
+    if !have_cc() || !have_metal() {
+        eprintln!("gemv: skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let sweep = |batch, m, n, k, ta, tb| Sweep {
+        batch,
+        m,
+        n,
+        k,
+        ta,
+        tb,
+        alpha: 1.0,
+        beta: 0.0,
+        shared: None,
+    };
+    let shapes = || {
+        [
+            sweep(1, 1, 37, 77, false, true),
+            sweep(1, 1, 301, 513, false, true),
+            sweep(1, 1, 45, 3, false, true),
+            sweep(3, 1, 50, 33, true, true),
+            sweep(1, 5, 29, 41, false, true),
+            sweep(1, 1, 37, 77, false, false),
+            sweep(2, 1, 130, 19, true, false),
+            sweep(1, 3, 70, 9, true, false),
+            sweep(1, 1, 1, 300, false, false),
+            sweep(1, 1, 300, 1, false, false),
+            sweep(1, 8, 21, 50, true, true),
+            Sweep {
+                alpha: 0.5,
+                beta: 0.75,
+                ..sweep(2, 1, 33, 65, false, true)
+            },
+            Sweep {
+                alpha: -2.0,
+                beta: 1.0,
+                shared: Some('b'),
+                ..sweep(4, 1, 40, 23, false, false)
+            },
+        ]
+    };
+    let cases: Vec<(Sweep, bool)> = shapes()
+        .into_iter()
+        .map(|s| (s, false))
+        .chain(shapes().into_iter().map(|s| (s, true)))
+        .collect();
+    let mut p = KernelProgram {
+        buffers: Vec::new(),
+        kernels: Vec::new(),
+        inputs: Vec::new(),
+        scalars: Vec::new(),
+        outputs: Vec::new(),
+        persistent: Vec::new(),
+    };
+    let mats: Vec<[Matrix; 3]> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (s, half))| {
+            let m = add_gemm(&mut p, i, s);
+            if *half {
+                bf16_b(&mut p, i, &m[1]);
+            }
+            m
+        })
+        .collect();
+    let layout = Layout::no_reuse(&p);
+    assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
+    let mut rng = Rng(0x6E34);
+    let inputs: Vec<Vec<f64>> = p
+        .inputs
+        .iter()
+        .map(|&b| (0..p.buffer(b).elems).map(|_| rng.uniform()).collect())
+        .collect();
+    let dir = scratch("gemv");
+    let mut feed = Vec::new();
+    for v in &inputs {
+        push_values(&mut feed, DType::F32, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        let n = format!("gemv_{gemm:?}").to_lowercase();
+        let opts = Options {
+            name: n.clone(),
+            emit_main: true,
+            driver_scalars: Vec::new(),
+        };
+        let src = emit_with(&p, &layout, &opts, gemm).unwrap();
+        let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
+        // Every case runs as a GEMV, or with the reference GEMM as that.
+        let gemv = host.matches("frugl_bf16_load4(").count() > 1;
+        assert_eq!(gemv, gemm == GemmKernel::Tiled, "{n}");
+        assert_eq!(host.contains("float acc"), gemm == GemmKernel::Reference);
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        build(&dir, &n, &src.files);
+        let first = dump(&dir, &n, 1, 0, &[], "1.dump");
+        assert!(
+            first == dump(&dir, &n, 1, 0, &[], "2.dump"),
+            "{n}: two runs differ"
+        );
+        let got = parse_dump(&p, &first, 1);
+        let mut worst = 0f64;
+        for (i, (s, half)) in cases.iter().enumerate() {
+            let [a, b, c] = [0, 1, 2].map(|j| &inputs[3 * i + j][..]);
+            let b: Vec<f64> = if *half {
+                b.iter().map(|&v| bf16_round(v)).collect()
+            } else {
+                b.to_vec()
+            };
+            let want = sweep_reference(s, &mats[i], a, &b, c);
+            let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
+            for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
+                let e = (g - w).abs() / scale;
+                assert!(e <= GEMM_TOL, "{n} case {i}, element {j}: {g} vs {w}");
+                worst = worst.max(e);
+            }
+        }
+        eprintln!(
+            "{n}: {} GEMMs: max error {worst:.1e} relative to the largest element of C",
+            cases.len()
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The training step of bench/gpt_3m.frugl and its number of classes.
 fn gpt_3m_step() -> (Graph, u64) {
     let m = frugl_front::compile(include_str!("../../../bench/gpt_3m.frugl")).unwrap();
