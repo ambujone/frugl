@@ -51,13 +51,13 @@ impl Plans {
             .step
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
-        let step =
-            frugl_train::build_step(&m.graph, "loss", opt, &frugl_train::step_options(train))
-                .map_err(|e| format!("cannot build the training step: {e}"))?;
+        let o = frugl_train::step_options(train);
+        let step = frugl_train::build_step(&m.graph, "loss", opt, &o, Default::default())
+            .map_err(|e| format!("cannot build the training step: {e}"))?;
         // Element counts and offsets are `usize` and `isize`, which are 32
         // bits in WebAssembly, so a larger tensor is refused here rather
         // than planned wrong.
-        let g = &step.graph;
+        let g = &step;
         let types = (g.params.iter().map(|p| &p.ty))
             .chain(g.states.iter().map(|s| &s.ty))
             .chain(g.nodes.iter().map(|n| &n.ty));
@@ -75,7 +75,7 @@ impl Plans {
         }
         let (allow, notes) = Allow::of(&train.allow);
         Ok(Plans {
-            planner: Planner::new(Cow::Owned(step.graph), Target::Cpu),
+            planner: Planner::new(Cow::Owned(step), Target::Cpu),
             budget: train.budget,
             allow,
             notes,

@@ -411,6 +411,13 @@ impl Trainer {
         let mut engine = self.native(c, o.seed, start.is_none())?;
         if let Some(mut start) = start {
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
+                // A param from a bf16 file goes into a bf16 param as it is,
+                // with no f32 copy.
+                if let Persistent::Param(k) = p {
+                    let data = self.start_param(&mut start, k, ty, init)?;
+                    engine.step.write_data(&c.step, i, &data)?;
+                    continue;
+                }
                 let t = self.start_value::<f32>(&mut start, p, ty, init)?;
                 engine.step.write(&c.step, i, &t.data)?;
             }

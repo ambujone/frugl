@@ -26,7 +26,7 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl plan FILE [--budget SIZE] [--sample [--weights bf16|f32]]
+  frugl plan FILE [--budget SIZE] [--sample] [--weights bf16|f32]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -35,8 +35,10 @@ usage:
                                With --sample plan generating text instead:
                                the params, a KV cache of the program's T
                                tokens and the memory of its models, and
-                               check that they fit in SIZE, with the
-                               params stored as --weights gives
+                               check that they fit in SIZE. --weights
+                               stores the params that the train block
+                               freezes, or with --sample every param, in
+                               bf16 (default) or f32
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -137,6 +139,14 @@ options for train:
                                text and a prompt into tokens
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
+  --weights bf16|f32           store the params that the train block
+                               freezes in bf16, which takes half their
+                               memory, or in f32. Each op still computes
+                               in f32. The default is bf16, and f32 with
+                               --backend cuda, where bf16 GEMMs are slow.
+                               Weights from a bf16 file keep their
+                               values, and f32 values are rounded to
+                               nearest even
 options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file, a
@@ -312,7 +322,7 @@ fn run(args: &[String]) -> Result<(), String> {
         text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
     };
     // The training step of a program, its train block and its optimizer.
-    let train_step = || -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
+    let train_step = |weights| -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
         let m = compile()?;
         let t = m
             .train
@@ -320,9 +330,10 @@ fn run(args: &[String]) -> Result<(), String> {
         let s = m
             .step
             .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-        let step = frugl_train::build_step(&m.graph, "loss", &s, &frugl_train::step_options(&t))
+        let o = frugl_train::step_options(&t);
+        let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
             .map_err(|e| format!("{path}: {e}"))?;
-        Ok((step.graph, t, s))
+        Ok((step, t, s))
     };
     match cmd {
         "check" if frugl => {
@@ -416,12 +427,12 @@ fn run(args: &[String]) -> Result<(), String> {
                     .as_ref()
                     .map(frugl_train::step_options)
                     .unwrap_or_default();
-                frugl_train::build_step(&m.graph, loss, &s, &o)
+                frugl_train::build_step(&m.graph, loss, &s, &o, Default::default())
             } else {
-                build_step(&load()?, loss, opt.unwrap_or_else(Optimizer::adamw))
+                build_step(&load()?, loss, opt.unwrap_or_else(Optimizer::adamw)).map(|s| s.graph)
             };
             let step = step.map_err(|e| e.to_string())?;
-            print!("{}", text::print(&step.graph));
+            print!("{}", text::print(&step));
             Ok(())
         }
         "run" => {
@@ -463,9 +474,10 @@ fn run(args: &[String]) -> Result<(), String> {
                     _ => return Err(unknown_option("plan", a)),
                 }
             }
-            if weights.is_some() && !sample {
-                return Err("--weights needs --sample".into());
+            if weights.is_some() && !frugl {
+                return Err(format!("--weights needs a .frugl program, got `{path}`"));
             }
+            let weights = weights.unwrap_or_default();
             if sample {
                 if !frugl {
                     return Err(format!("--sample needs a .frugl program, got `{path}`"));
@@ -473,7 +485,6 @@ fn run(args: &[String]) -> Result<(), String> {
                 // The train block's budget is for the training step.
                 let budget = budget.flatten();
                 let m = program()?.1;
-                let weights = weights.unwrap_or_default();
                 let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
                     .map_err(|e| format!("{path}: {e}"))?;
                 let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
@@ -481,7 +492,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             let (g, own, allow) = if frugl {
-                let (g, t, s) = train_step()?;
+                let (g, t, s) = train_step(weights)?;
                 println!("{path}: training step with {}", s.optimizer);
                 (g, t.budget, t.allow)
             } else {
@@ -498,7 +509,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "build" if frugl => {
-            let (g, t, s) = train_step()?;
+            let (g, t, s) = train_step(Default::default())?;
             // The driver counts the steps in the optimizer's step number,
             // gives dropout the seed of the run and gives the other scalars
             // the train block's values.
@@ -704,6 +715,9 @@ struct Common<'a> {
     prompt: Option<&'a str>,
     tokenizer: Option<&'a Path>,
     temperature: f64,
+    /// `--weights`, how the params that a model only reads are stored:
+    /// those of sampling, and the frozen params of training.
+    weights: Option<frugl_train::Weights>,
 }
 
 impl<'a> Common<'a> {
@@ -719,6 +733,7 @@ impl<'a> Common<'a> {
             prompt: None,
             tokenizer: None,
             temperature: 0.8,
+            weights: None,
         }
     }
 
@@ -762,6 +777,7 @@ impl<'a> Common<'a> {
                 0 => return Err("--threads needs at least 1".into()),
                 n => self.threads = Some(n),
             },
+            "--weights" => self.weights = Some(parse_weights(rest.next())?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -825,7 +841,15 @@ impl<'a> Common<'a> {
         check_files(path, src, m, self.data, self.load.is_none(), train)?;
         let dir = program_dir(path);
         let mut t = match train {
-            true => frugl_train::Trainer::new(m, dir, self.data)?,
+            true => {
+                // CUDA multiplies by bf16 weights with a plain kernel, much
+                // slower than cuBLAS in f32, so it keeps frozen params in f32.
+                let weights = self.weights.unwrap_or(match self.backend {
+                    Some(Backend::Cuda) => frugl_train::Weights::F32,
+                    _ => frugl_train::Weights::default(),
+                });
+                frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
+            }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
         };
         if let Some(p) = self.tokenizer {
@@ -1300,7 +1324,6 @@ fn train_with(
 fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut tokens = 200;
-    let mut weights = frugl_train::Weights::default();
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         if o.parse(a, &mut rest)? {
@@ -1308,11 +1331,11 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         }
         match a.as_str() {
             "--tokens" => tokens = num("--tokens", rest.next())? as usize,
-            "--weights" => weights = parse_weights(rest.next())?,
             _ => return Err(unknown_option("sample", a)),
         }
     }
     let load = o.load.ok_or("sample needs --load FILE")?;
+    let weights = o.weights.unwrap_or_default();
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
     let s = o.sampling(&t, tokens);

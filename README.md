@@ -336,8 +336,9 @@ result. The
 [guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
 
 [examples/lora](examples/lora/lora.frugl) adds rank-8 LoRA to the same
-model in a few lines. Its step plans 1.35 GiB against 2.59 GiB for a full
-fine-tune and the process peaked at 1.54 GB. The
+model in a few lines. Its step plans 1.10 GiB against 2.59 GiB for a full
+fine-tune, since the frozen weights stay in bf16, and the process peaked
+at 1.26 GB. The
 [guide](docs/guide.md#lora) compares the two.
 
 For another Llama, Mistral or Qwen2 model, `frugl new` writes this program

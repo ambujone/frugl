@@ -4,15 +4,22 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_train::{COptions, RunOptions, Saved, Trainer};
+use frugl_interp::to_bf16;
+use frugl_ir::DType;
+use frugl_train::{COptions, Run, RunOptions, Saved, SavedData, Trainer, Weights};
 use std::path::Path;
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
 /// The tiny program with a rank-4 term added to the query, key and value
-/// projection of each layer and every other param frozen.
+/// projection of each layer and every other param frozen, stored in bf16.
 fn lora() -> Trainer {
+    lora_with(Weights::Bf16)
+}
+
+/// As [`lora`], with the frozen params stored as `weights`.
+fn lora_with(weights: Weights) -> Trainer {
     let mut src = TINY.to_string();
     for (from, to) in [
         (
@@ -31,7 +38,7 @@ fn lora() -> Trainer {
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "lora.frugl", &src)));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    Trainer::new(&m, &dir, None).unwrap()
+    Trainer::with_weights(&m, &dir, None, weights).unwrap()
 }
 
 /// Asserts that `after` holds the frozen params of `before` bit for bit
@@ -84,4 +91,85 @@ fn frozen_params_keep_their_values_and_have_no_state() {
     assert_eq!(native.losses, run.losses);
     let ck = t.checkpoint(native.env, 20).unwrap();
     only_lora_moved(&before, &ck.params);
+}
+
+/// Frozen params are stored in bf16 by default, which halves their memory.
+/// A run from f32 values that bf16 cannot hold rounds each one to nearest
+/// even, and then trains the same bits in the interpreter and in C, with
+/// or without recomputation.
+#[test]
+fn frozen_params_are_stored_in_bf16() {
+    let wide = lora_with(Weights::F32);
+    let mut t = lora();
+    let frozen = |name: &str| !name.starts_with("lora_");
+    for (p, q) in t.step.params.iter().zip(&wide.step.params) {
+        let want = if frozen(&p.name) {
+            DType::BF16
+        } else {
+            DType::F32
+        };
+        assert_eq!(p.ty.dtype, want, "{}", p.name);
+        assert_eq!(q.ty.dtype, DType::F32, "{}", q.name);
+    }
+    // The plan holds the frozen params in half the bytes, and nothing else
+    // changes size.
+    let frozen_bytes: u64 = (t.fwd.params.iter())
+        .filter(|p| frozen(&p.name))
+        .map(|p| p.ty.elems() as u64 * 2)
+        .sum();
+    let narrow = frugl_plan::fit(&t.step, None, Default::default()).unwrap();
+    let f32s = frugl_plan::fit(&wide.step, None, Default::default()).unwrap();
+    let (a, b) = (narrow.report(), f32s.report());
+    assert_eq!(a.params_bytes + frozen_bytes, b.params_bytes);
+    assert_eq!(a.states_bytes, b.states_bytes);
+    assert_eq!(a.transient_bytes(), b.transient_bytes());
+    assert!(a.total_bytes() < b.total_bytes());
+
+    // f32 values with low bits that bf16 drops.
+    let start = wide.start_env::<f32>(RunOptions::new(0, 3)).unwrap();
+    let params = wide.checkpoint(start, 0).unwrap().params;
+    let from = || RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(10, 3)
+    };
+    let run = t.run::<f32>(from(), |_| {}).unwrap();
+    let rounded = |s: &Saved| match &s.data {
+        SavedData::F32(v) if frozen(&s.name) => (v.iter())
+            .map(|&x| f32::from_bits((to_bf16(x) as u32) << 16))
+            .collect(),
+        d => d.to_f32().into_owned(),
+    };
+    let ck = t.checkpoint(run.env.clone(), 10).unwrap();
+    let mut changed = 0;
+    for (before, after) in params.iter().zip(&ck.params) {
+        if frozen(&before.name) {
+            changed += (rounded(before) != *before.data.to_f32()) as usize;
+            assert_eq!(rounded(before), *after.data.to_f32(), "{}", before.name);
+        }
+    }
+    assert!(changed > 0);
+    let same = |a: &Run<f32>, b: &Run<f32>| {
+        assert_eq!(a.losses, b.losses);
+        assert_eq!(a.env.params, b.env.params);
+        assert_eq!(a.env.states, b.env.states);
+    };
+    let mut fitted = lora();
+    let plain = fitted.fit(None).unwrap().total_bytes();
+    let f = fitted.fit(Some(plain - 1)).unwrap();
+    assert!(!f.recompute.is_empty());
+    same(&run, &fitted.run::<f32>(from(), |_| {}).unwrap());
+
+    if !have_cc() {
+        eprintln!("C part skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    t.fit(None).unwrap();
+    for t in [&t, &fitted] {
+        let c = t.build_c(&opts).unwrap();
+        same(&run, &t.run_c(&c, from(), |_| {}).unwrap());
+    }
 }

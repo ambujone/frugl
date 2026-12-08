@@ -429,7 +429,9 @@ impl Trainer {
                         },
                     });
                 }
-                None if ty.dtype != DType::F32 => {
+                // A param stored in bf16 is saved as the f32 values it
+                // widens to exactly.
+                None if ty.dtype != DType::F32 && !(param && ty.dtype == DType::BF16) => {
                     return Err(format!(
                         "`{name}` is {}, checkpoints hold only f32",
                         ty.dtype
@@ -580,7 +582,11 @@ impl Trainer {
                 start.scales[k] = Some(scales);
                 codes.iter().map(|&c| F::from_f64(c as f64)).collect()
             }
-            None => floats(values),
+            // A param stored in bf16 takes each value rounded to nearest
+            // even, as the compiled step stores it.
+            None => (values.into_iter())
+                .map(|x| round_to(ty.dtype, F::from_f64(x as f64)))
+                .collect(),
         };
         Ok(Tensor::new(ty.shape.clone(), data))
     }
