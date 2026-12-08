@@ -54,10 +54,18 @@
   .brand { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: baseline; font-size: 15px; margin: 0 0 16px; }
   .brand b { font-size: 17px; margin-right: auto; }
   .lede { font-size: 18px; max-width: 700px; }
-  .facts { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 10px; margin: 16px 0 6px; padding: 0; list-style: none; }
-  .facts li { background: var(--panel); border-radius: 8px; padding: 10px 12px; }
-  .facts .value { display: block; font-size: 22px; font-weight: 600; line-height: 1.2; }
-  .facts .label { display: block; font-size: 13px; line-height: 1.35; color: var(--muted); margin-top: 4px; }
+  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 16px 0 6px; padding: 0; list-style: none; }
+  .facts li { background: var(--panel); border-radius: 8px; padding: 12px 14px; }
+  .facts .value { display: block; font-size: 24px; font-weight: 700; line-height: 1.2; letter-spacing: -0.01em;
+    font-variant-numeric: tabular-nums; }
+  .facts .label { display: block; font-size: 13px; line-height: 1.4; color: var(--muted); margin-top: 6px; }
+  .sources { margin: 0 0 4px; }
+  .cta { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0 0; }
+  .button { display: inline-block; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--axis);
+    color: var(--fg); text-decoration: none; font-weight: 600; }
+  .button.primary { background: var(--link); border-color: var(--link); color: var(--bg); }
+  .button:hover { filter: brightness(1.1); }
+  details.note { margin: 4px 0 12px; }
 
   /* The planner. */
   .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 16px 0; }
@@ -173,23 +181,20 @@
     border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 
   @media (max-width: 640px) {
-    /* On a phone the planner comes first, then the measured numbers. */
-    main { display: flex; flex-direction: column; }
-    .fit { order: 1; }
-    .planner { order: 2; }
-    .facts-wrap { order: 3; }
-    .training { order: 4; }
-    .fit h2 { margin-top: 8px; }
+    main { padding-top: 16px; }
+    .brand { margin-bottom: 10px; }
     .bars { grid-template-columns: 5.5em 1fr 5.2em; }
     .smallest { font-size: 13px; }
     .smallest th, .smallest td { padding: 4px 3px; }
     .smallest td { white-space: nowrap; }
     h1 { font-size: 24px; }
     .lede { font-size: 16px; }
-    .facts { grid-template-columns: 1fr; }
-    .facts li { display: grid; grid-template-columns: 7.2em 1fr; gap: 8px; align-items: baseline; }
+    .facts { grid-template-columns: 1fr; gap: 8px; margin-top: 12px; }
+    .facts li { padding: 8px 12px; }
     .facts .value { font-size: 20px; }
-    .facts .label { margin: 0; }
+    .facts .label { margin-top: 2px; }
+    .cta { margin-top: 12px; }
+    .button { padding: 8px 14px; }
     .stats { grid-template-columns: 1fr 1fr; }
     .budget-row { grid-template-columns: 1fr auto; }
     #fit-hf label { flex-wrap: wrap; }
@@ -211,31 +216,32 @@
   <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></nav>
 <h1>A compiler that fits LLM training in a memory budget</h1>
 <p class="lede">frugl is a small language and compiler for training LLMs. Give a
-training step a memory budget and the compiler picks which activations to
-recompute so the step fits, or rejects the program and says why.</p>
-</header>
-<div class="facts-wrap">
+training step a memory budget and the compiler picks what to recompute so it
+fits, or fails to compile and says what would make it fit.</p>
 <ul class="facts">
-  <li><span class="value">3.13 GiB</span><span class="label">whole-process peak training
-    GPT-2 124M (batch 16x256) under a budget, against 6.90 GiB for PyTorch 2.15 eager
-    and 5.32 GiB with checkpointing</span></li>
-  <li><span class="value">+16% FLOPs</span><span class="label">to plan that step in 3.08 GiB
-    instead of 8.87 GiB</span></li>
-  <li><span class="value">Bit for bit</span><span class="label">the same losses and params
-    with recomputation</span></li>
+  <li><span class="value">3.13 vs 6.90 GiB</span><span class="label">Peak memory training
+    GPT-2 124M on an M4 CPU, frugl vs eager PyTorch (5.32 GiB with checkpointing).
+    Same losses, 16% more FLOPs.</span></li>
+  <li><span class="value">Llama 3.2 1B</span><span class="label">Full fine-tune on a fanless
+    16 GB MacBook Air, in an 8.25 GiB plan with bf16 activations and int8 optimizer
+    state.</span></li>
+  <li><span class="value">81 vs 107 ms</span><span class="label">A GPT-2 124M step on a T4,
+    frugl's CUDA backend vs torch.compile (86 ms with fused AdamW). llm.c takes
+    77 ms.</span></li>
 </ul>
-<p class="muted small">Memory measured on the CPU of a fanless MacBook Air (M4, 16 GB).</p>
-</div>
+<p class="muted small sources">Measured runs. How:
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#cuda">T4</a>.</p>
+<p class="cta"><a class="button primary" href="#fit">Will your model fit?</a>
+  <a class="button" href="https://github.com/ambujone/frugl">frugl on GitHub</a></p>
+</header>
 
-<section class="fit" aria-labelledby="fit-title">
-<h2 id="fit-title">Will a full fine-tune fit?</h2>
-<p>Pick a model, or type the id of any Llama, Mistral or Qwen2 model on Hugging
-Face, and drag the budget. The page writes the
-training program from the model's config.json as <code>frugl new</code> does.
-Then it plans one step of a full fine-tune with AdamW. To fit the budget, the
-compiler picks which activations to recompute. Where you allow it, it also
-stores activations in bf16 and optimizer state in int8. No weights are
-downloaded.</p>
+<section class="fit" id="fit" aria-labelledby="fit-title">
+<h2 id="fit-title">Will your model fit?</h2>
+<p>Pick a model or type any Llama, Mistral or Qwen2 id from Hugging Face, then
+drag the budget. The compiler plans one step of a full fine-tune in this page,
+without downloading weights.</p>
 <div class="card">
 <div class="row">
   <label>Model <select id="fit-model"></select></label>
@@ -263,9 +269,9 @@ downloaded.</p>
   <label><input type="checkbox" id="fit-bf16" checked> <code>allow store bf16 for activations</code></label>
   <label><input type="checkbox" id="fit-int8" checked> <code>allow store int8 for optimizer</code></label>
 </div>
-<p id="fit-verdict" class="verdict" role="status" aria-live="polite">Loading the compiler...</p>
+<p id="fit-verdict" class="verdict" role="status" aria-live="polite">Loading the compiler (1 MB)...</p>
 <p id="fit-timing" class="timing"></p>
-<div id="fit-result">
+<div id="fit-result" hidden>
 <div class="bars">
   <span>Planned</span>
   <div class="lane"><i class="bar" id="fit-bar-plan"></i><i class="line" id="fit-line-plan"></i></div>
@@ -291,21 +297,29 @@ with nothing recomputed and everything in f32.</p>
 </details>
 </div>
 </div>
-<p class="muted small">The budget covers the training step: its params, optimizer
-state and temporary buffers. It does not cover the rest of the process, such as the
-data, the runtime and the compiled step (see
-<a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
-f32. These numbers are plans, not measured runs. For GPT-2 124M there is a measured
-run: its step at batch 4x64 plans 1.93 GiB and the whole process peaked at 2.12 GB on
-macOS. frugl plans every model here. It can train the SmolLM2 models,
-Qwen2.5-0.5B and 1.5B and Llama-3.2-1B. Qwen2.5-3B and 7B come in several weight files.
-frugl reads those, but no run has loaded these two models yet.
-Mistral uses a SentencePiece tokenizer, which frugl does not read yet, so it can
-only be planned.</p>
+<p class="muted small">These are plans, not measured runs. frugl plans every model
+here. It can train the SmolLM2 models, Qwen2.5-0.5B to 3B and Llama-3.2-1B.
+Qwen2.5-3B loads from its split weight files and was checked against transformers
+on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
+<details class="note">
+  <summary>What the plan covers</summary>
+  <p class="muted small">The page writes the training program from the model's
+  config.json as <code>frugl new</code> does, then plans one step of a full fine-tune
+  with AdamW. To fit the budget, the compiler picks which activations to recompute.
+  Where you allow it, it also stores activations in bf16 and optimizer state in int8.</p>
+  <p class="muted small">The budget covers the training step: its params, optimizer
+  state and temporary buffers. It does not cover the rest of the process, such as the
+  data, the runtime and the compiled step (see
+  <a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
+  f32. For GPT-2 124M there is a measured run: its step at batch 4x64 plans 1.93 GiB
+  and the whole process peaked at 2.12 GB on macOS.</p>
+  <p class="muted small">Mistral uses a SentencePiece tokenizer, which frugl does not read yet, so it can only be
+  planned.</p>
+</details>
 <h3>The smallest budget for each model</h3>
-<p class="muted small">Planned with <code>frugl plan</code> on the command line at batch
-1x256, for a full fine-tune with AdamW. As written means nothing recomputed and everything
-in f32. The other two columns are the smallest plans the compiler found.</p>
+<p class="muted small">From <code>frugl plan</code> at batch 1x256, for a full
+fine-tune with AdamW. As written means nothing recomputed and everything in f32. The other two
+columns are the smallest plans the compiler found.</p>
 <table class="smallest">
   <thead><tr><th>Model</th><th>As written</th><th>Smallest in f32</th><th>With bf16 and int8</th></tr></thead>
   <tbody id="smallest">
@@ -326,10 +340,9 @@ in f32. The other two columns are the smallest plans the compiler found.</p>
 
 <section class="planner" aria-labelledby="planner-title">
 <h2 id="planner-title">Fit a training step in a budget</h2>
-<p>Drag the budget. The compiler plans one training step of
-<span id="model-name">GPT-2 124M</span> and recomputes activations in the backward
-pass until it fits. Planning reads only the program, so no weights are
-downloaded.</p>
+<p>Drag the budget and watch the compiler plan a training step of
+<span id="model-name">GPT-2 124M</span>, recomputing activations in the backward
+pass until it fits.</p>
 <div class="card">
 <fieldset class="models">
   <legend class="sr-only">Program to plan</legend>
@@ -339,14 +352,15 @@ downloaded.</p>
 <div class="budget-row">
   <label for="budget">Budget</label>
   <input id="budget" type="range" min="0" max="1" step="1" value="0" disabled>
-  <output id="budget-value" for="budget">...</output>
+  <output id="budget-value" for="budget">1.75 GiB</output>
 </div>
 <div class="row allow">
   <label><input type="checkbox" id="allow-bf16"> <code>allow store bf16 for activations</code></label>
   <label><input type="checkbox" id="allow-int8"> <code>allow store int8 for optimizer</code></label>
 </div>
-<p id="verdict" class="verdict" role="status" aria-live="polite">Loading the compiler...</p>
+<p id="verdict" class="verdict" role="status" aria-live="polite">Loading the compiler (1 MB)...</p>
 <p id="timing" class="timing"></p>
+<div id="plan-result" hidden>
 <div id="chart" class="chart">
   <div id="track" class="track" role="img" aria-label="Planned memory"></div>
   <div id="budget-line" class="budget-line" hidden><span></span></div>
@@ -378,12 +392,17 @@ downloaded.</p>
   <pre id="report"></pre>
 </details>
 </div>
-<p class="muted small">Cheap ops are elementwise arithmetic, reductions and views.
-The compiler tries plans in order of extra work and takes the first that fits, so
-a lower budget costs more FLOPs. It keeps the size of each plan it has made, so
-later budgets plan faster. bf16 activations and int8 optimizer state change the
-results a little, so the compiler uses them only with an <code>allow</code> line.
-<span id="model-note"></span></p>
+</div>
+<details class="note">
+  <summary>How the compiler picks a plan</summary>
+  <p class="muted small">Cheap ops are elementwise arithmetic, reductions and views.
+  The compiler tries plans in order of extra work and takes the first that fits, so
+  a lower budget costs more FLOPs. It keeps the size of each plan it has made, so
+  later budgets plan faster. bf16 activations and int8 optimizer state change the
+  results a little, so the compiler uses them only with an <code>allow</code> line.
+  Planning reads only the program, so no weights are downloaded.
+  <span id="model-note"></span></p>
+</details>
 <details>
   <summary>The GPT-2 program</summary>
   <p class="muted small">This is <code>examples/gpt2-124m/gpt2.frugl</code>. The page plans
@@ -394,14 +413,12 @@ results a little, so the compiler uses them only with an <code>allow</code> line
 
 <section class="training" aria-labelledby="train-title">
 <h2 id="train-title">Train a tiny GPT in your browser</h2>
-<p>Press Train to train a 27k-param GPT on nursery rhymes. Every 100 steps the
-model writes a line from the same prompt, so you can watch noise turn into
-text shaped like the rhymes as the loss falls. Nothing is installed and nothing is sent to a
-server.</p>
-<p class="muted small">Training runs frugl's interpreter, compiled from Rust to
-WebAssembly, in a background thread. The interpreter is slow: the C code that
-frugl generates takes 0.47 ms for a step of this model on one core of a fanless
-MacBook Air (M4, 16 GB).</p>
+<p>Press Train to train a 27k-param GPT on nursery rhymes. Every 100 steps it
+writes a line, so you can watch noise turn into rhyme-shaped text. Nothing is
+sent to a server.</p>
+<p class="muted small">This runs frugl's interpreter in WebAssembly, which is slow.
+The C code that frugl generates takes 0.47 ms for a step of this model on one core
+of a fanless MacBook Air (M4, 16 GB).</p>
 <div class="row">
   <label>Steps <input id="steps" type="number" min="1" max="100000" value="1000"></label>
   <label>Seed <input id="seed" type="number" min="0" max="4294967295" value="0"></label>
