@@ -401,11 +401,10 @@ curl -L -o examples/smollm2/tokenizer.json https://huggingface.co/HuggingFaceTB/
 
 One run wrote:
 
-> Once upon a time, there was a little dragon who lived in the beautiful
-> town of Axford. One day, the royal family of Axford decided to learn more
-> about the world of leaves and their enchanting ecosystem. They wanted to
-> understand how different parts of the forest would react when certain
-> plants were planted near one another.
+> Once upon a time, there was a little dragon who lived in the forest. One
+> day, the dragon decided to build a massive tower out of mud to make it
+> easier to carry. But first, she needed some special tools and materials.
+> She carefully chose wood to make the tower stronger and more durable.
 
 The first run compiles the model with `cc`, which took about 70 seconds
 on an M4 with other jobs running, and up to 3.5 minutes when the machine
@@ -426,7 +425,13 @@ GPT-2, SmolLM2, Qwen2.5 and Llama 3. With the `tokenizer.json` of
 openai-community/gpt2, frugl gave the same 338,025 tokens for tiny
 Shakespeare as tokenizers. It does not cover SentencePiece models. The
 text of an added token in a prompt, such as `<|endoftext|>`, becomes that
-token. Sampling starts after `<|endoftext|>`, as for GPT-2.
+token. A prompt gets the tokens of the post-processor in `tokenizer.json`,
+as `tokenizer(prompt)` gives them in transformers. SmolLM2's and Qwen2.5's
+add none, so sampling continues the prompt alone. Llama 3's puts
+`<|begin_of_text|>` first. An empty prompt starts after the token that
+starts a document: `<|endoftext|>`, or `<|begin_of_text|>` for Llama 3.
+For a post-processor that frugl does not know, such as `RobertaProcessing`,
+frugl says so and puts that token first.
 
 ### Checked against transformers
 
@@ -635,9 +640,11 @@ the NFC tables of Unicode 9.0, the version tokenizers normalizes by.
 tokenizers 0.23.3 and PyTorch 2.15 in float32. On a batch of 4x128 tokens
 of tiny Shakespeare the logits differ by at most 2.8e-4, with logits up to
 25.3. At temperature 0, frugl wrote the same 40 tokens as transformers
-after 4 prompts: "The capital of France is", "def fibonacci(n):", "Once
-upon a time, there was a little dragon who" and a Chinese prompt whose
-continuation has tokens above 65,535.
+after 5 prompts: "The capital of France is", "ROMEO:", "Once upon a time,
+there was a little dragon who", "The Eiffel Tower is in" and "The largest
+planet in the solar system is". With `<|endoftext|>` put first on both
+sides, it also matched after "def fibonacci(n):" and a Chinese prompt
+whose continuation has tokens above 65,535.
 
 The tokenizer was checked on 1,311,558 strings: every line and word of
 tiny Shakespeare, every token of the vocabulary alone and after a space,

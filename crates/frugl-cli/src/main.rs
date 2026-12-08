@@ -814,7 +814,17 @@ impl<'a> Common<'a> {
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
         };
         if let Some(p) = self.tokenizer {
-            t.set_tokenizer(frugl_train::Tokenizer::read(p)?)?;
+            let tk = frugl_train::Tokenizer::read(p)?;
+            if let Some(kind) = tk.unknown_post_processor()
+                && self.prompt.is_some_and(|p| !p.is_empty())
+            {
+                eprintln!(
+                    "note: frugl does not apply the tokenizer's post-processor `{kind}`, \
+                     so the prompt starts after {:?} and transformers may give other tokens",
+                    tk.decode(&[tk.start])
+                );
+            }
+            t.set_tokenizer(tk)?;
         }
         Ok(t)
     }
