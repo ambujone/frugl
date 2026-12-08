@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.4.0 (2026-12-08)
+
+frugl now fine-tunes with LoRA, and `frugl sample` matches transformers on the prompt and allocates only the memory that `frugl plan --sample` plans.
+
 - LoRA: examples/lora adds rank-8 LoRA to the program `frugl new` writes for SmolLM2-135M. Its step plans 1.35 GiB against 2.59 GiB for a full fine-tune, and the model's weights keep their exact values.
 - `freeze wte, *_w;` in a train block keeps those params as they are. They get no gradient and no optimizer state, so `frugl plan` shows the smaller step. Gradients still flow through them to the params that train.
 - A param that the weights file does not hold starts from its initializer, drawn with the run's seed. A program can add params to a Hugging Face model this way, such as those of LoRA. `frugl train` and `frugl sample` name these params in one line, so a typo shows.
