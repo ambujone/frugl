@@ -527,6 +527,91 @@ temperature 0 its `generate` wrote the same 40 tokens after "ROMEO:" as
 Not checked yet: a longer run, other SmolLM2 sizes and a context longer
 than the 128 tokens the program sets with `T`.
 
+### LoRA
+
+LoRA trains a small low-rank update to some weight matrices and keeps the
+model's own weights as they are.
+[examples/lora/lora.frugl](../examples/lora/lora.frugl) is the program
+that `frugl new` writes for SmolLM2-135M, with rank-8 LoRA on the query
+and value projections. These are the lines it adds:
+
+```
+const RANK = 8;  const SCALE = 2.0;   // LoRA rank, and alpha / rank with alpha = 16
+
+  param q_a:       f32[L, RANK, C]  = normal(0.02);
+  param q_b:       f32[L, C, RANK]  = zeros;
+  param v_a:       f32[L, RANK, C]  = normal(0.02);
+  param v_b:       f32[L, KC, RANK] = zeros;
+
+fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -> f32[..N, O] {
+  return (x @ a.T) @ b.T * SCALE;
+}
+
+    let q = h @ m.q_w[l].T + lora(h, m.q_a[l], m.q_b[l]);
+    let v = h @ m.v_w[l].T + lora(h, m.v_a[l], m.v_b[l]);
+    x = x + attention(q, h @ m.k_w[l].T, v, ct, st) @ m.o_w[l].T;
+
+  freeze    wte, *_norm, *_w;           // train only the LoRA params
+```
+
+The line with `attention` replaces the one `frugl new` writes, and the
+learning rate is 1e-3 instead of 1e-5. `model.safetensors` has no tensors
+for the four new params, so they start from their initializers and
+`frugl train` names them:
+
+```
+starting from model.safetensors
+params not in the file start from their init: q_a, q_b, v_a, v_b
+```
+
+`q_b` and `v_b` start at zero, so training starts from the downloaded
+model. [`freeze`](language.md#the-train-block) keeps every param of the
+model as it is. Those params get no gradient and no optimizer state.
+Gradients still flow through them to the LoRA params of earlier layers.
+LoRA adds 460,800 values to the model's 134,515,008.
+
+Download the weights and the tokenizer to `examples/lora`, write the
+token files as for the full fine-tune, then plan and train:
+
+```
+examples/shakespeare/fetch.sh
+curl -L -o examples/lora/model.safetensors https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
+curl -L -o examples/lora/tokenizer.json https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/val.bin
+./target/release/frugl plan examples/lora/lora.frugl
+./target/release/frugl train examples/lora/lora.frugl --backend c --threads 3 --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save lora.ck
+```
+
+These runs compared LoRA with a full fine-tune, the program `frugl new`
+writes. Each ran 20 steps at batch 4x128 with `--seed 1`, 3 threads and
+`eval every 10 on val batches 10`, on a fanless MacBook Air (M4, 16 GB)
+with other jobs running. The held-out loss is 3.5663 before training:
+
+| | full fine-tune | LoRA |
+|---|---|---|
+| `frugl plan` | 2.59 GiB (2776811520 bytes) | 1.35 GiB (1452789312 bytes) |
+| params and optimizer state | 1.50 GiB | 518.41 MiB |
+| held-out loss after 20 steps at lr 1e-4 | 3.3370 | 3.5425 |
+| held-out loss after 20 steps at lr 1e-3 | 4.1939 | 3.3985 |
+| process peak at lr 1e-4 | 2.87 GB | 1.54 GB |
+| time per step at lr 1e-4 | 0.56 s | 0.38 s |
+
+The peak is the peak memory footprint that `/usr/bin/time -l` reports.
+LoRA keeps optimizer state for 0.3% of the values and computes no
+gradient for the frozen weights, so its plan is about half the size. At
+the same learning rate it learns more slowly. At 1e-3 the full fine-tune
+diverged and LoRA reached 3.3985, against 3.3370 for the full fine-tune at
+1e-4. After the 20 steps at 1e-3, `frugl export` wrote the model's 272
+tensors with exactly the values in `model.safetensors`, as f32 where the
+file has bf16.
+
+`frugl export` writes the params as they are: the model's tensors under
+their Hugging Face names and the LoRA params under their own names. It
+does not merge the LoRA update into the weights. `frugl sample` with
+`lora.frugl` reads the result. Not checked yet: LoRA on other models or on
+other projections, and a run longer than 20 steps.
+
 ## Other Llama-family models
 
 `frugl new` writes a program like `smollm2.frugl` for another model on

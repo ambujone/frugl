@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- LoRA: examples/lora adds rank-8 LoRA to the program `frugl new` writes for SmolLM2-135M. Its step plans 1.35 GiB against 2.59 GiB for a full fine-tune, and the model's weights keep their exact values.
 - `freeze wte, *_w;` in a train block keeps those params as they are. They get no gradient and no optimizer state, so `frugl plan` shows the smaller step. Gradients still flow through them to the params that train.
 - A param that the weights file does not hold starts from its initializer, drawn with the run's seed. A program can add params to a Hugging Face model this way, such as those of LoRA. `frugl train` and `frugl sample` name these params in one line, so a typo shows.
 - `frugl sample --prompt` with a Hugging Face tokenizer.json now starts from the tokens that `tokenizer(prompt)` gives in transformers. Before, the prompt always came after `<|endoftext|>`, so the text could differ from transformers' `generate`, as it did for Qwen2.5-3B. Llama 3 still gets `<|begin_of_text|>` first. llm.c's GPT-2 tokenizer is unchanged.
