@@ -245,6 +245,7 @@ fn dropout_trains_like_c() {
     let batch = Batch {
         idx: tokens[..32].to_vec(),
         tgt: tokens[1..].to_vec(),
+        mask: None,
     };
     let c = t.build_c(&portable()).unwrap();
     let g = t.build_native(&portable(), device(), || {}).unwrap();

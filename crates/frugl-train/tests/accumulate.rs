@@ -77,7 +77,7 @@ fn gap<F: Float, G: Float>(a: &Run<F>, b: &Run<G>) -> [f64; 2] {
 fn rows() -> Batch {
     let t = trainer(12, "", &[]);
     let starts: Vec<usize> = (0..12).map(|r| 5 + 97 * r).collect();
-    frugl_train::batch(&t.sources[0].1, 8, &starts)
+    frugl_train::batch(t.sources[0].1.tokens().unwrap(), 8, &starts)
 }
 
 /// Four batches of 3 rows give the loss and, after 5 AdamW steps, the
@@ -272,10 +272,11 @@ fn each_batch_of_a_step_has_its_own_dropout_masks() {
     ];
     let (one, two) = (trainer(4, "", &edits), trainer(4, "accumulate 2;", &edits));
     let starts = [3, 40, 77, 110];
-    let rows = frugl_train::batch(&one.sources[0].1, 8, &starts);
+    let rows = frugl_train::batch(one.sources[0].1.tokens().unwrap(), 8, &starts);
     let twice = Batch {
         idx: [&rows.idx[..], &rows.idx[..]].concat(),
         tgt: [&rows.tgt[..], &rows.tgt[..]].concat(),
+        mask: None,
     };
     let run = |t: &Trainer, batch: &Batch| {
         let o = RunOptions {

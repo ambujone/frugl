@@ -410,6 +410,13 @@ impl Tokenizer {
         self.tokens.len()
     }
 
+    /// The id of the added token `text` of a `tokenizer.json`, such as
+    /// `<|im_end|>`.
+    pub fn added(&self, text: &str) -> Option<u32> {
+        let added = &self.bpe.as_ref()?.added;
+        added.iter().find(|a| a.0 == text).map(|a| a.1)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
     }
@@ -507,7 +514,7 @@ fn post_processor(p: Option<&Json>, n: usize) -> Result<(Vec<u32>, Vec<u32>), St
 /// as, the inverse of `bytes_to_unicode` in OpenAI's `encoder.py`: a byte
 /// that prints in Latin-1 is its own character and the others are the
 /// characters from U+0100 on, in byte order.
-fn byte_chars() -> HashMap<char, u8> {
+pub(crate) fn byte_chars() -> HashMap<char, u8> {
     let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
     let mut next = 0x100;
     (0..=255u8)
@@ -560,22 +567,63 @@ impl Encoder<'_> {
             return Ok(out);
         };
         let mut out = Vec::new();
-        let mut rest = text;
-        while !rest.is_empty() {
-            // The first added token in the rest of the text.
-            let found = rest.char_indices().find_map(|(i, _)| {
-                let a = bpe.added.iter().find(|a| rest[i..].starts_with(&a.0))?;
-                Some((i, a))
-            });
-            let plain = found.map_or(rest.len(), |f| f.0);
-            self.encode_plain(&rest[..plain], &mut out)?;
-            rest = &rest[plain..];
-            if let Some((_, (text, id))) = found {
-                out.push(*id);
-                rest = &rest[text.len()..];
+        for_parts(&bpe.added, text, |part| match part {
+            Part::Plain(s) => self.encode_plain(s, &mut out),
+            Part::Added(_, id) => {
+                out.push(id);
+                Ok(())
             }
-        }
+        })?;
         Ok(out)
+    }
+
+    /// The tokens of the text that `pieces` join to, as
+    /// [`Encoder::encode`] gives them, and for each token whether it ends
+    /// in a piece marked `true`. A token can start in the piece before.
+    pub fn encode_marked(
+        &self,
+        pieces: &[(String, bool)],
+    ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        let text: String = pieces.iter().map(|p| p.0.as_str()).collect();
+        let tokens = self
+            .encode(&text)
+            .map_err(|c| format!("the text has {c:?}, which the tokenizer has no token for"))?;
+        // The bytes of the tokens spell the text with each part between
+        // added tokens normalized. The marked pieces span these bytes.
+        let bpe = self.tokens.bpe.as_ref();
+        let spelled = |s: &str| {
+            let mut n = 0;
+            let _ = for_parts(bpe.map_or(&[][..], |b| &b.added), s, |part| {
+                n += match part {
+                    Part::Plain(s) if bpe.is_some_and(|b| b.nfc) => crate::nfc::nfc(s).len(),
+                    Part::Plain(s) | Part::Added(s, _) => s.len(),
+                };
+                Ok::<(), ()>(())
+            });
+            n
+        };
+        let mut spans = Vec::new();
+        let mut at = 0;
+        for (p, marked) in pieces {
+            let n = spelled(p);
+            if *marked {
+                spans.push(at..at + n);
+            }
+            at += n;
+        }
+        let mut end = 0;
+        let marks = (tokens.iter())
+            .map(|&k| {
+                end += self.tokens.tokens[k as usize].len();
+                spans.iter().any(|s| s.start < end && end <= s.end)
+            })
+            .collect();
+        if end != at {
+            return Err(format!(
+                "internal error: the tokens spell {end} bytes, the pieces {at}"
+            ));
+        }
+        Ok((tokens, marks))
     }
 
     /// Appends the tokens of `text`, in which no added token is looked for.
@@ -670,6 +718,42 @@ impl Encoder<'_> {
         }
         Ok(())
     }
+}
+
+/// A part of a text, as the added tokens split it.
+enum Part<'t> {
+    /// Text with no added token in it.
+    Plain(&'t str),
+    /// The text and id of an added token.
+    Added(&'t str, u32),
+}
+
+/// Calls `f` with the parts of `text` in order: the text between added
+/// tokens and the added tokens. `added` is sorted longest first, so the
+/// longest added token that starts at a position is the one found there.
+fn for_parts<'t, E>(
+    added: &[(String, u32)],
+    text: &'t str,
+    mut f: impl FnMut(Part<'t>) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut rest = text;
+    while !rest.is_empty() {
+        // The first added token in the rest of the text.
+        let found = rest.char_indices().find_map(|(i, _)| {
+            let a = added.iter().find(|a| rest[i..].starts_with(&a.0))?;
+            Some((i, a))
+        });
+        let plain = found.map_or(rest.len(), |f| f.0);
+        if plain > 0 {
+            f(Part::Plain(&rest[..plain]))?;
+        }
+        rest = &rest[plain..];
+        if let Some((_, (text, id))) = found {
+            f(Part::Added(&rest[..text.len()], *id))?;
+            rest = &rest[text.len()..];
+        }
+    }
+    Ok(())
 }
 
 /// The length in bytes of the first word of `s`, which is not empty, as

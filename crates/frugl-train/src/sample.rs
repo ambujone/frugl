@@ -291,16 +291,23 @@ impl SamplePlan {
 }
 
 /// What the model is fed to compute the logits of the next token.
-pub(crate) enum Feed<'a> {
-    /// At most `T` tokens, from position 0.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum Feed<'a> {
+    /// At most `T` tokens, from position 0. A model with a KV cache keeps
+    /// what it computed for them.
     Window(&'a [u32]),
-    /// One token and its position, after the tokens fed before.
+    /// One token and its position, after the tokens fed before. Only a
+    /// model with a KV cache takes it.
     Next(u32, usize),
 }
 
+/// Runs a model on what it is fed and gives the logits of the next token,
+/// one for each of its classes.
+pub type Logits<'a> = dyn FnMut(Feed) -> Result<Vec<f64>, String> + 'a;
+
 /// Draws a token from the softmax of `logits / temperature`, or takes the
 /// first most likely one at temperature 0.
-fn pick(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
+pub(crate) fn pick(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
     let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if temperature == 0.0 {
         return logits.iter().position(|&l| l == max).unwrap_or(0);

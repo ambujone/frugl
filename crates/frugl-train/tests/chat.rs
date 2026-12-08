@@ -1,0 +1,285 @@
+//! Fine-tuning on conversations and talking to the result: a loss that
+//! counts only the replies, the C step on conversations and a dialog that
+//! keeps its KV cache from turn to turn.
+
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
+use frugl_train::{
+    COptions, End, Feed, Message, NewOptions, Role, RunOptions, Source, Template, Tokenizer,
+    Trainer, hf_program,
+};
+use std::path::PathBuf;
+use tools::have_cc;
+
+/// A fresh directory for one test.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("frugl-chat-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The characters that a byte-level vocabulary writes each byte as.
+fn byte_chars() -> Vec<char> {
+    let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
+    let mut next = 0x100;
+    (0..=255u8)
+        .map(|b| match prints(b) {
+            true => b as char,
+            false => {
+                next += 1;
+                char::from_u32(next - 1).unwrap()
+            }
+        })
+        .collect()
+}
+
+/// A byte-level `tokenizer.json` with a token for every byte, a few
+/// merges and the added tokens of ChatML: 263 tokens.
+fn tokenizer_json() -> String {
+    let chars = byte_chars();
+    let mut vocab: Vec<String> = chars.iter().map(|c| c.to_string()).collect();
+    let merges = [("h", "i"), ("Ġ", "t"), ("e", "r")];
+    for (a, b) in merges {
+        vocab.push(format!("{a}{b}"));
+    }
+    let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let n = vocab.len();
+    let vocab: Vec<String> = (vocab.iter().enumerate())
+        .map(|(i, t)| format!("{}: {i}", quote(t)))
+        .collect();
+    let added: Vec<String> = (["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
+        .iter()
+        .enumerate())
+    .map(|(i, t)| format!(r#"{{"id": {}, "content": "{t}", "special": true}}"#, n + i))
+    .collect();
+    let merges: Vec<String> = merges
+        .iter()
+        .map(|(a, b)| quote(&format!("{a} {b}")))
+        .collect();
+    format!(
+        r#"{{"added_tokens": [{}],
+           "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
+           "model": {{"type": "BPE", "vocab": {{{}}}, "merges": [{}]}}}}"#,
+        added.join(", "),
+        vocab.join(", "),
+        merges.join(", ")
+    )
+}
+
+/// A tiny Llama with 263 classes, written by `frugl new`, whose loss
+/// counts only the targets of `batch.mask` and which trains on the
+/// conversations of `train.jsonl` and evaluates on `val.jsonl`.
+fn program(t: usize) -> frugl_front::Module {
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 16,
+        "intermediate_size": 32, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 263, "hidden_act": "silu"}"#;
+    let o = NewOptions {
+        batch: 2,
+        context: t,
+        file: "tiny.frugl".into(),
+        sharded: false,
+    };
+    let src = hf_program(config.as_bytes(), &o)
+        .unwrap()
+        .replace("train.bin", "train.jsonl")
+        .replace("val.bin", "val.jsonl")
+        .replace(
+            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
+            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
+        )
+        .replace("every 50 on val batches 10", "every 2 on val batches 2")
+        .replace("lr = 1e-5", "lr = 1e-2");
+    frugl_front::compile(&src).unwrap()
+}
+
+const CHATS: &str = r#"{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hi there"}]}
+{"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Who are you?"}, {"role": "assistant", "content": "A tiny model."}]}
+{"messages": [{"role": "user", "content": "the end"}, {"role": "assistant", "content": "ter"}, {"role": "user", "content": "more"}, {"role": "assistant", "content": "the other"}]}
+"#;
+
+/// A trainer of `program(t)` on `CHATS`, with its tokenizer and ChatML.
+fn trainer(name: &str, t: usize) -> Trainer {
+    let dir = temp_dir(name);
+    std::fs::write(dir.join("train.jsonl"), CHATS).unwrap();
+    std::fs::write(dir.join("val.jsonl"), CHATS).unwrap();
+    let mut tr = Trainer::new(&program(t), &dir, None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(tr.has_chats());
+    let e = tr.run::<f64>(RunOptions::new(1, 0), |_| {}).err().unwrap();
+    assert!(e.contains("holds conversations"), "{e}");
+    tr.set_tokenizer(Tokenizer::parse_json(tokenizer_json().as_bytes()).unwrap())
+        .unwrap();
+    tr.set_template(&Template::ChatMl { system: None }).unwrap();
+    tr
+}
+
+/// The loss is the mean cross-entropy of the targets that the mask
+/// counts: those of the replies and of the token that ends each.
+#[test]
+fn the_loss_counts_only_the_replies() {
+    let t = trainer("loss", 64);
+    let Source::Chats(c) = &t.sources[0].1 else {
+        panic!("no conversations")
+    };
+    assert!(c.cut.is_empty() && c.dropped.is_empty());
+    assert_eq!(c.counts(), (150, 31));
+    let batch = c.batch(&[0, 1], 64);
+    let mask = batch.mask.clone().unwrap();
+    let env = t.start_env::<f64>(RunOptions::new(0, 3)).unwrap();
+    let (loss, logits) = t.forward(&env, &batch).unwrap();
+    let mut sum = 0.0;
+    for (i, row) in logits.chunks(263).enumerate() {
+        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let lse = max + row.iter().map(|&x| (x - max).exp()).sum::<f64>().ln();
+        sum += mask[i] * (lse - row[batch.tgt[i] as usize]);
+    }
+    let counted = mask.iter().sum::<f64>();
+    // "hi there" is 5 tokens and "A tiny model." 12, each with its end.
+    assert_eq!(counted, 6.0 + 13.0);
+    assert!(
+        (loss - sum / counted).abs() < 1e-12,
+        "{loss} {}",
+        sum / counted
+    );
+    // Without a mask every target counts.
+    let all = frugl_train::Batch {
+        mask: None,
+        ..batch
+    };
+    let (mean, _) = t.forward(&env, &all).unwrap();
+    assert!((mean - loss).abs() > 1e-3);
+
+    let mut logs = Vec::new();
+    let o = RunOptions {
+        eval_first: true,
+        ..RunOptions::new(4, 1)
+    };
+    let run = t.run::<f64>(o, |l| logs.push(l.clone())).unwrap();
+    assert_eq!(run.losses.len(), 4);
+    let steps: Vec<_> = logs.iter().map(|l| (l.step, l.val.is_some())).collect();
+    assert_eq!(
+        steps,
+        [(0, true), (1, false), (2, true), (3, false), (4, true)]
+    );
+    assert!(logs[0].loss.is_nan());
+    assert!(logs[4].val < logs[0].val, "{logs:?}");
+}
+
+/// With the portable GEMM the C step trains on conversations exactly as
+/// the f32 interpreter does, so it reads the mask as the interpreter does.
+#[test]
+fn c_step_matches_the_interpreter_on_conversations() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = trainer("c", 32);
+    let (mut want, mut got) = (Vec::new(), Vec::new());
+    let interp = t
+        .run::<f32>(RunOptions::new(6, 2), |l| want.push(l.clone()))
+        .unwrap();
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = t.build_c(&opts).unwrap();
+    let native = t
+        .run_c(&c, RunOptions::new(6, 2), |l| got.push(l.clone()))
+        .unwrap();
+    assert_eq!(got, want);
+    assert!(got.iter().any(|l| l.val.is_some()));
+    assert_eq!(native.env.params, interp.env.params);
+}
+
+/// A dialog feeds the model the tokens of the conversation as the chat
+/// template writes them, one turn at a time with the KV cache, and
+/// replies as it does when the model reads the whole conversation again
+/// for every token. When the conversation no longer fits, it leaves out
+/// the oldest exchange.
+#[test]
+fn a_dialog_keeps_the_cache_between_turns() {
+    let t = trainer("dialog", 64);
+    let template = Template::ChatMl {
+        system: Some("Be brief.".into()),
+    };
+    let env = t.start_env::<f64>(RunOptions::new(0, 5)).unwrap();
+    let say = ["hi", "who are you?", "the end", "more"];
+    let talk = |cache: bool| {
+        t.with_env(&env, |logits, kv| {
+            assert!(kv);
+            let mut d = t.dialog(&template, None, 0.0, 0, 6).unwrap();
+            // The tokens the model has read, by position.
+            let mut read: Vec<u32> = Vec::new();
+            let mut replies = Vec::new();
+            for s in say {
+                let mut feed = |f: Feed| {
+                    match f {
+                        Feed::Window(w) => read = w.to_vec(),
+                        Feed::Next(k, pos) => {
+                            assert!(pos <= read.len());
+                            read.truncate(pos);
+                            read.push(k);
+                        }
+                    }
+                    logits(f)
+                };
+                let mut streamed = String::new();
+                let r = d.say(s, &mut feed, cache, &mut |x| streamed += x).unwrap();
+                assert_eq!(streamed, r.text);
+                replies.push((r.text, r.tokens, r.end, r.dropped, read.clone()));
+            }
+            Ok(replies)
+        })
+        .unwrap()
+    };
+    let (cached, full) = (talk(true), talk(false));
+    assert_eq!(cached, full);
+    let tk = t.tokenizer().unwrap();
+    let system = Message {
+        role: Role::System,
+        content: "Be brief.".into(),
+    };
+    let (mut conversation, mut messages) = (Vec::new(), Vec::new());
+    for (k, (s, (reply, tokens, end, dropped, read))) in say.iter().zip(&cached).enumerate() {
+        let user = Message {
+            role: Role::User,
+            content: s.to_string(),
+        };
+        messages.push(user.clone());
+        if *dropped > 0 {
+            // The rest of the conversation, written again.
+            messages.drain(..*dropped);
+            let all: Vec<Message> = [system.clone()]
+                .into_iter()
+                .chain(messages.clone())
+                .collect();
+            conversation = template.tokens(tk, &all, true).unwrap().0;
+        } else {
+            let mut text = match k {
+                0 => template.start(None),
+                _ => template.close().to_string(),
+            };
+            text.extend(template.message(Role::User, s).into_iter().map(|p| p.0));
+            text += template.reply();
+            conversation.extend(tk.encoder().encode(&text).unwrap());
+        }
+        // The model read the conversation and the reply but the token
+        // that ended it, and but its last token if no token follows it.
+        let fed = tokens.len() - usize::from(*end != End::Stop);
+        assert_eq!(
+            *read,
+            [&conversation[..], &tokens[..fed]].concat(),
+            "turn {k}"
+        );
+        assert_eq!(tk.decode(tokens), *reply);
+        conversation.extend(tokens);
+        messages.push(Message {
+            role: Role::Assistant,
+            content: reply.clone(),
+        });
+    }
+    // Four exchanges of up to 6 tokens each do not fit in 64.
+    assert!(cached.iter().any(|r| r.3 > 0), "{cached:?}");
+}
