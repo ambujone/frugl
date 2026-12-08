@@ -53,7 +53,7 @@ mkdir "$tmp/kernel"
 } > "$tmp/kernel/run.py"
 cat > "$tmp/kernel/kernel-metadata.json" <<JSON
 {"id": "$kernel", "title": "${kernel#*/}", "code_file": "run.py", "language": "python",
- "kernel_type": "script", "is_private": true, "enable_gpu": true, "enable_internet": true,
+ "kernel_type": "script", "is_private": true, "enable_gpu": true, "enable_internet": true, "machine_shape": "$gpu",
  "dataset_sources": [], "competition_sources": [], "kernel_sources": []}
 JSON
 # A refused push still exits with 0.
