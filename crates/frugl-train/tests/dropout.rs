@@ -84,6 +84,7 @@ fn batch() -> Batch {
     Batch {
         idx: tokens[..32].to_vec(),
         tgt: tokens[1..].to_vec(),
+        mask: None,
     }
 }
 

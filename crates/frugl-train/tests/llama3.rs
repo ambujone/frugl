@@ -148,6 +148,7 @@ fn llama3_matches_transformers() {
     let batch = Batch {
         tgt: idx.clone(),
         idx,
+        mask: None,
     };
     let (_, c_logits) = tr.forward_c(&c, &env, &batch).unwrap();
     let diffs = logits.iter().zip(&c_logits).map(|(a, b)| (a - b).abs());

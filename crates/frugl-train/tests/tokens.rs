@@ -88,7 +88,7 @@ fn trains_and_evaluates_on_token_files() {
     let t = Trainer::new(&program(), &dir, None).unwrap();
     assert_eq!(t.vocab, None);
     assert_eq!(
-        t.sources[0].1.ids(),
+        t.sources[0].1.tokens().unwrap().ids(),
         frugl_train::Ids::Short(&pattern(2000))
     );
     let mut vals = Vec::new();
@@ -265,7 +265,10 @@ fn trains_the_same_on_32_bit_token_files() {
     let m = program();
     let a = Trainer::new(&m, &short, None).unwrap();
     let b = Trainer::new(&m, &long, None).unwrap();
-    assert!(matches!(b.sources[0].1.ids(), Ids::Long(_)));
+    assert!(matches!(
+        b.sources[0].1.tokens().unwrap().ids(),
+        Ids::Long(_)
+    ));
     assert_eq!(a.sources, b.sources);
     let run = |t: &Trainer| t.run::<f32>(RunOptions::new(20, 5), |_| {}).unwrap();
     assert_eq!(run(&a).losses, run(&b).losses);

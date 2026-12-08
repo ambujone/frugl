@@ -105,6 +105,8 @@ pub(crate) struct Lowerer<'a> {
     step: Option<[NodeId; 2]>,
     /// Dropouts emitted so far. Each gets the next number as its seed.
     dropouts: u32,
+    /// The input `batch.mask`, once the loss has read it.
+    mask: Option<NodeId>,
 }
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
@@ -129,6 +131,7 @@ impl<'a> Lowerer<'a> {
             step_name: None,
             step: None,
             dropouts: 0,
+            mask: None,
         }
     }
 
@@ -594,6 +597,17 @@ impl<'a> Lowerer<'a> {
             }
             Val::Batch(fields) => match fields.iter().find(|(f, _)| *f == name.name) {
                 Some((_, n)) => Ok(Val::Tensor(*n)),
+                // The mask is an input only if the loss reads it, so the
+                // steps of other programs keep their two inputs.
+                None if name.name == "mask" => {
+                    if let Some(n) = self.mask {
+                        return Ok(Val::Tensor(n));
+                    }
+                    let shape = self.ty(fields[0].1).shape.clone();
+                    let n = self.input("mask", TensorType::new(DType::F32, shape), name.span)?;
+                    self.mask = Some(n);
+                    Ok(Val::Tensor(n))
+                }
                 None => {
                     let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
                     let names = match names.split_last() {
@@ -603,10 +617,12 @@ impl<'a> Lowerer<'a> {
                         _ => names.join(""),
                     };
                     let ty = self.ty(fields[0].1);
+                    let mut f32 = ty.clone();
+                    f32.dtype = DType::F32;
                     err(
                         name.span,
                         format!(
-                            "a batch has no field `{}`, it has {names} (the input tokens and the token after each), both {ty}",
+                            "a batch has no field `{}`, it has {names} (the input tokens and the token after each), both {ty}, and mask ({f32}, 1 where a target counts in the loss)",
                             name.name
                         ),
                     )

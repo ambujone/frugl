@@ -17,6 +17,7 @@
 //! interpreter one step at a time, for callers that cannot block for a
 //! whole run, such as a web page.
 
+mod chat;
 mod checkpoint;
 mod data;
 mod hf;
@@ -28,9 +29,12 @@ pub mod safetensors;
 mod sample;
 mod tokenizer;
 
+pub use chat::{
+    Chats, Conversation, Dialog, End, Message, Reply, Role, Template, parse_chats, read_chats,
+};
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Saved, SavedData};
-pub use data::{Batch, Data, Ids, Rng, Tokens, Vocab, batch, read_data, write_tokens};
+pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use hf::{NewOptions, hf_program};
@@ -39,8 +43,7 @@ pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal,
     default_cache,
 };
-use sample::Feed;
-pub use sample::{SamplePlan, Sampling, Weights, plan_sampling};
+pub use sample::{Feed, Logits, SamplePlan, Sampling, Weights, plan_sampling};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
@@ -69,9 +72,9 @@ pub struct Trainer {
     pub shape: [usize; 2],
     /// The batches of one optimizer step, whose gradients are averaged.
     pub accumulate: usize,
-    /// Name and tokens of each data source, the training source first.
-    /// Empty for token files that were not read.
-    pub sources: Vec<(String, Tokens)>,
+    /// Name and data of each data source, the training source first.
+    /// Empty tokens for files that were not read.
+    pub sources: Vec<(String, Source)>,
     /// Whether every data source was read, so the trainer can train.
     has_data: bool,
     pub eval: Option<Eval>,
@@ -288,7 +291,8 @@ fn store_frozen(g: Graph, frozen: &[String], weights: Weights) -> Graph {
 }
 
 /// The loss after one training step, and the evaluation loss and sample
-/// if the step was evaluated.
+/// if the step was evaluated. Step 0 is the evaluation before training,
+/// which has no loss of its own, so `loss` is NaN.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Log {
     pub step: u64,
@@ -321,6 +325,9 @@ pub struct RunOptions<'a> {
     pub batch: Option<&'a Batch>,
     /// Generate text at every evaluation.
     pub sample: Option<&'a Sampling>,
+    /// Evaluate before the first step too, if the `eval` clause asks for
+    /// evaluations and the run does not resume. The log gives it as step 0.
+    pub eval_first: bool,
 }
 
 impl RunOptions<'_> {
@@ -370,13 +377,16 @@ impl Trainer {
     }
 
     /// Prepares `module` for sampling and export, which need no tokens: a
-    /// token file that does not exist is not read and the trainer cannot
-    /// train. Text files are read, since they give the vocabulary. The
-    /// params stay f32, and the models that sample store them as they ask.
+    /// token file that does not exist and a file of conversations are not
+    /// read and the trainer cannot train. Text files are read, since they
+    /// give the vocabulary. The params stay f32, and the models that sample
+    /// store them as they ask.
     pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
         Trainer::build(module, Weights::F32, |k, file| {
             let path = data_path(dir, data, k, file);
-            let skip = !path.exists() && path.extension().is_some_and(|e| e == "bin");
+            // Sampling needs no conversations either.
+            let ext = path.extension().and_then(|e| e.to_str());
+            let skip = ext == Some("jsonl") || !path.exists() && ext == Some("bin");
             let d = if skip { None } else { Some(read_data(&path)?) };
             Ok((path.display().to_string(), d))
         })
@@ -452,6 +462,13 @@ impl Trainer {
                 _ => None,
             })
             .collect();
+        let chats = data
+            .iter()
+            .filter(|x| matches!(x.2, Some(Data::Chats(_))))
+            .count();
+        if chats > 0 && chats != data.iter().filter(|x| x.2.is_some()).count() {
+            return Err("the data sources mix .jsonl conversations and other files".into());
+        }
         let vocab = match texts.len() {
             0 => None,
             n if n == data.len() => Some(Vocab::new(texts)),
@@ -482,9 +499,14 @@ impl Trainer {
                     (short.into(), "characters")
                 }
                 Some(Data::Tokens(tokens)) => (tokens, "tokens"),
+                // Their tokens come with the tokenizer.
+                Some(Data::Chats(c)) => {
+                    sources.push((name, Source::Chats(Chats::new(label, c))));
+                    continue;
+                }
                 None => {
                     has_data = false;
-                    sources.push((name, Vec::<u16>::new().into()));
+                    sources.push((name, Source::Tokens(Vec::<u16>::new().into())));
                     continue;
                 }
             };
@@ -501,7 +523,7 @@ impl Trainer {
                     tokens.len()
                 ));
             }
-            sources.push((name, tokens));
+            sources.push((name, Source::Tokens(tokens)));
         }
         Ok(Trainer {
             fwd,
@@ -627,13 +649,27 @@ impl Trainer {
             self.check_batch(b, self.accumulate)?;
         }
         let rows = self.shape[0] * self.shape[1];
+        if o.eval_first
+            && done == 0
+            && let Some(e) = &self.eval
+        {
+            let val = engine.eval(&self.eval_batches(e))?;
+            log(&Log {
+                step: 0,
+                loss: f64::NAN,
+                val: Some(val),
+                sample: None,
+            });
+        }
         for k in done + 1..=done + o.steps {
             let mut time = Duration::ZERO;
             let loss = self.step_on(|j| {
+                let part = |v: &[f64]| v[(j - 1) * rows..j * rows].to_vec();
                 let batch = match o.batch {
                     Some(b) => Batch {
-                        idx: b.idx[(j - 1) * rows..j * rows].to_vec(),
-                        tgt: b.tgt[(j - 1) * rows..j * rows].to_vec(),
+                        idx: part(&b.idx),
+                        tgt: part(&b.tgt),
+                        mask: b.mask.as_deref().map(part),
                     },
                     None => self.next_batch(&mut rng),
                 };
@@ -686,7 +722,8 @@ impl Trainer {
     fn check_batch(&self, b: &Batch, batches: usize) -> Result<(), String> {
         let [rows, t] = self.shape;
         let rows = rows * batches;
-        if b.idx.len() != rows * t || b.tgt.len() != rows * t {
+        let mask = b.mask.as_ref().map_or(rows * t, Vec::len);
+        if b.idx.len() != rows * t || b.tgt.len() != rows * t || mask != rows * t {
             return Err(format!(
                 "a batch of {rows}x{t} tokens needs {} tokens and targets, got {} and {}",
                 rows * t,
@@ -697,20 +734,60 @@ impl Trainer {
         Ok(())
     }
 
-    /// Fails unless every data source was read.
+    /// Fails unless every data source was read, and conversations made
+    /// into tokens.
     fn need_data(&self) -> Result<(), String> {
-        match self.has_data {
-            true => Ok(()),
-            false => Err("training needs the data files, which were not read".into()),
+        if !self.has_data {
+            return Err("training needs the data files, which were not read".into());
         }
+        for (_, s) in &self.sources {
+            if let Source::Chats(c) = s
+                && !c.ready()
+            {
+                return Err(format!(
+                    "{} holds conversations, which need the tokenizer.json of an \
+                     instruct model and its chat template to become tokens",
+                    c.file
+                ));
+            }
+        }
+        Ok(())
     }
 
-    /// The next batch of random windows of the training text.
+    /// Whether the data sources hold conversations.
+    pub fn has_chats(&self) -> bool {
+        (self.sources.iter()).any(|s| matches!(s.1, Source::Chats(_)))
+    }
+
+    /// Makes the conversations of the data sources into tokens with the
+    /// trainer's tokenizer and its chat `template`. Each batch row is one
+    /// conversation, cut at `T + 1` tokens.
+    pub fn set_template(&mut self, template: &Template) -> Result<(), String> {
+        let tk =
+            (self.tokenizer.as_ref()).ok_or("conversations need a tokenizer to become tokens")?;
+        let t = self.shape[1];
+        for (_, s) in &mut self.sources {
+            if let Source::Chats(c) = s {
+                c.tokenize(tk, template, t, self.classes)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The next batch of the training source: random windows of its
+    /// tokens or random conversations.
     fn next_batch(&self, rng: &mut Rng) -> Batch {
         let [b, t] = self.shape;
-        let train = &self.sources[0].1;
-        let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
-        batch(train, t, &starts)
+        match &self.sources[0].1 {
+            Source::Tokens(train) => {
+                let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
+                batch(train, t, &starts)
+            }
+            Source::Chats(c) => {
+                let rows: Vec<usize> = (0..b).map(|_| rng.below(c.len())).collect();
+                c.batch(&rows, t)
+            }
+        }
     }
 
     /// The evaluation loss after step `k`, and a sample if `s` is given,
@@ -730,17 +807,23 @@ impl Trainer {
         })
     }
 
-    /// `e.batches` batches of windows spread evenly over the source `e.on`.
+    /// `e.batches` batches of windows or conversations spread evenly over
+    /// the source `e.on`. With as many rows as conversations, each
+    /// conversation is in one batch.
     fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
         let [b, t] = self.shape;
-        let tokens = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
+        let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
         let rows = e.batches as usize * b;
         (0..e.batches as usize)
             .map(|j| {
-                let starts: Vec<usize> = (0..b)
-                    .map(|r| (j * b + r) * (tokens.len() - t - 1) / rows)
-                    .collect();
-                batch(tokens, t, &starts)
+                let spread = |n: usize| (0..b).map(move |r| (j * b + r) * n / rows);
+                match source {
+                    Source::Tokens(tokens) => {
+                        let starts: Vec<usize> = spread(tokens.len() - t - 1).collect();
+                        batch(tokens, t, &starts)
+                    }
+                    Source::Chats(c) => c.batch(&spread(c.len()).collect::<Vec<_>>(), t),
+                }
             })
             .collect()
     }
@@ -769,6 +852,38 @@ impl Trainer {
         Ok(())
     }
 
+    /// A conversation with the model, written as `template` writes it,
+    /// that starts with the `system` message, or else the template's own.
+    /// A reply takes at most `max` tokens, drawn at `temperature` from a
+    /// generator seeded with `seed`.
+    pub fn dialog<'t>(
+        &'t self,
+        template: &'t Template,
+        system: Option<String>,
+        temperature: f64,
+        seed: u64,
+        max: usize,
+    ) -> Result<Dialog<'t>, String> {
+        let tk = (self.tokenizer.as_ref())
+            .ok_or("a chat needs the tokenizer.json of an instruct model")?;
+        let classes = self.classes.min(tk.len());
+        Dialog::new(
+            tk,
+            template,
+            system,
+            self.shape[1],
+            classes,
+            temperature,
+            seed,
+            max,
+        )
+    }
+
+    /// The tokenizer that turns the tokens of token files into text.
+    pub fn tokenizer(&self) -> Option<&Tokenizer> {
+        self.tokenizer.as_ref()
+    }
+
     /// Whether the model's tokens can be turned into text.
     pub fn can_sample(&self) -> bool {
         self.vocab.is_some() || self.tokenizer.is_some()
@@ -783,8 +898,7 @@ impl Trainer {
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
-        set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
-        set(g, &mut fenv, "tgt", shape, &batch.tgt)?;
+        set_batch(g, &mut fenv, shape, batch)?;
         let mut outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
         let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
         Ok((
@@ -796,15 +910,31 @@ impl Trainer {
     /// Generates text in the interpreter with the trained params of `env`,
     /// the environment of the training step or of the forward graph.
     pub fn sample<F: Float>(&self, env: &Env<F>, s: &Sampling) -> Result<String, String> {
+        self.with_env(env, |logits, cache| self.decode(s, cache, logits))
+    }
+
+    /// Calls `f` with the logits that the interpreter gives with the params
+    /// of `env`, as [`Trainer::sample`] takes them, and whether it keeps a
+    /// KV cache.
+    pub fn with_env<F: Float, R>(
+        &self,
+        env: &Env<F>,
+        f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+    ) -> Result<R, String> {
         match &self.kv {
-            Ok(kv) => self.sample_kv(kv, env, s),
-            Err(_) => self.sample_full(env, s),
+            Ok(kv) => self.with_kv(kv, env, f),
+            Err(_) => self.with_full(env, f),
         }
     }
 
-    /// Generates text with the KV-cache graphs. Both graphs have the same
-    /// params and states, so they share one environment.
-    fn sample_kv<F: Float>(&self, kv: &Kv, env: &Env<F>, s: &Sampling) -> Result<String, String> {
+    /// As [`Trainer::with_env`], with the KV-cache graphs. Both graphs have
+    /// the same params and states, so they share one environment.
+    fn with_kv<F: Float, R>(
+        &self,
+        kv: &Kv,
+        env: &Env<F>,
+        f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+    ) -> Result<R, String> {
         let mut kenv = self.forward_env(env);
         kenv.inputs = vec![None; kv.step.inputs.len()];
         let zero = F::from_f64(0.0);
@@ -815,7 +945,7 @@ impl Trainer {
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
             .collect();
         let t = self.shape[1];
-        self.decode(s, true, |feed| {
+        let mut logits = |feed: Feed| {
             let (g, idx, pos) = match feed {
                 Feed::Window(ctx) => {
                     let mut idx = vec![0.0; t];
@@ -830,11 +960,17 @@ impl Trainer {
             set(g, &mut kenv, "pos", vec![1], &[pos as f64])?;
             let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
             Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
-        })
+        };
+        f(&mut logits, true)
     }
 
-    /// Generates text by running the whole forward graph for every token.
-    fn sample_full<F: Float>(&self, env: &Env<F>, s: &Sampling) -> Result<String, String> {
+    /// As [`Trainer::with_env`], running the whole forward graph for every
+    /// token.
+    fn with_full<F: Float, R>(
+        &self,
+        env: &Env<F>,
+        f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+    ) -> Result<R, String> {
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
@@ -842,23 +978,24 @@ impl Trainer {
         let mut batch = Batch {
             idx: vec![0.0; shape[0] * shape[1]],
             tgt: vec![0.0; shape[0] * shape[1]],
+            mask: None,
         };
-        self.decode(s, false, |feed| {
+        let mut logits = |feed: Feed| {
             let Feed::Window(ctx) = feed else {
                 unreachable!("the forward graph keeps no cache")
             };
             for (d, &k) in batch.idx.iter_mut().zip(ctx) {
                 *d = k as f64;
             }
-            set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
-            set(g, &mut fenv, "tgt", shape.clone(), &batch.tgt)?;
+            set_batch(g, &mut fenv, shape.clone(), &batch)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             let width = *outs[out].shape.last().unwrap();
             Ok(outs[out].data[(ctx.len() - 1) * width..][..width]
                 .iter()
                 .map(|v| v.to_f64())
                 .collect())
-        })
+        };
+        f(&mut logits, false)
     }
 }
 
@@ -955,8 +1092,7 @@ impl<F: Float> Engine for Interp<'_, F> {
             let seed = Trainer::batch_seed(self.seed, j);
             set_scalar(g, env, dropout::SEED, seed.into())?;
         }
-        set(g, env, "idx", shape.clone(), &batch.idx)?;
-        set(g, env, "tgt", shape, &batch.tgt)?;
+        set_batch(g, env, shape, batch)?;
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
         Ok(outs[self.t.loss].data[0].to_f64())
     }
@@ -967,8 +1103,7 @@ impl<F: Float> Engine for Interp<'_, F> {
         let mut fenv = self.t.forward_env(self.env);
         let mut sum = 0.0;
         for batch in batches {
-            set(g, &mut fenv, "idx", shape.clone(), &batch.idx)?;
-            set(g, &mut fenv, "tgt", shape.clone(), &batch.tgt)?;
+            set_batch(g, &mut fenv, shape.clone(), batch)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             sum += outs[0].data[0].to_f64();
         }
@@ -989,6 +1124,24 @@ fn set_scalar<F: Float>(g: &Graph, env: &mut Env<F>, name: &str, v: f64) -> Resu
     }
     Ok(())
 }
+
+/// Binds the inputs of `batch`: its tokens, its targets and, if the
+/// graph reads it, its mask.
+fn set_batch<F: Float>(
+    g: &Graph,
+    env: &mut Env<F>,
+    shape: Vec<usize>,
+    batch: &Batch,
+) -> Result<(), String> {
+    set(g, env, "idx", shape.clone(), &batch.idx)?;
+    if g.inputs.iter().any(|i| i.name == MASK) {
+        set(g, env, MASK, shape.clone(), &batch.mask())?;
+    }
+    set(g, env, "tgt", shape, &batch.tgt)
+}
+
+/// The name of the input that `batch.mask` reads.
+const MASK: &str = "mask";
 
 fn set<F: Float>(
     g: &Graph,

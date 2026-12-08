@@ -23,7 +23,7 @@
 use crate::checkpoint::{SavedData, Source, Start, write_parts};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Weights, plan_models};
-use crate::{Batch, Engine, Feed, Kv, LOGITS, Run, RunOptions, Sampling, Saved, Trainer};
+use crate::{Batch, Engine, Feed, Kv, LOGITS, Logits, Run, RunOptions, Sampling, Saved, Trainer};
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
@@ -206,9 +206,10 @@ const STEP: &str = "frugl_train_step";
 const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
-/// The inputs of the forward model and of the models of [`Kv`].
-const BATCH: [&str; 2] = ["idx", "tgt"];
-const TOKENS: [&str; 2] = ["idx", "pos"];
+/// The inputs of the forward model and of the models of [`Kv`]. A forward
+/// model reads the mask only if its loss does.
+const BATCH: &[&str] = &["idx", "tgt", crate::MASK];
+const TOKENS: &[&str] = &["idx", "pos"];
 
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
@@ -358,11 +359,27 @@ impl Trainer {
         params: Vec<Saved>,
         s: &Sampling,
     ) -> Result<String, String> {
+        self.with_sampler(sampler, params, s.seed, |logits, cache| {
+            self.decode(s, cache, logits)
+        })
+    }
+
+    /// Calls `f` with the logits that the models of `sampler` give with
+    /// `params`, as [`Trainer::sample_from`] loads them, and whether the
+    /// models keep a KV cache. Params that `params` does not hold start
+    /// from their init, drawn with `seed`.
+    pub fn with_sampler<R>(
+        &self,
+        sampler: &Sampler,
+        params: Vec<Saved>,
+        seed: u64,
+        f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+    ) -> Result<R, String> {
         let arena = Rc::new(Arena::new(sampler.arena_bytes)?);
         let (name, inputs) = sampler_names(&sampler.models)[0];
         let p = &sampler.models[0];
         let mut m = Model::new(&sampler.lib, sampler.device, name, p, &arena, None, inputs)?;
-        let mut start = Start::from(params, s.seed, self.stored.len());
+        let mut start = Start::from(params, seed, self.stored.len());
         // The params come first, in the order of the sampler's params.
         for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
             let Persistent::Param(k) = x else { break };
@@ -371,13 +388,13 @@ impl Trainer {
         }
         self.finish_start(&start)?;
         drop(m);
-        generate(
+        with_models(
             &sampler.lib,
             sampler.device,
             &sampler.models,
             self,
-            s,
             &arena,
+            f,
         )
     }
 
@@ -471,7 +488,8 @@ impl Trainer {
         fwd.write_params(&c.fwd, env)?;
         let out = fwd.logits()?;
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
-        let loss = fwd.run(&int(&batch.idx), &int(&batch.tgt))?;
+        let mask: Vec<f32> = batch.mask().iter().map(|&m| m as f32).collect();
+        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask)?;
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
@@ -496,6 +514,7 @@ impl Trainer {
             arena,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
+            mask: vec![1.0; self.shape[0] * self.shape[1]],
             seed,
         })
     }
@@ -509,29 +528,32 @@ impl Compiled {
             Some(kv) => kv.as_slice(),
             None => std::slice::from_ref(&self.fwd),
         };
-        generate(&self.lib, self.device, models, t, s, arena)
+        with_models(&self.lib, self.device, models, t, arena, |logits, cache| {
+            t.decode(s, cache, logits)
+        })
     }
 }
 
-/// Generates text with `models` of `lib`, the prefill and next-token
-/// models of [`Kv`] or the forward model alone, named as
-/// [`sampler_names`] names them. They run in `arena`, which holds the
-/// params.
-fn generate(
+/// Calls `f` with the logits that `models` of `lib` give, the prefill and
+/// next-token models of [`Kv`] or the forward model alone, named as
+/// [`sampler_names`] names them, and whether they keep a KV cache. They
+/// run in `arena`, which holds the params.
+fn with_models<R>(
     lib: &Library,
     device: Device,
     models: &[KernelProgram],
     t: &Trainer,
-    s: &Sampling,
     arena: &Rc<Arena>,
-) -> Result<String, String> {
+    f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+) -> Result<R, String> {
     let names = sampler_names(models);
     let model = |k: usize| {
         let (name, inputs) = names[k];
         Model::new(lib, device, name, &models[k], arena, None, inputs)
     };
     if models.len() == 1 {
-        return model(0)?.decode(t, s);
+        let mut m = model(0)?;
+        return m.forward_logits(t, f);
     }
     let (mut a, mut b) = (model(0)?, model(1)?);
     // The cache starts as zeros, as in a new arena. The first token may
@@ -545,24 +567,25 @@ fn generate(
     }
     let outs = [a.logits()?, b.logits()?];
     let mut idx = vec![0; t.shape[1]];
-    t.decode(s, true, |feed| {
+    let mut logits = |feed: Feed| {
         let m = match feed {
             Feed::Window(ctx) => {
                 idx.fill(0);
                 for (d, &k) in idx.iter_mut().zip(ctx) {
                     *d = k as i32;
                 }
-                a.run(&idx, &[ctx.len() as i32 - 1])?;
+                a.run_tokens(&idx, &[ctx.len() as i32 - 1])?;
                 0
             }
             Feed::Next(k, pos) => {
-                b.run(&[k as i32], &[pos as i32])?;
+                b.run_tokens(&[k as i32], &[pos as i32])?;
                 1
             }
         };
         let out = [&a, &b][m].output_data(outs[m]);
         Ok(out.iter().map(|&v| v as f64).collect())
-    })
+    };
+    f(&mut logits, true)
 }
 
 /// Checks that this machine can run the kernels of `device`.
@@ -592,7 +615,7 @@ fn same_cache(
 }
 
 /// The names and inputs of the models of a [`Sampler`].
-fn sampler_names(models: &[KernelProgram]) -> &'static [(&'static str, [&'static str; 2])] {
+fn sampler_names(models: &[KernelProgram]) -> &'static [(&'static str, &'static [&'static str])] {
     match models.len() {
         2 => &[(PREFILL, TOKENS), (NEXT, TOKENS)],
         _ => &[(FWD, BATCH)],
@@ -882,6 +905,7 @@ struct Native<'a> {
     arena: Rc<Arena>,
     idx: Vec<i32>,
     tgt: Vec<i32>,
+    mask: Vec<f32>,
     /// The seed of the run.
     seed: u64,
 }
@@ -893,6 +917,10 @@ impl Native<'_> {
         }
         for (d, s) in self.tgt.iter_mut().zip(&batch.tgt) {
             *d = *s as i32;
+        }
+        match &batch.mask {
+            Some(m) => (self.mask.iter_mut().zip(m)).for_each(|(d, s)| *d = *s as f32),
+            None => self.mask.fill(1.0),
         }
     }
 }
@@ -910,14 +938,14 @@ impl Engine for Native<'_> {
             set(MICRO, j as f32);
             set(dropout::SEED, Trainer::batch_seed(self.seed, j));
         }
-        self.step.run(&self.idx, &self.tgt)
+        self.step.run_batch(&self.idx, &self.tgt, &self.mask)
     }
 
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
         let mut sum = 0.0;
         for batch in batches {
             self.load(batch);
-            sum += self.fwd.run(&self.idx, &self.tgt)?;
+            sum += self.fwd.run_batch(&self.idx, &self.tgt, &self.mask)?;
         }
         Ok(sum / batches.len() as f64)
     }
@@ -1008,8 +1036,9 @@ struct Model<'a> {
     persistent: Vec<usize>,
     /// Names, dtypes and sizes of the outputs.
     outputs: Vec<(String, DType, usize)>,
-    /// Positions of the two inputs among the inputs.
-    inputs: [usize; 2],
+    /// The position among the program's inputs of each input that
+    /// [`Model::run`] takes, or `None` if the program does not read it.
+    inputs: Vec<Option<usize>>,
     scalar_names: Vec<String>,
     scalars: Vec<f32>,
     _lib: PhantomData<&'a Library>,
@@ -1020,7 +1049,8 @@ impl<'a> Model<'a> {
     /// initialized from `seed`. With `None` they are left as they are, for
     /// a caller that writes them all before the first step, or for a model
     /// that shares them with another one. [`Model::run`] takes the inputs
-    /// named `inputs`, in that order.
+    /// named `inputs`, in that order. Every input of the program must be
+    /// one of them.
     fn new(
         lib: &'a Library,
         device: Device,
@@ -1028,17 +1058,13 @@ impl<'a> Model<'a> {
         p: &KernelProgram,
         arena: &Rc<Arena>,
         seed: Option<u64>,
-        inputs: [&str; 2],
+        inputs: &[&str],
     ) -> Result<Model<'a>, String> {
-        let input = |n: &str| {
-            p.inputs
-                .iter()
-                .position(|&b| p.buffer(b).name == n)
-                .ok_or_else(|| format!("internal error: the C step has no input `{n}`"))
-        };
-        if p.inputs.len() != 2 {
+        if let Some(&b) = (p.inputs.iter()).find(|&&b| !inputs.contains(&p.buffer(b).name.as_str()))
+        {
             return Err(format!(
-                "internal error: the C step must have the inputs {inputs:?}"
+                "internal error: the C step has an input `{}`, not one of {inputs:?}",
+                p.buffer(b).name
             ));
         }
         unsafe {
@@ -1078,7 +1104,9 @@ impl<'a> Model<'a> {
                         (n.clone(), buf.dtype, buf.bytes() as usize)
                     })
                     .collect(),
-                inputs: [input(inputs[0])?, input(inputs[1])?],
+                inputs: (inputs.iter())
+                    .map(|&n| p.inputs.iter().position(|&b| p.buffer(b).name == n))
+                    .collect(),
                 scalar_names: p
                     .scalars
                     .iter()
@@ -1203,27 +1231,34 @@ impl<'a> Model<'a> {
             .ok_or_else(|| format!("internal error: the C model has no f32 `{LOGITS}`"))
     }
 
-    /// Generates text with this forward model of `t` and its params,
-    /// running the whole model for every token.
-    fn decode(&mut self, t: &Trainer, s: &Sampling) -> Result<String, String> {
+    /// Calls `f` with the logits that this forward model of `t` gives with
+    /// its params. It keeps no cache, so it runs the whole model for every
+    /// token.
+    fn forward_logits<R>(
+        &mut self,
+        t: &Trainer,
+        f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
+    ) -> Result<R, String> {
         let out = self.logits()?;
         let [rows, cols] = t.shape;
         let (mut idx, tgt) = (vec![0; rows * cols], vec![0; rows * cols]);
-        t.decode(s, false, |feed| {
+        let mask = vec![1.0; rows * cols];
+        let mut logits = |feed: Feed| {
             let Feed::Window(ctx) = feed else {
                 unreachable!("the forward model keeps no cache")
             };
             for (d, &k) in idx.iter_mut().zip(ctx) {
                 *d = k as i32;
             }
-            self.run(&idx, &tgt)?;
+            self.run_batch(&idx, &tgt, &mask)?;
             let logits = self.output_data(out);
             let width = logits.len() / (rows * cols);
             Ok(logits[(ctx.len() - 1) * width..][..width]
                 .iter()
                 .map(|&v| v as f64)
                 .collect())
-        })
+        };
+        f(&mut logits, false)
     }
 
     /// The values of output `i` after the last step.
@@ -1235,11 +1270,30 @@ impl<'a> Model<'a> {
         }
     }
 
-    /// Runs one step on the two inputs and returns its loss.
-    fn run(&mut self, a: &[i32], b: &[i32]) -> Result<f64, String> {
-        let mut inputs = [std::ptr::null::<c_void>(); 2];
-        inputs[self.inputs[0]] = a.as_ptr().cast();
-        inputs[self.inputs[1]] = b.as_ptr().cast();
+    /// Runs a model with the inputs of [`BATCH`] on a batch and returns
+    /// its loss.
+    fn run_batch(&mut self, idx: &[i32], tgt: &[i32], mask: &[f32]) -> Result<f64, String> {
+        self.run(&[
+            idx.as_ptr().cast(),
+            tgt.as_ptr().cast(),
+            mask.as_ptr().cast(),
+        ])
+    }
+
+    /// Runs a model with the inputs of [`TOKENS`].
+    fn run_tokens(&mut self, idx: &[i32], pos: &[i32]) -> Result<f64, String> {
+        self.run(&[idx.as_ptr().cast(), pos.as_ptr().cast()])
+    }
+
+    /// Runs one step on `data`, the inputs named as [`Model::new`] was
+    /// given them, and returns its loss.
+    fn run(&mut self, data: &[*const c_void]) -> Result<f64, String> {
+        let mut inputs = vec![std::ptr::null::<c_void>(); self.inputs.len()];
+        for (at, &d) in self.inputs.iter().zip(data) {
+            if let Some(at) = at {
+                inputs[*at] = d;
+            }
+        }
         unsafe {
             let m = self.arena.ptr.cast();
             let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());

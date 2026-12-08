@@ -117,7 +117,11 @@ impl State {
         let grads_at = file.stream_position().unwrap();
         State {
             path,
-            batch: Batch { idx, tgt },
+            batch: Batch {
+                idx,
+                tgt,
+                mask: None,
+            },
             logits,
             loss,
             grads_at,

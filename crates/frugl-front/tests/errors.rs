@@ -677,7 +677,7 @@ fn train_blocks() {
     fails(
         &train("batch.tgt", "batch.y"),
         "y))",
-        "a batch has no field `y`, it has idx and tgt (the input tokens and the token after each), both i32[2,3]",
+        "a batch has no field `y`, it has idx and tgt (the input tokens and the token after each), both i32[2,3], and mask (f32[2,3], 1 where a target counts in the loss)",
     );
     fails(
         &train("model.w[", "model.u["),

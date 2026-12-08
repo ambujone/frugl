@@ -1,5 +1,6 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
+use crate::chat::{Chats, Conversation, read_chats};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -50,6 +51,29 @@ pub enum Data {
     Text(String),
     /// Token ids, used as they are.
     Tokens(Tokens),
+    /// Conversations, which a tokenizer and its chat template turn into
+    /// tokens.
+    Chats(Vec<Conversation>),
+}
+
+/// The data of a source that a trainer draws batches from.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Source {
+    /// The tokens of text or of a token file. A batch row is a window of
+    /// them at a random position.
+    Tokens(Tokens),
+    /// Conversations. A batch row is one conversation.
+    Chats(Chats),
+}
+
+impl Source {
+    /// The tokens of a source of text or token files.
+    pub fn tokens(&self) -> Option<&Tokens> {
+        match self {
+            Source::Tokens(t) => Some(t),
+            Source::Chats(_) => None,
+        }
+    }
 }
 
 /// Token ids, in memory or mapped from a token file. Mapping a large
@@ -168,14 +192,15 @@ impl std::fmt::Debug for Tokens {
     }
 }
 
-/// Reads a data file named in a `train` block: a `.txt` file as text, or a
-/// `.bin` file of tokens as llm.c writes them.
+/// Reads a data file named in a `train` block: a `.txt` file as text, a
+/// `.bin` file of tokens as llm.c writes them or a `.jsonl` file of
+/// conversations.
 pub fn read_data(path: &Path) -> Result<Data, String> {
     let err = |e: String| format!("{}: {e}", path.display());
     let ext = path.extension().and_then(|e| e.to_str());
-    if !matches!(ext, Some("txt" | "bin")) {
+    if !matches!(ext, Some("txt" | "bin" | "jsonl")) {
         return Err(err(
-            "unknown data file, use .txt for text or .bin for llm.c tokens".into(),
+            "unknown data file, use .txt for text, .bin for llm.c tokens or .jsonl for conversations".into(),
         ));
     }
     if !path.exists() {
@@ -185,6 +210,7 @@ pub fn read_data(path: &Path) -> Result<Data, String> {
         Some("txt") => std::fs::read_to_string(path)
             .map(Data::Text)
             .map_err(|e| err(crate::io_message(&e))),
+        Some("jsonl") => read_chats(path).map(Data::Chats),
         _ => read_tokens(path).map(Data::Tokens).map_err(err),
     }
 }
@@ -413,6 +439,19 @@ mod map {
 pub struct Batch {
     pub idx: Vec<f64>,
     pub tgt: Vec<f64>,
+    /// What `batch.mask` reads: 1 for each target that counts in the
+    /// loss and 0 for the others. `None` counts every target.
+    pub mask: Option<Vec<f64>>,
+}
+
+impl Batch {
+    /// The mask of the batch, with every target counted if it has none.
+    pub fn mask(&self) -> std::borrow::Cow<'_, [f64]> {
+        match &self.mask {
+            Some(m) => m.into(),
+            None => vec![1.0; self.tgt.len()].into(),
+        }
+    }
 }
 
 /// The batch whose row `r` is the window of `t` tokens at `starts[r]`.
@@ -436,6 +475,7 @@ pub fn batch(tokens: &Tokens, t: usize, starts: &[usize]) -> Batch {
     Batch {
         idx: window(0),
         tgt: window(1),
+        mask: None,
     }
 }
 

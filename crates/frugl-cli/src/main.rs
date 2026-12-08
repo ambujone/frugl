@@ -863,7 +863,23 @@ impl<'a> Common<'a> {
                     tk.decode(&[tk.start])
                 );
             }
+            let template = t
+                .has_chats()
+                .then(|| frugl_train::Template::find(p, &tk))
+                .transpose()
+                .map_err(|e| {
+                    format!("the data holds conversations, which need a chat template: {e}")
+                })?;
             t.set_tokenizer(tk)?;
+            if let Some(template) = template {
+                t.set_template(&template)?;
+            }
+        } else if train && t.has_chats() {
+            return Err(
+                "the data holds conversations: pass --tokenizer with the tokenizer.json of \
+                 an instruct model, whose chat template turns them into tokens"
+                    .into(),
+            );
         }
         Ok(t)
     }
@@ -931,7 +947,9 @@ impl<'a> Common<'a> {
         frugl_train::Sampling {
             prompt: match (self.prompt, &t.vocab) {
                 (Some(p), _) => p.to_string(),
-                (None, Some(v)) => v.decode(&[t.sources[0].1.get(0)]),
+                (None, Some(v)) => (t.sources[0].1.tokens())
+                    .map(|k| v.decode(&[k.get(0)]))
+                    .unwrap_or_default(),
                 (None, None) => String::new(),
             },
             tokens,
@@ -984,7 +1002,12 @@ fn check_files(
     let dir = program_dir(path);
     let mut missing = frugl_train::missing_files(m, dir, data, from);
     if !tokens {
-        missing.retain(|f| f.source.is_none() || f.path.extension().is_none_or(|e| e != "bin"));
+        missing.retain(|f| {
+            f.source.is_none()
+                || f.path
+                    .extension()
+                    .is_none_or(|e| e != "bin" && e != "jsonl")
+        });
     }
     if missing.is_empty() {
         return Ok(());
@@ -1124,7 +1147,12 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     if let Some(d) = fit.describe() {
         println!("{d}");
     }
-    let sample = sample.unwrap_or(if t.can_sample() { 100 } else { 0 });
+    // A model trained on conversations answers messages, not prompts.
+    let sample = sample.unwrap_or(if t.can_sample() && !t.has_chats() {
+        100
+    } else {
+        0
+    });
     let s = o.sampling(&t, sample);
     if sample > 0 || o.prompt.is_some() {
         t.check_sampling(&s)?;
@@ -1151,10 +1179,12 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     } else {
         Engine::F64
     };
+    // A fine-tune shows the held-out loss of the model it starts from.
     let run = frugl_train::RunOptions {
         steps,
         seed: o.seed,
         resume,
+        eval_first: from.is_some(),
         from,
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
@@ -1183,17 +1213,53 @@ fn train_with(
 ) -> Result<(), String> {
     let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
     let [b, bt] = t.shape;
-    let data = t.vocab.as_ref().map_or("token files".into(), |v| {
-        format!("{} characters in the vocabulary", v.len())
-    });
     let batches = match t.accumulate {
         1 => String::new(),
         n => format!(", {n} batches for each step"),
     };
-    println!(
-        "{elems} params, {data}, {} training tokens, batch {b}x{bt}{batches}",
-        t.sources[0].1.len()
-    );
+    let data = match (&t.sources[0].1, &t.vocab) {
+        (frugl_train::Source::Chats(c), _) => {
+            let (n, k) = c.counts();
+            format!("{} conversations, {n} tokens with {k} in replies", c.len())
+        }
+        (frugl_train::Source::Tokens(k), Some(v)) => format!(
+            "{} characters in the vocabulary, {} training tokens",
+            v.len(),
+            k.len()
+        ),
+        (frugl_train::Source::Tokens(k), None) => {
+            format!("token files, {} training tokens", k.len())
+        }
+    };
+    println!("{elems} params, {data}, batch {b}x{bt}{batches}");
+    for (_, s) in &t.sources {
+        let frugl_train::Source::Chats(c) = s else {
+            continue;
+        };
+        let lines = |l: &[usize]| {
+            let shown: Vec<String> = l.iter().take(5).map(|n| n.to_string()).collect();
+            let more = if l.len() > 5 { ", ..." } else { "" };
+            format!("{}{more}", shown.join(", "))
+        };
+        if !c.cut.is_empty() {
+            println!(
+                "{}: {} conversations are longer than T + 1 = {} tokens and are cut there (lines {})",
+                c.file,
+                c.cut.len(),
+                bt + 1,
+                lines(&c.cut)
+            );
+        }
+        if !c.dropped.is_empty() {
+            println!(
+                "{}: {} conversations have no reply in their first {} tokens and are left out (lines {})",
+                c.file,
+                c.dropped.len(),
+                bt + 1,
+                lines(&c.dropped)
+            );
+        }
+    }
     let step_tokens = t.accumulate * b * bt;
     let done = o.done();
     if done > 0 {
@@ -1248,7 +1314,9 @@ fn train_with(
     let wall = Instant::now();
     let log = |l: &frugl_train::Log| {
         let k = l.step - done;
-        if k == 1 || k.is_multiple_of(every) || l.step == last || l.val.is_some() {
+        if l.step == 0 {
+            println!("{:4}          val {:.4}", 0, l.val.unwrap());
+        } else if k == 1 || k.is_multiple_of(every) || l.step == last || l.val.is_some() {
             match l.val {
                 Some(v) => println!("{:4}  {:.4}  val {v:.4}", l.step, l.loss),
                 None => println!("{:4}  {:.4}", l.step, l.loss),

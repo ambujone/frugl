@@ -576,9 +576,14 @@ safetensors file, the params may [name their tensors](#models).
 paths are relative to the program. A `.txt` file is read as one token for
 each character and the vocabulary is the sorted set of characters in all
 the text sources. A `.bin` file is a file of tokens in llm.c's format,
-which `frugl encode` writes from a text. A program cannot mix the two. The
-first source is the one trained on. Every source must use the same `B` and
-`T`.
+which `frugl encode` writes from a text. A `.jsonl` file holds
+conversations, one on each line as `{"messages": [{"role": "user",
+"content": "..."}, ...]}`, with the roles `system`, `user` and
+`assistant`. Every conversation needs at least one assistant message.
+`frugl train --tokenizer` writes them as tokens with the chat template of
+the instruct model's tokenizer. A program cannot mix these kinds of
+files. The first source is the one trained on. Every source must use the
+same `B` and `T`.
 
 **`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
 scope in it:
@@ -589,6 +594,11 @@ scope in it:
   same window moved one token ahead, so `batch.tgt[b, i]` is the token
   that follows `batch.idx[b, i]`. A training step draws `B` windows at
   random positions.
+- `batch.mask` is `f32[B, T]`, 1 where a target counts in the loss and 0
+  where it does not. Token files count every target. With conversations,
+  each row is one conversation and only the replies count, so this loss is
+  the mean over the targets that count:
+  `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)`.
 
 The loss must call `cross_entropy`. The trainer takes the vocabulary size
 from its `classes` and every token in the data must be below it.
@@ -736,7 +746,9 @@ So write the model as the examples do:
 Data and training:
 
 - Next-token data only. `tokens` is the only data source and a batch has
-  only `idx` and `tgt`. There are no labels, masks or other inputs.
+  only `idx`, `tgt` and `mask`. There are no labels or other inputs.
+- Conversations are not packed. Each takes one row of `T` tokens, cut at
+  the end and padded.
 - One model, one loss and one `train` block for each program.
 - `dropout` is the only random op in the graph. Other randomness is
   limited to initializers and to the choice of training windows.

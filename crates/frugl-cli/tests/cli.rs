@@ -699,7 +699,11 @@ fn build_of_a_program_emits_its_training_step() {
             .collect()
     };
 
-    let fed = frugl_train::batch(&t.sources[0].1, bt, &[0, 7, 50, 99, 130, 400, 777, 1000]);
+    let fed = frugl_train::batch(
+        t.sources[0].1.tokens().unwrap(),
+        bt,
+        &[0, 7, 50, 99, 130, 400, 777, 1000],
+    );
     let mut feed = Vec::new();
     for k in 1..=steps {
         for v in fed.idx.iter().chain(&fed.tgt) {
@@ -717,6 +721,7 @@ fn build_of_a_program_emits_its_training_step() {
     let zeros = frugl_train::Batch {
         idx: vec![0.0; b * bt],
         tgt: vec![0.0; b * bt],
+        mask: None,
     };
     let losses = got(&[]);
     assert_eq!(losses, want(&zeros));

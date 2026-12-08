@@ -284,7 +284,7 @@ impl Web {
         format!(
             r#"{{"params":{params},"vocab":{},"batch":[{b},{bt}],"tokens":{},"steps":{},"eval_every":{}}}"#,
             t.vocab.as_ref().map_or(0, |v| v.len()),
-            t.sources[0].1.len(),
+            t.sources[0].1.tokens().map_or(0, |k| k.len()),
             opt(self.steps),
             opt(t.eval.as_ref().map(|e| e.every)),
         )
