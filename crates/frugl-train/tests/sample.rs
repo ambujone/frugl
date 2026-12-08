@@ -12,7 +12,7 @@ use frugl_train::{
     Batch, COptions, Device, RunOptions, Sampling, Saved, SavedData, Trainer, Weights,
     plan_sampling,
 };
-use tools::have_cc;
+use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
@@ -485,6 +485,42 @@ fn compiled_samples_match_the_forward_model() {
         for s in [sampling(tokens, 0.0, 0), sampling(tokens, 0.8, 5)] {
             let text = t.sample_c(&c, &env, &s).unwrap();
             assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap());
+        }
+    }
+}
+
+/// With a prompt of many tokens, the compiled models with a KV cache, whose
+/// attention reads only the positions filled so far, generate the same text
+/// as the compiled forward model, which reads every position, in C and on
+/// the GPU.
+#[test]
+fn long_prompts_sample_as_the_forward_model() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let mut devices = vec![Device::Cpu];
+    if have_metal() {
+        devices.push(Device::Metal);
+    }
+    for device in devices {
+        for model in [shakespeare as fn() -> Trainer, qwen2] {
+            let (t, full) = (model(), without_kv(model()));
+            let c = t.build_native(&opts, device, || {}).unwrap();
+            let cfull = full.build_native(&opts, device, || {}).unwrap();
+            let env = Env::<f32>::new(&t.step, 1);
+            for (temperature, seed) in [(0.0, 0), (0.8, 5)] {
+                let s = Sampling {
+                    prompt: "mary had a little lamb its fleece was".into(),
+                    ..sampling(60, temperature, seed)
+                };
+                let text = t.sample_c(&c, &env, &s).unwrap();
+                assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap(), "{device:?}");
+            }
         }
     }
 }

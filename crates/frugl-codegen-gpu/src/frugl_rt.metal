@@ -45,6 +45,12 @@ static inline int32_t frugl_f2i(float x)
     return (int32_t)x;
 }
 
+/* As in frugl_rt.h. */
+static inline int frugl_limit(int32_t x, int n)
+{
+    return x < 0 ? 0 : x >= n ? n : x + 1;
+}
+
 /* As in frugl_rt.h: Philox2x32 with 10 rounds. */
 static inline int32_t frugl_random(uint seed, int32_t run, int32_t step, uint index)
 {

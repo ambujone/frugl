@@ -248,6 +248,9 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
             for (m, rows, cols) in [(&g.a, ar, ac), (&g.b, br, bc), (&g.c, g.m, g.n)] {
                 v.push((m.buf, matrix_span(m, rows, cols, g.batch)));
             }
+            for l in g.limits() {
+                v.push((l.buf, (l.offset as isize, l.offset as isize + 1)));
+            }
         }
     }
     v
@@ -297,6 +300,12 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
                         m.offset += copy.shift as usize;
                     }
                 }
+                for l in g.n_limit.iter_mut().chain(&mut g.k_limit) {
+                    if l.buf == copy.src {
+                        l.buf = copy.dst;
+                        l.offset += copy.shift as usize;
+                    }
+                }
             }
         }
     }
@@ -340,6 +349,9 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
             KernelBody::Gemm(g) => {
                 for m in [&mut g.a, &mut g.b, &mut g.c] {
                     map(&mut m.buf);
+                }
+                for l in g.n_limit.iter_mut().chain(&mut g.k_limit) {
+                    map(&mut l.buf);
                 }
             }
         }

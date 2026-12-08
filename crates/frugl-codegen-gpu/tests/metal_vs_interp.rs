@@ -593,6 +593,64 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     );
 }
 
+/// Attention over a KV cache, as the model that generates the next token
+/// runs it, with the GEMV and with the reference GEMM: the GEMMs stop at the
+/// filled positions and give the same bits as without the limits.
+#[test]
+fn kv_cache_attention_stops_at_the_filled_positions() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/kv_attention.fgir");
+    let steps = 8;
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        let n = check_with(
+            Case {
+                name: "kv_attention",
+                src,
+                steps,
+                seed: 9,
+                int_bounds: &[("pos", 8)],
+                scalars: &[],
+            },
+            Target::Gpu,
+            gemm,
+        );
+        assert_eq!(n.gpu, n.all());
+    }
+    if !have_cc() || !have_metal() {
+        return;
+    }
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let mut full = p.clone();
+    for k in &mut full.kernels {
+        if let KernelBody::Gemm(g) = &mut k.body {
+            (g.n_limit, g.k_limit) = (None, None);
+        }
+    }
+    let dir = scratch("kv_limits");
+    std::fs::write(dir.join("feed.bin"), random_feed(&g, steps, 8, &[])).unwrap();
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        let mut dumps = Vec::new();
+        for (tag, p) in [("limited", &p), ("full", &full)] {
+            let n = format!("kv_{tag}_{gemm:?}");
+            let opts = Options {
+                name: n.clone(),
+                emit_main: true,
+                driver_scalars: Vec::new(),
+            };
+            let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+            build(&dir, &n, &emit_with(p, &layout, &opts, gemm).unwrap().files);
+            dumps.push(dump(&dir, &n, steps, 1, &[], "dump.bin"));
+        }
+        assert!(
+            dumps[0] == dumps[1],
+            "{gemm:?}: the limits change the results on the GPU"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Max and min on the GPU give the interpreter's bits on NaN, signed zeros
 /// and infinities.
 #[test]
@@ -805,6 +863,8 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
             c: c.clone(),
             alpha: s.alpha,
             beta: s.beta,
+            n_limit: None,
+            k_limit: None,
         }),
         "gemm",
     ));

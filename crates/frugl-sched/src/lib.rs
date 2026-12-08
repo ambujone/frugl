@@ -15,7 +15,7 @@ mod schedule;
 
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    LoopNest, Matrix, Pass, Reduction, Reg, Store,
+    Limit, LoopNest, Matrix, Pass, Reduction, Reg, Store,
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use schedule::{SchedError, Target, compute_dtype, own_buffers, schedule, schedule_for};

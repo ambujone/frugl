@@ -3,7 +3,7 @@
 
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    LoopNest, Matrix, Pass, Reduction, Reg, Store,
+    Limit, LoopNest, Matrix, Pass, Reduction, Reg, Store,
 };
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, ReduceOp,
@@ -294,6 +294,8 @@ struct Sched<'g> {
     vals: Vec<Val>,
     /// Whether each node is fused into its only consumer.
     fuse: Vec<bool>,
+    /// What [`filled`] finds for each node.
+    filled: Vec<Option<NodeId>>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
     uses: Vec<usize>,
     /// The number of buffers before each node was scheduled, so node `i`
@@ -322,6 +324,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
         fuse: fusable(g),
+        filled: filled(g),
         uses: g.use_counts(),
         made: Vec::with_capacity(g.nodes.len() + 1),
         param_buf: Vec::new(),
@@ -396,6 +399,126 @@ fn fusable(g: &Graph) -> Vec<bool> {
         }
     }
     fuse
+}
+
+/// The node `p`, an i32 of one element, and the masked value if node `n`
+/// is `where(iota <= broadcast(p), x, fill)` over the last axis: the mask
+/// of attention over a KV cache filled up to position `p`, which keeps
+/// only the first `p + 1` elements of `x` along that axis. Also gives
+/// `fill`.
+fn cache_mask(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, NodeId)> {
+    let node = g.node(n);
+    let (Op::Where, &[c, x, fill]) = (&node.op, &node.args[..]) else {
+        return None;
+    };
+    let c = g.node(c);
+    let (Op::Binary(BinaryOp::Le), &[i, b]) = (&c.op, &c.args[..]) else {
+        return None;
+    };
+    let last = node.ty.rank().checked_sub(1)?;
+    if g.node(i).op != (Op::Iota { axis: last }) || g.node(b).op != Op::Broadcast {
+        return None;
+    }
+    let p = g.node(b).args[0];
+    let pty = g.ty(p);
+    (pty.dtype == DType::I32 && pty.elems() == 1).then_some((p, x, fill))
+}
+
+/// The node `p` if node `n` is a softmax of a [`cache_mask`] that fills
+/// with -inf, so that its elements past `p` along the last axis are zeros.
+fn masked_softmax(g: &Graph, n: NodeId) -> Option<NodeId> {
+    let node = g.node(n);
+    if node.op != Op::Softmax {
+        return None;
+    }
+    let (p, _, fill) = cache_mask(g, node.args[0])?;
+    (g.node(fill).op == Op::Const(f64::NEG_INFINITY)).then_some(p)
+}
+
+/// For each node, the node `p` of a [`cache_mask`] if only the first
+/// `p + 1` elements of the node along its last axis reach any result:
+/// each of its readers is such a mask that masks it, or an elementwise op
+/// of which the same holds. Elementwise ops read values of their own shape.
+fn filled(g: &Graph) -> Vec<Option<NodeId>> {
+    #[derive(Copy, Clone, PartialEq)]
+    enum Need {
+        Unread,
+        Upto(NodeId),
+        All,
+    }
+    let mut need = vec![Need::Unread; g.nodes.len()];
+    for o in &g.outputs {
+        need[o.node.index()] = Need::All;
+    }
+    for u in &g.updates {
+        need[u.value.index()] = Need::All;
+    }
+    for (i, node) in g.nodes.iter().enumerate().rev() {
+        let mask = cache_mask(g, NodeId(i as u32));
+        let ew = matches!(node.op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
+        for (k, a) in node.args.iter().enumerate() {
+            let n = match mask {
+                Some((p, _, _)) if k == 1 => Need::Upto(p),
+                _ if ew => need[i],
+                _ => Need::All,
+            };
+            let a = &mut need[a.index()];
+            *a = match (*a, n) {
+                (Need::Unread, n) | (n, Need::Unread) => n,
+                (x, y) if x == y => x,
+                _ => Need::All,
+            };
+        }
+    }
+    need.iter()
+        .map(|n| match n {
+            Need::Upto(p) => Some(*p),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The views of `a` and `b` of a matmul as one with the groups folded into
+/// the rows of A, if `b` is broadcast over the batch dims just before its
+/// matrix dims and the rows of `a` follow each other through them with one
+/// stride. Grouped-query attention reads each key/value head for a group of
+/// query heads that way, so B need not be copied for each of them. A gets
+/// the shape `[.., groups * m, k]` and B loses the group dims. Each element
+/// of C is still the product of the same row of A and column of B.
+fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Option<(View, View)> {
+    let (Val::View(a), Val::View(b)) = (a, b) else {
+        return None;
+    };
+    let r = aty.rank();
+    if ta || r < 3 || bty.rank() != r || a.shape[..r - 2] != b.shape[..r - 2] {
+        return None;
+    }
+    let mut j = r - 2;
+    while j > 0 && b.strides[j - 1] == 0 {
+        j -= 1;
+    }
+    let groups: usize = b.shape[j..r - 2].iter().product();
+    if groups == 1 {
+        return None;
+    }
+    let dims: Vec<(usize, isize)> = (j..r - 1)
+        .filter(|&d| a.shape[d] > 1)
+        .map(|d| (a.shape[d], a.strides[d]))
+        .collect();
+    if dims.windows(2).any(|w| w[0].1 != w[1].1 * w[1].0 as isize) {
+        return None;
+    }
+    let rows = View {
+        shape: [&a.shape[..j], &[groups * a.shape[r - 2], a.shape[r - 1]]].concat(),
+        strides: [&a.strides[..j], &[dims.last()?.1, a.strides[r - 1]]].concat(),
+        ..a.clone()
+    };
+    let shared = View {
+        shape: [&b.shape[..j], &b.shape[r - 2..]].concat(),
+        strides: [&b.strides[..j], &b.strides[r - 2..]].concat(),
+        ..b.clone()
+    };
+    Some((rows, shared))
 }
 
 /// The nodes whose value [`schedule_for`] writes, for any target, into a
@@ -696,6 +819,21 @@ impl Sched<'_> {
         out
     }
 
+    /// The limit at the value of node `p`, a stored i32 of one element, if
+    /// node `id`, which is scheduled now, can read it.
+    fn limit(&self, p: NodeId, id: NodeId) -> Option<Limit> {
+        if p >= id {
+            return None;
+        }
+        match &self.vals[p.index()] {
+            Val::View(w) if self.p.buffer(w.buf).dtype == DType::I32 => Some(Limit {
+                buf: w.buf,
+                offset: usize::try_from(w.offset).ok()?,
+            }),
+            _ => None,
+        }
+    }
+
     /// `v` as a view, materializing a constant.
     fn view_of(&mut self, v: &Val, ty: &TensorType, src: &Src, why: &str) -> View {
         match v {
@@ -921,11 +1059,28 @@ impl Sched<'_> {
                 } else {
                     aty_.shape[ra - 1]
                 };
-                let (a, ta) = self.matrix(&arg(0), aty_, *ta, false, &src);
-                let (b, tb) = self.matrix(&arg(1), bty, *tb, true, &src);
+                let k_limit = match *ta {
+                    false => masked_softmax(g, n.args[0]),
+                    true => None,
+                };
+                let (a, b, batch, m) = match grouped(&arg(0), aty_, &arg(1), bty, *ta) {
+                    Some((a, b)) => {
+                        let rows = a.shape[a.shape.len() - 2];
+                        let batch = a.shape[..a.shape.len() - 2].iter().product();
+                        let a = (Val::View(a.clone()), aty_.with_shape(a.shape));
+                        let b = (Val::View(b.clone()), bty.with_shape(b.shape));
+                        (a, b, batch, rows)
+                    }
+                    None => {
+                        let batch = ty.shape[..r - 2].iter().product();
+                        ((arg(0), aty_.clone()), (arg(1), bty.clone()), batch, m)
+                    }
+                };
+                let (a, ta) = self.matrix(&a.0, &a.1, *ta, false, &src);
+                let (b, tb) = self.matrix(&b.0, &b.1, *tb, true, &src);
                 let out = self.temp(name(), ty, &src.origin);
                 let mut gemm = Gemm {
-                    batch: ty.shape[..r - 2].iter().product(),
+                    batch,
                     m,
                     n: nn,
                     k,
@@ -942,6 +1097,8 @@ impl Sched<'_> {
                     },
                     alpha: 1.0,
                     beta: 0.0,
+                    n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
+                    k_limit: k_limit.and_then(|p| self.limit(p, id)),
                 };
                 fold_batch(&mut gemm);
                 self.push(&src, label(), KernelBody::Gemm(gemm));
