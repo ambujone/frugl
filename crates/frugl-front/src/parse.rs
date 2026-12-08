@@ -396,6 +396,13 @@ impl Parser {
                     }
                     ClauseKind::Optimizer { name, args, groups }
                 }
+                "freeze" => {
+                    let mut v = vec![self.pattern()?];
+                    while self.eat(",") {
+                        v.push(self.pattern()?);
+                    }
+                    ClauseKind::Freeze(v)
+                }
                 "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
                 "accumulate" => ClauseKind::Accumulate(self.expr()?),
                 "steps" => ClauseKind::Steps(self.expr()?),
@@ -438,7 +445,7 @@ impl Parser {
                 _ => {
                     self.pos -= 1;
                     return self.error(
-                        "a train clause (`model`, `data`, `loss`, `optimizer`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget` or `allow`)",
+                        "a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget` or `allow`)",
                     );
                 }
             };

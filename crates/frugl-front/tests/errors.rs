@@ -723,6 +723,21 @@ fn train_blocks() {
         "param `w` is already in another group",
     );
     fails(
+        &train("lr = 0.1);", "lr = 0.1);\n  freeze x*;"),
+        "x*",
+        "no param of `M` matches `x*`",
+    );
+    fails(
+        &train("lr = 0.1);", "lr = 0.1) with wd = 0 for w*;\n  freeze w;"),
+        "w;\n}",
+        "param `w` is frozen, so it cannot be in an optimizer group",
+    );
+    fails(
+        &train("lr = 0.1);", "lr = 0.1);\n  freeze w;"),
+        "freeze",
+        "every param of `M` is frozen, so nothing would train",
+    );
+    fails(
         &train("lr = 0.1);", "lr = 0.1) with rate = 0 for w;"),
         "rate",
         "optimizer `SGD` has no parameter `rate`",

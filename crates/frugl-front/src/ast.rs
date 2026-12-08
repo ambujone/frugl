@@ -164,6 +164,9 @@ pub enum ClauseKind {
         args: Vec<Arg>,
         groups: Vec<OptGroup>,
     },
+    /// `freeze wte, *_w;`: params that keep their values, as patterns of
+    /// [`OptGroup::params`].
+    Freeze(Vec<Ident>),
     /// `clip_grad_norm 1.0;`
     ClipGradNorm(Expr),
     /// `accumulate 4;`

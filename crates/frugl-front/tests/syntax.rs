@@ -94,6 +94,13 @@ fn optimizer_groups_round_trip() {
 }
 
 #[test]
+fn freeze_round_trips() {
+    let src = "train t {\n  freeze wte, *_w, ln*;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+    assert!(parse("train t {\n  freeze;\n}\n").is_err());
+}
+
+#[test]
 fn tensor_names_of_params_round_trip() {
     let src = "model M {\n  param w: f32[2, 3] = normal(0.02) from \"layers.{}.w\";\n  param b: f32[3] = zeros;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);

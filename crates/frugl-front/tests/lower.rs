@@ -425,6 +425,21 @@ fn optimizer_groups_pick_params_by_name() {
 }
 
 #[test]
+fn freeze_picks_params_by_name() {
+    let src = TINY.replacen("  steps", "  freeze wte, ln*, *_b;\n  steps", 1);
+    let t = compile(&src).unwrap().train.unwrap();
+    // Declaration order, each param once although `ln1_b` matches twice.
+    assert_eq!(
+        t.frozen,
+        [
+            "wte", "ln1_w", "ln1_b", "qkv_b", "attn_b", "ln2_w", "ln2_b", "fc_b", "proj_b",
+            "lnf_w", "lnf_b"
+        ]
+    );
+    assert!(tiny().train.unwrap().frozen.is_empty());
+}
+
+#[test]
 fn train_settings_are_recorded() {
     let t = tiny().train.unwrap();
     assert_eq!(t.name, "tiny");

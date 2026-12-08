@@ -2,9 +2,9 @@
 
 use crate::emit::Emit;
 use crate::gather::{StepOptions, gather};
-use crate::optim::{differentiate, scalar, state, update_origin};
+use crate::optim::{differentiate, root, scalar, state, update_origin};
 use crate::{AdError, Step};
-use frugl_ir::{DType, Graph, NodeId, Op, Origin, ParamSource, Persistent, TensorType};
+use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
 
 /// Builds one training step like [`build_step`](crate::build_step), with the
 /// update given by `template`, an optimizer's step for a single parameter.
@@ -25,7 +25,8 @@ pub fn build_template_step(fwd: &Graph, loss: &str, template: &Graph) -> Result<
 }
 
 /// As [`build_template_step`], with groups of params that use other
-/// templates and with the gradient that each update reads accumulated over
+/// templates, with the params that `o` freezes left without a gradient and
+/// an update, and with the gradient that each update reads accumulated over
 /// batches and clipped as `o` says.
 ///
 /// Each group lists the params that use its template by their names in
@@ -55,15 +56,11 @@ pub fn build_template_step_with(
         .iter()
         .map(|t| vec![None; t.nodes.len()])
         .collect();
-    let mut step = differentiate(fwd, loss)?;
+    let mut step = differentiate(fwd, loss, &o.frozen)?;
     let (ds, last) = gather(&mut step, o)?;
     for (&(p, _), d) in step.grads.iter().zip(ds) {
         let g = &step.graph;
-        let root = match g.params[p as usize].source {
-            ParamSource::Slice { parent, .. } => parent,
-            ParamSource::Init(_) => p,
-        };
-        let name = &g.params[root as usize].name;
+        let name = &g.params[root(g, p) as usize].name;
         let k = groups
             .iter()
             .position(|(params, _)| params.contains(name))

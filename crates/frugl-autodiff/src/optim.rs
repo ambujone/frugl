@@ -63,7 +63,7 @@ pub struct Step {
 /// Programs that define their own optimizer use
 /// [`build_template_step`](crate::build_template_step) instead.
 pub fn build_step(fwd: &Graph, loss: &str, opt: Optimizer) -> Result<Step, AdError> {
-    let Step { mut graph, grads } = differentiate(fwd, loss)?;
+    let Step { mut graph, grads } = differentiate(fwd, loss, &[])?;
     let mut e = Emit {
         g: &mut graph,
         origin: update_origin("update"),
@@ -135,14 +135,16 @@ pub fn build_step(fwd: &Graph, loss: &str, opt: Optimizer) -> Result<Step, AdErr
 }
 
 /// Param split and the gradient of the scalar output `loss` with respect to
-/// every readable float parameter, without updates.
-pub(crate) fn differentiate(fwd: &Graph, loss: &str) -> Result<Step, AdError> {
+/// every readable float parameter but those named in `frozen`, without
+/// updates. A param made from a slice of a frozen param is frozen too.
+pub(crate) fn differentiate(fwd: &Graph, loss: &str, frozen: &[String]) -> Result<Step, AdError> {
     let mut g = split_params(fwd);
     let loss = g
         .output(loss)
         .ok_or_else(|| AdError::new(None, format!("no output named `{loss}`")))?;
     let params: Vec<u32> = (0..g.params.len() as u32)
         .filter(|&p| g.params[p as usize].ty.dtype.is_float() && !has_children(&g, p))
+        .filter(|&p| !frozen.contains(&g.params[root(&g, p) as usize].name))
         .collect();
     for u in &g.updates {
         if let Persistent::Param(p) = u.target
@@ -163,6 +165,14 @@ pub(crate) fn differentiate(fwd: &Graph, loss: &str) -> Result<Step, AdError> {
         .filter_map(|(&p, d)| Some((p, d?)))
         .collect();
     Ok(Step { graph: g, grads })
+}
+
+/// The root param that param `p` is a slice of, or `p` itself.
+pub(crate) fn root(g: &Graph, p: u32) -> u32 {
+    match g.params[p as usize].source {
+        ParamSource::Slice { parent, .. } => parent,
+        ParamSource::Init(_) => p,
+    }
 }
 
 fn has_children(g: &Graph, p: u32) -> bool {
