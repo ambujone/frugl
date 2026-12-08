@@ -7,21 +7,20 @@ training step in a memory budget you set.
 
 What it does today:
 
-- Under a 3.1 GiB budget, trains GPT-2 124M (batch 16x256) on an M4 CPU
-  with a 3.13 GiB process peak, against 6.90 GiB for eager PyTorch 2.15
-  and 5.32 GiB with checkpointing in every layer. Same losses, 16% more
-  FLOPs.
-  ([details](#the-memory-planner))
-- A step that cannot fit is a compile error that says how far over it is
+- **Trains GPT-2 124M in 3.13 GiB**, against 6.90 GiB for eager PyTorch
+  2.15 and 5.32 GiB with checkpointing in every layer. That is the whole
+  process peak on an M4 CPU at batch 16x256 under a 3.1 GiB budget, with the
+  same losses and 16% more FLOPs. ([details](#the-memory-planner))
+- **A step that cannot fit is a compile error** that says how far over it is
   and what would make it fit. ([example](#the-memory-planner))
-- Loads Llama 3.2 1B from its Hugging Face files, with logits within 1.1e-4
-  of transformers', and runs a full fine-tune in an 8.25 GiB plan on a
-  fanless 16 GB MacBook Air. ([details](#a-llama-family-model-from-hugging-face))
-- On one Tesla T4, a GPT-2 124M step at batch 4x64 in fp32 takes 81 ms with
-  the CUDA backend, against 107 ms for torch.compile (86 ms with fused
-  AdamW) and 77 ms for llm.c. ([details](docs/guide.md#cuda))
-- Plans a full fine-tune of any Llama, Mistral or Qwen2 model on Hugging
-  Face in your browser, by its id, with no weights to download.
+- **Runs a full fine-tune of Llama 3.2 1B on a fanless 16 GB MacBook Air**
+  in an 8.25 GiB plan. It loads the Hugging Face files, with logits within 1.1e-4 of
+  transformers'. ([details](#a-llama-family-model-from-hugging-face))
+- **Runs a GPT-2 124M step in 81 ms on a Tesla T4** with the CUDA backend,
+  against 107 ms for torch.compile (86 ms with fused AdamW) and 77 ms for
+  llm.c, in fp32 at batch 4x64. ([details](docs/guide.md#cuda))
+- **Plans a full fine-tune of any Llama, Mistral or Qwen2 model on Hugging
+  Face in your browser**, by its id, with no weights to download.
 
 **[Try it in your browser](https://ambujone.github.io/frugl/)**: see whether
 a full fine-tune fits your memory, or train a tiny GPT, with nothing to
