@@ -427,8 +427,12 @@ impl Build<'_> {
         let sel = &key.1;
         let pos_axis =
             (0..sel.len()).find(|&k| self.axes[n.index()][k] == Ax::Pos && sel[k] == Sel::All);
+        // A broadcast of a cached value is computed from the cache, so
+        // the cache holds the keys and values of grouped-query attention
+        // once for each key/value head, not once for each query head.
+        let expands = matches!(self.g.node(n).op, Op::Broadcast);
         let v = match (self.mode, pos_axis) {
-            (Mode::Step, Some(k)) => self.cached(n, sel, k)?,
+            (Mode::Step, Some(k)) if !expands => self.cached(n, sel, k)?,
             _ => {
                 let v = self.compute(n, sel)?;
                 if let Some(s) = self.caches.iter().position(|c| *c == key) {

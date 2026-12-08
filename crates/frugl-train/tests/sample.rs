@@ -11,6 +11,7 @@ use tools::have_cc;
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
 const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
+const QWEN2: &str = include_str!("../../../examples/qwen2.5/qwen2.5.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
@@ -58,6 +59,32 @@ fn small_llama(src: &str) -> Trainer {
             ("\"TinyStories_val.bin\"", "\"rhymes_val.txt\""),
         ],
     )
+}
+
+/// The edits that make the Qwen2.5 example small: 2 layers of 16
+/// channels and 4 query heads over 2 key/value heads, with a context of 8.
+const SMALL_QWEN2: [(&str, &str); 6] = [
+    (
+        "const V = 151665; const Vp = 151936;",
+        "const V = 30; const Vp = 32;",
+    ),
+    (
+        "const C = 896;    const L = 24;      const NH = 14;",
+        "const C = 16;    const L = 2;      const NH = 4;",
+    ),
+    ("const H = 4864;", "const H = 24;"),
+    (
+        "const B = 4;      const T = 128;",
+        "const B = 2;      const T = 8;",
+    ),
+    ("\"train.bin\"", "\"rhymes.txt\""),
+    ("\"val.bin\"", "\"rhymes_val.txt\""),
+];
+
+/// The Qwen2.5 example at the size of [`SMALL_QWEN2`], whose attention
+/// has groups of query heads.
+fn qwen2() -> Trainer {
+    trainer(QWEN2, &SMALL_QWEN2)
 }
 
 /// The Llama example with the two halves of RoPE joined by `concat`, as
@@ -150,10 +177,22 @@ fn same_logits<F: Float>(t: &Trainer) {
 
 #[test]
 fn kv_graphs_give_the_forward_logits() {
-    for t in [tiny(), llama(), llama_concat()] {
+    for t in [tiny(), llama(), llama_concat(), qwen2()] {
         same_logits::<f32>(&t);
         same_logits::<f64>(&t);
     }
+}
+
+/// With grouped-query attention, the cache holds the keys and values of
+/// each key/value head once, not once for each query head: 2 x L x NKV x
+/// HS values per token.
+#[test]
+fn grouped_query_cache_holds_each_key_value_head_once() {
+    let t = qwen2();
+    let kv = t.kv.as_ref().unwrap();
+    let cached: usize = kv.step.states.iter().map(|s| s.ty.elems()).sum();
+    let (l, nkv, hs, tokens) = (2, 2, 4, 8);
+    assert_eq!(cached, 2 * l * nkv * hs * tokens);
 }
 
 fn sampling(tokens: usize, temperature: f64, seed: u64) -> Sampling {
@@ -179,7 +218,8 @@ fn interpreter_samples_match_the_forward_graph() {
 }
 
 /// With the portable GEMM, the compiled models generate the same text as
-/// the compiled forward model, for the tiny and the Shakespeare model.
+/// the compiled forward model, for the tiny, the Shakespeare and the small
+/// Qwen2.5 model.
 #[test]
 fn compiled_samples_match_the_forward_model() {
     if !have_cc() {
@@ -193,6 +233,7 @@ fn compiled_samples_match_the_forward_model() {
     for (t, full, tokens) in [
         (tiny(), without_kv(tiny()), 40),
         (shakespeare(), without_kv(shakespeare()), 100),
+        (qwen2(), without_kv(qwen2()), 40),
     ] {
         let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
         let env = Env::<f32>::new(&t.step, 1);
