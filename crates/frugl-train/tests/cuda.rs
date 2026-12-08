@@ -224,7 +224,8 @@ fn resuming_continues_the_run_exactly() {
 
 /// A step with dropout drops the elements the C step drops, evaluates
 /// without dropout, and its forward model gives the C model's loss, logits
-/// and, with the KV cache, text.
+/// and, with the KV cache, text. So do the models that sample on their
+/// own.
 #[test]
 fn dropout_trains_like_c() {
     if !have_cc() {
@@ -264,6 +265,9 @@ fn dropout_trains_like_c() {
     };
     let text = t.sample_c(&g, env, &s).unwrap();
     assert_eq!(text, t.sample_c(&c, env, &s).unwrap());
+    let sampler = t.build_sampler(&portable(), device(), || {}).unwrap();
+    let params = t.checkpoint(env.clone(), 0).unwrap().params;
+    assert_eq!(t.sample_from(&sampler, params, &s).unwrap(), text);
 }
 
 /// Sampling at each evaluation runs the KV models in the step's arena on

@@ -134,9 +134,13 @@ budget 8.00 GiB: fits, 2.18 GiB to spare
 
 The prefill computes attention over all T tokens at once, so its memory
 grows with the square of T. At 4096 tokens the same model plans 9.03 GiB
-and does not fit in 8 GiB. `frugl sample` runs these models in the
-training step's arena and keeps a copy of the weights it loaded, so it
-uses more memory than this plan.
+and does not fit in 8 GiB. `frugl sample` runs these models on their
+own, in the memory of this plan and a 64-byte header. It keeps no
+optimizer state, and the weights move into that memory one tensor at a
+time, so they are held once. For Llama 3.2 1B with a context of 256
+the plan is 4.65 GiB, and sampling on the CPU of the M4 peaks at
+5.68 GiB. Most of the rest is the largest tensor, the 1 GiB embedding,
+which is held twice while it is copied in.
 
 ## The tiny example
 
