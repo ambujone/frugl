@@ -53,6 +53,12 @@ usage:
                                print the loss and a sample
   frugl sample FILE.frugl --load FILE [options]
                                generate text with a trained checkpoint
+  frugl chat DIR [options], frugl chat FILE.frugl --load FILE --tokenizer FILE
+                               talk to an instruct model: a Hugging Face
+                               model's directory, or a program with its
+                               params, such as a fine-tuned checkpoint.
+                               Reads a message a line from stdin and
+                               writes each reply as it is generated
   frugl export FILE.frugl --load FILE -o OUT.safetensors [--hf-gpt2]
                                write a program's params to a safetensors
                                file, named as in the program or as its
@@ -171,6 +177,28 @@ options for sample:
                                rounded to nearest even
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
+options for chat:
+  --load FILE, --tokenizer FILE
+                               the params and the tokenizer.json, as for
+                               sample. A model directory gives its own
+                               model.safetensors and tokenizer.json. The
+                               chat template comes from the
+                               chat_template.jinja or tokenizer_config.json
+                               next to the tokenizer.json
+  --system TEXT                the system message (default: the chat
+                               template's own, if it has one)
+  --tokens N                   the most tokens in a reply (default: 512)
+  --context T                  with a model directory, the tokens of the
+                               conversation the model sees, its T
+                               (default: 1024). A program has its own T
+  --temperature T              0 for greedy, higher for more variety
+                               (default: 0.2)
+  --seed N, --backend c|interp|metal|cuda, --weights bf16|f32,
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for sample
+  In the chat, /reset starts the conversation over and /exit, or the end
+  of stdin, ends it. When the conversation no longer fits in T tokens,
+  its oldest exchanges are left out.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
                                tokenizer.json with a byte-level BPE model,
@@ -201,6 +229,7 @@ commands:
   check    check a .frugl program or a .fgir graph
   train    train a program and print a sample
   sample   generate text with a trained checkpoint
+  chat     talk to an instruct model or a fine-tuned checkpoint
   plan     plan the memory of a training step or of sampling
   build    compile a training step to C
   new      write a program for a Hugging Face model from its config.json
@@ -283,6 +312,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match cmd {
         "encode" => return encode(path, &args[2..]),
         "new" => return new(path, &args[2..]),
+        "chat" => return chat(path, &args[2..]),
         _ => {}
     }
     let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
@@ -546,9 +576,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 15] = [
     "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "export", "encode", "new",
+    "sample", "chat", "export", "encode", "new",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -1436,6 +1466,217 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         t.sample(&t.start_env::<f32>(start)?, &s)?
     };
     println!("{}{text}", s.prompt);
+    Ok(())
+}
+
+/// The temperature of `frugl chat`. Small instruct models write better
+/// replies when they take the likely tokens.
+const CHAT_TEMPERATURE: f64 = 0.2;
+
+/// The context of `frugl chat` with a model directory.
+const CHAT_CONTEXT: usize = 1024;
+
+/// `frugl chat`: a conversation with the model of a Hugging Face directory
+/// or of a program, one message a line of stdin.
+fn chat(path: &str, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.temperature = CHAT_TEMPERATURE;
+    let (mut tokens, mut system, mut context) = (512, None, None);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if o.parse(a, &mut rest)? {
+            continue;
+        }
+        match a.as_str() {
+            "--tokens" => match num("--tokens", rest.next())? {
+                0 => return Err("--tokens must be a positive integer".into()),
+                n => tokens = n as usize,
+            },
+            "--system" => system = Some(rest.next().ok_or("--system needs text")?.clone()),
+            "--context" => match num("--context", rest.next())? {
+                0 => return Err("--context must be a positive integer".into()),
+                n => context = Some(n as usize),
+            },
+            _ => return Err(unknown_option("chat", a)),
+        }
+    }
+    let weights = o.weights.unwrap_or_default();
+    if o.prompt.is_some() || o.data.is_some() {
+        return Err(
+            "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
+        );
+    }
+    let dir = Path::new(path);
+    // A model directory gives the program, the params and the tokenizer.
+    let (program, src, load, tokenizer);
+    if dir.is_dir() {
+        let config = dir.join("config.json");
+        let bytes = std::fs::read(&config).map_err(|e| {
+            format!(
+                "{}: {}. frugl chat takes a Hugging Face model's directory or a .frugl program",
+                config.display(),
+                frugl_train::io_message(&e)
+            )
+        })?;
+        let index = dir.join("model.safetensors.index.json");
+        let sharded = index.exists() && !dir.join("model.safetensors").exists();
+        let new = frugl_train::NewOptions {
+            batch: 1,
+            context: context.unwrap_or(CHAT_CONTEXT),
+            file: "chat.frugl".into(),
+            sharded,
+        };
+        src = frugl_train::hf_program(&bytes, &new)
+            .map_err(|e| format!("{}: {e}", config.display()))?;
+        program = dir.join("chat.frugl").display().to_string();
+        let weights = if sharded {
+            index
+        } else {
+            dir.join("model.safetensors")
+        };
+        load = o.load.map_or(weights, Path::to_path_buf);
+        tokenizer = o
+            .tokenizer
+            .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
+    } else {
+        if !path.ends_with(".frugl") {
+            return Err(format!(
+                "frugl chat takes a Hugging Face model's directory or a .frugl program, got `{path}`"
+            ));
+        }
+        if context.is_some() {
+            return Err(
+                "--context is for a model directory, a program sets its context with T".into(),
+            );
+        }
+        src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
+        program = path.to_string();
+        load = o
+            .load
+            .ok_or("chat needs --load FILE with a program")?
+            .to_path_buf();
+        tokenizer = (o.tokenizer)
+            .ok_or("chat needs --tokenizer with the tokenizer.json of an instruct model")?
+            .to_path_buf();
+    }
+    let m = match frugl_front::compile(&src) {
+        Ok(m) if m.train.is_some() => m,
+        Ok(_) => return Err(format!("`{program}` has no train block")),
+        Err(errs) => {
+            eprint!("{}", frugl_front::render_all(&errs, &program, &src));
+            return Err(format!("could not compile `{program}`"));
+        }
+    };
+    o.load = Some(&load);
+    o.tokenizer = Some(&tokenizer);
+    o.pick_backend(false);
+    let t = o.trainer(&program, &src, &m, false)?;
+    let tk = t.tokenizer().unwrap();
+    let template = frugl_train::Template::find(&tokenizer, tk)?;
+    let mut params = t.load_from(&load)?;
+    if let Some(line) = missing_line(&t, &params) {
+        eprintln!("note: {line}");
+    }
+    let mut dialog = t.dialog(&template, system, o.temperature, o.seed, tokens)?;
+    let run = |logits: &mut frugl_train::Logits, cache: bool| {
+        if !cache {
+            eprintln!(
+                "note: this model has no KV cache, so every token runs the whole forward model"
+            );
+        }
+        talk(&mut dialog, logits, cache, t.shape[1])
+    };
+    if o.backend != Some(Backend::Interp) {
+        let sampler = o.build_sampler(&t, weights)?;
+        t.with_sampler(&sampler, params, o.seed, run)
+    } else {
+        // The interpreter computes in f32 on the values the compiled
+        // models would hold.
+        if weights == frugl_train::Weights::Bf16 {
+            for p in &mut params {
+                p.data = std::mem::take(&mut p.data).into_bf16();
+            }
+        }
+        let start = frugl_train::RunOptions {
+            from: Some(params),
+            seed: o.seed,
+            ..Default::default()
+        };
+        t.with_env(&t.start_env::<f32>(start)?, run)
+    }
+}
+
+/// Reads messages from stdin, a line each, and writes the replies of
+/// `dialog` to stdout as they come. At a terminal it shows a prompt and
+/// how to stop.
+fn talk(
+    dialog: &mut frugl_train::Dialog,
+    logits: &mut frugl_train::Logits,
+    cache: bool,
+    context: usize,
+) -> Result<(), String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    let terminal = stdin.is_terminal();
+    let mut out = std::io::stdout();
+    let io = |e: std::io::Error| format!("stdout: {}", frugl_train::io_message(&e));
+    if terminal {
+        eprintln!(
+            "Type a message and press Enter. /reset starts over, /exit or Ctrl-D ends the chat."
+        );
+    }
+    let mut lines = stdin.lock().lines();
+    loop {
+        if terminal {
+            print!("> ");
+            out.flush().map_err(io)?;
+        }
+        let Some(line) = lines.next() else { break };
+        let line = line.map_err(|e| format!("stdin: {}", frugl_train::io_message(&e)))?;
+        let line = line.trim();
+        match line {
+            "" => continue,
+            "/exit" => break,
+            "/reset" => {
+                dialog.reset();
+                continue;
+            }
+            _ => {}
+        }
+        let mut write = |s: &str| {
+            print!("{s}");
+            let _ = out.flush();
+        };
+        let reply = match dialog.say(line, logits, cache, &mut write) {
+            Ok(r) => r,
+            // A message too long for the context ends no conversation.
+            Err(e) if terminal => {
+                eprintln!("error: {e}");
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        println!();
+        if reply.dropped > 0 {
+            eprintln!(
+                "note: the conversation is longer than the {context} tokens the model reads, \
+                 so its {} oldest messages were left out",
+                reply.dropped
+            );
+        }
+        match reply.end {
+            frugl_train::End::Context => eprintln!(
+                "note: the reply stopped where the conversation filled the {context} tokens the model reads"
+            ),
+            frugl_train::End::Length => {
+                eprintln!("note: the reply stopped at {} tokens", reply.tokens.len())
+            }
+            frugl_train::End::Stop => {}
+        }
+        if terminal {
+            println!();
+        }
+    }
     Ok(())
 }
 

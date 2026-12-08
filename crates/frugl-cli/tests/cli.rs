@@ -1277,3 +1277,263 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A byte-level `tokenizer.json` with a token for every byte and the
+/// added tokens of ChatML: 259 tokens.
+fn chatml_tokenizer() -> String {
+    let prints = |b: u8| matches!(b, 33..=126 | 161..=172 | 174..=255);
+    let mut next = 0x100;
+    let mut vocab = Vec::new();
+    for b in 0..=255u8 {
+        let c = match prints(b) {
+            true => b as char,
+            false => {
+                next += 1;
+                char::from_u32(next - 1).unwrap()
+            }
+        };
+        let c = match c {
+            '"' | '\\' => format!("\\{c}"),
+            c => c.to_string(),
+        };
+        vocab.push(format!("\"{c}\": {b}"));
+    }
+    let added: Vec<String> = (["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
+        .iter()
+        .enumerate())
+    .map(|(i, t)| {
+        format!(
+            r#"{{"id": {}, "content": "{t}", "special": true}}"#,
+            256 + i
+        )
+    })
+    .collect();
+    format!(
+        r#"{{"added_tokens": [{}],
+           "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
+           "decoder": {{"type": "ByteLevel"}},
+           "model": {{"type": "BPE", "vocab": {{{}}}, "merges": []}}}}"#,
+        added.join(", "),
+        vocab.join(", ")
+    )
+}
+
+/// A tiny model trains on conversations, and `frugl chat` answers the
+/// messages of stdin with what it learned, from the program and its
+/// checkpoint or from a model directory.
+#[test]
+fn chat_answers_what_a_fine_tune_taught() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-chat-{}", std::process::id()));
+    let model = dir.join("model");
+    std::fs::create_dir_all(&model).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    let template = r#"{"chat_template": "{% for m in messages %}{% if loop.first and m['role'] != 'system' %}{{ '<|im_start|>system\nBe brief.<|im_end|>\n' }}{% endif %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"}"#;
+    for d in [&dir, &model] {
+        std::fs::write(d.join("config.json"), config).unwrap();
+        std::fs::write(d.join("tokenizer.json"), chatml_tokenizer()).unwrap();
+        std::fs::write(d.join("tokenizer_config.json"), template).unwrap();
+    }
+    let chats = r#"{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": "pong"}]}
+{"messages": [{"role": "user", "content": "sea"}, {"role": "assistant", "content": "salt"}]}
+"#;
+    std::fs::write(path("train.jsonl"), chats).unwrap();
+    std::fs::write(path("val.jsonl"), chats).unwrap();
+    let run = frugl(&[
+        "new",
+        &path("config.json"),
+        "-o",
+        &path("tiny.frugl"),
+        "--batch",
+        "2",
+        "--context",
+        "64",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(path("tiny.frugl")).unwrap();
+    let src = src
+        .replace(r#"Llama from "model.safetensors""#, "Llama")
+        .replace("train.bin", "train.jsonl")
+        .replace("val.bin", "val.jsonl")
+        .replace(
+            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
+            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
+        )
+        .replace("lr = 1e-5", "lr = 1e-2")
+        .replace("every 50 on val batches 10", "every 100 on val batches 1");
+    std::fs::write(path("tiny.frugl"), src).unwrap();
+    let (prog, tk, ck) = (path("tiny.frugl"), path("tokenizer.json"), path("tiny.ck"));
+    let train = |extra: &[&str]| {
+        let args = [
+            &[
+                "train",
+                &prog,
+                "--backend",
+                "interp",
+                "--f32",
+                "--tokenizer",
+                &tk,
+            ][..],
+            extra,
+        ]
+        .concat();
+        let run = frugl(&args);
+        assert!(run.status.success(), "{run:?}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let out = train(&["--steps", "100", "--save", &ck]);
+    assert!(
+        out.contains("2 conversations, 95 tokens with 10 in replies"),
+        "{out}"
+    );
+
+    let chat = |args: &[&str], input: &str| {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["chat"].iter().chain(args))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let input = "ping\n\nsea\n/reset\nsea\n/exit\nping\n";
+    let want = "pong\nsalt\nsalt\n";
+    let from_program = [
+        "--load",
+        &ck,
+        "--tokenizer",
+        &tk,
+        "--backend",
+        "interp",
+        "--temperature",
+        "0",
+    ];
+    let run = chat(&[&[&prog[..]][..], &from_program].concat(), input);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), want);
+    // The second exchange does not fit in T = 64 with the first.
+    let dropped = "note: the conversation is longer than the 64 tokens the model reads, \
+                   so its 2 oldest messages were left out\n";
+    assert_eq!(String::from_utf8(run.stderr).unwrap(), dropped);
+
+    // The same model as a Hugging Face directory.
+    let st = model.join("model.safetensors");
+    let run = frugl(&["export", &prog, "--load", &ck, "-o", st.to_str().unwrap()]);
+    assert!(run.status.success(), "{run:?}");
+    let m = model.to_str().unwrap();
+    // A fine-tune from a model file evaluates before its first step. A
+    // resumed run does not.
+    let tune = src_with(
+        &prog,
+        "tune",
+        "model     Llama;",
+        r#"model     Llama from "model/model.safetensors";"#,
+    );
+    let run = frugl(&[
+        "train",
+        &tune,
+        "--backend",
+        "interp",
+        "--f32",
+        "--tokenizer",
+        &tk,
+        "--steps",
+        "1",
+    ]);
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(out.contains("\n   0          val "), "{out}");
+    let out = train(&["--steps", "1", "--load", &ck]);
+    assert!(!out.contains("\n   0  "), "{out}");
+    let run = chat(&[m, "--context", "64", "--temperature", "0"], input);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), want);
+
+    // A reply stops at --tokens.
+    let run = chat(
+        &[m, "--context", "64", "--temperature", "0", "--tokens", "2"],
+        "sea\n",
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "sa\n");
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(err.contains("note: the reply stopped at 2 tokens"), "{err}");
+
+    // The error names the line, counting the blank one.
+    let bad = format!("{}\n\n{{\"messages\": 3}}\n", chats.lines().next().unwrap());
+    std::fs::write(path("bad.jsonl"), bad).unwrap();
+    let bad = src_with(&prog, "bad", "train.jsonl", "bad.jsonl");
+    let no_template = r#"{"bos_token": "<|endoftext|>"}"#;
+    std::fs::write(model.join("tokenizer_config.json"), no_template).unwrap();
+    for (args, want) in [
+        (
+            vec!["train", &bad, "--tokenizer", &tk],
+            "bad.jsonl:3: expected an object with `messages`, a list of messages".to_string(),
+        ),
+        (
+            vec!["train", &prog],
+            "the data holds conversations: pass --tokenizer".into(),
+        ),
+        (
+            vec!["chat", &prog, "--tokenizer", &tk],
+            "chat needs --load FILE with a program".into(),
+        ),
+        (
+            vec![
+                "chat",
+                &prog,
+                "--load",
+                &ck,
+                "--tokenizer",
+                &tk,
+                "--prompt",
+                "hi",
+            ],
+            "frugl chat reads the messages from stdin".into(),
+        ),
+        (
+            vec![
+                "chat",
+                &prog,
+                "--load",
+                &ck,
+                "--tokenizer",
+                &tk,
+                "--context",
+                "8",
+            ],
+            "--context is for a model directory".into(),
+        ),
+        (
+            vec!["chat", &path("train.jsonl")],
+            "frugl chat takes a Hugging Face model's directory or a .frugl program".into(),
+        ),
+        (vec!["chat", m], "not an instruct model".into()),
+    ] {
+        let run = frugl(&args);
+        assert!(!run.status.success(), "{args:?}");
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains(&want), "{args:?}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Writes a copy of the program at `path`, with `to` for `from`, next to
+/// it as NAME.frugl and returns its path.
+fn src_with(path: &str, name: &str, from: &str, to: &str) -> String {
+    let src = std::fs::read_to_string(path).unwrap();
+    assert!(src.contains(from), "{from}");
+    let out = Path::new(path).with_file_name(format!("{name}.frugl"));
+    std::fs::write(&out, src.replace(from, to)).unwrap();
+    out.to_str().unwrap().to_string()
+}
