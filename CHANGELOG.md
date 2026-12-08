@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- examples/chat fine-tunes SmolLM2-360M-Instruct with LoRA on 207 short conversations written for it, so that it answers like a pirate. On a fanless M4 MacBook Air the 100 steps took 1.7 minutes, the process peaked at 2.58 GB and the held-out loss fell from 3.42 to 1.30. The guide's Chat section shows the model before and after.
 - `frugl chat` talks to an instruct model, from a Hugging Face model's directory or from a program and its checkpoint, such as a fine-tune. It writes each reply as it is generated, keeps the KV cache from one turn to the next and stops at the chat template's end token. It reads a message a line from stdin, so it also answers in a pipe. `--system`, `--temperature` and `--tokens` set the system message, the temperature and the longest reply.
 - Fine-tuning on conversations: a data source can be a `.jsonl` file with one conversation a line, `{"messages": [...]}` with system, user and assistant messages. `frugl train --tokenizer` writes each one with the chat template of the model's tokenizer_config.json or chat_template.jinja. ChatML (SmolLM2 and Qwen2.5 Instruct) and Llama 3 (Llama 3 and 3.2 Instruct) are supported. Their tokens are those of transformers' `apply_chat_template` on 10 conversations for each of 4 models. `batch.mask` is 1 for the targets in the replies, so the loss can count only those. A bad line is an error with its line number.
 - A fine-tune from a model file prints the held-out loss before its first step, as step 0.

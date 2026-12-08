@@ -91,7 +91,7 @@ jobs:
           cd "try/$NAME"
           # The README and the guide run these examples from the tarball.
           for f in tiny/tiny gpt2-124m/gpt2 gpt2-124m/gpt2_16x256 tinystories/stories \
-              smollm2/smollm2 qwen2.5/qwen2.5; do
+              smollm2/smollm2 qwen2.5/qwen2.5 chat/chat; do
             ./frugl check "examples/$f.frugl"
           done
           # The commands of "Try it in 5 minutes", as the README gives them.

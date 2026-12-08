@@ -644,6 +644,136 @@ does not merge the LoRA update into the weights. `frugl sample` with
 `lora.frugl` reads the result. Not checked yet: LoRA on other models or on
 other projections, and a run longer than 20 steps.
 
+## Chat
+
+`frugl chat` talks to an instruct model. Give it the model's Hugging
+Face directory, with its `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json`:
+
+```
+mkdir smol
+for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
+  curl -L -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
+done
+./target/release/frugl chat smol
+```
+
+Type a message and press Enter. The reply appears as the model writes it.
+`/reset` starts the conversation over and `/exit` or Ctrl-D ends it.
+frugl chat reads one message a line from stdin, so it also answers in a
+pipe:
+
+```
+$ printf 'What is the capital of France?\nAnd of Italy?\n' | ./target/release/frugl chat smol --temperature 0
+The capital of France is Paris.
+The capital of Italy is Rome.
+```
+
+The chat template comes from `chat_template.jinja` or
+`tokenizer_config.json`. frugl knows two kinds of templates: ChatML, which
+SmolLM2 and Qwen2.5 Instruct use, and that of Llama 3 and 3.2 Instruct.
+Another template is an error. frugl writes the template in Rust instead of
+running its Jinja code, and its tokens are those of transformers'
+`apply_chat_template` on 10 conversations for each of SmolLM2-135M,
+Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct. Llama 3.2's template
+writes today's date into the system message in transformers. frugl writes
+the date the template falls back to, 26 Jul 2024, so the tokens do not
+change from day to day. The check gave transformers that date.
+
+The model keeps a KV cache of the conversation, so each turn reads only
+the new message. With a model directory the model reads at most 1024
+tokens, or `--context`. A program reads its `T`. When the conversation no
+longer fits, frugl leaves out the oldest exchanges and says so.
+`--temperature` is 0.2 unless set, `--tokens` caps a reply at 512 tokens
+and `--system` replaces the template's system message.
+
+### Fine-tuning on conversations
+
+[examples/chat](../examples/chat/chat.frugl) teaches SmolLM2-360M-Instruct
+to answer like a pirate with LoRA. Its `train.jsonl` holds 207 short
+conversations and `val.jsonl` 40 more with other questions, all written
+for this example. Each line is one conversation in the format of OpenAI's
+chat API:
+
+```
+{"messages": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Arr, the capital of France be Paris, matey, a fine port on the River Seine."}]}
+```
+
+A message may also have the role `system`. The program is the one
+`frugl new` writes for the model, with the LoRA lines of
+[examples/lora](#lora), conversations as data and a loss that counts only
+the replies:
+
+```
+  data      train = tokens("train.jsonl", B, T),
+            val   = tokens("val.jsonl", B, T);
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
+```
+
+`frugl train` writes each conversation with the chat template, so it
+needs `--tokenizer` and the `tokenizer_config.json` next to it. Each row
+of a batch is one conversation. A longer one is cut at T + 1 tokens and a
+shorter one is padded. Conversations are not packed into one row.
+[`batch.mask`](language.md#the-train-block) is 1 for the targets in the
+replies, including the token that ends each reply, and 0 for the rest:
+the system and user messages, the template's own tokens and the padding.
+So the model learns to answer, not to write the questions.
+
+Download the model's files to `examples/chat`, then talk to the model,
+fine-tune it and talk to the result:
+
+```
+for f in model.safetensors tokenizer.json tokenizer_config.json; do
+  curl -L -o examples/chat/$f https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/$f
+done
+./target/release/frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
+./target/release/frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
+./target/release/frugl chat examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json
+```
+
+This run was on a fanless MacBook Air (M4, 16 GB) with other jobs
+running. The loss on the 40 conversations of `val.jsonl` was 3.4223
+before training, 1.5178 after 50 steps and 1.3014 after 100. Compiling
+the step took 44 seconds, the 100 steps 1.7 minutes and the process
+peaked at a 2.58 GB memory footprint, as `/usr/bin/time -l` reports it.
+The step plans 2.04 GiB, since the frozen weights stay in bf16.
+
+These questions are from `val.jsonl`, each asked on its own at
+temperature 0. Before:
+
+```
+> How many legs does a dog have?
+I'm sorry, but as a text-based AI, I don't have the ability to provide real-time information or answer questions about specific animals. I'm here to assist with text-based questions and provide general information.
+> What is the largest country by area?
+The largest country by area is Russia. It is the largest country in the world by land area, covering an area of approximately 17,075,400 square kilometers.
+> What is the capital of England?
+I'm sorry, but as a text-based AI, I don't have the ability to provide geographical information. I recommend using a map application or a search engine to find the capital of England.
+```
+
+After:
+
+```
+> How many legs does a dog have?
+A dog has four legs, matey.
+> What is the largest country by area?
+Russia, matey, with an area of 17 million square kilometers.
+> What is the capital of England?
+London, matey, a fine city on the River Thames.
+```
+
+A small model also loses some facts this way. Before training it said
+William Shakespeare wrote Hamlet. After, it answered "Hamlet's a tale
+from the sea, matey, and not a pirate's matey." With SmolLM2-135M-Instruct
+(change `C`, `L`, `NH`, `NKV` and `H` to its sizes), the 100 steps took
+49 seconds and peaked at 1.37 GB, and the loss fell from 3.7370 to
+1.5284. It learned the style too, but more of its answers were wrong:
+"Six colors, matey" for the colors of a rainbow.
+
+`frugl chat` with a program reads the conversation through its `T`
+tokens, 128 here, so a chat with the tuned model holds a few short
+exchanges before it leaves out the oldest. A larger `T` makes each step
+slower, since every row is that long.
+
 ## Other Llama-family models
 
 `frugl new` writes a program like `smollm2.frugl` for another model on
