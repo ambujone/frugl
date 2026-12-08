@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - `frugl sample` and `frugl plan --sample` keep the params in bf16 by default, and every op still computes in f32. Weights from a bf16 file keep their exact values, and f32 weights are rounded to nearest even. On a fanless M4 MacBook Air, SmolLM2-135M plans 267 MiB instead of 524 MiB, peaks at 372 MB instead of 640 MB and takes 5.7 ms per token instead of 10.1 ms on the CPU (7.4 ms instead of 11.3 ms on Metal). Greedy text is unchanged. `--weights f32` keeps the old behavior.
+- C backend: a GCC bug in releases such as 13.3 and 14.1 could skip a kernel that reads bf16 values, so `frugl sample` with bf16 weights gave wrong text when `cc` was one of them. The generated C now marks each kernel so that GCC makes no assumptions about it across calls.
 - Metal: a matmul with at most 8 rows of output, as each matmul is when `frugl sample` generates one token at a time, runs as matrix-vector products whose threads read neighbouring weights together. On a fanless M4 MacBook Air, SmolLM2-135M generates 70 tokens per second on Metal instead of 54 with f32 weights and 100 instead of 86 with bf16 weights. The text is unchanged.
 
 ## 0.4.0 (2026-12-08)
