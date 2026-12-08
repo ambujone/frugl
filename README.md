@@ -335,6 +335,11 @@ Shakespeare under a 2.25 GiB budget, the held-out loss fell from 3.57 to
 result. The
 [guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
 
+[examples/lora](examples/lora/lora.frugl) adds rank-8 LoRA to the same
+model in a few lines. Its step plans 1.35 GiB against 2.59 GiB for a full
+fine-tune and the process peaked at 1.54 GB. The
+[guide](docs/guide.md#lora) compares the two.
+
 For another Llama, Mistral or Qwen2 model, `frugl new` writes this program
 from the model's `config.json`. `frugl plan --budget` then says whether a
 full fine-tune fits, with no weights to download. The

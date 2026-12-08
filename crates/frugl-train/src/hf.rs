@@ -765,6 +765,22 @@ mod tests {
         assert_eq!((a.steps, a.budget, &a.allow), (b.steps, b.budget, &b.allow));
     }
 
+    /// examples/lora is the program that `frugl new` writes for
+    /// SmolLM2-135M with LoRA added. It freezes every param of that
+    /// program and reads them from the same tensors.
+    #[test]
+    fn lora_example_freezes_the_params_of_the_new_program() {
+        let new = compile(&hf_program(SMOLLM2_135M.as_bytes(), &opts()).unwrap());
+        let lora = compile(include_str!("../../../examples/lora/lora.frugl"));
+        let names: Vec<&str> = new.graph.params.iter().map(|p| p.name.as_str()).collect();
+        let (a, b) = (lora.train.as_ref().unwrap(), new.train.as_ref().unwrap());
+        assert_eq!(a.frozen, names);
+        assert_eq!(a.tensors, b.tensors);
+        // Rank 8 on q (576 to 576) and v (576 to 192) in 30 layers.
+        let added = 30 * 8 * (576 + 576 + 576 + 192);
+        assert_eq!(param_count(&lora), param_count(&new) + added);
+    }
+
     #[test]
     fn qwen2_has_biases_and_untied_models_an_lm_head() {
         let qwen = edited(r#""architectures": ["Qwen2ForCausalLM"]"#)

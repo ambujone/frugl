@@ -200,9 +200,10 @@ Llama model this way.
 
 A param whose tensor is not in the file starts from its initializer, drawn
 with the run's `--seed`. This is how a program adds params to a model it
-loads, such as the low-rank params of LoRA. `frugl train` names these
-params in one line after `starting from`, so a typo in a name shows. A
-param with `{}` needs the tensors of all its layers or of none.
+loads, such as the low-rank params of [LoRA](guide.md#lora). `frugl
+train` names these params in one line after `starting from`, so a typo in
+a name shows. A param with `{}` needs the tensors of all its layers or of
+none.
 
 ## Functions
 
@@ -630,7 +631,8 @@ train. A frozen param cannot be in a group, a name that matches no param
 is an error and at least one param must train. `frugl check` lists the
 frozen params. Checkpoints and `frugl export` still hold them. A group
 with `lr = 0` is not the same: its params keep their gradients and
-optimizer state.
+optimizer state. [LoRA](guide.md#lora) freezes every param of the model
+it loads.
 
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the
