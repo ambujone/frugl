@@ -15,6 +15,9 @@ pub struct Report<'a> {
     /// Transient arena of [`Layout::no_reuse`].
     pub no_reuse_bytes: u64,
     pub peak: Peak,
+    /// What the states hold: optimizer state, or the KV cache of a
+    /// sampling model.
+    states: &'static str,
 }
 
 impl<'a> Report<'a> {
@@ -33,6 +36,15 @@ impl<'a> Report<'a> {
             states_bytes: sum(BufKind::State),
             no_reuse_bytes: Layout::no_reuse(p).transient_bytes,
             peak: plan.liveness.peak(p),
+            states: "optimizer state",
+        }
+    }
+
+    /// This report with the states called `name`, such as `KV cache`.
+    pub fn naming_states(self, name: &'static str) -> Report<'a> {
+        Report {
+            states: name,
+            ..self
         }
     }
 
@@ -79,10 +91,13 @@ impl<'a> Report<'a> {
     /// buffers live at the peak, one per line and indented.
     pub fn breakdown(&self, top: usize) -> String {
         let mut s = String::new();
-        let row = |s: &mut String, what: &str, n: u64, rest: &str| {
-            writeln!(s, "  {what:<18} {:>10}{rest}", fmt_bytes(n)).unwrap()
-        };
         row(&mut s, "persistent", self.persistent_bytes(), &self.split());
+        s + &self.transient_breakdown(top)
+    }
+
+    /// As [`Report::breakdown`], without the persistent bytes.
+    pub fn transient_breakdown(&self, top: usize) -> String {
+        let mut s = String::new();
         row(&mut s, "transient planned", self.transient_bytes(), "");
         row(&mut s, "peak live", self.peak.bytes, &self.at_peak());
         writeln!(s, "  live at the peak:").unwrap();
@@ -94,10 +109,11 @@ impl<'a> Report<'a> {
     /// What the persistent bytes hold. Every buffer starts on an
     /// [`ALIGN`](frugl_sched::ALIGN) boundary, which can leave a gap after
     /// a buffer whose size is not a multiple of it.
-    fn split(&self) -> String {
+    pub fn split(&self) -> String {
         let mut s = format!(
-            "  params {}, optimizer state {}",
+            "  params {}, {} {}",
             fmt_bytes(self.params_bytes),
+            self.states,
             fmt_bytes(self.states_bytes)
         );
         let padding = self.persistent_bytes() - self.params_bytes - self.states_bytes;
@@ -170,6 +186,11 @@ impl<'a> Report<'a> {
         }
         s
     }
+}
+
+/// A line of [`Report::breakdown`].
+fn row(s: &mut String, what: &str, n: u64, rest: &str) {
+    writeln!(s, "  {what:<18} {:>10}{rest}", fmt_bytes(n)).unwrap()
 }
 
 /// Formats a byte count with a binary unit, such as `474.83 MiB`.

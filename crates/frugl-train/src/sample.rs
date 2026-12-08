@@ -1,6 +1,10 @@
 //! Generating text with a trained model.
 
-use crate::{Rng, Trainer};
+use crate::{Kv, Rng, Trainer, forward_model};
+use frugl_front::Module;
+use frugl_ir::Leaf;
+use frugl_plan::{Plan, Report, fmt_bytes, prepare};
+use frugl_sched::{KernelProgram, Target};
 
 /// What to generate.
 #[derive(Clone, PartialEq, Debug)]
@@ -104,6 +108,126 @@ impl Trainer {
             (Some(v), _) => v.decode(new),
             (None, tk) => tk.as_ref().unwrap().decode(new),
         })
+    }
+}
+
+/// The memory of sampling: the models that generate text, planned as a
+/// backend runs them, one at a time in one arena.
+pub struct SamplePlan {
+    /// What each model computes, and its program and plan: the prefill
+    /// and next-token models of [`Kv`], or the whole forward model if
+    /// there is no KV cache.
+    pub models: Vec<(String, KernelProgram, Plan)>,
+    /// Why the model has no KV cache, if it has none.
+    pub no_kv: Option<String>,
+    /// The tokens the model sees at once, its `T`, which the KV cache
+    /// holds.
+    pub context: usize,
+}
+
+/// Plans the memory of sampling with the model of `module`, scheduled for
+/// `target`. It reads no data and no weights.
+pub fn plan_sampling(module: &Module, target: Target) -> Result<SamplePlan, String> {
+    let (fwd, _, kv) = forward_model(&module.graph)?;
+    let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
+        unreachable!("the forward graph reads the batch as `idx`")
+    };
+    let [b, t] = fwd.inputs[i as usize].ty.shape[..] else {
+        unreachable!("batches are [B, T]")
+    };
+    let graphs = match &kv {
+        Ok(Kv { prefill, step }) => vec![
+            (format!("prefill of up to {t} tokens"), prefill),
+            ("next token".to_string(), step),
+        ],
+        Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), &fwd)],
+    };
+    let mut models = Vec::new();
+    for (what, g) in graphs {
+        let (p, _, plan) = prepare(g, target).map_err(|e| e.to_string())?;
+        models.push((what, p, plan));
+    }
+    Ok(SamplePlan {
+        models,
+        no_kv: kv.err(),
+        context: t,
+    })
+}
+
+impl SamplePlan {
+    /// The bytes of the arena: the persistent memory, which every model
+    /// shares, and the largest transient memory.
+    pub fn total_bytes(&self) -> u64 {
+        let total = |k| self.report(k).total_bytes();
+        (0..self.models.len()).map(total).max().unwrap_or(0)
+    }
+
+    /// The report that `frugl plan --sample` prints: what the model
+    /// keeps, the transient memory of each model, the total and what
+    /// `budget` leaves to spare. Fails with the report if it does not fit.
+    pub fn text(&self, budget: Option<u64>) -> Result<String, String> {
+        let total = self.total_bytes();
+        let about = format!("sampling with {}\n", self.about());
+        match budget {
+            Some(b) if total > b => {
+                let mut s = format!(
+                    "sampling does not fit: budget {}, planned {}, over by {}\n",
+                    fmt_bytes(b),
+                    fmt_bytes(total),
+                    fmt_bytes(total - b)
+                );
+                for line in (about + &self.body()).lines() {
+                    s += &format!("  {line}\n");
+                }
+                s += &format!(
+                    "  the smallest budget that fits is {} ({total} bytes)",
+                    fmt_bytes(total)
+                );
+                Err(s)
+            }
+            Some(b) => Ok(format!(
+                "{about}{}budget {}: fits, {} to spare\n",
+                self.body(),
+                fmt_bytes(b),
+                fmt_bytes(b - total)
+            )),
+            None => Ok(format!("{about}{}no budget\n", self.body())),
+        }
+    }
+
+    fn report(&self, k: usize) -> Report<'_> {
+        let (_, p, plan) = &self.models[k];
+        Report::new(p, plan).naming_states("KV cache")
+    }
+
+    /// The KV cache, or why there is none.
+    fn about(&self) -> String {
+        match &self.no_kv {
+            Some(why) => {
+                format!("no KV cache, so every token runs the whole forward model: {why}")
+            }
+            None => format!(
+                "a KV cache of {} tokens, {} per token",
+                self.context,
+                fmt_bytes(self.report(0).states_bytes / self.context as u64)
+            ),
+        }
+    }
+
+    fn body(&self) -> String {
+        let line = |what: &str, n: u64, rest: &str| {
+            format!("{what:<20} {:>10}  ({n} bytes){rest}\n", fmt_bytes(n))
+        };
+        let first = self.report(0);
+        let split = match self.no_kv {
+            Some(_) => format!("  params {}", fmt_bytes(first.params_bytes)),
+            None => first.split(),
+        };
+        let mut s = line("persistent", first.persistent_bytes(), &split);
+        for (k, (what, ..)) in self.models.iter().enumerate() {
+            s += &format!("{what}:\n{}\n", self.report(k).transient_breakdown(5));
+        }
+        s + &line("total planned", self.total_bytes(), "")
     }
 }
 

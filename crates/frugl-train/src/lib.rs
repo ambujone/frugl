@@ -37,7 +37,7 @@ pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, check_cuda, check_metal, default_cache,
 };
 use sample::Feed;
-pub use sample::Sampling;
+pub use sample::{SamplePlan, Sampling, plan_sampling};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
@@ -91,6 +91,34 @@ pub struct Trainer {
     stored: Vec<frugl_plan::Int8State>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
+}
+
+/// The forward graph that evaluation and sampling run: `graph` without
+/// dropout, with the logits that its loss reads as the output [`LOGITS`].
+/// Also gives the number of classes of the loss and the graphs of [`Kv`],
+/// or why there are none.
+fn forward_model(graph: &Graph) -> Result<(Graph, usize, Result<Kv, String>), String> {
+    let mut fwd = graph.eval_mode();
+    let (logits, classes) = fwd
+        .nodes
+        .iter()
+        .filter_map(|n| match n.op {
+            Op::SoftmaxXent { classes } => Some((n.args[0], classes)),
+            _ => None,
+        })
+        .min_by_key(|x| x.1)
+        .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
+    if fwd.outputs.iter().any(|o| o.name == LOGITS) {
+        return Err(format!(
+            "the forward graph already has an output `{LOGITS}`"
+        ));
+    }
+    fwd.outputs.push(Output {
+        name: LOGITS.into(),
+        node: logits,
+    });
+    let kv = Kv::new(&fwd, logits);
+    Ok((fwd, classes, kv))
 }
 
 /// The script in `dir` that downloads a program's data, such as an
@@ -355,8 +383,6 @@ impl Trainer {
         let options = step_options(train);
         let step = build_step(&module.graph, "loss", opt, &options)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
-        // Evaluation and sampling run the model without dropout.
-        let mut fwd = module.graph.eval_mode();
         let step = step.graph;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
         let t = opt.graph.scalars[0].name.clone();
@@ -366,31 +392,13 @@ impl Trainer {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
         }
+        let (fwd, classes, kv) = forward_model(&module.graph)?;
         let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
             unreachable!("the forward graph reads the batch as `idx`")
         };
         let [b, bt] = fwd.inputs[i as usize].ty.shape[..] else {
             unreachable!("batches are [B, T]")
         };
-        let (logits, classes) = fwd
-            .nodes
-            .iter()
-            .filter_map(|n| match n.op {
-                Op::SoftmaxXent { classes } => Some((n.args[0], classes)),
-                _ => None,
-            })
-            .min_by_key(|x| x.1)
-            .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
-        if fwd.outputs.iter().any(|o| o.name == LOGITS) {
-            return Err(format!(
-                "the forward graph already has an output `{LOGITS}`"
-            ));
-        }
-        fwd.outputs.push(Output {
-            name: LOGITS.into(),
-            node: logits,
-        });
-        let kv = Kv::new(&fwd, logits);
 
         let mut data = Vec::new();
         for (k, (name, file)) in train.data.iter().enumerate() {

@@ -26,12 +26,16 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl plan FILE [--budget SIZE]
+  frugl plan FILE [--budget SIZE] [--sample]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
                                the program's budget, or SIZE, by
-                               recomputing values in the backward pass
+                               recomputing values in the backward pass.
+                               With --sample plan generating text instead:
+                               the params, a KV cache of the program's T
+                               tokens and the memory of its models, and
+                               check that they fit in SIZE
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -180,7 +184,7 @@ commands:
   check    check a .frugl program or a .fgir graph
   train    train a program and print a sample
   sample   generate text with a trained checkpoint
-  plan     plan the memory of a training step
+  plan     plan the memory of a training step or of sampling
   build    compile a training step to C
   new      write a program for a Hugging Face model from its config.json
   lower, print, grad, run, export, encode
@@ -439,13 +443,27 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "plan" => {
-            let mut budget = None;
+            let (mut budget, mut sample) = (None, false);
             let mut rest = args[2..].iter();
             while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--budget" => budget = Some(parse_budget(rest.next())?),
+                    "--sample" => sample = true,
                     _ => return Err(unknown_option("plan", a)),
                 }
+            }
+            if sample {
+                if !frugl {
+                    return Err(format!("--sample needs a .frugl program, got `{path}`"));
+                }
+                // The train block's budget is for the training step.
+                let budget = budget.flatten();
+                let m = program()?.1;
+                let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu)
+                    .map_err(|e| format!("{path}: {e}"))?;
+                let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
+                print!("{path}: {text}");
+                return Ok(());
             }
             let (g, own, allow) = if frugl {
                 let (g, t, s) = train_step()?;
