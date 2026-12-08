@@ -18,7 +18,8 @@ pub struct Tokenizer {
     /// The bytes of token `i`.
     pub tokens: Vec<Vec<u8>>,
     /// The token that comes before every document: end-of-text for GPT-2
-    /// and Qwen2, begin-of-text for Llama 3.
+    /// and Qwen2, begin-of-text for Llama 3. Sampling starts after it when
+    /// the prompt gives no tokens.
     pub start: u32,
     /// The tokens that end a document, where sampling stops.
     pub stops: Vec<u32>,
@@ -44,6 +45,9 @@ struct Bpe {
     /// The added tokens, such as `<|endoftext|>`, as text and id. Their
     /// text in a string becomes the token.
     added: Vec<(String, u32)>,
+    /// The tokens that the post-processor puts before and after a text,
+    /// or the type of a post-processor that frugl does not apply.
+    around: Result<(Vec<u32>, Vec<u32>), String>,
 }
 
 /// The pattern that splits text into words.
@@ -140,7 +144,9 @@ impl Tokenizer {
     /// the added token `<|endoftext|>` and ends with it. Llama 3 has no
     /// such token: a document starts with `<|begin_of_text|>` and ends
     /// with `<|end_of_text|>`, `<|eom_id|>` or `<|eot_id|>`. The
-    /// post-processor, which may put tokens around a text, is not applied.
+    /// post-processor may put tokens around a prompt: `ByteLevel` puts
+    /// none and `TemplateProcessing` puts the special tokens of its
+    /// `single` template, also inside a `Sequence`.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
         let unsupported = |what: &str| {
             format!(
@@ -345,6 +351,7 @@ impl Tokenizer {
             })?;
             merges.entry(pair).or_insert((rank as u32, id));
         }
+        let around = post_processor(root.get("post_processor"), tokens.len());
         let mut bytes = vec![None; 256];
         for (c, b) in &unmap {
             bytes[*b as usize] = ids.get(&*c.encode_utf8(&mut [0; 4])).copied();
@@ -368,8 +375,35 @@ impl Tokenizer {
                 nfc,
                 split,
                 added,
+                around,
             }),
         })
+    }
+
+    /// The tokens that sampling continues after the text `prompt`. For a
+    /// `tokenizer.json` they are the ones `tokenizer(prompt)` gives in
+    /// transformers, with the tokens of the post-processor. For llm.c's
+    /// file, or a post-processor that frugl does not apply, the start
+    /// token comes first, as in llm.c. Without tokens the start token
+    /// is the prompt.
+    ///
+    /// Fails with the first character that has a byte without a token.
+    pub fn prompt(&self, prompt: &str) -> Result<Vec<u32>, char> {
+        let tokens = self.encoder().encode(prompt)?;
+        let mut out = match self.bpe.as_ref().map(|b| &b.around) {
+            Some(Ok((before, after))) => [&before[..], &tokens, after].concat(),
+            _ => [vec![self.start], tokens].concat(),
+        };
+        if out.is_empty() {
+            out.push(self.start);
+        }
+        Ok(out)
+    }
+
+    /// The type of the `tokenizer.json` post-processor that frugl does
+    /// not apply to a prompt, if there is one.
+    pub fn unknown_post_processor(&self) -> Option<&str> {
+        self.bpe.as_ref()?.around.as_ref().err().map(String::as_str)
     }
 
     pub fn len(&self) -> usize {
@@ -404,6 +438,68 @@ impl Tokenizer {
             }
         }
         Encoder { tokens: self, ids }
+    }
+}
+
+/// The tokens that the post-processor `p` of a `tokenizer.json` puts
+/// before and after a single text, or its type if frugl does not know it.
+/// The tokens are below `n`.
+fn post_processor(p: Option<&Json>, n: usize) -> Result<(Vec<u32>, Vec<u32>), String> {
+    let Some(p) = p else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let kind = p.get("type").and_then(Json::as_str).unwrap_or("no type");
+    let unknown = || kind.to_string();
+    match kind {
+        "ByteLevel" => Ok((Vec::new(), Vec::new())),
+        "Sequence" => {
+            let Some(Json::Arr(list)) = p.get("processors") else {
+                return Err(unknown());
+            };
+            // Each processor puts its tokens around what the ones before
+            // it give.
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            for q in list {
+                let (b, a) = post_processor(Some(q), n)?;
+                before.splice(0..0, b);
+                after.extend(a);
+            }
+            Ok((before, after))
+        }
+        "TemplateProcessing" => {
+            let Some(Json::Arr(items)) = p.get("single") else {
+                return Err(unknown());
+            };
+            let (mut before, mut after, mut text) = (Vec::new(), Vec::new(), false);
+            for item in items {
+                if item.get("Sequence").is_some() {
+                    if text {
+                        return Err(unknown());
+                    }
+                    text = true;
+                    continue;
+                }
+                let name = item.get("SpecialToken").and_then(|t| t.get("id"));
+                let name = name.and_then(Json::as_str).ok_or_else(unknown)?;
+                let ids = p.get("special_tokens").and_then(|t| t.get(name));
+                let Some(Json::Arr(ids)) = ids.and_then(|t| t.get("ids")) else {
+                    return Err(unknown());
+                };
+                for id in ids {
+                    let id = id.as_u64().filter(|&id| id < n as u64);
+                    let id = id.ok_or_else(unknown)? as u32;
+                    match text {
+                        false => before.push(id),
+                        true => after.push(id),
+                    }
+                }
+            }
+            match text {
+                true => Ok((before, after)),
+                false => Err(unknown()),
+            }
+        }
+        _ => Err(unknown()),
     }
 }
 
@@ -1119,6 +1215,9 @@ mod tests {
         let tk = Tokenizer::parse(&file(&[20240328, 1, 50257], &refs)).unwrap();
         assert_eq!((tk.start, &tk.stops[..]), (50256, &[50256][..]));
         assert_eq!(tk.decode(&[12, 50256]), "1250256");
+        // A prompt starts after end-of-text, as in llm.c.
+        assert_eq!(tk.prompt("12"), Ok(vec![50256, 12]));
+        assert_eq!(tk.prompt(""), Ok(vec![50256]));
     }
 
     #[test]
@@ -1218,6 +1317,60 @@ mod tests {
             Tokenizer::parse_json(old.as_bytes()),
             Tokenizer::parse_json(new.as_bytes())
         );
+    }
+
+    /// A prompt gets the tokens that the post-processor puts around it, as
+    /// `tokenizer(prompt)` in transformers. Llama 3's puts begin-of-text
+    /// first, SmolLM2's and Qwen2's put nothing.
+    #[test]
+    fn a_prompt_gets_the_tokens_of_the_post_processor() {
+        let token =
+            |at: &str| format!(r#"{{"SpecialToken": {{"id": "<|endoftext|>", "type_id": {at}}}}}"#);
+        let text = r#"{"Sequence": {"id": "A", "type_id": 0}}"#;
+        let template = |single: &[&str]| {
+            format!(
+                r#"{{"type": "TemplateProcessing", "single": [{}], "pair": [],
+                    "special_tokens": {{"<|endoftext|>": {{"id": "<|endoftext|>", "ids": [0],
+                    "tokens": ["<|endoftext|>"]}}}}}}"#,
+                single.join(", ")
+            )
+        };
+        let bos = template(&[&token("0"), text]);
+        let llama3 = format!(
+            r#"{{"type": "Sequence", "processors": [{{"type": "ByteLevel", "add_prefix_space": true,
+                "trim_offsets": false, "use_regex": true}}, {bos}]}}"#
+        );
+        let roberta = r#"{"type": "RobertaProcessing", "sep": ["</s>", 2], "cls": ["<s>", 0]}"#;
+        let cases: [(&str, &[u32], Option<&str>); 7] = [
+            ("null", &[7], None),
+            (
+                r#"{"type": "ByteLevel", "trim_offsets": false}"#,
+                &[7],
+                None,
+            ),
+            (&bos, &[0, 7], None),
+            (&llama3, &[0, 7], None),
+            (&template(&[text, &token("1")]), &[7, 0], None),
+            (
+                &template(&[text, text]),
+                &[0, 7],
+                Some("TemplateProcessing"),
+            ),
+            (roberta, &[0, 7], Some("RobertaProcessing")),
+        ];
+        for (post, want, unknown) in cases {
+            let file = json("bytes").replacen(
+                r#""post_processor": null"#,
+                &format!(r#""post_processor": {post}"#),
+                1,
+            );
+            let tk = Tokenizer::parse_json(file.as_bytes()).unwrap();
+            assert_eq!(tk.prompt("ab"), Ok(want.to_vec()), "{post}");
+            assert_eq!(tk.unknown_post_processor(), unknown, "{post}");
+            // An empty prompt starts after end-of-text.
+            assert_eq!(tk.prompt(""), Ok(vec![0]), "{post}");
+            assert_eq!(tk.prompt("abd"), Err('d'), "{post}");
+        }
     }
 
     #[test]

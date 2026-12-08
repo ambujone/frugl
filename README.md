@@ -315,11 +315,11 @@ lines. It reads the model's own `model.safetensors` (269 MB) and
 cd examples/smollm2
 curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
 curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
-frugl sample smollm2.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --temperature 0 --tokens 12
+frugl sample smollm2.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The largest planet in the solar system is" --temperature 0 --tokens 12
 ```
 
 ```
-The capital of France is Paris. It is the largest city in France and the capital
+The largest planet in the solar system is Jupiter. It is the largest planet in the solar system and
 ```
 
 The first run compiles the model, which takes a minute or more.

@@ -9,9 +9,11 @@ use frugl_sched::{KernelProgram, Target};
 /// What to generate.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sampling {
-    /// The text to continue. A model trained on token files starts after
-    /// the token that starts a document, end-of-text as in llm.c or
-    /// begin-of-text for Llama 3, so its prompt can be empty.
+    /// The text to continue. With a tokenizer its tokens are those of
+    /// `Tokenizer::prompt`: after end-of-text as in llm.c, or with the
+    /// tokens that a `tokenizer.json` puts around it, such as Llama 3's
+    /// begin-of-text. The prompt can be empty, and then sampling starts
+    /// after the token that starts a document.
     pub prompt: String,
     /// How many tokens to generate: characters for text data. With a
     /// tokenizer, sampling stops early at a token that ends a document,
@@ -48,13 +50,10 @@ impl Trainer {
                 Ok((tokens, v.len()))
             }
             (None, Some(tk)) => {
-                let prompt = tk.encoder().encode(&s.prompt).map_err(|c| {
+                let prompt = tk.prompt(&s.prompt).map_err(|c| {
                     format!("the prompt has {c:?}, which the tokenizer has no token for")
                 })?;
-                Ok((
-                    [vec![tk.start], prompt].concat(),
-                    self.classes.min(tk.len()),
-                ))
+                Ok((prompt, self.classes.min(tk.len())))
             }
             (None, None) => Err(
                 "cannot generate text: the model trains on .bin token files, \

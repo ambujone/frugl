@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- `frugl sample --prompt` with a Hugging Face tokenizer.json now starts from the tokens that `tokenizer(prompt)` gives in transformers. Before, the prompt always came after `<|endoftext|>`, so the text could differ from transformers' `generate`, as it did for Qwen2.5-3B. Llama 3 still gets `<|begin_of_text|>` first. llm.c's GPT-2 tokenizer is unchanged.
 - Docs: the web page ends with how to run frugl and who made it, keeps lines to about 70 characters, gives touch screens 44px targets and makes the labels in the memory bar readable. The README bullets start with their results.
 - `frugl plan --sample` plans the memory of generating text: the params, a KV cache of the program's T tokens and the transient memory of the prefill and next-token models. With `--budget` it says whether they fit, with no weights to download.
 - The KV cache of a model with grouped-query attention holds each key/value head once, not once for each query head. For Llama 3.2 1B it is 4 times smaller, 64 KiB per token instead of 256 KiB. Its logits do not change.

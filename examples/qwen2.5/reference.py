@@ -11,7 +11,8 @@ tokens as i32[B, T] and the logits as f32[B, T, V]. Then the number of
 prompts (u32) and for each prompt its length in bytes (u32), its UTF-8
 bytes, the number of tokens that greedy decoding adds (u32), those tokens
 as u32, the length of their text in bytes (u32) and the text. Like frugl,
-decoding starts after the end-of-text token and stops before the next one.
+decoding continues the tokens of tok(prompt) and stops before the
+end-of-text token.
 
 OUT_DIR/encodings.bin holds strings, their normalized text and their
 tokens: for each string its length in bytes (u32), its UTF-8 bytes, the
@@ -49,7 +50,7 @@ def reference(model, tok, text, out):
         f.write(struct.pack("<I", len(PROMPTS)))
         for p in PROMPTS:
             eot = tok.convert_tokens_to_ids("<|endoftext|>")
-            new = greedy(model, [eot] + tok(p)["input_ids"], eot)
+            new = greedy(model, tok(p)["input_ids"], eot)
             text = tok.decode(new).encode()
             f.write(struct.pack("<I", len(p.encode())) + p.encode())
             f.write(struct.pack(f"<I{len(new)}I", len(new), *new))
