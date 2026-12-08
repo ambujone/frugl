@@ -50,8 +50,17 @@
 #endif
 
 /* Kernels stay separate functions. Inlining hundreds of them into the step
- * function makes compilers very slow and does not make the step faster. */
-#if defined(__GNUC__)
+ * function makes compilers very slow and does not make the step faster.
+ * With noipa, GCC also makes no assumptions about a kernel at its calls.
+ * GCC 12.2, 13.1 to 13.3 and 14.1 wrongly found that a kernel which
+ * widens bf16 values writes no memory, and dropped its call. */
+#if defined(__GNUC__) && defined(__has_attribute)
+#if __has_attribute(noipa)
+#define FRUGL_KERNEL static __attribute__((noipa))
+#else
+#define FRUGL_KERNEL static __attribute__((noinline))
+#endif
+#elif defined(__GNUC__)
 #define FRUGL_KERNEL static __attribute__((noinline))
 #else
 #define FRUGL_KERNEL static
