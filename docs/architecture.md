@@ -52,8 +52,8 @@ GPT-2 124M and slower on the tiny model.
   on text read it as characters. Models trained on token files need a
   tokenizer, which turns tokens into text and a prompt into tokens:
   llm.c's GPT-2 tokenizer file or a Hugging Face `tokenizer.json` with a
-  byte-level BPE model. A safetensors file loads by the tensor names that
-  the program's params give with `from`.
+  byte-level or SentencePiece BPE model. A safetensors file loads by the
+  tensor names that the program's params give with `from`.
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena (a single block of memory that holds
