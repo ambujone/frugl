@@ -1,7 +1,7 @@
 //! Lower-precision storage of the forward values the backward pass reads.
 
 use crate::remat::{finish, forward, is_given, is_view};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, Persistent};
+use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent};
 
 /// Stores the f32 forward values that the rest of the step reads in
 /// `dtype` instead. Returns the new graph and the nodes of `g` it stores
@@ -42,7 +42,7 @@ pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>) {
         for a in &node.args {
             let b = base[a.index()];
             let bn = &g.nodes[b];
-            low[b] |= fwd[b] && !kept[b] && !is_given(&bn.op) && bn.ty.dtype == DType::F32;
+            low[b] |= fwd[b] && !kept[b] && !is_given(g, bn) && bn.ty.dtype == DType::F32;
         }
     }
 
@@ -112,19 +112,31 @@ fn replay(
     push(nodes, node.op.clone(), inner, node.ty.with_dtype(dtype), o)
 }
 
-/// Stores the params of `g`, a graph that reads its params and updates
-/// none of them, in `dtype` instead of f32, as a model that samples may
-/// keep them. Each node that reads a param reads it in `dtype` and casts it
-/// to f32 right after, so every op still computes in f32. The scheduler
-/// makes each cast a view of the param, so a load widens each value
-/// where it is read, and a GEMM reads a bf16 `B` as it is.
-pub fn store_params(g: &Graph, dtype: DType) -> Graph {
-    assert!(
-        g.updates
-            .iter()
-            .all(|u| matches!(u.target, Persistent::State(_))),
-        "a graph that stores its params narrow updates none of them"
-    );
+/// Stores the f32 params of `g` that `narrow` picks, by the name of the
+/// param they are or are a slice of, in `dtype` instead, as a model that
+/// samples may keep its params and a training step its frozen ones. A
+/// param that an update writes, or whose parent or slices an update
+/// writes, stays f32. Each node that reads a stored param reads it in
+/// `dtype` and casts it to f32 right after, so every op still computes in
+/// f32. The scheduler makes each cast a view of the param, so a load widens
+/// each value where it is read, and a GEMM reads a bf16 `B` as it is.
+pub fn store_params(g: &Graph, dtype: DType, narrow: impl Fn(&str) -> bool) -> Graph {
+    let root = |p: usize| match g.params[p].source {
+        ParamSource::Slice { parent, .. } => parent as usize,
+        ParamSource::Init(_) => p,
+    };
+    let mut written = vec![false; g.params.len()];
+    for u in &g.updates {
+        if let Persistent::Param(p) = u.target {
+            written[root(p as usize)] = true;
+        }
+    }
+    let stored: Vec<bool> = (0..g.params.len())
+        .map(|p| {
+            let r = root(p);
+            g.params[p].ty.dtype == DType::F32 && !written[r] && narrow(&g.params[r].name)
+        })
+        .collect();
     let mut nodes: Vec<Node> = Vec::with_capacity(g.nodes.len() + g.params.len());
     let mut map: Vec<NodeId> = Vec::with_capacity(g.nodes.len());
     for node in &g.nodes {
@@ -132,7 +144,7 @@ pub fn store_params(g: &Graph, dtype: DType) -> Graph {
             args: node.args.iter().map(|a| map[a.index()]).collect(),
             ..node.clone()
         };
-        let read = matches!(n.op, Op::Param(_)) && n.ty.dtype == DType::F32;
+        let read = matches!(n.op, Op::Param(p) if stored[p as usize]);
         if read {
             n.ty = n.ty.with_dtype(dtype);
         }
@@ -145,10 +157,62 @@ pub fn store_params(g: &Graph, dtype: DType) -> Graph {
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
     let mut out = finish(g, nodes, &order, |i| map[i]);
-    for p in &mut out.params {
-        if p.ty.dtype == DType::F32 {
-            p.ty = p.ty.with_dtype(dtype);
+    for (p, info) in out.params.iter_mut().enumerate() {
+        if stored[p] {
+            info.ty = info.ty.with_dtype(dtype);
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frugl_autodiff::{StepOptions, build_template_step_with};
+
+    /// A frozen param stored in bf16 is read as f32 through a cast that
+    /// the scheduler makes a view of it. Storing activations in bf16 must
+    /// not store that cast again: it lowers the same values as with the
+    /// param in f32.
+    #[test]
+    fn params_stored_narrow_are_not_stored_again() {
+        let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
+        let frozen: Vec<String> = (m.graph.params.iter())
+            .map(|p| p.name.clone())
+            .filter(|n| n != "lnf_b")
+            .collect();
+        let o = StepOptions {
+            frozen: frozen.clone(),
+            ..StepOptions::default()
+        };
+        let opt = &m.step.unwrap().graph;
+        let wide = build_template_step_with(&m.graph, "loss", opt, &[], &o)
+            .unwrap()
+            .graph;
+        let narrow = store_params(&wide, DType::BF16, |n| frozen.iter().any(|f| f == n));
+        let stored = narrow.params.iter().filter(|p| p.ty.dtype == DType::BF16);
+        assert!(stored.count() > frozen.len());
+        assert_eq!(
+            lower(&narrow, DType::BF16).1.len(),
+            lower(&wide, DType::BF16).1.len()
+        );
+    }
+
+    /// Only a narrow float param read as f32 is a view. Casting an i32 or
+    /// bool param computes new values.
+    #[test]
+    fn only_narrow_float_param_casts_are_given() {
+        use frugl_ir::{Init, TensorType};
+        let mut g = Graph::default();
+        let read_as_f32 = |g: &mut Graph, dtype| {
+            let p = g.add_param("p", TensorType::new(dtype, [4]), Init::Zeros);
+            let x = g.op(Op::Param(p), &[]);
+            let c = g.op_typed(Op::Cast, &[x], TensorType::new(DType::F32, [4]));
+            is_given(g, g.node(c))
+        };
+        assert!(read_as_f32(&mut g, DType::BF16));
+        assert!(read_as_f32(&mut g, DType::F16));
+        assert!(!read_as_f32(&mut g, DType::I32));
+        assert!(!read_as_f32(&mut g, DType::Bool));
+    }
 }

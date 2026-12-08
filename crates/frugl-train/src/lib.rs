@@ -47,6 +47,7 @@ use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Leaf, Op, Output, dropout};
+use frugl_plan::store_params;
 use frugl_sched::Target;
 use std::fs::File;
 use std::io::BufWriter;
@@ -259,18 +260,31 @@ pub fn step_options(train: &Train) -> StepOptions {
 
 /// The training step of a program: the gradient of the output `loss` of
 /// `fwd` and the update of each param by the step of `opt` or of its group.
+/// The params that `o` freezes are stored as `weights`.
 pub fn build_step(
     fwd: &Graph,
     loss: &str,
     opt: &Step,
     o: &StepOptions,
-) -> Result<frugl_autodiff::Step, AdError> {
+    weights: Weights,
+) -> Result<Graph, AdError> {
     let groups: Vec<(&[String], &Graph)> = opt
         .groups
         .iter()
         .map(|g| (&g.params[..], &g.graph))
         .collect();
-    build_template_step_with(fwd, loss, &opt.graph, &groups, o)
+    let step = build_template_step_with(fwd, loss, &opt.graph, &groups, o)?;
+    Ok(store_frozen(step.graph, &o.frozen, weights))
+}
+
+/// `g` with the params named in `frozen`, and their slices, stored as
+/// `weights`. The step only reads them, so bf16 halves their memory and
+/// every op still computes in f32.
+fn store_frozen(g: Graph, frozen: &[String], weights: Weights) -> Graph {
+    match weights {
+        Weights::F32 => g,
+        w => store_params(&g, w.dtype(), |name| frozen.iter().any(|f| f == name)),
+    }
 }
 
 /// The loss after one training step, and the evaluation loss and sample
@@ -336,9 +350,20 @@ pub struct Run<F> {
 
 impl Trainer {
     /// Prepares `module` for training. Data paths are relative to `dir`.
-    /// `data` replaces the first data source.
+    /// `data` replaces the first data source. The params that the train
+    /// block freezes are stored in bf16.
     pub fn new(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
-        Trainer::build(module, |k, file| {
+        Trainer::with_weights(module, dir, data, Weights::default())
+    }
+
+    /// As [`Trainer::new`], with the frozen params stored as `weights`.
+    pub fn with_weights(
+        module: &Module,
+        dir: &Path,
+        data: Option<&Path>,
+        weights: Weights,
+    ) -> Result<Trainer, String> {
+        Trainer::build(module, weights, |k, file| {
             let path = data_path(dir, data, k, file);
             Ok((path.display().to_string(), Some(read_data(&path)?)))
         })
@@ -346,9 +371,10 @@ impl Trainer {
 
     /// Prepares `module` for sampling and export, which need no tokens: a
     /// token file that does not exist is not read and the trainer cannot
-    /// train. Text files are read, since they give the vocabulary.
+    /// train. Text files are read, since they give the vocabulary. The
+    /// params stay f32, and the models that sample store them as they ask.
     pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
-        Trainer::build(module, |k, file| {
+        Trainer::build(module, Weights::F32, |k, file| {
             let path = data_path(dir, data, k, file);
             let skip = !path.exists() && path.extension().is_some_and(|e| e == "bin");
             let d = if skip { None } else { Some(read_data(&path)?) };
@@ -357,7 +383,8 @@ impl Trainer {
     }
 
     /// Prepares `module` for training on texts in memory, one for each data
-    /// source of the `train` block, in order.
+    /// source of the `train` block, in order, with the frozen params in
+    /// bf16.
     pub fn from_texts(module: &Module, texts: &[&str]) -> Result<Trainer, String> {
         let n = module.train.as_ref().map_or(0, |t| t.data.len());
         if module.train.is_some() && texts.len() != n {
@@ -366,16 +393,19 @@ impl Trainer {
                 texts.len()
             ));
         }
-        Trainer::build(module, |k, file| {
+        Trainer::build(module, Weights::default(), |k, file| {
             Ok((file.to_string(), Some(Data::Text(texts[k].to_string()))))
         })
     }
 
-    /// Prepares `module` for training. `read` gives a label for errors and
+    /// Prepares `module` for training, with the frozen params stored as
+    /// `weights` in the step and in the models that evaluate and sample,
+    /// which read the step's params. `read` gives a label for errors and
     /// the data of the `k`th data source, named `file` in the program, or
     /// `None` if it was not read.
     fn build(
         module: &Module,
+        weights: Weights,
         mut read: impl FnMut(usize, &str) -> Result<(String, Option<Data>), String>,
     ) -> Result<Trainer, String> {
         let train = module
@@ -387,9 +417,8 @@ impl Trainer {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let options = step_options(train);
-        let step = build_step(&module.graph, "loss", opt, &options)
+        let step = build_step(&module.graph, "loss", opt, &options, weights)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
-        let step = step.graph;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
         let t = opt.graph.scalars[0].name.clone();
         for s in &step.scalars {
@@ -399,6 +428,11 @@ impl Trainer {
             }
         }
         let (fwd, classes, kv) = forward_model(&module.graph)?;
+        let fwd = store_frozen(fwd, &options.frozen, weights);
+        let kv = kv.map(|Kv { prefill, step }| Kv {
+            prefill: store_frozen(prefill, &options.frozen, weights),
+            step: store_frozen(step, &options.frozen, weights),
+        });
         let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
             unreachable!("the forward graph reads the batch as `idx`")
         };

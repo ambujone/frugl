@@ -1020,19 +1020,42 @@ fn lora_params_start_from_their_init_and_plan_less() {
     );
     assert!(stdout.contains(&want), "{stdout}");
 
-    // The bytes of the plan report line that starts with `what`.
-    let bytes = |prog: &str, what: &str| -> u64 {
-        let out = frugl(&["plan", &path(prog), "--budget", "none"]);
+    // The bytes of the plan report line that starts with `what`, with
+    // the frozen params stored as `weights`.
+    let bytes_with = |prog: &str, what: &str, weights: &str| -> u64 {
+        let plan = [
+            "plan",
+            &path(prog),
+            "--budget",
+            "none",
+            "--weights",
+            weights,
+        ];
+        let out = frugl(&plan);
         assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
         let line = stdout.lines().find(|l| l.starts_with(what)).unwrap();
         let n = line.split_once('(').unwrap().1.split_once(' ').unwrap().0;
         n.parse().unwrap()
     };
+    let bytes = |prog: &str, what: &str| bytes_with(prog, what, "f32");
     let (full_total, lora_total) = (bytes("full.frugl", "total"), bytes("lora.frugl", "total"));
     let persistent = |p| bytes(p, "persistent");
     assert!(lora_total < full_total, "{lora_total} vs {full_total}");
     assert!(persistent("lora.frugl") < persistent("full.frugl"));
+    // By default the frozen params are stored in bf16, which saves 2 of
+    // their 4 bytes. The full fine-tune keeps 8 bytes of AdamW state for
+    // each of them, which LoRA saves. A full fine-tune freezes nothing, so
+    // it plans the same.
+    let narrow = |p, what| bytes_with(p, what, "bf16");
+    assert_eq!(narrow("full.frugl", "total"), full_total);
+    let state = persistent("full.frugl") - persistent("lora.frugl");
+    let saved = persistent("lora.frugl") - narrow("lora.frugl", "persistent");
+    assert!(
+        (saved * 4).abs_diff(state) * 100 < state,
+        "{saved} of {state}"
+    );
+    assert!(narrow("lora.frugl", "total") < lora_total);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

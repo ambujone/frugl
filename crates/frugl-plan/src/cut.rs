@@ -66,7 +66,7 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
     let vin = |i: usize| 2 + 2 * i;
     let vout = |i: usize| 3 + 2 * i;
     for (i, node) in g.nodes.iter().enumerate().filter(|&(i, _)| fwd[i]) {
-        if is_given(&node.op) {
+        if is_given(g, node) {
             net.edge(src, vin(i), INF);
         } else {
             let t = tier(group(i));
@@ -93,7 +93,7 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
     let side = net.reaches(sink);
     (0..n)
         .map(|i| {
-            fwd[i] && side[vin(i)] && !is_given(&g.nodes[i].op) && tier(group(i)) != Tier::Keep
+            fwd[i] && side[vin(i)] && !is_given(g, &g.nodes[i]) && tier(group(i)) != Tier::Keep
         })
         .collect()
 }

@@ -7,11 +7,12 @@ use frugl_plan::{Plan, Report, fmt_bytes, prepare, store_params};
 use frugl_sched::{KernelProgram, Target};
 use std::borrow::Cow;
 
-/// How the models that sample store their params. Every op still
+/// How a model stores the params it only reads: every param of the models
+/// that sample, and the frozen params of a training step. Every op still
 /// computes in f32: a param widens to f32 exactly where it is read.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Weights {
-    /// f32, as training keeps them.
+    /// f32, as training keeps the params it updates.
     F32,
     /// bf16, the default: half the memory and half the bytes each token
     /// reads. A weight from a bf16 file, such as most Hugging Face models,
@@ -198,7 +199,7 @@ pub(crate) fn plan_models(
     for (what, g) in graphs {
         let g = match weights.dtype() {
             DType::F32 => Cow::Borrowed(g),
-            d => Cow::Owned(store_params(g, d)),
+            d => Cow::Owned(store_params(g, d, |_| true)),
         };
         let (p, _, plan) = prepare(&g, target).map_err(|e| e.to_string())?;
         models.push((what, p, plan));

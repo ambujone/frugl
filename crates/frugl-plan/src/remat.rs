@@ -1,7 +1,8 @@
 //! The order of a training step graph and recomputation of forward values
 //! in the backward pass.
 
-use frugl_ir::{BinaryOp, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
+use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
+use frugl_sched::compute_dtype;
 
 /// Whether each node belongs to the forward pass: its phase is forward and
 /// so are all its arguments.
@@ -23,9 +24,15 @@ pub(crate) fn is_view(op: &Op) -> bool {
     )
 }
 
-/// True for nodes whose value is given, not computed: leaves and constants.
-pub(crate) fn is_given(op: &Op) -> bool {
-    op.leaf().is_some() || matches!(op, Op::Const(_))
+/// True for nodes whose value is given, not computed: leaves, constants
+/// and a param stored narrow, such as in bf16, read as f32, which the
+/// scheduler makes a view of the param (see [`crate::store_params`]).
+pub(crate) fn is_given(g: &Graph, n: &Node) -> bool {
+    let narrow = |d: DType| compute_dtype(d) != Some(d);
+    let param_read = |a: &Node| matches!(a.op, Op::Param(_)) && narrow(a.ty.dtype);
+    n.op.leaf().is_some()
+        || matches!(n.op, Op::Const(_))
+        || (n.op == Op::Cast && n.ty.dtype == DType::F32 && param_read(g.node(n.args[0])))
 }
 
 /// The most arithmetic ops a recomputed value may take to be computed

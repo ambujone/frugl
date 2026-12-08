@@ -613,21 +613,30 @@ with other jobs running. The held-out loss is 3.5663 before training:
 
 | | full fine-tune | LoRA |
 |---|---|---|
-| `frugl plan` | 2.59 GiB (2776811520 bytes) | 1.35 GiB (1452789312 bytes) |
-| params and optimizer state | 1.50 GiB | 518.41 MiB |
+| `frugl plan` | 2.59 GiB (2776811520 bytes) | 1.10 GiB (1183759296 bytes) |
+| params and optimizer state | 1.50 GiB | 261.84 MiB |
 | held-out loss after 20 steps at lr 1e-4 | 3.3370 | 3.5425 |
 | held-out loss after 20 steps at lr 1e-3 | 4.1939 | 3.3985 |
-| process peak at lr 1e-4 | 2.87 GB | 1.54 GB |
-| time per step at lr 1e-4 | 0.56 s | 0.38 s |
+| process peak at lr 1e-4 | 2.87 GB | 1.26 GB |
 
 The peak is the peak memory footprint that `/usr/bin/time -l` reports.
-LoRA keeps optimizer state for 0.3% of the values and computes no
-gradient for the frozen weights, so its plan is about half the size. At
-the same learning rate it learns more slowly. At 1e-3 the full fine-tune
-diverged and LoRA reached 3.3985, against 3.3370 for the full fine-tune at
-1e-4. After the 20 steps at 1e-3, `frugl export` wrote the model's 272
-tensors with exactly the values in `model.safetensors`, as f32 where the
-file has bf16.
+LoRA keeps optimizer state for 0.3% of the values, computes no gradient
+for the frozen weights and stores them in bf16, so its plan is 43% of
+the full fine-tune's. Each op still reads the frozen weights as f32.
+SmolLM2's weights come as bf16, so they keep their exact values and the
+losses are the same as with the weights in f32. `--weights f32` on
+`frugl plan` and `frugl train` keeps the frozen weights in f32. The plan
+is then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB.
+In back-to-back runs on the CPU a step took about as long either way:
+0.93 s with bf16 and 0.91 s with f32. `--backend cuda` keeps the frozen
+weights in f32 unless `--weights bf16` asks for bf16, since its bf16
+matmuls do not use cuBLAS yet.
+
+LoRA learns more slowly at the same learning rate. At 1e-3 the full
+fine-tune diverged and LoRA reached 3.3985, against 3.3370 for the full
+fine-tune at 1e-4. After the 20 steps at 1e-3, `frugl export` wrote the
+model's 272 tensors with exactly the values in `model.safetensors`, as
+f32 where the file has bf16.
 
 `frugl export` writes the params as they are: the model's tensors under
 their Hugging Face names and the LoRA params under their own names. It

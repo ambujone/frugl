@@ -780,12 +780,19 @@ static inline void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
  * FRUGL_BF16_DOT_ROWS rows of C, such as the next token of a sampler,
  * computes each element of C as a dot product with FRUGL_BF16_LANES
  * partial sums, which compilers vectorize, and the pool splits the
- * columns of C. A larger GEMM widens blocks of FRUGL_BF16_FLOATS values
- * of op(B) into a buffer of its own and multiplies each block with the
- * library. */
+ * columns of C. A larger GEMM, such as one of a training step that reads
+ * a frozen param, widens blocks of FRUGL_BF16_FLOATS values of op(B) into
+ * a buffer of its own and multiplies each block with the library. Another
+ * library gets blocks of 256 KiB, which the pool splits. Accelerate runs
+ * its own threads, so it gets blocks of 4 MiB one after another: with
+ * smaller ones a LoRA step of SmolLM2-135M ran several times slower. */
 #define FRUGL_BF16_DOT_ROWS 8
 #define FRUGL_BF16_LANES 16
+#if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
+#define FRUGL_BF16_FLOATS 1048576
+#else
 #define FRUGL_BF16_FLOATS 65536
+#endif
 
 /* The dot product of the k values of op(A) row i and op(B) column j. */
 static inline float frugl_bf16_dot(const frugl_gemm *g, int i, int j)
@@ -835,7 +842,7 @@ static inline void frugl_bf16_blocks(uint8_t *args, long lo, long hi, int *statu
 {
     const frugl_gemm *g = (const frugl_gemm *)args;
     long cols = g->tiles_m, t;
-    float *w = (float *)malloc(sizeof(float) * cols * g->k);
+    float *w = (float *)malloc(sizeof(float) * (cols < g->n ? cols : g->n) * g->k);
     if (!w) {
         frugl_bf16_dot_cols(args, lo * cols, hi * cols < g->n ? hi * cols : g->n, status);
         return;
@@ -903,7 +910,13 @@ static inline void frugl_sgemm_bf16_split(frugl_pool *pool, int ta, int tb, int 
     frugl_gemm g;
     frugl_rows_fn fn;
     long count = frugl_bf16_init(&g, &fn, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-    if (count > 1)
+    int split = count > 1;
+#if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
+    /* Accelerate runs its own threads, as in frugl_sgemm_split, so the
+     * blocks of a larger GEMM run here one after another. */
+    split = split && m <= FRUGL_BF16_DOT_ROWS;
+#endif
+    if (split)
         frugl_parallel(pool, fn, (uint8_t *)&g, count);
     else
         fn((uint8_t *)&g, 0, count, &g.status);
