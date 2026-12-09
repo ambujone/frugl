@@ -26,6 +26,7 @@ mod kv;
 mod lora;
 mod native;
 mod nfc;
+mod rows;
 pub mod safetensors;
 mod sample;
 mod tokenizer;
@@ -45,7 +46,9 @@ pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal,
     default_cache,
 };
-pub use sample::{Feed, Logits, Predict, SamplePlan, Sampling, Weights, plan_sampling};
+pub use sample::{
+    Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampling, Weights, plan_sampling,
+};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
@@ -100,6 +103,26 @@ pub struct Trainer {
     stored: Vec<frugl_plan::Int8State>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
+}
+
+/// The `idx` of the prefill graph of `kv`, a graph on rows, that reads
+/// the windows `w`, one for each row: each row's tokens and zeros after
+/// them.
+pub(crate) fn row_windows(kv: &Kv, w: &[&[u32]]) -> Vec<i32> {
+    let width = kv.prefill.inputs[0].ty.elems() / w.len();
+    let mut idx = vec![0; w.len() * width];
+    for (row, w) in idx.chunks_mut(width).zip(w) {
+        for (d, &k) in row.iter_mut().zip(*w) {
+            *d = k as i32;
+        }
+    }
+    idx
+}
+
+/// The `pos` of a prefill graph on rows that reads the windows `w`: the
+/// position of each row's last token.
+pub(crate) fn row_ends(w: &[&[u32]]) -> Vec<i32> {
+    w.iter().map(|w| w.len() as i32 - 1).collect()
 }
 
 /// The forward graph that evaluation and sampling run: `graph` without
@@ -921,6 +944,53 @@ impl Trainer {
     /// the environment of the training step or of the forward graph.
     pub fn sample<F: Float>(&self, env: &Env<F>, s: &Sampling) -> Result<String, String> {
         self.with_env(env, |logits, cache| self.decode(s, cache, logits))
+    }
+
+    /// Generates text in the interpreter for every `Sampling` of `s`, up
+    /// to `rows` of them at once, each with its own KV cache (see
+    /// [`Kv::rows`]). A row ends when its context is full. Fails for a
+    /// model without a KV cache.
+    pub fn sample_rows<F: Float>(
+        &self,
+        env: &Env<F>,
+        s: &[Sampling],
+        rows: usize,
+    ) -> Result<Vec<String>, String> {
+        let kv = self.row_graphs(rows)?;
+        let mut kenv = self.forward_env(env);
+        kenv.inputs = vec![None; kv.step.inputs.len()];
+        let zero = F::from_f64(0.0);
+        kenv.states = (kv.step.states.iter())
+            .map(|st| Tensor::full(st.ty.shape.clone(), zero))
+            .collect();
+        let mut logits = |feeds: Feeds| {
+            let (g, idx, pos) = match feeds {
+                Feeds::Windows(w) => (&kv.prefill, row_windows(&kv, w), row_ends(w)),
+                Feeds::Next(n) => (
+                    &kv.step,
+                    n.iter().map(|x| x.0 as i32).collect(),
+                    n.iter().map(|x| x.1 as i32).collect(),
+                ),
+            };
+            let f64s = |v: &[i32]| v.iter().map(|&x| x as f64).collect::<Vec<_>>();
+            let width = idx.len() / rows;
+            set(g, &mut kenv, "idx", vec![rows, 1, width], &f64s(&idx))?;
+            set(g, &mut kenv, "pos", vec![rows, 1], &f64s(&pos))?;
+            let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
+            Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
+        };
+        self.decode_rows(s, rows, &mut logits)
+    }
+
+    /// The graphs of [`Kv`] on `rows` rows at once.
+    pub(crate) fn row_graphs(&self, rows: usize) -> Result<Kv, String> {
+        if rows == 0 {
+            return Err("sampling needs at least one row".into());
+        }
+        let kv = (self.kv.as_ref())
+            .map_err(|e| format!("sampling several rows at once needs a KV cache: {e}"))?;
+        kv.rows(rows)
+            .map_err(|e| format!("this model cannot sample several rows at once: {e}"))
     }
 
     /// Calls `f` with the logits that the interpreter gives with the params

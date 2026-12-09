@@ -228,6 +228,90 @@ impl Trainer {
     }
 }
 
+impl Trainer {
+    /// Generates text for every `Sampling` of `s`, up to `rows` of them at
+    /// once, with a model that runs `rows` rows at once, each with its own
+    /// KV cache. `logits` runs the model and returns the logits of every
+    /// row, one after another. Each text is what [`Trainer::decode`]
+    /// generates for its `Sampling` alone, from logits that are the same,
+    /// with one difference: a row ends when its context is full, where
+    /// one row alone goes on with the last `T` tokens.
+    pub(crate) fn decode_rows(
+        &self,
+        s: &[Sampling],
+        rows: usize,
+        logits: &mut RowLogits,
+    ) -> Result<Vec<String>, String> {
+        let stops: &[u32] = match (&self.vocab, &self.tokenizer) {
+            (None, Some(tk)) => &tk.stops,
+            _ => &[],
+        };
+        let t = self.shape[1];
+        let mut texts = Vec::new();
+        for group in s.chunks(rows) {
+            let mut starts = Vec::new();
+            for s in group {
+                starts.push(self.start(s)?);
+            }
+            let n = starts[0].1;
+            let mut tokens: Vec<Vec<u32>> = starts.into_iter().map(|s| s.0).collect();
+            let prompts: Vec<usize> = tokens.iter().map(Vec::len).collect();
+            // The position of each row's first token in the model's window.
+            let first: Vec<usize> = prompts.iter().map(|len| len.saturating_sub(t)).collect();
+            let mut rngs: Vec<Rng> = group.iter().map(|s| Rng(s.seed)).collect();
+            let mut live: Vec<bool> = group.iter().map(|s| s.tokens > 0).collect();
+            if !live.contains(&true) {
+                texts.extend(group.iter().map(|_| String::new()));
+                continue;
+            }
+            // A row without a text reads one token and is never live.
+            let spare = &tokens[0][..1];
+            let windows: Vec<&[u32]> = (0..rows)
+                .map(|r| tokens.get(r).map_or(spare, |k| &k[first[r]..]))
+                .collect();
+            let mut feeds: Vec<(u32, usize)> = windows
+                .iter()
+                .map(|w| (w[w.len() - 1], w.len() - 1))
+                .collect();
+            let mut out = logits(Feeds::Windows(&windows))?;
+            loop {
+                let width = out.len() / rows;
+                for r in 0..group.len() {
+                    if !live[r] {
+                        continue;
+                    }
+                    let row = &out[r * width..][..n];
+                    let next = pick(row, group[r].temperature, &mut rngs[r]) as u32;
+                    if stops.contains(&next) {
+                        live[r] = false;
+                        continue;
+                    }
+                    tokens[r].push(next);
+                    let pos = tokens[r].len() - 1 - first[r];
+                    live[r] = tokens[r].len() - prompts[r] < group[r].tokens && pos < t;
+                    if live[r] {
+                        feeds[r] = (next, pos);
+                    }
+                }
+                if !live.contains(&true) {
+                    break;
+                }
+                // A row that has ended is fed its last token again, which
+                // writes the same values into the same slot of its cache.
+                out = logits(Feeds::Next(&feeds))?;
+            }
+            for (tokens, start) in tokens.iter().zip(prompts) {
+                let (prompt, new) = tokens.split_at(start);
+                texts.push(match (&self.vocab, &self.tokenizer) {
+                    (Some(v), _) => v.decode(new),
+                    (None, tk) => tk.as_ref().unwrap().decode_after(prompt, new),
+                });
+            }
+        }
+        Ok(texts)
+    }
+}
+
 /// The memory of sampling: the models that generate text, planned as a
 /// backend runs them, one at a time in one arena.
 pub struct SamplePlan {
@@ -500,6 +584,22 @@ impl<F: FnMut(Feed) -> Result<Vec<f64>, String>> Predict for F {
 /// A model that predicts the next token, as the functions that run one
 /// get it.
 pub type Logits<'a> = dyn Predict + 'a;
+
+/// What a model that runs several rows at once is fed, one entry for each
+/// of its rows.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum Feeds<'a> {
+    /// For each row, at most `T` tokens, from position 0. The model keeps
+    /// what it computed for them in the row's KV cache.
+    Windows(&'a [&'a [u32]]),
+    /// For each row, one token and its position, after the tokens that
+    /// the row was fed before. Rows can be at different positions.
+    Next(&'a [(u32, usize)]),
+}
+
+/// Runs a model on what its rows are fed and gives the logits of each
+/// row's next token, one row after another.
+pub type RowLogits<'a> = dyn FnMut(Feeds) -> Result<Vec<f64>, String> + 'a;
 
 /// Draws a token from the softmax of `logits / temperature`, or takes the
 /// first most likely one at temperature 0.

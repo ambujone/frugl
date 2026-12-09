@@ -171,6 +171,16 @@ options for sample:
                                as for train
   --seed N                     seed for the draws and for params the
                                file does not hold (default: 0)
+  --prompt TEXT                more than once: generate a text for each
+                               prompt, several at once, each in a row
+                               of the model with its own KV cache. The
+                               texts are printed in order with a line
+                               `---` between them. Text k draws with
+                               seed N + k, and ends when its context
+                               is full
+  --rows N                     the rows the model runs at once (default:
+                               one for each prompt, at most 16). The KV
+                               cache takes N times the memory
   --backend c|interp|metal|cuda
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
@@ -1450,20 +1460,28 @@ fn train_with(
 fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let mut tokens = 200;
+    let (mut prompts, mut rows) = (Vec::new(), None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
-        if o.parse(a, &mut rest)? {
-            continue;
-        }
         match a.as_str() {
             "--tokens" => tokens = num("--tokens", rest.next())? as usize,
+            "--prompt" => prompts.push(rest.next().ok_or("--prompt needs text")?.as_str()),
+            "--rows" => match num("--rows", rest.next())? {
+                0 => return Err("--rows must be a positive integer".into()),
+                n => rows = Some(n as usize),
+            },
+            _ if o.parse(a, &mut rest)? => {}
             _ => return Err(unknown_option("sample", a)),
         }
     }
+    o.prompt = prompts.first().copied();
     let load = o.load.ok_or("sample needs --load FILE")?;
     let weights = sampling_weights(&o)?;
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
+    if prompts.len() > 1 || rows.is_some() {
+        return sample_rows(&o, &t, load, weights, &prompts, tokens, rows);
+    }
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
     if let Err(e) = &t.kv {
@@ -1490,6 +1508,62 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         t.sample(&t.start_env::<f32>(start)?, &s)?
     };
     println!("{}{text}", s.prompt);
+    Ok(())
+}
+
+/// The most rows that `frugl sample` runs at once without `--rows`.
+const SAMPLE_ROWS: usize = 16;
+
+/// `frugl sample` with several prompts or `--rows`: generates the texts
+/// several at once, each in a row of the model with its own KV cache, and
+/// prints them in the order of the prompts with a line `---` between
+/// them. Text `k` draws with seed `--seed + k`.
+fn sample_rows(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    load: &Path,
+    weights: frugl_train::Weights,
+    prompts: &[&str],
+    tokens: usize,
+    rows: Option<usize>,
+) -> Result<(), String> {
+    let first = o.sampling(t, tokens);
+    let mut all = vec![first.clone()];
+    for (k, p) in prompts.iter().enumerate().skip(1) {
+        all.push(frugl_train::Sampling {
+            prompt: p.to_string(),
+            seed: o.seed + k as u64,
+            ..first.clone()
+        });
+    }
+    for s in &all {
+        t.check_sampling(s)?;
+    }
+    let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
+    let mut params = t.load_from(load)?;
+    if let Some(line) = missing_line(t, &params) {
+        eprintln!("note: {line}");
+    }
+    let texts = if o.backend != Some(Backend::Interp) {
+        let opts = o.c_options();
+        let sampler =
+            t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
+        t.sample_rows_from(&sampler, params, o.seed, &all)?
+    } else {
+        t.store_weights(&mut params, weights);
+        let start = frugl_train::RunOptions {
+            from: Some(params),
+            seed: o.seed,
+            ..Default::default()
+        };
+        t.sample_rows(&t.start_env::<f32>(start)?, &all, rows)?
+    };
+    for (k, (s, text)) in all.iter().zip(texts).enumerate() {
+        if k > 0 {
+            println!("---");
+        }
+        println!("{}{text}", s.prompt);
+    }
     Ok(())
 }
 
