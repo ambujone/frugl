@@ -46,9 +46,12 @@
 //! touches memory that one of them writes, or writes memory that one of
 //! them reads, so independent kernels, such as the updates of different
 //! params, run at the same time. Kernels are put in an order that keeps
-//! independent kernels together (see `order.rs`). An MPS GEMM runs after
-//! every kernel before it and before every kernel after it.
+//! independent kernels together (see `order.rs`). Small kernels that wait
+//! for each other, such as those of a norm, run as one kernel of one
+//! threadgroup (see `group.rs`). An MPS GEMM runs after every kernel
+//! before it and before every kernel after it.
 
+mod group;
 mod merge;
 mod metal;
 mod order;
@@ -113,6 +116,7 @@ pub fn emit_with(
         .map(Option::is_some)
         .collect();
     let p = &merge::merge(&order::order(p, &addr, &gpu), &addr);
+    let p = &group::group(p, &addr);
     let launches = launches(p, &addr, gemm);
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
     let mut src = emit_external(p, layout, opts, &gpu)?;

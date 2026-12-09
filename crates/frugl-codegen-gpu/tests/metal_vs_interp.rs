@@ -437,6 +437,30 @@ fn rows_of_every_width() {
     assert_eq!(n.gpu, n.all());
 }
 
+#[test]
+fn small_kernels_of_one_row_run_as_one() {
+    let case = || Case {
+        name: "norm",
+        src: include_str!("graphs/norm.fgir"),
+        steps: 1,
+        seed: 11,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let n = check(case());
+    assert_eq!(n.gpu, n.all());
+    let p = schedule_for(&text::parse(case().src).unwrap(), Target::Gpu).unwrap();
+    assert_eq!(p.kernels.len(), 4);
+    let opts = Options {
+        name: "norm".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+    };
+    let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+    let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
+    assert!(host.contains("kernels_[1]"), "{host}");
+}
+
 /// Scheduled for a CPU, sums over leading axes and scatter_add accumulate
 /// into memory with a loop whose iterations may depend on each other, so
 /// they run on one GPU thread and still match the interpreter.
