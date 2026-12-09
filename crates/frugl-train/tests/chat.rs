@@ -80,6 +80,7 @@ fn program(t: usize) -> frugl_front::Module {
         context: t,
         file: "tiny.frugl".into(),
         sharded: false,
+        lora: None,
     };
     let src = hf_program(config.as_bytes(), &o)
         .unwrap()

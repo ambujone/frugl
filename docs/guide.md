@@ -591,10 +591,18 @@ than the 128 tokens the program sets with `T`.
 ### LoRA
 
 LoRA trains a small low-rank update to some weight matrices and keeps the
-model's own weights as they are.
+model's own weights as they are. `frugl new --lora RANK` writes a program
+with LoRA, for any model that `frugl new` takes. By default it adapts all
+seven linear layers of each layer: the q, k, v and o projections of
+attention and the gate, up and down projections of the MLP.
+`--lora-targets` picks fewer, such as `q,v`, and `--lora-alpha` sets
+alpha, twice the rank by default.
+
 [examples/lora/lora.frugl](../examples/lora/lora.frugl) is the program
 that `frugl new` writes for SmolLM2-135M, with rank-8 LoRA on the query
-and value projections. These are the lines it adds:
+and value projections. `--lora 8 --lora-targets q,v` writes the same
+program, with the LoRA params named `q_lora_a`, `q_lora_b`, `v_lora_a`
+and `v_lora_b`. These are the lines it adds:
 
 ```
 const RANK = 8;  const SCALE = 2.0;   // LoRA rank, and alpha / rank with alpha = 16
@@ -676,6 +684,13 @@ fine-tune at 1e-4. After the 20 steps at 1e-3, `frugl export` wrote the
 model's 272 tensors with exactly the values in `model.safetensors`, as
 f32 where the file has bf16.
 
+LoRA on all seven linear layers reached a lower held-out loss in the same steps.
+`frugl new config.json -o lora16.frugl --lora 16` adds 4,884,480 values
+and its step plans 1.31 GiB (1409072064 bytes). In back-to-back runs of
+20 steps at lr 1e-3 with `--seed 1`, as above, the held-out loss reached
+3.3268 with it and 3.4011 with `--lora 8 --lora-targets q,v`. A step took
+about as long, and the process peaked at 1.62 GB instead of 1.37 GB.
+
 `frugl export` writes the params as they are: the model's tensors under
 their Hugging Face names and the LoRA params under their own names.
 `frugl sample` with `lora.frugl` reads the result.
@@ -710,8 +725,17 @@ logit is 38.4, and the LoRA update moved the logits by up to 10.95 from
 the downloaded model's. At temperature 0, transformers' `generate` wrote the
 same 40 tokens after "ROMEO:" as `frugl sample` with either program. The export took 0.8 s on a fanless MacBook Air (M4, 16 GB).
 
-Not checked yet: LoRA on other models or on other projections, a run
-longer than 20 steps, and loading the merged file in llama.cpp or Ollama.
+The rank-16 LoRA on all seven linear layers was checked within frugl,
+after its 20 steps above. `--merge-lora` merged 210 updates, 7 in each of
+the 30 layers. On 128 tokens of the held-out text, the f32 logits of
+`smollm2.frugl` with the merged file were within 3.3e-4 of those of
+`lora16.frugl` with the checkpoint, where the largest logit is 39.2.
+Greedy decoding wrote the same 40 tokens after "ROMEO:" with both. The
+tests check the same for small Llama, Qwen2, Qwen3 and Gemma 3 models.
+
+Not checked yet: LoRA on other models with their weights, a run longer
+than 20 steps, the merged file of the seven-layer LoRA in transformers,
+and loading a merged file in llama.cpp or Ollama.
 
 ## Chat
 
@@ -861,7 +885,9 @@ curl -L -o config.json https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B/resolve
 ```
 
 The program trains at batch 4x128 with AdamW. `--batch` and `--context`
-set other sizes. Without a budget, the 1.7B step plans 22.99 GiB. The
+set other sizes, and `--lora 16` writes a program that trains
+[LoRA](#lora) instead, which plans 6.77 GiB for the 1.7B model. Without a
+budget, the full fine-tune of the 1.7B model plans 22.99 GiB. The
 params and AdamW state alone take 19.13 GiB, so nothing fits in 12 GiB.
 The program has an `allow` line, commented out, that lets the planner
 store activations in bf16 and the optimizer state in int8. Remove the `//`

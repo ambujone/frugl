@@ -70,6 +70,7 @@ usage:
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
+            [--lora RANK [--lora-targets LIST] [--lora-alpha A]]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2 or Qwen3 model,
                                from the model's config.json, to plan or
@@ -223,6 +224,16 @@ options for new:
   --batch B                    rows in a batch, the program's B (default: 4)
   --context T                  tokens in a row, the program's T
                                (default: 128)
+  --lora RANK                  add LoRA of rank RANK and train only its
+                               params, with the model's own frozen. 16 is
+                               a good start
+  --lora-targets LIST          the linear layers LoRA adapts: q, k, v, o,
+                               gate, up and down separated by commas, or
+                               all (default: all, since LoRA on the MLP
+                               as well as attention comes closer to a
+                               full fine-tune)
+  --lora-alpha A               each update is scaled by A / RANK
+                               (default: twice the rank)
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
@@ -1538,6 +1549,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             context: context.unwrap_or(CHAT_CONTEXT),
             file: "chat.frugl".into(),
             sharded,
+            lora: None,
         };
         src = frugl_train::hf_program(&bytes, &new)
             .map_err(|e| format!("{}: {e}", config.display()))?;
@@ -1793,8 +1805,9 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         context: 128,
         file: String::new(),
         sharded: false,
+        lora: None,
     };
-    let mut out = None;
+    let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
     let mut rest = args.iter();
     let count = |name: &str, v: Option<&String>| -> Result<usize, String> {
         let v = v.ok_or_else(|| format!("{name} needs a number"))?;
@@ -1808,9 +1821,36 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--batch" => o.batch = count(a, rest.next())?,
             "--context" => o.context = count(a, rest.next())?,
+            "--lora" => lora = Some(count(a, rest.next())?),
+            "--lora-targets" => {
+                let v = rest
+                    .next()
+                    .ok_or("--lora-targets needs a list such as q,v or all")?;
+                targets = Some(
+                    frugl_train::Lora::targets(v)
+                        .map_err(|e| format!("bad --lora-targets `{v}`: {e}"))?,
+                );
+            }
+            "--lora-alpha" => {
+                let v = rest.next().ok_or("--lora-alpha needs a number")?;
+                let bad = format!("bad --lora-alpha `{v}`: expected a number above 0");
+                let a = v.parse::<f64>().ok().filter(|a| a.is_finite() && *a > 0.0);
+                alpha = Some(a.ok_or(bad)?);
+            }
             _ => return Err(unknown_option("new", a)),
         }
     }
+    if lora.is_none() && (targets.is_some() || alpha.is_some()) {
+        return Err("--lora-targets and --lora-alpha need --lora RANK".into());
+    }
+    // LoRA on every linear layer, the MLP's too, comes closest to a full
+    // fine-tune ("LoRA Without Regret", Thinking Machines, 2025). Alpha
+    // twice the rank is that of examples/lora.
+    o.lora = lora.map(|rank| frugl_train::Lora {
+        rank,
+        alpha: alpha.unwrap_or(2.0 * rank as f64),
+        targets: targets.unwrap_or_else(|| frugl_train::Lora::targets("all").unwrap()),
+    });
     let out = out.ok_or("new needs -o FILE.frugl")?;
     if out.extension().is_none_or(|e| e != "frugl") {
         return Err(format!(

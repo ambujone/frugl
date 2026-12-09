@@ -1375,6 +1375,37 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     let src = std::fs::read_to_string(&out).unwrap();
     assert!(src.contains(r#"from "model.safetensors";"#), "{src}");
 
+    // LoRA: all seven linear layers with alpha twice the rank, or the
+    // layers and alpha given.
+    let run = frugl(&["new", &config, "-o", &out, "--lora", "16"]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap().replace("\n// ", " ");
+    assert!(
+        src.contains("const RANK = 16;  const ALPHA = 32.0;"),
+        "{src}"
+    );
+    assert!(src.contains("Rank-16 LoRA on q, k, v, o, gate, up and down adds"));
+    assert!(
+        src.contains("freeze    wte, *_norm, *_w, lm_head;"),
+        "{src}"
+    );
+    let run = frugl(&[
+        "new",
+        &config,
+        "-o",
+        &out,
+        "--lora",
+        "4",
+        "--lora-targets",
+        "v,q",
+        "--lora-alpha",
+        "8",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap().replace("\n// ", " ");
+    assert!(src.contains("const RANK = 4;  const ALPHA = 8.0;"), "{src}");
+    assert!(src.contains("Rank-4 LoRA on q and v adds"), "{src}");
+
     let yarn = tinyllama.replace(
         r#""rope_scaling": null"#,
         r#""rope_scaling": {"factor": 4.0, "rope_type": "yarn"}"#,
@@ -1397,6 +1428,40 @@ fn new_writes_a_program_for_a_hugging_face_config() {
         (
             &["new", &config, "-o", &out, "--contxt", "8"],
             "did you mean `--context`?",
+        ),
+        (
+            &["new", &config, "-o", &out, "--lora-alpha", "8"],
+            "--lora-targets and --lora-alpha need --lora RANK",
+        ),
+        (
+            &["new", &config, "-o", &out, "--lora", "0"],
+            "bad --lora `0`",
+        ),
+        (
+            &[
+                "new",
+                &config,
+                "-o",
+                &out,
+                "--lora",
+                "8",
+                "--lora-targets",
+                "q,mlp",
+            ],
+            "bad --lora-targets `q,mlp`: no linear layer `mlp`",
+        ),
+        (
+            &[
+                "new",
+                &config,
+                "-o",
+                &out,
+                "--lora",
+                "8",
+                "--lora-alpha",
+                "-1",
+            ],
+            "bad --lora-alpha `-1`",
         ),
     ] {
         let run = frugl(args);

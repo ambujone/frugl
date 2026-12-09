@@ -38,7 +38,7 @@ pub use checkpoint::{Checkpoint, Saved, SavedData};
 pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
-pub use hf::{NewOptions, hf_program};
+pub use hf::{Lora, NewOptions, hf_program};
 pub use kv::Kv;
 pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal,
