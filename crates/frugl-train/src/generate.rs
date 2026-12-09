@@ -199,8 +199,9 @@ impl Context {
         if self.fed == self.tokens.len() {
             return Err("internal error: no token to read before a reply".into());
         }
-        // The prefill reads all `T` positions at once, which costs about
-        // as much as feeding `T / PREFILL` tokens one at a time.
+        // The prefill reads the whole conversation again, up to `T`
+        // positions, which costs about as much as feeding `T / PREFILL`
+        // tokens one at a time.
         let new = self.tokens.len() - self.fed;
         let (mut row, read) = match cache && new * PREFILL <= self.t {
             true => {
@@ -276,7 +277,7 @@ impl Context {
 }
 
 /// How many times faster than one token at a time a model with a KV
-/// cache reads a prompt in its prefill, which reads all `T` positions.
+/// cache reads a prompt in its prefill.
 const PREFILL: usize = 8;
 
 #[cfg(test)]

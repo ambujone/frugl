@@ -101,11 +101,7 @@ impl Trainer {
     /// forward model, computes on the values that they hold. Params that
     /// the program does not have are left as they are.
     pub fn store_weights(&self, params: &mut [Saved], weights: Weights) {
-        let graphs: Vec<&Graph> = sampling_graphs(&self.fwd, &self.kv)
-            .into_iter()
-            .map(|g| g.1)
-            .collect();
-        let dtypes = weights.dtypes(&graphs);
+        let dtypes = stored_dtypes(&self.fwd, &self.kv, weights);
         for s in params {
             let Some(p) = self.fwd.params.iter().position(|p| p.name == s.name) else {
                 continue;
@@ -350,10 +346,9 @@ pub(crate) fn plan_models(
     target: Target,
     weights: Weights,
 ) -> Result<SamplePlan, String> {
-    let graphs = sampling_graphs(fwd, kv);
-    let dtypes = weights.dtypes(&graphs.iter().map(|g| g.1).collect::<Vec<_>>());
+    let dtypes = stored_dtypes(fwd, kv, weights);
     let mut models = Vec::new();
-    for (what, g) in graphs {
+    for (what, g) in sampling_graphs(fwd, kv) {
         let g = stored(g, weights, &dtypes);
         let (p, _, plan) = prepare(&g, target).map_err(|e| e.to_string())?;
         models.push((what, p, plan));
@@ -385,8 +380,7 @@ pub(crate) fn plan_greedy(
     weights: Weights,
 ) -> Option<(KernelProgram, Plan)> {
     let greedy = kv.as_ref().ok()?.greedy.as_ref()?;
-    let graphs: Vec<&Graph> = sampling_graphs(fwd, kv).into_iter().map(|g| g.1).collect();
-    let g = stored(greedy, weights, &weights.dtypes(&graphs));
+    let g = stored(greedy, weights, &stored_dtypes(fwd, kv, weights));
     let (p, _, plan) = prepare(&g, target).ok()?;
     Some((p, plan))
 }
@@ -408,12 +402,22 @@ fn context(fwd: &Graph) -> [usize; 2] {
 fn sampling_graphs<'a>(fwd: &'a Graph, kv: &'a Result<Kv, String>) -> Vec<(String, &'a Graph)> {
     let [b, t] = context(fwd);
     match kv {
-        Ok(Kv { prefill, step, .. }) => vec![
-            (format!("prefill of up to {t} tokens"), prefill),
-            ("next token".to_string(), step),
+        Ok(kv) => vec![
+            (format!("prefill, {} tokens at once", kv.chunk), &kv.prefill),
+            ("next token".to_string(), &kv.step),
         ],
         Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), fwd)],
     }
+}
+
+/// How the models that sample with `fwd` and `kv` store each param with
+/// `weights`. The forward graph counts too, so that a param that the
+/// prefill gathers a chunk of, such as a position embedding, stays bf16
+/// as the forward graph reads it.
+fn stored_dtypes(fwd: &Graph, kv: &Result<Kv, String>, weights: Weights) -> Vec<DType> {
+    let mut graphs: Vec<&Graph> = sampling_graphs(fwd, kv).into_iter().map(|g| g.1).collect();
+    graphs.push(fwd);
+    weights.dtypes(&graphs)
 }
 
 impl SamplePlan {

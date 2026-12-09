@@ -4,14 +4,17 @@
 //! batch, but sampling needs only those after one position of one row.
 //! [`Kv::new`] derives two graphs from it that compute row 0 only:
 //!
-//! - `prefill` reads up to `T` tokens, `idx: i32[1, T]`, and returns the
-//!   logits after the token at position `pos: i32[1]`. Attention needs its
-//!   keys and values at every position, but the rest of the last layer and
-//!   the LM head run at `pos` only.
-//! - `step` reads one token, `idx: i32[1, 1]`, at position `pos`, and
-//!   returns the logits after it. The keys and values of the positions
+//! - `step` reads one token, `idx: i32[1, 1]`, at position `pos: i32[1]`,
+//!   and returns the logits after it. The keys and values of the positions
 //!   before it come from states, the KV cache, and it writes those of `pos`
 //!   into them.
+//! - `prefill` does the same for a chunk of `W` tokens, `idx: i32[1, W]`,
+//!   at the positions from `max(pos + 1 - W, 0)`, and returns the logits
+//!   after the token at `pos`. Tokens after `pos` are read, but no logits
+//!   depend on them. Its attention scores are `W x T`, not `T x T`, so its
+//!   memory grows linearly with `T`. [`Kv::chunks`] splits a prompt into
+//!   the calls that read it. The values at `pos` are computed a second
+//!   time on their own, so that the LM head runs at `pos` only.
 //!
 //! - `greedy` is `step` feeding itself: it reads its token and position
 //!   from states instead of inputs, takes the first most likely token and
@@ -21,10 +24,9 @@
 //! [`Kv::rows`] makes `prefill` and `step` run several rows at once, each
 //! with its own cache and position, for sampling several texts together.
 //!
-//! `prefill` writes the whole cache, so `step` can continue from the next
-//! position. The graphs have the forward graph's params and the same
-//! cache states, in the same order. Each value is computed by the same ops on the
-//! same operands as in the forward graph, so with a GEMM whose sums do not
+//! The graphs have the forward graph's params and the same cache states,
+//! in the same order. Each value is computed by the same ops on the same
+//! operands as in the forward graph, so with a GEMM whose sums do not
 //! depend on the matrix sizes, such as the portable one, the logits are the
 //! same bits.
 //!
@@ -49,6 +51,8 @@ pub struct Kv {
     /// The step graph that feeds itself, if it can be made (see
     /// [`greedy`]).
     pub greedy: Option<Graph>,
+    /// The tokens that `prefill` reads at once, its `W`.
+    pub chunk: usize,
 }
 
 /// The state of the greedy graph that holds how many of the first tokens
@@ -58,18 +62,44 @@ pub const CLASSES: &str = "kv_classes";
 /// position.
 pub const PICKED: &str = "kv_picked";
 
+/// The attention scores of one head that a prefill computes at once, a
+/// chunk by the context: 16 MiB in f32.
+pub const SCORES: usize = 1 << 22;
+
+/// The tokens a prefill reads at once with a context of `t`: as many as
+/// keep one head's scores within [`SCORES`], at least 256, and at most
+/// `t`. Each chunk reads the weights again and writes the whole cache, so
+/// longer chunks are faster, and a context of up to 2048 is read in one.
+pub fn chunk(t: usize) -> usize {
+    (SCORES / t.max(1)).max(256).min(t)
+}
+
 impl Kv {
     /// Derives the graphs from `fwd`, whose node `logits` holds the
-    /// `[B, T, V]` logits of its input `idx: i32[B, T]`.
-    pub fn new(fwd: &Graph, logits: NodeId) -> Result<Kv, String> {
+    /// `[B, T, V]` logits of its input `idx: i32[B, T]`, with a prefill
+    /// that reads `chunk` tokens at once, or `T` if that is less.
+    pub fn new(fwd: &Graph, logits: NodeId, chunk: usize) -> Result<Kv, String> {
         let axes = axes(fwd, logits)?;
         let step = build(fwd, &axes, logits, Mode::Step, &[])?;
-        let prefill = build(fwd, &axes, logits, Mode::Prefill, &step.1)?;
-        let t = prefill.0.inputs[0].ty.shape[1];
+        let prefill = build(fwd, &axes, logits, Mode::Prefill(chunk), &step.1)?;
+        let chunk = prefill.0.inputs[0].ty.shape[1];
+        let t = fwd.ty(logits).shape[1];
         Ok(Kv {
             prefill: prefill.0,
             greedy: greedy(&step.0, t).ok(),
             step: step.0,
+            chunk,
+        })
+    }
+
+    /// The calls of a prefill of `w` tokens that read the first `n`
+    /// tokens: the first position each reads from and its `pos`, the last
+    /// token's position. Each call reads `w` tokens, or the `n` there are,
+    /// and the last call gives the logits after them all.
+    pub fn chunks(w: usize, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        (1..=n.div_ceil(w)).map(move |k| {
+            let pos = (k * w).min(n) - 1;
+            ((pos + 1).saturating_sub(w), pos)
         })
     }
 
@@ -83,6 +113,7 @@ impl Kv {
             prefill: crate::rows::rows(&self.prefill, rows)?,
             step: crate::rows::rows(&self.step, rows)?,
             greedy: None,
+            chunk: self.chunk,
         })
     }
 }
@@ -458,11 +489,14 @@ enum Sel {
     At(usize),
     /// The index `pos`.
     Pos,
+    /// The `W` indices of the prefill's chunk.
+    Chunk,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Mode {
-    Prefill,
+    /// A prefill that reads the given number of tokens at once, or `T`.
+    Prefill(usize),
     Step,
 }
 
@@ -479,6 +513,35 @@ struct Build<'a> {
     caches: Vec<Part>,
     idx: NodeId,
     pos: NodeId,
+    /// The tokens `idx` holds, `W`: 1 for a step.
+    width: usize,
+    /// The forward graph's `T`.
+    context: usize,
+    /// Nodes of a prefill that it makes when it first needs them.
+    lazy: HashMap<Lazy, NodeId>,
+}
+
+/// The nodes of a prefill that depend on `pos` alone.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+enum Lazy {
+    /// `f32[1]`: `pos`.
+    Pos,
+    /// `f32[1]`: the position of the chunk's first token.
+    Start,
+    /// `i32[1]`: the index of `pos` in the chunk.
+    Offset,
+    /// `i32[W]`: the positions of the chunk.
+    Positions,
+    /// `i32[T]`: for each position, its index in the chunk, clamped to
+    /// `0..W`.
+    Index,
+    /// `bool[T]`: whether each position is in the chunk.
+    Inside,
+    /// `i32[T]`: each key's position.
+    Keys,
+    /// `bool[W, T]`: whether each query of the chunk sees each key, the
+    /// causal mask that every layer and head of the chunk shares.
+    Keep,
 }
 
 /// Builds the graph of `mode`. A prefill graph writes the cache values
@@ -498,14 +561,17 @@ fn build(
         return Err("the forward graph has no input `idx`".into());
     };
     let t = g.inputs[i as usize].ty.shape[1];
-    let width = if mode == Mode::Step { 1 } else { t };
+    let width = match mode {
+        Mode::Step => 1,
+        Mode::Prefill(chunk) => chunk.clamp(1, t),
+    };
     let i32_ = |shape: &[usize]| TensorType::new(DType::I32, shape);
     let idx = out.add_input("idx", i32_(&[1, width]));
     let pos = out.add_input("pos", i32_(&[1]));
     let idx = out.push(Op::Input(idx), &[], None, Origin::default())?;
     let pos = out.push(Op::Input(pos), &[], None, Origin::default())?;
     for (k, (n, sel)) in caches.iter().enumerate() {
-        let ty = restrict(g.ty(*n), sel);
+        let ty = restrict(g.ty(*n), sel, width);
         out.add_state(&format!("kv{k}"), ty, Init::Zeros, None);
     }
     let mut b = Build {
@@ -517,6 +583,9 @@ fn build(
         caches: caches.to_vec(),
         idx,
         pos,
+        width,
+        context: t,
+        lazy: HashMap::new(),
     };
     let sel = axes[logits.index()]
         .iter()
@@ -538,13 +607,17 @@ fn build(
     Ok((b.out, b.caches))
 }
 
-/// `ty` with the selected axes of length 1.
-fn restrict(ty: &TensorType, sel: &[Sel]) -> TensorType {
+/// `ty` with the selected axes of length 1, or `width` for a chunk.
+fn restrict(ty: &TensorType, sel: &[Sel], width: usize) -> TensorType {
     let shape: Vec<usize> = ty
         .shape
         .iter()
         .zip(sel)
-        .map(|(&d, s)| if *s == Sel::All { d } else { 1 })
+        .map(|(&d, s)| match s {
+            Sel::All => d,
+            Sel::Chunk => width,
+            _ => 1,
+        })
         .collect();
     ty.with_shape(shape)
 }
@@ -579,42 +652,143 @@ impl Build<'_> {
         // the cache holds the keys and values of grouped-query attention
         // once for each key/value head, not once for each query head.
         let expands = matches!(self.g.node(n).op, Op::Broadcast);
-        let v = match (self.mode, pos_axis) {
-            (Mode::Step, Some(k)) if !expands => self.cached(n, sel, k)?,
-            _ => {
-                let v = self.compute(n, sel)?;
-                if let Some(s) = self.caches.iter().position(|c| *c == key) {
-                    self.out.add_update(Persistent::State(s as u32), v);
-                }
-                v
-            }
+        let v = match pos_axis {
+            Some(k) if !expands => self.cached(n, sel, k)?,
+            _ => self.compute(n, sel)?,
         };
         self.memo.insert(key, v);
         Ok(v)
     }
 
     /// Forward node `n` at every position from the cache, with position
-    /// `pos` computed now and written into it. `k` is the position axis.
+    /// `pos`, or the prefill's chunk, computed now and written into it.
+    /// `k` is the position axis.
     fn cached(&mut self, n: NodeId, sel: &[Sel], k: usize) -> Result<NodeId, String> {
         let o = self.g.node(n).origin.clone();
-        let ty = restrict(self.g.ty(n), sel);
-        let s = self.caches.len() as u32;
-        self.caches.push((n, sel.to_vec()));
-        let id = self
-            .out
-            .add_state(&format!("kv{s}"), ty.clone(), Init::Zeros, None);
+        let ty = restrict(self.g.ty(n), sel, self.width);
+        let key = (n, sel.to_vec());
+        let s = match self.mode {
+            Mode::Step => {
+                self.caches.push(key);
+                let s = self.caches.len() - 1;
+                self.out
+                    .add_state(&format!("kv{s}"), ty.clone(), Init::Zeros, None)
+            }
+            Mode::Prefill(_) => match self.caches.iter().position(|c| *c == key) {
+                Some(s) => s as u32,
+                None => {
+                    return Err(format!(
+                        "internal error: the prefill reads %{} from a cache that the step graph does not have",
+                        n.0
+                    ));
+                }
+            },
+        };
         let mut row = sel.to_vec();
-        row[k] = Sel::Pos;
+        row[k] = match self.mode {
+            Mode::Step => Sel::Pos,
+            Mode::Prefill(_) => Sel::Chunk,
+        };
         let row = self.emit(n, row)?;
-        let old = self.push(Op::State(id), &[], None, &o)?;
-        let ity = ty.with_dtype(DType::I32);
-        let iota = self.push(Op::Iota { axis: k }, &[], Some(ity.clone()), &o)?;
-        let at = self.push(Op::Broadcast, &[self.pos], Some(ity), &o)?;
-        let here = self.push(Op::Binary(BinaryOp::Eq), &[iota, at], None, &o)?;
-        let row = self.push(Op::Broadcast, &[row], Some(ty), &o)?;
+        let old = self.push(Op::State(s), &[], None, &o)?;
+        let (here, row) = match self.mode {
+            Mode::Step => {
+                let ity = ty.with_dtype(DType::I32);
+                let iota = self.push(Op::Iota { axis: k }, &[], Some(ity.clone()), &o)?;
+                let at = self.push(Op::Broadcast, &[self.pos], Some(ity), &o)?;
+                let here = self.push(Op::Binary(BinaryOp::Eq), &[iota, at], None, &o)?;
+                (here, self.push(Op::Broadcast, &[row], Some(ty), &o)?)
+            }
+            // Each position of the chunk takes its row, which a gather
+            // puts in place.
+            Mode::Prefill(_) => {
+                let index = self.lazy(Lazy::Index)?;
+                let inside = self.lazy(Lazy::Inside)?;
+                let mut shape = vec![1; ty.rank()];
+                shape[k] = ty.shape[k];
+                let bty = ty.with_dtype(DType::Bool);
+                let inside = self.push(Op::Reshape, &[inside], Some(bty.with_shape(shape)), &o)?;
+                let here = self.push(Op::Broadcast, &[inside], Some(bty), &o)?;
+                (
+                    here,
+                    self.push(Op::Gather { axis: k }, &[row, index], None, &o)?,
+                )
+            }
+        };
         let new = self.push(Op::Where, &[here, row, old], None, &o)?;
         self.out.add_update(Persistent::State(s), new);
         Ok(new)
+    }
+
+    /// The node `what` of a prefill, made the first time it is needed.
+    /// Positions are added and clamped in f32, which holds them exactly,
+    /// since the IR has no integer arithmetic.
+    fn lazy(&mut self, what: Lazy) -> Result<NodeId, String> {
+        if let Some(&v) = self.lazy.get(&what) {
+            return Ok(v);
+        }
+        let o = &Origin::default();
+        let (t, w, pos) = (self.context, self.width, self.pos);
+        let ty = |d, n: usize| TensorType::new(d, [n]);
+        let num = |b: &mut Self, v: usize, n: usize| {
+            b.push(Op::Const(v as f64), &[], Some(ty(DType::F32, n)), o)
+        };
+        let bin = |b: &mut Self, op, x, y| b.push(Op::Binary(op), &[x, y], None, o);
+        let int = |b: &mut Self, x, n| b.push(Op::Cast, &[x], Some(ty(DType::I32, n)), o);
+        // The positions `0..n` after the chunk's start, in f32.
+        let from_start = |b: &mut Self, n: usize| {
+            let iota = b.push(Op::Iota { axis: 0 }, &[], Some(ty(DType::F32, n)), o)?;
+            let start = b.lazy(Lazy::Start)?;
+            let start = b.push(Op::Broadcast, &[start], Some(ty(DType::F32, n)), o)?;
+            Ok::<_, String>((iota, start))
+        };
+        let v = match what {
+            Lazy::Pos => self.push(Op::Cast, &[pos], Some(ty(DType::F32, 1)), o)?,
+            Lazy::Start => {
+                let pos = self.lazy(Lazy::Pos)?;
+                let back = num(self, w - 1, 1)?;
+                let zero = num(self, 0, 1)?;
+                let start = bin(self, BinaryOp::Sub, pos, back)?;
+                bin(self, BinaryOp::Max, start, zero)?
+            }
+            Lazy::Offset => {
+                let pos = self.lazy(Lazy::Pos)?;
+                let start = self.lazy(Lazy::Start)?;
+                let at = bin(self, BinaryOp::Sub, pos, start)?;
+                int(self, at, 1)?
+            }
+            Lazy::Positions => {
+                let (iota, start) = from_start(self, w)?;
+                let at = bin(self, BinaryOp::Add, iota, start)?;
+                int(self, at, w)?
+            }
+            Lazy::Keys => self.push(Op::Iota { axis: 0 }, &[], Some(ty(DType::I32, t)), o)?,
+            Lazy::Keep => {
+                let mask = TensorType::new(DType::I32, [w, t]);
+                let rows = self.lazy(Lazy::Positions)?;
+                let column = TensorType::new(DType::I32, [w, 1]);
+                let rows = self.push(Op::Reshape, &[rows], Some(column), o)?;
+                let rows = self.push(Op::Broadcast, &[rows], Some(mask.clone()), o)?;
+                let keys = self.lazy(Lazy::Keys)?;
+                let keys = self.push(Op::Broadcast, &[keys], Some(mask), o)?;
+                bin(self, BinaryOp::Le, keys, rows)?
+            }
+            Lazy::Index | Lazy::Inside => {
+                let (iota, start) = from_start(self, t)?;
+                let at = bin(self, BinaryOp::Sub, iota, start)?;
+                let zero = num(self, 0, t)?;
+                let last = num(self, w - 1, t)?;
+                let index = bin(self, BinaryOp::Max, at, zero)?;
+                let index = bin(self, BinaryOp::Min, index, last)?;
+                let inside = bin(self, BinaryOp::Eq, index, at)?;
+                let index = int(self, index, t)?;
+                self.lazy.insert(Lazy::Index, index);
+                self.lazy.insert(Lazy::Inside, inside);
+                return Ok(self.lazy[&what]);
+            }
+        };
+        self.lazy.insert(what, v);
+        Ok(v)
     }
 
     /// Selects `sel` of `x`, a node of the new graph whose selected axes
@@ -632,16 +806,39 @@ impl Build<'_> {
                     self.push(Op::Slice { start, end }, &[x], None, o)?
                 }
                 Sel::Pos => self.push(Op::Gather { axis: k }, &[x, self.pos], None, o)?,
+                Sel::Chunk => {
+                    let at = self.lazy(Lazy::Positions)?;
+                    self.push(Op::Gather { axis: k }, &[x, at], None, o)?
+                }
             };
         }
         Ok(x)
+    }
+
+    /// The positions of the prefill's chunk along `axis` of a value of
+    /// type `ty`, which is `i32` or a float.
+    fn chunk_positions(
+        &mut self,
+        axis: usize,
+        ty: &TensorType,
+        o: &Origin,
+    ) -> Result<NodeId, String> {
+        let fty = ty.with_dtype(DType::F32);
+        let iota = self.push(Op::Iota { axis }, &[], Some(fty.clone()), o)?;
+        let start = self.lazy(Lazy::Start)?;
+        let start = self.push(Op::Broadcast, &[start], Some(fty.clone()), o)?;
+        let at = self.push(Op::Binary(BinaryOp::Add), &[iota, start], None, o)?;
+        match ty.dtype {
+            DType::F32 => Ok(at),
+            _ => self.push(Op::Cast, &[at], Some(ty.clone()), o),
+        }
     }
 
     fn compute(&mut self, n: NodeId, sel: &[Sel]) -> Result<NodeId, String> {
         let g = self.g;
         let node = g.node(n);
         let o = &node.origin;
-        let ty = restrict(&node.ty, sel);
+        let ty = restrict(&node.ty, sel, self.width);
         let all = vec![Sel::All; node.ty.rank()];
         let arg = |k: usize| node.args[k];
         let aty = |k: usize| g.ty(node.args[k]);
@@ -654,10 +851,10 @@ impl Build<'_> {
         };
         Ok(match &node.op {
             Op::Input(_) => match (self.mode, sel[1]) {
-                (Mode::Step, Sel::Pos) | (Mode::Prefill, Sel::All) => self.idx,
-                (Mode::Prefill, Sel::Pos) => {
-                    let all = self.idx;
-                    self.select(all, &[Sel::All, Sel::Pos], o)?
+                (Mode::Step, Sel::Pos) | (Mode::Prefill(_), Sel::Chunk) => self.idx,
+                (Mode::Prefill(_), Sel::Pos) => {
+                    let at = self.lazy(Lazy::Offset)?;
+                    self.push(Op::Gather { axis: 1 }, &[self.idx, at], None, o)?
                 }
                 _ => return unsupported(),
             },
@@ -681,6 +878,7 @@ impl Build<'_> {
                         _ => self.push(Op::Cast, &[p], Some(ty), o)?,
                     }
                 }
+                Sel::Chunk => self.chunk_positions(*axis, &ty, o)?,
             },
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let mut args = Vec::new();
@@ -732,15 +930,17 @@ impl Build<'_> {
                     .zip(start)
                     .map(|(&x, &st)| match x {
                         Sel::At(i) => Sel::At(i + st),
-                        Sel::Pos if st != 0 => Sel::All,
+                        Sel::Pos | Sel::Chunk if st != 0 => Sel::All,
                         x => x,
                     })
                     .collect();
                 let x = self.emit(arg(0), s.clone())?;
                 let (mut start, mut end) = (start.clone(), end.clone());
                 for k in 0..s.len() {
-                    if s[k] != Sel::All {
-                        (start[k], end[k]) = (0, 1);
+                    match s[k] {
+                        Sel::All => {}
+                        Sel::Chunk => (start[k], end[k]) = (0, self.width),
+                        _ => (start[k], end[k]) = (0, 1),
                     }
                 }
                 let x = if self.out.ty(x).shape == end && start.iter().all(|&st| st == 0) {
@@ -751,12 +951,9 @@ impl Build<'_> {
                 let after: Vec<Sel> = sel
                     .iter()
                     .zip(&s)
-                    .map(|(&x, &y)| {
-                        if x == Sel::Pos && y == Sel::All {
-                            Sel::Pos
-                        } else {
-                            Sel::All
-                        }
+                    .map(|(&x, &y)| match (x, y) {
+                        (Sel::Pos | Sel::Chunk, Sel::All) => x,
+                        _ => Sel::All,
                     })
                     .collect();
                 self.select(x, &after, o)?
@@ -812,15 +1009,37 @@ impl Build<'_> {
             }
             Op::CausalMask { fill } if sel[sel.len() - 1] == Sel::All => {
                 let r = sel.len();
-                let x = self.emit(arg(0), sel.to_vec())?;
+                let mut x = self.emit(arg(0), sel.to_vec())?;
                 let ity = ty.with_dtype(DType::I32);
                 let row = match sel[r - 2] {
                     Sel::All => return self.push(node.op.clone(), &[x], None, o),
                     Sel::At(i) => self.push(Op::Const(i as f64), &[], Some(ity.clone()), o)?,
                     Sel::Pos => self.push(Op::Broadcast, &[self.pos], Some(ity.clone()), o)?,
+                    Sel::Chunk => {
+                        if ty.shape[r - 2..] != [self.width, self.context] {
+                            return Err("internal error: a chunk's scores are not W by T".into());
+                        }
+                        // Each query keeps the keys up to its own position.
+                        let keep = self.lazy(Lazy::Keep)?;
+                        let bty = ty.with_dtype(DType::Bool);
+                        let keep = self.push(Op::Broadcast, &[keep], Some(bty), o)?;
+                        let fill = self.push(Op::Const(*fill), &[], Some(ty.clone()), o)?;
+                        x = self.push(Op::Where, &[keep, x, fill], None, o)?;
+                        // No query needs a key after `pos`. Masking those
+                        // as a step does lets attention stop at `pos`.
+                        self.push(Op::Broadcast, &[self.pos], Some(ity.clone()), o)?
+                    }
                 };
-                // Keys after the query's position get the fill.
-                let col = self.push(Op::Iota { axis: r - 1 }, &[], Some(ity), o)?;
+                // Keys after the query's position get the fill. A chunk
+                // broadcasts one small iota of the keys instead of making
+                // one as large as its scores.
+                let col = match sel[r - 2] {
+                    Sel::Chunk => {
+                        let keys = self.lazy(Lazy::Keys)?;
+                        self.push(Op::Broadcast, &[keys], Some(ity), o)?
+                    }
+                    _ => self.push(Op::Iota { axis: r - 1 }, &[], Some(ity), o)?,
+                };
                 let keep = self.push(Op::Binary(BinaryOp::Le), &[col, row], None, o)?;
                 let fill = self.push(Op::Const(*fill), &[], Some(ty), o)?;
                 self.push(Op::Where, &[keep, x, fill], None, o)?

@@ -410,10 +410,10 @@ fn fusable(g: &Graph) -> Vec<bool> {
 }
 
 /// The node `p`, an i32 of one element, and the masked value if node `n`
-/// is `where(iota <= broadcast(p), x, fill)` over the last axis: the mask
-/// of attention over a KV cache filled up to position `p`, which keeps
-/// only the first `p + 1` elements of `x` along that axis. Also gives
-/// `fill`.
+/// is `where(iota <= broadcast(p), x, fill)` over the last axis, where the
+/// iota may be a broadcast of a smaller one: the mask of attention over a
+/// KV cache filled up to position `p`, which keeps only the first `p + 1`
+/// elements of `x` along that axis. Also gives `fill`.
 fn cache_mask(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, NodeId)> {
     let node = g.node(n);
     let (Op::Where, &[c, x, fill]) = (&node.op, &node.args[..]) else {
@@ -424,12 +424,28 @@ fn cache_mask(g: &Graph, n: NodeId) -> Option<(NodeId, NodeId, NodeId)> {
         return None;
     };
     let last = node.ty.rank().checked_sub(1)?;
-    if g.node(i).op != (Op::Iota { axis: last }) || g.node(b).op != Op::Broadcast {
+    if !counts_along(g, i, last) || g.node(b).op != Op::Broadcast {
         return None;
     }
     let p = g.node(b).args[0];
     let pty = g.ty(p);
     (pty.dtype == DType::I32 && pty.elems() == 1).then_some((p, x, fill))
+}
+
+/// Whether each element of node `i` holds its index along `axis`, its
+/// last: `i` is an iota along it, or a broadcast of an iota along its own
+/// last axis of the same size.
+fn counts_along(g: &Graph, i: NodeId, axis: usize) -> bool {
+    let node = g.node(i);
+    let i = match node.op {
+        Op::Broadcast => node.args[0],
+        _ => i,
+    };
+    let ty = g.ty(i);
+    let Some(last) = ty.rank().checked_sub(1) else {
+        return false;
+    };
+    g.node(i).op == (Op::Iota { axis: last }) && ty.shape.last() == node.ty.shape.get(axis)
 }
 
 /// The node `p` if node `n` is a softmax of a [`cache_mask`] that fills

@@ -10,7 +10,7 @@ use frugl_ir::DType;
 use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, Feed, NewOptions, RunOptions, Sampling, Saved, SavedData, Trainer,
+    Batch, COptions, Device, Feed, Kv, NewOptions, RunOptions, Sampling, Saved, SavedData, Trainer,
     Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal};
@@ -180,15 +180,32 @@ fn without_kv(mut t: Trainer) -> Trainer {
     t
 }
 
+/// The graphs of `t` with a prefill that reads `chunk` tokens at a time.
+fn kv_of(t: &Trainer, chunk: usize) -> Kv {
+    let logits = t.fwd.outputs.iter().find(|o| o.name == "logits");
+    let kv = Kv::new(&t.fwd, logits.unwrap().node, chunk).unwrap();
+    assert_eq!(kv.chunk, chunk);
+    kv
+}
+
+/// The same program, with a prefill that reads `chunk` tokens at a time.
+fn chunked(mut t: Trainer, chunk: usize) -> Trainer {
+    t.kv = Ok(kv_of(&t, chunk));
+    t
+}
+
 fn bits<F: Float>(v: &[F]) -> Vec<u64> {
     v.iter().map(|x| x.to_f64().to_bits()).collect()
 }
 
 /// The prefill and step graphs give the forward graph's logits for row 0,
 /// bit for bit: prefill at every position, steps from an empty cache and
-/// steps that continue a prefill of the first 3 tokens.
+/// steps that continue a prefill of the first 3 tokens. So does a prefill
+/// that reads 3 tokens at a time, in the calls of [`Kv::chunks`], for
+/// prompts of every length, and steps that continue one of 5 tokens.
 fn same_logits<F: Float>(t: &Trainer) {
     let kv = t.kv.as_ref().unwrap();
+    let three = kv_of(t, 3);
     let env = Env::<F>::new(&t.step, 3);
     let [rows, cols] = t.shape;
     let idx: Vec<f64> = (0..rows * cols)
@@ -215,21 +232,31 @@ fn same_logits<F: Float>(t: &Trainer) {
             .map(|s| Tensor::full(s.ty.shape.clone(), F::from_f64(0.0)))
             .collect();
     };
-    let run = |kenv: &mut Env<F>, prefill: bool, p: usize, len: usize| {
-        let (g, idx) = match prefill {
-            true => {
-                let mut w = idx[..len].to_vec();
-                w.resize(cols, 0.0);
-                (&kv.prefill, w)
-            }
-            false => (&kv.step, vec![idx[p]]),
-        };
-        kenv.set(g, "idx", Tensor::from_f64(vec![1, idx.len()], &idx))
+    let eval = |kenv: &mut Env<F>, g, idx: &[f64], p: usize| {
+        kenv.set(g, "idx", Tensor::from_f64(vec![1, idx.len()], idx))
             .unwrap();
         kenv.set(g, "pos", Tensor::from_f64(vec![1], &[p as f64]))
             .unwrap();
         let out = eval_graph(g, kenv).unwrap();
         bits(&out[0].data)
+    };
+    let run = |kenv: &mut Env<F>, prefill: bool, p: usize, len: usize| match prefill {
+        true => {
+            let mut w = idx[..len].to_vec();
+            w.resize(cols, 0.0);
+            eval(kenv, &kv.prefill, &w, p)
+        }
+        false => eval(kenv, &kv.step, &[idx[p]], p),
+    };
+    // The calls that read the first `len` tokens, 3 at a time.
+    let chunks = |kenv: &mut Env<F>, len: usize| {
+        let mut out = Vec::new();
+        for (start, p) in Kv::chunks(three.chunk, len) {
+            let mut w = idx[start..len].to_vec();
+            w.resize(3, 0.0);
+            out = eval(kenv, &three.prefill, &w, p);
+        }
+        out
     };
     clear(&mut kenv);
     for p in 0..cols {
@@ -243,6 +270,19 @@ fn same_logits<F: Float>(t: &Trainer) {
     assert_eq!(run(&mut kenv, true, 2, 3), want(2), "prefill of 3");
     for p in 3..cols {
         assert_eq!(run(&mut kenv, false, p, p + 1), want(p), "step at {p}");
+    }
+    for len in 1..=cols {
+        clear(&mut kenv);
+        assert_eq!(chunks(&mut kenv, len), want(len - 1), "chunks of {len}");
+    }
+    clear(&mut kenv);
+    chunks(&mut kenv, 5);
+    for p in 5..cols {
+        assert_eq!(
+            run(&mut kenv, false, p, p + 1),
+            want(p),
+            "step after chunks"
+        );
     }
 }
 
@@ -651,7 +691,7 @@ fn compiled_samples_match_the_forward_model() {
 /// With a prompt of many tokens, the compiled models with a KV cache, whose
 /// attention reads only the positions filled so far, generate the same text
 /// as the compiled forward model, which reads every position, in C and on
-/// the GPU.
+/// the GPU. So do models whose prefill reads the prompt in chunks.
 #[test]
 fn long_prompts_sample_as_the_forward_model() {
     if !have_cc() {
@@ -667,7 +707,13 @@ fn long_prompts_sample_as_the_forward_model() {
         devices.push(Device::Metal);
     }
     for device in devices {
-        for model in [shakespeare as fn() -> Trainer, qwen2] {
+        let models: [fn() -> Trainer; 4] = [
+            shakespeare,
+            qwen2,
+            || chunked(shakespeare(), 16),
+            || chunked(qwen2(), 3),
+        ];
+        for model in models {
             let (t, full) = (model(), without_kv(model()));
             let c = t.build_native(&opts, device, || {}).unwrap();
             let cfull = full.build_native(&opts, device, || {}).unwrap();
@@ -789,6 +835,23 @@ fn metal_steps_stop_early_and_go_on() {
     assert_eq!(ahead, waited);
     assert_eq!(ahead.len(), 3 + 1 + 5 + 1 + 7);
     assert!(ahead.iter().all(|&k| (k as usize) < classes));
+}
+
+/// The prefill reads a long context in chunks, so its attention scores
+/// are a chunk by the context, and its memory grows linearly with the
+/// context. For the Llama example at 16384 tokens, it plans less than one
+/// head's 16384 x 16384 scores, and 4 times the context of 4096 takes at
+/// most 4 times the memory.
+#[test]
+fn prefill_memory_grows_linearly_with_the_context() {
+    let prefill = |t: usize| {
+        let m = module(LLAMA, &[("const T = 128;", &format!("const T = {t};"))]);
+        let plan = plan_sampling(&m, Target::Cpu, Weights::Bf16).unwrap();
+        plan.models[0].2.layout.transient_bytes
+    };
+    let (short, long) = (prefill(4096), prefill(16384));
+    assert!(long < 4 * 16384 * 16384, "{long}");
+    assert!(long <= 4 * short, "{short} then {long}");
 }
 
 /// Without a causal mask, every position reads later ones, so a cache
@@ -1009,10 +1072,18 @@ fn until_full(s: &Sampling, text: &str, t: usize) -> String {
 }
 
 /// The interpreter generates on rows what it generates for each row
-/// alone, with fewer texts than rows and with more.
+/// alone, with fewer texts than rows and with more, also with prefills
+/// that read the prompts in chunks, where rows have different numbers of
+/// chunks.
 #[test]
 fn interpreter_samples_rows_as_each_row_alone() {
-    for t in [tiny(), llama(), qwen2()] {
+    for t in [
+        tiny(),
+        llama(),
+        qwen2(),
+        chunked(tiny(), 3),
+        chunked(qwen2(), 2),
+    ] {
         let env = Env::<f32>::new(&t.step, 1);
         let all = row_samplings();
         let want: Vec<String> = (all.iter())
@@ -1030,7 +1101,8 @@ fn interpreter_samples_rows_as_each_row_alone() {
 
 /// With the portable GEMM, the compiled models generate on rows what they
 /// generate for each row alone, in C, on the GPU and with the CUDA models
-/// compiled as C, with f32, bf16 and q8 weights.
+/// compiled as C, with f32, bf16 and q8 weights, also with a prefill that
+/// reads the prompts in chunks.
 #[test]
 fn compiled_samples_rows_as_each_row_alone() {
     if !have_cc() {
@@ -1047,6 +1119,7 @@ fn compiled_samples_rows_as_each_row_alone() {
     }
     let cases = [
         (tiny(), Weights::F32),
+        (chunked(tiny(), 3), Weights::F32),
         (trainer(LLAMA, &llama_blocks()), Weights::Q8),
         (qwen2(), Weights::Bf16),
         (gemma3(), Weights::F32),

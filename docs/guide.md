@@ -122,14 +122,14 @@ no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
 ./target/release/frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
 llama-3.2-1b.frugl: sampling with bf16 weights and a KV cache of 2048 tokens, 64.00 KiB per token
 persistent             2.43 GiB  (2605846528 bytes)  params 2.30 GiB, KV cache 128.00 MiB
-prefill of up to 2048 tokens:
-  transient planned    1.08 GiB
+prefill, 2048 tokens at once:
+  transient planned    1.03 GiB
 ...
 next token:
-  transient planned    4.26 MiB
+  transient planned  784.31 KiB
 ...
-total planned          3.51 GiB  (3768213824 bytes)
-budget 8.00 GiB: fits, 4.49 GiB to spare
+total planned          3.45 GiB  (3709520192 bytes)
+budget 8.00 GiB: fits, 4.55 GiB to spare
 ```
 
 Sampling keeps the params in bf16, so they take half the memory of
@@ -137,7 +137,7 @@ f32, and each new token reads half the bytes. Every op still computes
 in f32. Most Hugging Face models come as bf16, and their weights keep
 their exact values. Weights from an f32 checkpoint are rounded to the
 nearest bf16 value. `--weights f32` keeps them in f32, for both `plan
---sample` and `sample`. With f32 weights this plan is 5.81 GiB.
+--sample` and `sample`. With f32 weights this plan is 5.76 GiB.
 
 `--weights q8` and `--weights q4` quantize the weights as they load.
 Each block of 32 values along the dim that a matmul sums over gets one
@@ -148,7 +148,7 @@ stored and widen each value where they read it, so no weight is held in
 f32. Every op still computes in f32. The weights of every matmul are
 quantized, and so is the token embedding, which is also the output head
 in these models. Norm weights are small and stay bf16. With a context of
-2048 the plan above is 2.43 GiB with q8 and 1.86 GiB with q4. The CUDA
+2048 the plan above is 2.38 GiB with q8 and 1.80 GiB with q4. The CUDA
 backend does not run q8 or q4 yet and says so.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
@@ -173,16 +173,20 @@ process still peaks near the size of the bf16 weight file, since the
 weights are read whole before they are stored: 2.64 GiB with q8 and
 2.51 GiB with q4, against 2.88 GiB with bf16.
 
-The prefill computes attention over all T tokens at once, so its memory
-grows with the square of T. At 4096 tokens the same model plans 6.72 GiB,
-or 9.02 GiB with f32 weights, which does not fit in 8 GiB. `frugl
+A longer context is read in chunks. Each chunk attends to the KV cache
+filled so far and to itself, so its attention scores are a chunk by T
+instead of T by T. A chunk holds as many tokens as keep one head's scores
+within 16 MiB, at least 256, so a context of up to 2048 tokens is read in
+one. At 4096 tokens the same model plans 3.57 GiB, or 5.87 GiB with f32
+weights, and at 32768 tokens 6.31 GiB. Reading all T tokens at once took
+6.72 GiB at 4096 tokens and 261.62 GiB at 32768. `frugl
 sample` runs these models on their own, in the memory of this plan and
 a 64-byte header. It keeps no optimizer state, and the weights move into
 that memory one tensor at a time, so they are held once. For Llama 3.2
-1B with a context of 256 the plan is 2.34 GiB, or 4.65 GiB with f32
+1B with a context of 256 the plan is 2.34 GiB, or 4.64 GiB with f32
 weights.
 
-SmolLM2-135M plans 267 MiB with bf16 weights and 524 MiB with f32. On a
+SmolLM2-135M plans 264 MiB with bf16 weights and 521 MiB with f32. On a
 fanless M4 MacBook Air, sampling it peaks at 372 MB on the CPU and 380 MB
 on Metal, against 640 MB and 650 MB with f32. Each new token takes 5.7
 ms on the CPU and 7.4 ms on Metal, against 10.1 ms and 11.3 ms with f32.
