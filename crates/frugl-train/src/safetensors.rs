@@ -201,6 +201,31 @@ impl<R: Read + Seek> SafeTensors<R> {
         Ok(crate::SavedData::Bf16(out))
     }
 
+    /// Whether `a` and `b`, tensors of these files, have the same dtype,
+    /// shape and bytes.
+    pub fn same_bytes(&mut self, a: &TensorInfo, b: &TensorInfo) -> Result<bool, String> {
+        if (&a.dtype, &a.shape, a.end - a.start) != (&b.dtype, &b.shape, b.end - b.start) {
+            return Ok(false);
+        }
+        let io = |e: std::io::Error| format!("`{}`: {}", a.name, crate::io_message(&e));
+        let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+        let mut at = 0;
+        while at < a.end - a.start {
+            let k = (a.end - a.start - at).min(1 << 16) as usize;
+            for (t, buf) in [(a, &mut x), (b, &mut y)] {
+                let (file, data_at) = &mut self.files[t.file];
+                file.seek(SeekFrom::Start(*data_at + t.start + at))
+                    .map_err(io)?;
+                file.read_exact(&mut buf[..k]).map_err(io)?;
+            }
+            if x[..k] != y[..k] {
+                return Ok(false);
+            }
+            at += k as u64;
+        }
+        Ok(true)
+    }
+
     /// Passes the bytes of `t` to `f`, in pieces of an even length.
     fn read_bytes(&mut self, t: &TensorInfo, mut f: impl FnMut(&[u8])) -> Result<(), String> {
         let io = |e: std::io::Error| format!("`{}`: {}", t.name, crate::io_message(&e));

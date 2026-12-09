@@ -524,6 +524,22 @@ fn params_load_from_the_tensors_they_name() {
         &|f| f.push(("layers.2.w".into(), vec![1], vec![0.0])),
         "no param of the program names the file's `layers.2.w`",
     );
+    // A copy of a tensor that a param reads is let through, as the LM head
+    // that Qwen3-0.6B keeps next to the embedding it is tied to. A tensor
+    // of the same shape with other values is not.
+    let head = |d: Vec<f32>| ("lm_head.weight".to_string(), vec![30, 4], d);
+    let mut copy = file.clone();
+    copy.push(head(emb.data.to_f32().to_vec()));
+    write_hf(&path, &copy);
+    assert_eq!(t.load_from(&path).unwrap(), want);
+    bad(
+        &|f| {
+            let mut d = emb.data.to_f32().to_vec();
+            d[7] += 1.0;
+            f.push(head(d));
+        },
+        "no param of the program names the file's `lm_head.weight`",
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
