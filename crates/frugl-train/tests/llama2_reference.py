@@ -8,7 +8,7 @@ MODEL is a directory with the model's files and TEXT is a UTF-8 text file
 of at least B * T + 1 tokens. The batch is B rows of T tokens, 1 of 128 by
 default. Needs torch and transformers. Without model.safetensors in MODEL,
 the script writes only OUT_DIR/encodings.bin, which is enough to check the
-tokenizer.json of another model, such as Mistral 7B.
+tokenizer.json of another model, such as Mistral 7B or Gemma 3.
 
 The tokens come from the tokenizer that tokenizer.json describes, which is
 transformers' PreTrainedTokenizerFast. For a Llama tokenizer, transformers
@@ -143,7 +143,7 @@ def strings(tok, text):
     for l in range(0x1100, 0x1113):
         for v in range(0x1161, 0x1176):
             out |= {chr(l) + chr(v), chr(l) + chr(v) + chr(0x11A8 + rng.randrange(27))}
-    for t in ["<s>", "</s>", "<unk>"]:
+    for t in sorted({"<s>", "</s>", "<unk>"} | set(tok.all_special_tokens)):
         for a in ["", " ", "a", "a ", " a", "\n", "▁"]:
             for b in ["", " ", "b", " b", "b ", "\n", "</s>", "<s>"]:
                 out |= {a + t + b, t + a + t + b}

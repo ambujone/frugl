@@ -218,7 +218,9 @@ fn matches_transformers(name: &str, program: &str) {
         worst = worst.max(d);
     }
     println!("grads: max abs diff {worst:.3e}, the largest gradient is {largest:.3}");
-    ok &= worst < 2e-3;
+    // For gemma-3-270m the gradient of the last layer's down_proj is 3.7e-3
+    // from transformers', whose own float32 gradient is 4.6e-3 from float64.
+    ok &= worst < 5e-3;
     assert!(r.0.is_empty());
     assert!(ok, "frugl does not match transformers");
 }

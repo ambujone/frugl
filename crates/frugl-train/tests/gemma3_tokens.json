@@ -1,0 +1,33 @@
+{
+"source": "gemma3_reference.py --golden, tokenizers 0.23.3",
+"cases": [
+{"text": "Hello world", "ids": [380, 398, 373, 402, 304, 296], "decoded": "Hello world"},
+{"text": " Hello", "ids": [319, 380, 398], "decoded": " Hello"},
+{"text": "  two  spaces", "ids": [319, 339, 315, 307, 319, 372, 308, 344, 297, 311], "decoded": "  two  spaces"},
+{"text": "trailing space ", "ids": [312, 310, 293, 301, 304, 301, 306, 299, 372, 308, 344, 297, 319], "decoded": "trailing space "},
+{"text": "", "ids": [], "decoded": ""},
+{"text": " ", "ids": [319], "decoded": " "},
+{"text": "line one\nline two\n\n\nline five\n", "ids": [304, 301, 306, 297, 319, 338, 297, 264, 304, 301, 306, 297, 339, 315, 307, 266, 304, 301, 306, 297, 341, 301, 348, 264], "decoded": "line one\nline two\n\n\nline five\n"},
+{"text": "tabs\t\tand\t\t\t\tmore", "ids": [312, 293, 294, 311, 269, 293, 401, 270, 268, 305, 307, 367], "decoded": "tabs\t\tand\t\t\t\tmore"},
+{"text": "a▁▁b ▁▁▁ literal ▁ runs", "ids": [293, 271, 294, 319, 272, 376, 312, 297, 310, 293, 304, 319, 319, 319, 310, 313, 306, 311], "decoded": "a  b     literal   runs"},
+{"text": "<bos>hi<eos>", "ids": [2, 300, 301, 1], "decoded": "<bos>hi<eos>"},
+{"text": "<start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\n", "ids": [4, 313, 411, 310, 264, 290, 301, 5, 264, 4, 305, 307, 296, 361, 264], "decoded": "<start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\n"},
+{"text": "<s>struck</s> and <b>bold</b>", "ids": [274, 311, 312, 310, 313, 388, 275, 440, 319, 276, 294, 307, 304, 296, 277], "decoded": "<s>struck</s> and <b>bold</b>"},
+{"text": "an <image_soft_token> here", "ids": [293, 306, 319, 491, 319, 337, 367], "decoded": "an <image_soft_token> here"},
+{"text": "<unused0><unused1>x", "ids": [6, 7, 316], "decoded": "<unused0><unused1>x"},
+{"text": "<bo<bos>s>", "ids": [288, 294, 307, 2, 368], "decoded": "<bo<bos>s>"},
+{"text": "café naïve 🤗 Ω", "ids": [295, 293, 298, 203, 177, 371, 293, 203, 183, 348, 319, 248, 167, 172, 159, 319, 214, 177], "decoded": "café naïve 🤗 Ω"},
+{"text": "中国的首都是北京", "ids": [477, 335, 331, 328, 327], "decoded": "中国的首都是北京"},
+{"text": "def fibonacci(n):\n    return n", "ids": [464, 450, 264, 319, 319, 319, 470, 371], "decoded": "def fibonacci(n):\n    return n"},
+{"text": "\u0001 control", "ids": [9, 319, 295, 338, 312, 310, 307, 304], "decoded": "\u0001 control"},
+{"text": "<0x41> is text", "ids": [288, 56, 316, 60, 285, 289, 351, 311, 480], "decoded": "<0x41> is text"}
+],
+"decodes": [
+{"ids": [203, 177], "text": "é"},
+{"ids": [203], "text": "�"},
+{"ids": [203, 319, 177], "text": "� �"},
+{"ids": [2, 353], "text": "<bos> the"},
+{"ids": [491], "text": "<image_soft_token>"},
+{"ids": [265, 274, 271], "text": "\n\n<s>  "}
+]
+}

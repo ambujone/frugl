@@ -10,8 +10,8 @@ use frugl_ir::DType;
 use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, RunOptions, Sampling, Saved, SavedData, Trainer, Weights,
-    plan_sampling,
+    Batch, COptions, Device, NewOptions, RunOptions, Sampling, Saved, SavedData, Trainer, Weights,
+    hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal};
 
@@ -131,6 +131,31 @@ fn qwen2() -> Trainer {
     trainer(QWEN2, &SMALL_QWEN2)
 }
 
+/// The program that `frugl new` writes for Gemma 3 at toy size: 3 layers
+/// of 16 channels, 4 query heads over 2 key/value heads of 6 channels, a
+/// sliding window in layers 0 and 2 and a context of 8.
+fn gemma3() -> Trainer {
+    let config = r#"{"architectures": ["Gemma3ForCausalLM"], "vocab_size": 32,
+        "hidden_size": 16, "intermediate_size": 24, "num_hidden_layers": 3,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 6,
+        "sliding_window": 8,
+        "layer_types": ["sliding_attention", "full_attention", "sliding_attention"]}"#;
+    let o = NewOptions {
+        batch: 2,
+        context: 8,
+        file: "gemma3.frugl".into(),
+        sharded: false,
+    };
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    trainer(
+        &src,
+        &[
+            ("\"train.bin\"", "\"rhymes.txt\""),
+            ("\"val.bin\"", "\"rhymes_val.txt\""),
+        ],
+    )
+}
+
 /// The Llama example with the two halves of RoPE joined by `concat`, as
 /// most Llama implementations do, instead of kept apart.
 fn llama_concat() -> Trainer {
@@ -222,7 +247,7 @@ fn same_logits<F: Float>(t: &Trainer) {
 
 #[test]
 fn kv_graphs_give_the_forward_logits() {
-    for t in [tiny(), llama(), llama_concat(), qwen2()] {
+    for t in [tiny(), llama(), llama_concat(), qwen2(), gemma3()] {
         same_logits::<f32>(&t);
         same_logits::<f64>(&t);
     }
@@ -606,6 +631,7 @@ fn compiled_samples_match_the_forward_model() {
         (tiny(), without_kv(tiny()), 40),
         (shakespeare(), without_kv(shakespeare()), 100),
         (qwen2(), without_kv(qwen2()), 40),
+        (gemma3(), without_kv(gemma3()), 40),
     ] {
         let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
         let env = Env::<f32>::new(&t.step, 1);

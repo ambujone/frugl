@@ -144,6 +144,15 @@ impl Trainer {
                 let prompt = tk.prompt(&s.prompt).map_err(|c| {
                     format!("the prompt has {c:?}, which the tokenizer has no token for")
                 })?;
+                // Gemma 3's tokenizer has an image token past the rows of
+                // the text model's embedding.
+                if let Some(&k) = prompt.iter().find(|&&k| k as usize >= self.classes) {
+                    return Err(format!(
+                        "the prompt has token {k} ({:?}), but the model has {} tokens",
+                        tk.decode(&[k]),
+                        self.classes
+                    ));
+                }
                 Ok((prompt, self.classes.min(tk.len())))
             }
             (None, None) => Err(
