@@ -11,9 +11,12 @@
 //! as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
 //! refused with the field that asks for it, so that a program never
-//! computes a different model than transformers does.
+//! computes a different model than transformers does. `Gemma3ForCausalLM`
+//! has a program of its own, written by [`gemma3`].
 
 use crate::json::Json;
+
+mod gemma3;
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]
@@ -96,6 +99,9 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     if o.batch == 0 || o.context == 0 {
         return Err("the batch and the context need at least 1 token".into());
     }
+    if gemma3::is_gemma3(config) {
+        return gemma3::program(config, o);
+    }
     let c = read(config, o.context as u64)?;
     Ok(program(&c, o))
 }
@@ -109,8 +115,8 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         Some(Json::Arr(a)) => a.iter().filter_map(Json::as_str).collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM \
-                     and Qwen3ForCausalLM";
+    let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
+                     Qwen3ForCausalLM and Gemma3ForCausalLM";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
@@ -419,24 +425,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
             c.theta, r.factor
         ),
     };
-    let file = &o.file;
-    // The file `from` names, where to find the tensors, what to download
-    // and what frugl reads.
-    let (weights, tensors, download, reads) = if o.sharded {
-        (
-            "model.safetensors.index.json",
-            "safetensors files",
-            "`model.safetensors.index.json`, the safetensors files it names",
-            "the safetensors files of an index",
-        )
-    } else {
-        (
-            "model.safetensors",
-            "`model.safetensors`",
-            "`model.safetensors`",
-            "one safetensors file",
-        )
-    };
+    let w = WeightFiles::new(o.sharded);
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
          {} layers, {} channels, {heads}, RMSNorm{qk_norm}, SwiGLU, {rope}, \
@@ -446,30 +435,16 @@ fn program(c: &Config, o: &NewOptions) -> String {
         c.hidden,
         grouped(c.params()),
     ));
-    s += "//\n";
-    s += &comment(&format!(
-        "Each param names its tensor in the model's {tensors} with `from`. \
-         A name with `{{}}` stands for one tensor per layer."
-    ));
-    s += "//\n";
-    s += &comment(
-        "Planning reads no weights. To see whether a full fine-tune at batch \
-         B x T fits in 12 GiB and what it takes:",
-    );
-    s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
-    s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
-    s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
-    s += &comment(&format!(
-        "To fine-tune, download {download} and `tokenizer.json` from the \
-         model's page to this directory and write tokens of your own text to \
-         train.bin and val.bin. frugl reads the weights from {reads} and a \
-         tokenizer.json with a byte-level or SentencePiece BPE model. The \
-         loss covers all V rows of the embedding, as in transformers. Rows \
-         past the tokenizer's tokens are padding, which sampling never draws."
-    ));
-    s += &format!(
-        "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
-         //   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n"
+    s += &usage(
+        &o.file,
+        &w,
+        &format!(
+            "frugl reads the weights from {} and a tokenizer.json with a \
+             byte-level or SentencePiece BPE model. The loss covers all V rows \
+             of the embedding, as in transformers. Rows past the tokenizer's \
+             tokens are padding, which sampling never draws.",
+            w.reads
+        ),
     );
 
     let m = c.arch.model_name();
@@ -637,42 +612,18 @@ fn rope_freq() -> f32[R] {
             "rope_freq()"
         }
     };
-    s += r#" rope_lo and rope_hi are the rotated
-// first and second halves. They are never joined: q . k is the sum of the
-// dot products of the halves. M is the group axis: G for the queries and 1
-// for the keys.
-fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
-  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
-}
-
-fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
-  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
-}
-
-// Query head h reads key/value head h / G, as `repeat_kv` gives it in
-// Hugging Face. The keys and values keep an axis of size 1 where the
-// queries have their group. `@` broadcasts it.
-fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, QC] {
-  let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
-  let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
-  let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
-  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
-        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
-  let p = softmax(causal_mask(s * (1.0 / sqrt(HS))), -1);       // [B,NKV,G,T,T]
-  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
-}
-"#;
+    s += &attention_fns("(1.0 / sqrt(HS))");
     let attention = if c.biases() {
         "    let q = h @ m.q_w[l].T + m.q_b[l];
     let k = h @ m.k_w[l].T + m.k_b[l];
     let v = h @ m.v_w[l].T + m.v_b[l];
     x = x + attention(q, k, v, ct, st) @ m.o_w[l].T;"
+            .to_string()
     } else if c.qk_norm() {
-        "    let q = rmsnorm((h @ m.q_w[l].T).reshape(B, T, NH, HS), m.q_norm[l]).reshape(B, T, QC);
-    let k = rmsnorm((h @ m.k_w[l].T).reshape(B, T, NKV, HS), m.k_norm[l]).reshape(B, T, KC);
-    x = x + attention(q, k, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;"
+        format!("{QK_NORM}    x = x + attention(q, k, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;")
     } else {
         "    x = x + attention(h @ m.q_w[l].T, h @ m.k_w[l].T, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;"
+            .to_string()
     };
     let head = if c.tied {
         "m.wte.T;               // tied LM head"
@@ -696,7 +647,116 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
 }}
 "
     );
+    s += &train_block(m, w.weights);
+    s
+}
+
+/// The weights file that a program's `from` names and how its header
+/// comment talks about it.
+struct WeightFiles {
+    /// The file the train block reads.
+    weights: &'static str,
+    /// Where the tensors are.
+    tensors: &'static str,
+    /// What to download.
+    download: &'static str,
+    /// What frugl reads.
+    reads: &'static str,
+}
+
+impl WeightFiles {
+    fn new(sharded: bool) -> WeightFiles {
+        match sharded {
+            true => WeightFiles {
+                weights: "model.safetensors.index.json",
+                tensors: "safetensors files",
+                download: "`model.safetensors.index.json`, the safetensors files it names",
+                reads: "the safetensors files of an index",
+            },
+            false => WeightFiles {
+                weights: "model.safetensors",
+                tensors: "`model.safetensors`",
+                download: "`model.safetensors`",
+                reads: "one safetensors file",
+            },
+        }
+    }
+}
+
+/// The part of a program's header comment that says where its params come
+/// from and how to plan, sample and fine-tune the program `file`. `note`
+/// ends the paragraph on fine-tuning.
+fn usage(file: &str, w: &WeightFiles, note: &str) -> String {
+    let mut s = String::from("//\n");
+    s += &comment(&format!(
+        "Each param names its tensor in the model's {} with `from`. \
+         A name with `{{}}` stands for one tensor per layer.",
+        w.tensors
+    ));
+    s += "//\n";
+    s += &comment(
+        "Planning reads no weights. To see whether a full fine-tune at batch \
+         B x T fits in 12 GiB and what it takes:",
+    );
+    s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
+    s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
+    s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
+    s += &comment(&format!(
+        "To fine-tune, download {} and `tokenizer.json` from the model's page \
+         to this directory and write tokens of your own text to train.bin and \
+         val.bin. {note}",
+        w.download
+    ));
     s += &format!(
+        "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
+         //   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n"
+    );
+    s
+}
+
+/// The lines of a layer that normalize each query and key head, as Qwen3
+/// and Gemma 3 do before RoPE, with the program's `rmsnorm`.
+const QK_NORM: &str =
+    "    let q = rmsnorm((h @ m.q_w[l].T).reshape(B, T, NH, HS), m.q_norm[l]).reshape(B, T, QC);
+    let k = rmsnorm((h @ m.k_w[l].T).reshape(B, T, NKV, HS), m.k_norm[l]).reshape(B, T, KC);
+";
+
+/// The end of the comment on RoPE, then `rope_lo`, `rope_hi` and
+/// `attention`, which scales the scores by `scale`.
+fn attention_fns(scale: &str) -> String {
+    format!(
+        r#" rope_lo and rope_hi are the rotated
+// first and second halves. They are never joined: q . k is the sum of the
+// dot products of the halves. M is the group axis: G for the queries and 1
+// for the keys.
+fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {{
+  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
+}}
+
+fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {{
+  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
+}}
+
+// Query head h reads key/value head h / G, as `repeat_kv` gives it in
+// Hugging Face. The keys and values keep an axis of size 1 where the
+// queries have their group. `@` broadcasts it.
+fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, QC] {{
+  let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
+  let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
+  let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
+        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
+  let p = softmax(causal_mask(s * {scale}), -1);   // [B,NKV,G,T,T]
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
+}}
+"#
+    )
+}
+
+/// The optimizer and the train block of a program whose model `m` reads
+/// its weights from `weights`.
+fn train_block(m: &str, weights: &str) -> String {
+    format!(
         r#"
 optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {{
   state m = zeros;
@@ -724,8 +784,7 @@ train finetune {{
   // allow     store bf16 for activations, store int8 for optimizer;
 }}
 "#
-    );
-    s
+    )
 }
 
 #[cfg(test)]

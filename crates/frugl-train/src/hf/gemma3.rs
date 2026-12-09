@@ -1,0 +1,715 @@
+//! The program of a Gemma 3 text model, `Gemma3ForCausalLM`, as
+//! transformers' `modeling_gemma3.py` computes it.
+//!
+//! Gemma 3 differs from Llama in these ways, each written into the
+//! program. The embedding is scaled by the square root of the channels.
+//! RMSNorm scales by `1 + w`. Each layer has four norms: before and after
+//! attention and before and after the MLP. The queries and keys are
+//! normalized per head before RoPE. The MLP is GeGLU with the tanh
+//! approximation of GELU. The heads have `head_dim` channels and the
+//! attention scores are scaled by `query_pre_attn_scalar ** -0.5`. Layers
+//! with a sliding window turn RoPE with base `rope_local_base_freq` and
+//! the layers with full attention with base `rope_theta`.
+//!
+//! The program has no sliding window mask. A window at least as long as
+//! the context masks nothing, so a context longer than `sliding_window` is
+//! refused, as are RoPE scaling, logit soft-capping and bidirectional
+//! attention.
+
+use super::{
+    NewOptions, QK_NORM, WeightFiles, attention_fns, comment, grouped, refused, train_block, usage,
+};
+use crate::json::Json;
+
+const ARCH: &str = "Gemma3ForCausalLM";
+
+/// Whether `config` is a JSON object whose `architectures` is Gemma 3's.
+pub(super) fn is_gemma3(config: &[u8]) -> bool {
+    match Json::parse(config)
+        .ok()
+        .as_ref()
+        .and_then(|j| j.get("architectures"))
+    {
+        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
+        _ => false,
+    }
+}
+
+/// What the program needs from a config.
+#[derive(Debug)]
+struct Config {
+    vocab: u64,
+    hidden: u64,
+    layers: u64,
+    heads: u64,
+    kv_heads: u64,
+    head: u64,
+    mlp: u64,
+    /// Whether each layer has full attention rather than a sliding window.
+    full: Vec<bool>,
+    window: u64,
+    theta: f64,
+    local_theta: f64,
+    scalar: f64,
+    eps: f64,
+    tied: bool,
+}
+
+pub(super) fn program(config: &[u8], o: &NewOptions) -> Result<String, String> {
+    let c = read(config, o.context as u64)?;
+    Ok(write(&c, o))
+}
+
+/// A positive whole number of `obj`, or `default` if it has none.
+fn count(obj: &Json, name: &str, default: Option<u64>) -> Result<u64, String> {
+    match obj.get(name) {
+        None => default.ok_or_else(|| format!("the config has no `{name}`")),
+        Some(v) => v
+            .as_u64()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("`{name}` is not a positive whole number")),
+    }
+}
+
+/// A finite number of `obj` above 0, or `default` if it has none.
+fn positive(obj: &Json, at: &str, name: &str, default: f64) -> Result<f64, String> {
+    match obj.get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .as_f64()
+            .filter(|x| x.is_finite() && *x > 0.0)
+            .ok_or_else(|| refused(&format!("{at}{name}"), "is not a number above 0")),
+    }
+}
+
+/// Refuses a RoPE scaling in `v`, the object of the config's `field`.
+fn plain_rope(field: &str, v: &Json) -> Result<(), String> {
+    match v
+        .get("rope_type")
+        .or_else(|| v.get("type"))
+        .map(Json::as_str)
+    {
+        None | Some(Some("default")) => {}
+        Some(Some(k)) => return Err(refused(&format!("{field}.rope_type"), &format!("is {k}"))),
+        Some(None) => return Err(refused(&format!("{field}.rope_type"), "is not a name")),
+    }
+    match v.get("partial_rotary_factor").map(Json::as_f64) {
+        None | Some(Some(1.0)) => Ok(()),
+        Some(_) => Err(refused(
+            &format!("{field}.partial_rotary_factor"),
+            "is not 1",
+        )),
+    }
+}
+
+/// Reads `config` as transformers' `Gemma3TextConfig` does, with its
+/// defaults for the fields that a config leaves out.
+fn read(config: &[u8], context: u64) -> Result<Config, String> {
+    let j = Json::parse(config)?;
+    let (vocab, hidden, layers, heads, mlp) = (
+        count(&j, "vocab_size", None)?,
+        count(&j, "hidden_size", None)?,
+        count(&j, "num_hidden_layers", None)?,
+        count(&j, "num_attention_heads", None)?,
+        count(&j, "intermediate_size", None)?,
+    );
+    let kv_heads = count(&j, "num_key_value_heads", Some(4))?;
+    if heads % kv_heads != 0 {
+        return Err(format!(
+            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
+        ));
+    }
+    let head = count(&j, "head_dim", Some(256))?;
+    if head % 2 != 0 {
+        return Err(format!(
+            "`head_dim` is {head}. RoPE turns pairs of channels, so it needs an even number"
+        ));
+    }
+    let flag = |name: &str, default: bool| -> Result<bool, String> {
+        match j.get(name) {
+            None => Ok(default),
+            Some(Json::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("`{name}` is not true or false")),
+        }
+    };
+    if j.get("hidden_activation")
+        .map_or(Some("gelu_pytorch_tanh"), Json::as_str)
+        != Some("gelu_pytorch_tanh")
+    {
+        return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
+    }
+    for field in ["attn_logit_softcapping", "final_logit_softcapping"] {
+        if j.get(field).is_some() {
+            return Err(refused(field, "is set"));
+        }
+    }
+    if flag("use_bidirectional_attention", false)? {
+        return Err(refused("use_bidirectional_attention", "is true"));
+    }
+    if flag("attention_bias", false)? {
+        return Err(refused("attention_bias", "is true"));
+    }
+    if j.get("attention_dropout")
+        .is_some_and(|p| p.as_f64() != Some(0.0))
+    {
+        return Err(refused("attention_dropout", "is not 0"));
+    }
+    if j.get("quantization_config").is_some() {
+        return Err(refused(
+            "quantization_config",
+            "is set: the weights are quantized",
+        ));
+    }
+
+    // Layer i has full attention when `layer_types` says so. Older configs
+    // give only `sliding_window_pattern`: every sixth layer by default.
+    let full = match j.get("layer_types") {
+        Some(Json::Arr(types)) => {
+            if types.len() as u64 != layers {
+                return Err(refused(
+                    "layer_types",
+                    &format!("does not name the {layers} layers"),
+                ));
+            }
+            let kind = |t: &Json| match t.as_str() {
+                Some("full_attention") => Ok(true),
+                Some("sliding_attention") => Ok(false),
+                _ => Err(refused(
+                    "layer_types",
+                    "names a layer other than full_attention or sliding_attention",
+                )),
+            };
+            types.iter().map(kind).collect::<Result<Vec<_>, _>>()?
+        }
+        Some(_) => return Err(refused("layer_types", "is not a list")),
+        None => {
+            let p = count(&j, "sliding_window_pattern", Some(6))?;
+            (1..=layers).map(|i| i % p == 0).collect()
+        }
+    };
+    let window = count(&j, "sliding_window", Some(4096))?;
+    if full.contains(&false) && window < context {
+        return Err(refused(
+            "sliding_window",
+            &format!("is {window}, shorter than the context of {context} tokens"),
+        ));
+    }
+
+    // transformers takes each base from `rope_parameters` first, then from
+    // `rope_theta` and `rope_local_base_freq`. `rope_scaling` applies to
+    // the layers with full attention.
+    let mut theta = positive(&j, "", "rope_theta", 1_000_000.0)?;
+    let mut local_theta = positive(&j, "", "rope_local_base_freq", 10_000.0)?;
+    if let Some(p) = j.get("rope_parameters") {
+        let Json::Obj(members) = p else {
+            return Err(refused("rope_parameters", "is not an object"));
+        };
+        for (k, v) in members {
+            let at = format!("rope_parameters.{k}");
+            let base = match k.as_str() {
+                "full_attention" => &mut theta,
+                "sliding_attention" => &mut local_theta,
+                _ => return Err(refused(&at, "is not full_attention or sliding_attention")),
+            };
+            if *v != Json::Null {
+                plain_rope(&at, v)?;
+                *base = positive(v, &format!("{at}."), "rope_theta", *base)?;
+            }
+        }
+    }
+    if let Some(s) = j.get("rope_scaling") {
+        plain_rope("rope_scaling", s)?;
+    }
+    if j.get("partial_rotary_factor")
+        .is_some_and(|f| f.as_f64() != Some(1.0))
+    {
+        return Err(refused("partial_rotary_factor", "is not 1"));
+    }
+    Ok(Config {
+        vocab,
+        hidden,
+        layers,
+        heads,
+        kv_heads,
+        head,
+        mlp,
+        full,
+        window,
+        theta,
+        local_theta,
+        scalar: positive(&j, "", "query_pre_attn_scalar", 256.0)?,
+        eps: positive(&j, "", "rms_norm_eps", 1e-6)?,
+        tied: flag("tie_word_embeddings", true)?,
+    })
+}
+
+impl Config {
+    fn params(&self) -> u64 {
+        let (v, c, h, hs) = (self.vocab, self.hidden, self.mlp, self.head);
+        let (qc, kc) = (self.heads * hs, self.kv_heads * hs);
+        let layer = 4 * c + 2 * qc * c + 2 * kc * c + 2 * hs + 3 * h * c;
+        let head = if self.tied { 0 } else { v * c };
+        v * c + self.layers * layer + c + head
+    }
+}
+
+fn write(c: &Config, o: &NewOptions) -> String {
+    let file = &o.file;
+    let heads = if c.kv_heads == c.heads {
+        format!("{} heads of {} channels", c.heads, c.head)
+    } else {
+        format!(
+            "{} query heads over {} key/value {} of {} channels",
+            c.heads,
+            c.kv_heads,
+            if c.kv_heads == 1 { "head" } else { "heads" },
+            c.head
+        )
+    };
+    let full: Vec<u64> = (0..c.layers).filter(|&l| c.full[l as usize]).collect();
+    let n_full = full.len() as u64;
+    let rope = match n_full {
+        0 => format!(
+            "RoPE with base {} and a sliding window of {} tokens in every layer",
+            c.local_theta, c.window
+        ),
+        n if n == c.layers => format!(
+            "RoPE with base {} and full attention in every layer",
+            c.theta
+        ),
+        n => format!(
+            "RoPE with base {} in the {n} layers with full attention and base {} in the {} \
+             with a sliding window of {} tokens",
+            c.theta,
+            c.local_theta,
+            c.layers - n,
+            c.window
+        ),
+    };
+    let lm_head = if c.tied {
+        "an LM head tied to the embedding"
+    } else {
+        "a separate LM head"
+    };
+    let w = WeightFiles::new(o.sharded);
+    let mut s = comment(&format!(
+        "A {ARCH} model, written by `frugl new` from the model's config.json: \
+         {} layers, {} channels, {heads}, RMSNorm that scales by 1 + w with \
+         norms before and after attention and the MLP, query and key norms, \
+         GeGLU, {rope} and {lm_head}. {} params.",
+        c.layers,
+        c.hidden,
+        grouped(c.params()),
+    ));
+    s += &usage(
+        file,
+        &w,
+        "The loss covers all V rows of the embedding, as in transformers. \
+         The tokenizer's image token has no row, so a prompt or a token file \
+         with it is refused.",
+    );
+
+    s += &format!(
+        "const V = {};\n\
+         const C = {};  const L = {};  const NH = {};  const HS = {};  const R = HS / 2;   // head_dim\n\
+         const NKV = {};  const G = NH / NKV;  const QC = NH * HS;  const KC = NKV * HS;   // key/value heads, group size, query and key/value channels\n\
+         const H = {};\n\
+         const THETA = {:?};   // rope_theta, for the layers with full attention\n\
+         const LOCAL_THETA = {:?};   // rope_local_base_freq, for the layers with a sliding window\n\
+         const SCALE = 1.0 / sqrt({:?});   // query_pre_attn_scalar ** -0.5\n\
+         const B = {};  const T = {};\n\n",
+        c.vocab,
+        c.hidden,
+        c.layers,
+        c.heads,
+        c.head,
+        c.kv_heads,
+        c.mlp,
+        c.theta,
+        c.local_theta,
+        c.scalar,
+        o.batch,
+        o.context
+    );
+
+    // The norms start at 0, since they scale by 1 + w. The other
+    // initializers are those of transformers.
+    let std = "normal(0.02)";
+    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
+    let mut params: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "wte",
+            "f32[V, C]",
+            std,
+            "\"model.embed_tokens.weight\"".into(),
+        ),
+        (
+            "attn_norm",
+            "f32[L, C]",
+            "zeros",
+            layer("input_layernorm.weight"),
+        ),
+        (
+            "q_w",
+            "f32[L, QC, C]",
+            std,
+            layer("self_attn.q_proj.weight"),
+        ),
+        (
+            "k_w",
+            "f32[L, KC, C]",
+            std,
+            layer("self_attn.k_proj.weight"),
+        ),
+        (
+            "v_w",
+            "f32[L, KC, C]",
+            std,
+            layer("self_attn.v_proj.weight"),
+        ),
+        (
+            "q_norm",
+            "f32[L, HS]",
+            "zeros",
+            layer("self_attn.q_norm.weight"),
+        ),
+        (
+            "k_norm",
+            "f32[L, HS]",
+            "zeros",
+            layer("self_attn.k_norm.weight"),
+        ),
+        (
+            "o_w",
+            "f32[L, C, QC]",
+            std,
+            layer("self_attn.o_proj.weight"),
+        ),
+        (
+            "attn_out_norm",
+            "f32[L, C]",
+            "zeros",
+            layer("post_attention_layernorm.weight"),
+        ),
+        (
+            "mlp_norm",
+            "f32[L, C]",
+            "zeros",
+            layer("pre_feedforward_layernorm.weight"),
+        ),
+        ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj.weight")),
+        ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj.weight")),
+        ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj.weight")),
+        (
+            "mlp_out_norm",
+            "f32[L, C]",
+            "zeros",
+            layer("post_feedforward_layernorm.weight"),
+        ),
+        ("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()),
+    ];
+    if !c.tied {
+        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+    }
+    let wn = params.iter().map(|p| p.0.len()).max().unwrap() + 1;
+    let wt = params.iter().map(|p| p.1.len()).max().unwrap();
+    let wi = params.iter().map(|p| p.2.len()).max().unwrap();
+    s += "model Gemma3 {\n";
+    for (name, ty, init, from) in &params {
+        let name = format!("{name}:");
+        s += &format!("  param {name:wn$} {ty:wt$} = {init:wi$} from {from};\n");
+    }
+    s += "}\n";
+
+    s += &format!(
+        "
+// Gemma's RMSNorm scales by 1 + w, so a weight of 0 keeps the normalized
+// value.
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
+  return x * rsqrt(mean(x * x, -1, keep) + {:e}) * (1.0 + w);
+}}
+",
+        c.eps
+    );
+    s += r#"
+// GELU with the tanh approximation, transformers' gelu_pytorch_tanh.
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 * x * (1.0 + tanh(sqrt(2.0 / pi) * (x + 0.044715 * x * x * x)));
+}
+
+// RoPE as in Hugging Face's Gemma 3: the pair (x[i], x[i+R]) of a head
+// turns by the angle pos * base^(-i/R)."#;
+    s += &attention_fns("SCALE");
+
+    s += &forward(c, &full);
+    s += &train_block("Gemma3", w.weights);
+    s
+}
+
+/// The forward function. `full` holds the layers with full attention.
+fn forward(c: &Config, full: &[u64]) -> String {
+    let angle = |base: &str| format!("pos * exp(arange(R) * (-log({base}) / R))");
+    let n_full = full.len() as u64;
+    let mut s = String::from("\n");
+    if n_full < c.layers {
+        s += &comment(&format!(
+            "The layers with a sliding window see the last {} tokens, which \
+             cover all T tokens, so they need no mask of their own. frugl new \
+             refuses a T above sliding_window.",
+            c.window
+        ));
+    }
+    s += "fn forward(m: Gemma3, idx: i32[B, T]) -> f32[B, T, V] {\n  let pos = arange(T).reshape(T, 1);\n";
+    let (ct, st) = if n_full == 0 || n_full == c.layers {
+        let base = if n_full == 0 { "LOCAL_THETA" } else { "THETA" };
+        s += &format!(
+            "  let angle = {};   // [T, R]\n  let ct = cos(angle);\n  let st = sin(angle);\n",
+            angle(base)
+        );
+        ("", "")
+    } else {
+        let terms: Vec<String> = full
+            .iter()
+            .map(|l| format!("(arange(L) == {l}.0) as f32"))
+            .collect();
+        let terms: Vec<String> = terms.chunks(3).map(|t| t.join(" + ")).collect();
+        s += &format!(
+            "  // The angles of the layers with full attention and of those with a
+  // sliding window, and 1 for each layer with full attention.
+  let global = {};   // [T, R]
+  let local = {};
+  let ct_g = cos(global);  let st_g = sin(global);
+  let ct_l = cos(local);  let st_l = sin(local);
+  let full = {};
+",
+            angle("THETA"),
+            angle("LOCAL_THETA"),
+            terms.join("\n           + ")
+        );
+        (
+            "    let ct = where(full[l] > 0.5, ct_g, ct_l);\n",
+            "    let st = where(full[l] > 0.5, st_g, st_l);\n",
+        )
+    };
+    let head = if c.tied {
+        "m.wte.T;               // tied LM head"
+    } else {
+        "m.lm_head.T;"
+    };
+    s += &format!(
+        "  var x = m.wte[idx] * sqrt(C);                                  // scaled as transformers scales it
+  for l in 0..L {{
+{ct}{st}    let h = rmsnorm(x, m.attn_norm[l]);
+{QK_NORM}    let a = attention(q, k, h @ m.v_w[l].T, ct, st);
+    x = x + rmsnorm(a @ m.o_w[l].T, m.attn_out_norm[l]);
+    let h = rmsnorm(x, m.mlp_norm[l]);
+    let y = (gelu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+    x = x + rmsnorm(y, m.mlp_out_norm[l]);
+  }}
+  return rmsnorm(x, m.norm_w) @ {head}
+}}
+"
+    );
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::hf_program;
+    use super::*;
+
+    fn opts() -> NewOptions {
+        NewOptions {
+            batch: 4,
+            context: 128,
+            file: "model.frugl".into(),
+            sharded: false,
+        }
+    }
+
+    /// The config.json of gemma-3-270m, without the fields of its tokens.
+    const GEMMA3_270M: &str = r#"{
+      "_sliding_window_pattern": 6, "architectures": ["Gemma3ForCausalLM"],
+      "attention_bias": false, "attention_dropout": 0.0, "attn_logit_softcapping": null,
+      "final_logit_softcapping": null, "head_dim": 256, "hidden_activation": "gelu_pytorch_tanh",
+      "hidden_size": 640, "initializer_range": 0.02, "intermediate_size": 2048,
+      "layer_types": ["sliding_attention", "sliding_attention", "sliding_attention",
+        "sliding_attention", "sliding_attention", "full_attention", "sliding_attention",
+        "sliding_attention", "sliding_attention", "sliding_attention", "sliding_attention",
+        "full_attention", "sliding_attention", "sliding_attention", "sliding_attention",
+        "sliding_attention", "sliding_attention", "full_attention"],
+      "max_position_embeddings": 32768, "model_type": "gemma3_text",
+      "num_attention_heads": 4, "num_hidden_layers": 18, "num_key_value_heads": 1,
+      "query_pre_attn_scalar": 256, "rms_norm_eps": 1e-06, "rope_local_base_freq": 10000.0,
+      "rope_scaling": null, "rope_theta": 1000000.0, "sliding_window": 512,
+      "use_bidirectional_attention": false, "vocab_size": 262144}"#;
+
+    /// `GEMMA3_270M` with `edit`, a JSON member, added or replacing the
+    /// member of the same name.
+    fn edited(edit: &str) -> String {
+        let name = edit.split('"').nth(1).unwrap();
+        let mut s = GEMMA3_270M.to_string();
+        if let Some(at) = s.find(&format!("\"{name}\"")) {
+            let value = at + name.len() + 3;
+            let end = match s[value..].trim_start().as_bytes()[0] {
+                b'[' => value + s[value..].find(']').unwrap() + 1,
+                _ => value + s[value..].find([',', '}']).unwrap(),
+            };
+            s.replace_range(at..end, edit);
+        } else {
+            s = s.replacen('{', &format!("{{{edit},"), 1);
+        }
+        s
+    }
+
+    fn compile(src: &str) -> frugl_front::Module {
+        frugl_front::compile(src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "new.frugl", src)))
+    }
+
+    #[test]
+    fn gemma3_270m_compiles_with_its_param_count() {
+        let src = hf_program(GEMMA3_270M.as_bytes(), &opts()).unwrap();
+        // The header comment as one line.
+        let header: Vec<&str> = (src.lines())
+            .take_while(|l| l.starts_with("//"))
+            .map(|l| l[2..].trim())
+            .collect();
+        let header = header.join(" ");
+        assert!(header.contains("268,098,176 params"), "{header}");
+        assert!(header.contains("4 query heads over 1 key/value head of 256 channels"));
+        assert!(header.contains("base 1000000 in the 3 layers with full attention"));
+        assert!(header.contains("base 10000 in the 15 with a sliding window of 512 tokens"));
+        assert!(src.contains("const SCALE = 1.0 / sqrt(256.0);"));
+        assert!(src.contains("+ 1e-6) * (1.0 + w);"));
+        assert!(src.contains("(arange(L) == 5.0) as f32 + (arange(L) == 11.0) as f32"));
+        let m = compile(&src);
+        let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
+        assert_eq!(n, 268_098_176);
+        assert!(m.train.is_some() && m.step.is_some());
+    }
+
+    #[test]
+    fn older_and_newer_configs_give_the_same_program() {
+        let want = hf_program(GEMMA3_270M.as_bytes(), &opts()).unwrap();
+        // Older configs give the layers by a pattern: every sixth one has
+        // full attention.
+        let at = GEMMA3_270M.find(r#""layer_types""#).unwrap();
+        let end = at + GEMMA3_270M[at..].find("],").unwrap() + 2;
+        let pattern = GEMMA3_270M.replace(&GEMMA3_270M[at..end], "").replace(
+            r#""_sliding_window_pattern""#,
+            r#""sliding_window_pattern""#,
+        );
+        assert!(!pattern.contains("layer_types"));
+        assert_eq!(hf_program(pattern.as_bytes(), &opts()).unwrap(), want);
+        // Newer configs give the RoPE bases by layer type.
+        let newer = edited(
+            r#""rope_parameters": {"full_attention": {"rope_type": "default", "rope_theta": 1000000.0},
+              "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0}}"#,
+        )
+        .replace(r#""rope_theta": 1000000.0,"#, "")
+        .replace(r#""rope_local_base_freq": 10000.0,"#, "");
+        assert_eq!(hf_program(newer.as_bytes(), &opts()).unwrap(), want);
+    }
+
+    #[test]
+    fn untied_and_uniform_models_compile() {
+        let untied = edited(r#""tie_word_embeddings": false"#);
+        let src = hf_program(untied.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("\"lm_head.weight\"") && src.contains("a separate LM head"));
+        compile(&src);
+        let full = edited(&format!(
+            r#""layer_types": [{}]"#,
+            ["\"full_attention\""; 18].join(", ")
+        ));
+        let src = hf_program(full.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("full attention in every layer") && !src.contains("where("));
+        compile(&src);
+    }
+
+    #[test]
+    fn a_window_as_long_as_the_context_changes_nothing() {
+        for (window, ok) in [("128", true), ("512", true), ("127", false)] {
+            let s = edited(&format!(r#""sliding_window": {window}"#));
+            assert_eq!(hf_program(s.as_bytes(), &opts()).is_ok(), ok, "{window}");
+        }
+        let long = NewOptions {
+            context: 1024,
+            ..opts()
+        };
+        let e = hf_program(GEMMA3_270M.as_bytes(), &long).unwrap_err();
+        assert!(
+            e.contains("`sliding_window` is 512, shorter than the context of 1024"),
+            "{e}"
+        );
+        // Without sliding layers, the window does not matter.
+        let full = edited(&format!(
+            r#""layer_types": [{}]"#,
+            ["\"full_attention\""; 18].join(", ")
+        ));
+        assert!(hf_program(full.as_bytes(), &long).is_ok());
+    }
+
+    #[test]
+    fn refusals_name_the_field() {
+        for (edit, field) in [
+            (
+                r#""rope_scaling": {"rope_type": "linear", "factor": 8.0}"#,
+                "`rope_scaling.rope_type` is linear",
+            ),
+            (
+                r#""rope_parameters": {"full_attention": {"rope_type": "linear", "factor": 8.0}}"#,
+                "`rope_parameters.full_attention.rope_type` is linear",
+            ),
+            (
+                r#""rope_parameters": {"rope_type": "default"}"#,
+                "`rope_parameters.rope_type` is not full_attention or sliding_attention",
+            ),
+            (
+                r#""final_logit_softcapping": 30.0"#,
+                "`final_logit_softcapping` is set",
+            ),
+            (
+                r#""attn_logit_softcapping": 50.0"#,
+                "`attn_logit_softcapping` is set",
+            ),
+            (
+                r#""use_bidirectional_attention": true"#,
+                "`use_bidirectional_attention` is true",
+            ),
+            (
+                r#""hidden_activation": "gelu""#,
+                "`hidden_activation` is not gelu_pytorch_tanh",
+            ),
+            (r#""attention_bias": true"#, "`attention_bias` is true"),
+            (
+                r#""attention_dropout": 0.1"#,
+                "`attention_dropout` is not 0",
+            ),
+            (
+                r#""query_pre_attn_scalar": 0"#,
+                "`query_pre_attn_scalar` is not a number above 0",
+            ),
+            (
+                r#""layer_types": ["full_attention"]"#,
+                "`layer_types` does not name the 18 layers",
+            ),
+            (
+                r#""quantization_config": {"bits": 4}"#,
+                "`quantization_config` is set",
+            ),
+            (
+                r#""num_key_value_heads": 3"#,
+                "is not a multiple of `num_key_value_heads` 3",
+            ),
+            (r#""head_dim": 255"#, "`head_dim` is 255"),
+        ] {
+            let e = hf_program(edited(edit).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(field), "{edit}: {e}");
+        }
+        let chunked = edited(r#""layer_types": ["chunked_attention"]"#)
+            .replace(r#""num_hidden_layers": 18"#, r#""num_hidden_layers": 1"#);
+        let e = hf_program(chunked.as_bytes(), &opts()).unwrap_err();
+        assert!(e.contains("names a layer other than"), "{e}");
+    }
+}
