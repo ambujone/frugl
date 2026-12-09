@@ -457,6 +457,31 @@ impl SamplePlan {
         }
     }
 
+    /// One line on the memory of sampling: the weights, the KV cache, the
+    /// largest memory a model computes in and the total.
+    pub fn summary(&self) -> String {
+        let first = self.report(0);
+        let work = (0..self.models.len())
+            .map(|k| self.report(k).transient_bytes())
+            .max()
+            .unwrap_or(0);
+        let kv = match self.no_kv {
+            Some(_) => "no KV cache".to_string(),
+            None => format!(
+                "KV cache {} for {} tokens",
+                fmt_bytes(first.states_bytes),
+                self.context
+            ),
+        };
+        format!(
+            "{} weights {}, {kv}, working memory {}, {} in all",
+            self.weights.dtype(),
+            fmt_bytes(first.params_bytes),
+            fmt_bytes(work),
+            fmt_bytes(self.total_bytes())
+        )
+    }
+
     fn report(&self, k: usize) -> Report<'_> {
         let (_, p, plan) = &self.models[k];
         Report::new(p, plan).naming_states("KV cache")

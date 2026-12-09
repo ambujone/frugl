@@ -1,0 +1,438 @@
+//! Generating tokens after the tokens a model has read, with a KV cache
+//! that the caller keeps between replies.
+
+use crate::chat::End;
+use crate::sample::pick;
+use crate::{Feed, Logits, Rng};
+
+/// How to draw the tokens of a reply. A token is drawn from those that
+/// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
+/// softmax of the logits over `temperature`.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct Draw {
+    /// Divides the logits before the softmax. 0 takes the most likely
+    /// token every time.
+    pub temperature: f64,
+    /// Draws only from the `top_k` most likely tokens. 0 draws from every
+    /// token.
+    pub top_k: usize,
+    /// Draws only from the most likely tokens whose probabilities add up
+    /// to at least `top_p`. 1 draws from every token.
+    pub top_p: f64,
+    /// Draws only from the tokens at least `min_p` times as likely as the
+    /// most likely one. 0 draws from every token.
+    pub min_p: f64,
+    /// The most tokens in a reply.
+    pub max: usize,
+}
+
+impl Draw {
+    /// Draws at `temperature` from every token, at most `max` of them.
+    pub fn new(temperature: f64, max: usize) -> Draw {
+        Draw {
+            temperature,
+            top_k: 0,
+            top_p: 1.0,
+            min_p: 0.0,
+            max,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        if !(self.temperature >= 0.0 && self.temperature.is_finite()) {
+            return Err(format!("bad temperature {}", self.temperature));
+        }
+        if !(self.top_p > 0.0 && self.top_p <= 1.0) {
+            return Err(format!(
+                "bad top_p {}, it must be above 0 and at most 1",
+                self.top_p
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.min_p) {
+            return Err(format!("bad min_p {}, it must be from 0 to 1", self.min_p));
+        }
+        Ok(())
+    }
+
+    /// Draws a token from `logits` with `rng`.
+    pub(crate) fn pick(&self, logits: &[f64], rng: &mut Rng) -> usize {
+        let every = self.top_k == 0 && self.top_p >= 1.0 && self.min_p == 0.0;
+        if every || self.temperature == 0.0 {
+            return pick(logits, self.temperature, rng);
+        }
+        let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        // The most likely token has 1.
+        let p: Vec<f64> = (logits.iter())
+            .map(|&l| ((l - max) / self.temperature).exp())
+            .collect();
+        let by_p = |a: &usize, b: &usize| p[*b].total_cmp(&p[*a]).then(a.cmp(b));
+        // Only the tokens that min_p keeps can pass, which saves sorting
+        // the others.
+        let mut order: Vec<usize> = (0..p.len()).filter(|&i| p[i] >= self.min_p).collect();
+        if self.top_k > 0 && self.top_k < order.len() {
+            order.select_nth_unstable_by(self.top_k - 1, by_p);
+            order.truncate(self.top_k);
+        }
+        order.sort_unstable_by(by_p);
+        let total: f64 = order.iter().map(|&i| p[i]).sum();
+        let (mut kept, mut sum) = (0, 0.0);
+        for &i in &order {
+            sum += p[i];
+            kept += 1;
+            if sum >= self.top_p * total {
+                break;
+            }
+        }
+        let mut u = rng.uniform() * sum;
+        for &i in &order[..kept] {
+            if u < p[i] {
+                return i;
+            }
+            u -= p[i];
+        }
+        order[kept - 1]
+    }
+}
+
+/// How [`Context::generate`] read the tokens that the model had not read.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Read {
+    /// One at a time, after the tokens the KV cache held: this many.
+    Steps(usize),
+    /// In a prefill of every token from position 0: this many.
+    Prefill(usize),
+}
+
+/// The tokens of a conversation with a model that keeps a KV cache: those
+/// the model has read or written, of which the cache holds a prefix, and
+/// those appended after them. The cache can go back to a shorter prefix,
+/// so a conversation that changes only at its end is read only from
+/// there.
+#[derive(Clone, Debug)]
+pub struct Context {
+    tokens: Vec<u32>,
+    /// How many of `tokens` the model's cache holds.
+    fed: usize,
+    /// The tokens the model sees, its `T`.
+    t: usize,
+    /// The tokens a reply draws from.
+    classes: usize,
+}
+
+impl Context {
+    /// An empty context for a model that sees `t` tokens and draws from
+    /// its first `classes` tokens.
+    pub fn new(t: usize, classes: usize) -> Context {
+        Context {
+            tokens: Vec::new(),
+            fed: 0,
+            t,
+            classes,
+        }
+    }
+
+    /// The tokens the model sees, its `T`.
+    pub fn size(&self) -> usize {
+        self.t
+    }
+
+    pub fn tokens(&self) -> &[u32] {
+        &self.tokens
+    }
+
+    /// How many of the tokens the model's cache holds.
+    pub fn cached(&self) -> usize {
+        self.fed
+    }
+
+    pub fn append(&mut self, tokens: &[u32]) {
+        self.tokens.extend_from_slice(tokens);
+    }
+
+    /// Keeps the first `n` tokens. The cache keeps what it holds of them.
+    pub fn truncate(&mut self, n: usize) {
+        self.tokens.truncate(n);
+        self.fed = self.fed.min(n);
+    }
+
+    pub fn reset(&mut self) {
+        self.truncate(0);
+    }
+
+    /// Makes `prompt` the tokens, keeping the longest prefix that the
+    /// cache holds and that leaves at least one token of `prompt` to read,
+    /// whose logits give the first token of a reply. Returns the number
+    /// of tokens kept.
+    pub fn reuse(&mut self, prompt: &[u32]) -> usize {
+        let shared = (self.tokens[..self.fed].iter().zip(prompt))
+            .take_while(|(a, b)| a == b)
+            .count();
+        let kept = shared.min(prompt.len().saturating_sub(1));
+        self.truncate(kept);
+        self.append(&prompt[kept..]);
+        kept
+    }
+
+    /// Generates a reply after the tokens with `logits`, which keeps a KV
+    /// cache if `cache` is set, drawing with `draw` and `rng`. The reply
+    /// ends at a token of `stops`, which it leaves out, at `draw.max`
+    /// tokens, when the tokens fill the context or when `on_token`, which
+    /// gets each token as it is drawn, returns false. The tokens of the
+    /// reply follow the earlier tokens in [`Context::tokens`].
+    pub fn generate(
+        &mut self,
+        logits: &mut Logits,
+        cache: bool,
+        draw: &Draw,
+        stops: &[u32],
+        rng: &mut Rng,
+        on_token: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(End, Read), String> {
+        draw.check()?;
+        if self.tokens.len() >= self.t {
+            return Err(format!(
+                "the conversation takes {} tokens, and the model reads at most {}",
+                self.tokens.len(),
+                self.t - 1
+            ));
+        }
+        if self.fed == self.tokens.len() {
+            return Err("internal error: no token to read before a reply".into());
+        }
+        // The prefill reads all `T` positions at once, which costs about
+        // as much as feeding `T / PREFILL` tokens one at a time.
+        let new = self.tokens.len() - self.fed;
+        let (mut row, read) = match cache && new * PREFILL <= self.t {
+            true => {
+                let mut row = Vec::new();
+                while self.fed < self.tokens.len() {
+                    row = logits.logits(Feed::Next(self.tokens[self.fed], self.fed))?;
+                    self.fed += 1;
+                }
+                (row, Read::Steps(new))
+            }
+            false => {
+                // The prefill writes the cache from position 0, so until
+                // it is done the cache holds nothing for sure.
+                self.fed = 0;
+                let row = logits.logits(Feed::Window(&self.tokens))?;
+                self.fed = self.tokens.len();
+                (row, Read::Prefill(self.tokens.len()))
+            }
+        };
+        let mut end = End::Length;
+        for i in 0..draw.max {
+            let n = self.classes.min(row.len());
+            let next = draw.pick(&row[..n], rng) as u32;
+            if stops.contains(&next) {
+                end = End::Stop;
+                break;
+            }
+            self.tokens.push(next);
+            if !on_token(next) {
+                end = End::Stop;
+                break;
+            }
+            if self.tokens.len() == self.t {
+                end = End::Context;
+                break;
+            }
+            // The next reply reads the last token, if it needs it.
+            if i + 1 == draw.max {
+                break;
+            }
+            if cache && draw.temperature == 0.0 {
+                // The rest of the reply, each token fed alone. The token
+                // that ends it is not fed, like the last one of a reply
+                // that takes all its tokens.
+                let steps = (draw.max - 1 - i).min(self.t - self.tokens.len());
+                let (tokens, fed) = (&mut self.tokens, &mut self.fed);
+                logits.greedy(next, tokens.len() - 1, self.classes, steps, &mut |k| {
+                    *fed = tokens.len();
+                    if stops.contains(&k) {
+                        end = End::Stop;
+                        return false;
+                    }
+                    tokens.push(k);
+                    if !on_token(k) {
+                        end = End::Stop;
+                        return false;
+                    }
+                    true
+                })?;
+                if end != End::Stop && self.tokens.len() == self.t {
+                    end = End::Context;
+                }
+                break;
+            }
+            row = match cache {
+                true => logits.logits(Feed::Next(next, self.tokens.len() - 1))?,
+                false => logits.logits(Feed::Window(&self.tokens))?,
+            };
+            self.fed = self.tokens.len();
+        }
+        Ok((end, read))
+    }
+}
+
+/// How many times faster than one token at a time a model with a KV
+/// cache reads a prompt in its prefill, which reads all `T` positions.
+const PREFILL: usize = 8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model whose next token is always the one after the token it was
+    /// fed, and which records the positions it reads.
+    fn counting(read: &mut Vec<(u32, usize)>) -> impl FnMut(Feed) -> Result<Vec<f64>, String> {
+        move |f: Feed| {
+            let last = match f {
+                Feed::Next(k, pos) => {
+                    read.push((k, pos));
+                    k
+                }
+                Feed::Window(w) => {
+                    read.extend(w.iter().enumerate().map(|(p, &k)| (k, p)));
+                    *w.last().unwrap()
+                }
+            };
+            let mut row = vec![0.0; 100];
+            row[(last as usize + 1) % 100] = 1.0;
+            Ok(row)
+        }
+    }
+
+    fn greedy(max: usize) -> Draw {
+        Draw::new(0.0, max)
+    }
+
+    /// A prompt that extends the conversation is read only from where the
+    /// conversation the cache holds ends, and a prompt that changes it
+    /// is read from where the two differ.
+    #[test]
+    fn a_prompt_is_read_after_the_prefix_the_cache_holds() {
+        let mut read = Vec::new();
+        let mut ctx = Context::new(64, 100);
+        let mut rng = Rng(0);
+        let mut run = |ctx: &mut Context, prompt: &[u32], read: &mut Vec<(u32, usize)>| {
+            let kept = ctx.reuse(prompt);
+            read.clear();
+            let (end, how) = ctx
+                .generate(
+                    &mut counting(read),
+                    true,
+                    &greedy(3),
+                    &[],
+                    &mut rng,
+                    &mut |_| true,
+                )
+                .unwrap();
+            assert_eq!(end, End::Length);
+            (kept, how)
+        };
+        assert_eq!(run(&mut ctx, &[1, 2, 3], &mut read), (0, Read::Steps(3)));
+        assert_eq!(ctx.tokens(), [1, 2, 3, 4, 5, 6]);
+        // The last token of a reply that stopped at its most tokens is not
+        // in the cache yet.
+        assert_eq!(ctx.cached(), 5);
+        // The next turn reads the rest of the reply and its own tokens.
+        let turn = [1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(run(&mut ctx, &turn, &mut read), (5, Read::Steps(3)));
+        assert_eq!(read[..3], [(6, 5), (7, 6), (8, 7)]);
+        // A prompt that differs at position 2 is read from there.
+        assert_eq!(run(&mut ctx, &[1, 2, 9, 9], &mut read), (2, Read::Steps(2)));
+        assert_eq!(read[..2], [(9, 2), (9, 3)]);
+        // The same prompt again reads its last token again for its logits.
+        assert_eq!(run(&mut ctx, &[1, 2, 9, 9], &mut read), (3, Read::Steps(1)));
+        assert_eq!(read[0], (9, 3));
+        // A long new part is read in a prefill from position 0.
+        let long: Vec<u32> = (0..20).collect();
+        assert_eq!(run(&mut ctx, &long, &mut read), (0, Read::Prefill(20)));
+        assert_eq!(ctx.tokens().len(), 23);
+        ctx.reset();
+        assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
+    }
+
+    /// A reply stops at a stop token, which it leaves out, when the
+    /// caller says so, and where it fills the context.
+    #[test]
+    fn a_reply_stops_where_it_should() {
+        let mut read = Vec::new();
+        let mut rng = Rng(0);
+        let mut ctx = Context::new(64, 100);
+        ctx.append(&[1]);
+        let mut logits = counting(&mut read);
+        let r = ctx.generate(&mut logits, true, &greedy(10), &[4], &mut rng, &mut |_| {
+            true
+        });
+        assert_eq!(r, Ok((End::Stop, Read::Steps(1))));
+        assert_eq!(ctx.tokens(), [1, 2, 3]);
+        ctx.append(&[3]);
+        let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |k| {
+            k < 5
+        });
+        assert_eq!(r.unwrap().0, End::Stop);
+        assert_eq!(ctx.tokens(), [1, 2, 3, 3, 4, 5]);
+        let mut ctx = Context::new(4, 100);
+        ctx.append(&[1, 2]);
+        let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |_| true);
+        assert_eq!(r.unwrap().0, End::Context);
+        assert_eq!(ctx.tokens(), [1, 2, 3, 4]);
+        let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |_| true);
+        assert_eq!(
+            r,
+            Err("the conversation takes 4 tokens, and the model reads at most 3".into())
+        );
+    }
+
+    /// The share of 20,000 draws of each of four tokens with `draw`.
+    fn shares(draw: Draw) -> Vec<f64> {
+        let mut rng = Rng(3);
+        // Probabilities 0.4, 0.3, 0.2 and 0.1 for tokens 3, 0, 1 and 2.
+        let logits = [0.3f64.ln(), 0.2f64.ln(), 0.1f64.ln(), 0.4f64.ln()];
+        let mut counts = [0; 4];
+        for _ in 0..20_000 {
+            counts[draw.pick(&logits, &mut rng)] += 1;
+        }
+        counts.iter().map(|&c| c as f64 / 20_000.0).collect()
+    }
+
+    fn close(got: Vec<f64>, want: [f64; 4]) {
+        let near = got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.015);
+        assert!(near, "{got:?}, want {want:?}");
+    }
+
+    #[test]
+    fn draws_from_the_tokens_that_pass_the_filters() {
+        let d = Draw::new(1.0, 1);
+        close(shares(d), [0.3, 0.2, 0.1, 0.4]);
+        close(
+            shares(Draw { top_k: 2, ..d }),
+            [3.0 / 7.0, 0.0, 0.0, 4.0 / 7.0],
+        );
+        // 0.4 + 0.3 is less than 0.75, so 0.2 is kept too.
+        close(
+            shares(Draw { top_p: 0.75, ..d }),
+            [1.0 / 3.0, 2.0 / 9.0, 0.0, 4.0 / 9.0],
+        );
+        // 0.1 is less than 0.45 times 0.4, and 0.2 is more.
+        close(
+            shares(Draw { min_p: 0.45, ..d }),
+            [1.0 / 3.0, 2.0 / 9.0, 0.0, 4.0 / 9.0],
+        );
+        // Top-p counts only the tokens that top-k keeps.
+        let both = Draw {
+            top_k: 3,
+            top_p: 0.75,
+            ..d
+        };
+        close(shares(both), [3.0 / 7.0, 0.0, 0.0, 4.0 / 7.0]);
+        // With every token it draws as `pick` with the same generator.
+        let logits = [0.5, 0.1, 2.0];
+        let (mut a, mut b) = (Rng(5), Rng(5));
+        for _ in 0..100 {
+            assert_eq!(d.pick(&logits, &mut a), pick(&logits, 1.0, &mut b));
+        }
+    }
+}

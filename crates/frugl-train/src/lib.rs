@@ -20,8 +20,9 @@
 mod chat;
 mod checkpoint;
 mod data;
+mod generate;
 mod hf;
-mod json;
+pub mod json;
 mod kv;
 mod lora;
 mod native;
@@ -32,7 +33,7 @@ mod sample;
 mod tokenizer;
 
 pub use chat::{
-    Chats, Conversation, Dialog, End, Message, Reply, Role, Template, ToolCall, parse_chats,
+    Chats, Conversation, Dialog, End, Message, Reply, Role, Template, ToolCall, Utf8, parse_chats,
     read_chats,
 };
 use checkpoint::Start;
@@ -40,6 +41,7 @@ pub use checkpoint::{Checkpoint, Saved, SavedData};
 pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
+pub use generate::{Context, Draw, Read};
 pub use hf::{Lora, NewOptions, hf_program};
 pub use kv::Kv;
 pub use native::{
@@ -899,17 +901,19 @@ impl Trainer {
     ) -> Result<Dialog<'t>, String> {
         let tk = (self.tokenizer.as_ref())
             .ok_or("a chat needs the tokenizer.json of an instruct model")?;
-        let classes = self.classes.min(tk.len());
-        Dialog::new(
-            tk,
-            template,
-            system,
-            self.shape[1],
-            classes,
-            temperature,
-            seed,
-            max,
-        )
+        let context = self.context();
+        Dialog::new(tk, template, system, context, temperature, seed, max)
+    }
+
+    /// An empty [`Context`] for generating with this model: it sees `T`
+    /// tokens and draws from the classes that the tokenizer has tokens
+    /// for.
+    pub fn context(&self) -> Context {
+        let classes = match &self.tokenizer {
+            Some(tk) => self.classes.min(tk.len()),
+            None => self.classes,
+        };
+        Context::new(self.shape[1], classes)
     }
 
     /// The tokenizer that turns the tokens of token files into text.

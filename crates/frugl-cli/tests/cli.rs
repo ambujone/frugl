@@ -1568,12 +1568,15 @@ fn chatml_tokenizer() -> String {
     )
 }
 
-/// A tiny model trains on conversations, and `frugl chat` answers the
-/// messages of stdin with what it learned, from the program and its
-/// checkpoint or from a model directory.
-#[test]
-fn chat_answers_what_a_fine_tune_taught() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-chat-{}", std::process::id()));
+/// The conversations that [`tiny_chat_model`] trains on.
+const PING_CHATS: &str = r#"{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": "pong"}]}
+{"messages": [{"role": "user", "content": "sea"}, {"role": "assistant", "content": "salt"}]}
+"#;
+
+/// Trains a tiny model in `dir` on two conversations, ping to pong and
+/// sea to salt, and exports it as a Hugging Face directory, `dir/model`.
+/// Leaves the program `tiny.frugl` and its checkpoint `tiny.ck` in `dir`.
+fn tiny_chat_model(dir: &Path) {
     let model = dir.join("model");
     std::fs::create_dir_all(&model).unwrap();
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
@@ -1582,16 +1585,13 @@ fn chat_answers_what_a_fine_tune_taught() {
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
         "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
     let template = r#"{"chat_template": "{% for m in messages %}{% if loop.first and m['role'] != 'system' %}{{ '<|im_start|>system\nBe brief.<|im_end|>\n' }}{% endif %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"}"#;
-    for d in [&dir, &model] {
+    for d in [dir, &model] {
         std::fs::write(d.join("config.json"), config).unwrap();
         std::fs::write(d.join("tokenizer.json"), chatml_tokenizer()).unwrap();
         std::fs::write(d.join("tokenizer_config.json"), template).unwrap();
     }
-    let chats = r#"{"messages": [{"role": "user", "content": "ping"}, {"role": "assistant", "content": "pong"}]}
-{"messages": [{"role": "user", "content": "sea"}, {"role": "assistant", "content": "salt"}]}
-"#;
-    std::fs::write(path("train.jsonl"), chats).unwrap();
-    std::fs::write(path("val.jsonl"), chats).unwrap();
+    std::fs::write(path("train.jsonl"), PING_CHATS).unwrap();
+    std::fs::write(path("val.jsonl"), PING_CHATS).unwrap();
     let run = frugl(&[
         "new",
         &path("config.json"),
@@ -1615,6 +1615,158 @@ fn chat_answers_what_a_fine_tune_taught() {
         .replace("lr = 1e-5", "lr = 1e-2")
         .replace("every 50 on val batches 10", "every 100 on val batches 1");
     std::fs::write(path("tiny.frugl"), src).unwrap();
+    let (prog, ck) = (path("tiny.frugl"), path("tiny.ck"));
+    let run = frugl(&[
+        "train",
+        &prog,
+        "--backend",
+        "interp",
+        "--f32",
+        "--tokenizer",
+        &path("tokenizer.json"),
+        "--steps",
+        "100",
+        "--save",
+        &ck,
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        out.contains("2 conversations, 95 tokens with 10 in replies"),
+        "{out}"
+    );
+    let st = model.join("model.safetensors");
+    let run = frugl(&["export", &prog, "--load", &ck, "-o", st.to_str().unwrap()]);
+    assert!(run.status.success(), "{run:?}");
+}
+
+/// `frugl serve` answers chat completions with what a model learned,
+/// streamed or not, and reads a conversation that continues the one
+/// before only from where it changed.
+#[test]
+fn serve_answers_chat_completions() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-serve-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args([
+            "serve",
+            model.to_str().unwrap(),
+            "--context",
+            "256",
+            "--port",
+            "0",
+        ])
+        .args(["--temperature", "0", "--backend", "interp"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut next_line = || log.next().expect("frugl serve ended").unwrap();
+    let port: u16 = loop {
+        let line = next_line();
+        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+            break rest.split('/').next().unwrap().parse().unwrap();
+        }
+    };
+    let send = |head: &str, body: &str| {
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let len = body.len();
+        write!(
+            conn,
+            "{head} HTTP/1.1\r\nHost: x\r\nContent-Length: {len}\r\n\r\n{body}"
+        )
+        .unwrap();
+        let mut out = String::new();
+        conn.read_to_string(&mut out).unwrap();
+        out
+    };
+    let post = |body: &str| send("POST /v1/chat/completions", body);
+    let ping = r#"{"role": "user", "content": "ping"}"#;
+    let out = post(&format!(r#"{{"messages": [{ping}]}}"#));
+    assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    // The prompt is 42 bytes, a token each, with the chat template.
+    let want = r#""message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":4,"total_tokens":46,"prompt_tokens_details":{"cached_tokens":0}}}"#;
+    assert!(out.ends_with(want), "{out}");
+    let line = next_line();
+    assert!(
+        line.starts_with("request 1: 42 prompt tokens, 0 in the cache"),
+        "{line}"
+    );
+
+    // The next turn reads only its own tokens.
+    let turn = format!(
+        r#"{{"messages": [{ping}, {{"role": "assistant", "content": "pong"}}, {{"role": "user", "content": "sea"}}], "max_tokens": 3"#
+    );
+    let out = post(&format!(
+        r#"{turn}, "stream": true, "stream_options": {{"include_usage": true}}}}"#
+    ));
+    assert!(
+        out.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"),
+        "{out}"
+    );
+    let events: Vec<&str> = out
+        .split("\n\n")
+        .filter_map(|e| e.split("data: ").nth(1))
+        .collect();
+    assert_eq!(events.last(), Some(&"[DONE]"), "{out}");
+    let streamed: String = (events.iter())
+        .filter_map(|e| e.split(r#""delta":{"content":""#).nth(1))
+        .map(|c| c.split('"').next().unwrap())
+        .collect();
+    assert!(!streamed.is_empty(), "{out}");
+    assert!(
+        events[events.len() - 3].contains(r#""delta":{},"finish_reason":"length""#),
+        "{out}"
+    );
+    let usage = r#""usage":{"prompt_tokens":70,"completion_tokens":3,"total_tokens":73,"prompt_tokens_details":{"cached_tokens":46}}"#;
+    assert!(events[events.len() - 2].contains(usage), "{out}");
+    let line = next_line();
+    assert!(
+        line.starts_with("request 2: 70 prompt tokens, 46 in the cache, read 24 new one at a time"),
+        "{line}"
+    );
+    // The same request again reads only its last token, and the reply is
+    // the same text.
+    let out = post(&format!("{turn}}}"));
+    let want = format!(r#""content":"{streamed}"}},"finish_reason":"length""#);
+    assert!(out.contains(&want), "{out}");
+    assert!(out.contains(r#""cached_tokens":69}"#), "{out}");
+
+    let out = send("GET /v1/models", "");
+    assert!(
+        out.contains(r#""data":[{"id":"model","object":"model""#),
+        "{out}"
+    );
+    for (head, body, want) in [
+        (
+            "POST /v1/chat/completions",
+            format!(r#"{{"messages": [{ping}], "tools": [{{"type": "function"}}]}}"#),
+            "HTTP/1.1 400 Bad Request\r\n",
+        ),
+        ("GET /v1/chat", String::new(), "HTTP/1.1 404 Not Found\r\n"),
+    ] {
+        let out = send(head, &body);
+        assert!(out.starts_with(want), "{out}");
+        assert!(out.contains(r#"{"error":{"message":"#), "{out}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A tiny model trains on conversations, and `frugl chat` answers the
+/// messages of stdin with what it learned, from the program and its
+/// checkpoint or from a model directory.
+#[test]
+fn chat_answers_what_a_fine_tune_taught() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-chat-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (prog, tk, ck) = (path("tiny.frugl"), path("tokenizer.json"), path("tiny.ck"));
     let train = |extra: &[&str]| {
         let args = [
@@ -1634,11 +1786,6 @@ fn chat_answers_what_a_fine_tune_taught() {
         assert!(run.status.success(), "{run:?}");
         String::from_utf8(run.stdout).unwrap()
     };
-    let out = train(&["--steps", "100", "--save", &ck]);
-    assert!(
-        out.contains("2 conversations, 95 tokens with 10 in replies"),
-        "{out}"
-    );
 
     let chat = |args: &[&str], input: &str| {
         use std::io::Write;
@@ -1721,9 +1868,6 @@ fn chat_answers_what_a_fine_tune_taught() {
     }
 
     // The same model as a Hugging Face directory.
-    let st = model.join("model.safetensors");
-    let run = frugl(&["export", &prog, "--load", &ck, "-o", st.to_str().unwrap()]);
-    assert!(run.status.success(), "{run:?}");
     let m = model.to_str().unwrap();
     // A fine-tune from a model file evaluates before its first step. A
     // resumed run does not.
@@ -1762,7 +1906,10 @@ fn chat_answers_what_a_fine_tune_taught() {
     assert!(err.contains("note: the reply stopped at 2 tokens"), "{err}");
 
     // The error names the line, counting the blank one.
-    let bad = format!("{}\n\n{{\"messages\": 3}}\n", chats.lines().next().unwrap());
+    let bad = format!(
+        "{}\n\n{{\"messages\": 3}}\n",
+        PING_CHATS.lines().next().unwrap()
+    );
     std::fs::write(path("bad.jsonl"), bad).unwrap();
     let bad = src_with(&prog, "bad", "train.jsonl", "bad.jsonl");
     let no_template = r#"{"bos_token": "<|endoftext|>"}"#;

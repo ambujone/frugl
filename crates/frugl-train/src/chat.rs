@@ -3,6 +3,7 @@
 //! batches made from them, whose mask counts only the replies, and the
 //! tool calls in a model's reply.
 
+use crate::generate::{Context, Draw};
 use crate::json::Json;
 use crate::{Batch, Tokenizer};
 use std::path::Path;
@@ -27,7 +28,8 @@ impl Role {
         }
     }
 
-    fn parse(name: &str) -> Option<Role> {
+    /// The role that OpenAI's messages name `name`.
+    pub fn parse(name: &str) -> Option<Role> {
         match name {
             "system" => Some(Role::System),
             "user" => Some(Role::User),
@@ -886,6 +888,18 @@ pub enum End {
     Context,
 }
 
+impl Template {
+    /// The tokens that end a reply: those that end a document and the
+    /// token that ends a message.
+    pub fn stops(&self, tk: &Tokenizer) -> Result<Vec<u32>, String> {
+        let end = tk.added(self.end());
+        let end = end.ok_or_else(|| format!("tokenizer.json has no token {}", self.end()))?;
+        let mut stops = tk.stops.clone();
+        stops.push(end);
+        Ok(stops)
+    }
+}
+
 /// A reply of [`Dialog::say`].
 #[derive(Clone, PartialEq, Debug)]
 pub struct Reply {
@@ -911,61 +925,41 @@ pub struct Dialog<'t> {
     /// again when it no longer fits.
     messages: Vec<Message>,
     /// The tokens of the conversation that the model has read or written.
-    tokens: Vec<u32>,
-    /// How many of `tokens` the model's cache holds.
-    fed: usize,
-    /// The context `T`.
-    context: usize,
-    /// The tokens a reply draws from.
-    classes: usize,
+    context: Context,
     /// The tokens that end a reply.
     stops: Vec<u32>,
     rng: crate::Rng,
-    temperature: f64,
-    /// The most tokens in a reply.
-    max: usize,
+    draw: Draw,
 }
 
 impl<'t> Dialog<'t> {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         tk: &'t Tokenizer,
         template: &'t Template,
         system: Option<String>,
-        context: usize,
-        classes: usize,
+        context: Context,
         temperature: f64,
         seed: u64,
         max: usize,
     ) -> Result<Dialog<'t>, String> {
-        if !(temperature >= 0.0 && temperature.is_finite()) {
-            return Err(format!("bad temperature {temperature}"));
-        }
-        let end = tk.added(template.end());
-        let end = end.ok_or_else(|| format!("tokenizer.json has no token {}", template.end()))?;
-        let mut stops = tk.stops.clone();
-        stops.push(end);
+        let draw = Draw::new(temperature, max);
+        draw.check()?;
         Ok(Dialog {
             tk,
             template,
             system,
             messages: Vec::new(),
-            tokens: Vec::new(),
-            fed: 0,
             context,
-            classes,
-            stops,
+            stops: template.stops(tk)?,
             rng: crate::Rng(seed),
-            temperature,
-            max,
+            draw,
         })
     }
 
     /// Starts the conversation over.
     pub fn reset(&mut self) {
         self.messages.clear();
-        self.tokens.clear();
-        self.fed = 0;
+        self.context.reset();
     }
 
     /// Sends the user's message `text` and generates the reply with
@@ -996,8 +990,9 @@ impl<'t> Dialog<'t> {
         let turn = encode(&turn)?;
         self.messages.push(message);
         let mut dropped = 0;
-        if self.tokens.len() + turn.len() < self.context {
-            self.tokens.extend(turn);
+        let size = self.context.size();
+        if self.context.tokens().len() + turn.len() < size {
+            self.context.append(&turn);
         } else {
             // Leave out the oldest exchanges until the rest fits with room
             // for a reply.
@@ -1008,8 +1003,9 @@ impl<'t> Dialog<'t> {
                 }
                 text += self.template.reply();
                 let tokens = encode(&text)?;
-                if tokens.len() < self.context {
-                    (self.tokens, self.fed) = (tokens, 0);
+                if tokens.len() < size {
+                    self.context.reset();
+                    self.context.append(&tokens);
                     break;
                 }
                 if dropped + 1 == self.messages.len() {
@@ -1017,77 +1013,28 @@ impl<'t> Dialog<'t> {
                     return Err(format!(
                         "the message takes {} tokens with the chat template, and the model reads at most {}",
                         tokens.len(),
-                        self.context - 1
+                        size - 1
                     ));
                 }
                 dropped += 2;
             }
             self.messages.drain(..dropped);
         }
-        // The prefill reads all `T` positions at once, which costs about
-        // as much as feeding `T / PREFILL` tokens one at a time.
-        let new = self.tokens.len() - self.fed;
-        let mut row = match cache && new * PREFILL <= self.context {
-            true => {
-                let mut row = Vec::new();
-                for (pos, &k) in self.tokens.iter().enumerate().skip(self.fed) {
-                    row = logits.logits(crate::Feed::Next(k, pos))?;
-                }
-                row
-            }
-            false => logits.logits(crate::Feed::Window(&self.tokens))?,
-        };
-        self.fed = self.tokens.len();
-        let start = self.tokens.len();
+        let start = self.context.tokens().len();
         let mut text = Utf8::default();
-        let mut end = End::Length;
-        for i in 0..self.max {
-            let n = self.classes.min(row.len());
-            let next = crate::sample::pick(&row[..n], self.temperature, &mut self.rng) as u32;
-            if self.stops.contains(&next) {
-                end = End::Stop;
-                break;
-            }
-            self.tokens.push(next);
-            out(&text.push(&self.tk.tokens[next as usize]));
-            if self.tokens.len() == self.context {
-                end = End::Context;
-                break;
-            }
-            // The next turn feeds the last token, if it needs it.
-            if i + 1 == self.max {
-                break;
-            }
-            if cache && self.temperature == 0.0 {
-                // The rest of the reply, each token fed alone. The token
-                // that ends it is not fed, like the last one of a reply
-                // that takes all its tokens.
-                let steps = (self.max - 1 - i).min(self.context - self.tokens.len());
-                let (tokens, fed) = (&mut self.tokens, &mut self.fed);
-                let (stops, tk) = (&self.stops, self.tk);
-                logits.greedy(next, tokens.len() - 1, self.classes, steps, &mut |k| {
-                    *fed = tokens.len();
-                    if stops.contains(&k) {
-                        end = End::Stop;
-                        return false;
-                    }
-                    tokens.push(k);
-                    out(&text.push(&tk.tokens[k as usize]));
-                    true
-                })?;
-                if end != End::Stop && self.tokens.len() == self.context {
-                    end = End::Context;
-                }
-                break;
-            }
-            row = match cache {
-                true => logits.logits(crate::Feed::Next(next, self.tokens.len() - 1))?,
-                false => logits.logits(crate::Feed::Window(&self.tokens))?,
-            };
-            self.fed = self.tokens.len();
-        }
+        let (end, _) = self.context.generate(
+            logits,
+            cache,
+            &self.draw,
+            &self.stops,
+            &mut self.rng,
+            &mut |k| {
+                out(&text.push(&self.tk.tokens[k as usize]));
+                true
+            },
+        )?;
         out(&text.finish());
-        let tokens = self.tokens[start..].to_vec();
+        let tokens = self.context.tokens()[start..].to_vec();
         let reply = self.tk.decode(&tokens);
         // Qwen3's template writes this reply without its think block once
         // the user answers, so the next turn reads the reply again from
@@ -1095,8 +1042,8 @@ impl<'t> Dialog<'t> {
         let block = self.template.think_block();
         if !block.is_empty() {
             let at = start - encode(block)?.len();
-            self.tokens.drain(at..start);
-            self.fed = at;
+            self.context.truncate(at);
+            self.context.append(&tokens);
         }
         self.messages.push(Message::new(Role::Assistant, &reply));
         Ok(Reply {
@@ -1108,19 +1055,15 @@ impl<'t> Dialog<'t> {
     }
 }
 
-/// How many times faster than one token at a time a model with a KV
-/// cache reads a prompt in its prefill, which reads all `T` positions.
-const PREFILL: usize = 8;
-
 /// Bytes that arrive a token at a time, given back as text once they form
 /// whole characters.
 #[derive(Default)]
-struct Utf8(Vec<u8>);
+pub struct Utf8(Vec<u8>);
 
 impl Utf8 {
     /// Adds `bytes` and takes the text of the whole characters so far.
     /// Bytes that can never be UTF-8 become U+FFFD.
-    fn push(&mut self, bytes: &[u8]) -> String {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
         self.0.extend_from_slice(bytes);
         let (text, rest) = match std::str::from_utf8(&self.0) {
             Ok(s) => (s.to_string(), self.0.len()),
@@ -1139,7 +1082,7 @@ impl Utf8 {
     }
 
     /// The text of the bytes that are left.
-    fn finish(&mut self) -> String {
+    pub fn finish(&mut self) -> String {
         let text = String::from_utf8_lossy(&self.0).into_owned();
         self.0.clear();
         text
@@ -1611,8 +1554,8 @@ mod tests {
 
         let end = tk.added("<|im_end|>").unwrap();
         let prompt = tk.encoder().encode(template.reply()).unwrap();
-        let mut d =
-            Dialog::new(&tk, &template, Some("s".into()), 4096, tk.len(), 0.0, 0, 16).unwrap();
+        let context = Context::new(4096, tk.len());
+        let mut d = Dialog::new(&tk, &template, Some("s".into()), context, 0.0, 0, 16).unwrap();
         let mut messages = vec![message(Role::System, "s")];
         // The tokens the model has read, by position.
         let mut read: Vec<u32> = Vec::new();
@@ -1799,7 +1742,16 @@ mod tests {
             row[next as usize] = 1.0;
             Ok(row)
         };
-        let mut d = Dialog::new(&tk, &template, None, 4096, tk.len(), 0.0, 0, 4).unwrap();
+        let mut d = Dialog::new(
+            &tk,
+            &template,
+            None,
+            Context::new(4096, tk.len()),
+            0.0,
+            0,
+            4,
+        )
+        .unwrap();
         let mut replies = Vec::new();
         for say in ["a", "b", "c", "d"] {
             let r = d.say(say, &mut logits, true, &mut |_| {}).unwrap();
