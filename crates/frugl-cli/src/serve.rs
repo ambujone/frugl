@@ -10,7 +10,8 @@
 
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Draw, End, Logits, Message, Read, Rng, Role, Template, Tokenizer, Utf8,
+    Context, Draw, End, Logits, Message, Read, Rng, Role, Template, Tokenizer, ToolCall, Utf8,
+    message_of, tools_of,
 };
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::net::{TcpListener, TcpStream};
@@ -44,12 +45,13 @@ pub fn serve(
 ) -> Result<(), String> {
     let (queue, jobs) = mpsc::channel::<Job>();
     let id = &model.id;
+    let tools = model.template.writes_tools();
     std::thread::scope(|s| {
         s.spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
                 let queue = queue.clone();
-                s.spawn(move || accept(conn, id, &queue));
+                s.spawn(move || accept(conn, id, tools, &queue));
             }
         });
         let mut rng = Rng(model.seed);
@@ -77,8 +79,9 @@ const MAX_BODY: usize = 32 << 20;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Reads the request of `conn`, answers it or, for a chat request, puts
-/// it in the queue.
-fn accept(mut conn: TcpStream, id: &str, queue: &mpsc::Sender<Job>) {
+/// it in the queue. `tools` is whether the model's chat template writes
+/// tools.
+fn accept(mut conn: TcpStream, id: &str, tools: bool, queue: &mpsc::Sender<Job>) {
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
     let _ = conn.set_nodelay(true);
@@ -95,7 +98,7 @@ fn accept(mut conn: TcpStream, id: &str, queue: &mpsc::Sender<Job>) {
             );
             let _ = respond(&mut conn, 200, &body);
         }
-        ("POST", "/v1/chat/completions") => match parse_chat(&request.body) {
+        ("POST", "/v1/chat/completions") => match parse_chat(&request.body, tools) {
             Ok(request) => {
                 // The model's thread runs until the process ends.
                 let came = Instant::now();
@@ -228,6 +231,8 @@ fn parse_head(head: &[u8]) -> Result<(String, String, usize, bool), ApiError> {
 #[derive(Debug, PartialEq)]
 struct ChatRequest {
     messages: Vec<Message>,
+    /// The tools the reply may call, as the chat template takes them.
+    tools: Vec<String>,
     max_tokens: Option<usize>,
     temperature: Option<f64>,
     top_k: Option<usize>,
@@ -241,21 +246,46 @@ struct ChatRequest {
     seed: Option<u64>,
 }
 
-/// The chat request of the JSON `body`. Members that frugl does not use,
-/// such as `model` and `frequency_penalty`, are ignored. Those that would
-/// change the reply in a way frugl cannot do are refused. Besides
+/// The chat request of the JSON `body`, for a model whose chat template
+/// writes tools if `writes_tools` is set. Members that frugl does not
+/// use, such as `model` and `frequency_penalty`, are ignored. Those that
+/// would change the reply in a way frugl cannot do are refused. Besides
 /// OpenAI's members it reads `top_k` and `min_p`, as other local servers
 /// do.
-fn parse_chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
+fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> {
     let bad = |m: String| ApiError::new(400, m);
     let root = Json::parse(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
     if !matches!(root, Json::Obj(_)) {
         return Err(bad("the body is not a JSON object".into()));
     }
-    for name in ["tools", "functions"] {
-        if root.get(name).is_some_and(|t| *t != Json::Arr(Vec::new())) {
-            return Err(no_tools(name));
+    if root
+        .get("functions")
+        .is_some_and(|f| *f != Json::Arr(Vec::new()))
+    {
+        return Err(
+            bad("frugl serve reads `tools`, not the older `functions`".into()).param("functions"),
+        );
+    }
+    let mut tools = match root.get("tools") {
+        None => Vec::new(),
+        Some(t) => tools_of(t).map_err(|e| bad(e).param("tools"))?,
+    };
+    match root.get("tool_choice") {
+        None => {}
+        Some(Json::Str(c)) if c == "auto" => {}
+        // A model that is not told of the tools writes a message.
+        Some(Json::Str(c)) if c == "none" => tools.clear(),
+        Some(_) => {
+            return Err(bad(
+                "frugl serve lets the model choose whether to call a tool, so `tool_choice` \
+                 must be \"auto\" or \"none\""
+                    .into(),
+            )
+            .param("tool_choice"));
         }
+    }
+    if !writes_tools && !tools.is_empty() {
+        return Err(no_tools("tools"));
     }
     let Some(Json::Arr(list)) = root.get("messages") else {
         return Err(bad("`messages` must be a list of messages".into()).param("messages"));
@@ -266,18 +296,23 @@ fn parse_chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
     let mut messages = Vec::with_capacity(list.len());
     for (i, m) in list.iter().enumerate() {
         let at = |e: &str| bad(format!("messages[{i}]: {e}")).param("messages");
-        let role = m.get("role").and_then(Json::as_str);
-        let role = role.ok_or_else(|| at("no `role` string"))?;
-        if role == "tool" || m.get("tool_calls").is_some() || m.get("function_call").is_some() {
-            return Err(no_tools("messages"));
+        if m.get("function_call").is_some() {
+            return Err(at(
+                "frugl serve reads `tool_calls`, not the older `function_call`",
+            ));
         }
-        let role = Role::parse(role).ok_or_else(|| {
-            at(&format!(
-                "the role {role:?} is not system, user or assistant"
-            ))
-        })?;
-        let content = match m.get("content") {
-            Some(Json::Str(s)) => s.clone(),
+        // The members that frugl reads, with the parts of a content list
+        // as one text. Members such as `name` and `tool_call_id` do not
+        // change what the chat template writes.
+        let mut kept = Vec::new();
+        for key in ["role", "tool_calls"] {
+            if let Some(v) = m.get(key) {
+                kept.push((key.to_string(), v.clone()));
+            }
+        }
+        match m.get("content") {
+            None => {}
+            Some(Json::Str(s)) => kept.push(("content".into(), Json::Str(s.clone()))),
             // A list of parts, of which frugl reads text.
             Some(Json::Arr(parts)) => {
                 let mut text = String::new();
@@ -287,11 +322,15 @@ fn parse_chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
                         _ => return Err(at("frugl reads only text parts of a message")),
                     }
                 }
-                text
+                kept.push(("content".into(), Json::Str(text)));
             }
-            _ => return Err(at("no `content` string")),
-        };
-        messages.push(Message::new(role, &content));
+            Some(_) => return Err(at("no `content` string")),
+        }
+        let message = message_of(&Json::Obj(kept)).map_err(|e| at(&e))?;
+        if !writes_tools && (message.role == Role::Tool || !message.tool_calls.is_empty()) {
+            return Err(no_tools("messages"));
+        }
+        messages.push(message);
     }
     let number = |name: &'static str| match root.get(name) {
         None => Ok(None),
@@ -351,6 +390,7 @@ fn parse_chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
     )?;
     Ok(ChatRequest {
         messages,
+        tools,
         max_tokens,
         temperature,
         top_k: count("top_k")?.map(|k| k.min(usize::MAX as u64) as usize),
@@ -366,7 +406,9 @@ fn parse_chat(body: &[u8]) -> Result<ChatRequest, ApiError> {
 fn no_tools(param: &'static str) -> ApiError {
     ApiError::new(
         400,
-        "frugl serve does not support tool calls yet: send messages without tools".into(),
+        "this model's chat template does not write tools: frugl serve answers with tools only \
+         for a model with Qwen3's chat template"
+            .into(),
     )
     .param(param)
 }
@@ -506,6 +548,23 @@ impl<'a> StopText<'a> {
     }
 }
 
+/// The content and the tool calls of the reply `text` of the `n`th
+/// request, which reads tool calls if `tools` is set. A reply whose tool
+/// calls `template` cannot read is all content, as a client can still
+/// show it.
+fn reply_of(template: &Template, text: &str, tools: bool, n: usize) -> (String, Vec<ToolCall>) {
+    if !tools {
+        return (text.to_string(), Vec::new());
+    }
+    match template.read_reply(text) {
+        Ok(m) => (m.content, m.tool_calls),
+        Err(e) => {
+            eprintln!("request {n}: the reply's tool calls do not read, so it is all content: {e}");
+            (text.to_string(), Vec::new())
+        }
+    }
+}
+
 /// Runs the chat request of `job`, the `n`th, and writes its reply.
 fn answer(
     model: &Model,
@@ -526,7 +585,7 @@ fn answer(
         eprintln!("request {n}: refused: {}", e.message);
         reply_error(&mut conn, &e)
     };
-    let prompt = match model.template.tokens(model.tk, &r.messages, &[], true) {
+    let prompt = match model.template.tokens(model.tk, &r.messages, &r.tools, true) {
         Ok((tokens, _)) => tokens,
         Err(e) => return refuse(ApiError::new(400, e)),
     };
@@ -590,10 +649,20 @@ fn answer(
     let mut first = None;
     let mut utf8 = Utf8::default();
     let mut text = StopText::new(&r.stop);
+    // The tool calls after the content of a reply, and the newline before
+    // them, are not streamed as content.
+    let calls_start = ["\n<tool_call>".to_string(), "<tool_call>".to_string()];
+    let mut shown = StopText::new(match r.tools.is_empty() {
+        true => &[],
+        false => &calls_start,
+    });
+    // The bytes of content streamed so far.
+    let mut streamed = 0;
     let content = |s: &str| format!(r#"{{"content":{}}}"#, quote(s));
     let result = context.generate(logits, cache, &draw, &model.stops, &mut rng, &mut |k| {
         first.get_or_insert_with(|| started.elapsed());
-        let new = text.push(&utf8.push(&model.tk.tokens[k as usize]));
+        let new = shown.push(text.push(&utf8.push(&model.tk.tokens[k as usize])));
+        streamed += new.len();
         if r.stream && !new.is_empty() && !chunk(&mut conn, &event(&content(new), "null")) {
             return false;
         }
@@ -616,11 +685,28 @@ fn answer(
         Read::Steps(_) => cached,
         Read::Prefill(_) => 0,
     };
-    let rest = text.push(&utf8.finish()).to_string() + text.finish();
+    text.push(&utf8.finish());
+    text.finish();
+    let (content_text, calls) = reply_of(model.template, &text.text, !r.tools.is_empty(), n);
     let written = context.tokens().len() - prompt.len();
-    let finish = match (text.hit, end) {
-        (true, _) | (_, End::Stop) => "stop",
-        (_, End::Length | End::Context) => "length",
+    let finish = match (calls.is_empty(), text.hit, end) {
+        (false, _, _) => "tool_calls",
+        (_, true, _) | (_, _, End::Stop) => "stop",
+        (_, _, End::Length | End::Context) => "length",
+    };
+    // OpenAI's tool calls, each with an `index` in a stream.
+    let calls_json = |stream: bool| {
+        let calls: Vec<String> = (calls.iter().enumerate())
+            .map(|(i, c)| {
+                let index = if stream { format!(r#""index":{i},"#) } else { String::new() };
+                format!(
+                    r#"{{{index}"id":"call_{created}_{n}_{i}","type":"function","function":{{"name":{},"arguments":{}}}}}"#,
+                    quote(&c.name),
+                    quote(&c.arguments)
+                )
+            })
+            .collect();
+        format!("[{}]", calls.join(","))
     };
     let usage = format!(
         r#"{{"prompt_tokens":{},"completion_tokens":{written},"total_tokens":{},"prompt_tokens_details":{{"cached_tokens":{cached}}}}}"#,
@@ -628,8 +714,15 @@ fn answer(
         prompt.len() + written
     );
     if r.stream {
+        // What the stream has not shown of the content: the text kept back
+        // at its end, or the text of tool calls that could not be read.
+        let rest = &content_text[streamed..];
         if !rest.is_empty() {
-            chunk(&mut conn, &event(&content(&rest), "null"));
+            chunk(&mut conn, &event(&content(rest), "null"));
+        }
+        if !calls.is_empty() {
+            let delta = format!(r#"{{"tool_calls":{}}}"#, calls_json(true));
+            chunk(&mut conn, &event(&delta, "null"));
         }
         chunk(&mut conn, &event("{}", &format!("\"{finish}\"")));
         if r.include_usage {
@@ -643,10 +736,20 @@ fn answer(
         }
         let _ = write!(conn, "data: [DONE]\n\n").and_then(|_| conn.flush());
     } else {
+        let message = match calls.is_empty() {
+            true => format!(r#""content":{}"#, quote(&content_text)),
+            false if content_text.is_empty() => {
+                format!(r#""content":null,"tool_calls":{}"#, calls_json(false))
+            }
+            false => format!(
+                r#""content":{},"tool_calls":{}"#,
+                quote(&content_text),
+                calls_json(false)
+            ),
+        };
         let body = format!(
-            r#"{{"id":"{id}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant","content":{}}},"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
+            r#"{{"id":"{id}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant",{message}}},"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
             quote(&model.id),
-            quote(&text.text)
         );
         let _ = respond(&mut conn, 200, &body);
     }
@@ -773,6 +876,7 @@ mod tests {
                 m(Role::User, "ab"),
                 m(Role::Assistant, "c"),
             ],
+            tools: Vec::new(),
             max_tokens: Some(5),
             temperature: Some(0.0),
             top_k: Some(20),
@@ -783,8 +887,8 @@ mod tests {
             include_usage: true,
             seed: Some(7),
         };
-        assert_eq!(parse_chat(body.as_bytes()), Ok(want));
-        let r = parse_chat(br#"{"messages": [{"role": "user", "content": "hi"}], "stop": ["a", "b"], "max_completion_tokens": 3, "max_tokens": 9}"#);
+        assert_eq!(parse_chat(body.as_bytes(), false), Ok(want));
+        let r = parse_chat(br#"{"messages": [{"role": "user", "content": "hi"}], "stop": ["a", "b"], "max_completion_tokens": 3, "max_tokens": 9}"#, false);
         let r = r.unwrap();
         assert_eq!(
             (r.stop, r.max_tokens, r.stream),
@@ -792,10 +896,50 @@ mod tests {
         );
     }
 
+    /// A model whose chat template writes tools reads the tools of a
+    /// request, the replies that called tools and the results of tools.
+    #[test]
+    fn reads_tools_and_tool_calls() {
+        let body = r#"{"messages": [
+            {"role": "user", "content": "Weather in Paris?"},
+            {"role": "assistant", "content": null, "refusal": null, "tool_calls": [{"id": "call_1",
+             "type": "function", "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "{\"temp\": 20}"}],
+            "tools": [{"type": "function", "function": {"name": "get_weather",
+             "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}],
+            "tool_choice": "auto", "parallel_tool_calls": true}"#;
+        let r = parse_chat(body.as_bytes(), true).unwrap();
+        assert_eq!(
+            r.tools,
+            [
+                r#"{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}"#
+            ]
+        );
+        // Arguments that are JSON text stay as they are, as the chat
+        // template writes them.
+        let call = ToolCall {
+            name: "get_weather".into(),
+            arguments: r#"{"city":"Paris"}"#.into(),
+        };
+        let mut asked = Message::new(Role::Assistant, "");
+        asked.tool_calls.push(call);
+        assert_eq!(
+            r.messages,
+            [
+                Message::new(Role::User, "Weather in Paris?"),
+                asked,
+                Message::new(Role::Tool, r#"{"temp": 20}"#),
+            ]
+        );
+        // `tool_choice` "none" leaves the tools out.
+        let none = body.replace(r#""auto""#, r#""none""#);
+        assert!(parse_chat(none.as_bytes(), true).unwrap().tools.is_empty());
+    }
+
     #[test]
     fn refuses_bad_chat_requests() {
         let user = r#"[{"role": "user", "content": "hi"}]"#;
-        let tools = "frugl serve does not support tool calls yet";
+        let tools = "this model's chat template does not write tools";
         for (body, want, param) in [
             ("[]".to_string(), "the body is not a JSON object", None),
             ("{".into(), "the body is not JSON", None),
@@ -817,7 +961,7 @@ mod tests {
             ),
             (
                 r#"{"messages": [{"role": "critic", "content": "1"}]}"#.into(),
-                r#"messages[0]: the role "critic" is not system, user or assistant"#,
+                r#"messages[0]: the role "critic" is not system, user, assistant or tool"#,
                 Some("messages"),
             ),
             (
@@ -876,11 +1020,250 @@ mod tests {
                 Some("stream"),
             ),
         ] {
-            let e = parse_chat(body.as_bytes()).unwrap_err();
+            let e = parse_chat(body.as_bytes(), false).unwrap_err();
             assert_eq!(e.status, 400, "{body}");
             assert!(e.message.contains(want), "{body}: {}", e.message);
             assert_eq!(e.param, param, "{body}");
         }
+        // Requests that a model with tools refuses too.
+        for (body, want, param) in [
+            (
+                format!(r#"{{"messages": {user}, "tools": [{{}}], "tool_choice": "required"}}"#),
+                "`tool_choice` must be \"auto\" or \"none\"",
+                Some("tool_choice"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "tools": {{}}}}"#),
+                "`tools` is not a list of objects",
+                Some("tools"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "functions": [{{}}]}}"#),
+                "not the older `functions`",
+                Some("functions"),
+            ),
+            (
+                r#"{"messages": [{"role": "user", "content": "1", "tool_calls": []}]}"#.into(),
+                r#"messages[0]: `tool_calls` is not supported in a message of the role "user""#,
+                Some("messages"),
+            ),
+            (
+                r#"{"messages": [{"role": "assistant", "content": null}]}"#.into(),
+                "messages[0]: no `content` string",
+                Some("messages"),
+            ),
+        ] {
+            let e = parse_chat(body.as_bytes(), true).unwrap_err();
+            assert_eq!(e.status, 400, "{body}");
+            assert!(e.message.contains(want), "{body}: {}", e.message);
+            assert_eq!(e.param, param, "{body}");
+        }
+    }
+
+    /// A tokenizer whose tokens are the 256 bytes, as GPT-2's byte-level
+    /// tokenizer writes them, and the special tokens of Qwen3's template.
+    fn byte_tokenizer() -> Tokenizer {
+        let printable = |b: u8| matches!(b, b'!'..=b'~' | 0xa1..=0xac | 0xae..=0xff);
+        let mut other = 0;
+        let vocab: Vec<String> = (0..=255u8)
+            .map(|b| {
+                let c = match printable(b) {
+                    true => char::from(b),
+                    false => {
+                        other += 1;
+                        char::from_u32(255 + other).unwrap()
+                    }
+                };
+                format!("{}: {b}", quote(&c.to_string()))
+            })
+            .collect();
+        let added: Vec<String> = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                format!(
+                    r#"{{"id": {}, "content": "{t}", "special": true}}"#,
+                    256 + i
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{"added_tokens": [{}], "normalizer": null,
+               "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
+               "model": {{"type": "BPE", "vocab": {{{}}}, "merges": []}}}}"#,
+            added.join(", "),
+            vocab.join(", ")
+        );
+        Tokenizer::parse_json(json.as_bytes()).unwrap()
+    }
+
+    /// Answers the chat request `body` with a model that writes `reply`
+    /// after the start of a reply and then ends it. `read` gets the tokens
+    /// the model has read, by position. Gives back the HTTP response.
+    fn answer_with(
+        model: &Model,
+        context: &mut Context,
+        read: &mut Vec<u32>,
+        body: &str,
+        reply: &str,
+    ) -> String {
+        let tk = model.tk;
+        let start = tk.encoder().encode(model.template.reply()).unwrap();
+        let reply = tk.encoder().encode(reply).unwrap();
+        let end = tk.added("<|im_end|>").unwrap();
+        let mut logits = |f: frugl_train::Feed| {
+            match f {
+                frugl_train::Feed::Window(w) => *read = w.to_vec(),
+                frugl_train::Feed::Next(k, pos) => {
+                    read.truncate(pos);
+                    read.push(k);
+                }
+            }
+            // The logits of the tokens of a prompt before its last are not
+            // used.
+            let at = (start.len()..=read.len()).rfind(|&i| read[i - start.len()..i] == start[..]);
+            let mut row = vec![0.0; tk.len()];
+            if let Some(at) = at {
+                row[reply.get(read.len() - at).copied().unwrap_or(end) as usize] = 1.0;
+            }
+            Ok(row)
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let request = parse_chat(body.as_bytes(), true).unwrap();
+        let came = Instant::now();
+        let job = Job {
+            request,
+            conn,
+            came,
+        };
+        answer(model, context, &mut logits, true, &mut Rng(0), 1, job);
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// The JSON of each event of a stream, but `[DONE]`.
+    fn events(out: &str) -> Vec<Json> {
+        (out.split("\n\n"))
+            .filter_map(|e| e.rsplit("data: ").next().filter(|_| e.contains("data: ")))
+            .filter(|d| *d != "[DONE]")
+            .map(|d| Json::parse(d.as_bytes()).unwrap())
+            .collect()
+    }
+
+    /// The content of the deltas of a stream that have some, and its
+    /// finish reason.
+    fn streamed(out: &str) -> (Vec<String>, String) {
+        let mut content = Vec::new();
+        let mut finish = String::new();
+        for e in events(out) {
+            let Some(Json::Arr(choices)) = e.get("choices") else {
+                continue;
+            };
+            for c in choices {
+                let delta = c.get("delta").unwrap();
+                match delta.get("content").and_then(Json::as_str) {
+                    Some("") | None => {}
+                    Some(t) => content.push(t.to_string()),
+                }
+                if let Some(f) = c.get("finish_reason").and_then(Json::as_str) {
+                    finish = f.to_string();
+                }
+            }
+        }
+        (content, finish)
+    }
+
+    /// A reply that calls tools comes back as OpenAI's tool calls, with
+    /// no content when the model wrote none, and a stream never shows the
+    /// calls as content. The next request sends the calls and their
+    /// results back, and the chat template writes them for the model.
+    #[test]
+    fn answers_with_tool_calls() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+        };
+        let mut context = Context::new(4096, tk.len());
+        let mut read = Vec::new();
+        let tool = r#"{"type": "function", "function": {"name": "get_weather"}}"#;
+        let ask = r#"{"role": "user", "content": "Weather in Paris?"}"#;
+        let call = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}\n</tool_call>";
+        let body = format!(r#"{{"messages": [{ask}], "tools": [{tool}]}}"#);
+        let out = answer_with(&model, &mut context, &mut read, &body, call);
+        let calls = r#""tool_calls":[{"id":"call_"#;
+        let function = r#"","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Paris\"}"}}]},"finish_reason":"tool_calls"}]"#;
+        let message = out
+            .split(r#""message":{"role":"assistant","content":null,"#)
+            .nth(1);
+        let message = message.unwrap_or_else(|| panic!("{out}"));
+        assert!(message.starts_with(calls), "{out}");
+        assert!(message.contains(function), "{out}");
+        // The prompt lists the tools.
+        assert!(
+            tk.decode(&read)
+                .contains(&format!("<tools>\n{tool}\n</tools>"))
+        );
+
+        // In a stream the content before the calls comes as content, the
+        // newline before them and the calls not.
+        let stream = format!(r#"{{"messages": [{ask}], "tools": [{tool}], "stream": true}}"#);
+        let text = format!("Let me look.\n{call}");
+        let out = answer_with(&model, &mut context, &mut read, &stream, &text);
+        let (content, finish) = streamed(&out);
+        assert_eq!(
+            (content.concat(), finish.as_str()),
+            ("Let me look.".into(), "tool_calls")
+        );
+        let deltas: Vec<Json> = (events(&out).into_iter())
+            .filter_map(|e| match e.get("choices") {
+                Some(Json::Arr(c)) => c[0].get("delta").and_then(|d| d.get("tool_calls")).cloned(),
+                _ => None,
+            })
+            .collect();
+        let [Json::Arr(calls)] = &deltas[..] else {
+            panic!("{out}")
+        };
+        assert_eq!(calls.len(), 1, "{out}");
+        let f = calls[0].get("function").unwrap();
+        assert_eq!(calls[0].get("index").and_then(Json::as_u64), Some(0));
+        assert_eq!(
+            f.get("arguments").and_then(Json::as_str),
+            Some(r#"{"city": "Paris"}"#)
+        );
+
+        // The calls and their results go back to the model.
+        let turn = format!(
+            r#"{{"messages": [{ask}, {{"role": "assistant", "content": null, "tool_calls": [{{"id": "call_1", "type": "function", "function": {{"name": "get_weather", "arguments": "{{\"city\": \"Paris\"}}"}}}}]}}, {{"role": "tool", "tool_call_id": "call_1", "content": "20 C"}}], "tools": [{tool}]}}"#
+        );
+        let out = answer_with(&model, &mut context, &mut read, &turn, "Sunny, 20 C.");
+        let want =
+            r#""message":{"role":"assistant","content":"Sunny, 20 C."},"finish_reason":"stop""#;
+        assert!(out.contains(want), "{out}");
+        let prompt = tk.decode(&read);
+        assert!(prompt.contains(&format!("{call}<|im_end|>")), "{prompt}");
+        assert!(
+            prompt.contains("<tool_response>\n20 C\n</tool_response>"),
+            "{prompt}"
+        );
+
+        // Calls that do not read are content, which a stream shows whole.
+        let bad = "<tool_call>\n{\"city\": 1}\n</tool_call>";
+        let out = answer_with(&model, &mut context, &mut read, &stream, bad);
+        assert_eq!(streamed(&out), (vec![bad.to_string()], "stop".to_string()));
+        // Without tools the model's text is all content.
+        let none = format!(r#"{{"messages": [{ask}], "tools": [{tool}], "tool_choice": "none"}}"#);
+        let out = answer_with(&model, &mut context, &mut read, &none, call);
+        assert!(out.contains(r#""content":"<tool_call>"#), "{out}");
+        assert!(!tk.decode(&read).contains("<tools>"));
     }
 
     #[test]

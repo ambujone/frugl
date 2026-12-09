@@ -978,11 +978,18 @@ It serves `GET /v1/models` and `POST /v1/chat/completions` with
 `min_p`, which OpenAI's API does not have. `--temperature`, `--top-k`,
 `--top-p` and `--min-p` set them for requests that give none. Qwen3
 recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl
-does not use, such as `model` and `frequency_penalty`, are ignored. Tool
-calls are not supported yet, and a request with tools gets a 400 error
-that says so. So does a role other than system, user and assistant. A
+does not use, such as `model` and `frequency_penalty`, are ignored. A
 request runs while the others wait their turn, and `/v1/models` answers
 at once.
+
+With a model that has Qwen3's chat template, a request may give `tools`,
+and its messages may hold the replies that called tools and the results
+of the tools, with the role `tool`. A reply that calls tools comes back
+as OpenAI's `tool_calls`, with `finish_reason` `"tool_calls"`, and
+`content` null when the model wrote nothing before the calls. A stream
+sends the calls in one chunk once the reply ends. `tool_choice` may be
+`"auto"` or `"none"`, which leaves the tools out of the prompt. With
+other models a request with tools gets a 400 error that says so.
 
 frugl keeps the conversation of the last request in the KV cache. An
 agent sends the whole conversation with every request, so a request that

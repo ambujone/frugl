@@ -248,9 +248,9 @@ options for serve:
                                as for chat
   It serves GET /v1/models and POST /v1/chat/completions with messages,
   max_tokens, temperature, top_p, stop, seed and stream, and top_k and
-  min_p, which OpenAI's API does not have. Tool calls are not supported
-  yet. A request that continues the conversation of the one before is
-  read only from where the two differ.
+  min_p, which OpenAI's API does not have, and tools and tool calls with
+  Qwen3's chat template. A request that continues the conversation of
+  the one before is read only from where the two differ.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
                                tokenizer.json with a byte-level or
