@@ -1,0 +1,7 @@
+# CI runs `cargo nextest run --profile ci`. A test still running after a
+# minute is reported as slow, and one still running after five minutes is
+# stopped and fails, so a hung test is named in the log instead of holding
+# up the job. The slowest tests take one to two minutes on GitHub's macOS
+# runners.
+[profile.ci]
+slow-timeout = { period = "60s", terminate-after = 5 }

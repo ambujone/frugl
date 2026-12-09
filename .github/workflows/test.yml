@@ -47,7 +47,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo nextest run --workspace --no-fail-fast --partition slice:${{ matrix.part }}/${{ matrix.parts }}
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition slice:${{ matrix.part }}/${{ matrix.parts }}
         env:
           FRUGL_REQUIRE_TOOLS: 1
       # nextest does not run doc tests.
@@ -80,7 +80,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Test training with the portable GEMM as the default
-        run: cargo nextest run -p frugl-train --test train --test recompute --no-fail-fast
+        run: cargo nextest run --profile ci -p frugl-train --test train --test recompute --no-fail-fast
         env:
           FRUGL_REQUIRE_TOOLS: 1
           FRUGL_BLAS: portable
