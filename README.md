@@ -246,8 +246,8 @@ checkpoints and the data formats.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a BPE model. The BPE model can be byte-level,
-  as in GPT-2, SmolLM2, Qwen2.5 and Llama 3, or SentencePiece's, as in
-  Llama 2 and Mistral. Unigram models, such as T5's, do not load.
+  as in GPT-2, SmolLM2, Qwen2.5, Qwen3 and Llama 3, or SentencePiece's, as
+  in Llama 2 and Mistral. Unigram models, such as T5's, do not load.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
@@ -350,7 +350,7 @@ with LoRA on 207 short conversations, so that it answers like a pirate:
 fanless M4 MacBook Air and the process peaked at 2.58 GB. The
 [guide](docs/guide.md#chat) shows the model before and after.
 
-For another Llama, Mistral or Qwen2 model, `frugl new` writes this program
+For another Llama, Mistral, Qwen2 or Qwen3 model, `frugl new` writes this program
 from the model's `config.json`. `frugl plan --budget` then says whether a
 full fine-tune fits, with no weights to download. The
 [guide](docs/guide.md#other-llama-family-models) shows SmolLM2-1.7B.
@@ -377,6 +377,12 @@ have no token. Its logits are within 5.3e-5 of transformers' and its
 greedy text is the same for 6 prompts. A full fine-tune with int8
 optimizer state fits in a 7 GiB plan
 ([guide](docs/guide.md#tinyllama-11b-from-hugging-face)).
+
+Qwen3-0.6B also needs no example file. Its program puts RMSNorm on each
+query and key head and takes its 128-channel heads from `head_dim`. Its
+logits are within 1.6e-4 of transformers' and its greedy tokens are the
+same. A full fine-tune fits in a 4.5 GiB plan on the same MacBook Air
+([guide](docs/guide.md#qwen3-06b-from-hugging-face)).
 
 ## Speed
 

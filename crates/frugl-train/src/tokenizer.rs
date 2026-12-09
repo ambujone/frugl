@@ -139,16 +139,52 @@ const SPACE: &str = "\u{2581}";
 
 impl Tokenizer {
     /// Reads llm.c's `gpt2_tokenizer.bin` or a Hugging Face
-    /// `tokenizer.json`, which starts with `{`.
+    /// `tokenizer.json`, which starts with `{`. Next to a tokenizer.json,
+    /// a `generation_config.json` may name more tokens that end a document
+    /// with `eos_token_id`, as Qwen3's `<|im_end|>`. Sampling stops at them
+    /// too, as transformers' `generate` does.
     pub fn read(path: &Path) -> Result<Tokenizer, String> {
         let err = |e: String| format!("{}: {e}", path.display());
         let bytes = std::fs::read(path).map_err(|e| err(crate::io_message(&e)))?;
         let json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
-        match json {
-            true => Tokenizer::parse_json(&bytes),
-            false => Tokenizer::parse(&bytes),
+        if !json {
+            return Tokenizer::parse(&bytes).map_err(err);
         }
-        .map_err(err)
+        let mut tk = Tokenizer::parse_json(&bytes).map_err(err)?;
+        let config = path.with_file_name("generation_config.json");
+        let err = |e: String| format!("{}: {e}", config.display());
+        match std::fs::read(&config) {
+            Ok(bytes) => tk.add_stops(&bytes).map_err(err)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(err(crate::io_message(&e))),
+        }
+        Ok(tk)
+    }
+
+    /// Adds the `eos_token_id` of a `generation_config.json`, one id or a
+    /// list of them, to the tokens that end a document.
+    fn add_stops(&mut self, config: &[u8]) -> Result<(), String> {
+        let config = Json::parse(config)?;
+        let ids = match config.get("eos_token_id") {
+            None => return Ok(()),
+            Some(Json::Arr(ids)) => &ids[..],
+            Some(id) => std::slice::from_ref(id),
+        };
+        for id in ids {
+            let id = (id.as_u64())
+                .filter(|&id| id < self.len() as u64)
+                .ok_or_else(|| {
+                    format!(
+                        "`eos_token_id` holds a value that is not a token of tokenizer.json, \
+                         a whole number below {}",
+                        self.len()
+                    )
+                })?;
+            if !self.stops.contains(&(id as u32)) {
+                self.stops.push(id as u32);
+            }
+        }
+        Ok(())
     }
 
     /// Parses the format of `write_tokenizer` in llm.c's `train_gpt2.py`: a
@@ -1893,6 +1929,37 @@ mod tests {
         assert_eq!(enc.encode("ab<|endoftext"), Err('<'));
         assert_eq!(enc.encode("a\u{e9}"), Err('\u{e9}'));
         assert_eq!(tk.decode(&[9, 0, 10, 12]), " a<|endoftext|>abc\n");
+    }
+
+    #[test]
+    fn generation_config_json_adds_end_tokens() {
+        let dir = std::env::temp_dir().join(format!("frugl-eos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tokenizer.json");
+        std::fs::write(&path, json("bytes")).unwrap();
+        let config = dir.join("generation_config.json");
+        let stops = |file: Option<&str>| {
+            match file {
+                Some(g) => std::fs::write(&config, g).unwrap(),
+                None => drop(std::fs::remove_file(&config)),
+            }
+            Tokenizer::read(&path).map(|tk| tk.stops)
+        };
+        // Without the file, or without eos_token_id, only `<|endoftext|>`.
+        assert_eq!(stops(None), Ok(vec![0]));
+        assert_eq!(stops(Some(r#"{"bos_token_id": 0}"#)), Ok(vec![0]));
+        assert_eq!(stops(Some(r#"{"eos_token_id": null}"#)), Ok(vec![0]));
+        // One id, or a list, as Qwen3-0.6B's [151645, 151643].
+        assert_eq!(stops(Some(r#"{"eos_token_id": 12}"#)), Ok(vec![0, 12]));
+        assert_eq!(
+            stops(Some(r#"{"eos_token_id": [12, 0, 4]}"#)),
+            Ok(vec![0, 12, 4])
+        );
+        for bad in [r#"{"eos_token_id": 13}"#, r#"{"eos_token_id": ["a"]}"#, "{"] {
+            let e = stops(Some(bad)).unwrap_err();
+            assert!(e.contains("generation_config.json: "), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// GPT-2's own file is older: its model has no type, its suffixes are

@@ -3,8 +3,11 @@
 //!
 //! The program is that of `examples/smollm2/smollm2.frugl` with the sizes
 //! of the config. It covers the Llama family as transformers computes it:
-//! `LlamaForCausalLM`, `MistralForCausalLM` and `Qwen2ForCausalLM`, which
-//! adds biases to the query, key and value projections. RoPE may be scaled
+//! `LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, which
+//! adds biases to the query, key and value projections, and
+//! `Qwen3ForCausalLM`, which applies RMSNorm to each query and key head
+//! before RoPE. Heads may be wider than the hidden size over the heads, as
+//! a config's `head_dim` says. RoPE may be scaled
 //! as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
 //! refused with the field that asks for it, so that a program never
@@ -32,13 +35,15 @@ enum Arch {
     Llama,
     Mistral,
     Qwen2,
+    Qwen3,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 3] = [
+    const ALL: [(&str, Arch); 4] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
+        ("Qwen3ForCausalLM", Arch::Qwen3),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -50,6 +55,7 @@ impl Arch {
             Arch::Llama => "Llama",
             Arch::Mistral => "Mistral",
             Arch::Qwen2 => "Qwen2",
+            Arch::Qwen3 => "Qwen3",
         }
     }
 }
@@ -63,6 +69,8 @@ struct Config {
     layers: u64,
     heads: u64,
     kv_heads: u64,
+    /// Channels of a head: `head_dim`, or `hidden_size` over the heads.
+    head: u64,
     mlp: u64,
     theta: f64,
     /// RoPE scaling with `rope_type` llama3, if the config asks for it.
@@ -101,7 +109,8 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         Some(Json::Arr(a)) => a.iter().filter_map(Json::as_str).collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM and Qwen2ForCausalLM";
+    let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM \
+                     and Qwen3ForCausalLM";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
@@ -156,28 +165,25 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         None => heads,
         Some(_) => count("num_key_value_heads")?,
     };
-    if hidden % heads != 0 {
-        return Err(format!(
-            "`hidden_size` {hidden} is not a multiple of `num_attention_heads` {heads}"
-        ));
-    }
     if heads % kv_heads != 0 {
         return Err(format!(
             "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
         ));
     }
-    let head = hidden / heads;
+    // transformers takes `head_dim` when the config gives one, as Qwen3
+    // does, and `hidden_size` over the heads otherwise.
+    let head = match j.get("head_dim") {
+        Some(_) => count("head_dim")?,
+        None if hidden % heads != 0 => {
+            return Err(format!(
+                "`hidden_size` {hidden} is not a multiple of `num_attention_heads` {heads}"
+            ));
+        }
+        None => hidden / heads,
+    };
     if head % 2 != 0 {
         return Err(format!(
             "the heads have {head} channels. RoPE turns pairs of channels, so it needs an even number"
-        ));
-    }
-    if let Some(d) = j.get("head_dim")
-        && d.as_u64() != Some(head)
-    {
-        return Err(refused(
-            "head_dim",
-            &format!("is not `hidden_size` / `num_attention_heads` = {head}"),
         ));
     }
     let act = j.get("hidden_act").map_or(Some("silu"), Json::as_str);
@@ -250,7 +256,7 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
     let sliding = match arch {
         Arch::Llama => false,
         Arch::Mistral => true,
-        Arch::Qwen2 => {
+        Arch::Qwen2 | Arch::Qwen3 => {
             let layer_types = match j.get("layer_types") {
                 Some(Json::Arr(a)) => a.iter().any(|t| t.as_str() == Some("sliding_attention")),
                 _ => false,
@@ -281,6 +287,7 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         layers,
         heads,
         kv_heads,
+        head,
         mlp,
         theta,
         llama3,
@@ -334,11 +341,17 @@ impl Config {
         self.arch == Arch::Qwen2
     }
 
+    /// Whether each query and key head goes through RMSNorm before RoPE.
+    fn qk_norm(&self) -> bool {
+        self.arch == Arch::Qwen3
+    }
+
     fn params(&self) -> u64 {
         let (v, c, h) = (self.vocab, self.hidden, self.mlp);
-        let kc = self.kv_heads * (c / self.heads);
-        let bias = if self.biases() { c + 2 * kc } else { 0 };
-        let layer = 2 * c + 2 * c * c + 2 * kc * c + 3 * h * c + bias;
+        let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
+        let bias = if self.biases() { qc + 2 * kc } else { 0 };
+        let norms = if self.qk_norm() { 2 * self.head } else { 0 };
+        let layer = 2 * c + 2 * qc * c + 2 * kc * c + 3 * h * c + bias + norms;
         let head = if self.tied { 0 } else { v * c };
         v * c + self.layers * layer + c + head
     }
@@ -389,6 +402,11 @@ fn program(c: &Config, o: &NewOptions) -> String {
     } else {
         "no biases"
     };
+    let qk_norm = if c.qk_norm() {
+        " (also on each query and key head before RoPE)"
+    } else {
+        ""
+    };
     let lm_head = if c.tied {
         "an LM head tied to the embedding"
     } else {
@@ -421,7 +439,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
     };
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
-         {} layers, {} channels, {heads}, RMSNorm, SwiGLU, {rope}, \
+         {} layers, {} channels, {heads}, RMSNorm{qk_norm}, SwiGLU, {rope}, \
          {biases} and {lm_head}. {} params.",
         c.arch.hf_name(),
         c.layers,
@@ -455,10 +473,16 @@ fn program(c: &Config, o: &NewOptions) -> String {
     );
 
     let m = c.arch.model_name();
+    let hs = if c.head * c.heads == c.hidden {
+        "C / NH".to_string()
+    } else {
+        c.head.to_string()
+    };
     s += &format!(
         "const V = {};\n\
-         const C = {};  const L = {};  const NH = {};  const HS = C / NH;  const R = HS / 2;\n\
+         const C = {};  const L = {};  const NH = {};  const HS = {hs};  const R = HS / 2;\n\
          const NKV = {};  const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels\n\
+         const QC = NH * HS;   // query channels\n\
          const H = {};\n\
          const THETA = {:?};   // rope_theta\n",
         c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta
@@ -492,7 +516,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         ),
         (
             "q_w",
-            "f32[L, C, C]",
+            "f32[L, QC, C]",
             &std,
             layer("self_attn.q_proj.weight"),
         ),
@@ -511,15 +535,31 @@ fn program(c: &Config, o: &NewOptions) -> String {
     ];
     if c.biases() {
         params.extend([
-            ("q_b", "f32[L, C]", "zeros", layer("self_attn.q_proj.bias")),
+            ("q_b", "f32[L, QC]", "zeros", layer("self_attn.q_proj.bias")),
             ("k_b", "f32[L, KC]", "zeros", layer("self_attn.k_proj.bias")),
             ("v_b", "f32[L, KC]", "zeros", layer("self_attn.v_proj.bias")),
+        ]);
+    }
+    if c.qk_norm() {
+        params.extend([
+            (
+                "q_norm",
+                "f32[L, HS]",
+                "ones",
+                layer("self_attn.q_norm.weight"),
+            ),
+            (
+                "k_norm",
+                "f32[L, HS]",
+                "ones",
+                layer("self_attn.k_norm.weight"),
+            ),
         ]);
     }
     params.extend([
         (
             "o_w",
-            "f32[L, C, C]",
+            "f32[L, C, QC]",
             &*std,
             layer("self_attn.o_proj.weight"),
         ),
@@ -612,14 +652,14 @@ fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, 
 // Query head h reads key/value head h / G, as `repeat_kv` gives it in
 // Hugging Face. The keys and values keep an axis of size 1 where the
 // queries have their group. `@` broadcasts it.
-fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, QC] {
   let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
   let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
   let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
   let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
         + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
   let p = softmax(causal_mask(s * (1.0 / sqrt(HS))), -1);       // [B,NKV,G,T,T]
-  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, C);
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
 }
 "#;
     let attention = if c.biases() {
@@ -627,6 +667,10 @@ fn attention(q: f32[B, T, C], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R],
     let k = h @ m.k_w[l].T + m.k_b[l];
     let v = h @ m.v_w[l].T + m.v_b[l];
     x = x + attention(q, k, v, ct, st) @ m.o_w[l].T;"
+    } else if c.qk_norm() {
+        "    let q = rmsnorm((h @ m.q_w[l].T).reshape(B, T, NH, HS), m.q_norm[l]).reshape(B, T, QC);
+    let k = rmsnorm((h @ m.k_w[l].T).reshape(B, T, NKV, HS), m.k_norm[l]).reshape(B, T, KC);
+    x = x + attention(q, k, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;"
     } else {
         "    x = x + attention(h @ m.q_w[l].T, h @ m.k_w[l].T, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;"
     };
@@ -832,6 +876,43 @@ mod tests {
         assert_eq!(param_count(&compile(&src)), 134_515_008 + 49152 * 576);
     }
 
+    /// The fields of Qwen3-0.6B's config.json that the program reads.
+    const QWEN3_0_6B: &str = r#"{
+      "architectures": ["Qwen3ForCausalLM"], "attention_bias": false,
+      "attention_dropout": 0.0, "head_dim": 128, "hidden_act": "silu",
+      "hidden_size": 1024, "intermediate_size": 3072, "max_window_layers": 28,
+      "num_attention_heads": 16, "num_hidden_layers": 28, "num_key_value_heads": 8,
+      "rms_norm_eps": 1e-06, "rope_scaling": null, "rope_theta": 1000000,
+      "sliding_window": null, "tie_word_embeddings": true, "use_sliding_window": false,
+      "vocab_size": 151936}"#;
+
+    #[test]
+    fn qwen3_normalizes_query_and_key_heads_of_head_dim() {
+        let src = hf_program(QWEN3_0_6B.as_bytes(), &opts()).unwrap();
+        // 16 heads of 128 channels read 1024 channels: the queries have
+        // 2048 channels and the keys and values 1024.
+        assert!(src.contains("596,049,920 params"), "{src}");
+        assert!(src.contains("const HS = 128;") && src.contains("const QC = NH * HS;"));
+        let header = src.replace("\n// ", " ");
+        assert!(header.contains("RMSNorm (also on each query and key head before RoPE)"));
+        assert!(src.contains("self_attn.q_norm.weight") && src.contains("self_attn.k_norm.weight"));
+        assert!(!src.contains("q_proj.bias") && !src.contains("lm_head"));
+        let m = compile(&src);
+        assert_eq!(param_count(&m), 596_049_920);
+        let shape = |name: &str| {
+            let p = m.graph.params.iter().find(|p| p.name == name).unwrap();
+            p.ty.shape.clone()
+        };
+        assert_eq!(shape("q_w"), [28, 2048, 1024]);
+        assert_eq!(shape("o_w"), [28, 1024, 2048]);
+        assert_eq!(shape("k_norm"), [28, 128]);
+        // A head_dim of hidden_size over the heads writes the usual HS.
+        let same = edited(r#""head_dim": 64"#);
+        let src = hf_program(same.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("const HS = C / NH;"));
+        assert_eq!(param_count(&compile(&src)), 134_515_008);
+    }
+
     #[test]
     fn defaults_are_those_of_transformers() {
         // Llama 2 configs leave out the key/value heads and rope_theta.
@@ -862,16 +943,23 @@ mod tests {
             assert_eq!(hf_program(s.as_bytes(), &opts()).is_ok(), ok, "{window}");
         }
         assert!(hf_program(mistral.as_bytes(), &opts()).is_ok());
-        // Qwen2 uses its window only with use_sliding_window.
-        let qwen =
-            edited(r#""sliding_window": 64"#).replace("LlamaForCausalLM", "Qwen2ForCausalLM");
-        assert!(hf_program(qwen.as_bytes(), &opts()).is_ok());
-        let on = qwen.replacen('{', r#"{"use_sliding_window": true,"#, 1);
-        let e = hf_program(on.as_bytes(), &opts()).unwrap_err();
-        assert!(
-            e.contains("`sliding_window` is 64, shorter than the context of 128"),
-            "{e}"
+        // Qwen2 and Qwen3 use their window only with use_sliding_window.
+        for arch in ["Qwen2ForCausalLM", "Qwen3ForCausalLM"] {
+            let qwen = edited(r#""sliding_window": 64"#).replace("LlamaForCausalLM", arch);
+            assert!(hf_program(qwen.as_bytes(), &opts()).is_ok());
+            let on = qwen.replacen('{', r#"{"use_sliding_window": true,"#, 1);
+            let e = hf_program(on.as_bytes(), &opts()).unwrap_err();
+            assert!(
+                e.contains("`sliding_window` is 64, shorter than the context of 128"),
+                "{e}"
+            );
+        }
+        let on = QWEN3_0_6B.replace(
+            r#""use_sliding_window": false"#,
+            r#""use_sliding_window": true"#,
         );
+        let on = on.replace(r#""sliding_window": null"#, r#""sliding_window": 128"#);
+        assert!(hf_program(on.as_bytes(), &opts()).is_ok());
     }
 
     /// The RoPE scaling of Llama 3.2 1B's config.json.
@@ -1031,7 +1119,19 @@ mod tests {
             (r#""hidden_act": "gelu""#, "`hidden_act` is not silu"),
             (r#""attention_bias": true"#, "`attention_bias` is true"),
             (r#""mlp_bias": true"#, "`mlp_bias` is true"),
-            (r#""head_dim": 128"#, "`head_dim` is not"),
+            (
+                r#""head_dim": 0"#,
+                "`head_dim` is not a positive whole number",
+            ),
+            (r#""head_dim": 63"#, "the heads have 63 channels"),
+            (
+                r#""architectures": ["Qwen3MoeForCausalLM"]"#,
+                "`architectures` is Qwen3MoeForCausalLM",
+            ),
+            (
+                r#""hidden_size": 577"#,
+                "`hidden_size` 577 is not a multiple",
+            ),
             (
                 r#""partial_rotary_factor": 0.5"#,
                 "`partial_rotary_factor` is not 1",
@@ -1061,5 +1161,10 @@ mod tests {
         let no_layers = SMOLLM2_135M.replace(r#""num_hidden_layers": 30,"#, "");
         let e = hf_program(no_layers.as_bytes(), &opts()).unwrap_err();
         assert!(e.contains("no `num_hidden_layers`"), "{e}");
+        // Qwen3 has no biases unless attention_bias asks for them on all
+        // four projections, which the program does not write.
+        let bias = QWEN3_0_6B.replace(r#""attention_bias": false"#, r#""attention_bias": true"#);
+        let e = hf_program(bias.as_bytes(), &opts()).unwrap_err();
+        assert!(e.contains("`attention_bias` is true"), "{e}");
     }
 }

@@ -71,8 +71,9 @@ usage:
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
                                write a program that fine-tunes a Hugging
-                               Face Llama, Mistral or Qwen2 model, from the
-                               model's config.json, to plan or train
+                               Face Llama, Mistral, Qwen2 or Qwen3 model,
+                               from the model's config.json, to plan or
+                               train
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)

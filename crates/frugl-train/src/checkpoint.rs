@@ -888,7 +888,9 @@ impl Trainer {
     /// Reads the params of a model file whose tensors have the names that
     /// the program's params give with `from`, such as a Hugging Face Llama
     /// model. The file must hold every tensor the params name, with the
-    /// shape the program gives it, and no other tensor. A param none of
+    /// shape the program gives it, and no other tensor but copies of them,
+    /// such as the LM head that Qwen3-0.6B keeps next to the embedding it
+    /// is tied to. A param none of
     /// whose tensors is in the file is left out, so that the run starts it
     /// from its init. A param with `{}` in its name needs all of its
     /// tensors or none.
@@ -941,11 +943,29 @@ impl Trainer {
                 .flat_map(|p| self.file_tensors(p).0)
                 .collect();
             let names: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
-            let extra = st.tensors.iter().find(|t| !names.contains(t.name.as_str()));
-            return Err(match extra {
-                Some(t) => format!("no param of the program names the file's `{}`", t.name),
-                None => "two params of the program name the same tensor".into(),
-            });
+            let (named, extra): (Vec<_>, Vec<_>) =
+                (st.tensors.clone().into_iter()).partition(|t| names.contains(t.name.as_str()));
+            if extra.is_empty() {
+                return Err("two params of the program name the same tensor".into());
+            }
+            for t in &extra {
+                let mut copy = false;
+                for u in &named {
+                    if st.same_bytes(t, u)? {
+                        copy = true;
+                        break;
+                    }
+                }
+                if !copy {
+                    return Err(format!(
+                        "no param of the program names the file's `{}`",
+                        t.name
+                    ));
+                }
+            }
+            if used + extra.len() != st.tensors.len() {
+                return Err("two params of the program name the same tensor".into());
+            }
         }
         Ok(out)
     }
