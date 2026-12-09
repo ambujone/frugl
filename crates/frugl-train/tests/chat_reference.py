@@ -7,7 +7,8 @@ conversations, and the mask of the tokens that a fine-tune trains on: those
 that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
 it, and Qwen3's thinking is turned off with enable_thinking=False. Qwen3
-also gets the conversations of QWEN3_CASES, about its think blocks.
+also gets the conversations of QWEN3_CASES, about its think blocks, and
+those of TOOL_CASES, with tools, tool calls and their results.
 
     python chat_reference.py OUT.json DIR...
 
@@ -99,9 +100,142 @@ QWEN3_CASES = [
 ]
 
 
-def render(tok, messages, reply):
+WEATHER = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather in a city.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "description": "The city, such as \"Paris\"."},
+                "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+            },
+            "required": ["city"],
+        },
+    },
+}
+
+# A tool whose JSON has what Python's json.dumps writes in its own way:
+# escapes, text that is not ASCII, floats and integers.
+ODD = {
+    "type": "function",
+    "function": {
+        "name": "odd",
+        "description": 'Quotes " and \\ and \\n, tab\t, \x08\x0c\x01\x1f\x7f, é 日本 \U0001f980.',
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "x": [1.5, 1e16, 1.5e16, 1e15, 0.0001, 0.00001, -0.0, 1e-7, 123.456, 10, -3, True, None, 2.5e-300],
+            "empty": {"a": [], "b": {}, "": ""},
+        },
+    },
+}
+
+
+def call(name, arguments, id="call_1"):
+    return {"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+# Conversations with tools: the messages, the tools and whether a reply
+# starts after them. The arguments of a call are a JSON string, as OpenAI
+# writes them, or an object.
+TOOL_CASES = [
+    ([{"role": "user", "content": "What is the weather in Paris?"}], [WEATHER], True),
+    (
+        [
+            {"role": "system", "content": "You are terse."},
+            {"role": "user", "content": "Weather in Rome?"},
+        ],
+        [WEATHER, ODD],
+        True,
+    ),
+    (
+        [
+            {"role": "user", "content": "What is the weather in Paris?"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [call("get_weather", '{"city": "Paris"}')],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": '{"temperature": 18, "sky": "clear"}'},
+            {"role": "assistant", "content": "It is 18 degrees and clear in Paris."},
+        ],
+        [WEATHER],
+        False,
+    ),
+    (
+        [
+            {"role": "user", "content": "Paris and Rome, in fahrenheit."},
+            {
+                "role": "assistant",
+                "content": "I will look both up.",
+                "tool_calls": [
+                    call("get_weather", {"city": "Paris", "unit": "fahrenheit"}),
+                    call("get_weather", {"city": "Rome", "unit": "fahrenheit"}, "call_2"),
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "64"},
+            {"role": "tool", "tool_call_id": "call_2", "content": "70"},
+        ],
+        [WEATHER],
+        True,
+    ),
+    (
+        [
+            {"role": "user", "content": "Call odd."},
+            {"role": "assistant", "tool_calls": [{"name": "odd", "arguments": ODD["function"]["parameters"]}]},
+        ],
+        [ODD],
+        False,
+    ),
+    (
+        [
+            {"role": "user", "content": "First question."},
+            {"role": "assistant", "content": "", "tool_calls": [call("get_weather", '{"city":"Oslo"}')]},
+            {"role": "tool", "content": ""},
+            {"role": "assistant", "content": "Cold."},
+            {"role": "user", "content": "And now?"},
+            {"role": "assistant", "content": "<think>\nCheck again.\n</think>\n\n", "tool_calls": [call("get_weather", "{}")]},
+            {"role": "tool", "content": "Warm."},
+            {"role": "assistant", "content": "\nWarm now."},
+        ],
+        [WEATHER],
+        False,
+    ),
+    (
+        [
+            {"role": "user", "content": "Weather?"},
+            {"role": "assistant", "content": "\n", "tool_calls": [call("get_weather", '{"city": "Lima"}')]},
+        ],
+        [WEATHER],
+        False,
+    ),
+    (
+        [
+            {"role": "tool", "content": "A result before any question."},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ],
+        [],
+        False,
+    ),
+    (
+        [
+            {"role": "user", "content": "Weather in Paris?"},
+            {"role": "assistant", "tool_calls": [call("get_weather", '{"city": "Paris"}')]},
+            {"role": "tool", "content": "18"},
+        ],
+        None,
+        True,
+    ),
+]
+
+
+def render(tok, messages, reply, tools=None):
     return tok.apply_chat_template(
         messages,
+        tools=tools,
         tokenize=False,
         add_generation_prompt=reply,
         date_string="26 Jul 2024",
@@ -133,13 +267,17 @@ def main():
         tok = AutoTokenizer.from_pretrained(d)
         qwen3 = "enable_thinking" in tok.chat_template
         cases = []
-        for pairs, reply in CASES + (QWEN3_CASES if qwen3 else []):
-            messages = [{"role": r, "content": c} for r, c in pairs]
-            text = render(tok, messages, reply)
+        chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
+        if qwen3:
+            chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in QWEN3_CASES]
+            chats += TOOL_CASES
+        for messages, tools, reply in chats:
+            text = render(tok, messages, reply, tools)
             enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
             tokens = enc["input_ids"]
             ids = tok.apply_chat_template(
                 messages,
+                tools=tools,
                 tokenize=True,
                 add_generation_prompt=reply,
                 date_string="26 Jul 2024",
@@ -166,15 +304,11 @@ def main():
                 # reply is not always the start of the whole text.
                 spans = qwen3_spans(text, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
-            cases.append(
-                {
-                    "messages": messages,
-                    "reply": reply,
-                    "text": text,
-                    "tokens": tokens,
-                    "mask": [int(m) for m in mask],
-                }
-            )
+            case = {"messages": messages}
+            if tools is not None:
+                case["tools"] = tools
+            case.update(reply=reply, text=text, tokens=tokens, mask=[int(m) for m in mask])
+            cases.append(case)
         models.append({"model": os.path.basename(os.path.normpath(d)), "cases": cases})
     with open(out, "w") as f:
         json.dump({"transformers": transformers.__version__, "models": models}, f, ensure_ascii=True)

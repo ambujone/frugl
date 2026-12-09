@@ -1,6 +1,7 @@
 //! Conversations with instruct models: the chat formats that turn them
 //! into tokens, JSONL files of conversations to fine-tune on and the
-//! batches made from them, whose mask counts only the replies.
+//! batches made from them, whose mask counts only the replies, and the
+//! tool calls in a model's reply.
 
 use crate::json::Json;
 use crate::{Batch, Tokenizer};
@@ -12,6 +13,8 @@ pub enum Role {
     System,
     User,
     Assistant,
+    /// The result of a tool that a reply called.
+    Tool,
 }
 
 impl Role {
@@ -20,6 +23,7 @@ impl Role {
             Role::System => "system",
             Role::User => "user",
             Role::Assistant => "assistant",
+            Role::Tool => "tool",
         }
     }
 
@@ -28,6 +32,7 @@ impl Role {
             "system" => Some(Role::System),
             "user" => Some(Role::User),
             "assistant" => Some(Role::Assistant),
+            "tool" => Some(Role::Tool),
             _ => None,
         }
     }
@@ -37,7 +42,40 @@ impl Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// The tools that a reply calls, after its content.
+    pub tool_calls: Vec<ToolCall>,
 }
+
+impl Message {
+    /// A message without tool calls.
+    pub fn new(role: Role, content: &str) -> Message {
+        Message {
+            role,
+            content: content.to_string(),
+            tool_calls: Vec::new(),
+        }
+    }
+}
+
+/// A call of a tool in a reply.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ToolCall {
+    pub name: String,
+    /// The arguments as JSON text, which the template writes as it is.
+    pub arguments: String,
+}
+
+/// Why tools are refused with a template other than Qwen3's.
+const NO_TOOLS: &str =
+    "frugl writes tools, tool calls and their results only with Qwen3's chat template";
+
+/// What Qwen3's template writes in its system message before and after
+/// the tools, which follow `<tools>` one a line.
+const TOOLS_HEAD: &str = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n\
+                          You are provided with function signatures within <tools></tools> XML tags:\n<tools>";
+const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json object with function name \
+                          and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n\
+                          {\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>";
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
@@ -57,6 +95,9 @@ pub enum Template {
     /// it with `enable_thinking=False`. A reply starts with
     /// `<|im_start|>assistant\n<think>\n\n</think>\n\n`, and the template
     /// drops the think block of each reply before the last user message.
+    /// The system message lists the tools, a reply writes each tool call
+    /// in `<tool_call>` tags and the results of tools in a row are one
+    /// user message, each in `<tool_response>` tags.
     Qwen3,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
@@ -113,10 +154,22 @@ impl Template {
         let literals = literals(text);
         if has("<think>") {
             // Qwen3 writes an empty think block after the start of a reply
-            // when thinking is off, and a think block in a reply after the
-            // last user message.
+            // when thinking is off, a think block in a reply after the
+            // last user message, and tools, tool calls and their results.
             let lit = |s: &str| literals.iter().any(|l| l == s);
-            let qwen3 = ["<think>\n\n</think>\n\n", "\n<think>\n", "\n</think>\n\n"];
+            let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
+            let qwen3 = [
+                "<think>\n\n</think>\n\n",
+                "\n<think>\n",
+                "\n</think>\n\n",
+                TOOLS_HEAD,
+                &tail,
+                "<tool_call>\n{\"name\": \"",
+                "\", \"arguments\": ",
+                "}\n</tool_call>",
+                "\n<tool_response>\n",
+                "\n</tool_response>",
+            ];
             if has("<|im_start|>")
                 && has("enable_thinking is false")
                 && has("last_query_index")
@@ -216,14 +269,27 @@ impl Template {
     }
 
     /// The text before the messages after the first system message, with
-    /// `system` the content of that message if there is one.
-    pub fn start(&self, system: Option<&str>) -> String {
+    /// `system` the content of that message if there is one. Qwen3 lists
+    /// `tools` in the system message, each as [`Template::render`] takes
+    /// them.
+    pub fn start(&self, system: Option<&str>, tools: &[String]) -> String {
         let chatml = |s: Option<&str>| match s {
             Some(s) => format!("<|im_start|>system\n{s}<|im_end|>\n"),
             None => String::new(),
         };
         match self {
             Template::ChatMl { system: default } => chatml(system.or(default.as_deref())),
+            Template::Qwen3 if !tools.is_empty() => {
+                let mut text = "<|im_start|>system\n".to_string();
+                if let Some(s) = system {
+                    text += &format!("{s}\n\n");
+                }
+                text += TOOLS_HEAD;
+                for t in tools {
+                    text += &format!("\n{t}");
+                }
+                text + TOOLS_TAIL + "<|im_end|>\n"
+            }
             Template::Qwen3 => chatml(system),
             Template::Llama3 { date: Some(date) } => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n\
@@ -231,29 +297,35 @@ impl Template {
                 strip(system.unwrap_or(""))
             ),
             Template::Llama3 { date: None } => {
-                let first = system.map(|s| self.message(Role::System, s)[0].0.clone());
+                let first =
+                    system.map(|s| self.message(&Message::new(Role::System, s))[0].0.clone());
                 format!("<|begin_of_text|>{}", first.unwrap_or_default())
             }
         }
     }
 
     /// The text of one message in pieces, each with whether its tokens are
-    /// targets the loss counts: the content of a reply and the token that
-    /// ends it. Qwen3 writes a reply this way before the last user message,
-    /// without its reasoning.
-    pub fn message(&self, role: Role, content: &str) -> Vec<(String, bool)> {
+    /// targets the loss counts: the content of a reply, its tool calls and
+    /// the token that ends it. Qwen3 writes a reply this way before the
+    /// last user message, without its reasoning, and the result of a tool
+    /// this way when no other result is next to it.
+    pub fn message(&self, m: &Message) -> Vec<(String, bool)> {
+        let role = m.role;
+        if let (Template::Qwen3, Role::Tool) = (self, role) {
+            return vec![(tool_response(&m.content, true, true), false)];
+        }
         let (head, content) = match self {
-            Template::ChatMl { .. } => (format!("<|im_start|>{}\n", role.name()), content),
+            Template::ChatMl { .. } => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
             Template::Qwen3 => (
                 format!("<|im_start|>{}\n", role.name()),
                 match role {
-                    Role::Assistant => think(content).1,
-                    _ => content,
+                    Role::Assistant => think(&m.content).1,
+                    _ => &m.content,
                 },
             ),
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
-                strip(content),
+                strip(&m.content),
             ),
         };
         let end = self.end();
@@ -262,7 +334,13 @@ impl Template {
             Template::Llama3 { .. } => "",
         };
         let mut pieces = match role {
-            Role::Assistant => vec![(head, false), (format!("{content}{end}"), true)],
+            Role::Assistant => vec![
+                (head, false),
+                (
+                    format!("{content}{}{end}", calls(content, &m.tool_calls)),
+                    true,
+                ),
+            ],
             _ => vec![(format!("{head}{content}{end}"), false)],
         };
         if !tail.is_empty() {
@@ -271,12 +349,24 @@ impl Template {
         pieces
     }
 
-    /// The text of `messages` in pieces, as [`Template::message`] marks
-    /// them. With `reply` it ends with the start of a reply. This is the
-    /// text that transformers' `apply_chat_template` writes, with Llama 3's
-    /// `date_string` set to the template's own date and Qwen3's
-    /// `enable_thinking` set to false.
-    pub fn render(&self, messages: &[Message], reply: bool) -> Vec<(String, bool)> {
+    /// The text of `messages` and `tools` in pieces, as
+    /// [`Template::message`] marks them. With `reply` it ends with the
+    /// start of a reply. This is the text that transformers'
+    /// `apply_chat_template` writes, with Llama 3's `date_string` set to
+    /// the template's own date and Qwen3's `enable_thinking` set to false.
+    /// Each tool is the JSON text that transformers' `tojson` writes for
+    /// it. Only Qwen3's template writes tools, tool calls and the results
+    /// of tools.
+    pub fn render(
+        &self,
+        messages: &[Message],
+        tools: &[String],
+        reply: bool,
+    ) -> Result<Vec<(String, bool)>, String> {
+        let tool = |m: &Message| m.role == Role::Tool || !m.tool_calls.is_empty();
+        if *self != Template::Qwen3 && (!tools.is_empty() || messages.iter().any(tool)) {
+            return Err(NO_TOOLS.into());
+        }
         let (system, rest) = match messages {
             [] => (None, messages),
             [m, rest @ ..] if m.role == Role::System => (Some(m.content.as_str()), rest),
@@ -296,31 +386,38 @@ impl Template {
         let mut pieces = Vec::new();
         // SmolLM2's template writes its system message for the first
         // message, so a conversation without messages has none.
-        if !messages.is_empty() {
-            pieces.push((self.start(system), false));
+        if !messages.is_empty() || !tools.is_empty() {
+            pieces.push((self.start(system, tools), false));
         }
         let first = messages.len() - rest.len();
         for (i, m) in (first..).zip(rest) {
+            if m.role == Role::Tool {
+                let open = i == 0 || messages[i - 1].role != Role::Tool;
+                let close = messages.get(i + 1).is_none_or(|n| n.role != Role::Tool);
+                pieces.push((tool_response(&m.content, open, close), false));
+                continue;
+            }
             let (reasoning, content) = think(&m.content);
             let last = i + 1 == messages.len();
             let after = m.role == Role::Assistant && query.is_some_and(|q| i > q);
             if !(after && (last || !reasoning.is_empty())) {
-                pieces.extend(self.message(m.role, &m.content));
+                pieces.extend(self.message(m));
                 continue;
             }
             let head = "<|im_start|>assistant\n";
+            let calls = calls(content, &m.tool_calls);
             let content = content.trim_start_matches('\n');
             // The empty think block is the end of the start of a reply,
             // which the model reads but does not write.
             pieces.extend(match reasoning {
                 "" => [
                     (self.reply().to_string(), false),
-                    (format!("{content}<|im_end|>"), true),
+                    (format!("{content}{calls}<|im_end|>"), true),
                 ],
                 _ => [
                     (head.to_string(), false),
                     (
-                        format!("<think>\n{reasoning}\n</think>\n\n{content}<|im_end|>"),
+                        format!("<think>\n{reasoning}\n</think>\n\n{content}{calls}<|im_end|>"),
                         true,
                     ),
                 ],
@@ -330,19 +427,107 @@ impl Template {
         if reply {
             pieces.push((self.reply().to_string(), false));
         }
-        pieces
+        Ok(pieces)
     }
 
-    /// The tokens of `messages`, as [`Template::render`] writes them, and
-    /// whether each token is one the loss counts as a target.
+    /// The tokens of `messages` and `tools`, as [`Template::render`]
+    /// writes them, and whether each token is one the loss counts as a
+    /// target.
     pub fn tokens(
         &self,
         tk: &Tokenizer,
         messages: &[Message],
+        tools: &[String],
         reply: bool,
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
-        tk.encoder().encode_marked(&self.render(messages, reply))
+        tk.encoder()
+            .encode_marked(&self.render(messages, tools, reply)?)
     }
+
+    /// The reply that a model wrote as `text`, with the tool calls in it.
+    /// Qwen3 writes each call as `<tool_call>`, a JSON object with the
+    /// tool's `name` and its `arguments`, and `</tool_call>`, after the
+    /// content of the reply and a newline. The arguments become the JSON
+    /// text that transformers' `tojson` writes. Only whitespace may come
+    /// between and after the calls. Other templates write no tool calls,
+    /// so with them the whole text is the content.
+    pub fn read_reply(&self, text: &str) -> Result<Message, String> {
+        let mut reply = Message::new(Role::Assistant, text);
+        let at = match self {
+            Template::Qwen3 => text.find("<tool_call>"),
+            _ => None,
+        };
+        let Some(at) = at else {
+            return Ok(reply);
+        };
+        let content = &text[..at];
+        reply.content = content.strip_suffix('\n').unwrap_or(content).to_string();
+        let mut rest = text[at..].trim_start();
+        while !rest.is_empty() {
+            let k = reply.tool_calls.len() + 1;
+            let Some(call) = rest.strip_prefix("<tool_call>") else {
+                return Err(format!("text after the tool calls: {rest:?}"));
+            };
+            let Some((call, after)) = call.split_once("</tool_call>") else {
+                return Err(format!("tool call {k} has no </tool_call>"));
+            };
+            let call = tool_call(
+                &Json::parse(call.as_bytes())
+                    .map_err(|e| format!("tool call {k} is not JSON: {e}"))?,
+            )
+            .map_err(|e| format!("tool call {k}: {e}"))?;
+            reply.tool_calls.push(call);
+            rest = after.trim_start();
+        }
+        Ok(reply)
+    }
+}
+
+/// The text that Qwen3's template writes for the tool calls `calls` after
+/// the content `content` of a reply.
+fn calls(content: &str, calls: &[ToolCall]) -> String {
+    let mut text = String::new();
+    for (i, c) in calls.iter().enumerate() {
+        if i > 0 || !content.is_empty() {
+            text.push('\n');
+        }
+        let (name, arguments) = (&c.name, &c.arguments);
+        text += &format!(
+            "<tool_call>\n{{\"name\": \"{name}\", \"arguments\": {arguments}}}\n</tool_call>"
+        );
+    }
+    text
+}
+
+/// The text that Qwen3's template writes for the result `content` of a
+/// tool. The results of tools in a row are one user message, which the
+/// first result `open`s and the last one `close`s.
+fn tool_response(content: &str, open: bool, close: bool) -> String {
+    let open = if open { "<|im_start|>user" } else { "" };
+    let close = if close { "<|im_end|>\n" } else { "" };
+    format!("{open}\n<tool_response>\n{content}\n</tool_response>{close}")
+}
+
+/// The call of the JSON object `v`, with OpenAI's `name` and `arguments`,
+/// as a member `function` holds them or as `v` holds them itself.
+/// `arguments` is JSON text, as OpenAI writes it, or JSON.
+fn tool_call(v: &Json) -> Result<ToolCall, String> {
+    let f = v.get("function").unwrap_or(v);
+    let name = f.get("name").and_then(Json::as_str);
+    let name = name.ok_or("no `name` string")?;
+    let arguments = match f.get("arguments") {
+        // The template writes the text as it is.
+        Some(Json::Str(s)) => {
+            Json::parse(s.as_bytes()).map_err(|e| format!("`arguments` is not JSON: {e}"))?;
+            s.clone()
+        }
+        Some(v) => v.tojson(),
+        None => return Err("no `arguments`".into()),
+    };
+    Ok(ToolCall {
+        name: name.to_string(),
+        arguments,
+    })
 }
 
 /// The text of a `chat_template` in a `tokenizer_config.json`: a string,
@@ -447,22 +632,23 @@ pub struct Conversation {
     /// The line of the file it is on, from 1.
     pub line: usize,
     pub messages: Vec<Message>,
+    /// The tools that the replies may call, as [`Template::render`] takes
+    /// them.
+    pub tools: Vec<String>,
 }
 
 /// Reads conversations from a JSONL file: one JSON object a line, with
-/// `messages`, a list of objects with a `role` (`system`, `user` or
-/// `assistant`) and a `content` string, as OpenAI's fine-tuning files
-/// have them. Other members of the object are ignored, but for `tools`:
-/// frugl cannot write tool calls and their results yet. Blank lines are
-/// skipped. Each conversation needs a reply to train on.
+/// `messages`, a list of objects with a `role` (`system`, `user`,
+/// `assistant` or `tool`) and a `content` string, and `tools`, a list of
+/// tools, if the replies call tools. A reply's `tool_calls` and a tool's
+/// result are as in OpenAI's fine-tuning files. Other members of the
+/// object are ignored. Blank lines are skipped. Each conversation needs a
+/// reply to train on.
 pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
     parse_chats(&bytes).map_err(|e| format!("{}{e}", path.display()))
 }
-
-/// Why a conversation with tools is refused.
-const NO_TOOLS: &str = "frugl cannot write tool calls and their results yet";
 
 /// The conversations of the JSONL text `bytes`. An error starts with `:`
 /// and the line it is on.
@@ -480,36 +666,11 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
                 "expected an object with `messages`, a list of messages".into(),
             ));
         };
-        if v.get("tools").is_some() {
-            return Err(err(format!("`tools` is not supported, {NO_TOOLS}")));
-        }
+        let tools = v.get("tools").map_or(Ok(Vec::new()), tools_of);
+        let tools = tools.map_err(err)?;
         let mut messages = Vec::with_capacity(list.len());
         for (k, m) in list.iter().enumerate() {
-            let at = |e: &str| err(format!("message {}: {e}", k + 1));
-            let Json::Obj(members) = m else {
-                return Err(at("not an object with a role and content"));
-            };
-            if let Some((key, _)) = members.iter().find(|(k, _)| k != "role" && k != "content") {
-                let why = match key.starts_with("tool_") {
-                    true => NO_TOOLS,
-                    false => "a message has only `role` and `content`",
-                };
-                return Err(at(&format!("`{key}` is not supported, {why}")));
-            }
-            let role = m.get("role").and_then(Json::as_str);
-            let role = role.ok_or_else(|| at("no `role` string"))?;
-            let role = Role::parse(role).ok_or_else(|| match role {
-                "tool" => at(&format!("the role \"tool\" is not supported, {NO_TOOLS}")),
-                _ => at(&format!(
-                    "the role {role:?} is not system, user or assistant"
-                )),
-            })?;
-            let content = m.get("content").and_then(Json::as_str);
-            let content = content.ok_or_else(|| at("no `content` string"))?;
-            messages.push(Message {
-                role,
-                content: content.to_string(),
-            });
+            messages.push(message_of(m).map_err(|e| err(format!("message {}: {e}", k + 1)))?);
         }
         if !messages.iter().any(|m| m.role == Role::Assistant) {
             return Err(err("no assistant message to train on".into()));
@@ -517,12 +678,68 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
         out.push(Conversation {
             line: line_no,
             messages,
+            tools,
         });
     }
     if out.is_empty() {
         return Err(": no conversations".into());
     }
     Ok(out)
+}
+
+/// The message of the JSON object `m`, as OpenAI writes it. Qwen3's
+/// template writes neither the call that a tool's result answers nor the
+/// tool's name, so a result's `tool_call_id` and `name` are not read.
+pub(crate) fn message_of(m: &Json) -> Result<Message, String> {
+    let Json::Obj(members) = m else {
+        return Err("not an object with a role and content".into());
+    };
+    let role = m.get("role").and_then(Json::as_str);
+    let role = role.ok_or("no `role` string")?;
+    let role = Role::parse(role)
+        .ok_or_else(|| format!("the role {role:?} is not system, user, assistant or tool"))?;
+    let known: &[&str] = match role {
+        Role::Assistant => &["role", "content", "tool_calls"],
+        Role::Tool => &["role", "content", "tool_call_id", "name"],
+        _ => &["role", "content"],
+    };
+    if let Some((key, _)) = members.iter().find(|(k, _)| !known.contains(&k.as_str())) {
+        return Err(format!(
+            "`{key}` is not supported in a message of the role \"{}\"",
+            role.name()
+        ));
+    }
+    let tool_calls = match m.get("tool_calls") {
+        Some(Json::Arr(calls)) => (calls.iter().enumerate())
+            .map(|(i, c)| tool_call(c).map_err(|e| format!("tool call {}: {e}", i + 1)))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`tool_calls` is not a list".into()),
+        None => Vec::new(),
+    };
+    let content = match m.get("content") {
+        Some(Json::Str(s)) => s.clone(),
+        // A reply that only calls tools may have no content.
+        None if !tool_calls.is_empty() => String::new(),
+        _ => return Err("no `content` string".into()),
+    };
+    Ok(Message {
+        role,
+        content,
+        tool_calls,
+    })
+}
+
+/// The tools of the JSON list `v`, as [`Template::render`] takes them.
+pub(crate) fn tools_of(v: &Json) -> Result<Vec<String>, String> {
+    match v {
+        Json::Arr(list) => (list.iter())
+            .map(|t| match t {
+                Json::Obj(_) => Ok(t.tojson()),
+                _ => Err("`tools` is not a list of objects".to_string()),
+            })
+            .collect(),
+        _ => Err("`tools` is not a list of objects".into()),
+    }
 }
 
 /// The conversations of a data source and, once a tokenizer with a chat
@@ -597,7 +814,7 @@ impl Chats {
         for c in &self.conversations {
             let line = c.line;
             let (mut tokens, mut marks) = template
-                .tokens(tk, &c.messages, false)
+                .tokens(tk, &c.messages, &c.tools, false)
                 .map_err(|e| format!("{file}:{line}: {e}"))?;
             if let Some(&k) = tokens.iter().find(|&&k| k as usize >= classes) {
                 return Err(format!(
@@ -768,18 +985,16 @@ impl<'t> Dialog<'t> {
         // The end of the reply before, this message and the start of the
         // reply, which transformers writes the same way.
         let mut turn = match self.messages.is_empty() {
-            true => self.template.start(self.system.as_deref()),
+            true => self.template.start(self.system.as_deref(), &[]),
             false => self.template.close().to_string(),
         };
-        for (piece, _) in self.template.message(Role::User, text) {
+        let message = Message::new(Role::User, text);
+        for (piece, _) in self.template.message(&message) {
             turn += &piece;
         }
         turn += self.template.reply();
         let turn = encode(&turn)?;
-        self.messages.push(Message {
-            role: Role::User,
-            content: text.to_string(),
-        });
+        self.messages.push(message);
         let mut dropped = 0;
         if self.tokens.len() + turn.len() < self.context {
             self.tokens.extend(turn);
@@ -787,14 +1002,9 @@ impl<'t> Dialog<'t> {
             // Leave out the oldest exchanges until the rest fits with room
             // for a reply.
             loop {
-                let mut text = self.template.start(self.system.as_deref());
+                let mut text = self.template.start(self.system.as_deref(), &[]);
                 for m in &self.messages[dropped..] {
-                    text.extend(
-                        self.template
-                            .message(m.role, &m.content)
-                            .into_iter()
-                            .map(|p| p.0),
-                    );
+                    text.extend(self.template.message(m).into_iter().map(|p| p.0));
                 }
                 text += self.template.reply();
                 let tokens = encode(&text)?;
@@ -888,10 +1098,7 @@ impl<'t> Dialog<'t> {
             self.tokens.drain(at..start);
             self.fed = at;
         }
-        self.messages.push(Message {
-            role: Role::Assistant,
-            content: reply.clone(),
-        });
+        self.messages.push(Message::new(Role::Assistant, &reply));
         Ok(Reply {
             text: reply,
             tokens,
@@ -969,13 +1176,12 @@ mod tests {
         }
     }
 
-    /// Each model's name and cases: the messages, whether a reply starts
-    /// after them, and transformers' text, tokens and mask.
-    #[allow(clippy::type_complexity)]
-    fn golden() -> Vec<(
-        String,
-        Vec<(Vec<Message>, bool, String, Vec<u32>, Vec<bool>)>,
-    )> {
+    /// A case of the golden file: the messages, the tools, whether a reply
+    /// starts after them, and transformers' text, tokens and mask.
+    type Case = (Vec<Message>, Vec<String>, bool, String, Vec<u32>, Vec<bool>);
+
+    /// Each model's name and cases.
+    fn golden() -> Vec<(String, Vec<Case>)> {
         let g = Json::parse(GOLDEN.as_bytes()).unwrap();
         let Some(Json::Arr(models)) = g.get("models") else {
             panic!("no models")
@@ -990,14 +1196,12 @@ mod tests {
             .iter()
             .map(|m| {
                 let cases = list(m.get("cases").unwrap()).iter().map(|c| {
-                    let messages = list(c.get("messages").unwrap()).iter().map(|m| Message {
-                        role: Role::parse(m.get("role").unwrap().as_str().unwrap()).unwrap(),
-                        content: m.get("content").map_or("", |c| c.as_str().unwrap()).into(),
-                    });
+                    let messages = list(c.get("messages").unwrap()).iter();
                     let nums =
                         |k: &str| list(c.get(k).unwrap()).iter().map(|n| n.as_u64().unwrap());
                     (
-                        messages.collect(),
+                        messages.map(|m| message_of(m).unwrap()).collect(),
+                        c.get("tools").map_or(Vec::new(), |t| tools_of(t).unwrap()),
                         c.get("reply") == Some(&Json::Bool(true)),
                         c.get("text").unwrap().as_str().unwrap().to_string(),
                         nums("tokens").map(|n| n as u32).collect(),
@@ -1018,8 +1222,8 @@ mod tests {
         assert_eq!(models.len(), 5);
         for (model, cases) in models {
             let t = template_of(&model);
-            for (messages, reply, text, ..) in cases {
-                let pieces = t.render(&messages, reply);
+            for (messages, tools, reply, text, ..) in cases {
+                let pieces = t.render(&messages, &tools, reply).unwrap();
                 let ours: String = pieces.iter().map(|p| p.0.as_str()).collect();
                 assert_eq!(ours, text, "{model}: {messages:?}");
             }
@@ -1042,8 +1246,8 @@ mod tests {
             let tk = Tokenizer::read(&path).unwrap();
             let t = Template::find(&path, &tk).unwrap();
             assert_eq!(t, template_of(&model));
-            for (messages, reply, _, tokens, mask) in cases {
-                let (ours, marks) = t.tokens(&tk, &messages, reply).unwrap();
+            for (messages, tools, reply, _, tokens, mask) in cases {
+                let (ours, marks) = t.tokens(&tk, &messages, &tools, reply).unwrap();
                 assert_eq!(ours, tokens, "{model}: {messages:?}");
                 assert_eq!(marks, mask, "{model}: {messages:?}");
             }
@@ -1121,11 +1325,27 @@ mod tests {
         assert!(parse(&no_date).unwrap_err().contains("no date_string"));
         let think = plain.replace("m.content", "'<think>' + m.content");
         assert!(parse(&think).unwrap_err().contains("<think>"));
-        let qwen3 = "{%- set ns = namespace(last_query_index=messages|length - 1) %}\
+        let think = "{%- set ns = namespace(last_query_index=messages|length - 1) %}\
             {{- '<|im_start|>' + m.role + '\\n<think>\\n' + r + '\\n</think>\\n\\n' + c + '<|im_end|>\\n' }}\
             {%- if enable_thinking is defined and enable_thinking is false %}\
             {{- '<think>\\n\\n</think>\\n\\n' }}{%- endif %}";
+        let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
+        let tools = [
+            TOOLS_HEAD,
+            &tail,
+            "<tool_call>\n{\"name\": \"",
+            "\", \"arguments\": ",
+            "}\n</tool_call>",
+            "\n<tool_response>\n",
+            "\n</tool_response>",
+        ];
+        let tools: String = (tools.iter())
+            .map(|l| format!("{{{{- {} }}}}", crate::json::quote(l)))
+            .collect();
+        let qwen3 = &format!("{think}{tools}");
         assert_eq!(parse(qwen3), Ok(Template::Qwen3));
+        // A template that writes tools in another way is not Qwen3's.
+        assert!(parse(think).unwrap_err().contains("<think>"));
         // Qwen3's Thinking models and QwQ always think.
         let thinking = qwen3.replace("enable_thinking is false", "true");
         assert!(parse(&thinking).unwrap_err().contains("<think>"));
@@ -1207,17 +1427,11 @@ mod tests {
     #[test]
     fn marks_the_tokens_of_replies() {
         let chatml = Template::ChatMl { system: None };
-        let user = |s: &str| Message {
-            role: Role::User,
-            content: s.into(),
-        };
-        let assistant = |s: &str| Message {
-            role: Role::Assistant,
-            content: s.into(),
-        };
+        let user = |s: &str| Message::new(Role::User, s);
+        let assistant = |s: &str| Message::new(Role::Assistant, s);
         let tk = tokenizer(false, &[("Ċ", "Ġ"), ("h", "i")]);
         let (tokens, marks) = chatml
-            .tokens(&tk, &[user("hi"), assistant("  hi")], false)
+            .tokens(&tk, &[user("hi"), assistant("  hi")], &[], false)
             .unwrap();
         let text: Vec<String> = tokens.iter().map(|&k| tk.decode(&[k])).collect();
         let marked: Vec<&str> = (text.iter().zip(&marks))
@@ -1232,7 +1446,7 @@ mod tests {
         // NFC writes e and U+0301 as one character, a byte shorter.
         let tk = tokenizer(true, &[]);
         let (tokens, marks) = chatml
-            .tokens(&tk, &[user("e\u{301}"), assistant("e\u{301}!")], false)
+            .tokens(&tk, &[user("e\u{301}"), assistant("e\u{301}!")], &[], false)
             .unwrap();
         let marked: Vec<u32> = (tokens.iter().zip(&marks))
             .filter(|m| *m.1)
@@ -1252,13 +1466,7 @@ mod tests {
         let chats = parse_chats(text.as_bytes()).unwrap();
         assert_eq!(chats.len(), 2);
         assert_eq!((chats[0].line, chats[1].line), (2, 4));
-        assert_eq!(
-            chats[1].messages[1],
-            Message {
-                role: Role::User,
-                content: "q".into()
-            }
-        );
+        assert_eq!(chats[1].messages[1], Message::new(Role::User, "q"));
         let bad = |line: &str| parse_chats(format!("\n{line}\n").as_bytes()).unwrap_err();
         let ok = r#"{"role": "assistant", "content": "a"}"#;
         assert_eq!(
@@ -1275,27 +1483,50 @@ mod tests {
         );
         assert_eq!(
             bad(&format!(
-                r#"{{"messages": [{ok}, {{"role": "tool", "content": "x"}}]}}"#
-            )),
-            format!(":2: message 2: the role \"tool\" is not supported, {NO_TOOLS}")
-        );
-        assert_eq!(
-            bad(&format!(
                 r#"{{"messages": [{ok}, {{"role": "critic", "content": "x"}}]}}"#
             )),
-            ":2: message 2: the role \"critic\" is not system, user or assistant"
-        );
-        assert_eq!(
-            bad(r#"{"messages": [{"role": "assistant", "content": "", "tool_calls": []}]}"#),
-            format!(":2: message 1: `tool_calls` is not supported, {NO_TOOLS}")
-        );
-        assert_eq!(
-            bad(&format!(r#"{{"messages": [{ok}], "tools": []}}"#)),
-            format!(":2: `tools` is not supported, {NO_TOOLS}")
+            ":2: message 2: the role \"critic\" is not system, user, assistant or tool"
         );
         assert_eq!(
             bad(r#"{"messages": [{"role": "assistant", "content": "a", "name": "x"}]}"#),
-            ":2: message 1: `name` is not supported, a message has only `role` and `content`"
+            ":2: message 1: `name` is not supported in a message of the role \"assistant\""
+        );
+        assert_eq!(
+            bad(r#"{"messages": [{"role": "user", "content": "a", "tool_calls": []}]}"#),
+            ":2: message 1: `tool_calls` is not supported in a message of the role \"user\""
+        );
+        assert_eq!(
+            bad(&format!(r#"{{"messages": [{ok}], "tools": {{}}}}"#)),
+            ":2: `tools` is not a list of objects"
+        );
+        assert_eq!(
+            bad(&format!(r#"{{"messages": [{ok}], "tools": ["f"]}}"#)),
+            ":2: `tools` is not a list of objects"
+        );
+        let call = |c: &str| {
+            bad(&format!(
+                r#"{{"messages": [{{"role": "assistant", "tool_calls": [{c}]}}]}}"#
+            ))
+        };
+        assert_eq!(
+            call(r#"{"function": {"arguments": "{}"}}"#),
+            ":2: message 1: tool call 1: no `name` string"
+        );
+        assert_eq!(
+            call(r#"{"function": {"name": "f"}}"#),
+            ":2: message 1: tool call 1: no `arguments`"
+        );
+        assert_eq!(
+            call(r#"{"function": {"name": "f", "arguments": "{"}}"#),
+            ":2: message 1: tool call 1: `arguments` is not JSON: bad JSON at byte 1: expected a string"
+        );
+        assert_eq!(
+            bad(r#"{"messages": [{"role": "assistant", "tool_calls": {}}]}"#),
+            ":2: message 1: `tool_calls` is not a list"
+        );
+        assert_eq!(
+            bad(r#"{"messages": [{"role": "assistant", "tool_calls": []}]}"#),
+            ":2: message 1: no `content` string"
         );
         assert_eq!(
             bad(r#"{"messages": [{"role": "assistant", "content": null}]}"#),
@@ -1321,15 +1552,10 @@ mod tests {
         let chat = |reply: &str| Conversation {
             line: 1,
             messages: vec![
-                Message {
-                    role: Role::User,
-                    content: "q".into(),
-                },
-                Message {
-                    role: Role::Assistant,
-                    content: reply.into(),
-                },
+                Message::new(Role::User, "q"),
+                Message::new(Role::Assistant, reply),
             ],
+            tools: Vec::new(),
         };
         // `<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n` is 20
         // tokens, then the reply, `<|im_end|>` and `\n`.
@@ -1368,12 +1594,9 @@ mod tests {
     fn qwen3_leaves_the_think_block_out_of_past_replies() {
         let tk = tokenizer(false, &[]);
         let template = Template::Qwen3;
-        let message = |role, s: &str| Message {
-            role,
-            content: s.into(),
-        };
+        let message = Message::new;
         let targets = |m: &[Message]| -> Vec<String> {
-            let pieces = template.render(m, false);
+            let pieces = template.render(m, &[], false).unwrap();
             pieces.into_iter().filter(|p| p.1).map(|p| p.0).collect()
         };
         let q = message(Role::User, "q");
@@ -1413,9 +1636,134 @@ mod tests {
             let r = d.say(say, &mut logits, true, &mut |_| {}).unwrap();
             assert_eq!((r.text.as_str(), r.end), (reply, End::Stop));
             messages.push(message(Role::User, say));
-            let want = template.tokens(&tk, &messages, true).unwrap().0;
+            let want = template.tokens(&tk, &messages, &[], true).unwrap().0;
             assert_eq!(read, [want, script].concat(), "{say}");
             messages.push(message(Role::Assistant, reply));
+        }
+    }
+
+    /// A fine-tune learns the tool calls of a reply, but not the results
+    /// of the tools, which a user message holds. Other templates refuse
+    /// tools.
+    #[test]
+    fn qwen3_trains_on_tool_calls_but_not_their_results() {
+        let line = r#"{"tools": [{"type": "function", "function": {"name": "f", "parameters": {"x": 1.50}}}],
+            "messages": [{"role": "user", "content": "q"},
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function",
+              "function": {"name": "f", "arguments": "{\"x\":1}"}}, {"name": "g", "arguments": {"y": [true]}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "one"}, {"role": "tool", "name": "g", "content": "two"},
+            {"role": "assistant", "content": "done"}]}"#;
+        let c = &parse_chats(line.replace('\n', " ").as_bytes()).unwrap()[0];
+        let tool = "{\"type\": \"function\", \"function\": {\"name\": \"f\", \"parameters\": {\"x\": 1.5}}}";
+        assert_eq!(c.tools, [tool]);
+        let call = |name: &str, arguments: &str| ToolCall {
+            name: name.into(),
+            arguments: arguments.into(),
+        };
+        let calls = [call("f", "{\"x\":1}"), call("g", "{\"y\": [true]}")];
+        assert_eq!(c.messages[1].tool_calls, calls);
+        let pieces = Template::Qwen3
+            .render(&c.messages, &c.tools, false)
+            .unwrap();
+        let text: String = pieces.iter().map(|p| p.0.as_str()).collect();
+        let targets: Vec<&str> = (pieces.iter().filter(|p| p.1))
+            .map(|p| p.0.as_str())
+            .collect();
+        let tool_calls = "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"x\":1}}\n</tool_call>\n\
+                          <tool_call>\n{\"name\": \"g\", \"arguments\": {\"y\": [true]}}\n</tool_call>";
+        assert_eq!(
+            targets,
+            [format!("{tool_calls}<|im_end|>"), "done<|im_end|>".into()]
+        );
+        let want = format!(
+            "<|im_start|>system\n{TOOLS_HEAD}\n{tool}{TOOLS_TAIL}<|im_end|>\n\
+             <|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n{tool_calls}<|im_end|>\n\
+             <|im_start|>user\n<tool_response>\none\n</tool_response>\n\
+             <tool_response>\ntwo\n</tool_response><|im_end|>\n\
+             <|im_start|>assistant\n<think>\n\n</think>\n\ndone<|im_end|>\n"
+        );
+        assert_eq!(text, want);
+        // Read back, the arguments are as `tojson` writes them.
+        let back = [call("f", "{\"x\": 1}"), calls[1].clone()];
+        assert_eq!(
+            Template::Qwen3.read_reply(&format!("{tool_calls}\n")),
+            Ok(Message {
+                tool_calls: back.to_vec(),
+                ..Message::new(Role::Assistant, "")
+            })
+        );
+
+        let chatml = Template::ChatMl { system: None };
+        let refused = Err(NO_TOOLS.to_string());
+        assert_eq!(chatml.render(&c.messages, &[], false), refused);
+        assert_eq!(chatml.render(&c.messages[..1], &c.tools, false), refused);
+        let llama = Template::Llama3 { date: None };
+        assert_eq!(llama.render(&c.messages[2..], &[], false), refused);
+    }
+
+    /// The content and tool calls of a reply that Qwen3 wrote, and the
+    /// errors for calls that are not whole.
+    #[test]
+    fn reads_the_tool_calls_of_a_reply() {
+        let qwen3 = Template::Qwen3;
+        let call = |name: &str, arguments: &str| ToolCall {
+            name: name.into(),
+            arguments: arguments.into(),
+        };
+        let read = |s: &str| qwen3.read_reply(s).map(|m| (m.content, m.tool_calls));
+        assert_eq!(read("Paris."), Ok(("Paris.".into(), vec![])));
+        assert_eq!(
+            read(
+                "Let me check.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\":\"Paris\", \"n\": 1E2}}\n</tool_call>\n\
+                 <tool_call>{\"arguments\": {}, \"name\": \"now\"}</tool_call>\n"
+            ),
+            Ok((
+                "Let me check.".into(),
+                vec![
+                    call("get_weather", "{\"city\": \"Paris\", \"n\": 100.0}"),
+                    call("now", "{}")
+                ]
+            ))
+        );
+        // OpenAI writes the arguments as JSON text.
+        assert_eq!(
+            read("<tool_call>{\"name\": \"f\", \"arguments\": \"{\\\"a\\\": 1}\"}</tool_call>"),
+            Ok((String::new(), vec![call("f", "{\"a\": 1}")]))
+        );
+        // Other templates write no tool calls.
+        let chatml = Template::ChatMl { system: None };
+        let text = "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>";
+        assert_eq!(
+            chatml.read_reply(text),
+            Ok(Message::new(Role::Assistant, text))
+        );
+        for (text, err) in [
+            (
+                "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"a\": }}\n</tool_call>",
+                "tool call 1 is not JSON: bad JSON at byte 34: expected a value",
+            ),
+            (
+                "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call><tool_call>{\"name\": \"g\"",
+                "tool call 2 has no </tool_call>",
+            ),
+            (
+                "<tool_call>{\"arguments\": {}}</tool_call>",
+                "tool call 1: no `name` string",
+            ),
+            (
+                "<tool_call>[1]</tool_call>",
+                "tool call 1: no `name` string",
+            ),
+            (
+                "<tool_call>{\"name\": \"f\"}</tool_call>",
+                "tool call 1: no `arguments`",
+            ),
+            (
+                "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>\nDone.",
+                "text after the tool calls: \"Done.\"",
+            ),
+        ] {
+            assert_eq!(qwen3.read_reply(text), Err(err.to_string()), "{text}");
         }
     }
 

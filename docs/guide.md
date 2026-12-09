@@ -769,7 +769,7 @@ Instruct. Another template is an error. frugl writes the template in Rust
 instead of running its Jinja code, and its tokens are those of
 transformers' `apply_chat_template` on 10 conversations for each of
 SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, and on
-18 for Qwen3-0.6B. With a SentencePiece
+27 for Qwen3-0.6B. With a SentencePiece
 tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
 fine-tune of Mistral: the tokens and masks are those that transformers'
 `PreTrainedTokenizerFast` gives. Llama 3.2's template
@@ -784,8 +784,17 @@ before the last user message are written without their think blocks. A
 fine-tune learns the reply after the empty block, or the whole think block
 when a reply in the data has reasoning in `<think>` tags. Templates whose
 replies always start with `<think>`, as those of QwQ and Qwen3's Thinking
-models do, are an error. So are conversations with tools or tool calls,
-which frugl cannot write yet.
+models do, are an error.
+
+Qwen3's template also writes tools. The tools go in the system message,
+each as the JSON text that transformers' `tojson` writes, which is
+Python's `json.dumps`. A reply's tool calls follow its content, each a
+`<tool_call>` block with the tool's name and its arguments. Arguments
+given as a string, as OpenAI's API gives them, are written as they are.
+The results of tools, messages with the role `tool`, become one user
+message with each result in `<tool_response>` tags. For Qwen3-0.6B the
+tokens and masks are those of transformers on 9 conversations with
+tools. Other templates refuse tools, tool calls and their results.
 
 The model keeps a KV cache of the conversation, so each turn reads only
 the new message. With a model directory the model reads at most 1024
@@ -806,7 +815,20 @@ chat API:
 {"messages": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Arr, the capital of France be Paris, matey, a fine port on the River Seine."}]}
 ```
 
-A message may also have the role `system`. The program is the one
+A message may also have the role `system`. A conversation with tools
+lists them in `tools` and its replies call them in `tool_calls`, as in
+OpenAI's fine-tuning files:
+
+```
+{"tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "tool", "content": "18 degrees, clear"}, {"role": "assistant", "content": "It is 18 degrees and clear in Paris."}]}
+```
+
+The loss counts a reply's tool calls, so the model learns to make them,
+but not the results of the tools. Only Qwen3's template writes tools. As
+in transformers, a reply that calls tools and is not the last message is
+written without the empty think block that the model read before it.
+
+The program is the one
 `frugl new` writes for the model, with the LoRA lines of
 [examples/lora](#lora), conversations as data and a loss that counts only
 the replies:

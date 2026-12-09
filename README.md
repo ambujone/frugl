@@ -239,7 +239,7 @@ checkpoints and the data formats.
   SmolLM2-135M and 360M, Qwen2.5-0.5B, Llama 3.2 1B and TinyLlama 1.1B)
   and next-token data only, from text or from conversations. Chat knows
   three templates: ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off
-  and Llama 3. It writes no tool calls yet.
+  and Llama 3. Only Qwen3's writes tool calls.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
   come, load through their `model.safetensors.index.json`. That was
   checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
