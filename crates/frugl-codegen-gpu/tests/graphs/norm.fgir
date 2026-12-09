@@ -1,0 +1,25 @@
+// A residual add and an RMS norm of one row, as a model that decodes one
+// token at a time runs them: four kernels of a few elements each, which
+// the GPU runs as one kernel of one threadgroup.
+input x: f32[1,96]
+input y: f32[1,96]
+input w: f32[96]
+
+%x = input(x) : f32[1,96]
+%y = input(y) : f32[1,96]
+%w = input(w) : f32[96]
+%h = add(%x, %y) : f32[1,96]
+%sq = mul(%h, %h) : f32[1,96]
+%ss = reduce_sum(%sq, axes=[1], keep) : f32[1,1]
+%n = const(96.0) : f32[1,1]
+%ms = div(%ss, %n) : f32[1,1]
+%eps = const(0.00001) : f32[1,1]
+%me = add(%ms, %eps) : f32[1,1]
+%r = rsqrt(%me) : f32[1,1]
+%rb = broadcast(%r) : f32[1,96]
+%hn = mul(%h, %rb) : f32[1,96]
+%wb = broadcast(%w) : f32[1,96]
+%o = mul(%hn, %wb) : f32[1,96]
+
+output h = %h
+output o = %o
