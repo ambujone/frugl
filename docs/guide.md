@@ -318,7 +318,7 @@ toolchain that built frugl, so it can split words differently there.
 
 `--tokenizer` also takes a Hugging Face `tokenizer.json` with a BPE model,
 which lists its merges. The model is byte-level, as in GPT-2 and Llama 3,
-or SentencePiece's, as in Llama 2 and Mistral. The sections on
+or SentencePiece's, as in Llama 2, Mistral and Gemma 3. The sections on
 [SmolLM2](#smollm2-135m-from-hugging-face) and
 [TinyLlama](#tinyllama-11b-from-hugging-face) say which files frugl reads.
 There is no Unigram, WordPiece or other tokenizer.
@@ -1387,12 +1387,13 @@ params. There is no example program: `frugl new` writes one from the
 model's `config.json`. Google's repository asks you to accept the Gemma
 Terms of Use first. The copy at `unsloth/gemma-3-270m`, which these
 checks used, needs no sign-in. Its weights are the same file as Google's,
-and the same terms apply to them. Download the config and the weights
-(536 MB), then plan a fine-tune:
+and the same terms apply to them. Download the config, the weights
+(536 MB) and the tokenizer, then plan a fine-tune:
 
 ```
 curl -L -o config.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/config.json
 curl -L -o model.safetensors https://huggingface.co/unsloth/gemma-3-270m/resolve/main/model.safetensors
+curl -L -o tokenizer.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/tokenizer.json
 ./target/release/frugl new config.json -o gemma3-270m.frugl
 ./target/release/frugl plan gemma3-270m.frugl
 ```
@@ -1418,19 +1419,29 @@ context masks nothing, so `frugl new` refuses a context longer than
 `sliding_window`. It also refuses RoPE scaling, which Gemma 3's larger
 models use, logit soft-capping and bidirectional attention.
 
-frugl cannot read Gemma's `tokenizer.json` yet, so `frugl encode` and
-`frugl sample --prompt` do not work for Gemma. Token files can come from
-transformers' tokenizer in the format of
-[token files](#token-files-and-the-tokenizer). Save this as `encode.py`:
+To generate text, write a program with a batch of 1:
 
-```python
-import struct, sys
-from transformers import AutoTokenizer
-ids = AutoTokenizer.from_pretrained("unsloth/gemma-3-270m")(open(sys.argv[1], encoding="utf-8").read())["input_ids"]
-with open(sys.argv[2], "wb") as f:
-    f.write(struct.pack("<256i", 20240801, 7, len(ids), *[0] * 253))
-    f.write(struct.pack(f"<{len(ids)}I", *ids))
 ```
+./target/release/frugl new config.json -o gemma3-sample.frugl --batch 1 --context 128
+./target/release/frugl sample gemma3-sample.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
+```
+
+```
+Once upon a time, there was a little dragon who lived in a cave. He was very clever and he could see the world around him. He was very good at hunting and he was very good at fighting. He was very good at hunting and he
+```
+
+These are the 40 tokens that transformers picks. The run took 1.2 seconds
+on a fanless M4 MacBook Air with 2 threads, with the step already compiled
+and cached, and peaked at 0.97 GB with the params in bf16.
+
+Gemma's `tokenizer.json` is SentencePiece's BPE, as Llama 2's is, with a
+few differences. It turns spaces into `▁` but puts no `▁` before the text,
+so decoding keeps every space. Its 6,415 added tokens include runs of line
+breaks, tabs and `▁` and HTML tags such as `<s>`, and each becomes its
+token wherever it is in the text. A prompt starts with `<bos>`, and
+sampling stops at `<eos>` or `<end_of_turn>`. The tokenizer has 262,145
+tokens, one more than the model: `<image_soft_token>` is for images. frugl
+refuses a prompt with it, and training refuses a token file with it.
 
 ### Checked against transformers
 
@@ -1448,11 +1459,18 @@ Shakespeare, with `generated_program_matches_transformers` in
 The loss is compared with transformers' logits summed in float64. The
 largest gradient difference is in the MLP of the last layer. There
 transformers' own float32 gradient is 4.6e-3 away from its float64
-gradient. `crates/frugl-train/tests/gemma3.rs` checks greedy decoding. It
-picks each token from the logits of the whole program, since frugl cannot
-tokenize a prompt for Gemma. For 4 prompts, "The capital of France is",
-"Once upon a time, there was a little dragon who", "def fibonacci(n):" and
-"ROMEO:", it picked the same 40 tokens as `generate` in transformers.
+gradient. `crates/frugl-train/tests/gemma3.rs` checks greedy decoding
+against `generate` in transformers for 4 prompts: "The capital of France
+is", "Once upon a time, there was a little dragon who", "def
+fibonacci(n):" and "ROMEO:". frugl gave the same prompt tokens, picked the
+same 40 tokens from the logits of the whole program and wrote the same
+text when sampling with the KV cache.
+
+The tokenizer was checked on 1,752,725 strings, made as for
+[TinyLlama](#tinyllama-11b-from-hugging-face) with Gemma's special tokens
+in context. frugl gave the same tokens as `PreTrainedTokenizerFast` for
+all of them and decoded them to the same text. `frugl encode` wrote the
+same token files for tiny Shakespeare as transformers' tokenizer.
 
 To rerun the checks, put the model's `config.json`, `model.safetensors`,
 `tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
@@ -1466,6 +1484,15 @@ FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generat
 FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
 ```
 
+To check the tokenizer, put only `tokenizer.json`, `tokenizer_config.json`
+and `special_tokens_map.json` in a directory TOK, since the script checks
+the model too when it finds its weights:
+
+```
+python crates/frugl-train/tests/llama2_reference.py TOK DIR/input.txt TOK
+FRUGL_LLAMA2_DIR=TOK cargo test --release -p frugl-train --test llama2 encodes -- --ignored --nocapture
+```
+
 ### Fine-tuning
 
 In float32 with AdamW the step at batch 4x128 plans 5.18 GiB. With a
@@ -1475,8 +1502,8 @@ pass and the step fits. This run used the program above with `eval every
 
 ```
 examples/shakespeare/fetch.sh
-python encode.py examples/shakespeare/shakespeare.txt train.bin
-python encode.py examples/shakespeare/shakespeare_val.txt val.bin
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
 ./target/release/frugl train gemma3-270m.frugl --backend c --threads 3 --budget 4.5GiB --steps 30 --seed 1 --save tuned.ck
 ```
 
@@ -1499,9 +1526,8 @@ GB. Compiling the step first took 51 seconds.
 
 On a small Gemma 3 config, sampling with the KV cache gives the logits
 of the whole program bit for bit (`crates/frugl-train/tests/sample.rs`).
-Not checked yet: `frugl sample` on the real model, which needs the
-tokenizer, a context longer than 128 tokens, a longer run and Gemma 3 1B,
-the other text-only size. The larger Gemma 3 models are
+Not checked yet: a context longer than 128 tokens, a longer run and
+Gemma 3 1B, the other text-only size. The larger Gemma 3 models are
 `Gemma3ForConditionalGeneration`, which `frugl new` refuses.
 
 ## Against PyTorch

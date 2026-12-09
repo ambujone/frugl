@@ -6,7 +6,7 @@
 use crate::json::Json;
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
 
 /// The bytes of every token of a BPE vocabulary.
@@ -44,15 +44,52 @@ struct Bpe {
     /// How the text is split into words.
     split: Split,
     /// The added tokens, such as `<|endoftext|>`, whose text in a string
-    /// becomes the token, as their text and id with the longest first.
-    /// These match the text as written.
-    raw: Vec<(String, u32)>,
+    /// becomes the token. These match the text as written.
+    raw: Added,
     /// The added tokens with `normalized`. They match the normalized text,
     /// by their own text normalized.
-    normalized: Vec<(String, u32)>,
+    normalized: Added,
+    /// The ids of all added tokens.
+    added_ids: HashSet<u32>,
     /// The tokens that the post-processor puts before and after a text,
     /// or the type of a post-processor that frugl does not apply.
     around: Result<(Vec<u32>, Vec<u32>), String>,
+}
+
+/// Added tokens, found by their text. Gemma 3 has thousands.
+#[derive(Clone, PartialEq, Debug)]
+struct Added {
+    /// The id of each token by its text. The first of two with one text
+    /// is the one that matches.
+    ids: HashMap<String, u32>,
+    /// For each byte, the lengths of the texts that start with it, the
+    /// longest first.
+    lens: Vec<Vec<usize>>,
+}
+
+impl Added {
+    fn new(list: Vec<(String, u32)>) -> Added {
+        let mut lens = vec![Vec::new(); 256];
+        let mut ids = HashMap::with_capacity(list.len());
+        for (text, id) in list {
+            let l: &mut Vec<usize> = &mut lens[text.as_bytes()[0] as usize];
+            if !l.contains(&text.len()) {
+                l.push(text.len());
+            }
+            ids.entry(text).or_insert(id);
+        }
+        for l in &mut lens {
+            l.sort_by_key(|&n| Reverse(n));
+        }
+        Added { ids, lens }
+    }
+
+    /// The longest added token at the start of `text`: its length and id.
+    fn at(&self, text: &str) -> Option<(usize, u32)> {
+        let lens = &self.lens[*text.as_bytes().first()? as usize];
+        lens.iter()
+            .find_map(|&n| Some((n, *self.ids.get(text.get(..n)?)?)))
+    }
 }
 
 /// The tokens that a word starts as.
@@ -246,28 +283,32 @@ impl Tokenizer {
     /// written with one character for each byte: the byte's own character
     /// if it prints, or else a character from U+0100 on.
     ///
-    /// SentencePiece's BPE, as Llama 2 and Mistral have it: spaces become
-    /// `▁`, either in a normalizer that may also put a `▁` before the text
-    /// or in a `Metaspace` pre-tokenizer. A word starts as one token per
-    /// character. With `byte_fallback`, a character that is no token
-    /// becomes the tokens `<0x00>` to `<0xFF>` of its UTF-8 bytes. The
-    /// decoder turns `▁` back into a space and joins the bytes of byte
-    /// tokens, and its `Strip`, if it has one, takes the space that
-    /// encoding put before a text off the start of the decoded text.
+    /// SentencePiece's BPE, as Llama 2, Mistral and Gemma 3 have it: spaces
+    /// become `▁`, either in a normalizer that may also put a `▁` before
+    /// the text or in a `Metaspace` pre-tokenizer. After the normalizer,
+    /// Gemma's `Split` at spaces finds none and changes nothing. A word
+    /// starts as one token per character. With `byte_fallback`, a
+    /// character that is no token becomes the tokens `<0x00>` to `<0xFF>`
+    /// of its UTF-8 bytes. The decoder turns `▁` back into a space and
+    /// joins the bytes of byte tokens, and its `Strip`, if it has one,
+    /// takes the space that encoding put before a text off the start of
+    /// the decoded text.
     ///
     /// An added token is its text. A document starts with the added token
     /// `<|endoftext|>` and ends with it. Llama 3 has no such token: a
     /// document starts with `<|begin_of_text|>` and ends with
     /// `<|end_of_text|>`, `<|eom_id|>` or `<|eot_id|>`. Llama 2's starts
-    /// with `<s>` and ends with `</s>`. The post-processor may put tokens
-    /// around a prompt: `ByteLevel` puts none and `TemplateProcessing`
-    /// puts the special tokens of its `single` template, also inside a
-    /// `Sequence`.
+    /// with `<s>` and ends with `</s>`. Gemma's starts with `<bos>` and
+    /// ends with `<eos>` or `<end_of_turn>`, and its `<s>` is HTML's. The
+    /// post-processor may put tokens around a prompt: `ByteLevel` puts
+    /// none and `TemplateProcessing` puts the special tokens of its
+    /// `single` template, also inside a `Sequence`.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
         let unsupported = |what: &str| {
             format!(
                 "{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's, \
-                 Qwen2's or Llama 3's, or with SentencePiece's BPE, as Llama 2's or Mistral's"
+                 Qwen2's or Llama 3's, or with SentencePiece's BPE, \
+                 as Llama 2's, Mistral's or Gemma 3's"
             )
         };
         let root = Json::parse(text)?;
@@ -338,18 +379,31 @@ impl Tokenizer {
                 _ => None,
             }
         };
+        // A `Split` at the string " ", which splits nothing once the
+        // normalizer has turned every space into `▁`.
+        let spaces = |p: &Json| {
+            kind(p).as_deref() == Some("Split")
+                && p.get("pattern")
+                    .and_then(|p| p.get("String"))
+                    .and_then(Json::as_str)
+                    == Some(" ")
+                && is(p, "invert", false)
+                && matches!(normalizer, Normalizer::Spaces { .. })
+        };
         let pre = steps(root.get("pre_tokenizer"), "pretokenizers")?;
         let split = match pre[..] {
             [p] if byte_level(p, true) => Split::Gpt2 { digits: false },
             [d, p] if digit(d) && byte_level(p, true) => Split::Gpt2 { digits: true },
             [q, p] if byte_level(p, false) && pattern(q).is_some() => pattern(q).unwrap(),
             [] => Split::Whole,
+            [p] if spaces(p) => Split::Whole,
             [p] if kind(p).as_deref() == Some("Metaspace") => metaspace(p)?,
             _ => {
                 return Err(unsupported(
                     "the pre-tokenizer is not `ByteLevel` without a prefix space, \
                      alone or after `Digits` with `individual_digits`, \
-                     the `Split` of Qwen2 or Llama 3 before `ByteLevel`, or `Metaspace`",
+                     the `Split` of Qwen2 or Llama 3 before `ByteLevel`, `Metaspace`, \
+                     or a `Split` at spaces after SentencePiece's normalizer",
                 ));
             }
         };
@@ -432,12 +486,17 @@ impl Tokenizer {
         let mut tokens: Vec<Option<Vec<u8>>> = vec![None; n];
         let mut ids = HashMap::with_capacity(vocab.len());
         let mut byte = vec![false; if sentencepiece { n } else { 0 }];
+        let added_ids: HashSet<u32> = added.iter().map(|a| a.1 as u32).collect();
         for (text, id) in vocab {
             let id = id.as_u64().filter(|&id| id < n as u64);
             let id = id.ok_or_else(|| {
                 format!("bad tokenizer.json: the id of token {text:?} is not below {n}")
             })? as usize;
-            if added.iter().any(|a| a.1 == id as u64) {
+            // The text of an added token comes from its entry below. As a
+            // token of the vocabulary it can still be part of a merge, as
+            // Gemma's runs of line breaks are.
+            if added_ids.contains(&(id as u32)) {
+                ids.insert(text.as_str(), id as u32);
                 continue;
             }
             let bytes: Option<Vec<u8>> = match sentencepiece {
@@ -488,12 +547,16 @@ impl Tokenizer {
             let ends = ["<|eom_id|>", "<|eot_id|>"].map(added_id);
             let ends = ends.into_iter().flatten();
             (start, [end].into_iter().chain(ends).collect())
+        } else if let (Some(start), Some(end)) = (added_id("<bos>"), added_id("<eos>")) {
+            // Gemma's added tokens also hold HTML's `<s>` and `</s>`.
+            let turn = added_id("<end_of_turn>");
+            (start, [end].into_iter().chain(turn).collect())
         } else if let (Some(start), Some(end)) = (added_id("<s>"), added_id("</s>")) {
             (start, vec![end])
         } else {
             return Err(unsupported(
                 "no added token `<|endoftext|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
-                 or `<s>` and `</s>`",
+                 `<s>` and `</s>`, or `<bos>` and `<eos>`",
             ));
         };
 
@@ -583,9 +646,6 @@ impl Tokenizer {
                 false => raw.push((text, id as u32)),
             }
         }
-        for list in [&mut raw, &mut normalized] {
-            list.sort_by_key(|a| Reverse(a.0.len()));
-        }
         Ok(Tokenizer {
             tokens,
             start,
@@ -596,8 +656,9 @@ impl Tokenizer {
                 whole,
                 normalizer,
                 split,
-                raw,
-                normalized,
+                raw: Added::new(raw),
+                normalized: Added::new(normalized),
+                added_ids,
                 around,
             }),
         })
@@ -638,9 +699,9 @@ impl Tokenizer {
     pub fn added(&self, text: &str) -> Option<u32> {
         let bpe = self.bpe.as_ref()?;
         let normalized = bpe.normalizer.apply(text);
-        let raw = bpe.raw.iter().find(|a| a.0 == text);
-        raw.or_else(|| bpe.normalized.iter().find(|a| a.0 == *normalized))
-            .map(|a| a.1)
+        let raw = bpe.raw.ids.get(text);
+        raw.or_else(|| bpe.normalized.ids.get(&*normalized))
+            .copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -700,9 +761,7 @@ impl Tokenizer {
         let mut text = self.decode(tokens);
         if let Some(bpe) = &self.bpe
             && let Alphabet::Chars(c) = &bpe.alphabet
-            && before
-                .iter()
-                .all(|t| bpe.raw.iter().chain(&bpe.normalized).any(|a| a.1 == *t))
+            && before.iter().all(|t| bpe.added_ids.contains(t))
         {
             let spaces = text
                 .bytes()
@@ -1221,30 +1280,24 @@ where
 /// match that starts first, and the longest of those, as tokenizers
 /// finds them. Pushes the token of each match and calls `plain` with
 /// each text between matches and its offset in `text`.
-fn split_added<F>(
-    text: &str,
-    added: &[(String, u32)],
-    out: &mut Vec<u32>,
-    mut plain: F,
-) -> Result<(), char>
+fn split_added<F>(text: &str, added: &Added, out: &mut Vec<u32>, mut plain: F) -> Result<(), char>
 where
     F: FnMut(&str, usize, &mut Vec<u32>) -> Result<(), char>,
 {
     let mut at = 0;
     while at < text.len() {
         let rest = &text[at..];
-        let found = rest.char_indices().find_map(|(i, _)| {
-            let a = added.iter().find(|a| rest[i..].starts_with(&a.0))?;
-            Some((i, a))
-        });
+        let found = rest
+            .char_indices()
+            .find_map(|(i, _)| Some((i, added.at(&rest[i..])?)));
         let end = found.map_or(rest.len(), |f| f.0);
         if end > 0 {
             plain(&rest[..end], at, out)?;
         }
         at += end;
-        if let Some((_, (t, id))) = found {
-            out.push(*id);
-            at += t.len();
+        if let Some((_, (len, id))) = found {
+            out.push(id);
+            at += len;
         }
     }
     Ok(())
@@ -2184,7 +2237,7 @@ mod tests {
                 r#""content": "<|endoftext|>""#,
                 r#""content": "<s>""#,
                 "no added token `<|endoftext|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
-                 or `<s>` and `</s>`",
+                 `<s>` and `</s>`, or `<bos>` and `<eos>`",
             ),
             (
                 r#""ignore_merges": false"#,
@@ -2407,6 +2460,40 @@ mod tests {
         assert_eq!(tk.decode_after(&[1, 15043], &[3186]), " world");
         assert_eq!(tk.decode_after(&[1], &[15043, 3186]), "Hello world");
         assert_eq!(tk.decode_after(&[], &[]), "");
+    }
+
+    /// A tokenizer.json built as Gemma 3's is encodes and decodes as
+    /// tokenizers does: its `Split` at spaces after the normalizer changes
+    /// nothing, added tokens hold runs of line breaks, tabs and `▁` that
+    /// merges also name, `<s>` is HTML's and the image token is past the
+    /// vocabulary.
+    #[test]
+    fn a_gemma3_tokenizer_json_encodes_as_hugging_face_does() {
+        let tk = Tokenizer::parse_json(include_bytes!("../tests/gemma3_tokenizer.json")).unwrap();
+        let golden = Json::parse(include_bytes!("../tests/gemma3_tokens.json")).unwrap();
+        // <bos> starts a document and <eos> or <end_of_turn> ends one.
+        assert_eq!((tk.len(), tk.start, &tk.stops[..]), (492, 2, &[1, 5][..]));
+        let enc = tk.encoder();
+        let Some(Json::Arr(cases)) = golden.get("cases") else {
+            panic!("no cases")
+        };
+        for case in cases {
+            let text = case.get("text").and_then(Json::as_str).unwrap();
+            let want = ids(case.get("ids"));
+            assert_eq!(enc.encode(text), Ok(want.clone()), "{text:?}");
+            assert_eq!(tk.prompt(text), Ok([&[2], &want[..]].concat()));
+            let decoded = case.get("decoded").and_then(Json::as_str).unwrap();
+            assert_eq!(tk.decode_after(&[2], &want), decoded, "{text:?}");
+        }
+        let Some(Json::Arr(decodes)) = golden.get("decodes") else {
+            panic!("no decodes")
+        };
+        for d in decodes {
+            let tokens = ids(d.get("ids"));
+            let text = d.get("text").and_then(Json::as_str).unwrap();
+            assert_eq!(tk.decode(&tokens), text, "{tokens:?}");
+        }
+        assert_eq!(tk.added("<image_soft_token>"), Some(491));
     }
 
     /// A token is marked when it ends in the reply, also where `▁` makes

@@ -9,7 +9,7 @@
 //! about 10 GB of memory and a C compiler. docs/guide.md gives the commands
 //! and the numbers of one run. The tokenizer check needs only
 //! `tokenizer.json` and `encodings.bin`, so it also checks the tokenizers
-//! of other Llama 2 models and of Mistral 7B.
+//! of other Llama 2 models, Mistral 7B and Gemma 3.
 //!
 //! ```text
 //! FRUGL_LLAMA2_DIR=DIR cargo test --release -p frugl-train --test llama2 -- --ignored --nocapture --test-threads 1

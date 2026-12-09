@@ -198,6 +198,16 @@ fn samples_token_models_with_a_tokenizer() {
     );
     assert_eq!(t.sample(&run.env, &s).unwrap_err(), e);
 
+    // A tokenizer may have more tokens than the model, as Gemma 3's has an
+    // image token. A prompt with one of them is refused.
+    t.set_tokenizer(letters(31)).unwrap();
+    s.prompt = "c\u{7f}".into();
+    let e = t.check_sampling(&s).unwrap_err();
+    assert_eq!(
+        e,
+        "the prompt has token 30 (\"\\u{7f}\"), but the model has 30 tokens"
+    );
+
     // A tokenizer may have fewer tokens than the loss has classes. Token 22
     // is followed by 29, which 29 letters have no token for, so sampling
     // draws the most likely of the others.

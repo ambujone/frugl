@@ -247,7 +247,8 @@ checkpoints and the data formats.
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a BPE model. The BPE model can be byte-level,
   as in GPT-2, SmolLM2, Qwen2.5, Qwen3 and Llama 3, or SentencePiece's, as
-  in Llama 2 and Mistral. Unigram models, such as T5's, do not load.
+  in Llama 2, Mistral and Gemma 3. Unigram models, such as T5's, do not
+  load.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
