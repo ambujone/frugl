@@ -284,10 +284,12 @@ character newer than the Unicode version of the reference (16 for tiktoken,
 counts as a letter or a number follows the Unicode version of the Rust
 toolchain that built frugl, so it can split words differently there.
 
-`--tokenizer` also takes a Hugging Face `tokenizer.json` with a byte-level
-BPE model, which lists its merges. The section on
-[SmolLM2](#smollm2-135m-from-hugging-face) says which files frugl reads.
-There is no SentencePiece or other tokenizer.
+`--tokenizer` also takes a Hugging Face `tokenizer.json` with a BPE model,
+which lists its merges. The model is byte-level, as in GPT-2 and Llama 3,
+or SentencePiece's, as in Llama 2 and Mistral. The sections on
+[SmolLM2](#smollm2-135m-from-hugging-face) and
+[TinyLlama](#tinyllama-11b-from-hugging-face) say which files frugl reads.
+There is no Unigram, WordPiece or other tokenizer.
 
 `frugl encode` writes a token file from a text with either tokenizer: the
 end-of-text token, then the tokens of the text. It writes uint16 tokens for
@@ -446,13 +448,15 @@ or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
 `Digits`, or the `Split` of Qwen2 or Llama 3. That covers the files of
 GPT-2, SmolLM2, Qwen2.5 and Llama 3. With the `tokenizer.json` of
 openai-community/gpt2, frugl gave the same 338,025 tokens for tiny
-Shakespeare as tokenizers. It does not cover SentencePiece models. The
+Shakespeare as tokenizers. SentencePiece models such as Llama 2 are
+described in [their own section](#tinyllama-11b-from-hugging-face). The
 text of an added token in a prompt, such as `<|endoftext|>`, becomes that
 token. A prompt gets the tokens of the post-processor in `tokenizer.json`,
 as `tokenizer(prompt)` gives them in transformers. SmolLM2's and Qwen2.5's
 add none, so sampling continues the prompt alone. Llama 3's puts
 `<|begin_of_text|>` first. An empty prompt starts after the token that
-starts a document: `<|endoftext|>`, or `<|begin_of_text|>` for Llama 3.
+starts a document: `<|endoftext|>`, `<|begin_of_text|>` for Llama 3 or
+`<s>` for Llama 2.
 For a post-processor that frugl does not know, such as `RobertaProcessing`,
 frugl says so and puts that token first.
 
@@ -706,7 +710,10 @@ SmolLM2 and Qwen2.5 Instruct use, and that of Llama 3 and 3.2 Instruct.
 Another template is an error. frugl writes the template in Rust instead of
 running its Jinja code, and its tokens are those of transformers'
 `apply_chat_template` on 10 conversations for each of SmolLM2-135M,
-Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct. Llama 3.2's template
+Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct. With a SentencePiece
+tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
+fine-tune of Mistral: the tokens and masks are those that transformers'
+`PreTrainedTokenizerFast` gives. Llama 3.2's template
 writes today's date into the system message in transformers. frugl writes
 the date the template falls back to, 26 Jul 2024, so the tokens do not
 change from day to day. The check gave transformers that date.
@@ -877,8 +884,9 @@ FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generat
 
 Planning works for any model that `frugl new` takes. Training needs more:
 the weights, in one `model.safetensors` or in several files with an index,
-and a tokenizer frugl reads, a byte-level BPE `tokenizer.json`. TinyLlama uses a SentencePiece tokenizer,
-so frugl can plan its fine-tune but cannot run it yet.
+and a tokenizer frugl reads, a `tokenizer.json` with a byte-level or
+SentencePiece BPE model. For TinyLlama, a Llama 2 model, see
+[its own section](#tinyllama-11b-from-hugging-face).
 
 For Qwen2.5-0.5B, `frugl new` writes the same model as
 [`examples/qwen2.5/qwen2.5.frugl`](#qwen25-05b-from-hugging-face). Its loss
@@ -1095,6 +1103,114 @@ tokens its logits were within 1.6e-4 of transformers' in f32, and greedy
 text matched for 3 prompts. Five steps of a full fine-tune ran in a
 20.04 GiB plan, with bf16 activations and int8 optimizer state. No other
 split model has been loaded yet.
+
+## TinyLlama 1.1B from Hugging Face
+
+[TinyLlama-1.1B-Chat-v1.0](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0)
+is a Llama 2 model with 1,100,048,384 params: 22 layers, 2048 channels,
+32 query heads over 4 key/value heads, RoPE with base 10000 and a
+separate LM head. Its tokenizer is Llama 2's, SentencePiece's BPE with
+32,000 tokens. There is no example program: `frugl new` writes one from
+the model's `config.json`. Download the config, the weights (2.2 GB) and
+the tokenizer, then continue a prompt:
+
+```
+curl -L -o config.json https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/config.json
+curl -L -o model.safetensors https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/model.safetensors
+curl -L -o tokenizer.json https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/tokenizer.json
+./target/release/frugl new config.json -o tinyllama.frugl --batch 1 --context 128
+./target/release/frugl sample tinyllama.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
+```
+
+```
+Once upon a time, there was a little dragon who lived in a cave. He was very shy and didn't like to be seen. One day, he heard a beautiful voice singing in the distance. He followed the sound and found a beautiful
+```
+
+These are the 40 tokens that transformers picks. The run took about 21
+seconds on an M4 with 2 threads while other jobs shared the machine,
+compiling included, and peaked at 2.75 GB with the params in bf16.
+
+Llama 2's `tokenizer.json` turns each space into `▁` and puts a `▁`
+before the text. A word starts as one token per character. A character
+with no token of its own becomes the tokens of its UTF-8 bytes, such as
+`<0xF0>`, which is called byte fallback. Then the merges run on the whole
+text, as for byte-level BPE. The text after an added token such as `</s>`
+gets a `▁` of its own. A prompt starts with `<s>` and sampling stops at
+`</s>`. Decoding turns `▁` back into spaces and drops the space before the
+first word of a document. Mistral's `tokenizer.json` does the same with a
+`Metaspace` pre-tokenizer. It puts a `▁` only at the start of the text.
+It adds none after an added token or when the text already starts with a
+space.
+
+frugl follows `tokenizer.json`, as the tokenizers library and
+transformers' `PreTrainedTokenizerFast` do. transformers 5 builds
+`AutoTokenizer` for Llama 2 models from the vocabulary and the merges
+alone and leaves out the file's normalizer. Its tokens differ for 293,321
+of the test strings below, such as any that starts with a space or comes
+after `</s>`. On the 1,208,971 test strings without the text of an added
+token, the tokens of `tokenizer.json` are the ones SentencePiece 0.2.3
+gives with TinyLlama's own `tokenizer.model`.
+
+### Checked against transformers
+
+`crates/frugl-train/tests/llama2.rs` compares the program that `frugl new`
+writes with transformers 5.27, tokenizers 0.23.3 and PyTorch 2.15 in
+float32. On a batch of 1x128 tokens of tiny Shakespeare the logits differ
+by at most 5.3e-5, with logits up to 24.2. At temperature 0, frugl wrote
+the same text as transformers for 6 prompts: "The capital of France is",
+"def fibonacci(n):", "Once upon a time, there was a little dragon who", a
+Chinese prompt, an empty prompt and a prompt in the model's chat format
+with `</s>` inside it.
+
+The tokenizer was checked on 1,209,305 strings, made as for
+[Llama 3](#llama-32-1b-from-hugging-face) with runs of spaces, `▁` in the
+text, added tokens in context and the whole of tiny Shakespeare as one
+string. frugl gave the same tokens as `PreTrainedTokenizerFast` for all
+of them and decoded them to the same text. The same check passed for the
+`tokenizer.json` of Llama 2 7B (the copy at `NousResearch/Llama-2-7b-hf`,
+1,209,305 strings) and of Mistral 7B v0.1 (1,208,519 strings). No Llama 2
+7B or Mistral weights were loaded.
+
+To rerun the check, put the model's `config.json`, `model.safetensors` and
+`tokenizer.json` in a directory DIR. Without `model.safetensors`, the
+script checks only the tokenizer. The reference script took 6 minutes. The
+check took 96 seconds with `FRUGL_THREADS=2` and peaked at 9.0 GB:
+
+```
+curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python crates/frugl-train/tests/llama2_reference.py DIR DIR/input.txt DIR
+FRUGL_LLAMA2_DIR=DIR cargo test --release -p frugl-train --test llama2 -- --ignored --nocapture --test-threads 1
+```
+
+### Fine-tuning
+
+In float32 with AdamW the step at batch 1x128 plans 13.13 GiB. With int8
+optimizer state it fits in 7 GiB. This run used the program above with its
+`allow` line on and `eval every 10 on val batches 10`:
+
+```
+examples/shakespeare/fetch.sh
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+./target/release/frugl train tinyllama.frugl --backend c --threads 2 --budget 7GiB --tokenizer tokenizer.json --steps 20 --seed 1
+```
+
+```
+budget 7.00 GiB: planned 6.99 GiB
+recomputed in the backward pass: cheap ops in layers 0-1
+  156 values, 21.37 MFLOP more per step (+0.00%), 13.13 GiB planned without recomputation
+optimizer state stored in int8: 402 states, with a scale per block of up to 256 values
+  6.11 GiB less than in f32, 151.81 GFLOP more per step to read and store it (+18.48%)
+```
+
+The token files hold the same tokens as the tokenizers library gives for
+the text, with `<s>` first. The loss on 10 held-out batches is 3.360 with
+the downloaded weights, the loss of a run with `lr = 0.0`. It fell to
+3.199 after 10 steps and was 3.213 after 20. The process peaked at 7.6 GB.
+The steps took 4.8 seconds each on an M4 with 2 threads, but other jobs
+shared the machine, so an idle M4 is faster. Not checked yet: a longer
+run, the gradients against transformers and a context longer than 128
+tokens.
 
 ## Against PyTorch
 

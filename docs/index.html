@@ -311,7 +311,8 @@ with nothing recomputed and everything in f32.</p>
 </div>
 </div>
 <p class="muted small">These are plans, not measured runs. frugl plans every model
-here. It can train the SmolLM2 models, Qwen2.5-0.5B to 3B and Llama-3.2-1B.
+here. It can train the SmolLM2 models, Qwen2.5-0.5B to 3B, Llama-3.2-1B and
+TinyLlama-1.1B.
 Qwen2.5-3B loads from its split weight files and was checked against transformers
 on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
 <details class="note">
@@ -326,8 +327,8 @@ on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
   <a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
   f32. For GPT-2 124M there is a measured run: its step at batch 4x64 plans 1.93 GiB
   and the whole process peaked at 2.12 GB on macOS.</p>
-  <p class="muted small">Mistral uses a SentencePiece tokenizer, which frugl does not read yet, so it can only be
-  planned.</p>
+  <p class="muted small">frugl reads Mistral's SentencePiece tokenizer, but no Mistral
+  weights have been loaded yet, since the smallest are 14 GB.</p>
 </details>
 <h3>The smallest budget for each model</h3>
 <p class="muted small">From <code>frugl plan</code> at batch 1x256, for a full

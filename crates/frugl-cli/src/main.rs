@@ -141,9 +141,10 @@ options for train:
                                the token that starts a document, such
                                as end-of-text)
   --tokenizer FILE             llm.c's gpt2_tokenizer.bin or a Hugging Face
-                               tokenizer.json with a byte-level BPE model,
-                               which turns the tokens of token files into
-                               text and a prompt into tokens
+                               tokenizer.json with a byte-level or
+                               SentencePiece BPE model, which turns the
+                               tokens of token files into text and a
+                               prompt into tokens
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
   --weights bf16|f32           store the params that the train block
@@ -202,12 +203,14 @@ options for chat:
   its oldest exchanges are left out.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
-                               tokenizer.json with a byte-level BPE model,
-                               or llm.c's gpt2_tokenizer.bin
+                               tokenizer.json with a byte-level or
+                               SentencePiece BPE model, or llm.c's
+                               gpt2_tokenizer.bin
   -o FILE                      the token file to write (required): the
                                token that starts a document
-                               (end-of-text, or begin-of-text for Llama
-                               3), then the tokens of the text
+                               (end-of-text, begin-of-text for Llama 3
+                               or <s> for Llama 2), then the tokens of
+                               the text
 options for new:
   -o FILE                      the program to write (required)
   --batch B                    rows in a batch, the program's B (default: 4)

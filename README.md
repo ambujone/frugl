@@ -236,18 +236,18 @@ checkpoints and the data formats.
 
 - Pre-alpha, with one author.
 - Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
-  SmolLM2-135M and 360M, Qwen2.5-0.5B and Llama 3.2 1B) and next-token
-  data only, from text or from conversations. Chat knows two templates:
-  ChatML (SmolLM2, Qwen2.5) and Llama 3.
+  SmolLM2-135M and 360M, Qwen2.5-0.5B, Llama 3.2 1B and TinyLlama 1.1B)
+  and next-token data only, from text or from conversations. Chat knows
+  two templates: ChatML (SmolLM2, Qwen2.5) and Llama 3.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
   come, load through their `model.safetensors.index.json`. That was
   checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
   Kaggle CPU machine. No other split model has been loaded yet.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
-  Face `tokenizer.json` with a byte-level BPE model, as GPT-2, SmolLM2,
-  Qwen2.5 and Llama 3 have. There is no SentencePiece, so Llama 2 does not
-  load yet.
+  Face `tokenizer.json` with a BPE model. The BPE model can be byte-level,
+  as in GPT-2, SmolLM2, Qwen2.5 and Llama 3, or SentencePiece's, as in
+  Llama 2 and Mistral. Unigram models, such as T5's, do not load.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process, which is
   the data, the runtime and the compiled step. With the C backend,
@@ -371,6 +371,13 @@ bf16 activations and int8 optimizer state fits in an 8.25 GiB plan and
 takes 2.9 s per step of 128 tokens on the same MacBook Air
 ([guide](docs/guide.md#llama-32-1b-from-hugging-face)).
 
+TinyLlama 1.1B, a Llama 2 model, loads the same way. frugl reads its
+SentencePiece `tokenizer.json`, with byte fallback for characters that
+have no token. Its logits are within 5.3e-5 of transformers' and its
+greedy text is the same for 6 prompts. A full fine-tune with int8
+optimizer state fits in a 7 GiB plan
+([guide](docs/guide.md#tinyllama-11b-from-hugging-face)).
+
 ## Speed
 
 Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
@@ -434,7 +441,7 @@ Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 model from source to the generated C.
 [docs/architecture.md](docs/architecture.md) says what each crate does.
 Next on the roadmap: faster Metal kernels, then larger Llama-family models
-from Hugging Face (SentencePiece).
+from Hugging Face.
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull

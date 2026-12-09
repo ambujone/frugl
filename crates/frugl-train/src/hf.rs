@@ -445,9 +445,9 @@ fn program(c: &Config, o: &NewOptions) -> String {
         "To fine-tune, download {download} and `tokenizer.json` from the \
          model's page to this directory and write tokens of your own text to \
          train.bin and val.bin. frugl reads the weights from {reads} and a \
-         byte-level BPE tokenizer.json. The loss covers all V rows of the \
-         embedding, as in transformers. Rows past the tokenizer's tokens are \
-         padding, which sampling never draws."
+         tokenizer.json with a byte-level or SentencePiece BPE model. The \
+         loss covers all V rows of the embedding, as in transformers. Rows \
+         past the tokenizer's tokens are padding, which sampling never draws."
     ));
     s += &format!(
         "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
