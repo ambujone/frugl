@@ -639,10 +639,41 @@ model's 272 tensors with exactly the values in `model.safetensors`, as
 f32 where the file has bf16.
 
 `frugl export` writes the params as they are: the model's tensors under
-their Hugging Face names and the LoRA params under their own names. It
-does not merge the LoRA update into the weights. `frugl sample` with
-`lora.frugl` reads the result. Not checked yet: LoRA on other models or on
-other projections, and a run longer than 20 steps.
+their Hugging Face names and the LoRA params under their own names.
+`frugl sample` with `lora.frugl` reads the result.
+
+`--merge-lora` adds each LoRA update to the weight it adapts and leaves
+the LoRA params out, so the file holds only the model's own tensors and
+loads as the plain model:
+
+```
+./target/release/frugl export examples/lora/lora.frugl --load lora.ck --merge-lora -o tuned/model.safetensors
+merged `q_a` and `q_b` into `q_w`, scale 2, 30 updates
+merged `v_a` and `v_b` into `v_w`, scale 2, 30 updates
+wrote tuned/model.safetensors
+```
+
+frugl finds the updates in the program, not by their names. Each sum
+`x @ w.T + (x @ a.T) @ b.T * s` turns `w` into `w + s * b @ a`. Here `w`,
+`a` and `b` are params, or one layer of a param such as `m.q_w[l]`, and
+`s` is a constant. The sum may
+also add a bias, and `s` may multiply either product or divide it. Export
+refuses a program with no such sum, and one that reads `w`, `a` or `b`
+anywhere else, since the merged model would then compute something else.
+The file is f32, as without `--merge-lora`.
+
+A separate run trained the LoRA params for 10 steps at 1e-3 with
+`--seed 1` and exported them with `--merge-lora`. With SmolLM2's
+`config.json` and tokenizer files next to it, transformers loaded the
+file as `LlamaForCausalLM`. On 4x128 tokens of the held-out text its f32
+logits were within 1.3e-4 of those of `lora.frugl` with the checkpoint,
+and within 1.5e-4 of `smollm2.frugl` with the merged file. The largest
+logit is 38.4, and the LoRA update moved the logits by up to 10.95 from
+the downloaded model's. At temperature 0, transformers' `generate` wrote the
+same 40 tokens after "ROMEO:" as `frugl sample` with either program. The export took 0.8 s on a fanless MacBook Air (M4, 16 GB).
+
+Not checked yet: LoRA on other models or on other projections, a run
+longer than 20 steps, and loading the merged file in llama.cpp or Ollama.
 
 ## Chat
 

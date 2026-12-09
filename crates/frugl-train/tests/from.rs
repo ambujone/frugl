@@ -6,7 +6,7 @@
 mod tools;
 
 use frugl_train::safetensors::{self, Out, SafeTensors};
-use frugl_train::{COptions, Checkpoint, RunOptions, Saved, SavedData, Trainer, batch};
+use frugl_train::{Batch, COptions, Checkpoint, RunOptions, Saved, SavedData, Trainer, batch};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use tools::have_cc;
@@ -699,5 +699,152 @@ fn split_weights_load_from_their_index() {
         let e = t.load_from(&index).unwrap_err();
         assert!(e.contains(err), "{e}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A model with rank-2 LoRA on the weights `w` of its layers, which also
+/// have a bias. The scale of the update is 4 / 2. The model's own params
+/// are frozen, so they are stored in bf16 and read through a cast.
+const LORA: &str = r#"
+const V = 30;  const C = 4;  const L = 2;  const B = 2;  const T = 4;  const R = 2;
+model M {
+  param emb:  f32[V, C]    = normal(0.5) from "tok.weight";
+  param w:    f32[L, C, C] = normal(0.5) from "layers.{}.w";
+  param bias: f32[L, C]    = normal(0.5) from "layers.{}.b";
+  param out:  f32[V, C]    = normal(0.5) from "head.weight";
+  param a:    f32[L, R, C] = normal(0.5);
+  param b:    f32[L, C, R] = normal(0.5);
+}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  var h = m.emb[idx];
+  for l in 0..L {
+    h = h + tanh(h @ m.w[l].T + m.bias[l] + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0);
+  }
+  return h @ m.out.T;
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train lora {
+  model     M;
+  data      train = tokens("train.bin", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 0.1);
+  freeze    emb, w, bias, out;
+  steps     2;
+}
+"#;
+
+/// `src` with each `(from, to)` of `edits` made, compiled for token files
+/// in `dir`.
+fn edited(dir: &Path, src: &str, edits: &[(&str, &str)]) -> Result<Trainer, String> {
+    let mut src = src.to_string();
+    for (from, to) in edits {
+        assert!(src.contains(from), "the program no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "lora.frugl", &src)));
+    Trainer::new(&m, dir, None)
+}
+
+#[test]
+fn merged_lora_loads_as_the_model_without_it() {
+    let dir = temp_dir("merge");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let t = edited(&dir, LORA, &[]).unwrap();
+    let p = params(&t, 2);
+    let path = dir.join("merged.safetensors");
+    let lines = t.write_merged(&p, &path).unwrap();
+    assert_eq!(lines, ["`a` and `b` into `w`, scale 2, 2 updates"]);
+    let st = SafeTensors::open(&path).unwrap();
+    let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "tok.weight",
+            "layers.0.w",
+            "layers.1.w",
+            "layers.0.b",
+            "layers.1.b",
+            "head.weight"
+        ]
+    );
+
+    // The model without LoRA, from the merged file, computes the logits
+    // of the model with it.
+    let base = edited(
+        &dir,
+        LORA,
+        &[
+            (" + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0", ""),
+            ("  param a:    f32[L, R, C] = normal(0.5);\n", ""),
+            ("  param b:    f32[L, C, R] = normal(0.5);\n", ""),
+            ("  freeze    emb, w, bias, out;\n", ""),
+        ],
+    )
+    .unwrap();
+    let merged = base.load_from(&path).unwrap();
+    let tokens = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0, 5.0];
+    let batch = Batch {
+        idx: tokens[..8].to_vec(),
+        tgt: tokens[1..].to_vec(),
+        mask: None,
+    };
+    let logits = |t: &Trainer, p: Vec<Saved>| {
+        let start = RunOptions {
+            from: Some(p),
+            ..RunOptions::new(0, 0)
+        };
+        t.forward(&t.start_env::<f64>(start).unwrap(), &batch)
+            .unwrap()
+            .1
+    };
+    let (want, got) = (logits(&t, p.clone()), logits(&base, merged));
+    let diff = want.iter().zip(&got).map(|(a, b)| (a - b).abs());
+    let diff = diff.fold(0.0, f64::max);
+    assert!(diff > 0.0 && diff < 1e-5, "{diff}");
+
+    // The weights without the updates give other logits.
+    let plain = p.iter().filter(|s| s.name != "a" && s.name != "b");
+    let plain = logits(&base, plain.cloned().collect());
+    let diff = want.iter().zip(&plain).map(|(a, b)| (a - b).abs());
+    assert!(diff.fold(0.0, f64::max) > 1e-2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn lora_is_not_merged_where_that_changes_the_model() {
+    let dir = temp_dir("nomerge");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    let path = dir.join("merged.safetensors");
+    let err = |edits: &[(&str, &str)]| {
+        let t = edited(&dir, LORA, edits).unwrap();
+        t.write_merged(&params(&t, 0), &path).unwrap_err()
+    };
+    assert_eq!(
+        err(&[(" + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0", "")]),
+        "the program has no LoRA update to merge: no sum \
+         `x @ w.T + (x @ a.T) @ b.T * s` of params `w`, `a` and `b`"
+    );
+    assert_eq!(
+        err(&[("return h @ m.out.T;", "return (h @ m.w[1].T) @ m.out.T;")]),
+        "param `w` is adapted by a LoRA update and also read outside it"
+    );
+    assert_eq!(
+        err(&[(
+            "var h = m.emb[idx];",
+            "var h = m.emb[idx] @ m.a[0].T @ m.b[0].T;"
+        )]),
+        "LoRA param `a` is also read outside a LoRA update"
+    );
+    // The product of x and w is also added to h, so merging would change
+    // that term too.
+    assert_eq!(
+        err(&[(
+            "h = h + tanh(h @ m.w[l].T + m.bias[l] + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0);",
+            "let q = h @ m.w[l].T;  h = h + q + tanh(q + (h @ m.a[l].T) @ m.b[l].T);",
+        )]),
+        "the program has no LoRA update to merge: no sum \
+         `x @ w.T + (x @ a.T) @ b.T * s` of params `w`, `a` and `b`"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

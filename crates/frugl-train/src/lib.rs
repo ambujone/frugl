@@ -23,6 +23,7 @@ mod data;
 mod hf;
 mod json;
 mod kv;
+mod lora;
 mod native;
 mod nfc;
 pub mod safetensors;

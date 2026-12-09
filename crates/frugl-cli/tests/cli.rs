@@ -972,6 +972,23 @@ fn export_writes_params_that_sample_reads() {
         e,
         "error: a Hugging Face GPT-2 model reads GPT-2 tokens, the data is text\n"
     );
+    let e = err(&["export", tiny, "--load", &ck, "-o", &st, "--merge-lora"]);
+    assert_eq!(
+        e,
+        "error: the program has no LoRA update to merge: no sum \
+         `x @ w.T + (x @ a.T) @ b.T * s` of params `w`, `a` and `b`\n"
+    );
+    let e = err(&[
+        "export",
+        tiny,
+        "--load",
+        &ck,
+        "-o",
+        &st,
+        "--merge-lora",
+        "--hf-gpt2",
+    ]);
+    assert_eq!(e, "error: --merge-lora does not go with --hf-gpt2\n");
     let e = err(&["export", tiny, "--load", &ck]);
     assert_eq!(e, "error: export needs -o FILE\n");
     let e = err(&["train", tiny, "--load", &st]);
@@ -1017,13 +1034,45 @@ fn lora_params_start_from_their_init_and_plan_less() {
     std::fs::write(dir.join("full.frugl"), &full).unwrap();
     std::fs::write(dir.join("lora.frugl"), &lora).unwrap();
 
-    let out = frugl(&[&["train", &path("lora.frugl")], &args[..]].concat());
+    let lora_ck = path("lora.ck");
+    let train = ["train", &path("lora.frugl"), "--save", &lora_ck];
+    let out = frugl(&[&train[..], &args[..]].concat());
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     let want = format!(
         "starting from {ck}\nparams not in the file start from their init: lora_down, lora_up\n"
     );
     assert!(stdout.contains(&want), "{stdout}");
+
+    // Merged into qkv_w, the LoRA update samples the same text with the
+    // program without LoRA.
+    let merged = path("merged.safetensors");
+    let export = [
+        "export",
+        &path("lora.frugl"),
+        "--load",
+        &lora_ck,
+        "-o",
+        &merged,
+    ];
+    let out = frugl(&[&export[..], &["--merge-lora"]].concat());
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!(
+            "merged `lora_down` and `lora_up` into `qkv_w`, scale 1, 2 updates\nwrote {merged}\n"
+        )
+    );
+    let sample = |prog: &str, file: &str| {
+        let args = ["sample", &path(prog), "--load", file, "--backend", "interp"];
+        let out = frugl(&[&args[..], &["--tokens", "40", "--weights", "f32"]].concat());
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
+    };
+    assert_eq!(
+        sample("lora.frugl", &lora_ck),
+        sample("tiny.frugl", &merged)
+    );
 
     // The bytes of the plan report line that starts with `what`, with
     // the frozen params stored as `weights`.

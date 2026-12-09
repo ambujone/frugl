@@ -1050,6 +1050,90 @@ impl Trainer {
         path: &Path,
         hf_gpt2: bool,
     ) -> Result<(), String> {
+        let mine = self.own_params(params)?;
+        let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
+        if !hf_gpt2 {
+            return self.write_named(path, f32s.iter().map(|p| Some(&p[..])));
+        }
+        if self.vocab.is_some() {
+            return Err("a Hugging Face GPT-2 model reads GPT-2 tokens, \
+                        the data is text"
+                .into());
+        }
+        let [_, l, c, _] = self.gpt2_dims("Hugging Face")?;
+        let v = self.classes;
+        let mut tensors = Vec::new();
+        for (k, names) in hf_names(l).into_iter().enumerate() {
+            let p = &f32s[k];
+            let n = p.len() / names.len();
+            for (i, name) in names.into_iter().enumerate() {
+                let layer = &p[i * n..][..n];
+                let mut shape = if layered(k) {
+                    mine[k].shape[1..].to_vec()
+                } else {
+                    mine[k].shape.clone()
+                };
+                let data: Values = if k == 0 {
+                    shape[0] = v;
+                    Box::new(move || Cow::Borrowed(&layer[..v * c]))
+                } else if HF_GPT2[k].1 {
+                    let rows = shape[0];
+                    shape.reverse();
+                    Box::new(move || Cow::Owned(transpose(layer, rows)))
+                } else {
+                    Box::new(move || Cow::Borrowed(layer))
+                };
+                tensors.push(Out { name, shape, data });
+            }
+        }
+        write_file(path, |w| {
+            safetensors::write(w, &[("format", "pt")], &tensors)
+                .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
+        })
+    }
+
+    /// Writes the root params of `params` as [`Trainer::write_safetensors`]
+    /// does without `hf_gpt2`, with the program's LoRA updates merged into
+    /// the weights they adapt and without the LoRA params. An update is a
+    /// sum `x @ w.T + (x @ a.T) @ b.T * s` in the forward graph, of params
+    /// `w`, `a` and `b`, or one index of their first axis, and a constant
+    /// `s`. `w` becomes `w + s * b @ a`. Fails if the program has no such
+    /// update, or if `w`, `a` or `b` is read anywhere else, since the
+    /// merged model would then compute something else. Returns one line
+    /// for each pair of LoRA params and the weight they were merged into.
+    pub fn write_merged(&self, params: &[Saved], path: &Path) -> Result<Vec<String>, String> {
+        let mine = self.own_params(params)?;
+        let updates = crate::lora::updates(&self.fwd)?;
+        let f32s = mine.iter().map(|p| p.data.to_f32()).collect();
+        let merged = crate::lora::merged(&self.fwd, f32s, &updates);
+        self.write_named(path, merged.iter().map(|p| p.as_deref()))?;
+        let name = |p: usize| &self.fwd.params[p].name;
+        let mut lines: Vec<(String, usize)> = Vec::new();
+        for u in &updates {
+            let line = format!(
+                "`{}` and `{}` into `{}`, scale {}",
+                name(u.a.param),
+                name(u.b.param),
+                name(u.w.param),
+                u.scale
+            );
+            match lines.iter_mut().find(|l| l.0 == line) {
+                Some(l) => l.1 += 1,
+                None => lines.push((line, 1)),
+            }
+        }
+        Ok(lines
+            .into_iter()
+            .map(|(line, n)| match n {
+                1 => line,
+                n => format!("{line}, {n} updates"),
+            })
+            .collect())
+    }
+
+    /// The root params of `params`, in the program's order, after checking
+    /// that they are the program's.
+    fn own_params<'a>(&self, params: &'a [Saved]) -> Result<Vec<&'a Saved>, String> {
         let mut mine = Vec::with_capacity(self.fwd.params.len());
         for p in &self.fwd.params {
             let s = params
@@ -1067,60 +1151,38 @@ impl Trainer {
         if params.len() != mine.len() {
             return Err("the checkpoint has params the program does not".into());
         }
-        let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
+        Ok(mine)
+    }
+
+    /// Writes the values of the root params, or of those that are `Some`,
+    /// to a safetensors file under the names they give with `from` or else
+    /// their own.
+    fn write_named<'a>(
+        &self,
+        path: &Path,
+        values: impl Iterator<Item = Option<&'a [f32]>>,
+    ) -> Result<(), String> {
         let mut tensors = Vec::new();
+        for (p, info) in values.zip(&self.fwd.params) {
+            let Some(p) = p else { continue };
+            let (names, shape) = self.file_tensors(info);
+            let n = p.len() / names.len();
+            for (i, name) in names.into_iter().enumerate() {
+                let part = &p[i * n..][..n];
+                tensors.push(Out {
+                    name,
+                    shape: shape.clone(),
+                    data: Box::new(move || Cow::Borrowed(part)),
+                });
+            }
+        }
         let vocab = self.vocab.as_ref().map(|v| {
             let codes: Vec<String> = v.chars.iter().map(|&c| (c as u32).to_string()).collect();
             codes.join(" ")
         });
         let mut meta = vec![("format", "pt")];
-        if hf_gpt2 {
-            if self.vocab.is_some() {
-                return Err("a Hugging Face GPT-2 model reads GPT-2 tokens, \
-                            the data is text"
-                    .into());
-            }
-            let [_, l, c, _] = self.gpt2_dims("Hugging Face")?;
-            let v = self.classes;
-            for (k, names) in hf_names(l).into_iter().enumerate() {
-                let p = &f32s[k];
-                let n = p.len() / names.len();
-                for (i, name) in names.into_iter().enumerate() {
-                    let layer = &p[i * n..][..n];
-                    let mut shape = if layered(k) {
-                        mine[k].shape[1..].to_vec()
-                    } else {
-                        mine[k].shape.clone()
-                    };
-                    let data: Values = if k == 0 {
-                        shape[0] = v;
-                        Box::new(move || Cow::Borrowed(&layer[..v * c]))
-                    } else if HF_GPT2[k].1 {
-                        let rows = shape[0];
-                        shape.reverse();
-                        Box::new(move || Cow::Owned(transpose(layer, rows)))
-                    } else {
-                        Box::new(move || Cow::Borrowed(layer))
-                    };
-                    tensors.push(Out { name, shape, data });
-                }
-            }
-        } else {
-            if let Some(v) = &vocab {
-                meta.push((VOCAB_KEY, v));
-            }
-            for (p, info) in f32s.iter().zip(&self.fwd.params) {
-                let (names, shape) = self.file_tensors(info);
-                let n = p.len() / names.len();
-                for (i, name) in names.into_iter().enumerate() {
-                    let part = &p[i * n..][..n];
-                    tensors.push(Out {
-                        name,
-                        shape: shape.clone(),
-                        data: Box::new(move || Cow::Borrowed(part)),
-                    });
-                }
-            }
+        if let Some(v) = &vocab {
+            meta.push((VOCAB_KEY, v));
         }
         write_file(path, |w| {
             safetensors::write(w, &meta, &tensors)
