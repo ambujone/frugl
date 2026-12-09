@@ -142,6 +142,7 @@ fn generated_program_matches_transformers() {
         context: t,
         file: "model.frugl".into(),
         sharded: false,
+        lora: None,
     };
     matches_transformers("model.frugl", &hf_program(&config, &o).unwrap());
 }
@@ -156,6 +157,7 @@ fn metal_steps_run_ahead_with_the_same_text() {
         context: 256,
         file: "model.frugl".into(),
         sharded: false,
+        lora: None,
     };
     let src = hf_program(&config, &o).unwrap();
     let m = frugl_front::compile(&src)

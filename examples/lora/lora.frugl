@@ -9,6 +9,11 @@
 // each update to the weight it adapts and leaves the LoRA params out, so
 // the file loads as the plain model.
 //
+// `frugl new config.json -o lora.frugl --lora 8 --lora-targets q,v` writes
+// the same program, with the LoRA params named q_lora_a, q_lora_b,
+// v_lora_a and v_lora_b. `--lora 16` alone puts rank-16 LoRA on all seven
+// linear layers of each layer.
+//
 // A LlamaForCausalLM model, written by `frugl new` from the model's
 // config.json: 30 layers, 576 channels, 9 query heads over 3 key/value
 // heads (grouped-query attention), RMSNorm, SwiGLU, RoPE with base 100000,

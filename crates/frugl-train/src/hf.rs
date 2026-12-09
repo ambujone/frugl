@@ -12,7 +12,8 @@
 //! another RoPE scaling or a sliding window shorter than the context, is
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
-//! has a program of its own, written by [`gemma3`].
+//! has a program of its own, written by [`gemma3`]. Either program may add
+//! LoRA to the linear layers that [`Lora`] picks.
 
 use crate::json::Json;
 
@@ -31,6 +32,165 @@ pub struct NewOptions {
     /// Whether the weights come in several safetensors files with an
     /// index, `model.safetensors.index.json`, as larger models do.
     pub sharded: bool,
+    /// LoRA to add, if any. The program then trains only the LoRA params.
+    pub lora: Option<Lora>,
+}
+
+/// LoRA for `frugl new` to add: a low-rank update to some linear layers of
+/// each layer, `w` becoming `w + alpha / rank * b @ a`. The model's own
+/// params are frozen, so only `a` and `b` train.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lora {
+    /// The rank of each update.
+    pub rank: usize,
+    /// LoRA's alpha: each update is scaled by `alpha / rank`.
+    pub alpha: f64,
+    /// The linear layers to adapt, among q, k, v, o, gate, up and down, in
+    /// that order, as [`Lora::targets`] reads them.
+    pub targets: Vec<&'static str>,
+}
+
+/// The linear layers of a layer that LoRA can adapt: the name of each, as
+/// in the weight `{name}_w`, and the program's sizes of its input and
+/// output.
+const LINEAR: [(&str, &str, &str); 7] = [
+    ("q", "C", "QC"),
+    ("k", "C", "KC"),
+    ("v", "C", "KC"),
+    ("o", "QC", "C"),
+    ("gate", "C", "H"),
+    ("up", "C", "H"),
+    ("down", "H", "C"),
+];
+
+impl Lora {
+    /// The linear layers that `list` names: `all`, or names among q, k, v,
+    /// o, gate, up and down separated by commas.
+    pub fn targets(list: &str) -> Result<Vec<&'static str>, String> {
+        let names = LINEAR.map(|l| l.0);
+        if list == "all" {
+            return Ok(names.to_vec());
+        }
+        let given: Vec<&str> = list.split(',').map(str::trim).collect();
+        if let Some(bad) = given.iter().find(|t| !names.contains(t)) {
+            return Err(format!(
+                "no linear layer `{bad}`: LoRA adapts q, k, v, o, gate, up and down, or all of them"
+            ));
+        }
+        Ok(names.into_iter().filter(|t| given.contains(t)).collect())
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.rank == 0 || self.targets.is_empty() {
+            return Err("LoRA needs a rank of at least 1 and a linear layer to adapt".into());
+        }
+        if !(self.alpha.is_finite() && self.alpha > 0.0) {
+            return Err("LoRA's alpha must be a number above 0".into());
+        }
+        Ok(())
+    }
+
+    fn adapts(&self, t: &str) -> bool {
+        self.targets.contains(&t)
+    }
+
+    /// What the header comment says about the LoRA of a model with
+    /// `layers` layers and the sizes C, QC, KC and H of [`LINEAR`].
+    fn note(&self, layers: u64, [c, qc, kc, h]: [u64; 4]) -> String {
+        let size = |name| match name {
+            "C" => c,
+            "QC" => qc,
+            "KC" => kc,
+            _ => h,
+        };
+        let adapted = LINEAR.iter().filter(|l| self.adapts(l.0));
+        let sizes: u64 = adapted.map(|&(_, i, o)| size(i) + size(o)).sum();
+        let names = match &self.targets[..] {
+            [one] => one.to_string(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => unreachable!(),
+        };
+        format!(
+            " Rank-{} LoRA on {names} adds {} params, which train while the \
+             model's own params stay frozen. `frugl export --merge-lora` adds \
+             the updates to the weights, so the tuned model loads without LoRA.",
+            self.rank,
+            grouped(layers * self.rank as u64 * sizes)
+        )
+    }
+}
+
+/// The LoRA update of the linear layer `t` of layer `l` on `x`, as a term
+/// to add to `x @ m.{t}_w[l].T`, if `lora` adapts `t`.
+fn lora_term(lora: Option<&Lora>, t: &str, x: &str) -> String {
+    match lora {
+        Some(lora) if lora.adapts(t) => format!(" + lora({x}, m.{t}_lora_a[l], m.{t}_lora_b[l])"),
+        _ => String::new(),
+    }
+}
+
+/// The linear layer `t` of layer `l` on `x`, with its LoRA update if
+/// `lora` adapts it.
+fn linear(lora: Option<&Lora>, t: &str, x: &str) -> String {
+    format!("{x} @ m.{t}_w[l].T{}", lora_term(lora, t, x))
+}
+
+/// The constants of `lora`.
+fn lora_consts(lora: &Lora) -> String {
+    format!(
+        "const RANK = {};  const ALPHA = {:?};   // LoRA: each update is scaled by ALPHA / RANK\n",
+        lora.rank, lora.alpha
+    )
+}
+
+/// The function that computes a LoRA update.
+const LORA_FN: &str = r#"
+// The LoRA update x @ (b @ a).T * ALPHA / RANK, computed without the full
+// matrix. b starts at zero, so training starts from the model's weights.
+fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -> f32[..N, O] {
+  return (x @ a.T) @ b.T * (ALPHA / RANK);
+}
+"#;
+
+/// The model block of `m`: `params`, each a name, a type, an initializer
+/// and the tensor it reads, then the LoRA params of `lora`, which the
+/// weights do not hold.
+fn model_block(m: &str, params: &[(&str, &str, &str, String)], lora: Option<&Lora>) -> String {
+    let mut adapters = Vec::new();
+    for &(t, i, o) in LINEAR
+        .iter()
+        .filter(|l| lora.is_some_and(|x| x.adapts(l.0)))
+    {
+        adapters.push((
+            format!("{t}_lora_a"),
+            format!("f32[L, RANK, {i}]"),
+            "normal(0.02)",
+        ));
+        adapters.push((format!("{t}_lora_b"), format!("f32[L, {o}, RANK]"), "zeros"));
+    }
+    let names = params.iter().map(|p| p.0.len());
+    let wn = names
+        .chain(adapters.iter().map(|a| a.0.len()))
+        .max()
+        .unwrap()
+        + 1;
+    let wt = params.iter().map(|p| p.1.len()).max().unwrap();
+    let wi = params.iter().map(|p| p.2.len()).max().unwrap();
+    let mut s = format!("model {m} {{\n");
+    for (name, ty, init, from) in params {
+        let name = format!("{name}:");
+        s += &format!("  param {name:wn$} {ty:wt$} = {init:wi$} from {from};\n");
+    }
+    if !adapters.is_empty() {
+        s += "  // LoRA: not in the weights, so these start from their init.\n";
+        let wt = adapters.iter().map(|a| a.1.len()).max().unwrap();
+        for (name, ty, init) in &adapters {
+            let name = format!("{name}:");
+            s += &format!("  param {name:wn$} {ty:wt$} = {init};\n");
+        }
+    }
+    s += "}\n";
+    s
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -98,6 +258,9 @@ struct Llama3Rope {
 pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     if o.batch == 0 || o.context == 0 {
         return Err("the batch and the context need at least 1 token".into());
+    }
+    if let Some(lora) = &o.lora {
+        lora.check()?;
     }
     if gemma3::is_gemma3(config) {
         return gemma3::program(config, o);
@@ -426,18 +589,22 @@ fn program(c: &Config, o: &NewOptions) -> String {
         ),
     };
     let w = WeightFiles::new(o.sharded);
+    let lora = o.lora.as_ref();
+    let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, c.mlp];
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
          {} layers, {} channels, {heads}, RMSNorm{qk_norm}, SwiGLU, {rope}, \
-         {biases} and {lm_head}. {} params.",
+         {biases} and {lm_head}. {} params.{}",
         c.arch.hf_name(),
         c.layers,
         c.hidden,
         grouped(c.params()),
+        lora.map_or(String::new(), |l| l.note(c.layers, sizes)),
     ));
     s += &usage(
         &o.file,
         &w,
+        lora.is_some(),
         &format!(
             "frugl reads the weights from {} and a tokenizer.json with a \
              byte-level or SentencePiece BPE model. The loss covers all V rows \
@@ -470,7 +637,11 @@ fn program(c: &Config, o: &NewOptions) -> String {
             r.factor, r.low, r.high, r.old
         );
     }
-    s += &format!("const B = {};  const T = {};\n\n", o.batch, o.context);
+    s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
+    if let Some(lora) = lora {
+        s += &lora_consts(lora);
+    }
+    s += "\n";
 
     // The program starts from the model's weights, so the initializers
     // matter only without them. They are those of smollm2.frugl.
@@ -562,15 +733,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", &std, "\"lm_head.weight\"".into()));
     }
-    let wn = params.iter().map(|p| p.0.len()).max().unwrap() + 1;
-    let wt = params.iter().map(|p| p.1.len()).max().unwrap();
-    let wi = params.iter().map(|p| p.2.len()).max().unwrap();
-    s += &format!("model {m} {{\n");
-    for (name, ty, init, from) in &params {
-        let name = format!("{name}:");
-        s += &format!("  param {name:wn$} {ty:wt$} = {init:wi$} from {from};\n");
-    }
-    s += "}\n";
+    s += &model_block(m, &params, lora);
 
     s += &format!(
         "
@@ -613,17 +776,48 @@ fn rope_freq() -> f32[R] {
         }
     };
     s += &attention_fns("(1.0 / sqrt(HS))");
-    let attention = if c.biases() {
-        "    let q = h @ m.q_w[l].T + m.q_b[l];
-    let k = h @ m.k_w[l].T + m.k_b[l];
-    let v = h @ m.v_w[l].T + m.v_b[l];
-    x = x + attention(q, k, v, ct, st) @ m.o_w[l].T;"
-            .to_string()
+    if lora.is_some() {
+        s += LORA_FN;
+    }
+    // The lines of a layer that compute q, k and v, and the arguments of
+    // `attention`.
+    let adapts = |t: &str| lora.is_some_and(|l| l.adapts(t));
+    let mut attention = String::new();
+    let qkv = if c.biases() {
+        for t in ["q", "k", "v"] {
+            attention += &format!(
+                "    let {t} = h @ m.{t}_w[l].T + m.{t}_b[l]{};\n",
+                lora_term(lora, t, "h")
+            );
+        }
+        "q, k, v".to_string()
     } else if c.qk_norm() {
-        format!("{QK_NORM}    x = x + attention(q, k, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;")
+        attention += &qk_norm_lines(lora);
+        format!("q, k, {}", linear(lora, "v", "h"))
     } else {
-        "    x = x + attention(h @ m.q_w[l].T, h @ m.k_w[l].T, h @ m.v_w[l].T, ct, st) @ m.o_w[l].T;"
-            .to_string()
+        let qkv = ["q", "k", "v"].map(|t| match adapts(t) {
+            true => {
+                attention += &format!("    let {t} = {};\n", linear(lora, t, "h"));
+                t.to_string()
+            }
+            false => linear(lora, t, "h"),
+        });
+        qkv.join(", ")
+    };
+    attention += &match adapts("o") {
+        true => format!(
+            "    let a = attention({qkv}, ct, st);\n    x = x + ({});",
+            linear(lora, "o", "a")
+        ),
+        false => format!("    x = x + attention({qkv}, ct, st) @ m.o_w[l].T;"),
+    };
+    let (gate, up) = (linear(lora, "gate", "h"), linear(lora, "up", "h"));
+    let mlp = match ["gate", "up", "down"].iter().any(|t| adapts(t)) {
+        true => format!(
+            "    let g = silu({gate})\n          * ({up});\n    x = x + ({});",
+            linear(lora, "down", "g")
+        ),
+        false => format!("    x = x + (silu({gate}) * ({up})) @ m.down_w[l].T;"),
     };
     let head = if c.tied {
         "m.wte.T;               // tied LM head"
@@ -641,13 +835,20 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
     let h = rmsnorm(x, m.attn_norm[l]);
 {attention}
     let h = rmsnorm(x, m.mlp_norm[l]);
-    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+{mlp}
   }}
   return rmsnorm(x, m.norm_w) @ {head}
 }}
 "
     );
-    s += &train_block(m, w.weights);
+    let mut frozen = vec!["wte", "*_norm", "*_w"];
+    if c.biases() {
+        frozen.extend(["q_b", "k_b", "v_b"]);
+    }
+    if !c.tied {
+        frozen.push("lm_head");
+    }
+    s += &train_block(m, w.weights, lora.map(|_| frozen.join(", ")));
     s
 }
 
@@ -684,9 +885,9 @@ impl WeightFiles {
 }
 
 /// The part of a program's header comment that says where its params come
-/// from and how to plan, sample and fine-tune the program `file`. `note`
-/// ends the paragraph on fine-tuning.
-fn usage(file: &str, w: &WeightFiles, note: &str) -> String {
+/// from and how to plan, sample and fine-tune the program `file`, with
+/// LoRA if `lora`. `note` ends the paragraph on fine-tuning.
+fn usage(file: &str, w: &WeightFiles, lora: bool, note: &str) -> String {
     let mut s = String::from("//\n");
     s += &comment(&format!(
         "Each param names its tensor in the model's {} with `from`. \
@@ -694,10 +895,11 @@ fn usage(file: &str, w: &WeightFiles, note: &str) -> String {
         w.tensors
     ));
     s += "//\n";
-    s += &comment(
-        "Planning reads no weights. To see whether a full fine-tune at batch \
+    s += &comment(&format!(
+        "Planning reads no weights. To see whether a {} fine-tune at batch \
          B x T fits in 12 GiB and what it takes:",
-    );
+        if lora { "LoRA" } else { "full" }
+    ));
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
     s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
     s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
@@ -716,10 +918,15 @@ fn usage(file: &str, w: &WeightFiles, note: &str) -> String {
 
 /// The lines of a layer that normalize each query and key head, as Qwen3
 /// and Gemma 3 do before RoPE, with the program's `rmsnorm`.
-const QK_NORM: &str =
-    "    let q = rmsnorm((h @ m.q_w[l].T).reshape(B, T, NH, HS), m.q_norm[l]).reshape(B, T, QC);
-    let k = rmsnorm((h @ m.k_w[l].T).reshape(B, T, NKV, HS), m.k_norm[l]).reshape(B, T, KC);
-";
+fn qk_norm_lines(lora: Option<&Lora>) -> String {
+    format!(
+        "    let q = rmsnorm(({}).reshape(B, T, NH, HS), m.q_norm[l]).reshape(B, T, QC);
+    let k = rmsnorm(({}).reshape(B, T, NKV, HS), m.k_norm[l]).reshape(B, T, KC);
+",
+        linear(lora, "q", "h"),
+        linear(lora, "k", "h")
+    )
+}
 
 /// The end of the comment on RoPE, then `rope_lo`, `rope_hi` and
 /// `attention`, which scales the scores by `scale`.
@@ -754,8 +961,17 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
 }
 
 /// The optimizer and the train block of a program whose model `m` reads
-/// its weights from `weights`.
-fn train_block(m: &str, weights: &str) -> String {
+/// its weights from `weights`. With LoRA, `frozen` names the model's own
+/// params.
+fn train_block(m: &str, weights: &str, frozen: Option<String>) -> String {
+    let optimizer = match frozen {
+        None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
+        Some(frozen) => format!(
+            "  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune\n\
+             {:39} // train only the LoRA params\n",
+            format!("  freeze    {frozen};")
+        ),
+    };
     format!(
         r#"
 optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32 = 0.0) {{
@@ -775,8 +991,7 @@ train finetune {{
   data      train = tokens("train.bin", B, T),
             val   = tokens("val.bin", B, T);
   loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
-  optimizer AdamW(lr = 1e-5);
-  steps     200;
+{optimizer}  steps     200;
   eval      every 50 on val batches 10;
   budget    none;
   // To fit a small budget, let the planner store activations in bf16 and
@@ -797,6 +1012,7 @@ mod tests {
             context: 128,
             file: "model.frugl".into(),
             sharded: false,
+            lora: None,
         }
     }
 
@@ -868,20 +1084,112 @@ mod tests {
         assert_eq!((a.steps, a.budget, &a.allow), (b.steps, b.budget, &b.allow));
     }
 
-    /// examples/lora is the program that `frugl new` writes for
-    /// SmolLM2-135M with LoRA added. It freezes every param of that
-    /// program and reads them from the same tensors.
+    /// LoRA of `rank` with alpha twice the rank on the linear layers that
+    /// `targets` names.
+    fn lora(rank: usize, targets: &str) -> Option<Lora> {
+        Some(Lora {
+            rank,
+            alpha: 2.0 * rank as f64,
+            targets: Lora::targets(targets).unwrap(),
+        })
+    }
+
+    /// examples/lora, with its LoRA params renamed, is the program that
+    /// `frugl new --lora 8 --lora-targets q,v` writes for SmolLM2-135M.
     #[test]
-    fn lora_example_freezes_the_params_of_the_new_program() {
-        let new = compile(&hf_program(SMOLLM2_135M.as_bytes(), &opts()).unwrap());
-        let lora = compile(include_str!("../../../examples/lora/lora.frugl"));
-        let names: Vec<&str> = new.graph.params.iter().map(|p| p.name.as_str()).collect();
-        let (a, b) = (lora.train.as_ref().unwrap(), new.train.as_ref().unwrap());
-        assert_eq!(a.frozen, names);
-        assert_eq!(a.tensors, b.tensors);
-        // Rank 8 on q (576 to 576) and v (576 to 192) in 30 layers.
-        let added = 30 * 8 * (576 + 576 + 576 + 192);
-        assert_eq!(param_count(&lora), param_count(&new) + added);
+    fn lora_example_is_the_new_program_with_lora() {
+        let o = NewOptions {
+            lora: lora(8, "q,v"),
+            ..opts()
+        };
+        let new = compile(&hf_program(SMOLLM2_135M.as_bytes(), &o).unwrap());
+        let mut hand = include_str!("../../../examples/lora/lora.frugl").to_string();
+        for p in ["q_a", "q_b", "v_a", "v_b"] {
+            hand = hand.replace(p, &p.replace('_', "_lora_"));
+        }
+        let hand = compile(&hand);
+        assert_eq!(graphs(&hand), graphs(&new));
+        let (a, b) = (hand.train.unwrap(), new.train.unwrap());
+        assert_eq!(
+            (&a.checkpoint, &a.tensors, &a.data, &a.frozen),
+            (&b.checkpoint, &b.tensors, &b.data, &b.frozen)
+        );
+        assert_eq!((a.steps, a.budget, &a.allow), (b.steps, b.budget, &b.allow));
+    }
+
+    /// The LoRA that `--lora` adds to each family: a param `a` and `b` for
+    /// each linear layer it adapts, an update of each of them in every
+    /// layer that `frugl export --merge-lora` finds, and every param of
+    /// the program without LoRA frozen.
+    #[test]
+    fn lora_adapts_the_linear_layers_it_names() {
+        let qwen2 = edited(r#""architectures": ["Qwen2ForCausalLM"]"#);
+        let untied = edited(r#""tie_word_embeddings": false"#);
+        // Rank 16 on q, k, v and o (576 to 576 or 192) and gate, up and
+        // down (576 to 1536) in 30 layers.
+        let smollm2 = 30 * 16 * (2 * 1152 + 2 * 768 + 3 * 2112);
+        // Qwen3-0.6B's queries have 2048 channels.
+        let qwen3 = 28 * 16 * (2 * 3072 + 2 * 2048 + 3 * 4096);
+        for (config, targets, added) in [
+            (SMOLLM2_135M, "all", smollm2),
+            (&qwen2, "all", smollm2),
+            (&untied, "all", smollm2),
+            (QWEN3_0_6B, "all", qwen3),
+            (SMOLLM2_135M, "o,down", 30 * 16 * (1152 + 2112)),
+            (QWEN3_0_6B, "k, up", 28 * 16 * (2048 + 4096)),
+        ] {
+            let base = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
+            let o = NewOptions {
+                lora: lora(16, targets),
+                ..opts()
+            };
+            let src = hf_program(config.as_bytes(), &o).unwrap();
+            let m = compile(&src);
+            assert_eq!(param_count(&m), param_count(&base) + added);
+            let header = src.replace("\n// ", " ");
+            assert!(
+                header.contains(&format!("adds {} params", grouped(added))),
+                "{header}"
+            );
+            let names: Vec<&str> = base.graph.params.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(m.train.as_ref().unwrap().frozen, names);
+            let targets = Lora::targets(targets).unwrap();
+            let updates = crate::lora::updates(&m.graph).unwrap();
+            let layers = base.graph.params[1].ty.shape[0];
+            assert_eq!(updates.len(), targets.len() * layers);
+            for u in &updates {
+                let name = |p: crate::lora::Part| m.graph.params[p.param].name.as_str();
+                let t = name(u.w).strip_suffix("_w").unwrap();
+                assert!(targets.contains(&t), "{t}");
+                assert_eq!(name(u.a), format!("{t}_lora_a"));
+                assert_eq!(name(u.b), format!("{t}_lora_b"));
+                assert_eq!(u.scale, 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn lora_options_are_checked() {
+        assert_eq!(Lora::targets("down, q,v").unwrap(), ["q", "v", "down"]);
+        assert_eq!(Lora::targets("all").unwrap().len(), 7);
+        let e = Lora::targets("q,mlp").unwrap_err();
+        assert!(e.contains("no linear layer `mlp`"), "{e}");
+        for (rank, alpha, err) in [
+            (0, 16.0, "a rank of at least 1"),
+            (8, 0.0, "alpha must be a number above 0"),
+            (8, f64::NAN, "alpha must be a number above 0"),
+        ] {
+            let o = NewOptions {
+                lora: Some(Lora {
+                    rank,
+                    alpha,
+                    targets: vec!["q"],
+                }),
+                ..opts()
+            };
+            let e = hf_program(SMOLLM2_135M.as_bytes(), &o).unwrap_err();
+            assert!(e.contains(err), "{e}");
+        }
     }
 
     /// examples/chat is the program that `frugl new` writes for
@@ -1045,6 +1353,7 @@ mod tests {
             context: 4,
             file: "model.frugl".into(),
             sharded: false,
+            lora: None,
         };
         let m = compile(&hf_program(src.as_bytes(), &o).unwrap());
         let g = &m.graph;

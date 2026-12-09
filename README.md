@@ -341,8 +341,9 @@ result. The
 [examples/lora](examples/lora/lora.frugl) adds rank-8 LoRA to the same
 model in a few lines. Its step plans 1.10 GiB against 2.59 GiB for a full
 fine-tune, since the frozen weights stay in bf16, and the process peaked
-at 1.26 GB. The
-[guide](docs/guide.md#lora) compares the two.
+at 1.26 GB. `frugl new --lora 16` writes LoRA on all seven linear layers
+of each layer for any model that `frugl new` takes. The
+[guide](docs/guide.md#lora) compares them.
 
 `frugl chat` talks to an instruct model from its Hugging Face directory.
 [examples/chat](examples/chat/chat.frugl) fine-tunes SmolLM2-360M-Instruct

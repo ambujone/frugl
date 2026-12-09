@@ -6,7 +6,10 @@
 mod tools;
 
 use frugl_train::safetensors::{self, Out, SafeTensors};
-use frugl_train::{Batch, COptions, Checkpoint, RunOptions, Saved, SavedData, Trainer, batch};
+use frugl_train::{
+    Batch, COptions, Checkpoint, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, batch,
+    hf_program,
+};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use tools::have_cc;
@@ -824,6 +827,103 @@ fn merged_lora_loads_as_the_model_without_it() {
     let plain = logits(&base, plain.cloned().collect());
     let diff = want.iter().zip(&plain).map(|(a, b)| (a - b).abs());
     assert!(diff.fold(0.0, f64::max) > 1e-2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Tiny configs of the families that `frugl new` writes: Llama with
+/// grouped-query attention, Qwen2 with biases and an LM head, Qwen3 with
+/// heads wider than the hidden size over the heads, and Gemma 3.
+const NEW_CONFIGS: [&str; 4] = [
+    r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 16, "intermediate_size": 24,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "num_hidden_layers": 2,
+        "rms_norm_eps": 1e-05, "tie_word_embeddings": true, "vocab_size": 30}"#,
+    r#"{"architectures": ["Qwen2ForCausalLM"], "hidden_size": 16, "intermediate_size": 24,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "num_hidden_layers": 2,
+        "rms_norm_eps": 1e-06, "tie_word_embeddings": false, "vocab_size": 30}"#,
+    r#"{"architectures": ["Qwen3ForCausalLM"], "head_dim": 8, "hidden_size": 16,
+        "intermediate_size": 24, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-06, "tie_word_embeddings": true,
+        "vocab_size": 30}"#,
+    r#"{"architectures": ["Gemma3ForCausalLM"], "head_dim": 8, "hidden_size": 16,
+        "intermediate_size": 24, "num_attention_heads": 4, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "layer_types": ["sliding_attention", "full_attention"],
+        "sliding_window": 8, "vocab_size": 30}"#,
+];
+
+#[test]
+fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
+    let dir = temp_dir("newlora");
+    write_tokens(&dir.join("train.bin"), &pattern(100));
+    write_tokens(&dir.join("val.bin"), &pattern(100));
+    let path = dir.join("merged.safetensors");
+    let tokens = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0, 5.0];
+    let batch = Batch {
+        idx: tokens[..8].to_vec(),
+        tgt: tokens[1..].to_vec(),
+        mask: None,
+    };
+    let logits = |t: &Trainer, p: Vec<Saved>| {
+        let start = RunOptions {
+            from: Some(p),
+            ..RunOptions::new(0, 0)
+        };
+        t.forward(&t.start_env::<f64>(start).unwrap(), &batch)
+            .unwrap()
+            .1
+    };
+    let max_diff = |a: &[f64], b: &[f64]| {
+        let diff = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        diff.fold(0.0, f64::max)
+    };
+    for config in NEW_CONFIGS {
+        let new = |lora: Option<Lora>| {
+            let o = NewOptions {
+                batch: 2,
+                context: 4,
+                file: "model.frugl".into(),
+                sharded: false,
+                lora,
+            };
+            let src = hf_program(config.as_bytes(), &o).unwrap();
+            // Larger weights than a model's, and b not zero, so that each
+            // update moves the logits.
+            let src = src.replace("normal(0.02)", "normal(0.5)");
+            let src = (src.lines())
+                .map(|l| match l.contains("_lora_b:") {
+                    true => l.replace("zeros", "normal(0.5)"),
+                    false => l.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            edited(&dir, &src, &[]).unwrap()
+        };
+        let lora = Lora {
+            rank: 2,
+            alpha: 6.0,
+            targets: Lora::targets("all").unwrap(),
+        };
+        let (t, base) = (new(Some(lora)), new(None));
+        let p = params(&t, 1);
+        let lines = t.write_merged(&p, &path).unwrap();
+        let want: Vec<String> = ["q", "k", "v", "o", "gate", "up", "down"]
+            .iter()
+            .map(|w| format!("`{w}_lora_a` and `{w}_lora_b` into `{w}_w`, scale 3, 2 updates"))
+            .collect();
+        assert_eq!(lines, want, "{config}");
+
+        // The model without LoRA, from the merged file, computes the
+        // logits of the model with it, and the weights without the
+        // updates give other logits.
+        let want = logits(&t, p.clone());
+        let merged = logits(&base, base.load_from(&path).unwrap());
+        let plain = p.iter().filter(|s| !s.name.contains("_lora_"));
+        let plain = logits(&base, plain.cloned().collect());
+        let (diff, moved) = (max_diff(&want, &merged), max_diff(&want, &plain));
+        assert!(
+            diff > 0.0 && diff < 1e-5 * moved,
+            "{config}: {diff} {moved}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

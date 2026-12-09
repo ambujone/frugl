@@ -97,6 +97,7 @@ impl Plans {
             context,
             file: "model.frugl".into(),
             sharded: false,
+            lora: None,
         };
         let src = frugl_train::hf_program(config, &o)?;
         Ok((Plans::new(&src)?, src))

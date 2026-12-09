@@ -122,6 +122,7 @@ fn tinyllama_matches_transformers() {
         context: t,
         file: "model.frugl".into(),
         sharded: false,
+        lora: None,
     };
     let src = hf_program(&config, &o).unwrap();
     let m = frugl_front::compile(&src)

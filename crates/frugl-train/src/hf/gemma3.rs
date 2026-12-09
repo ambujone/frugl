@@ -17,7 +17,8 @@
 //! attention.
 
 use super::{
-    NewOptions, QK_NORM, WeightFiles, attention_fns, comment, grouped, refused, train_block, usage,
+    LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
+    model_block, qk_norm_lines, refused, train_block, usage,
 };
 use crate::json::Json;
 
@@ -292,18 +293,22 @@ fn write(c: &Config, o: &NewOptions) -> String {
         "a separate LM head"
     };
     let w = WeightFiles::new(o.sharded);
+    let lora = o.lora.as_ref();
+    let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, c.mlp];
     let mut s = comment(&format!(
         "A {ARCH} model, written by `frugl new` from the model's config.json: \
          {} layers, {} channels, {heads}, RMSNorm that scales by 1 + w with \
          norms before and after attention and the MLP, query and key norms, \
-         GeGLU, {rope} and {lm_head}. {} params.",
+         GeGLU, {rope} and {lm_head}. {} params.{}",
         c.layers,
         c.hidden,
         grouped(c.params()),
+        lora.map_or(String::new(), |l| l.note(c.layers, sizes)),
     ));
     s += &usage(
         file,
         &w,
+        lora.is_some(),
         "The loss covers all V rows of the embedding, as in transformers. \
          The tokenizer's image token has no row, so a prompt or a token file \
          with it is refused.",
@@ -317,7 +322,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          const THETA = {:?};   // rope_theta, for the layers with full attention\n\
          const LOCAL_THETA = {:?};   // rope_local_base_freq, for the layers with a sliding window\n\
          const SCALE = 1.0 / sqrt({:?});   // query_pre_attn_scalar ** -0.5\n\
-         const B = {};  const T = {};\n\n",
+         const B = {};  const T = {};\n",
         c.vocab,
         c.hidden,
         c.layers,
@@ -331,6 +336,10 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
+    if let Some(lora) = lora {
+        s += &lora_consts(lora);
+    }
+    s += "\n";
 
     // The norms start at 0, since they scale by 1 + w. The other
     // initializers are those of transformers.
@@ -411,15 +420,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
     }
-    let wn = params.iter().map(|p| p.0.len()).max().unwrap() + 1;
-    let wt = params.iter().map(|p| p.1.len()).max().unwrap();
-    let wi = params.iter().map(|p| p.2.len()).max().unwrap();
-    s += "model Gemma3 {\n";
-    for (name, ty, init, from) in &params {
-        let name = format!("{name}:");
-        s += &format!("  param {name:wn$} {ty:wt$} = {init:wi$} from {from};\n");
-    }
-    s += "}\n";
+    s += &model_block("Gemma3", &params, lora);
 
     s += &format!(
         "
@@ -440,14 +441,21 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
 // RoPE as in Hugging Face's Gemma 3: the pair (x[i], x[i+R]) of a head
 // turns by the angle pos * base^(-i/R)."#;
     s += &attention_fns("SCALE");
+    if lora.is_some() {
+        s += LORA_FN;
+    }
 
-    s += &forward(c, &full);
-    s += &train_block("Gemma3", w.weights);
+    s += &forward(c, &full, lora);
+    let frozen = lora.map(|_| match c.tied {
+        true => "wte, *_norm, *_w".to_string(),
+        false => "wte, *_norm, *_w, lm_head".to_string(),
+    });
+    s += &train_block("Gemma3", w.weights, frozen);
     s
 }
 
 /// The forward function. `full` holds the layers with full attention.
-fn forward(c: &Config, full: &[u64]) -> String {
+fn forward(c: &Config, full: &[u64], lora: Option<&Lora>) -> String {
     let angle = |base: &str| format!("pos * exp(arange(R) * (-log({base}) / R))");
     let n_full = full.len() as u64;
     let mut s = String::from("\n");
@@ -496,14 +504,25 @@ fn forward(c: &Config, full: &[u64]) -> String {
     } else {
         "m.lm_head.T;"
     };
+    let qk_norm = qk_norm_lines(lora);
+    let (v, o) = (linear(lora, "v", "h"), linear(lora, "o", "a"));
+    let (gate, up) = (linear(lora, "gate", "h"), linear(lora, "up", "h"));
+    let adapts = |t: &str| lora.is_some_and(|l| l.adapts(t));
+    let mlp = match ["gate", "up", "down"].iter().any(|t| adapts(t)) {
+        true => format!(
+            "    let g = gelu({gate})\n          * ({up});\n    let y = {};",
+            linear(lora, "down", "g")
+        ),
+        false => format!("    let y = (gelu({gate}) * ({up})) @ m.down_w[l].T;"),
+    };
     s += &format!(
         "  var x = m.wte[idx] * sqrt(C);                                  // scaled as transformers scales it
   for l in 0..L {{
 {ct}{st}    let h = rmsnorm(x, m.attn_norm[l]);
-{QK_NORM}    let a = attention(q, k, h @ m.v_w[l].T, ct, st);
-    x = x + rmsnorm(a @ m.o_w[l].T, m.attn_out_norm[l]);
+{qk_norm}    let a = attention(q, k, {v}, ct, st);
+    x = x + rmsnorm({o}, m.attn_out_norm[l]);
     let h = rmsnorm(x, m.mlp_norm[l]);
-    let y = (gelu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+{mlp}
     x = x + rmsnorm(y, m.mlp_out_norm[l]);
   }}
   return rmsnorm(x, m.norm_w) @ {head}
@@ -524,6 +543,7 @@ mod tests {
             context: 128,
             file: "model.frugl".into(),
             sharded: false,
+            lora: None,
         }
     }
 
@@ -587,6 +607,39 @@ mod tests {
         let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
         assert_eq!(n, 268_098_176);
         assert!(m.train.is_some() && m.step.is_some());
+    }
+
+    /// LoRA on all seven linear layers of gemma-3-270m: an update of each
+    /// in every layer that `frugl export --merge-lora` finds, and every
+    /// param of the program without LoRA frozen, untied or not.
+    #[test]
+    fn lora_adapts_every_linear_layer() {
+        for config in [
+            GEMMA3_270M.to_string(),
+            edited(r#""tie_word_embeddings": false"#),
+        ] {
+            let base = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
+            let o = NewOptions {
+                lora: Some(Lora {
+                    rank: 16,
+                    alpha: 32.0,
+                    targets: Lora::targets("all").unwrap(),
+                }),
+                ..opts()
+            };
+            let m = compile(&hf_program(config.as_bytes(), &o).unwrap());
+            // q (640 to 1024), k and v (640 to 256), o (1024 to 640) and
+            // gate, up and down (640 to 2048) in 18 layers.
+            let added = 18 * 16 * (2 * 1664 + 2 * 896 + 3 * 2688);
+            let count = |m: &frugl_front::Module| -> usize {
+                m.graph.params.iter().map(|p| p.ty.elems()).sum()
+            };
+            assert_eq!(count(&m), count(&base) + added);
+            let names: Vec<&str> = base.graph.params.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(m.train.as_ref().unwrap().frozen, names);
+            let updates = crate::lora::updates(&m.graph).unwrap();
+            assert_eq!(updates.len(), 7 * 18);
+        }
     }
 
     #[test]

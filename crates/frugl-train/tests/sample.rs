@@ -145,6 +145,7 @@ fn gemma3() -> Trainer {
         context: 8,
         file: "gemma3.frugl".into(),
         sharded: false,
+        lora: None,
     };
     let src = hf_program(config.as_bytes(), &o).unwrap();
     trainer(
