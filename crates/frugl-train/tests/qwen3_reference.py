@@ -12,8 +12,8 @@ tokens as i32[B, T] and the logits as f32[B, T, V]. Then the number of
 prompts (u32) and for each prompt its length in bytes (u32), its UTF-8
 bytes, the number of tokens that greedy decoding adds (u32), those tokens
 as u32, the length of their text in bytes (u32) and the text. Like frugl,
-decoding continues the tokens of tok(prompt) and stops before
-<|endoftext|>.
+decoding continues the tokens of tok(prompt) and stops before a token of
+the model's generation_config.json `eos_token_id`, as generate() does.
 
 OUT_DIR/encodings.bin holds strings, their normalized text and their
 tokens: for each string its length in bytes (u32), its UTF-8 bytes, the
@@ -33,6 +33,8 @@ PROMPTS = [
     "def fibonacci(n):",
     "Once upon a time, there was a little dragon who",
     "中国的首都是",
+    "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n"
+    "<|im_start|>assistant\n<think>\n\n</think>\n\n",
 ]
 NEW = 40
 
@@ -48,9 +50,10 @@ def reference(model, tok, text, out, B, T):
         f.write(idx.to(torch.int32).numpy().tobytes())
         f.write(logits.numpy().tobytes())
         f.write(struct.pack("<I", len(PROMPTS)))
-        eot = tok.convert_tokens_to_ids("<|endoftext|>")
+        eos = model.generation_config.eos_token_id
+        stops = set(eos if isinstance(eos, list) else [eos])
         for p in PROMPTS:
-            new = greedy(model, tok(p)["input_ids"], eot)
+            new = greedy(model, tok(p)["input_ids"], stops)
             text = tok.decode(new).encode()
             f.write(struct.pack("<I", len(p.encode())) + p.encode())
             f.write(struct.pack(f"<I{len(new)}I", len(new), *new))
@@ -59,15 +62,15 @@ def reference(model, tok, text, out, B, T):
     print(f"largest logit {logits.abs().max().item():.2f}")
 
 
-def greedy(model, ids, eot):
+def greedy(model, ids, stops):
     """Up to NEW tokens that follow `ids`, each the most likely one,
-    without the end-of-text token `eot` and what would follow it."""
+    without a token of `stops` and what would follow it."""
     ids = list(ids)
     start = len(ids)
     with torch.no_grad():
         for _ in range(NEW):
             logits = model(torch.tensor([ids])).logits[0, -1]
-            if int(logits.argmax()) == eot:
+            if int(logits.argmax()) in stops:
                 break
             ids.append(int(logits.argmax()))
     return ids[start:]

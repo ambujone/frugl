@@ -1252,13 +1252,14 @@ tokens.
 params: 28 layers, 1024 channels, 16 query heads over 8 key/value heads,
 RoPE with base 1000000, no biases and an LM head tied to the embedding.
 There is no example program: `frugl new` writes one from the model's
-`config.json`. Download the config, the weights (1.5 GB) and the
-tokenizer, then continue a prompt:
+`config.json`. Download the config, the weights (1.5 GB), the tokenizer
+and the generation config, then continue a prompt:
 
 ```
 curl -L -o config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/config.json
 curl -L -o model.safetensors https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/model.safetensors
 curl -L -o tokenizer.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json
+curl -L -o generation_config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/generation_config.json
 ./target/release/frugl new config.json -o qwen3-0.6b.frugl --batch 1 --context 128
 ./target/release/frugl sample qwen3-0.6b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
 ```
@@ -1284,8 +1285,9 @@ reads, so the tied model loads as it does in transformers.
 The tokenizer is Qwen2's with 4 more added tokens, `<think>`,
 `</think>`, `<tool_response>` and `</tool_response>`, 151,669 in all.
 Qwen3-0.6B is the chat model, and its `generation_config.json` ends a
-reply at `<|im_end|>`. frugl stops only at `<|endoftext|>`, so text after
-`<|im_end|>` goes on where transformers' `generate` would stop.
+reply at `<|im_end|>` too. When that file sits next to `tokenizer.json`,
+frugl stops at every token its `eos_token_id` names, as transformers'
+`generate` does. Without the file, frugl stops only at `<|endoftext|>`.
 
 ### Checked against transformers
 
@@ -1295,7 +1297,9 @@ float32. On a batch of 4x128 tokens of tiny Shakespeare the logits differ
 by at most 1.6e-4, with logits up to 27.0. At temperature 0, frugl wrote
 the same 40 tokens as transformers after 4 prompts: "The capital of
 France is", "def fibonacci(n):", "Once upon a time, there was a little
-dragon who" and a Chinese prompt.
+dragon who" and a Chinese prompt. After a question in the model's chat
+format, it wrote the same 9 tokens and stopped before `<|im_end|>`, as
+`generate` does.
 
 The gradients were checked as for
 [other models](#other-llama-family-models), with
@@ -1306,9 +1310,10 @@ transformers' logits summed in float64 and the gradients within 1.7e-3
 The tokenizer was checked on 1,311,568 strings, made as for Qwen2.5 with
 the added tokens. frugl gave the tokens of tokenizers for all of them.
 
-To rerun the check, put the model's `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
-reference script peaked at 4.8 GB:
+To rerun the check, put the model's `config.json`,
+`generation_config.json`, `model.safetensors`, `tokenizer.json` and
+`tokenizer_config.json` in a directory DIR. The reference script peaked at
+4.8 GB:
 
 ```
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt

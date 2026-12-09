@@ -4,10 +4,10 @@
 //! greedy decoding.
 //!
 //! It is ignored by default. It needs a directory DIR with `config.json`,
-//! `model.safetensors` and `tokenizer.json` of Qwen/Qwen3-0.6B and the
-//! `reference.bin` and `encodings.bin` that `qwen3_reference.py` writes,
-//! about 7 GB of memory and a C compiler. docs/guide.md gives the commands
-//! and the numbers of one run.
+//! `generation_config.json`, `model.safetensors` and `tokenizer.json` of
+//! Qwen/Qwen3-0.6B and the `reference.bin` and `encodings.bin` that
+//! `qwen3_reference.py` writes, about 7 GB of memory and a C compiler.
+//! docs/guide.md gives the commands and the numbers of one run.
 //!
 //! ```text
 //! FRUGL_QWEN3_DIR=DIR cargo test --release -p frugl-train --test qwen3 -- --ignored --nocapture --test-threads 1
@@ -164,7 +164,8 @@ fn qwen3_matches_transformers() {
         let want = r.u32s(n);
         let text = r.str();
         // Ask for the 40 tokens that qwen3_reference.py asks for. frugl
-        // stops at the end-of-text token as the reference does.
+        // stops at the end tokens of generation_config.json as the
+        // reference does.
         let s = Sampling {
             prompt: prompt.to_string(),
             tokens: 40,
