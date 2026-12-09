@@ -21,15 +21,18 @@
 //! state.
 
 use crate::checkpoint::{SavedData, Source, Start, write_parts};
+use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
-use crate::sample::{Weights, plan_models};
-use crate::{Batch, Engine, Feed, Kv, LOGITS, Logits, Run, RunOptions, Sampling, Saved, Trainer};
+use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models};
+use crate::{
+    Batch, Engine, Feed, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Saved, Trainer,
+};
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
 use frugl_ir::{DType, Persistent, QBLOCK, dropout};
-use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
+use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::convert::Infallible;
@@ -189,7 +192,7 @@ pub struct Compiled {
 /// model if there are none. [`Trainer::build_sampler`] builds them and
 /// [`Trainer::sample_from`] runs them.
 pub struct Sampler {
-    /// `[prefill, next]`, or `[forward]`.
+    /// `[prefill, next]`, `[prefill, next, greedy]` or `[forward]`.
     models: Vec<KernelProgram>,
     /// Bytes of the arena: a header, the params, the KV cache and the
     /// larger transient memory of the models, as [`crate::plan_sampling`]
@@ -199,6 +202,13 @@ pub struct Sampler {
     pub cached: bool,
     /// Where the kernels run.
     pub device: Device,
+    /// Whether sampling at temperature 0 with the KV cache queues the step
+    /// of the next token before the GPU is done with the current one, so
+    /// that the GPU does not wait for the host between tokens. The token
+    /// is then picked on the GPU, and the text is the same.
+    /// [`Trainer::build_sampler`] sets it for a Metal sampler whose
+    /// next-token model runs wholly on the GPU. A caller may clear it.
+    pub overlap: bool,
     lib: Library,
 }
 
@@ -206,6 +216,7 @@ const STEP: &str = "frugl_train_step";
 const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
+const GREEDY: &str = "frugl_train_greedy";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK];
@@ -255,7 +266,7 @@ impl Trainer {
         let (fwd, _, mut fwd_plan) = program(&self.fwd)?;
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
         let mut kv = match &self.kv {
-            Ok(Kv { prefill, step }) => Some([program(prefill)?, program(step)?]),
+            Ok(Kv { prefill, step, .. }) => Some([program(prefill)?, program(step)?]),
             Err(_) => None,
         };
         if let Some([(pre, _, pre_plan), (next, _, next_plan)]) = &mut kv {
@@ -293,8 +304,10 @@ impl Trainer {
     /// Compiles the models that sample, for `device`, to run on their own
     /// with [`Trainer::sample_from`], or loads them from the cache. They are
     /// the programs that [`crate::plan_sampling`] plans, with the same
-    /// memory plans, so their arena has no room for optimizer state. They
-    /// store the params as `weights`. Calls `compiling` just before it
+    /// memory plans, so their arena has no room for optimizer state. A
+    /// Metal sampler also gets the greedy model of [`Kv`], if its steps
+    /// can be queued ahead (see [`Sampler::overlap`]). They store the
+    /// params as `weights`. Calls `compiling` just before it
     /// compiles models that are not in the cache.
     pub fn build_sampler(
         &self,
@@ -305,18 +318,35 @@ impl Trainer {
     ) -> Result<Sampler, String> {
         check_device(device)?;
         let plan = plan_models(&self.fwd, &self.kv, device.target(), weights)?;
-        let (models, layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
+        let (mut models, mut layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
             .map(|(_, p, plan)| (p, plan.layout))
             .unzip();
         self.check_params(&models[0])?;
         if let ([pre, next], [a, b]) = (&models[..], &layouts[..]) {
             same_cache(pre, a, next, b)?;
+            // The greedy model, where its steps may be queued ahead. It
+            // must find the params and the cache where the others keep
+            // them. Its other states follow them.
+            let greedy = match device {
+                Device::Metal => plan_greedy(&self.fwd, &self.kv, device.target(), weights),
+                _ => None,
+            };
+            if let Some((g, plan)) = greedy
+                && places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
+                    == places(&pre.persistent, a)
+            {
+                models.push(g);
+                layouts.push(plan.layout);
+            }
         }
         let names = sampler_names(&models);
         let programs = (names.iter().zip(&models).zip(&layouts)).map(|((n, p), l)| (n.0, p, l));
         let (lib, cached, _) = load(opts, device, programs, compiling)?;
+        // A greedy model with a kernel that runs in C cannot queue steps.
+        let overlap = models.len() == 3 && unsafe { lib.sym::<QueueFn>(GREEDY, "queue").is_ok() };
+        models.truncate(if overlap { 3 } else { 2.min(models.len()) });
         let mut arena_bytes = 0;
-        for (name, _) in names {
+        for (name, _) in sampler_names(&models) {
             let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
             arena_bytes = arena_bytes.max(bytes);
         }
@@ -325,6 +355,7 @@ impl Trainer {
             arena_bytes,
             cached,
             device,
+            overlap,
             lib,
         })
     }
@@ -375,6 +406,22 @@ impl Trainer {
         seed: u64,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
+        let arena = self.sampler_arena(sampler, params, seed)?;
+        let models = match sampler.overlap {
+            true => &sampler.models[..],
+            false => &sampler.models[..sampler.models.len().min(2)],
+        };
+        with_models(&sampler.lib, sampler.device, models, self, &arena, f)
+    }
+
+    /// A new arena for the models of `sampler` that holds `params`, and
+    /// for those that `params` does not hold, their init drawn with `seed`.
+    fn sampler_arena(
+        &self,
+        sampler: &Sampler,
+        params: Vec<Saved>,
+        seed: u64,
+    ) -> Result<Rc<Arena>, String> {
         let arena = Rc::new(Arena::new(sampler.arena_bytes)?);
         let (name, inputs) = sampler_names(&sampler.models)[0];
         let p = &sampler.models[0];
@@ -388,14 +435,7 @@ impl Trainer {
         }
         self.finish_start(&start)?;
         drop(m);
-        with_models(
-            &sampler.lib,
-            sampler.device,
-            &sampler.models,
-            self,
-            &arena,
-            f,
-        )
+        Ok(arena)
     }
 
     /// Trains with the compiled C step like [`Trainer::run`] does in the
@@ -534,10 +574,11 @@ impl Compiled {
     }
 }
 
-/// Calls `f` with the logits that `models` of `lib` give, the prefill and
-/// next-token models of [`Kv`] or the forward model alone, named as
-/// [`sampler_names`] names them, and whether they keep a KV cache. They
-/// run in `arena`, which holds the params.
+/// Calls `f` with `models` of `lib` as a model that predicts tokens: the
+/// prefill and next-token models of [`Kv`], with or without its greedy
+/// model, or the forward model alone, named as [`sampler_names`] names
+/// them, and whether they keep a KV cache. They run in `arena`, which holds
+/// the params.
 fn with_models<R>(
     lib: &Library,
     device: Device,
@@ -546,46 +587,277 @@ fn with_models<R>(
     arena: &Rc<Arena>,
     f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
 ) -> Result<R, String> {
-    let names = sampler_names(models);
-    let model = |k: usize| {
-        let (name, inputs) = names[k];
-        Model::new(lib, device, name, &models[k], arena, None, inputs)
-    };
     if models.len() == 1 {
-        let mut m = model(0)?;
+        let (name, inputs) = sampler_names(models)[0];
+        let mut m = Model::new(lib, device, name, &models[0], arena, None, inputs)?;
         return m.forward_logits(t, f);
     }
-    let (mut a, mut b) = (model(0)?, model(1)?);
-    // The cache starts as zeros, as in a new arena. The first token may
-    // go to the step model, whose attention multiplies the values of
-    // the positions after it by zero.
-    let pre = &models[0];
-    for (i, &k) in pre.persistent.iter().enumerate() {
-        if pre.buffer(k).kind != BufKind::Param {
-            a.persistent(i).fill(0);
+    f(&mut Decoder::new(lib, device, models, t, arena)?, true)
+}
+
+/// The models of [`Kv`] in one arena, which holds the params and the KV
+/// cache that they share.
+struct Decoder<'a> {
+    prefill: Model<'a>,
+    next: Model<'a>,
+    /// The model that feeds itself, if `models` had it.
+    greedy: Option<Greedy<'a>>,
+    /// Where the prefill and next-token models give their logits.
+    outs: [usize; 2],
+    /// The tokens of a prefill.
+    idx: Vec<i32>,
+}
+
+impl<'a> Decoder<'a> {
+    fn new(
+        lib: &'a Library,
+        device: Device,
+        models: &[KernelProgram],
+        t: &Trainer,
+        arena: &Rc<Arena>,
+    ) -> Result<Decoder<'a>, String> {
+        let names = sampler_names(models);
+        let model = |k: usize| {
+            let (name, inputs) = names[k];
+            Model::new(lib, device, name, &models[k], arena, None, inputs)
+        };
+        let (mut prefill, next) = (model(0)?, model(1)?);
+        // The cache starts as zeros, as in a new arena. The first token may
+        // go to the step model, whose attention multiplies the values of
+        // the positions after it by zero.
+        let pre = &models[0];
+        for (i, &k) in pre.persistent.iter().enumerate() {
+            if pre.buffer(k).kind != BufKind::Param {
+                prefill.persistent(i).fill(0);
+            }
         }
+        let greedy = match models.get(2) {
+            Some(p) => Some(Greedy::new(lib, model(2)?, p)?),
+            None => None,
+        };
+        Ok(Decoder {
+            outs: [prefill.logits()?, next.logits()?],
+            prefill,
+            next,
+            greedy,
+            idx: vec![0; t.shape[1]],
+        })
     }
-    let outs = [a.logits()?, b.logits()?];
-    let mut idx = vec![0; t.shape[1]];
-    let mut logits = |feed: Feed| {
-        let m = match feed {
+}
+
+impl Predict for Decoder<'_> {
+    fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+        let (m, out) = match feed {
             Feed::Window(ctx) => {
-                idx.fill(0);
-                for (d, &k) in idx.iter_mut().zip(ctx) {
+                self.idx.fill(0);
+                for (d, &k) in self.idx.iter_mut().zip(ctx) {
                     *d = k as i32;
                 }
-                a.run_tokens(&idx, &[ctx.len() as i32 - 1])?;
-                0
+                (self.prefill).run_tokens(&self.idx, &[ctx.len() as i32 - 1])?;
+                (&self.prefill, self.outs[0])
             }
             Feed::Next(k, pos) => {
-                b.run_tokens(&[k as i32], &[pos as i32])?;
-                1
+                self.next.run_tokens(&[k as i32], &[pos as i32])?;
+                (&self.next, self.outs[1])
             }
         };
-        let out = [&a, &b][m].output_data(outs[m]);
-        Ok(out.iter().map(|&v| v as f64).collect())
-    };
-    f(&mut logits, true)
+        Ok(m.output_data(out).iter().map(|&v| v as f64).collect())
+    }
+
+    /// With a greedy model, keeps [`AHEAD`] steps queued on the GPU, so
+    /// that the step of a token starts as soon as the one before it ends,
+    /// and not after the host has read that token.
+    fn greedy(
+        &mut self,
+        token: u32,
+        pos: usize,
+        classes: usize,
+        steps: usize,
+        each: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(), String> {
+        // A position past the cache fails in the step that reaches it.
+        let fits = |g: &Greedy| pos + steps <= g.context;
+        if !self.greedy.as_ref().is_some_and(fits) {
+            return greedy_steps(self, token, pos, classes, steps, each);
+        }
+        let mut ahead = Ahead::start(self, token, pos, classes);
+        let mut queued = 0;
+        for done in 0..steps {
+            while queued < steps.min(done + AHEAD) {
+                ahead.queue()?;
+                queued += 1;
+            }
+            if !each(ahead.finish()?) {
+                // A step that fed this token may run. Its token is not
+                // used, but its failure is still one.
+                return ahead.drain();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many steps of the greedy model [`Decoder::greedy`] keeps queued.
+/// With two, the GPU has the next step when it ends one, and the host
+/// learns each token one step later.
+const AHEAD: usize = 2;
+
+/// The greedy model of [`Kv`] and the memory through which the host
+/// starts a run of its steps and reads their tokens.
+struct Greedy<'a> {
+    m: Model<'a>,
+    queue: QueueFn,
+    finish: QueueFn,
+    /// The states `idx`, `pos` and [`CLASSES`], of one i32 each.
+    idx: *mut i32,
+    pos: *mut i32,
+    classes: *mut i32,
+    /// The state [`PICKED`], of `context` i32s.
+    picked: *const i32,
+    context: usize,
+}
+
+impl<'a> Greedy<'a> {
+    /// The greedy model `m` of program `p` in `lib`.
+    fn new(lib: &Library, mut m: Model<'a>, p: &KernelProgram) -> Result<Greedy<'a>, String> {
+        let mut state = |name: &str, elems: Option<usize>| {
+            let i = (p.persistent.iter()).position(|&b| {
+                let b = p.buffer(b);
+                b.name == name && b.dtype == DType::I32 && elems.is_none_or(|n| b.elems == n)
+            });
+            let i = i.ok_or_else(|| format!("internal error: the greedy model has no `{name}`"))?;
+            let bytes = m.persistent(i);
+            Ok::<_, String>((bytes.as_mut_ptr().cast::<i32>(), bytes.len() / 4))
+        };
+        let (idx, pos) = (state("idx", Some(1))?.0, state("pos", Some(1))?.0);
+        let classes = state(CLASSES, Some(1))?.0;
+        let (picked, context) = state(PICKED, None)?;
+        unsafe {
+            Ok(Greedy {
+                queue: lib.sym(GREEDY, "queue")?,
+                finish: lib.sym(GREEDY, "finish")?,
+                m,
+                idx,
+                pos,
+                classes,
+                picked,
+                context,
+            })
+        }
+    }
+}
+
+/// A run of steps of the greedy model, some of them queued on the GPU or
+/// running there while the host goes on.
+///
+/// This type owns the rule that makes that safe: the host never writes
+/// memory that a queued or running step reads, and nothing else runs in
+/// the arena meanwhile. It holds because:
+///
+/// - Steps are queued only through [`Ahead::queue`], and an `Ahead` waits
+///   for all of its steps before it goes away: [`Ahead::drain`] on the
+///   ways out that report a failure, and `Drop` on every other one, such as
+///   an error or a panic in the caller. So when [`Ahead::start`] runs,
+///   no step is queued, and it is the only place where the host writes to
+///   the arena: the token, the position, the number of classes and the
+///   step status.
+/// - After that, each step reads the token and the position that the step
+///   before it wrote, on the GPU. The command queue runs the steps in the
+///   order they were queued, one after another.
+/// - The host only reads while steps are queued: the slot of
+///   [`PICKED`] of a step that is done, which later steps do not write
+///   since each writes the slot of its own position, and the step status,
+///   which a kernel only ever sets to a failure.
+/// - An `Ahead` borrows the whole [`Decoder`], so the prefill and
+///   next-token models, which share the arena and would write their inputs
+///   and the cache into it, cannot run while it lives. Dropping the greedy
+///   model calls its `release`, which also waits for queued steps before
+///   the GPU lets go of the arena.
+struct Ahead<'d, 'a> {
+    g: &'d mut Greedy<'a>,
+    /// The other models of the arena.
+    _idle: [&'d mut Model<'a>; 2],
+    /// The position that the oldest queued step feeds, or the next step
+    /// if none is queued.
+    pos: usize,
+    /// How many steps are queued or running.
+    queued: usize,
+}
+
+impl<'d, 'a> Ahead<'d, 'a> {
+    /// Sets the greedy model of `d`, which has one, to feed `token` at
+    /// `pos` in its next step and to pick from the first `classes` tokens.
+    fn start(d: &'d mut Decoder<'a>, token: u32, pos: usize, classes: usize) -> Ahead<'d, 'a> {
+        let Decoder {
+            prefill,
+            next,
+            greedy,
+            ..
+        } = d;
+        let g = greedy.as_mut().expect("a greedy model");
+        // No step is queued here (see the type), so the host may write.
+        unsafe {
+            *g.idx = token as i32;
+            *g.pos = pos as i32;
+            *g.classes = classes as i32;
+            // The step status is the first int of the arena. Each queued
+            // step leaves it alone unless it fails.
+            *g.m.arena.ptr.cast::<c_int>() = 0;
+        }
+        Ahead {
+            g,
+            _idle: [prefill, next],
+            pos,
+            queued: 0,
+        }
+    }
+
+    /// Queues the next step.
+    fn queue(&mut self) -> Result<(), String> {
+        failure(unsafe { (self.g.queue)(self.g.m.arena.ptr.cast()) })?;
+        self.queued += 1;
+        Ok(())
+    }
+
+    /// Waits for the oldest queued step and gives the token it picked.
+    /// The step status may already hold the failure of a later step that
+    /// runs. That fails this step too, one token early, so a failure is
+    /// never reported late or lost.
+    fn finish(&mut self) -> Result<u32, String> {
+        assert!(self.queued > 0, "no step is queued");
+        let m = self.g.m.arena.ptr.cast();
+        let gpu = unsafe { (self.g.finish)(m) };
+        self.queued -= 1;
+        self.pos += 1;
+        failure(gpu)?;
+        failure(unsafe { (self.g.m.error)(m) })?;
+        Ok(unsafe { self.g.picked.add(self.pos - 1).read() } as u32)
+    }
+
+    /// Waits for every queued step and gives the first failure.
+    fn drain(&mut self) -> Result<(), String> {
+        let mut all = Ok(());
+        while self.queued > 0 {
+            all = all.and(self.finish().map(|_| ()));
+        }
+        all
+    }
+}
+
+impl Drop for Ahead<'_, '_> {
+    fn drop(&mut self) {
+        let _ = self.drain();
+    }
+}
+
+/// The failure that step status `e` stands for.
+fn failure(e: c_int) -> Result<(), String> {
+    match e {
+        0 => Ok(()),
+        1 => Err("the C step failed: a token index is out of range".into()),
+        2 => Err("the C step failed on the GPU".into()),
+        e => Err(format!("the C step failed with error {e}")),
+    }
 }
 
 /// Checks that this machine can run the kernels of `device`.
@@ -605,18 +877,24 @@ fn same_cache(
     next: &KernelProgram,
     next_layout: &Layout,
 ) -> Result<(), String> {
-    let at = |p: &KernelProgram, l: &Layout| -> Vec<_> {
-        p.persistent.iter().map(|&b| l.of(b)).collect()
-    };
-    if at(pre, pre_layout) != at(next, next_layout) {
+    if places(&pre.persistent, pre_layout) != places(&next.persistent, next_layout) {
         return Err("internal error: the prefill and step models differ".into());
     }
     Ok(())
 }
 
+/// Where `layout` puts each of `buffers`.
+fn places<'b>(
+    buffers: impl IntoIterator<Item = &'b BufferId>,
+    layout: &Layout,
+) -> Vec<(Region, u64)> {
+    buffers.into_iter().map(|&b| layout.of(b)).collect()
+}
+
 /// The names and inputs of the models of a [`Sampler`].
 fn sampler_names(models: &[KernelProgram]) -> &'static [(&'static str, &'static [&'static str])] {
     match models.len() {
+        3 => &[(PREFILL, TOKENS), (NEXT, TOKENS), (GREEDY, &[])],
         2 => &[(PREFILL, TOKENS), (NEXT, TOKENS)],
         _ => &[(FWD, BATCH)],
     }
@@ -1025,6 +1303,7 @@ type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
 type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
+type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 /// One generated model in an arena, which other models may share.
 struct Model<'a> {
@@ -1329,12 +1608,7 @@ impl<'a> Model<'a> {
         unsafe {
             let m = self.arena.ptr.cast();
             let loss = (self.step_v)(m, inputs.as_ptr(), self.scalars.as_ptr());
-            match (self.error)(m) {
-                0 => Ok(loss as f64),
-                1 => Err("the C step failed: a token index is out of range".into()),
-                2 => Err("the C step failed on the GPU".into()),
-                e => Err(format!("the C step failed with error {e}")),
-            }
+            failure((self.error)(m)).map(|()| loss as f64)
         }
     }
 }
@@ -1575,6 +1849,144 @@ impl Drop for Library {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// The tiny example on Metal with its greedy model, and an arena with
+    /// drawn params, or `None` with a note if this machine has no `cc` or
+    /// no Metal device. `FRUGL_REQUIRE_TOOLS=1` makes that a failure on
+    /// macOS. Metal is only on macOS, so elsewhere no test requires it.
+    fn tiny_on_metal() -> Option<(Trainer, Sampler, Rc<Arena>)> {
+        let cc = Command::new("cc").arg("--version").output();
+        if !cc.is_ok_and(|o| o.status.success()) || check_metal().is_err() {
+            let required = cfg!(target_os = "macos")
+                && std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1");
+            assert!(!required, "FRUGL_REQUIRE_TOOLS=1 requires `cc` and Metal");
+            eprintln!("skipped, needs `cc` and a Metal device");
+            return None;
+        }
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let texts = [
+            include_str!("../../../examples/tiny/rhymes.txt"),
+            include_str!("../../../examples/tiny/rhymes_val.txt"),
+        ];
+        let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &texts).unwrap();
+        let sampler = t
+            .build_sampler(&COptions::default(), Device::Metal, Weights::Bf16, || {})
+            .unwrap();
+        assert!(sampler.overlap, "the tiny model queues no steps");
+        let arena = t.sampler_arena(&sampler, Vec::new(), 3).unwrap();
+        Some((t, sampler, arena))
+    }
+
+    /// The prompt of the tests below, the first token after it and the
+    /// four after that, as the next-token model gives them one step at a
+    /// time. It leaves the cache as the prefill of the prompt wrote it.
+    fn waited(d: &mut Decoder, classes: usize) -> ([u32; 3], u32, Vec<u32>) {
+        let prompt = [1, 2, 3];
+        let first = |d: &mut Decoder| {
+            let row = d.logits(Feed::Window(&prompt)).unwrap();
+            crate::sample::pick(&row[..classes], 0.0, &mut crate::Rng(0)) as u32
+        };
+        let token = first(d);
+        let mut want = Vec::new();
+        let mut each = |k| {
+            want.push(k);
+            true
+        };
+        greedy_steps(d, token, prompt.len(), classes, 4, &mut each).unwrap();
+        assert_eq!(first(d), token);
+        (prompt, token, want)
+    }
+
+    /// The tokens that the queued steps at `pos` and after it picked.
+    fn picked(d: &Decoder, pos: usize, n: usize) -> Vec<u32> {
+        let g = d.greedy.as_ref().unwrap();
+        (pos..pos + n)
+            .map(|p| unsafe { g.picked.add(p).read() } as u32)
+            .collect()
+    }
+
+    /// A step of the greedy model gives the logits of the next-token model
+    /// to the bit and picks the token that the host picks from them. Steps
+    /// that are still queued when their run is dropped have ended by then,
+    /// with their tokens written, and the next run goes on after them.
+    #[test]
+    fn queued_steps_end_before_their_run_is_dropped() {
+        let Some((t, sampler, arena)) = tiny_on_metal() else {
+            return;
+        };
+        let (lib, models) = (&sampler.lib, &sampler.models);
+        let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
+        let classes = 20;
+        let (prompt, token, want) = waited(&mut d, classes);
+        let pos = prompt.len();
+        let bits = |m: &Model, out: usize| -> Vec<u32> {
+            m.output_data(out).iter().map(|v| v.to_bits()).collect()
+        };
+
+        let mut run = Ahead::start(&mut d, token, pos, classes);
+        run.queue().unwrap();
+        assert_eq!(run.finish().unwrap(), want[0]);
+        drop(run);
+        let g = d.greedy.as_ref().unwrap();
+        let greedy = bits(&g.m, g.m.logits().unwrap());
+        d.logits(Feed::Next(token, pos)).unwrap();
+        assert_eq!(greedy, bits(&d.next, d.outs[1]));
+
+        let mut run = Ahead::start(&mut d, token, pos, classes);
+        run.queue().unwrap();
+        run.queue().unwrap();
+        drop(run);
+        assert_eq!(picked(&d, pos, 2), want[..2]);
+        let mut run = Ahead::start(&mut d, want[1], pos + 2, classes);
+        run.queue().unwrap();
+        run.queue().unwrap();
+        assert_eq!(run.finish().unwrap(), want[2]);
+        assert_eq!(run.finish().unwrap(), want[3]);
+    }
+
+    /// Releasing what the GPU holds of an arena waits for the steps that
+    /// are queued on it, so the arena can be freed after it.
+    #[test]
+    fn release_waits_for_queued_steps() {
+        let Some((t, sampler, arena)) = tiny_on_metal() else {
+            return;
+        };
+        let (lib, models) = (&sampler.lib, &sampler.models);
+        let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
+        let classes = 20;
+        let (prompt, token, want) = waited(&mut d, classes);
+        let mut run = Ahead::start(&mut d, token, prompt.len(), classes);
+        for _ in 0..4 {
+            run.queue().unwrap();
+        }
+        // The run never waits for its steps.
+        std::mem::forget(run);
+        let g = d.greedy.as_ref().unwrap();
+        unsafe { (g.m.release.unwrap())(arena.ptr.cast()) };
+        assert_eq!(picked(&d, prompt.len(), 4), want);
+    }
+
+    /// A token outside the model fails the step that reads it, and the
+    /// run reports it although the step before it had ended well.
+    #[test]
+    fn a_failed_queued_step_fails_the_run() {
+        let Some((t, sampler, arena)) = tiny_on_metal() else {
+            return;
+        };
+        let (lib, models) = (&sampler.lib, &sampler.models);
+        let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
+        let mut seen = Vec::new();
+        let mut each = |k| {
+            seen.push(k);
+            true
+        };
+        let e = d.greedy(1 << 20, 3, 20, 4, &mut each).unwrap_err();
+        assert!(e.contains("out of range"), "{e}");
+        assert!(seen.is_empty());
+        // The models still run after it.
+        let (_, _, want) = waited(&mut d, 20);
+        assert_eq!(want.len(), 4);
+    }
 
     #[test]
     fn prune_keeps_the_most_recently_used_steps() {

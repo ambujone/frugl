@@ -28,6 +28,10 @@
  * Calls with MPS GEMMs do not, since encoding them may commit. A failed
  * setup or command buffer sets the step status to FRUGL_ERR_GPU and prints
  * why.
+ *
+ * A step that is one such call and reads nothing from the host can also
+ * run ahead: <model>_queue commits it and returns, and <model>_finish
+ * waits for the oldest one queued (see frugl_mtl_begin).
  */
 #ifndef FRUGL_MTL_H
 #define FRUGL_MTL_H
@@ -108,6 +112,10 @@ typedef struct {
     /* Command buffers encoded for the next call on an arena and a range
      * of kernels, not yet committed, by frugl_mtl_key. Guarded by lock. */
     NSMutableDictionary *next;
+    /* The command buffers that frugl_mtl_begin committed on each arena and
+     * frugl_mtl_end has not waited for, oldest first, by address. Guarded
+     * by lock. */
+    NSMutableDictionary *flying;
 } frugl_mtl;
 
 static int frugl_mtl_fail(const char *what, NSError *err)
@@ -195,9 +203,17 @@ static id<MTLBuffer> frugl_mtl_buffer(frugl_mtl *m, uint8_t *A, size_t bytes)
 
 /* Frees the MTLBuffer of the arena A, if a call made one. The caller must
  * call it before it frees or reuses an arena that ran a step, since the
- * buffer holds the arena's pages. */
+ * buffer holds the arena's pages. It first waits for the steps that
+ * frugl_mtl_begin committed on A, which read and write those pages. */
 static void frugl_mtl_release(frugl_mtl *m, uint8_t *A)
 {
+    NSArray *flying;
+    os_unfair_lock_lock(&m->lock);
+    flying = m->flying[@((uintptr_t)A)];
+    [m->flying removeObjectForKey:@((uintptr_t)A)];
+    os_unfair_lock_unlock(&m->lock);
+    for (id<MTLCommandBuffer> cb in flying)
+        [cb waitUntilCompleted];
     os_unfair_lock_lock(&m->lock);
     [m->bufs removeObjectForKey:@((uintptr_t)A)];
     for (NSArray *key in m->next.allKeys)
@@ -347,6 +363,87 @@ static void frugl_mtl_run(frugl_mtl *m, const frugl_mtl_program *p, uint8_t *A, 
                 *(int *)A = frugl_mtl_fail("a Metal command buffer failed", cb.error);
                 break;
             }
+    }
+}
+
+/* Commits kernels 0 to end - 1 of `p`, a whole step, on the arena A and
+ * returns without waiting for them, so that the caller can queue the next
+ * step while the GPU runs this one. The command queue runs command buffers
+ * in the order of their commits, so a step sees what the steps before it
+ * wrote to the arena. Until frugl_mtl_end has waited for every step, the
+ * caller must not write to the arena and must not run it any other way.
+ * Like frugl_mtl_run it uses the command buffer encoded before, if there is
+ * one, and encodes the next. Returns FRUGL_OK, or FRUGL_ERR_GPU if nothing
+ * was committed. It leaves the step status to the kernels. Only a model
+ * with <model>_queue uses it and frugl_mtl_end, so they are inline. */
+static inline int frugl_mtl_begin(frugl_mtl *m, const frugl_mtl_program *p, uint8_t *A,
+                                  size_t bytes, int end)
+{
+    @autoreleasepool {
+        NSNumber *arena = @((uintptr_t)A);
+        NSArray *key = frugl_mtl_key(A, 0, end);
+        id<MTLBuffer> buf;
+        id<MTLCommandBuffer> cb, next;
+        size_t base;
+        int again;
+        dispatch_once(&m->once, ^{
+          m->status = frugl_mtl_init(m, p);
+        });
+        if (m->status != FRUGL_OK)
+            return m->status;
+        buf = frugl_mtl_buffer(m, A, bytes);
+        if (!buf)
+            return frugl_mtl_fail("cannot share the arena with the GPU", nil);
+        base = (uintptr_t)A - (uintptr_t)buf.contents;
+        os_unfair_lock_lock(&m->lock);
+        cb = m->next[key];
+        [m->next removeObjectForKey:key];
+        os_unfair_lock_unlock(&m->lock);
+        if (!cb)
+            cb = frugl_mtl_encode(m, p, [m->queue commandBuffer], buf, base, 0, end, nil);
+        [cb commit];
+        os_unfair_lock_lock(&m->lock);
+        if (!m->flying)
+            m->flying = [NSMutableDictionary new];
+        if (!m->flying[arena])
+            m->flying[arena] = [NSMutableArray array];
+        [m->flying[arena] addObject:cb];
+        again = m->next.count < FRUGL_MTL_NEXT;
+        os_unfair_lock_unlock(&m->lock);
+        if (again) {
+            next = frugl_mtl_encode(m, p, [m->queue commandBuffer], buf, base, 0, end, nil);
+            os_unfair_lock_lock(&m->lock);
+            if (!m->next)
+                m->next = [NSMutableDictionary new];
+            m->next[key] = next;
+            os_unfair_lock_unlock(&m->lock);
+        }
+        return FRUGL_OK;
+    }
+}
+
+/* Waits for the oldest step that frugl_mtl_begin committed on the arena A
+ * and frugl_mtl_end has not waited for. Returns FRUGL_OK if it ran, or if
+ * there is none, and FRUGL_ERR_GPU if its command buffer failed. The step
+ * status says whether its kernels failed, or those of a later step that
+ * already runs. */
+static inline int frugl_mtl_end(frugl_mtl *m, uint8_t *A)
+{
+    @autoreleasepool {
+        NSMutableArray *flying;
+        id<MTLCommandBuffer> cb;
+        os_unfair_lock_lock(&m->lock);
+        flying = m->flying[@((uintptr_t)A)];
+        cb = flying.firstObject;
+        if (cb)
+            [flying removeObjectAtIndex:0];
+        os_unfair_lock_unlock(&m->lock);
+        if (!cb)
+            return FRUGL_OK;
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted)
+            return frugl_mtl_fail("a Metal command buffer failed", cb.error);
+        return FRUGL_OK;
     }
 }
 

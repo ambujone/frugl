@@ -719,11 +719,11 @@ impl<'t> Dialog<'t> {
             true => {
                 let mut row = Vec::new();
                 for (pos, &k) in self.tokens.iter().enumerate().skip(self.fed) {
-                    row = logits(crate::Feed::Next(k, pos))?;
+                    row = logits.logits(crate::Feed::Next(k, pos))?;
                 }
                 row
             }
-            false => logits(crate::Feed::Window(&self.tokens))?,
+            false => logits.logits(crate::Feed::Window(&self.tokens))?,
         };
         self.fed = self.tokens.len();
         let start = self.tokens.len();
@@ -746,9 +746,31 @@ impl<'t> Dialog<'t> {
             if i + 1 == self.max {
                 break;
             }
+            if cache && self.temperature == 0.0 {
+                // The rest of the reply, each token fed alone. The token
+                // that ends it is not fed, like the last one of a reply
+                // that takes all its tokens.
+                let steps = (self.max - 1 - i).min(self.context - self.tokens.len());
+                let (tokens, fed) = (&mut self.tokens, &mut self.fed);
+                let (stops, tk) = (&self.stops, self.tk);
+                logits.greedy(next, tokens.len() - 1, self.classes, steps, &mut |k| {
+                    *fed = tokens.len();
+                    if stops.contains(&k) {
+                        end = End::Stop;
+                        return false;
+                    }
+                    tokens.push(k);
+                    out(&text.push(&tk.tokens[k as usize]));
+                    true
+                })?;
+                if end != End::Stop && self.tokens.len() == self.context {
+                    end = End::Context;
+                }
+                break;
+            }
             row = match cache {
-                true => logits(crate::Feed::Next(next, self.tokens.len() - 1))?,
-                false => logits(crate::Feed::Window(&self.tokens))?,
+                true => logits.logits(crate::Feed::Next(next, self.tokens.len() - 1))?,
+                false => logits.logits(crate::Feed::Window(&self.tokens))?,
             };
             self.fed = self.tokens.len();
         }

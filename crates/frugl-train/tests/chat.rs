@@ -6,11 +6,11 @@
 mod tools;
 
 use frugl_train::{
-    COptions, End, Feed, Message, NewOptions, Role, RunOptions, Source, Template, Tokenizer,
-    Trainer, hf_program,
+    COptions, Device, End, Feed, Message, NewOptions, Role, RunOptions, Source, Template,
+    Tokenizer, Trainer, Weights, hf_program,
 };
 use std::path::PathBuf;
-use tools::have_cc;
+use tools::{have_cc, have_metal};
 
 /// A fresh directory for one test.
 fn temp_dir(name: &str) -> PathBuf {
@@ -223,7 +223,7 @@ fn a_dialog_keeps_the_cache_between_turns() {
                             read.push(k);
                         }
                     }
-                    logits(f)
+                    logits.logits(f)
                 };
                 let mut streamed = String::new();
                 let r = d.say(s, &mut feed, cache, &mut |x| streamed += x).unwrap();
@@ -282,4 +282,46 @@ fn a_dialog_keeps_the_cache_between_turns() {
     }
     // Four exchanges of up to 6 tokens each do not fit in 64.
     assert!(cached.iter().any(|r| r.3 > 0), "{cached:?}");
+}
+
+/// On Metal a dialog at temperature 0 queues the step of the next token
+/// while the GPU runs the current one. It keeps its KV cache from turn to
+/// turn and replies as when every step waits, also after a reply that took
+/// all its tokens, whose last token the next turn feeds, and when the
+/// conversation no longer fits and is read again.
+#[test]
+fn a_dialog_runs_steps_ahead_on_metal() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let t = trainer("ahead", 64);
+    let template = Template::ChatMl { system: None };
+    let mut sampler = t
+        .build_sampler(&COptions::default(), Device::Metal, Weights::Bf16, || {})
+        .unwrap();
+    assert!(sampler.overlap);
+    let mut talk = |overlap: bool, max: usize| {
+        sampler.overlap = overlap;
+        t.with_sampler(&sampler, Vec::new(), 5, |logits, cache| {
+            assert!(cache);
+            let mut d = t.dialog(&template, None, 0.0, 0, max).unwrap();
+            let mut replies = Vec::new();
+            for s in ["hi", "who are you?", "the end", "more", "and more"] {
+                let mut streamed = String::new();
+                let r = d.say(s, logits, cache, &mut |x| streamed += x).unwrap();
+                assert_eq!(streamed, r.text);
+                replies.push((r.tokens, r.end, r.dropped));
+            }
+            Ok(replies)
+        })
+        .unwrap()
+    };
+    for max in [1, 2, 6, 40] {
+        let (ahead, waited) = (talk(true, max), talk(false, max));
+        assert_eq!(ahead, waited, "replies of at most {max} tokens");
+        assert!(ahead.iter().any(|r| r.1 == End::Length && r.0.len() == max));
+        assert!(ahead.iter().any(|r| r.2 > 0));
+        assert!(max < 6 || ahead.iter().any(|r| r.1 == End::Context));
+    }
 }

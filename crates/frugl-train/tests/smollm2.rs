@@ -20,9 +20,20 @@
 //! ```text
 //! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
 //! ```
+//!
+//! `metal_steps_run_ahead_with_the_same_text` needs only `config.json`,
+//! `model.safetensors` and `tokenizer.json` in DIR, and a Metal device.
+//! It generates 128 tokens at temperature 0 with bf16, q8 and q4 weights,
+//! with the steps queued ahead on the GPU and with every step waited for,
+//! and checks that the text is the same:
+//!
+//! ```text
+//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 ahead -- --ignored --nocapture
+//! ```
 
 use frugl_train::{
-    Batch, COptions, NewOptions, RunOptions, Tokenizer, Trainer, default_cache, hf_program,
+    Batch, COptions, Device, NewOptions, RunOptions, Sampling, Tokenizer, Trainer, Weights,
+    default_cache, hf_program,
 };
 use std::path::PathBuf;
 
@@ -133,6 +144,63 @@ fn generated_program_matches_transformers() {
         sharded: false,
     };
     matches_transformers("model.frugl", &hf_program(&config, &o).unwrap());
+}
+
+#[test]
+#[ignore = "needs SmolLM2-135M's files and a Metal device, see the module docs"]
+fn metal_steps_run_ahead_with_the_same_text() {
+    let dir = dir();
+    let config = std::fs::read(dir.join("config.json")).unwrap();
+    let o = NewOptions {
+        batch: 1,
+        context: 256,
+        file: "model.frugl".into(),
+        sharded: false,
+    };
+    let src = hf_program(&config, &o).unwrap();
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "model.frugl", &src)));
+    // The data sources only have to exist.
+    let data = std::env::temp_dir().join(format!("frugl-ahead-{}", std::process::id()));
+    std::fs::create_dir_all(&data).unwrap();
+    let mut tokens: Vec<u8> = [20240520, 1, 257]
+        .into_iter()
+        .chain([0; 253])
+        .flat_map(i32::to_le_bytes)
+        .collect();
+    tokens.extend([0; 2 * 257]);
+    for name in ["train.bin", "val.bin"] {
+        std::fs::write(data.join(name), &tokens).unwrap();
+    }
+    let mut tr = Trainer::new(&m, &data, None).unwrap();
+    std::fs::remove_dir_all(&data).unwrap();
+    let tk = std::fs::read(dir.join("tokenizer.json")).unwrap();
+    tr.set_tokenizer(Tokenizer::parse_json(&tk).unwrap())
+        .unwrap();
+    let opts = COptions {
+        cache: default_cache(),
+        ..COptions::default()
+    };
+    let s = Sampling {
+        prompt: "Once upon a time, there was a little dragon who".into(),
+        tokens: 128,
+        temperature: 0.0,
+        seed: 0,
+    };
+    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+        let mut sampler = tr
+            .build_sampler(&opts, Device::Metal, weights, || {})
+            .unwrap();
+        assert!(sampler.overlap, "{weights:?}: no steps are queued");
+        let mut text = |overlap: bool| {
+            sampler.overlap = overlap;
+            let params = tr.load_from(&dir.join("model.safetensors")).unwrap();
+            tr.sample_from(&sampler, params, &s).unwrap()
+        };
+        let (ahead, waited) = (text(true), text(false));
+        assert_eq!(ahead, waited, "{weights:?}");
+        println!("{weights:?}: {} bytes, the same text", ahead.len());
+    }
 }
 
 /// Checks `program` against the `reference.bin` of transformers.

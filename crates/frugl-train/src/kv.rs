@@ -13,9 +13,14 @@
 //!   before it come from states, the KV cache, and it writes those of `pos`
 //!   into them.
 //!
+//! - `greedy` is `step` feeding itself: it reads its token and position
+//!   from states instead of inputs, takes the first most likely token and
+//!   writes it and the next position back, so a run of steps needs nothing
+//!   from the host in between (see [`greedy`]).
+//!
 //! `prefill` writes the whole cache, so `step` can continue from the next
-//! position. Both graphs have the forward graph's params and the same
-//! states, in the same order. Each value is computed by the same ops on the
+//! position. The graphs have the forward graph's params and the same
+//! cache states, in the same order. Each value is computed by the same ops on the
 //! same operands as in the forward graph, so with a GEMM whose sums do not
 //! depend on the matrix sizes, such as the portable one, the logits are the
 //! same bits.
@@ -28,7 +33,9 @@
 //! [`Kv`] and sampling runs the whole forward graph instead.
 
 use crate::LOGITS;
-use frugl_ir::{BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, TensorType};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
+};
 use std::collections::HashMap;
 
 /// The prefill and step graphs of a forward graph.
@@ -36,7 +43,17 @@ use std::collections::HashMap;
 pub struct Kv {
     pub prefill: Graph,
     pub step: Graph,
+    /// The step graph that feeds itself, if it can be made (see
+    /// [`greedy`]).
+    pub greedy: Option<Graph>,
 }
+
+/// The state of the greedy graph that holds how many of the first tokens
+/// it picks from.
+pub const CLASSES: &str = "kv_classes";
+/// The state of the greedy graph that holds the token it picked at each
+/// position.
+pub const PICKED: &str = "kv_picked";
 
 impl Kv {
     /// Derives the graphs from `fwd`, whose node `logits` holds the
@@ -45,11 +62,126 @@ impl Kv {
         let axes = axes(fwd, logits)?;
         let step = build(fwd, &axes, logits, Mode::Step, &[])?;
         let prefill = build(fwd, &axes, logits, Mode::Prefill, &step.1)?;
+        let t = prefill.0.inputs[0].ty.shape[1];
         Ok(Kv {
             prefill: prefill.0,
+            greedy: greedy(&step.0, t).ok(),
             step: step.0,
         })
     }
+}
+
+/// The step graph `step` of a model with a context of `t` tokens, made to
+/// feed itself. Its inputs `idx` and `pos` are states of the same names
+/// and types, after the cache states. Each step also
+///
+/// - picks a token: the first of the largest logits among the first
+///   [`CLASSES`] tokens, an `i32[1]` state, or token 0 if none of them
+///   equals the maximum, as when all are NaN. That is the token that
+///   sampling at temperature 0 takes from the same logits.
+/// - writes the token into `idx` and `pos + 1` into `pos`, so the next
+///   step reads the token at the next position,
+/// - writes the token into slot `pos` of the state [`PICKED`], an
+///   `i32[t]`, where a caller finds it even after later steps ran.
+///
+/// The logits stay an output. Fails for logits that are not f32 or too
+/// many to number exactly in f32.
+fn greedy(step: &Graph, t: usize) -> Result<Graph, String> {
+    let mut g = step.clone();
+    let logits = g.output(LOGITS).ok_or("no logits")?;
+    let v = g.ty(logits).elems();
+    if g.ty(logits).dtype != DType::F32 || v > 1 << 24 {
+        return Err("the logits are not f32 or too many".into());
+    }
+    let inputs = std::mem::take(&mut g.inputs);
+    let states: Vec<u32> = (inputs.iter())
+        .map(|i| g.add_state(&i.name, i.ty.clone(), Init::Zeros, None))
+        .collect();
+    let mut leaf = vec![None; inputs.len()];
+    for (k, n) in g.nodes.iter_mut().enumerate() {
+        if let Op::Input(i) = n.op {
+            n.op = Op::State(states[i as usize]);
+            leaf[i as usize] = Some(NodeId(k as u32));
+        }
+    }
+    let at = |name: &str| inputs.iter().position(|i| i.name == name);
+    let f32_ = |n: usize| Some(TensorType::new(DType::F32, [n]));
+    let i32_ = |n: usize| Some(TensorType::new(DType::I32, [n]));
+    let (Some(idx), Some(pos)) = (at("idx"), at("pos")) else {
+        return Err("no `idx` and `pos`".into());
+    };
+    let pos_node = leaf[pos].ok_or("`pos` is not read")?;
+    let classes = g.add_state(CLASSES, TensorType::new(DType::I32, [1]), Init::Zeros, None);
+    let picked = g.add_state(PICKED, TensorType::new(DType::I32, [t]), Init::Zeros, None);
+
+    let n = push(&mut g, Op::State(classes), &[], None)?;
+    let token = first_largest(&mut g, logits, n)?;
+    let fed = push(&mut g, Op::Reshape, &[token], Some(inputs[idx].ty.clone()))?;
+    g.add_update(Persistent::State(states[idx]), fed);
+    // Arithmetic is on floats, which hold a position exactly.
+    let at = push(&mut g, Op::Cast, &[pos_node], f32_(1))?;
+    let one = push(&mut g, Op::Const(1.0), &[], f32_(1))?;
+    let after = push(&mut g, Op::Binary(BinaryOp::Add), &[at, one], None)?;
+    let after = push(&mut g, Op::Cast, &[after], i32_(1))?;
+    g.add_update(Persistent::State(states[pos]), after);
+    // The write of one slot that the scheduler makes in place.
+    let old = push(&mut g, Op::State(picked), &[], None)?;
+    let i = push(&mut g, Op::Iota { axis: 0 }, &[], i32_(t))?;
+    let here = push(&mut g, Op::Broadcast, &[pos_node], i32_(t))?;
+    let here = push(&mut g, Op::Binary(BinaryOp::Eq), &[i, here], None)?;
+    let row = push(&mut g, Op::Broadcast, &[token], i32_(t))?;
+    let new = push(&mut g, Op::Where, &[here, row, old], None)?;
+    g.add_update(Persistent::State(picked), new);
+    g.validate().map_err(|e| {
+        let e: Vec<String> = e.iter().map(|e| e.to_string()).collect();
+        e.join("; ")
+    })?;
+    Ok(g)
+}
+
+fn push(g: &mut Graph, op: Op, args: &[NodeId], ty: Option<TensorType>) -> Result<NodeId, String> {
+    g.push(op, args, ty, Origin::default())
+}
+
+/// Adds to `g` the index, an `i32[1]`, of the first of the largest values
+/// among the first `classes` of the f32 values of node `logits`, where
+/// node `classes` is an `i32[1]`. The largest is the maximum without the
+/// NaNs. The index is 0 if no value equals it, as when all are NaN.
+/// Sampling at temperature 0 takes the same index from the same values.
+fn first_largest(g: &mut Graph, logits: NodeId, classes: NodeId) -> Result<NodeId, String> {
+    let v = g.ty(logits).elems();
+    let f32_ = |n: usize| Some(TensorType::new(DType::F32, [n]));
+    let i32_ = |n: usize| Some(TensorType::new(DType::I32, [n]));
+    let max = Op::Reduce {
+        op: ReduceOp::Max,
+        axes: vec![0],
+        keep: true,
+    };
+    // The values to pick from, and -inf for the others.
+    let x = push(g, Op::Reshape, &[logits], f32_(v))?;
+    let i = push(g, Op::Iota { axis: 0 }, &[], i32_(v))?;
+    let n = push(g, Op::Broadcast, &[classes], i32_(v))?;
+    let inside = push(g, Op::Binary(BinaryOp::Lt), &[i, n], None)?;
+    let low = push(g, Op::Const(f64::NEG_INFINITY), &[], f32_(v))?;
+    let x = push(g, Op::Where, &[inside, x, low], None)?;
+    let m = push(g, max.clone(), &[x], None)?;
+    let m = push(g, Op::Broadcast, &[m], f32_(v))?;
+    let hit = push(g, Op::Binary(BinaryOp::Eq), &[x, m], None)?;
+    // `v - i` where value `i` is the largest and 0 elsewhere, so the
+    // maximum is at the first of them.
+    let i = push(g, Op::Iota { axis: 0 }, &[], f32_(v))?;
+    let all = push(g, Op::Const(v as f64), &[], f32_(v))?;
+    let rank = push(g, Op::Binary(BinaryOp::Sub), &[all, i], None)?;
+    let zero = push(g, Op::Const(0.0), &[], f32_(v))?;
+    let rank = push(g, Op::Where, &[inside, rank, zero], None)?;
+    let rank = push(g, Op::Where, &[hit, rank, zero], None)?;
+    let best = push(g, max, &[rank], None)?;
+    let all = push(g, Op::Const(v as f64), &[], f32_(1))?;
+    let zero = push(g, Op::Const(0.0), &[], f32_(1))?;
+    let first = push(g, Op::Binary(BinaryOp::Sub), &[all, best], None)?;
+    let none = push(g, Op::Binary(BinaryOp::Eq), &[best, zero], None)?;
+    let first = push(g, Op::Where, &[none, zero, first], None)?;
+    push(g, Op::Cast, &[first], i32_(1))
 }
 
 /// What an axis of a forward value stands for.
@@ -688,5 +820,65 @@ impl Build<'_> {
             }
             _ => return unsupported(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Rng;
+    use crate::sample::pick;
+    use frugl_interp::{Env, Tensor, eval_graph};
+
+    /// The graph picks the token that sampling at temperature 0 picks from
+    /// the same logits: with ties, NaNs, infinities, zeros of both signs
+    /// and fewer classes than logits.
+    #[test]
+    fn first_largest_is_the_pick_at_temperature_zero() {
+        const V: usize = 12;
+        let mut g = Graph::default();
+        let x = g.add_input("x", TensorType::new(DType::F32, [1, 1, V]));
+        let n = g.add_input("n", TensorType::new(DType::I32, [1]));
+        let x = push(&mut g, Op::Input(x), &[], None).unwrap();
+        let n = push(&mut g, Op::Input(n), &[], None).unwrap();
+        let token = first_largest(&mut g, x, n).unwrap();
+        g.add_output("token", token);
+        g.validate().unwrap();
+
+        let (nan, inf) = (f32::NAN, f32::INFINITY);
+        let mut rows = vec![
+            vec![0.0; V],
+            vec![nan; V],
+            vec![-inf; V],
+            vec![inf; V],
+            [1.0, 3.0, 3.0, 2.0].repeat(3),
+            [nan, -1.0, nan, -1.0, -2.0, nan].repeat(2),
+            [-0.0, 0.0, -1.0].repeat(4),
+            [0.0, -0.0, -1.0].repeat(4),
+            [nan, nan, nan, -inf, nan, nan].repeat(2),
+            [-inf, nan, 5.0, inf, inf, nan].repeat(2),
+        ];
+        let mut rng = Rng(9);
+        for _ in 0..40 {
+            // A few values each, so that most rows have ties.
+            rows.push(
+                (0..V)
+                    .map(|_| (rng.uniform() * 4.0).floor() as f32)
+                    .collect(),
+            );
+        }
+        for row in &rows {
+            for classes in 0..=V + 2 {
+                let mut env = Env::<f32>::new(&g, 0);
+                env.inputs = vec![
+                    Some(Tensor::new(vec![1, 1, V], row.clone())),
+                    Some(Tensor::new(vec![1], vec![classes as f32])),
+                ];
+                let got = eval_graph(&g, &mut env).unwrap()[0].data[0];
+                let wide: Vec<f64> = row.iter().map(|&x| x as f64).collect();
+                let want = pick(&wide[..classes.min(V)], 0.0, &mut Rng(0));
+                assert_eq!(got, want as f32, "{row:?}, {classes} classes");
+            }
+        }
     }
 }
