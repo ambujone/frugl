@@ -10,8 +10,8 @@ use frugl_ir::DType;
 use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, NewOptions, RunOptions, Sampling, Saved, SavedData, Trainer, Weights,
-    hf_program, plan_sampling,
+    Batch, COptions, Device, Feed, NewOptions, RunOptions, Sampling, Saved, SavedData, Trainer,
+    Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal};
 
@@ -415,8 +415,13 @@ fn drawn(t: &Trainer) -> Vec<Saved> {
 /// then far enough apart that its text changes when its weights change by
 /// a step of q8.
 fn loud(t: &Trainer) -> Vec<Saved> {
+    scaled(t, 25.0)
+}
+
+/// The params of [`drawn`] times `by`.
+fn scaled(t: &Trainer, by: f32) -> Vec<Saved> {
     let scale = |p: Saved| Saved {
-        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 25.0).collect()),
+        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * by).collect()),
         ..p
     };
     drawn(t).into_iter().map(scale).collect()
@@ -676,6 +681,113 @@ fn long_prompts_sample_as_the_forward_model() {
             }
         }
     }
+}
+
+/// On Metal, sampling at temperature 0 queues the step of the next token
+/// while the GPU runs the current one, and the GPU picks each token. The
+/// text is the same as when every step waits and the host picks, also past
+/// the end of the context, where the prefill reads the window again, and
+/// for a model with more classes than its tokenizer has tokens. It is also
+/// the same when all logits are equal, as with params of zero, and when
+/// they are NaN.
+#[test]
+fn metal_steps_run_ahead_with_the_same_text() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let cases = [
+        (tiny(), Weights::F32, 40),
+        (shakespeare(), Weights::Bf16, 100),
+        (qwen2(), Weights::Q8, 40),
+        (gemma3(), Weights::Q4, 40),
+    ];
+    for (t, weights, tokens) in cases {
+        let mut sampler = t
+            .build_sampler(&COptions::default(), Device::Metal, weights, || {})
+            .unwrap();
+        assert!(sampler.overlap, "{weights:?}: no steps are queued");
+        for prompt in ["ma", "mary had a little lamb"] {
+            let s = Sampling {
+                prompt: prompt.into(),
+                ..sampling(tokens, 0.0, 0)
+            };
+            let mut text = |overlap: bool| {
+                sampler.overlap = overlap;
+                t.sample_from(&sampler, loud(&t), &s).unwrap()
+            };
+            let (ahead, waited) = (text(true), text(false));
+            assert_eq!(ahead, waited, "{weights:?}");
+            assert_eq!(ahead.chars().count(), tokens);
+        }
+    }
+    let t = tiny();
+    let mut sampler = t
+        .build_sampler(&COptions::default(), Device::Metal, Weights::F32, || {})
+        .unwrap();
+    for by in [0.0, f32::NAN] {
+        let mut text = |overlap: bool| {
+            sampler.overlap = overlap;
+            let s = sampling(10, 0.0, 0);
+            t.sample_from(&sampler, scaled(&t, by), &s).unwrap()
+        };
+        let (ahead, waited) = (text(true), text(false));
+        assert_eq!(ahead, waited, "params times {by}");
+        assert_eq!(ahead.chars().count(), 10);
+    }
+}
+
+/// A run of queued steps that stops early, as at a token that ends a
+/// reply, has by then fed that token to the model. The next feed at that
+/// position writes over it, so later runs give the tokens they give when
+/// every step waits: after a stop at the third token, at the first one and
+/// after a run that took all its steps.
+#[test]
+fn metal_steps_stop_early_and_go_on() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let t = shakespeare();
+    let mut sampler = t
+        .build_sampler(&COptions::default(), Device::Metal, Weights::Bf16, || {})
+        .unwrap();
+    assert!(sampler.overlap);
+    let classes = 20;
+    let first = |row: &[f64]| {
+        let max = row[..classes].iter().copied().fold(f64::MIN, f64::max);
+        row.iter().position(|&x| x == max).unwrap() as u32
+    };
+    let mut talk = |overlap: bool| {
+        sampler.overlap = overlap;
+        t.with_sampler(&sampler, loud(&t), 0, |m, cache| {
+            assert!(cache);
+            let mut all: Vec<u32> = Vec::new();
+            let mut pos = 4;
+            let mut token = first(&m.logits(Feed::Window(&[3, 1, 4, 1]))?);
+            // Each turn takes at most `steps` tokens and stops after
+            // `stop` of them. Then two tokens of a new message follow.
+            for (steps, stop) in [(8, 3), (6, 1), (5, 9), (1, 1), (7, 7)] {
+                let mut got = 0;
+                m.greedy(token, pos, classes, steps, &mut |k| {
+                    all.push(k);
+                    got += 1;
+                    got < stop
+                })?;
+                // The token that stopped the run was not kept.
+                pos += got;
+                m.logits(Feed::Next(7, pos))?;
+                token = first(&m.logits(Feed::Next(2, pos + 1))?);
+                pos += 2;
+            }
+            Ok(all)
+        })
+        .unwrap()
+    };
+    let (ahead, waited) = (talk(true), talk(false));
+    assert_eq!(ahead, waited);
+    assert_eq!(ahead.len(), 3 + 1 + 5 + 1 + 7);
+    assert!(ahead.iter().all(|&k| (k as usize) < classes));
 }
 
 /// Without a causal mask, every position reads later ones, so a cache

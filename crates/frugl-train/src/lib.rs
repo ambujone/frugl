@@ -44,7 +44,7 @@ pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal,
     default_cache,
 };
-pub use sample::{Feed, Logits, SamplePlan, Sampling, Weights, plan_sampling};
+pub use sample::{Feed, Logits, Predict, SamplePlan, Sampling, Weights, plan_sampling};
 pub use tokenizer::{Encoder, Tokenizer};
 
 use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
@@ -447,9 +447,10 @@ impl Trainer {
         }
         let (fwd, classes, kv) = forward_model(&module.graph)?;
         let fwd = store_frozen(fwd, &options.frozen, weights);
-        let kv = kv.map(|Kv { prefill, step }| Kv {
-            prefill: store_frozen(prefill, &options.frozen, weights),
-            step: store_frozen(step, &options.frozen, weights),
+        let kv = kv.map(|kv| Kv {
+            prefill: store_frozen(kv.prefill, &options.frozen, weights),
+            step: store_frozen(kv.step, &options.frozen, weights),
+            greedy: (kv.greedy).map(|g| store_frozen(g, &options.frozen, weights)),
         });
         let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
             unreachable!("the forward graph reads the batch as `idx`")
