@@ -136,10 +136,10 @@ impl Trainer {
             }
             tokens.push(next);
         }
-        let new = &tokens[start..];
+        let (prompt, new) = tokens.split_at(start);
         Ok(match (&self.vocab, &self.tokenizer) {
             (Some(v), _) => v.decode(new),
-            (None, tk) => tk.as_ref().unwrap().decode(new),
+            (None, tk) => tk.as_ref().unwrap().decode_after(prompt, new),
         })
     }
 }
