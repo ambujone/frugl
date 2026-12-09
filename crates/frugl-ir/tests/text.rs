@@ -211,6 +211,26 @@ fn rejects_bad_graphs() {
             "input x: f32[2]\nscalar t\n%a = input(x) : f32[2]\n%t = scalar(t) : f32[]\n%b = dropout(%a, %t, %t, p=0.5, seed=4294967296) : f32[2]\n",
             "does not fit in 32 bits",
         ),
+        (
+            "param w: q4[2,32] = zeros\n%a = param(w) : q4[2,32]\n%b = neg(%a) : q4[2,32]\n",
+            "neg cannot read q4[2,32]: only a cast reads it",
+        ),
+        (
+            "param w: f32[2,32] = zeros\n%a = param(w) : f32[2,32]\n%b = cast(%a) : q8[2,32]\n",
+            "only params are quantized",
+        ),
+        (
+            "param w: q8[32,24] = zeros\n",
+            "last dim is not a multiple of 32",
+        ),
+        (
+            "input x: q8[2,32]\n",
+            "`x` is q8[2,32]: only params are quantized",
+        ),
+        (
+            "param w: q8[2,32] = zeros\n%a = param(w) : q8[2,32]\nupdate w = %a\n",
+            "cannot be updated",
+        ),
         ("%a = frob() : f32[]\n", "unknown op `frob`"),
         (
             "input x: f32[2]\n%a = input(x) : f32[2]\n%b = exp(%a, keep) : f32[2]\n",

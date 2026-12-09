@@ -9,6 +9,16 @@ use std::fmt;
 /// `I32` is used for gather indices, cross-entropy targets, `iota` and
 /// comparisons. `Bool` is only produced by comparisons and consumed by
 /// `where` and `cast`.
+///
+/// `Q8` and `Q4` store weights quantized in blocks of [`QBLOCK`] values
+/// that follow each other in row-major order, so the last dim of a
+/// quantized tensor is a multiple of `QBLOCK`. Each block has one bf16
+/// scale `s`. Value `i` of a block is `code[i] * s`, computed in f32,
+/// with an integer code from -127 to 127 for `Q8` and from -8 to 7 for
+/// `Q4`. A tensor's bytes are its codes, one byte each for `Q8` and two
+/// per byte for `Q4`, then its scales. In each block of `Q4`, byte `j`
+/// holds code `j` in its low 4 bits and code `j + 16` in its high 4 bits,
+/// each plus 8. Only a param may be quantized, and only a cast reads it.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DType {
     F32,
@@ -17,16 +27,23 @@ pub enum DType {
     I32,
     I8,
     Bool,
+    Q8,
+    Q4,
 }
 
+/// Values per block of a quantized dtype, which share one scale.
+pub const QBLOCK: usize = 32;
+
 impl DType {
-    pub const ALL: [DType; 6] = [
+    pub const ALL: [DType; 8] = [
         DType::F32,
         DType::BF16,
         DType::F16,
         DType::I32,
         DType::I8,
         DType::Bool,
+        DType::Q8,
+        DType::Q4,
     ];
 
     /// Name used in the text format and in diagnostics.
@@ -38,6 +55,8 @@ impl DType {
             DType::I32 => "i32",
             DType::I8 => "i8",
             DType::Bool => "bool",
+            DType::Q8 => "q8",
+            DType::Q4 => "q4",
         }
     }
 
@@ -45,13 +64,38 @@ impl DType {
         DType::ALL.into_iter().find(|d| d.name() == s)
     }
 
-    /// Storage size of one element in bytes.
+    /// Storage size of one element in bytes. A quantized dtype has none:
+    /// see [`DType::bytes`].
     pub fn size(self) -> usize {
         match self {
             DType::F32 | DType::I32 => 4,
             DType::BF16 | DType::F16 => 2,
             DType::I8 | DType::Bool => 1,
+            DType::Q8 | DType::Q4 => panic!("{self} has no size per element"),
         }
+    }
+
+    /// Storage size of `elems` elements in bytes, with the scales of a
+    /// quantized dtype.
+    pub fn bytes(self, elems: usize) -> u64 {
+        match self {
+            DType::Q8 | DType::Q4 => self.code_bytes(elems) + 2 * elems.div_ceil(QBLOCK) as u64,
+            d => elems as u64 * d.size() as u64,
+        }
+    }
+
+    /// The bytes of the codes of `elems` elements of a quantized dtype,
+    /// which come before its scales.
+    pub fn code_bytes(self, elems: usize) -> u64 {
+        match self {
+            DType::Q8 => elems as u64,
+            DType::Q4 => elems.div_ceil(2) as u64,
+            d => panic!("{d} is not quantized"),
+        }
+    }
+
+    pub fn is_quantized(self) -> bool {
+        matches!(self, DType::Q8 | DType::Q4)
     }
 
     pub fn is_float(self) -> bool {
@@ -101,7 +145,7 @@ impl TensorType {
     /// Size in bytes. Sizes are 64-bit on every target, so that a step is
     /// planned the same way in 32-bit WebAssembly.
     pub fn bytes(&self) -> u64 {
-        self.elems() as u64 * self.dtype.size() as u64
+        self.dtype.bytes(self.elems())
     }
 
     pub fn with_dtype(&self, dtype: DType) -> TensorType {

@@ -22,7 +22,8 @@
 //! whose outer iterations may depend on each other runs on one thread.
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
-//! GEMM is a cuBLAS call.
+//! GEMM is a cuBLAS call. A program with q8 or q4 params fails to emit: the
+//! backend does not run quantized weights yet.
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -99,6 +100,12 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
 
 /// Emits the model for `p` with buffers placed by `layout`.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
+    if let Some(b) = p.buffers.iter().find(|b| b.dtype.is_quantized()) {
+        return Err(CgError(format!(
+            "`{}` is {}: the CUDA backend does not run quantized weights yet",
+            b.name, b.dtype
+        )));
+    }
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
     let p = &merge::merge(p, &addr);

@@ -50,7 +50,7 @@ pub use tokenizer::{Encoder, Tokenizer};
 use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{Graph, Leaf, Op, Output, dropout};
+use frugl_ir::{DType, Graph, Leaf, Op, Output, dropout};
 use frugl_plan::store_params;
 use frugl_sched::Target;
 use std::fs::File;
@@ -287,7 +287,14 @@ pub fn build_step(
 fn store_frozen(g: Graph, frozen: &[String], weights: Weights) -> Graph {
     match weights {
         Weights::F32 => g,
-        w => store_params(&g, w.dtype(), |name| frozen.iter().any(|f| f == name)),
+        w => {
+            let d = w.dtype();
+            assert!(!d.is_quantized(), "frozen params are stored in bf16 or f32");
+            store_params(&g, |p| match frozen.contains(&g.params[p].name) {
+                true => d,
+                false => DType::F32,
+            })
+        }
     }
 }
 

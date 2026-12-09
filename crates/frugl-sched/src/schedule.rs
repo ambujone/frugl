@@ -6,7 +6,7 @@ use crate::kir::{
     Limit, LoopNest, Matrix, Pass, Reduction, Reg, Store,
 };
 use frugl_ir::{
-    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, ReduceOp,
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
     TensorType, UnaryOp, contiguous_strides, dropout,
 };
 use std::fmt;
@@ -24,12 +24,12 @@ impl fmt::Display for SchedError {
 impl std::error::Error for SchedError {}
 
 /// The register type used to compute on values stored as `d`. Values
-/// stored as bf16, f16 or i8 are computed in f32: a load widens them
-/// exactly and a store converts with the rules of `Op::Cast`.
+/// stored as bf16, f16, i8, q8 or q4 are computed in f32: a load widens
+/// them exactly and a store converts with the rules of `Op::Cast`.
 pub fn compute_dtype(d: DType) -> Option<DType> {
     match d {
         DType::F32 | DType::I32 | DType::Bool => Some(d),
-        DType::BF16 | DType::F16 | DType::I8 => Some(DType::F32),
+        DType::BF16 | DType::F16 | DType::I8 | DType::Q8 | DType::Q4 => Some(DType::F32),
     }
 }
 
@@ -565,14 +565,15 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
             return unsupported(format!("`{name}`"), ty);
         }
     }
-    // Params may be stored in bf16 for a model that only reads them, such
-    // as one that samples.
+    // Params may be stored in bf16, q8 or q4 for a model that only reads
+    // them, such as one that samples.
     for (i, p) in g.params.iter().enumerate() {
         let updated = g
             .updates
             .iter()
             .any(|u| u.target == Persistent::Param(i as u32));
-        if narrow(p.ty.dtype) && (p.ty.dtype != DType::BF16 || updated) {
+        let read_only = p.ty.dtype == DType::BF16 || p.ty.dtype.is_quantized();
+        if narrow(p.ty.dtype) && (!read_only || updated) {
             return unsupported(format!("`{}`", p.name), &p.ty);
         }
     }
@@ -1387,8 +1388,10 @@ impl Sched<'_> {
     /// transposed if `trans`. Strided views are used in place when they are a
     /// row-major matrix or its transpose with one batch stride. Otherwise the
     /// operand is copied, as is a view of a bf16 or f16 buffer, unless it is
-    /// `B` (`is_b`) and a param stored in bf16, which the GEMM reads as it
-    /// is. Returns the matrix and the transpose flag to use.
+    /// `B` (`is_b`) and a param stored in bf16, q8 or q4, which the GEMM
+    /// reads as it is. A quantized B must start each row as stored, and
+    /// each batch, at a block. Returns the matrix and the transpose flag to
+    /// use.
     fn matrix(
         &mut self,
         v: &Val,
@@ -1400,7 +1403,8 @@ impl Sched<'_> {
         let r = ty.rank();
         let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
         let readable = |b: &Buffer| {
-            b.dtype == ty.dtype || (is_b && b.kind == BufKind::Param && b.dtype == DType::BF16)
+            let narrow = b.dtype == DType::BF16 || b.dtype.is_quantized();
+            b.dtype == ty.dtype || (is_b && b.kind == BufKind::Param && narrow)
         };
         if let Val::View(w) = v
             && readable(self.p.buffer(w.buf))
@@ -1422,10 +1426,15 @@ impl Sched<'_> {
                     ld: ld as usize,
                     batch_stride: bs,
                 };
-                if sc == 1 && sr >= cols as isize {
+                let at_blocks = |ld: isize| {
+                    let q = QBLOCK as isize;
+                    !dtype.is_quantized()
+                        || (offset as isize % q == 0 && ld % q == 0 && bs as isize % q == 0)
+                };
+                if sc == 1 && sr >= cols as isize && at_blocks(sr) {
                     return (m(sr), trans);
                 }
-                if sr == 1 && sc >= rows as isize {
+                if sr == 1 && sc >= rows as isize && at_blocks(sc) {
                     return (m(sc), !trans);
                 }
             }

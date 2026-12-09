@@ -487,7 +487,7 @@ impl Parser {
                 kind: TypeKind::Int,
             });
         }
-        let Some(dtype) = DType::from_name(&id.name) else {
+        let Some(dtype) = dtype(&id.name) else {
             if self.is("[") {
                 return Err(unknown_dtype(&id));
             }
@@ -666,7 +666,7 @@ impl Parser {
         let mut e = self.unary()?;
         while self.eat_kw("as") {
             let id = self.ident()?;
-            let Some(d) = DType::from_name(&id.name) else {
+            let Some(d) = dtype(&id.name) else {
                 return Err(unknown_dtype(&id));
             };
             e = Expr {
@@ -804,8 +804,17 @@ fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
     }
 }
 
+/// The dtype named `name`. Quantized dtypes are not part of the language:
+/// only `frugl sample` stores weights in them.
+fn dtype(name: &str) -> Option<DType> {
+    DType::from_name(name).filter(|d| !d.is_quantized())
+}
+
 fn unknown_dtype(id: &Ident) -> Diagnostic {
-    let names: Vec<&str> = DType::ALL.iter().map(|d| d.name()).collect();
+    let names: Vec<&str> = (DType::ALL.iter())
+        .filter(|d| !d.is_quantized())
+        .map(|d| d.name())
+        .collect();
     let (last, rest) = names.split_last().unwrap();
     Diagnostic::new(
         id.span,

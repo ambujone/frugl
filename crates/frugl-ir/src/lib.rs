@@ -17,5 +17,5 @@ pub use graph::{
     BinaryOp, Graph, Init, InputInfo, Leaf, Node, NodeId, Op, Output, ParamInfo, ParamSource,
     Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update,
 };
-pub use types::{DType, Origin, Phase, Span, TensorType, contiguous_strides};
+pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides};
 pub use validate::{IrError, infer_type, take_shape};

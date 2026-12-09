@@ -7,7 +7,7 @@
 
 use crate::{GROUP, Launch, SIMD, inner};
 use frugl_codegen_c::expr::{element, inst, literal, reg_ty, storage_ty, store};
-use frugl_ir::{DType, ReduceOp};
+use frugl_ir::{DType, QBLOCK, ReduceOp};
 use frugl_sched::{
     Access, BufferId, Gemm, Inst, KernelBody, KernelProgram, Limit, LoopNest, Matrix, Pass,
 };
@@ -51,9 +51,9 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
         }
         let (text, offs) = match &k.body {
             KernelBody::Loop(l) => kernel(p, addr, l, *launch),
-            KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(addr, g),
-            KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(addr, g),
-            KernelBody::Gemm(g) => gemm(addr, g),
+            KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(p, addr, g),
+            KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(p, addr, g),
+            KernelBody::Gemm(g) => gemm(p, addr, g),
         };
         let f = *seen.entry(text).or_insert_with_key(|text| {
             fns.push(text.clone());
@@ -184,17 +184,26 @@ fn barriers(p: &KernelProgram, addr: &[u64]) -> Vec<bool> {
 /// The memory a kernel reads and writes: one pointer `b{k}` per pair of
 /// buffer and element offset, in order of first use, to the element at that
 /// offset. Accesses then index from 0 and the text does not depend on
-/// where buffers live.
+/// where buffers live. A quantized buffer has one pointer, to its start,
+/// since the scale of an element is found from its index in the buffer.
 struct Ptrs {
     list: Vec<(BufferId, isize, bool)>,
+    /// The quantized buffers.
+    whole: Vec<BufferId>,
 }
 
 impl Ptrs {
-    fn new(l: &LoopNest) -> Ptrs {
-        let mut ptrs = Ptrs { list: Vec::new() };
+    fn new(p: &KernelProgram, l: &LoopNest) -> Ptrs {
+        let mut ptrs = Ptrs {
+            list: Vec::new(),
+            whole: Vec::new(),
+        };
         for pass in &l.passes {
             for (_, i) in &pass.insts {
                 if let Inst::Load(a) = i {
+                    if p.buffer(a.buf).dtype.is_quantized() && !ptrs.whole.contains(&a.buf) {
+                        ptrs.whole.push(a.buf);
+                    }
                     ptrs.add(a, false);
                 }
             }
@@ -205,27 +214,30 @@ impl Ptrs {
         ptrs
     }
 
+    /// The offset of the pointer of `a`.
+    fn base(&self, a: &Access) -> isize {
+        if self.whole.contains(&a.buf) {
+            0
+        } else {
+            a.offset
+        }
+    }
+
     fn add(&mut self, a: &Access, written: bool) {
-        match self
-            .list
-            .iter_mut()
-            .find(|e| (e.0, e.1) == (a.buf, a.offset))
-        {
+        let at = (a.buf, self.base(a));
+        match self.list.iter_mut().find(|e| (e.0, e.1) == at) {
             Some(e) => e.2 |= written,
-            None => self.list.push((a.buf, a.offset, written)),
+            None => self.list.push((at.0, at.1, written)),
         }
     }
 
     /// `a` relative to its pointer.
     fn local(&self, a: &Access) -> Access {
-        let k = self
-            .list
-            .iter()
-            .position(|e| (e.0, e.1) == (a.buf, a.offset))
-            .unwrap();
+        let at = (a.buf, self.base(a));
+        let k = self.list.iter().position(|e| (e.0, e.1) == at).unwrap();
         Access {
             buf: BufferId(k as u32),
-            offset: 0,
+            offset: a.offset - at.1,
             ..a.clone()
         }
     }
@@ -242,8 +254,9 @@ impl Ptrs {
     fn offsets(&self, p: &KernelProgram, addr: &[u64]) -> Vec<i64> {
         self.list
             .iter()
-            .map(|&(b, off, _)| {
-                addr[b.index()] as i64 + off as i64 * p.buffer(b).dtype.size() as i64
+            .map(|&(b, off, _)| match off {
+                0 => addr[b.index()] as i64,
+                _ => addr[b.index()] as i64 + off as i64 * p.buffer(b).dtype.size() as i64,
             })
             .collect()
     }
@@ -251,7 +264,7 @@ impl Ptrs {
 
 /// The text of a kernel after its name and the offsets of its pointers.
 fn kernel(p: &KernelProgram, addr: &[u64], l: &LoopNest, launch: Launch) -> (String, Vec<i64>) {
-    let ptrs = Ptrs::new(l);
+    let ptrs = Ptrs::new(p, l);
     let mut w = String::new();
     match launch {
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
@@ -581,28 +594,74 @@ fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, launch
     writeln!(w, "}}").unwrap();
 }
 
-/// The arena offset of the first element of `m`.
+/// The arena offset of the first element of `m`, or of its codes if it is
+/// quantized.
 fn matrix_offset(addr: &[u64], m: &Matrix) -> i64 {
-    addr[m.buf.index()] as i64 + m.offset as i64 * m.dtype.size() as i64
+    let at = match m.dtype {
+        d if d.is_quantized() => d.code_bytes(m.offset),
+        d => (m.offset * d.size()) as u64,
+    };
+    (addr[m.buf.index()] + at) as i64
+}
+
+/// The arena offsets of A, B and C of `g`, then the scale of B's first
+/// element if B is quantized, which a kernel reads as offset 3.
+fn gemm_offsets(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Vec<i64> {
+    let mut v = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m)).to_vec();
+    let (d, b) = (g.b.dtype, p.buffer(g.b.buf));
+    if d.is_quantized() {
+        let scales = addr[g.b.buf.index()] + d.code_bytes(b.elems);
+        v.push((scales + 2 * (g.b.offset / QBLOCK) as u64) as i64);
+    }
+    v
 }
 
 /// Declares `{name}`, a pointer to the operand `m` in batch `{batch}` of
-/// its storage type, from offset `k` of the kernel's arguments.
+/// its storage type, from offset `k` of the kernel's arguments. A quantized
+/// operand points to its codes, and `{name}s` to its scales from offset 3.
 fn operand(w: &mut String, k: usize, name: &str, m: &Matrix, written: bool, batch: &str) {
     let q = if written { "device " } else { "device const " };
     let ty = storage_ty(m.dtype);
-    let batch = match m.batch_stride {
+    let step = |s: u64| match s {
         0 => String::new(),
         s => format!(" + {batch} * {s}"),
     };
-    writeln!(w, "    {q}{ty} *{name} = ({q}{ty} *)(A_ + o_[{k}]){batch};").unwrap();
+    let (codes, scales) = match m.dtype {
+        d if d.is_quantized() => (d.code_bytes(m.batch_stride), m.batch_stride / QBLOCK),
+        _ => (m.batch_stride as u64, 0),
+    };
+    writeln!(
+        w,
+        "    {q}{ty} *{name} = ({q}{ty} *)(A_ + o_[{k}]){};",
+        step(codes)
+    )
+    .unwrap();
+    if m.dtype.is_quantized() {
+        writeln!(
+            w,
+            "    {q}uint16_t *{name}s = ({q}uint16_t *)(A_ + o_[3]){};",
+            step(scales as u64)
+        )
+        .unwrap();
+    }
 }
 
-/// The value of B at `at` as f32: a bf16 B widens where it is read.
-fn b_value(g: &Gemm, at: String) -> String {
+/// Element `i` of B as f32: a bf16, q8 or q4 B widens where it is read.
+fn b_value(g: &Gemm, i: &str) -> String {
     match g.b.dtype {
-        DType::BF16 => format!("frugl_bf16_load({at})"),
-        _ => at,
+        DType::BF16 => format!("frugl_bf16_load(b[{i}])"),
+        d if d.is_quantized() => format!("frugl_{d}_at(b, bs, {i})"),
+        _ => format!("b[{i}]"),
+    }
+}
+
+/// Elements `i` to `i + 3` of B as a float4. For a quantized B, `i` is a
+/// multiple of 4.
+fn b_value4(g: &Gemm, i: &str) -> String {
+    match g.b.dtype {
+        DType::BF16 => format!("frugl_bf16_load4(b + {i})"),
+        d if d.is_quantized() => format!("frugl_{d}_load4(b, bs, {i})"),
+        _ => format!("frugl_load4(b + {i})"),
     }
 }
 
@@ -660,7 +719,7 @@ const PAD: usize = 4;
 /// transposed. C goes through threadgroup memory on its way out, so tiles
 /// at the edges store only the elements inside C. Each element sums its
 /// products in the same order on every run.
-fn tiled_gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
+fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let (t, d) = (TILE, DEPTH);
     let (tm, tn) = (g.m.div_ceil(t), g.n.div_ceil(t));
     // Staged A is [t][d] as stored, or [d][t] with ta, and B [d][t], or
@@ -729,10 +788,11 @@ fn tiled_gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         if !ncols.is_multiple_of(cols) {
             conds.push(format!("{col0} + y < {ncols}"));
         }
-        let mut load = format!("{src}[({row0} + x) * {ld} + {col0} + y]");
-        if src == "b" {
-            load = b_value(g, load);
-        }
+        let at = format!("({row0} + x) * {ld} + {col0} + y");
+        let load = match src {
+            "b" => b_value(g, &at),
+            _ => format!("{src}[{at}]"),
+        };
         let v = if conds.is_empty() {
             load
         } else {
@@ -877,8 +937,7 @@ fn tiled_gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
 }}"
     )
     .unwrap();
-    let offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m));
-    (w, offsets.to_vec())
+    (w, gemm_offsets(p, addr, g))
 }
 
 /// Most rows of C that the GEMV kernels compute. Each row keeps its own
@@ -946,17 +1005,13 @@ fn operands(w: &mut String, g: &Gemm) {
 /// threadgroup take [`gemv_cols`] times `VEC` columns of C and split k
 /// over the rest, and their sums meet in threadgroup memory. Either way
 /// each element of C adds its products in the same order on every run.
-/// Returns the text after the kernel's name and the offsets of A, B, C
-/// and the limits it reads.
-fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
+/// Returns the text after the kernel's name and the offsets of A, B, C,
+/// B's scales if it is quantized, and the limits it reads.
+fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let mut w = String::new();
-    let mut offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m)).to_vec();
+    let mut offsets = gemm_offsets(p, addr, g);
     let (k, n, m) = (g.k, g.n, g.m);
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
-    let load4 = match g.b.dtype {
-        DType::BF16 => "frugl_bf16_load4",
-        _ => "frugl_load4",
-    };
     // Element l of row i of op(A).
     let x = |i: usize, l: &str| {
         if g.ta {
@@ -991,7 +1046,17 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             writeln!(w, "    if ((int)j_ >= {n_})\n        return;").unwrap();
         }
         operands(&mut w, g);
-        writeln!(w, "    b += (long)j_ * {ldb};").unwrap();
+        match g.b.dtype {
+            d if d.is_quantized() => {
+                let (codes, scales) = (d.code_bytes(ldb), ldb / QBLOCK);
+                writeln!(
+                    w,
+                    "    b += (long)j_ * {codes};\n    bs += (long)j_ * {scales};"
+                )
+                .unwrap()
+            }
+            _ => writeln!(w, "    b += (long)j_ * {ldb};").unwrap(),
+        }
         for i in 0..m {
             writeln!(w, "    float4 s{i} = 0.0f;").unwrap();
         }
@@ -1004,7 +1069,7 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
                 lanes * VEC
             )
             .unwrap();
-            writeln!(w, "        float4 y = {load4}(b + q);").unwrap();
+            writeln!(w, "        float4 y = {};", b_value4(g, "q")).unwrap();
             for i in 0..m {
                 let xv = if g.ta {
                     let e: Vec<String> = (0..VEC).map(|e| x(i, &format!("q + {e}"))).collect();
@@ -1023,7 +1088,7 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
                 chunks * VEC
             )
             .unwrap();
-            writeln!(w, "        float y = {};", b_value(g, "b[q]".into())).unwrap();
+            writeln!(w, "        float y = {};", b_value(g, "q")).unwrap();
             for i in 0..m {
                 writeln!(w, "        s{i}.x = s{i}.x + {} * y;", x(i, "q")).unwrap();
             }
@@ -1092,24 +1157,25 @@ fn gemv(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         // Columns past the end of C load zeros.
         let edge = !n.is_multiple_of(VEC * cols);
         writeln!(w, "    for (long l = s_; l < {k}; l += {slices}) {{").unwrap();
-        writeln!(
-            w,
-            "        device const {} *r = b + l * {ldb} + j_;",
-            storage_ty(g.b.dtype)
-        )
-        .unwrap();
+        writeln!(w, "        long r = l * {ldb} + j_;").unwrap();
         if edge {
             let e: Vec<String> = (0..VEC)
-                .map(|e| format!("j_ + {e} < {n}u ? {} : 0.0f", b_value(g, format!("r[{e}]"))))
+                .map(|e| {
+                    format!(
+                        "j_ + {e} < {n}u ? {} : 0.0f",
+                        b_value(g, &format!("r + {e}"))
+                    )
+                })
                 .collect();
             writeln!(
                 w,
-                "        float4 y = j_ + {VEC}u <= {n}u ? {load4}(r) : float4({});",
+                "        float4 y = j_ + {VEC}u <= {n}u ? {} : float4({});",
+                b_value4(g, "r"),
                 e.join(", ")
             )
             .unwrap();
         } else {
-            writeln!(w, "        float4 y = {load4}(r);").unwrap();
+            writeln!(w, "        float4 y = {};", b_value4(g, "r")).unwrap();
         }
         for i in 0..m {
             writeln!(w, "        s{i} = s{i} + {} * y;", x(i, "l")).unwrap();
@@ -1168,11 +1234,11 @@ fn limit(
 /// The reference GEMM: one thread per element of C, which adds the products
 /// in order of k, with `alpha` applied to each element of A and `beta` to
 /// the old element of C, as the portable C GEMM does element by element.
-/// Returns the text after the kernel's name and the offsets of A, B, C
-/// and the limits it reads.
-fn gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
+/// Returns the text after the kernel's name and the offsets of A, B, C,
+/// B's scales if it is quantized, and the limits it reads.
+fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let mut w = String::new();
-    let mut offsets = [&g.a, &g.b, &g.c].map(|m| matrix_offset(addr, m)).to_vec();
+    let mut offsets = gemm_offsets(p, addr, g);
     let threads = g.batch * g.m * g.n;
     writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
     writeln!(w, "    if (t_ >= {threads}u)\n        return;").unwrap();
@@ -1196,10 +1262,10 @@ fn gemm(addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     };
     let y = b_value(
         g,
-        if g.tb {
-            format!("b[i2 * {ldb} + l]")
+        &if g.tb {
+            format!("i2 * {ldb} + l")
         } else {
-            format!("b[l * {ldb} + i2]")
+            format!("l * {ldb} + i2")
         },
     );
     let f32 = |v: f32| literal(v as f64, DType::F32);

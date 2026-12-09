@@ -71,7 +71,7 @@ pub struct Buffer {
 
 impl Buffer {
     pub fn bytes(&self) -> u64 {
-        self.elems as u64 * self.dtype.size() as u64
+        self.dtype.bytes(self.elems)
     }
 }
 
@@ -181,12 +181,14 @@ pub struct LoopNest {
 
 /// A row-major matrix operand: element `(r, c)` of batch `p` is at
 /// `offset + p * batch_stride + r * ld + c`, in elements of `dtype`.
-/// `batch_stride` is 0 for an operand shared across the batch.
+/// `batch_stride` is 0 for an operand shared across the batch. A quantized
+/// operand's `offset`, `ld` and `batch_stride` are multiples of
+/// [`frugl_ir::QBLOCK`], so each row as stored starts a block.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Matrix {
     pub buf: BufferId,
-    /// The dtype of the buffer's elements: f32, or bf16 for a `B` that is
-    /// a param stored in bf16. A bf16 element widens to f32 exactly.
+    /// The dtype of the buffer's elements: f32, or bf16, q8 or q4 for a `B`
+    /// that is a param stored so. Its elements widen to f32 as loads do.
     pub dtype: DType,
     pub offset: usize,
     pub ld: usize,
@@ -196,7 +198,7 @@ pub struct Matrix {
 /// For each batch `p`: `C = alpha * op(A) * op(B) + beta * C`, where `op(A)`
 /// is `[m, k]` and `op(B)` is `[k, n]`. With `ta`, `A` is stored as `[k, m]`,
 /// and with `tb`, `B` is stored as `[n, k]`. Operands are f32, except that
-/// `B` may be bf16. The products and sums are f32.
+/// `B` may be bf16, q8 or q4. The products and sums are f32.
 ///
 /// The limits come from attention over a KV cache that is filled up to a
 /// position read at run time. A backend may stop at them or ignore them.

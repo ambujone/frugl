@@ -27,8 +27,8 @@ use crate::{Batch, Engine, Feed, Kv, LOGITS, Logits, Run, RunOptions, Sampling, 
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_gpu::GemmKernel;
-use frugl_interp::{Env, Tensor, persistents, to_bf16};
-use frugl_ir::{DType, Persistent, dropout};
+use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
+use frugl_ir::{DType, Persistent, QBLOCK, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, KernelProgram, Layout, Target};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -883,6 +883,10 @@ impl Fnv {
 
 /// Values of a tensor stored as `dtype`, as f32.
 fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
+    if dtype.is_quantized() {
+        let blocks = bytes.len() as u64 / dtype.bytes(QBLOCK);
+        return dequantize(dtype, bytes, blocks as usize * QBLOCK);
+    }
     let n = dtype.size();
     bytes
         .chunks(n)
@@ -1177,12 +1181,17 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Sets persistent tensor `i` of program `p`, stored as f32, bf16 or
-    /// i8, to `vals`. A bf16 tensor takes each value rounded to nearest
-    /// even, which keeps a value that came from bf16 exactly.
+    /// Sets persistent tensor `i` of program `p`, stored as f32, bf16, i8,
+    /// q8 or q4, to `vals`. A bf16 tensor takes each value rounded to
+    /// nearest even, which keeps a value that came from bf16 exactly. A q8
+    /// or q4 tensor quantizes them.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
         let b = p.buffer(p.persistent[i]);
-        if !matches!(b.dtype, DType::F32 | DType::BF16 | DType::I8) || b.elems != vals.len() {
+        let known = matches!(
+            b.dtype,
+            DType::F32 | DType::BF16 | DType::I8 | DType::Q8 | DType::Q4
+        );
+        if !known || b.elems != vals.len() {
             return Err(format!(
                 "internal error: `{}` is {} x {} in the C step, {} values given",
                 b.name,
@@ -1190,6 +1199,12 @@ impl<'a> Model<'a> {
                 b.dtype,
                 vals.len()
             ));
+        }
+        if b.dtype.is_quantized() {
+            let (dtype, n) = (b.dtype, b.dtype.code_bytes(b.elems) as usize);
+            let (codes, scales) = self.persistent(i).split_at_mut(n);
+            quantize_into(dtype, vals, codes, scales);
+            return Ok(());
         }
         let size = b.dtype.size();
         for (d, &v) in self.persistent(i).chunks_mut(size).zip(vals) {
@@ -1204,12 +1219,29 @@ impl<'a> Model<'a> {
 
     /// Sets persistent tensor `i` of program `p` to `data`. bf16 values go
     /// into a bf16 tensor as they are, and widen exactly into an f32 one,
-    /// value by value, so no f32 copy of the tensor is made.
+    /// value by value, and a q8 or q4 tensor quantizes them a few blocks at
+    /// a time, so no f32 copy of the tensor is made.
     fn write_data(&mut self, p: &KernelProgram, i: usize, data: &SavedData) -> Result<(), String> {
         let b = p.buffer(p.persistent[i]);
         let SavedData::Bf16(v) = data else {
             return self.write(p, i, &data.to_f32());
         };
+        if b.dtype.is_quantized() && b.elems == v.len() {
+            // Values widened a chunk of blocks at a time.
+            const CHUNK: usize = 64 * QBLOCK;
+            let dtype = b.dtype;
+            let (codes, scales) =
+                (self.persistent(i)).split_at_mut(dtype.code_bytes(b.elems) as usize);
+            let per = dtype.code_bytes(CHUNK) as usize;
+            let mut x = Vec::with_capacity(CHUNK);
+            let chunks = v.chunks(CHUNK).zip(codes.chunks_mut(per));
+            for ((v, c), s) in chunks.zip(scales.chunks_mut(2 * CHUNK / QBLOCK)) {
+                x.clear();
+                x.extend(v.iter().map(|&h| bf16_to_f32(h)));
+                quantize_into(dtype, &x, c, s);
+            }
+            return Ok(());
+        }
         let size = match b.dtype {
             DType::BF16 | DType::F32 if b.elems == v.len() => b.dtype.size(),
             _ => return self.write(p, i, &data.to_f32()),

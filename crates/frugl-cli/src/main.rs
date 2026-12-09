@@ -26,7 +26,7 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl plan FILE [--budget SIZE] [--sample] [--weights bf16|f32]
+  frugl plan FILE [--budget SIZE] [--sample] [--weights bf16|f32|q8|q4]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -38,7 +38,8 @@ usage:
                                check that they fit in SIZE. --weights
                                stores the params that the train block
                                freezes, or with --sample every param, in
-                               bf16 (default) or f32
+                               bf16 (default) or f32. q8 and q4 are for
+                               --sample only
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -172,11 +173,16 @@ options for sample:
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
-  --weights bf16|f32           store the params in bf16 (default), which
+  --weights bf16|f32|q8|q4     store the params in bf16 (default), which
                                takes half the memory of f32. Each op still
                                computes in f32. Weights from a bf16 file
                                keep their values, and f32 values are
-                               rounded to nearest even
+                               rounded to nearest even. q8 and q4 quantize
+                               the weights of matmuls and the token
+                               embedding as they load, in blocks of 32
+                               values with a scale each: 8.5 or 4.5 bits
+                               per value instead of 16. The text then
+                               differs a little from bf16. Not on CUDA yet
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
 options for chat:
@@ -195,7 +201,7 @@ options for chat:
                                (default: 1024). A program has its own T
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
-  --seed N, --backend c|interp|metal|cuda, --weights bf16|f32,
+  --seed N, --backend c|interp|metal|cuda, --weights bf16|f32|q8|q4,
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for sample
   In the chat, /reset starts the conversation over and /exit, or the end
@@ -532,7 +538,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             let (g, own, allow) = if frugl {
-                let (g, t, s) = train_step(weights)?;
+                let (g, t, s) = train_step(training(weights)?)?;
                 println!("{path}: training step with {}", s.optimizer);
                 (g, t.budget, t.allow)
             } else {
@@ -884,10 +890,10 @@ impl<'a> Common<'a> {
             true => {
                 // CUDA multiplies by bf16 weights with a plain kernel, much
                 // slower than cuBLAS in f32, so it keeps frozen params in f32.
-                let weights = self.weights.unwrap_or(match self.backend {
+                let weights = training(self.weights.unwrap_or(match self.backend {
                     Some(Backend::Cuda) => frugl_train::Weights::F32,
                     _ => frugl_train::Weights::default(),
-                });
+                }))?;
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
@@ -1443,7 +1449,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         }
     }
     let load = o.load.ok_or("sample needs --load FILE")?;
-    let weights = o.weights.unwrap_or_default();
+    let weights = sampling_weights(&o)?;
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
     let s = o.sampling(&t, tokens);
@@ -1463,11 +1469,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     } else {
         // The interpreter computes in f32 on the values the compiled
         // models would hold.
-        if weights == frugl_train::Weights::Bf16 {
-            for p in &mut params {
-                p.data = std::mem::take(&mut p.data).into_bf16();
-            }
-        }
+        t.store_weights(&mut params, weights);
         let start = frugl_train::RunOptions {
             from: Some(params),
             seed: o.seed,
@@ -1510,7 +1512,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("chat", a)),
         }
     }
-    let weights = o.weights.unwrap_or_default();
+    let weights = sampling_weights(&o)?;
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
@@ -1602,11 +1604,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     } else {
         // The interpreter computes in f32 on the values the compiled
         // models would hold.
-        if weights == frugl_train::Weights::Bf16 {
-            for p in &mut params {
-                p.data = std::mem::take(&mut p.data).into_bf16();
-            }
-        }
+        t.store_weights(&mut params, weights);
         let start = frugl_train::RunOptions {
             from: Some(params),
             seed: o.seed,
@@ -1690,10 +1688,34 @@ fn talk(
     Ok(())
 }
 
+/// The weights that `sample` and `chat` keep the params in.
+fn sampling_weights(o: &Common) -> Result<frugl_train::Weights, String> {
+    let weights = o.weights.unwrap_or_default();
+    match o.backend == Some(Backend::Cuda) && weights.dtype().is_quantized() {
+        true => Err(format!(
+            "--weights {} does not run on CUDA yet: use --weights bf16",
+            weights.dtype()
+        )),
+        false => Ok(weights),
+    }
+}
+
+/// `w`, if a training step can store its frozen params so. A backward
+/// pass reads them in ways that q8 and q4 do not support.
+fn training(w: frugl_train::Weights) -> Result<frugl_train::Weights, String> {
+    match w.dtype().is_quantized() {
+        true => Err(format!(
+            "--weights {} is for sampling: training stores frozen params in bf16 or f32",
+            w.dtype()
+        )),
+        false => Ok(w),
+    }
+}
+
 /// The weights that `--weights` names.
 fn parse_weights(v: Option<&String>) -> Result<frugl_train::Weights, String> {
     v.and_then(|v| frugl_train::Weights::parse(v))
-        .ok_or_else(|| "--weights needs bf16 or f32".into())
+        .ok_or_else(|| "--weights needs bf16, f32, q8 or q4".into())
 }
 
 /// The line that names the params a run starts from their init because
