@@ -859,3 +859,220 @@ fn examples_have_a_cache() {
         assert!(t.kv.is_ok(), "{:?}", t.kv.err());
     }
 }
+
+/// The graphs of `Kv::rows` give each row the logits that the graphs of
+/// one row give it alone, bit for bit, with the rows at different
+/// positions: a prefill of prompts of different lengths, then steps until
+/// every row is at the end of its context. A row that has ended is fed
+/// its last token again and gives the same logits again.
+fn same_logits_on_rows<F: Float>(t: &Trainer) {
+    const ROWS: usize = 3;
+    let kv = t.kv.as_ref().unwrap();
+    let rows = kv.rows(ROWS).unwrap();
+    let env = Env::<F>::new(&t.step, 3);
+    let cols = t.shape[1];
+    let token = |r: usize, p: usize| ((r * 11 + p * 7 + 3) % 30) as f64;
+    let prompts = [1, cols.min(3), cols - 1];
+    let n = t.fwd.params.len();
+    let states = |kv: &frugl_train::Kv| -> Vec<Tensor<F>> {
+        (kv.step.states.iter())
+            .map(|s| Tensor::full(s.ty.shape.clone(), F::from_f64(0.0)))
+            .collect()
+    };
+    let new_env = |kv: &frugl_train::Kv| Env {
+        params: env.params[..n].to_vec(),
+        states: states(kv),
+        inputs: vec![None; 2],
+        scalars: Vec::new(),
+    };
+
+    // Each row alone: the logits after its prompt and after each step.
+    let mut alone: Vec<Vec<Vec<u64>>> = Vec::new();
+    for (r, &len) in prompts.iter().enumerate() {
+        let mut kenv = new_env(kv);
+        let mut run = |g, idx: Vec<f64>, p: usize| {
+            kenv.set(g, "idx", Tensor::from_f64(vec![1, idx.len()], &idx))
+                .unwrap();
+            kenv.set(g, "pos", Tensor::from_f64(vec![1], &[p as f64]))
+                .unwrap();
+            bits(&eval_graph(g, &mut kenv).unwrap()[0].data)
+        };
+        let mut w: Vec<f64> = (0..len).map(|p| token(r, p)).collect();
+        w.resize(cols, 0.0);
+        let mut out = vec![run(&kv.prefill, w, len - 1)];
+        for p in len..cols {
+            out.push(run(&kv.step, vec![token(r, p)], p));
+        }
+        alone.push(out);
+    }
+
+    let mut kenv = new_env(&rows);
+    let mut run = |g, idx: Vec<f64>, pos: Vec<f64>| {
+        let width = idx.len() / ROWS;
+        kenv.set(g, "idx", Tensor::from_f64(vec![ROWS, 1, width], &idx))
+            .unwrap();
+        kenv.set(g, "pos", Tensor::from_f64(vec![ROWS, 1], &pos))
+            .unwrap();
+        let out = bits(&eval_graph(g, &mut kenv).unwrap()[0].data);
+        let width = out.len() / ROWS;
+        out.chunks(width).map(<[u64]>::to_vec).collect::<Vec<_>>()
+    };
+    let mut idx = vec![0.0; ROWS * cols];
+    for (r, &len) in prompts.iter().enumerate() {
+        for p in 0..len {
+            idx[r * cols + p] = token(r, p);
+        }
+    }
+    let ends = prompts.iter().map(|&len| (len - 1) as f64).collect();
+    let out = run(&rows.prefill, idx, ends);
+    for r in 0..ROWS {
+        assert_eq!(out[r], alone[r][0], "prefill of row {r}");
+    }
+    for k in 1..cols {
+        // Row r is at step k of its own, or at its last one.
+        let at: Vec<usize> = (0..ROWS).map(|r| k.min(cols - prompts[r])).collect();
+        let pos: Vec<usize> = (0..ROWS).map(|r| prompts[r] - 1 + at[r]).collect();
+        // A row that took no step yet has its last prompt token again.
+        let idx = (0..ROWS).map(|r| token(r, pos[r])).collect();
+        let out = run(&rows.step, idx, pos.iter().map(|&p| p as f64).collect());
+        for r in 0..ROWS {
+            if at[r] > 0 {
+                assert_eq!(out[r], alone[r][at[r]], "step {k} of row {r}");
+            }
+        }
+    }
+}
+
+#[test]
+fn row_graphs_give_the_logits_of_each_row_alone() {
+    for t in [tiny(), llama(), llama_concat(), qwen2(), gemma3()] {
+        same_logits_on_rows::<f32>(&t);
+        same_logits_on_rows::<f64>(&t);
+    }
+}
+
+/// The step graph on rows still writes only the slot at each row's
+/// position into the cache, in place: one iteration for each element of
+/// a slot of each row.
+#[test]
+fn row_caches_write_only_the_slot_at_pos() {
+    const ROWS: usize = 3;
+    for t in [tiny(), qwen2()] {
+        let cols = t.shape[1];
+        let step = t.kv.as_ref().unwrap().rows(ROWS).unwrap().step;
+        for target in [Target::Cpu, Target::Gpu] {
+            let p = frugl_sched::schedule_for(&step, target).unwrap();
+            let states = (0..p.buffers.len())
+                .map(|i| frugl_sched::BufferId(i as u32))
+                .filter(|&b| p.buffer(b).kind == BufKind::State);
+            for s in states {
+                let writers: Vec<_> = (p.kernels.iter())
+                    .filter(|k| k.writes().contains(&s))
+                    .collect();
+                assert_eq!(writers.len(), 1, "{target:?}");
+                let frugl_sched::KernelBody::Loop(l) = &writers[0].body else {
+                    panic!("{target:?}: a GEMM writes the cache");
+                };
+                let slots = p.buffer(s).elems / cols;
+                assert_eq!(l.outer.iter().product::<usize>(), slots, "{target:?}");
+                assert!(l.passes[0].stores[0].access.index.is_some(), "{target:?}");
+            }
+        }
+    }
+}
+
+/// Prompts of different lengths, token counts, temperatures and seeds.
+/// The last asks for more tokens than its context has room for.
+fn row_samplings() -> Vec<Sampling> {
+    let s = |prompt: &str, tokens, temperature, seed| Sampling {
+        prompt: prompt.into(),
+        tokens,
+        temperature,
+        seed,
+    };
+    vec![
+        s("ma", 5, 0.0, 0),
+        s("m", 6, 0.8, 5),
+        s("mary", 3, 0.0, 1),
+        s("ha", 0, 0.8, 2),
+        s("had a", 2, 0.8, 9),
+        s("li", 6, 0.0, 3),
+        s("lamb", 300, 0.0, 4),
+    ]
+}
+
+/// What sampling on rows gives for `s` when one row alone gives `text`:
+/// the same, up to the end of the context of `t` tokens.
+fn until_full(s: &Sampling, text: &str, t: usize) -> String {
+    let room = t + 1 - s.prompt.chars().count();
+    text.chars().take(room).collect()
+}
+
+/// The interpreter generates on rows what it generates for each row
+/// alone, with fewer texts than rows and with more.
+#[test]
+fn interpreter_samples_rows_as_each_row_alone() {
+    for t in [tiny(), llama(), qwen2()] {
+        let env = Env::<f32>::new(&t.step, 1);
+        let all = row_samplings();
+        let want: Vec<String> = (all.iter())
+            .map(|s| until_full(s, &t.sample(&env, s).unwrap(), t.shape[1]))
+            .collect();
+        assert_eq!(want[6].chars().count(), t.shape[1] + 1 - 4);
+        assert!(t.shape[1] < 300);
+        for rows in [1, 3, 8] {
+            assert_eq!(t.sample_rows(&env, &all, rows).unwrap(), want, "{rows}");
+        }
+    }
+    let e = without_kv(tiny()).sample_rows(&Env::<f32>::new(&tiny().step, 1), &[], 2);
+    assert!(e.unwrap_err().contains("needs a KV cache"));
+}
+
+/// With the portable GEMM, the compiled models generate on rows what they
+/// generate for each row alone, in C, on the GPU and with the CUDA models
+/// compiled as C, with f32, bf16 and q8 weights.
+#[test]
+fn compiled_samples_rows_as_each_row_alone() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let mut devices = vec![Device::Cpu, Device::CudaEmulated];
+    if have_metal() {
+        devices.push(Device::Metal);
+    }
+    let cases = [
+        (tiny(), Weights::F32),
+        (trainer(LLAMA, &llama_blocks()), Weights::Q8),
+        (qwen2(), Weights::Bf16),
+        (gemma3(), Weights::F32),
+    ];
+    for (t, weights) in &cases {
+        let params = drawn(t);
+        let all = row_samplings();
+        for &device in &devices {
+            // CUDA does not run quantized weights yet.
+            if device == Device::CudaEmulated && *weights == Weights::Q8 {
+                continue;
+            }
+            let one = t.build_sampler(&opts, device, *weights, || {}).unwrap();
+            let want: Vec<String> = (all.iter())
+                .map(|s| {
+                    let text = t.sample_from(&one, params.clone(), s).unwrap();
+                    until_full(s, &text, t.shape[1])
+                })
+                .collect();
+            for rows in [3, 8] {
+                let sampler = t
+                    .build_row_sampler(&opts, device, *weights, rows, || {})
+                    .unwrap();
+                let texts = t.sample_rows_from(&sampler, params.clone(), 0, &all);
+                assert_eq!(texts.unwrap(), want, "{device:?}, {rows} rows");
+            }
+        }
+    }
+}

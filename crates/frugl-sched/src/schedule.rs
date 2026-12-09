@@ -487,13 +487,15 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
 }
 
 /// A write of one slot of a KV cache: `where(iota == broadcast(p),
-/// broadcast(x), s)`, where the iota runs along `axis`, `p` is an i32 of
-/// one element, `x` has one element along `axis` and `s` is the state
-/// `state`, which the where updates and nothing else reads. Only the slot
-/// at `p` along `axis` changes, so the state can be written there in place.
-/// A `p` outside the state fails the step, where the where would leave the
-/// state as it is. The next-token model of sampling writes its position's
-/// keys and values this way, at a position inside its cache.
+/// broadcast(x), s)`, where the iota runs along `axis`, `p` is an i32
+/// with one element along `axis`, `x` has one element along `axis` and `s`
+/// is the state `state`, which the where updates and nothing else reads.
+/// Along `axis` only the slot at `p` changes, so the state can be written
+/// there in place. A `p` of more than one element gives each of them its
+/// own slot, as the rows of batched sampling have, each at its own
+/// position. A `p` outside the state fails the step, where the where would
+/// leave the state as it is. The next-token model of sampling writes its
+/// position's keys and values this way, at a position inside its cache.
 #[derive(Copy, Clone, Debug)]
 struct Slot {
     axis: usize,
@@ -526,9 +528,11 @@ fn slot_writes(g: &Graph) -> (Vec<Option<Slot>>, Vec<bool>) {
         }
         let (p, xty) = (b.args[0], g.ty(x.args[0]));
         let pty = g.ty(p);
+        // The axis of `p` that the broadcast lines up with `axis`.
+        let along = (axis + pty.rank()).checked_sub(node.ty.rank());
         let only = |m: &Node| m.op != Op::State(state) || std::ptr::eq(m, g.node(s));
         let ok = pty.dtype == DType::I32
-            && pty.elems() == 1
+            && along.is_none_or(|k| pty.shape[k] == 1)
             && xty.rank() == node.ty.rank()
             && xty.shape[axis] == 1
             && uses[s.index()] == 1
@@ -936,8 +940,16 @@ impl Sched<'_> {
         // `x` is a broadcast with one element along the slot axis, so its
         // stride there is 0.
         let v = lb.load(&x, dtype, |w| skip(&w.strides));
+        // `p` as the where reads it, broadcast to the state's shape.
         let p = self.vals[s.p.index()].clone();
-        let at = lb.load(&p, DType::I32, |_| vec![0; outer.len()]);
+        let lead = ty.rank() - self.g.ty(s.p).rank();
+        let at = lb.load(&p, DType::I32, |w| {
+            let wide = (0..ty.rank()).map(|j| match j.checked_sub(lead) {
+                Some(i) if w.shape[i] == ty.shape[j] => w.strides[i],
+                _ => 0,
+            });
+            skip(&wide.collect::<Vec<_>>())
+        });
         let store = Access {
             index: Some(Indexed {
                 reg: at,

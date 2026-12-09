@@ -1250,6 +1250,62 @@ fn sample_notes_a_model_without_a_cache() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl sample` with several prompts generates their texts at once, in
+/// rows of the model, and prints what it prints for each prompt alone:
+/// text `k` draws with seed `--seed + k`.
+#[test]
+fn sample_takes_several_prompts() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = tiny.join("tiny.frugl");
+    let (prog, ck) = (prog.to_str().unwrap(), dir.join("tiny.ck"));
+    let ck = ck.to_str().unwrap();
+    let out = frugl(&[
+        "train",
+        prog,
+        "--backend",
+        "interp",
+        "--f32",
+        "--steps",
+        "1",
+        "--sample",
+        "0",
+        "--save",
+        ck,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let sample = |more: &[&str]| {
+        let mut args = vec!["sample", prog, "--load", ck, "--backend", "interp"];
+        args.extend(["--tokens", "8", "--seed", "3"]);
+        args.extend(more);
+        frugl(&args)
+    };
+    let text = |more: &[&str]| {
+        let out = sample(more);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let prompts = ["ma", "little", "h"];
+    let mut want = String::new();
+    for (k, p) in prompts.iter().enumerate() {
+        if k > 0 {
+            want += "---\n";
+        }
+        want += &text(&["--prompt", p, "--seed", &format!("{}", 3 + k)]);
+    }
+    let all = ["--prompt", "ma", "--prompt", "little", "--prompt", "h"];
+    assert_eq!(text(&all), want);
+    assert_eq!(text(&[&all[..], &["--rows", "2"]].concat()), want);
+    let out = sample(&[&all[..], &["--rows", "0"]].concat());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains("--rows must be a positive integer"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A Hugging Face `tokenizer.json` with a byte-level BPE model over a few
 /// bytes.
 const TOKENIZER_JSON: &str = r#"{

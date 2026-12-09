@@ -25,7 +25,8 @@ use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models};
 use crate::{
-    Batch, Engine, Feed, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Saved, Trainer,
+    Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Saved,
+    Trainer, row_ends, row_windows,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
@@ -194,6 +195,9 @@ pub struct Compiled {
 pub struct Sampler {
     /// `[prefill, next]`, `[prefill, next, greedy]` or `[forward]`.
     models: Vec<KernelProgram>,
+    /// The prefill and next-token graphs on rows, if the models run
+    /// several rows at once ([`Trainer::build_row_sampler`]).
+    rows: Option<Kv>,
     /// Bytes of the arena: a header, the params, the KV cache and the
     /// larger transient memory of the models, as [`crate::plan_sampling`]
     /// plans them.
@@ -316,8 +320,39 @@ impl Trainer {
         weights: Weights,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
+        self.build_models(opts, device, weights, None, compiling)
+    }
+
+    /// As [`Trainer::build_sampler`], with models that run `rows` rows at
+    /// once, each with its own KV cache, for
+    /// [`Trainer::sample_rows_from`]. Their arena holds the params once and
+    /// `rows` caches. They have no greedy model, so at temperature 0 the
+    /// host picks each token. Fails for a model without a KV cache.
+    pub fn build_row_sampler(
+        &self,
+        opts: &COptions,
+        device: Device,
+        weights: Weights,
+        rows: usize,
+        compiling: impl FnOnce(),
+    ) -> Result<Sampler, String> {
+        let kv = self.row_graphs(rows)?;
+        self.build_models(opts, device, weights, Some(kv), compiling)
+    }
+
+    fn build_models(
+        &self,
+        opts: &COptions,
+        device: Device,
+        weights: Weights,
+        rows: Option<Kv>,
+        compiling: impl FnOnce(),
+    ) -> Result<Sampler, String> {
         check_device(device)?;
-        let plan = plan_models(&self.fwd, &self.kv, device.target(), weights)?;
+        let plan = match &rows {
+            Some(kv) => plan_models(&self.fwd, &Ok(kv.clone()), device.target(), weights)?,
+            None => plan_models(&self.fwd, &self.kv, device.target(), weights)?,
+        };
         let (mut models, mut layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
             .map(|(_, p, plan)| (p, plan.layout))
             .unzip();
@@ -326,9 +361,11 @@ impl Trainer {
             same_cache(pre, a, next, b)?;
             // The greedy model, where its steps may be queued ahead. It
             // must find the params and the cache where the others keep
-            // them. Its other states follow them.
+            // them. Its other states follow them. Models on rows have none.
             let greedy = match device {
-                Device::Metal => plan_greedy(&self.fwd, &self.kv, device.target(), weights),
+                Device::Metal if rows.is_none() => {
+                    plan_greedy(&self.fwd, &self.kv, device.target(), weights)
+                }
                 _ => None,
             };
             if let Some((g, plan)) = greedy
@@ -352,6 +389,7 @@ impl Trainer {
         }
         Ok(Sampler {
             models,
+            rows,
             arena_bytes,
             cached,
             device,
@@ -406,12 +444,61 @@ impl Trainer {
         seed: u64,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
+        if sampler.rows.is_some() {
+            return Err("internal error: the sampler runs several rows at once".into());
+        }
         let arena = self.sampler_arena(sampler, params, seed)?;
         let models = match sampler.overlap {
             true => &sampler.models[..],
             false => &sampler.models[..sampler.models.len().min(2)],
         };
         with_models(&sampler.lib, sampler.device, models, self, &arena, f)
+    }
+
+    /// Generates text for every `Sampling` of `s` with `sampler`, which
+    /// [`Trainer::build_row_sampler`] built, and `params`, as
+    /// [`Trainer::sample_from`] loads them. It runs as many of them at
+    /// once as the sampler has rows, each with its own KV cache, and gives
+    /// the texts in the order of `s`. A row ends when its context is full.
+    /// Params that `params` does not hold start from their init, drawn
+    /// with `seed`.
+    pub fn sample_rows_from(
+        &self,
+        sampler: &Sampler,
+        params: Vec<Saved>,
+        seed: u64,
+        s: &[Sampling],
+    ) -> Result<Vec<String>, String> {
+        let Some(kv) = &sampler.rows else {
+            return Err("internal error: the sampler runs one row".into());
+        };
+        let arena = self.sampler_arena(sampler, params, seed)?;
+        let rows = kv.step.inputs[0].ty.shape[0];
+        let model = |k: usize| {
+            let (name, inputs) = sampler_names(&sampler.models)[k];
+            let p = &sampler.models[k];
+            Model::new(&sampler.lib, sampler.device, name, p, &arena, None, inputs)
+        };
+        let (mut pre, mut next) = (model(0)?, model(1)?);
+        pre.clear_states(&sampler.models[0]);
+        let outs = [pre.logits()?, next.logits()?];
+        let mut logits = |feeds: Feeds| {
+            let m = match feeds {
+                Feeds::Windows(w) => {
+                    pre.run_tokens(&row_windows(kv, w), &row_ends(w))?;
+                    0
+                }
+                Feeds::Next(n) => {
+                    let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
+                    let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
+                    next.run_tokens(&idx, &pos)?;
+                    1
+                }
+            };
+            let out = [&pre, &next][m].output_data(outs[m]);
+            Ok(out.iter().map(|&v| v as f64).collect())
+        };
+        self.decode_rows(s, rows, &mut logits)
     }
 
     /// A new arena for the models of `sampler` that holds `params`, and
@@ -622,15 +709,7 @@ impl<'a> Decoder<'a> {
             Model::new(lib, device, name, &models[k], arena, None, inputs)
         };
         let (mut prefill, next) = (model(0)?, model(1)?);
-        // The cache starts as zeros, as in a new arena. The first token may
-        // go to the step model, whose attention multiplies the values of
-        // the positions after it by zero.
-        let pre = &models[0];
-        for (i, &k) in pre.persistent.iter().enumerate() {
-            if pre.buffer(k).kind != BufKind::Param {
-                prefill.persistent(i).fill(0);
-            }
-        }
+        prefill.clear_states(&models[0]);
         let greedy = match models.get(2) {
             Some(p) => Some(Greedy::new(lib, model(2)?, p)?),
             None => None,
@@ -1398,6 +1477,17 @@ impl<'a> Model<'a> {
                 scalars: vec![0.0; p.scalars.len()],
                 _lib: PhantomData,
             })
+        }
+    }
+
+    /// Zeroes the states of this model of program `p`, the KV cache, as
+    /// in a new arena. The first token may go to the step model, whose
+    /// attention multiplies the values of the positions after it by zero.
+    fn clear_states(&mut self, p: &KernelProgram) {
+        for (i, &k) in p.persistent.iter().enumerate() {
+            if p.buffer(k).kind != BufKind::Param {
+                self.persistent(i).fill(0);
+            }
         }
     }
 

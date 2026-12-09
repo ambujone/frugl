@@ -18,6 +18,9 @@
 //!   writes it and the next position back, so a run of steps needs nothing
 //!   from the host in between (see [`greedy`]).
 //!
+//! [`Kv::rows`] makes `prefill` and `step` run several rows at once, each
+//! with its own cache and position, for sampling several texts together.
+//!
 //! `prefill` writes the whole cache, so `step` can continue from the next
 //! position. The graphs have the forward graph's params and the same
 //! cache states, in the same order. Each value is computed by the same ops on the
@@ -67,6 +70,19 @@ impl Kv {
             prefill: prefill.0,
             greedy: greedy(&step.0, t).ok(),
             step: step.0,
+        })
+    }
+
+    /// The graphs on `rows` independent rows at once, each with its own
+    /// cache and its own position (see [`crate::rows`]): `idx` is
+    /// `i32[rows, 1, n]`, `pos` is `i32[rows, 1]`, each state has the rows
+    /// as its first axis and so do the logits. Each row's values are those
+    /// that the graphs of one row compute. There is no greedy graph on rows.
+    pub fn rows(&self, rows: usize) -> Result<Kv, String> {
+        Ok(Kv {
+            prefill: crate::rows::rows(&self.prefill, rows)?,
+            step: crate::rows::rows(&self.step, rows)?,
+            greedy: None,
         })
     }
 }

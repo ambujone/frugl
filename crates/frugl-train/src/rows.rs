@@ -1,0 +1,261 @@
+//! A graph that runs several independent rows of another graph at once.
+//!
+//! [`rows`] gives every input and state of a graph a leading axis of `R`
+//! rows, and the same axis to every node that depends on one. Row `r` of
+//! each value is what the graph computes from row `r` of the inputs and
+//! states: the same ops on the same operands. Nodes that depend only on
+//! params and constants stay as they are, so the rows share them. A weight
+//! matmul keeps its rank-2 weight and gains a batch dim, which a backend
+//! runs as one product for all the rows.
+//!
+//! [`crate::Kv::rows`] makes the prefill and step graphs of batched
+//! sampling this way. Their `pos` becomes one position for each row, so
+//! each row writes its own cache slot and masks its own keys, and rows can
+//! be at different positions.
+
+use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
+
+/// `g` on `r` rows at once (see the module docs). Fails for a graph that
+/// updates a param or has an op that cannot run on rows.
+pub(crate) fn rows(g: &Graph, r: usize) -> Result<Graph, String> {
+    let mut b = Rows {
+        r,
+        out: Graph {
+            params: g.params.clone(),
+            scalars: g.scalars.clone(),
+            ..Graph::default()
+        },
+        vals: Vec::with_capacity(g.nodes.len()),
+    };
+    for i in &g.inputs {
+        b.out.add_input(&i.name, b.wide(&i.ty));
+    }
+    for s in &g.states {
+        let init = match &s.init {
+            frugl_ir::Init::Values(v) => frugl_ir::Init::Values(v.repeat(r)),
+            init => init.clone(),
+        };
+        b.out.add_state(&s.name, b.wide(&s.ty), init, s.param);
+    }
+    for (i, n) in g.nodes.iter().enumerate() {
+        let v = (b.node(g, n)).map_err(|e| format!("%{i} ({}) on rows: {e}", n.op.name()))?;
+        b.vals.push(v);
+    }
+    for o in &g.outputs {
+        let v = b.lift(o.node, &Origin::default())?;
+        b.out.add_output(&o.name, v);
+    }
+    for u in &g.updates {
+        let Persistent::State(_) = u.target else {
+            return Err("the graph updates a param".into());
+        };
+        let v = b.lift(u.value, &Origin::default())?;
+        b.out.add_update(u.target, v);
+    }
+    b.out.validate().map_err(|e| {
+        let e: Vec<String> = e.iter().map(|e| e.to_string()).collect();
+        format!("internal error: bad graph on rows: {}", e.join("; "))
+    })?;
+    Ok(b.out)
+}
+
+struct Rows {
+    r: usize,
+    out: Graph,
+    /// The new node of each node of the graph, and whether it has the row
+    /// axis.
+    vals: Vec<(NodeId, bool)>,
+}
+
+impl Rows {
+    /// `ty` with the row axis.
+    fn wide(&self, ty: &TensorType) -> TensorType {
+        ty.with_shape([&[self.r], &ty.shape[..]].concat())
+    }
+
+    fn push(
+        &mut self,
+        op: Op,
+        args: &[NodeId],
+        ty: Option<TensorType>,
+        o: &Origin,
+    ) -> Result<NodeId, String> {
+        self.out.push(op, args, ty, o.clone())
+    }
+
+    /// The new node of node `n` with the row axis: itself, or the same
+    /// value for every row.
+    fn lift(&mut self, n: NodeId, o: &Origin) -> Result<NodeId, String> {
+        let (v, wide) = self.vals[n.index()];
+        if wide {
+            return Ok(v);
+        }
+        let node = self.out.node(v);
+        let ty = Some(self.wide(&node.ty));
+        // An iota or a constant is made anew, so that a reader still finds
+        // one, as the scheduler does for the write of a cache slot.
+        match node.op {
+            Op::Iota { axis } => self.push(Op::Iota { axis: axis + 1 }, &[], ty, o),
+            Op::Const(c) => self.push(Op::Const(c), &[], ty, o),
+            _ => self.push(Op::Broadcast, &[v], ty, o),
+        }
+    }
+
+    /// Node `v`, which has the row axis, with `ones` axes of length 1
+    /// after it.
+    fn spread(&mut self, v: NodeId, ones: usize, o: &Origin) -> Result<NodeId, String> {
+        if ones == 0 {
+            return Ok(v);
+        }
+        let ty = self.out.ty(v);
+        let shape = [&[self.r][..], &vec![1; ones], &ty.shape[1..]].concat();
+        let ty = ty.with_shape(shape);
+        self.push(Op::Reshape, &[v], Some(ty), o)
+    }
+
+    /// The new node of `n`, a node of `g`, and whether it has the row
+    /// axis: it has one if any of its args does.
+    fn node(&mut self, g: &Graph, n: &frugl_ir::Node) -> Result<(NodeId, bool), String> {
+        let o = &n.origin;
+        let arg = |b: &Self, k: usize| b.vals[n.args[k].index()];
+        let wide_ty = self.wide(&n.ty);
+        if matches!(n.op, Op::Input(_) | Op::State(_)) {
+            return Ok((self.push(n.op.clone(), &[], None, o)?, true));
+        }
+        if !n.args.iter().any(|a| self.vals[a.index()].1) {
+            let args: Vec<NodeId> = n.args.iter().map(|a| self.vals[a.index()].0).collect();
+            let declared = n.op.is_declared().then(|| n.ty.clone());
+            return Ok((self.push(n.op.clone(), &args, declared, o)?, false));
+        }
+        let lifted = |b: &mut Self| -> Result<Vec<NodeId>, String> {
+            n.args.iter().map(|&a| b.lift(a, o)).collect()
+        };
+        let v = match &n.op {
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Softmax | Op::CausalMask { .. } => {
+                let args = lifted(self)?;
+                self.push(n.op.clone(), &args, None, o)?
+            }
+            Op::Cast | Op::Reshape => {
+                let args = lifted(self)?;
+                self.push(n.op.clone(), &args, Some(wide_ty), o)?
+            }
+            Op::Broadcast => {
+                let x = arg(self, 0).0;
+                let x = self.spread(x, n.ty.rank() - g.ty(n.args[0]).rank(), o)?;
+                self.push(Op::Broadcast, &[x], Some(wide_ty), o)?
+            }
+            Op::Permute(p) => {
+                let p = [0].into_iter().chain(p.iter().map(|k| k + 1)).collect();
+                self.push(Op::Permute(p), &[arg(self, 0).0], None, o)?
+            }
+            Op::Slice { start, end } => {
+                let start = [&[0], &start[..]].concat();
+                let end = [&[self.r], &end[..]].concat();
+                self.push(Op::Slice { start, end }, &[arg(self, 0).0], None, o)?
+            }
+            Op::Concat { axis } => {
+                let args = lifted(self)?;
+                self.push(Op::Concat { axis: axis + 1 }, &args, None, o)?
+            }
+            Op::Reduce { op, axes, keep } => {
+                let op = Op::Reduce {
+                    op: *op,
+                    axes: axes.iter().map(|k| k + 1).collect(),
+                    keep: *keep,
+                };
+                self.push(op, &[arg(self, 0).0], None, o)?
+            }
+            Op::MatMul { .. } => {
+                let batch = &n.ty.shape[..n.ty.rank() - 2];
+                let mut args = Vec::new();
+                for (k, &a) in n.args.iter().enumerate() {
+                    let ((v, wide), ty) = (arg(self, k), g.ty(a));
+                    args.push(match (wide, ty.rank()) {
+                        // A matrix that every row and batch shares.
+                        (false, 2) => v,
+                        (false, _) => self.lift(a, o)?,
+                        (true, 2) if !batch.is_empty() => {
+                            let v = self.spread(v, batch.len(), o)?;
+                            let shape = [&[self.r], batch, &ty.shape[..]].concat();
+                            self.push(Op::Broadcast, &[v], Some(ty.with_shape(shape)), o)?
+                        }
+                        (true, _) => v,
+                    });
+                }
+                self.push(n.op.clone(), &args, None, o)?
+            }
+            Op::Gather { axis } => {
+                let ((t, t_wide), (i, i_wide)) = (arg(self, 0), arg(self, 1));
+                let q = g.ty(n.args[1]).rank();
+                match (t_wide, i_wide) {
+                    (true, false) => self.push(Op::Gather { axis: axis + 1 }, &[t, i], None, o)?,
+                    // The row axis comes with the indices, after the
+                    // table's axes before `axis`.
+                    (false, _) => {
+                        let v = self.push(n.op.clone(), &[t, i], None, o)?;
+                        self.rows_first(v, *axis, o)?
+                    }
+                    (true, true) => self.gather_rows(t, i, *axis, q, o)?,
+                }
+            }
+            _ => return Err("the op cannot run on rows".into()),
+        };
+        Ok((v, true))
+    }
+
+    /// `v` with its axis `k`, the row axis, moved to the front.
+    fn rows_first(&mut self, v: NodeId, k: usize, o: &Origin) -> Result<NodeId, String> {
+        if k == 0 {
+            return Ok(v);
+        }
+        let rank = self.out.ty(v).rank();
+        let p = [k].into_iter().chain((0..rank).filter(|&j| j != k));
+        self.push(Op::Permute(p.collect()), &[v], None, o)
+    }
+
+    /// A gather along `axis` in which each row of the table `t` takes its
+    /// own row of the indices `i`, of rank `q` without the row axis. The
+    /// rows fold into the gathered axis, where row `r` starts at
+    /// `r * len`, and one gather reads them all.
+    fn gather_rows(
+        &mut self,
+        t: NodeId,
+        i: NodeId,
+        axis: usize,
+        q: usize,
+        o: &Origin,
+    ) -> Result<NodeId, String> {
+        let (tty, ity) = (self.out.ty(t).clone(), self.out.ty(i).clone());
+        let len = tty.shape[axis + 1];
+        // Positions are added in f32, which must hold them exactly.
+        if self.r * len > 1 << 24 {
+            return Err("too many rows to gather from".into());
+        }
+        let rank = tty.rank();
+        let p = [0, axis + 1].into_iter();
+        let p: Vec<usize> = p.chain((1..rank).filter(|&j| j != axis + 1)).collect();
+        let rest: Vec<usize> = p[2..].iter().map(|&j| tty.shape[j]).collect();
+        let t = match axis {
+            0 => t,
+            _ => self.push(Op::Permute(p), &[t], None, o)?,
+        };
+        let flat = tty.with_shape([&[self.r * len], &rest[..]].concat());
+        let t = self.push(Op::Reshape, &[t], Some(flat), o)?;
+        let fty = ity.with_dtype(DType::F32);
+        let row = self.push(Op::Iota { axis: 0 }, &[], Some(fty.clone()), o)?;
+        let size = self.push(Op::Const(len as f64), &[], Some(fty.clone()), o)?;
+        let base = self.push(Op::Binary(BinaryOp::Mul), &[row, size], None, o)?;
+        let at = self.push(Op::Cast, &[i], Some(fty), o)?;
+        let at = self.push(Op::Binary(BinaryOp::Add), &[base, at], None, o)?;
+        let at = self.push(Op::Cast, &[at], Some(ity), o)?;
+        // `[R, ..indices, ..table before axis, ..table after axis]`.
+        let v = self.push(Op::Gather { axis: 0 }, &[t, at], None, o)?;
+        if axis == 0 {
+            return Ok(v);
+        }
+        let before = 1 + q..1 + q + axis;
+        let p = [0].into_iter().chain(before.clone()).chain(1..1 + q);
+        let p = p.chain(before.end..rank - 1 + q).collect();
+        self.push(Op::Permute(p), &[v], None, o)
+    }
+}

@@ -12,6 +12,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_interp::Env;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
@@ -284,6 +285,44 @@ fn dropout_trains_like_c() {
         t.sample_from(&bf16, params.clone(), &s).unwrap(),
         t.sample_from(&c_bf16, params, &s).unwrap()
     );
+}
+
+/// Sampling several rows at once gives each text that C generates for it
+/// alone, with f32 and bf16 weights: prompts of different lengths, and a
+/// row that ends before the others.
+#[test]
+fn rows_sample_as_c_samples_each_row_alone() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = tiny(Allow::default());
+    let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+    let all: Vec<Sampling> = [("mary ", 10, 0.0), ("m", 5, 0.8), ("little lamb", 4, 0.8)]
+        .into_iter()
+        .zip(0..)
+        .map(|((prompt, tokens, temperature), seed)| Sampling {
+            prompt: prompt.into(),
+            tokens,
+            temperature,
+            seed,
+        })
+        .collect();
+    for weights in [Weights::F32, Weights::Bf16] {
+        let c = t
+            .build_sampler(&portable(), Device::Cpu, weights, || {})
+            .unwrap();
+        let want: Vec<String> = (all.iter())
+            .map(|s| t.sample_from(&c, params.clone(), s).unwrap())
+            .collect();
+        for rows in [2, 4] {
+            let sampler = t
+                .build_row_sampler(&portable(), device(), weights, rows, || {})
+                .unwrap();
+            let texts = t.sample_rows_from(&sampler, params.clone(), 0, &all);
+            assert_eq!(texts.unwrap(), want, "{weights:?}, {rows} rows");
+        }
+    }
 }
 
 /// Sampling at each evaluation runs the KV models in the step's arena on

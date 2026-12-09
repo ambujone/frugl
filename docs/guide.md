@@ -470,6 +470,37 @@ was busy. After that the 60 tokens take under a second and the process
 peaks at 371 MB. `--backend interp` needs no compiler and no wait: it wrote 8
 tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
 
+Give `--prompt` more than once to generate several texts at once:
+
+```sh
+./target/release/frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --temperature 0 --tokens 40 --prompt "The capital of France is" --prompt "Once upon a time, there was a little dragon who"
+```
+
+Each prompt gets a row of the model with its own KV cache, and every
+step reads the weights once for all the rows. The prompts can have
+different lengths, and a row that reaches an end token stops while the
+others go on. The texts are printed in the order of the prompts with a
+line `---` between them. Text `k` draws with seed `--seed + k`, so the
+same prompt given 8 times gives 8 different samples at a temperature
+above 0. With `--portable-gemm` each text has the same tokens as when it
+is generated alone. `--rows N` sets how many rows run at once (default:
+one for each prompt, at most 16), and the KV cache takes `N` times the
+memory. A row ends when its context is full.
+
+On a fanless M4 MacBook Air, SmolLM2-135M with bf16 weights and a context
+of 256 generated this many tokens per second in all, greedy, 128 tokens
+for each prompt after the prompts were read (median of 3 runs):
+
+| rows | Metal | CPU |
+|---|---|---|
+| one text, as before | 257 | 183 |
+| 4 | 675 | 284 |
+| 8 | 517 | 295 |
+| 16 | 739 | 612 |
+
+The matmul kernels for a few rows are not tuned for rows yet, which is
+why 8 rows gain less than 4 on Metal.
+
 Each param of the program names its tensor in `model.safetensors`, as in
 `from "model.layers.{}.self_attn.q_proj.weight"`. The
 [language reference](language.md#models) describes these names. The file
