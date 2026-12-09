@@ -366,7 +366,7 @@ impl Template {
         reply: bool,
     ) -> Result<Vec<(String, bool)>, String> {
         let tool = |m: &Message| m.role == Role::Tool || !m.tool_calls.is_empty();
-        if *self != Template::Qwen3 && (!tools.is_empty() || messages.iter().any(tool)) {
+        if !self.writes_tools() && (!tools.is_empty() || messages.iter().any(tool)) {
             return Err(NO_TOOLS.into());
         }
         let (system, rest) = match messages {
@@ -430,6 +430,12 @@ impl Template {
             pieces.push((self.reply().to_string(), false));
         }
         Ok(pieces)
+    }
+
+    /// Whether the template writes tools, tool calls and the results of
+    /// tools. Only Qwen3's does.
+    pub fn writes_tools(&self) -> bool {
+        *self == Template::Qwen3
     }
 
     /// The tokens of `messages` and `tools`, as [`Template::render`]
@@ -692,7 +698,7 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
 /// The message of the JSON object `m`, as OpenAI writes it. Qwen3's
 /// template writes neither the call that a tool's result answers nor the
 /// tool's name, so a result's `tool_call_id` and `name` are not read.
-pub(crate) fn message_of(m: &Json) -> Result<Message, String> {
+pub fn message_of(m: &Json) -> Result<Message, String> {
     let Json::Obj(members) = m else {
         return Err("not an object with a role and content".into());
     };
@@ -732,7 +738,7 @@ pub(crate) fn message_of(m: &Json) -> Result<Message, String> {
 }
 
 /// The tools of the JSON list `v`, as [`Template::render`] takes them.
-pub(crate) fn tools_of(v: &Json) -> Result<Vec<String>, String> {
+pub fn tools_of(v: &Json) -> Result<Vec<String>, String> {
     match v {
         Json::Arr(list) => (list.iter())
             .map(|t| match t {
