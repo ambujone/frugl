@@ -1,0 +1,65 @@
+// Weights stored in q8 and q4 and read as f32: matmuls that read them as
+// B, transposed and as stored, with few rows of C and with many, large
+// ones that split over threads or run tiled on a GPU, a layer of a stacked
+// param, a gather, an elementwise op and an output of their values.
+param w8: q8[24,64] = normal(1.0)
+param w4: q4[24,64] = normal(1.0)
+param s4: q4[2,24,96] = normal(0.5)
+param e8: q8[7,32] = normal(1.0)
+param big: q4[512,256] = normal(0.1)
+param big8: q8[256,128] = normal(0.1)
+input x: f32[4,64]
+input xx: f32[12,64]
+input y: f32[3,24]
+input z: f32[4,96]
+input zb: f32[2,256]
+input xt: f32[64,256]
+input idx: i32[2,3]
+
+%w8 = param(w8) : q8[24,64]
+%w8f = cast(%w8) : f32[24,64]
+%w4 = param(w4) : q4[24,64]
+%w4f = cast(%w4) : f32[24,64]
+%x = input(x) : f32[4,64]
+%xx = input(xx) : f32[12,64]
+%y = input(y) : f32[3,24]
+%a8 = matmul(%x, %w8f, tb) : f32[4,24] loc("q8/few_rows")
+%b8 = matmul(%xx, %w8f, tb) : f32[12,24] loc("q8/many_rows")
+%c8 = matmul(%y, %w8f) : f32[3,64] loc("q8/as_stored")
+%a4 = matmul(%x, %w4f, tb) : f32[4,24] loc("q4/few_rows")
+%b4 = matmul(%xx, %w4f, tb) : f32[12,24] loc("q4/many_rows")
+%c4 = matmul(%y, %w4f) : f32[3,64] loc("q4/as_stored")
+%s4 = param(s4) : q4[2,24,96]
+%s4f = cast(%s4) : f32[2,24,96]
+%l1 = slice(%s4f, start=[1,0,0], end=[2,24,96]) : f32[1,24,96]
+%l1r = reshape(%l1) : f32[24,96]
+%z = input(z) : f32[4,96]
+%d4 = matmul(%z, %l1r, tb) : f32[4,24] loc("q4/layer")
+%e8 = param(e8) : q8[7,32]
+%e8f = cast(%e8) : f32[7,32]
+%idx = input(idx) : i32[2,3]
+%g8 = gather(%e8f, %idx, axis=0) : f32[2,3,32] loc("q8/gather")
+%h8 = mul(%e8f, %e8f) : f32[7,32] loc("q8/elementwise")
+%big = param(big) : q4[512,256]
+%bigf = cast(%big) : f32[512,256]
+%zb = input(zb) : f32[2,256]
+%f4 = matmul(%zb, %bigf, tb) : f32[2,512] loc("q4/split")
+%xt = input(xt) : f32[64,256]
+%t4 = matmul(%xt, %bigf, tb) : f32[64,512] loc("q4/tiled")
+%big8 = param(big8) : q8[256,128]
+%big8f = cast(%big8) : f32[256,128]
+%t8 = matmul(%xt, %big8f) : f32[64,128] loc("q8/tiled_as_stored")
+
+output a8 = %a8
+output b8 = %b8
+output c8 = %c8
+output a4 = %a4
+output b4 = %b4
+output c4 = %c4
+output d4 = %d4
+output g8 = %g8
+output h8 = %h8
+output f4 = %f4
+output t4 = %t4
+output t8 = %t8
+output w4 = %w4f

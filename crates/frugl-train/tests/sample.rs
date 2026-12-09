@@ -6,6 +6,7 @@ mod tools;
 
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
+use frugl_ir::DType;
 use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
@@ -53,20 +54,53 @@ fn llama() -> Trainer {
 
 /// `src`, the Llama example or a variant of it, at the size of [`llama`].
 fn small_llama(src: &str) -> Trainer {
-    trainer(
-        src,
+    trainer(src, &SMALL_LLAMA)
+}
+
+/// The edits that make the Llama example the size of [`llama`].
+const SMALL_LLAMA: [(&str, &str); 8] = [
+    (
+        "const V = 50257;  const Vp = 50304;",
+        "const V = 30;  const Vp = 32;",
+    ),
+    ("const C = 128;", "const C = 16;"),
+    ("const L = 6; ", "const L = 2; "),
+    ("const H = 352;", "const H = 44;"),
+    ("const B = 16; ", "const B = 4; "),
+    ("const T = 128;", "const T = 8;"),
+    ("\"TinyStories_train.bin\"", "\"rhymes.txt\""),
+    ("\"TinyStories_val.bin\"", "\"rhymes_val.txt\""),
+];
+
+/// `edits` and then `more`.
+fn and(
+    edits: &[(&'static str, &'static str)],
+    more: &[(&'static str, &'static str)],
+) -> Vec<(&'static str, &'static str)> {
+    edits.iter().chain(more).copied().collect()
+}
+
+/// The Llama example at the size of [`llama`] with 32 channels and a
+/// hidden size of 64, so that each row of its matmul weights is whole
+/// blocks of q8 and q4.
+fn llama_blocks() -> Vec<(&'static str, &'static str)> {
+    and(
+        &SMALL_LLAMA,
         &[
-            (
-                "const V = 50257;  const Vp = 50304;",
-                "const V = 30;  const Vp = 32;",
-            ),
-            ("const C = 128;", "const C = 16;"),
-            ("const L = 6; ", "const L = 2; "),
-            ("const H = 352;", "const H = 44;"),
-            ("const B = 16; ", "const B = 4; "),
-            ("const T = 128;", "const T = 8;"),
-            ("\"TinyStories_train.bin\"", "\"rhymes.txt\""),
-            ("\"TinyStories_val.bin\"", "\"rhymes_val.txt\""),
+            ("const C = 16;", "const C = 32;"),
+            ("const H = 44;", "const H = 64;"),
+        ],
+    )
+}
+
+/// The Qwen2.5 example at the size of [`SMALL_QWEN2`] with 32 channels
+/// and a hidden size of 32, as [`llama_blocks`].
+fn qwen2_blocks() -> Vec<(&'static str, &'static str)> {
+    and(
+        &SMALL_QWEN2,
+        &[
+            ("const C = 16;", "const C = 32;"),
+            ("const H = 24;", "const H = 32;"),
         ],
     )
 }
@@ -239,7 +273,7 @@ fn sampler_arena_is_the_sampling_plan() {
         assert_eq!(sampler.arena_bytes as u64, 64 + plan.total_bytes());
         let size = match weights {
             Weights::F32 => 4,
-            Weights::Bf16 => 2,
+            _ => 2,
         };
         let params: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
         let (_, p, _) = &plan.models[0];
@@ -266,9 +300,101 @@ fn sampler_arena_is_the_sampling_plan() {
     }
 }
 
+/// With q8 and q4 weights the sampler's arena is still the sampling plan.
+/// Every weight that a matmul or the token embedding reads is quantized,
+/// and the norm weights and biases are bf16. The plan counts the scales.
+#[test]
+fn quantized_weights_hold_matmul_weights_in_blocks() {
+    let kept = |name: &str| name.ends_with("_norm") || name.ends_with("_b") || name == "norm_w";
+    for (src, edits) in [(LLAMA, llama_blocks()), (QWEN2, qwen2_blocks())] {
+        let m = module(src, &edits);
+        let t = trainer(src, &edits);
+        for weights in [Weights::Q8, Weights::Q4] {
+            let d = weights.dtype();
+            let plan = plan_sampling(&m, Target::Cpu, weights).unwrap();
+            let want: u64 = (t.fwd.params.iter())
+                .map(|p| match kept(&p.name) {
+                    true => 2 * p.ty.elems() as u64,
+                    false => d.bytes(p.ty.elems()),
+                })
+                .sum();
+            for (what, p, _) in &plan.models {
+                let params: Vec<_> = (p.persistent.iter().map(|&b| p.buffer(b)))
+                    .filter(|b| b.kind == BufKind::Param)
+                    .collect();
+                for b in &params {
+                    let dtype = if kept(&b.name) { DType::BF16 } else { d };
+                    assert_eq!(b.dtype, dtype, "{d} {what}: `{}`", b.name);
+                }
+                let held: u64 = params.iter().map(|b| b.bytes()).sum();
+                assert_eq!(held, want, "{d} {what}");
+            }
+            if have_cc() {
+                let sampler = t
+                    .build_sampler(&COptions::default(), Device::Cpu, weights, || {})
+                    .unwrap();
+                assert_eq!(sampler.arena_bytes as u64, 64 + plan.total_bytes());
+            }
+        }
+    }
+}
+
+/// With q8 and q4 weights and the portable GEMM, the sampler generates the
+/// same text as the f32 sampler and the interpreter on the params rounded
+/// as q8 and q4 store them, for models with and without a KV cache.
+#[test]
+fn quantized_weights_sample_as_f32_on_rounded_params() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let models = [
+        trainer(LLAMA, &llama_blocks()),
+        trainer(QWEN2, &qwen2_blocks()),
+        without_kv(trainer(LLAMA, &llama_blocks())),
+    ];
+    for t in &models {
+        let f32 = t
+            .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+            .unwrap();
+        let params = loud(t);
+        for weights in [Weights::Q8, Weights::Q4] {
+            let q = t.build_sampler(&opts, Device::Cpu, weights, || {}).unwrap();
+            let mut stored = params.clone();
+            t.store_weights(&mut stored, weights);
+            assert_ne!(stored, rounded(&params), "{weights:?} rounds as bf16 does");
+            for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
+                let text = t.sample_from(&q, params.clone(), &s).unwrap();
+                assert_eq!(text, t.sample_from(&f32, stored.clone(), &s).unwrap());
+                let start = RunOptions {
+                    from: Some(stored.clone()),
+                    ..RunOptions::new(1, s.seed)
+                };
+                let env = t.start_env::<f32>(start).unwrap();
+                assert_eq!(text, t.sample(&env, &s).unwrap(), "{weights:?}");
+            }
+        }
+    }
+}
+
 /// The params of `t` drawn with seed 1, named as the program names them.
 fn drawn(t: &Trainer) -> Vec<Saved> {
     t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params
+}
+
+/// The params of [`drawn`] times 25. The logits of an untrained model are
+/// then far enough apart that its text changes when its weights change by
+/// a step of q8.
+fn loud(t: &Trainer) -> Vec<Saved> {
+    let scale = |p: Saved| Saved {
+        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 25.0).collect()),
+        ..p
+    };
+    drawn(t).into_iter().map(scale).collect()
 }
 
 /// `params` rounded to bf16.

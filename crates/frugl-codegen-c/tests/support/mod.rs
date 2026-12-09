@@ -81,6 +81,12 @@ pub fn push_values(out: &mut Vec<u8>, dtype: DType, vals: &[f64]) {
 
 /// Reads `elems` values of `dtype` from `bytes` at `*pos`.
 pub fn read_values(bytes: &[u8], pos: &mut usize, dtype: DType, elems: usize) -> Vec<f64> {
+    if dtype.is_quantized() {
+        let n = dtype.bytes(elems) as usize;
+        let v = frugl_interp::dequantize(dtype, &bytes[*pos..*pos + n], elems);
+        *pos += n;
+        return v.into_iter().map(|x| x as f64).collect();
+    }
     let size = dtype.size();
     let chunk = &bytes[*pos..*pos + elems * size];
     *pos += elems * size;

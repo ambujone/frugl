@@ -85,7 +85,9 @@ fn build_and_dump(
     std::fs::read(&dump).unwrap()
 }
 
-/// Builds the graph with one GEMM and returns the largest errors.
+/// Builds the graph with one GEMM and returns the largest errors. With
+/// the portable GEMM each element is within `portable` of the
+/// interpreter's, relative to it.
 fn run_c(
     dir: &Path,
     p: &KernelProgram,
@@ -93,6 +95,7 @@ fn run_c(
     feed: &Path,
     expect: &[(String, Vec<f64>)],
     gemm: GemmImpl,
+    portable: f64,
 ) -> Errors {
     let n = case.name;
     let dump = build_and_dump(dir, n, case.steps, case.seed, case.scalars, feed, gemm);
@@ -101,12 +104,12 @@ fn run_c(
     // must match. A library sums in its own order, which only bounds the
     // error relative to the tensor's magnitude.
     errors(&got, expect, |what, i, cv, rv, e| {
-        let bound = match gemm {
-            GemmImpl::Portable => e.elem,
-            GemmImpl::Accelerate | GemmImpl::Cblas => e.norm,
+        let (bound, tol) = match gemm {
+            GemmImpl::Portable => (e.elem, portable),
+            GemmImpl::Accelerate | GemmImpl::Cblas => (e.norm, TOL),
         };
         assert!(
-            bound <= TOL,
+            bound <= tol,
             "{n} ({gemm:?}) {what}[{i}]: C {cv} vs interpreter {rv} (relative error {:e}, to tensor max {:e})",
             e.elem,
             e.norm
@@ -115,6 +118,12 @@ fn run_c(
 }
 
 fn check(case: Case) {
+    check_within(case, TOL)
+}
+
+/// [`check`] with each element within `portable` of the interpreter's with
+/// the portable GEMM: 0 for the same bits.
+fn check_within(case: Case, portable: f64) {
     if !have_cc() {
         eprintln!("{}: skipped, no `cc` found", case.name);
         return;
@@ -158,7 +167,7 @@ fn check(case: Case) {
     for gemm in gemms {
         let err = {
             let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
-            run_c(&dir, &p, &case, &feed, &expect, gemm)
+            run_c(&dir, &p, &case, &feed, &expect, gemm, portable)
         };
         eprintln!(
             "{}: {} kernels, {} steps, {gemm:?} GEMM: max relative error {:.1e} per element, {:.1e} to tensor max",
@@ -292,6 +301,26 @@ fn softmax_xent_long_rows() {
         int_bounds: &[("tgt", 50000)],
         scalars: &[],
     });
+}
+
+/// Weights stored in q8 and q4 give the interpreter's bits with the
+/// portable GEMM, from the same initial codes and scales: matmuls that read
+/// them as B, transposed and as stored, with few rows of C and with many,
+/// one large enough to split over threads, a layer of a stacked param, a
+/// gather, an elementwise op and an output of their values.
+#[test]
+fn quantized_weights() {
+    check_within(
+        Case {
+            name: "quant",
+            src: include_str!("graphs/quant.fgir"),
+            steps: 2,
+            seed: 3,
+            int_bounds: &[("idx", 7)],
+            scalars: &[],
+        },
+        0.0,
+    );
 }
 
 #[test]

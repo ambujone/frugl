@@ -1,7 +1,7 @@
 //! Lower-precision storage of the forward values the backward pass reads.
 
 use crate::remat::{finish, forward, is_given, is_view};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent};
+use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK};
 
 /// Stores the f32 forward values that the rest of the step reads in
 /// `dtype` instead. Returns the new graph and the nodes of `g` it stores
@@ -112,15 +112,15 @@ fn replay(
     push(nodes, node.op.clone(), inner, node.ty.with_dtype(dtype), o)
 }
 
-/// Stores the f32 params of `g` that `narrow` picks, by the name of the
-/// param they are or are a slice of, in `dtype` instead, as a model that
-/// samples may keep its params and a training step its frozen ones. A
-/// param that an update writes, or whose parent or slices an update
-/// writes, stays f32. Each node that reads a stored param reads it in
-/// `dtype` and casts it to f32 right after, so every op still computes in
-/// f32. The scheduler makes each cast a view of the param, so a load widens
-/// each value where it is read, and a GEMM reads a bf16 `B` as it is.
-pub fn store_params(g: &Graph, dtype: DType, narrow: impl Fn(&str) -> bool) -> Graph {
+/// Stores each f32 param of `g` in `dtype(p)` instead, where `p` is the
+/// param or the param it is a slice of, as a model that samples may keep
+/// its params and a training step its frozen ones. A param stays f32 if
+/// `dtype(p)` is f32 or an update writes it, its parent or its slices.
+/// Each node that reads a stored param reads it in its dtype and casts it
+/// to f32 right after, so every op still computes in f32. The scheduler
+/// makes each cast a view of the param, so a load widens each value where
+/// it is read, and a GEMM reads a bf16, q8 or q4 `B` as it is.
+pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
     let root = |p: usize| match g.params[p].source {
         ParamSource::Slice { parent, .. } => parent as usize,
         ParamSource::Init(_) => p,
@@ -131,10 +131,10 @@ pub fn store_params(g: &Graph, dtype: DType, narrow: impl Fn(&str) -> bool) -> G
             written[root(p as usize)] = true;
         }
     }
-    let stored: Vec<bool> = (0..g.params.len())
+    let stored: Vec<Option<DType>> = (0..g.params.len())
         .map(|p| {
-            let r = root(p);
-            g.params[p].ty.dtype == DType::F32 && !written[r] && narrow(&g.params[r].name)
+            let (r, d) = (root(p), dtype(root(p)));
+            (g.params[p].ty.dtype == DType::F32 && !written[r] && d != DType::F32).then_some(d)
         })
         .collect();
     let mut nodes: Vec<Node> = Vec::with_capacity(g.nodes.len() + g.params.len());
@@ -144,25 +144,90 @@ pub fn store_params(g: &Graph, dtype: DType, narrow: impl Fn(&str) -> bool) -> G
             args: node.args.iter().map(|a| map[a.index()]).collect(),
             ..node.clone()
         };
-        let read = matches!(n.op, Op::Param(p) if stored[p as usize]);
-        if read {
-            n.ty = n.ty.with_dtype(dtype);
+        let read = match n.op {
+            Op::Param(p) => stored[p as usize],
+            _ => None,
+        };
+        if let Some(d) = read {
+            n.ty = n.ty.with_dtype(d);
         }
         nodes.push(n);
         let mut id = NodeId(nodes.len() as u32 - 1);
-        if read {
+        if read.is_some() {
             id = push(&mut nodes, Op::Cast, id, node.ty.clone(), &node.origin);
         }
         map.push(id);
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
     let mut out = finish(g, nodes, &order, |i| map[i]);
-    for (p, info) in out.params.iter_mut().enumerate() {
-        if stored[p] {
-            info.ty = info.ty.with_dtype(dtype);
+    for (info, d) in out.params.iter_mut().zip(&stored) {
+        if let Some(d) = d {
+            info.ty = info.ty.with_dtype(*d);
         }
     }
     out
+}
+
+/// Whether each param of `g` can be quantized along the dim that a matmul
+/// sums over: it is an f32 root param of rank 2 or more whose last dim is
+/// a multiple of [`QBLOCK`] and the sum's dim, wherever it is read. Every
+/// node that reads it, through views that keep its last dim whole, is a
+/// matmul that reads it as `B` and sums over its last dim, or a gather
+/// that reads it as the table, such as a token embedding. A GEMM then
+/// reads it as it is stored, with each row as stored a run of blocks.
+pub fn quantizable(g: &Graph) -> Vec<bool> {
+    let mut ok: Vec<bool> = (g.params.iter())
+        .map(|p| {
+            let n = p.ty.rank();
+            p.ty.dtype == DType::F32
+                && n >= 2
+                && p.ty.shape[n - 1].is_multiple_of(QBLOCK)
+                && matches!(p.source, ParamSource::Init(_))
+        })
+        .collect();
+    for p in &g.params {
+        if let ParamSource::Slice { parent, .. } = p.source {
+            ok[parent as usize] = false;
+        }
+    }
+    // For each node that is a view of a param: the param and where the
+    // param's last dim is among the node's dims.
+    let mut view: Vec<Option<(usize, usize)>> = vec![None; g.nodes.len()];
+    for (i, node) in g.nodes.iter().enumerate() {
+        if let Op::Param(p) = node.op {
+            view[i] = Some((p as usize, node.ty.rank() - 1));
+            continue;
+        }
+        for (k, a) in node.args.iter().enumerate() {
+            let Some((p, at)) = view[a.index()] else {
+                continue;
+            };
+            let from = g.ty(*a);
+            let r = node.ty.rank();
+            let kept = match &node.op {
+                Op::Cast if node.ty.dtype == DType::F32 => Some(at),
+                Op::Permute(perm) => perm.iter().position(|&d| d == at),
+                Op::Slice { start, end } => {
+                    (start[at] == 0 && end[at] == from.shape[at]).then_some(at)
+                }
+                Op::Reshape => (at + 1 == from.rank() && node.ty.shape.last() == from.shape.last())
+                    .then(|| r - 1),
+                Op::Broadcast => Some(at + r - from.rank()),
+                _ => None,
+            };
+            if let Some(at) = kept {
+                view[i] = Some((p, at));
+                continue;
+            }
+            let read = match node.op {
+                Op::MatMul { tb, .. } if k == 1 => at + if tb { 1 } else { 2 } == from.rank(),
+                Op::Gather { .. } => k == 0,
+                _ => false,
+            };
+            ok[p] &= read;
+        }
+    }
+    ok
 }
 
 #[cfg(test)]
@@ -189,7 +254,10 @@ mod tests {
         let wide = build_template_step_with(&m.graph, "loss", opt, &[], &o)
             .unwrap()
             .graph;
-        let narrow = store_params(&wide, DType::BF16, |n| frozen.iter().any(|f| f == n));
+        let narrow = store_params(&wide, |p| match frozen.contains(&wide.params[p].name) {
+            true => DType::BF16,
+            false => DType::F32,
+        });
         let stored = narrow.params.iter().filter(|p| p.ty.dtype == DType::BF16);
         assert!(stored.count() > frozen.len());
         assert_eq!(

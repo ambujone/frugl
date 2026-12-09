@@ -2,7 +2,7 @@
 
 use crate::c_ident;
 use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
-use frugl_ir::{DType, Init, Origin, ReduceOp};
+use frugl_ir::{DType, Init, Origin, QBLOCK, ReduceOp};
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     LoopNest,
@@ -19,9 +19,9 @@ const PARALLEL_MIN_WORK: usize = 1 << 15;
 /// GEMMs with fewer multiply-adds than this stay serial.
 const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 
-/// The same for a GEMM with a bf16 B. Its few rows of C, as for the next
-/// token of a sampler, are dot products that wait on memory, so smaller
-/// ones gain from threads.
+/// The same for a GEMM with a bf16, q8 or q4 B. Its few rows of C, as for
+/// the next token of a sampler, are dot products that wait on memory, so
+/// smaller ones gain from threads.
 const PARALLEL_MIN_BF16: usize = 1 << 16;
 
 pub struct Model<'a> {
@@ -42,6 +42,8 @@ fn dtype_enum(d: DType) -> &'static str {
         DType::I32 => "FRUGL_I32",
         DType::I8 => "FRUGL_I8",
         DType::Bool => "FRUGL_BOOL",
+        DType::Q8 => "FRUGL_Q8",
+        DType::Q4 => "FRUGL_Q4",
     }
 }
 
@@ -362,10 +364,15 @@ impl<'a> Model<'a> {
         for &b in &self.p.persistent {
             let buf = self.p.buffer(b);
             if let Some(Init::Values(v)) = &buf.init {
+                // A quantized buffer is filled from f32 values.
+                let dtype = match buf.dtype.is_quantized() {
+                    true => DType::F32,
+                    false => buf.dtype,
+                };
                 write!(
                     w,
                     "static const {} init_{}[{}] = {{",
-                    storage_ty(buf.dtype),
+                    storage_ty(dtype),
                     b.0,
                     v.len()
                 )
@@ -374,7 +381,7 @@ impl<'a> Model<'a> {
                     if i % 8 == 0 {
                         w.push_str("\n   ");
                     }
-                    write!(w, " {},", literal(*x, buf.dtype)).unwrap();
+                    write!(w, " {},", literal(*x, dtype)).unwrap();
                 }
                 writeln!(w, "\n}};\n").unwrap();
             }
@@ -438,7 +445,26 @@ impl<'a> Model<'a> {
             .unwrap();
         };
         ptr(w, "a", true, &g.a);
-        ptr(w, "b", true, &g.b);
+        let q = g.b.dtype;
+        if q.is_quantized() {
+            // The codes of B's first element and the scale of its block.
+            let (at, buf) = (self.addr(g.b.buf), self.p.buffer(g.b.buf));
+            writeln!(
+                w,
+                "    const uint8_t *b = (const uint8_t *)(A_ + {at}) + {};",
+                q.code_bytes(g.b.offset)
+            )
+            .unwrap();
+            writeln!(
+                w,
+                "    const uint16_t *s = (const uint16_t *)(A_ + {}) + {};",
+                at + q.code_bytes(buf.elems),
+                g.b.offset / QBLOCK
+            )
+            .unwrap();
+        } else {
+            ptr(w, "b", true, &g.b);
+        }
         ptr(w, "c", false, &g.c);
         // A dimension with a limit runs only as far as the cache is filled.
         let mut dim = |name: &str, n: usize, l: &Option<frugl_sched::Limit>| match l {
@@ -454,23 +480,37 @@ impl<'a> Model<'a> {
             None => n.to_string(),
         };
         let (n, k) = (dim("n_", g.n, &g.n_limit), dim("k_", g.k, &g.k_limit));
-        // A bf16 B has a GEMM of its own.
-        let callee = match (parallel_tiles(g), g.b.dtype == DType::BF16) {
-            (true, false) => "frugl_sgemm_split(&pool_, ",
-            (false, false) => "frugl_sgemm(",
-            (true, true) => "frugl_sgemm_bf16_split(&pool_, ",
-            (false, true) => "frugl_sgemm_bf16(",
+        // A bf16, q8 or q4 B has a GEMM of its own.
+        let split = parallel_tiles(g);
+        let callee = match q {
+            DType::BF16 if split => "frugl_sgemm_bf16_split(&pool_, ",
+            DType::BF16 => "frugl_sgemm_bf16(",
+            DType::Q8 if split => "frugl_sgemm_q_split(&pool_, 0, ",
+            DType::Q8 => "frugl_sgemm_q(0, ",
+            DType::Q4 if split => "frugl_sgemm_q_split(&pool_, 1, ",
+            DType::Q4 => "frugl_sgemm_q(1, ",
+            _ if split => "frugl_sgemm_split(&pool_, ",
+            _ => "frugl_sgemm(",
         };
         let call = |p: &str| {
-            let at = |m: &frugl_sched::Matrix| {
-                if p.is_empty() || m.batch_stride == 0 {
+            let at = |stride: u64| {
+                if p.is_empty() || stride == 0 {
                     String::new()
                 } else {
-                    format!(" + p * {}", m.batch_stride)
+                    format!(" + p * {stride}")
                 }
             };
+            let stride = |m: &frugl_sched::Matrix| at(m.batch_stride as u64);
+            let b = match q.is_quantized() {
+                true => format!(
+                    "b{}, s{}",
+                    at(q.code_bytes(g.b.batch_stride)),
+                    at((g.b.batch_stride / QBLOCK) as u64)
+                ),
+                false => format!("b{}", stride(&g.b)),
+            };
             format!(
-                "{}{}, {}, {}, {}, {}, {}, a{}, {}, b{}, {}, {}, c{}, {});",
+                "{}{}, {}, {}, {}, {}, {}, a{}, {}, {b}, {}, {}, c{}, {});",
                 callee,
                 g.ta as u8,
                 g.tb as u8,
@@ -478,12 +518,11 @@ impl<'a> Model<'a> {
                 n,
                 k,
                 literal(g.alpha as f64, DType::F32),
-                at(&g.a),
+                stride(&g.a),
                 g.a.ld,
-                at(&g.b),
                 g.b.ld,
                 literal(g.beta as f64, DType::F32),
-                at(&g.c),
+                stride(&g.c),
                 g.c.ld
             )
         };
@@ -745,7 +784,36 @@ impl<'a> Model<'a> {
                     buf.elems
                 )
             };
-            let text = match buf.init.as_ref().expect("persistent buffers have an init") {
+            let init = buf.init.as_ref().expect("persistent buffers have an init");
+            if buf.dtype.is_quantized() {
+                // Quantized a block of f32 values at a time.
+                let x = match init {
+                    Init::Zeros => "0.0f".to_string(),
+                    Init::Ones => "1.0f".to_string(),
+                    Init::Values(_) => format!("init_{}[i + j_]", b.0),
+                    Init::Normal { std } => {
+                        rng = true;
+                        format!("(float)(frugl_rng_normal(&rng) * {std:?})")
+                    }
+                };
+                writeln!(body, "    /* {} */", comment_safe(&buf.name)).unwrap();
+                writeln!(
+                    body,
+                    "    for (i = 0; i < {}; i += FRUGL_QBLOCK) {{
+        float x_[FRUGL_QBLOCK];
+        int j_;
+        for (j_ = 0; j_ < FRUGL_QBLOCK; j_++)
+            x_[j_] = {x};
+        frugl_q_store({}, x_, A_ + {at}, {}, i);
+    }}",
+                    buf.elems,
+                    (buf.dtype == DType::Q4) as u8,
+                    buf.dtype.code_bytes(buf.elems)
+                )
+                .unwrap();
+                continue;
+            }
+            let text = match init {
                 Init::Zeros => fill(&literal(0.0, buf.dtype)),
                 Init::Ones => fill(&literal(1.0, buf.dtype)),
                 Init::Values(_) => {
@@ -945,7 +1013,7 @@ fn parallel_rows(k: &Kernel) -> Option<usize> {
 /// split its tiles over the thread pool.
 fn parallel_tiles(g: &Gemm) -> bool {
     let min = match g.b.dtype {
-        DType::BF16 => PARALLEL_MIN_BF16,
+        DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
         _ => PARALLEL_MIN_FLOPS,
     };
     g.batch == 1 && g.m * g.n * g.k >= min

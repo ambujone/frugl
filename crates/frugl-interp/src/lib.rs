@@ -8,14 +8,17 @@
 //! dtype: integers as exact integral values, bool as 0 or 1. Nodes of dtype
 //! bf16 or f16 are rounded to that format after each op, so f32 and f64 runs
 //! agree on where rounding happens for lower-precision storage. f32 nodes are
-//! kept at the precision of `F`.
+//! kept at the precision of `F`. A param of dtype q8 or q4 holds the values
+//! of its codes and scales: a value bound to it is rounded by blocks.
 
 mod float;
 pub mod gradcheck;
 mod ops;
+mod quant;
 
 pub use float::{Float, round_to, to_bf16};
 use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType};
+pub use quant::{dequantize, quantize, quantize_into, round_values};
 use std::convert::Infallible;
 use std::fmt;
 
@@ -129,10 +132,7 @@ impl<F: Float> Env<F> {
                 t.shape
             )));
         }
-        let t = Tensor::new(
-            t.shape,
-            t.data.into_iter().map(|v| round_to(ty.dtype, v)).collect(),
-        );
+        let t = Tensor::new(t.shape, round_values(ty.dtype, t.data));
         if ty.dtype == DType::I32 && t.data.iter().any(|v| v.to_f64().fract() != 0.0) {
             return Err(EvalError(format!(
                 "`{name}` is i32 but has non-integer values"
@@ -263,11 +263,8 @@ impl Rng {
             Init::Normal { std } => (0..ty.elems()).map(|_| self.normal() * std).collect(),
             Init::Values(v) => v.clone(),
         };
-        let data = data
-            .into_iter()
-            .map(|v| round_to(ty.dtype, F::from_f64(v)))
-            .collect();
-        Tensor::new(ty.shape.clone(), data)
+        let data = data.into_iter().map(F::from_f64).collect();
+        Tensor::new(ty.shape.clone(), round_values(ty.dtype, data))
     }
 
     fn next_f64(&mut self) -> f64 {

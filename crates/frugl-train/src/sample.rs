@@ -1,15 +1,16 @@
 //! Generating text with a trained model.
 
-use crate::{Kv, Rng, Trainer, forward_model};
+use crate::{Kv, Rng, Saved, Trainer, forward_model};
 use frugl_front::Module;
+use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf};
-use frugl_plan::{Plan, Report, fmt_bytes, prepare, store_params};
-use frugl_sched::{KernelProgram, Target};
+use frugl_plan::{Plan, Report, fmt_bytes, prepare, quantizable, store_params};
+use frugl_sched::{BufKind, KernelProgram, Target};
 use std::borrow::Cow;
 
 /// How a model stores the params it only reads: every param of the models
 /// that sample, and the frozen params of a training step. Every op still
-/// computes in f32: a param widens to f32 exactly where it is read.
+/// computes in f32: a param widens to f32 where it is read.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Weights {
     /// f32, as training keeps the params it updates.
@@ -19,24 +20,58 @@ pub enum Weights {
     /// keeps its exact value. An f32 weight is rounded to nearest even.
     #[default]
     Bf16,
+    /// q8: the weights of matmuls and the token embedding in blocks of 32
+    /// values along the dim that a matmul sums over, with a bf16 scale
+    /// and a code from -127 to 127 for each value, 8.5 bits per value. The
+    /// other params, such as norm weights, which are small, are bf16.
+    Q8,
+    /// q4: as q8, with codes from -8 to 7, 4.5 bits per value.
+    Q4,
 }
 
 impl Weights {
-    /// The dtype the params are stored in.
+    /// The dtype the params are stored in: the quantized dtype of q8 and
+    /// q4, which store some params in bf16.
     pub fn dtype(self) -> DType {
         match self {
             Weights::F32 => DType::F32,
             Weights::Bf16 => DType::BF16,
+            Weights::Q8 => DType::Q8,
+            Weights::Q4 => DType::Q4,
         }
     }
 
-    /// The weights that `--weights NAME` asks for: `f32` or `bf16`.
+    /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `q8` or
+    /// `q4`.
     pub fn parse(name: &str) -> Option<Weights> {
         match name {
             "f32" => Some(Weights::F32),
             "bf16" => Some(Weights::Bf16),
+            "q8" => Some(Weights::Q8),
+            "q4" => Some(Weights::Q4),
             _ => None,
         }
+    }
+
+    /// The dtype of each param of `graphs`, which share their params, in
+    /// models that sample with these weights. q8 and q4 quantize the
+    /// params that every graph can read quantized (see
+    /// [`frugl_plan::quantizable`]) and store the others in bf16.
+    pub(crate) fn dtypes(self, graphs: &[&Graph]) -> Vec<DType> {
+        let d = self.dtype();
+        let n = graphs[0].params.len();
+        if !d.is_quantized() {
+            return vec![d; n];
+        }
+        let mut ok = vec![true; n];
+        for g in graphs {
+            for (ok, q) in ok.iter_mut().zip(quantizable(g)) {
+                *ok &= q;
+            }
+        }
+        ok.into_iter()
+            .map(|q| if q { d } else { DType::BF16 })
+            .collect()
     }
 }
 
@@ -61,6 +96,28 @@ pub struct Sampling {
 }
 
 impl Trainer {
+    /// Rounds the values of `params` as the models that sample with
+    /// `weights` store them, so that the interpreter, which runs the f32
+    /// forward model, computes on the values that they hold. Params that
+    /// the program does not have are left as they are.
+    pub fn store_weights(&self, params: &mut [Saved], weights: Weights) {
+        let graphs: Vec<&Graph> = sampling_graphs(&self.fwd, &self.kv)
+            .into_iter()
+            .map(|g| g.1)
+            .collect();
+        let dtypes = weights.dtypes(&graphs);
+        for s in params {
+            let Some(p) = self.fwd.params.iter().position(|p| p.name == s.name) else {
+                continue;
+            };
+            s.data = match dtypes[p] {
+                DType::F32 => continue,
+                DType::BF16 => std::mem::take(&mut s.data).into_bf16(),
+                d => round_values(d, std::mem::take(&mut s.data).into_f32()).into(),
+            };
+        }
+    }
+
     /// Checks that `s` can generate text, so that a caller can find out
     /// before training.
     pub fn check_sampling(&self, s: &Sampling) -> Result<(), String> {
@@ -182,24 +239,13 @@ pub(crate) fn plan_models(
     target: Target,
     weights: Weights,
 ) -> Result<SamplePlan, String> {
-    let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
-        unreachable!("the forward graph reads the batch as `idx`")
-    };
-    let [b, t] = fwd.inputs[i as usize].ty.shape[..] else {
-        unreachable!("batches are [B, T]")
-    };
-    let graphs = match kv {
-        Ok(Kv { prefill, step }) => vec![
-            (format!("prefill of up to {t} tokens"), prefill),
-            ("next token".to_string(), step),
-        ],
-        Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), fwd)],
-    };
+    let graphs = sampling_graphs(fwd, kv);
+    let dtypes = weights.dtypes(&graphs.iter().map(|g| g.1).collect::<Vec<_>>());
     let mut models = Vec::new();
     for (what, g) in graphs {
-        let g = match weights.dtype() {
-            DType::F32 => Cow::Borrowed(g),
-            d => Cow::Owned(store_params(g, d, |_| true)),
+        let g = match weights {
+            Weights::F32 => Cow::Borrowed(g),
+            _ => Cow::Owned(store_params(g, |p| dtypes[p])),
         };
         let (p, _, plan) = prepare(&g, target).map_err(|e| e.to_string())?;
         models.push((what, p, plan));
@@ -207,9 +253,34 @@ pub(crate) fn plan_models(
     Ok(SamplePlan {
         models,
         no_kv: kv.as_ref().err().cloned(),
-        context: t,
+        context: context(fwd)[1],
         weights,
     })
+}
+
+/// The `[B, T]` of the batches of the forward graph `fwd`.
+fn context(fwd: &Graph) -> [usize; 2] {
+    let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
+        unreachable!("the forward graph reads the batch as `idx`")
+    };
+    let [b, t] = fwd.inputs[i as usize].ty.shape[..] else {
+        unreachable!("batches are [B, T]")
+    };
+    [b, t]
+}
+
+/// The graphs that sample with the forward graph `fwd` and its graphs
+/// `kv`, and what each computes: the prefill and next-token models of
+/// [`Kv`], or the whole forward model if there is no KV cache.
+fn sampling_graphs<'a>(fwd: &'a Graph, kv: &'a Result<Kv, String>) -> Vec<(String, &'a Graph)> {
+    let [b, t] = context(fwd);
+    match kv {
+        Ok(Kv { prefill, step }) => vec![
+            (format!("prefill of up to {t} tokens"), prefill),
+            ("next token".to_string(), step),
+        ],
+        Err(_) => vec![(format!("whole forward model on {b} x {t} tokens"), fwd)],
+    }
 }
 
 impl SamplePlan {
@@ -260,17 +331,37 @@ impl SamplePlan {
 
     /// The weights and the KV cache, or why there is none.
     fn about(&self) -> String {
-        let weights = self.weights.dtype();
+        let weights = self.weights_text();
         match &self.no_kv {
             Some(why) => format!(
-                "{weights} weights and no KV cache, so every token runs the whole forward model: {why}"
+                "{weights} and no KV cache, so every token runs the whole forward model: {why}"
             ),
             None => format!(
-                "{weights} weights and a KV cache of {} tokens, {} per token",
+                "{weights} and a KV cache of {} tokens, {} per token",
                 self.context,
                 fmt_bytes(self.report(0).states_bytes / self.context as u64)
             ),
         }
+    }
+
+    /// The dtype of the params, and for q8 and q4 the params kept in bf16.
+    fn weights_text(&self) -> String {
+        let d = self.weights.dtype();
+        let (_, p, _) = &self.models[0];
+        let params: Vec<_> = (p.persistent.iter().map(|&b| p.buffer(b)))
+            .filter(|b| b.kind == BufKind::Param)
+            .collect();
+        let kept: Vec<_> = params.iter().filter(|b| b.dtype == DType::BF16).collect();
+        if !d.is_quantized() || kept.is_empty() {
+            return format!("{d} weights");
+        }
+        let bytes: u64 = kept.iter().map(|b| b.bytes()).sum();
+        format!(
+            "{d} weights, {} of {} params ({}) kept in bf16,",
+            kept.len(),
+            params.len(),
+            fmt_bytes(bytes)
+        )
     }
 
     fn body(&self) -> String {

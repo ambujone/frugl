@@ -517,6 +517,28 @@ fn large_gemm_and_parallel_loops() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// Weights stored in q8 and q4, read by the GEMV, the tiled and the
+/// reference GEMM, and by loops. MPS runs only f32 weights, so its build
+/// leaves the quantized GEMMs to the tiled GEMM.
+#[test]
+fn quantized_weights() {
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference, GemmKernel::Mps] {
+        let n = check_with(
+            Case {
+                name: "quant",
+                src: include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir"),
+                steps: 2,
+                seed: 3,
+                int_bounds: &[("idx", 7)],
+                scalars: &[],
+            },
+            Target::Gpu,
+            gemm,
+        );
+        assert_eq!(n.gpu, n.all());
+    }
+}
+
 /// Builds `g` for a GPU with in-place updates and the planned layout, and
 /// as scheduled with [`Layout::no_reuse`], runs both on the same inputs and
 /// requires identical dumps.

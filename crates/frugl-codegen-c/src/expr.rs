@@ -12,6 +12,7 @@ pub fn storage_ty(d: DType) -> &'static str {
         DType::Bool => "uint8_t",
         DType::BF16 | DType::F16 => "uint16_t",
         DType::I8 => "int8_t",
+        DType::Q8 | DType::Q4 => "uint8_t",
     }
 }
 
@@ -104,11 +105,19 @@ pub fn inst(
     match inst {
         Inst::Load(a) => {
             let at = at(a);
-            match p.buffer(a.buf).dtype {
+            let b = p.buffer(a.buf);
+            match b.dtype {
                 DType::Bool => format!("(int){at}"),
                 DType::BF16 => format!("frugl_bf16_load({at})"),
                 DType::F16 => format!("frugl_f16_load({at})"),
                 DType::I8 => format!("(float){at}"),
+                d @ (DType::Q8 | DType::Q4) => {
+                    // A quantized element is found from its index in the
+                    // buffer, which `at`, `ptr[index]`, gives.
+                    let (ptr, index) = at.split_once('[').expect("an element is ptr[index]");
+                    let index = index.strip_suffix(']').expect("an element is ptr[index]");
+                    format!("frugl_{d}_load({ptr}, {}, {index})", d.code_bytes(b.elems))
+                }
                 _ => at,
             }
         }

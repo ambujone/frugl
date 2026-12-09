@@ -401,6 +401,86 @@ fn plan_sample_checks_the_memory_of_generation() {
     );
 }
 
+/// `--weights q8` and `q4` plan and sample with quantized weights: the
+/// plan counts their codes and scales and the params kept in bf16, and
+/// the C sampler with the portable GEMM writes the interpreter's text.
+#[test]
+fn quantized_weights_plan_and_sample() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["plan", tiny, "--sample", "--weights", "q4"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let head = format!(
+        "{tiny}: sampling with q4 weights, 11 of 16 params (2.75 KiB) kept in bf16, \
+         and a KV cache of 16 tokens, 512 B per token\n\
+         persistent            24.81 KiB  (25408 bytes)  params 16.81 KiB, KV cache 8.00 KiB\n"
+    );
+    assert!(stdout.starts_with(&head), "{stdout}");
+    let out = frugl(&["plan", tiny, "--sample", "--weights", "q8"]);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("params 29.31 KiB"), "{stdout}");
+
+    let dir = std::env::temp_dir().join(format!("frugl-cli-quant-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ck = dir.join("tiny.ck");
+    let ck = ck.to_str().unwrap();
+    let args = ["--steps", "2", "--sample", "0", "--backend", "interp"];
+    let out = frugl(&[&["train", tiny, "--save", ck][..], &args[..]].concat());
+    assert!(out.status.success(), "{out:?}");
+    let sample = |weights: &str, backend: &[&str]| {
+        let args = [
+            "sample",
+            tiny,
+            "--load",
+            ck,
+            "--tokens",
+            "30",
+            "--weights",
+            weights,
+        ];
+        let out = frugl(&[&args[..], backend].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for weights in ["q8", "q4"] {
+        let text = sample(weights, &["--backend", "interp"]);
+        if have_cc() {
+            let c = sample(weights, &["--backend", "c", "--portable-gemm"]);
+            assert_eq!(c, text, "{weights}");
+        }
+    }
+    let args = [
+        "sample",
+        tiny,
+        "--load",
+        ck,
+        "--weights",
+        "q4",
+        "--backend",
+        "cuda",
+    ];
+    let out = frugl(&args);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: --weights q4 does not run on CUDA yet: use --weights bf16\n"
+    );
+    let out = frugl(&["sample", tiny, "--load", ck, "--weights", "q5"]);
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: --weights needs bf16, f32, q8 or q4\n"
+    );
+    let out = frugl(&["plan", tiny, "--weights", "q8"]);
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: --weights q8 is for sampling: training stores frozen params in bf16 or f32\n"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Training without its files names every missing one, in the source
 /// where the program names it, and how to get them: the example's fetch
 /// script, or the README for llm.c's files.
@@ -1476,6 +1556,48 @@ fn chat_answers_what_a_fine_tune_taught() {
     let dropped = "note: the conversation is longer than the 64 tokens the model reads, \
                    so its 2 oldest messages were left out\n";
     assert_eq!(String::from_utf8(run.stderr).unwrap(), dropped);
+    // With q8 and q4 weights the interpreter answers as the C sampler. At
+    // temperature 2 the text depends on small changes to the logits, so
+    // q4 changes it.
+    let hot = [
+        &prog[..],
+        "--load",
+        &ck,
+        "--tokenizer",
+        &tk,
+        "--temperature",
+        "2",
+        "--tokens",
+        "40",
+    ];
+    let interp = |w: &str| {
+        let run = chat(
+            &[&hot[..], &["--weights", w, "--backend", "interp"]].concat(),
+            input,
+        );
+        assert!(run.status.success(), "{run:?}");
+        run.stdout
+    };
+    let bf16 = interp("bf16");
+    for w in ["q8", "q4"] {
+        let text = interp(w);
+        if w == "q4" {
+            assert_ne!(text, bf16);
+        }
+        if have_cc() {
+            let c = ["--weights", w, "--backend", "c", "--portable-gemm"];
+            let c = chat(&[&hot[..], &c[..]].concat(), input);
+            assert_eq!(c.stdout, text, "{w}");
+        }
+        let cuda = chat(
+            &[&hot[..], &["--weights", w, "--backend", "cuda"]].concat(),
+            input,
+        );
+        assert_eq!(
+            String::from_utf8(cuda.stderr).unwrap(),
+            format!("error: --weights {w} does not run on CUDA yet: use --weights bf16\n")
+        );
+    }
 
     // The same model as a Hugging Face directory.
     let st = model.join("model.safetensors");

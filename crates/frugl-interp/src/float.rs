@@ -94,7 +94,8 @@ impl_float!(f64);
 
 /// Rounds `v` to a value representable in `dtype`, using the IR's conversion
 /// rules: round to nearest even for floats, truncate toward zero and saturate
-/// for integers (NaN becomes 0), and `v != 0` for bool.
+/// for integers (NaN becomes 0), and `v != 0` for bool. A quantized dtype
+/// rounds whole blocks: see [`crate::round_values`].
 pub fn round_to<F: Float>(dtype: DType, v: F) -> F {
     let x = v.to_f64();
     let r = match dtype {
@@ -104,6 +105,7 @@ pub fn round_to<F: Float>(dtype: DType, v: F) -> F {
         DType::I32 => (x as i32) as f64,
         DType::I8 => (x as i8) as f64,
         DType::Bool => (x != 0.0) as u8 as f64,
+        DType::Q8 | DType::Q4 => panic!("{dtype} rounds values by blocks"),
     };
     F::from_f64(r)
 }

@@ -139,6 +139,38 @@ their exact values. Weights from an f32 checkpoint are rounded to the
 nearest bf16 value. `--weights f32` keeps them in f32, for both `plan
 --sample` and `sample`. With f32 weights this plan is 5.81 GiB.
 
+`--weights q8` and `--weights q4` quantize the weights as they load.
+Each block of 32 values along the dim that a matmul sums over gets one
+bf16 scale. A q8 value is a code from -127 to 127 times its scale, and a
+q4 value a code from -8 to 7 times its scale. That is 8.5 and 4.5 bits
+per value, against 16 for bf16. The matmuls read the codes as they are
+stored and widen each value where they read it, so no weight is held in
+f32. Every op still computes in f32. The weights of every matmul are
+quantized, and so is the token embedding, which is also the output head
+in these models. Norm weights are small and stay bf16. With a context of
+2048 the plan above is 2.43 GiB with q8 and 1.86 GiB with q4. The CUDA
+backend does not run q8 or q4 yet and says so.
+
+q8 keeps the model's quality and q4 costs some. On 40 held-out batches
+of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
+bf16 weights, 3.320 with q8 and 3.494 with q4. SmolLM2-135M has 3.350,
+3.354 and 3.720, so a small model loses more to q4. Keeping the
+embedding at q8 under q4 brought Llama 3.2 1B only to 3.476, for 131 MB
+more, so q4 quantizes it like the other weights.
+
+On a fanless M4 MacBook Air with 16 GB, q8 and q4 make Metal faster and
+leave the CPU about as fast. On Metal, Llama 3.2 1B generates 26 tokens
+per second with q8 and 32 with q4, against 19 with bf16. SmolLM2-135M
+generates 217 and 276, against 156. On the CPU with 4 threads both
+models stay within 10% of bf16. These are medians of 7 rounds of 128
+greedy tokens, in which bf16, q8 and q4 took turns, since this laptop
+slows down as it heats up. Quantizing takes time at load: a run of
+Llama 3.2 1B that generates one token on the CPU takes 5.4 s with q8
+and 8.7 s with q4, against 3.4 s with bf16. The
+process still peaks near the size of the bf16 weight file, since the
+weights are read whole before they are stored: 2.64 GiB with q8 and
+2.51 GiB with q4, against 2.88 GiB with bf16.
+
 The prefill computes attention over all T tokens at once, so its memory
 grows with the square of T. At 4096 tokens the same model plans 6.72 GiB,
 or 9.02 GiB with f32 weights, which does not fit in 8 GiB. `frugl

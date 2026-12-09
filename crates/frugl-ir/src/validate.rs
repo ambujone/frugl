@@ -1,7 +1,7 @@
 //! Type rules for every op and whole-graph validation.
 
 use crate::graph::{Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent};
-use crate::types::{DType, TensorType};
+use crate::types::{DType, QBLOCK, TensorType};
 use std::collections::HashSet;
 use std::fmt;
 
@@ -76,6 +76,14 @@ pub fn infer_type(
             args.len()
         ));
     }
+    if let Some(q) = args.iter().find(|a| a.dtype.is_quantized())
+        && *op != Op::Cast
+    {
+        return Err(format!(
+            "{} cannot read {q}: only a cast reads it",
+            op.name()
+        ));
+    }
     let ty = match op {
         Op::Param(_) | Op::State(_) | Op::Input(_) | Op::Scalar(_) => {
             return Err(format!("{} is a leaf; use Graph::node_type", op.name()));
@@ -130,6 +138,9 @@ pub fn infer_type(
         }
         Op::Cast => {
             let t = need(op, declared)?;
+            if t.dtype.is_quantized() {
+                return Err(format!("cast to {t}: only params are quantized"));
+            }
             if t.shape != args[0].shape {
                 return Err(format!("cast changes shape: {} to {t}", args[0]));
             }
@@ -436,6 +447,12 @@ impl Graph {
             if ty.shape.contains(&0) {
                 err(None, format!("`{name}` has a zero-sized dim: {ty}"));
             }
+            if ty.dtype.is_quantized() && !ty.shape.last().is_some_and(|d| d % QBLOCK == 0) {
+                err(
+                    None,
+                    format!("`{name}` is {ty}, whose last dim is not a multiple of {QBLOCK}"),
+                );
+            }
             if !names.insert(name.as_str()) {
                 err(None, format!("duplicate name `{name}`"));
             }
@@ -476,6 +493,12 @@ impl Graph {
                     }
                     _ => err(None, format!("`{}`: parent must be a root param", p.name)),
                 },
+            }
+        }
+        let decls = self.states.iter().map(|s| (&s.name, &s.ty));
+        for (name, ty) in decls.chain(self.inputs.iter().map(|i| (&i.name, &i.ty))) {
+            if ty.dtype.is_quantized() {
+                err(None, format!("`{name}` is {ty}: only params are quantized"));
             }
         }
         for s in &self.states {
@@ -537,6 +560,9 @@ impl Graph {
             };
             if !targets.insert(u.target) {
                 err(None, format!("`{name}` is updated twice"));
+            }
+            if ty.dtype.is_quantized() {
+                err(None, format!("`{name}` is {ty} and cannot be updated"));
             }
             if let Persistent::Param(p) = u.target
                 && self

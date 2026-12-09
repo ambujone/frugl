@@ -8,12 +8,13 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_interp::Float;
+use frugl_interp::{Env, Float};
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Saved, Trainer, Weights,
+    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Saved, SavedData, Trainer,
+    Weights,
 };
 use tools::{have_cc, have_metal};
 
@@ -224,6 +225,49 @@ fn runs_save_then_sample() {
         t.sample_from(&bf16, params, &s).unwrap(),
         t.sample_from(&sampler, rounded, &s).unwrap()
     );
+}
+
+/// With q8 and q4 weights the Metal sampler generates the text of the f32
+/// sampler on the params rounded as q8 and q4 store them, since the GEMV
+/// and the GEMMs widen each weight where they read it. The params are
+/// drawn and scaled up, so that the text depends on small changes of the
+/// weights.
+#[test]
+fn quantized_weights_sample_as_f32_on_rounded_params() {
+    if !can_run() {
+        return;
+    }
+    let t = trainer(TINY, Allow::default());
+    let opts = COptions::default();
+    let f32 = t
+        .build_sampler(&opts, Device::Metal, Weights::F32, || {})
+        .unwrap();
+    let scale = |p: Saved| Saved {
+        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 25.0).collect()),
+        ..p
+    };
+    let drawn = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
+    let params: Vec<Saved> = drawn.into_iter().map(scale).collect();
+    for weights in [Weights::Q8, Weights::Q4] {
+        let q = t
+            .build_sampler(&opts, Device::Metal, weights, || {})
+            .unwrap();
+        let mut stored = params.clone();
+        t.store_weights(&mut stored, weights);
+        for temperature in [0.0, 0.8] {
+            let s = Sampling {
+                prompt: "mary ".into(),
+                tokens: 40,
+                temperature,
+                seed: 5,
+            };
+            assert_eq!(
+                t.sample_from(&q, params.clone(), &s).unwrap(),
+                t.sample_from(&f32, stored.clone(), &s).unwrap(),
+                "{weights:?} at temperature {temperature}"
+            );
+        }
+    }
 }
 
 /// The smallest budget any plan of `t` fits on `target`.
