@@ -879,15 +879,15 @@ optimizer state stored in int8: 436 states, with a scale per block of up to 256 
 
 The search took under a second on an M4 MacBook Air. It took 18 seconds before 0.2.0.
 
-`frugl new` takes `LlamaForCausalLM`, `MistralForCausalLM` and
-`Qwen2ForCausalLM` configs, with tied or separate LM heads and
-grouped-query attention. It writes a program only when the program
-computes what transformers computes. Otherwise it stops and names the
-config field it cannot follow: a `rope_scaling` other than Llama 3's, a
-`sliding_window` shorter than the context, an activation other than
-SiLU, extra biases and a `head_dim` that differs from the hidden size
-over the heads. It also refuses other architectures, such as
-mixture-of-experts models.
+`frugl new` takes `LlamaForCausalLM`, `MistralForCausalLM`,
+`Qwen2ForCausalLM` and `Qwen3ForCausalLM` configs, with tied or separate
+LM heads, grouped-query attention and a `head_dim` of its own. It writes a
+program only when the program computes what transformers computes.
+Otherwise it stops and names the config field it cannot follow: a
+`rope_scaling` other than Llama 3's, a `sliding_window` shorter than the
+context, an activation other than SiLU and extra biases. It also refuses
+other architectures, such as mixture-of-experts models like
+`Qwen3MoeForCausalLM`.
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
@@ -904,6 +904,8 @@ These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
   checked, since the smallest are 14 GB.
 - For Llama 3.2 1B, with Llama 3's RoPE scaling, see
   [its own section](#llama-32-1b-from-hugging-face).
+- For Qwen3-0.6B, with RMSNorm on each query and key head, see
+  [its own section](#qwen3-06b-from-hugging-face).
 
 To check another model, run `reference.py` as for
 [SmolLM2](#checked-against-transformers). If a batch of 4x128 needs too
@@ -1243,6 +1245,131 @@ The steps took 4.8 seconds each on an M4 with 2 threads, but other jobs
 shared the machine, so an idle M4 is faster. Not checked yet: a longer
 run, the gradients against transformers and a context longer than 128
 tokens.
+
+## Qwen3-0.6B from Hugging Face
+
+[Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) has 596,049,920
+params: 28 layers, 1024 channels, 16 query heads over 8 key/value heads,
+RoPE with base 1000000, no biases and an LM head tied to the embedding.
+There is no example program: `frugl new` writes one from the model's
+`config.json`. Download the config, the weights (1.5 GB) and the
+tokenizer, then continue a prompt:
+
+```
+curl -L -o config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/config.json
+curl -L -o model.safetensors https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/model.safetensors
+curl -L -o tokenizer.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json
+./target/release/frugl new config.json -o qwen3-0.6b.frugl --batch 1 --context 128
+./target/release/frugl sample qwen3-0.6b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
+```
+
+```
+The capital of France is Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Japan is Tokyo. The capital of India is New Delhi. The capital
+```
+
+These are the 40 tokens that transformers picks. The run took 28 seconds
+on an M4 with 2 threads while other jobs ran, compiling included, and the
+process peaked at 1.57 GB.
+
+Qwen3 differs from Qwen2 in three ways that the program follows. Its
+heads have 128 channels, as `head_dim` says, though 1024 channels over 16
+heads would give 64. So the queries have 2048 channels and the program
+sets `HS` and `QC`, the query channels, from `head_dim`. Each query and
+key head goes through RMSNorm, with weights `q_norm` and `k_norm`, before
+RoPE. And there are no biases. The weights file also holds
+`lm_head.weight`, a copy of the embedding. frugl accepts a tensor that no
+param reads only when it is a byte-for-byte copy of one that a param
+reads, so the tied model loads as it does in transformers.
+
+The tokenizer is Qwen2's with 4 more added tokens, `<think>`,
+`</think>`, `<tool_response>` and `</tool_response>`, 151,669 in all.
+Qwen3-0.6B is the chat model, and its `generation_config.json` ends a
+reply at `<|im_end|>`. frugl stops only at `<|endoftext|>`, so text after
+`<|im_end|>` goes on where transformers' `generate` would stop.
+
+### Checked against transformers
+
+`crates/frugl-train/tests/qwen3.rs` compares the program that `frugl new`
+writes with transformers 5.27, tokenizers 0.23.3 and PyTorch 2.15 in
+float32. On a batch of 4x128 tokens of tiny Shakespeare the logits differ
+by at most 1.6e-4, with logits up to 27.0. At temperature 0, frugl wrote
+the same 40 tokens as transformers after 4 prompts: "The capital of
+France is", "def fibonacci(n):", "Once upon a time, there was a little
+dragon who" and a Chinese prompt.
+
+The gradients were checked as for
+[other models](#other-llama-family-models), with
+`examples/smollm2/reference.py` at 1x128. The loss was within 5.9e-7 of
+transformers' logits summed in float64 and the gradients within 1.7e-3
+(the largest is 2.0), those of `q_norm` and `k_norm` included.
+
+The tokenizer was checked on 1,311,568 strings, made as for Qwen2.5 with
+the added tokens. frugl gave the tokens of tokenizers for all of them.
+
+To rerun the check, put the model's `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
+reference script peaked at 4.8 GB:
+
+```
+curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python crates/frugl-train/tests/qwen3_reference.py DIR DIR/input.txt DIR 4 128
+FRUGL_QWEN3_DIR=DIR cargo test --release -p frugl-train --test qwen3 -- --ignored --nocapture --test-threads 1
+```
+
+### Fine-tuning
+
+`frugl new` writes a program at batch 4x128 by default. In float32 with
+AdamW its step plans 9.62 GiB. This run used that program with its
+`allow` line on and `eval every 10 on val batches 10`. With bf16
+activations and int8 optimizer state it fits in 4.5 GiB:
+
+```
+examples/shakespeare/fetch.sh
+./target/release/frugl new config.json -o qwen3-0.6b-train.frugl
+./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+./target/release/frugl train qwen3-0.6b-train.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
+```
+
+```
+budget 4.50 GiB: planned 4.50 GiB
+recomputed in the backward pass: cheap ops in layers 14-27 and outside the layers, every op in layers 0-13
+  4509 values, 189.25 GFLOP more per step (+10.02%), 9.62 GiB planned without recomputation
+stored in bf16 for the backward pass: 158 values in layers 0-27 and outside the layers
+  281.03 MiB less than in f32, 888.29 MFLOP of conversions per step (+0.05%)
+optimizer state stored in int8: 620 states, with a scale per block of up to 256 values
+  3.31 GiB less than in f32, 82.25 GFLOP more per step to read and store it (+4.35%)
+```
+
+The loss on 10 held-out batches is 4.640 with the downloaded weights, the
+loss of a run with `lr = 0.0`. It fell to 4.174 after 10 steps, 4.078
+after 20, 4.039 after 30, 3.992 after 40 and 3.966 after 50. The 50 steps
+took 469 seconds on an M4 with 3 threads while other jobs ran, and the
+process peaked at 6.36 GB. After the 50 steps the model continued
+"ROMEO:" like this at temperature 0.8:
+
+```
+ROMEO: But how rose you to meet my eyes?
+
+ROMEO:
+In the court of My lordship by a man's hand,
+I must call to supper.
+```
+
+The same program plans the larger dense Qwen3 models from their
+`config.json`. At batch 1, these are plans, not runs:
+
+| | context | as written | smallest in f32 | with bf16 and int8 |
+|---|---|---|---|---|
+| Qwen3-1.7B | 512 | 24.42 GiB | 20.80 GiB | 11.18 GiB |
+| Qwen3-1.7B | 2048 | 41.75 GiB | 22.03 GiB | 12.24 GiB |
+| Qwen3-4B | 512 | 54.31 GiB | 46.88 GiB | 24.43 GiB |
+| Qwen3-4B | 2048 | 91.54 GiB | 48.71 GiB | 26.01 GiB |
+
+Qwen3-4B has 32 heads of 128 channels over 2560 channels, so its queries
+are wider than its hidden size, as in Qwen3-0.6B. Neither model has been
+loaded yet. Not checked yet: other Qwen3 sizes, a context longer than 128
+tokens and the mixture-of-experts models, which `frugl new` refuses.
 
 ## Against PyTorch
 
