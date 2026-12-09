@@ -334,3 +334,40 @@ fn concat_computes_its_operands_in_place() {
         }
     }
 }
+
+/// The step of a model with a KV cache writes the key and value of its
+/// position into the cache in place, one slot of it, instead of storing
+/// the whole cache again with a select on the position.
+#[test]
+fn kv_cache_writes_only_the_slot_at_pos() {
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/kv_attention.fgir"
+    ))
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let states: Vec<_> = (0..p.buffers.len())
+            .map(|i| frugl_sched::BufferId(i as u32))
+            .filter(|&b| p.buffer(b).kind == BufKind::State)
+            .collect();
+        assert_eq!(states.len(), 2);
+        for s in states {
+            let writers: Vec<&Kernel> = p
+                .kernels
+                .iter()
+                .filter(|k| k.writes().contains(&s))
+                .collect();
+            assert_eq!(writers.len(), 1, "{target:?}");
+            let KernelBody::Loop(l) = &writers[0].body else {
+                panic!("{target:?}: a GEMM writes the cache");
+            };
+            // One iteration per element of the slot: 2 heads of 4.
+            assert_eq!(l.outer.iter().product::<usize>(), 8, "{target:?}");
+            let store = &l.passes[0].stores[0];
+            assert!(store.access.index.is_some(), "{target:?}");
+        }
+        // The positions of the cache are not computed to find the slot.
+        let iota = |k: &&Kernel| k.label.starts_with("iota") && k.label.contains("[1,2,1,8,4]");
+        assert!(!p.kernels.iter().any(|k| iota(&k)), "{target:?}");
+    }
+}

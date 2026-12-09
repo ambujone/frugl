@@ -296,6 +296,8 @@ struct Sched<'g> {
     fuse: Vec<bool>,
     /// What [`filled`] finds for each node.
     filled: Vec<Option<NodeId>>,
+    /// What [`slot_writes`] finds for each node.
+    slots: Vec<Option<Slot>>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
     uses: Vec<usize>,
     /// The number of buffers before each node was scheduled, so node `i`
@@ -318,6 +320,7 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
+    let (slots, unread) = slot_writes(g);
     let mut s = Sched {
         g,
         target,
@@ -325,6 +328,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         vals: Vec::with_capacity(g.nodes.len()),
         fuse: fusable(g),
         filled: filled(g),
+        slots,
         uses: g.use_counts(),
         made: Vec::with_capacity(g.nodes.len() + 1),
         param_buf: Vec::new(),
@@ -334,6 +338,10 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     let own = cfg!(debug_assertions).then(|| own_buffers(g));
     for (i, n) in g.nodes.iter().enumerate() {
         s.made.push(s.p.buffers.len() as u32);
+        if unread[i] {
+            s.vals.push(Val::Const(0.0));
+            continue;
+        }
         let v = s.node(NodeId(i as u32), n);
         if let Some(own) = &own
             && own[i]
@@ -478,6 +486,84 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
         .collect()
 }
 
+/// A write of one slot of a KV cache: `where(iota == broadcast(p),
+/// broadcast(x), s)`, where the iota runs along `axis`, `p` is an i32 of
+/// one element, `x` has one element along `axis` and `s` is the state
+/// `state`, which the where updates and nothing else reads. Only the slot
+/// at `p` along `axis` changes, so the state can be written there in place.
+/// A `p` outside the state fails the step, where the where would leave the
+/// state as it is. The next-token model of sampling writes its position's
+/// keys and values this way, at a position inside its cache.
+#[derive(Copy, Clone, Debug)]
+struct Slot {
+    axis: usize,
+    p: NodeId,
+    state: u32,
+}
+
+/// The [`Slot`] of each node that is one, and for each node whether only
+/// the conditions of those slots read it, so that it need not be computed.
+fn slot_writes(g: &Graph) -> (Vec<Option<Slot>>, Vec<bool>) {
+    let uses = g.use_counts();
+    let slot = |n: usize| -> Option<Slot> {
+        let node = &g.nodes[n];
+        let (Op::Where, &[c, x, s]) = (&node.op, &node.args[..]) else {
+            return None;
+        };
+        let Op::State(state) = g.node(s).op else {
+            return None;
+        };
+        let c = g.node(c);
+        let (Op::Binary(BinaryOp::Eq), &[i, b]) = (&c.op, &c.args[..]) else {
+            return None;
+        };
+        let Op::Iota { axis } = g.node(i).op else {
+            return None;
+        };
+        let (b, x) = (g.node(b), g.node(x));
+        if b.op != Op::Broadcast || x.op != Op::Broadcast {
+            return None;
+        }
+        let (p, xty) = (b.args[0], g.ty(x.args[0]));
+        let pty = g.ty(p);
+        let only = |m: &Node| m.op != Op::State(state) || std::ptr::eq(m, g.node(s));
+        let ok = pty.dtype == DType::I32
+            && pty.elems() == 1
+            && xty.rank() == node.ty.rank()
+            && xty.shape[axis] == 1
+            && uses[s.index()] == 1
+            && g.nodes.iter().all(only)
+            && (g.updates.iter())
+                .any(|u| u.target == Persistent::State(state) && u.value.index() == n);
+        ok.then_some(Slot { axis, p, state })
+    };
+    let slots: Vec<Option<Slot>> = (0..g.nodes.len()).map(slot).collect();
+    // Which nodes the outputs and updates read, with and without the
+    // conditions of the slots.
+    let mut all = vec![false; g.nodes.len()];
+    let mut read = vec![false; g.nodes.len()];
+    for n in g
+        .outputs
+        .iter()
+        .map(|o| o.node)
+        .chain(g.updates.iter().map(|u| u.value))
+    {
+        all[n.index()] = true;
+        read[n.index()] = true;
+    }
+    for (i, node) in g.nodes.iter().enumerate().rev() {
+        if let Some(s) = slots[i].filter(|_| read[i]) {
+            read[s.p.index()] = true;
+        }
+        for (k, a) in node.args.iter().enumerate() {
+            all[a.index()] |= all[i];
+            read[a.index()] |= read[i] && !(k == 0 && slots[i].is_some());
+        }
+    }
+    let unread = all.iter().zip(&read).map(|(&a, &r)| a && !r).collect();
+    (slots, unread)
+}
+
 /// The views of `a` and `b` of a matmul as one with the groups folded into
 /// the rows of A, if `b` is broadcast over the batch dims just before its
 /// matrix dims and the rows of `a` follow each other through them with one
@@ -528,11 +614,14 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 /// scatter-add may add into its accumulator's.
 pub fn own_buffers(g: &Graph) -> Vec<bool> {
     let fuse = fusable(g);
+    let (slots, unread) = slot_writes(g);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
         .iter()
         .zip(fuse)
-        .map(|(n, fused)| match n.op {
+        .enumerate()
+        .map(|(i, (n, fused))| match n.op {
+            _ if unread[i] || slots[i].is_some() => false,
             Op::Cast => !fused && !cast_back(n),
             Op::Unary(_) | Op::Binary(_) | Op::Where => !fused,
             Op::Iota { .. }
@@ -820,6 +909,48 @@ impl Sched<'_> {
         out
     }
 
+    /// Writes `x`, stored as `dtype`, into the slot of `s` at its position,
+    /// in place, and gives the state's view. Each outer iteration stores one
+    /// element of the slot.
+    fn slot_write(
+        &mut self,
+        s: Slot,
+        x: Val,
+        dtype: DType,
+        ty: &TensorType,
+        src: &Src,
+        label: String,
+    ) -> View {
+        let st = self.persistent_view(Persistent::State(s.state));
+        let k = s.axis;
+        let skip = |v: &[isize]| -> Vec<isize> {
+            (v.iter().enumerate())
+                .filter_map(|(j, &v)| (j != k).then_some(v))
+                .collect()
+        };
+        let outer: Vec<usize> = (ty.shape.iter().enumerate())
+            .filter_map(|(j, &d)| (j != k).then_some(d))
+            .collect();
+        let mut lb = Lb::default();
+        lb.pass(Vec::new());
+        // `x` is a broadcast with one element along the slot axis, so its
+        // stride there is 0.
+        let v = lb.load(&x, dtype, |w| skip(&w.strides));
+        let p = self.vals[s.p.index()].clone();
+        let at = lb.load(&p, DType::I32, |_| vec![0; outer.len()]);
+        let store = Access {
+            index: Some(Indexed {
+                reg: at,
+                stride: st.strides[k],
+                bound: ty.shape[k],
+            }),
+            ..access(st.buf, st.offset, skip(&st.strides))
+        };
+        lb.store(store, v, false);
+        self.push(src, label, KernelBody::Loop(lb.finish(outer, true)));
+        st
+    }
+
     /// The limit at the value of node `p`, a stored i32 of one element, if
     /// node `id`, which is scheduled now, can read it.
     fn limit(&self, p: NodeId, id: NodeId) -> Option<Limit> {
@@ -911,6 +1042,10 @@ impl Sched<'_> {
                 Val::View(w) => Val::View(w),
                 _ => unreachable!("bf16, f16 and i8 values are stored"),
             },
+            Op::Where if self.slots[id.index()].is_some() => {
+                let s = self.slots[id.index()].unwrap();
+                Val::View(self.slot_write(s, arg(1), aty(1).dtype, ty, &src, label()))
+            }
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let op = match n.op {
                     Op::Unary(u) => EwOp::Unary(u),
@@ -1474,8 +1609,11 @@ impl Sched<'_> {
     /// the persistent buffers at the end of the step.
     fn updates(&mut self) {
         let g = self.g;
-        let srcs: Vec<(BufferId, Src, String)> = g
-            .updates
+        // A slot write already wrote its state.
+        let updates: Vec<_> = (g.updates.iter())
+            .filter(|u| self.slots[u.value.index()].is_none())
+            .collect();
+        let srcs: Vec<(BufferId, Src, String)> = updates
             .iter()
             .map(|u| {
                 let name = match u.target {
@@ -1497,7 +1635,7 @@ impl Sched<'_> {
                 (buf, src, name.clone())
             })
             .collect();
-        for (u, (buf, src, name)) in g.updates.iter().zip(srcs) {
+        for (u, (buf, src, name)) in updates.into_iter().zip(srcs) {
             let ty = g.ty(u.value);
             let dst = self.persistent_view(u.target);
             let (outer, inner) = ew_split(&ty.shape);
