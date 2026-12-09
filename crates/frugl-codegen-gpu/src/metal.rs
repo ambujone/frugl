@@ -148,7 +148,25 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
         "\n/* Frees what the GPU holds of the arena A_. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {name}_release(uint8_t *A_)\n{{\n    frugl_mtl_release(&mtl_, A_);\n}}"
     )
     .unwrap();
+    if runs_ahead(p, launches) {
+        writeln!(
+            w,
+            "\n/* For frugl's text generation, and not part of the API of {name}.h. The\n   step reads nothing from the host and is one command buffer, so the\n   caller can queue a step before the one before it is done.\n   {name}_queue commits a step and returns. {name}_finish waits for the\n   oldest step queued. Each returns FRUGL_OK or FRUGL_ERR_GPU, and\n   {name}_error says whether a kernel failed. With a step queued, do not\n   write to the arena or call {name}_step. */\nint {name}_queue(uint8_t *A_)\n{{\n    return frugl_mtl_begin(&mtl_, &program_, A_, {up}_ARENA_BYTES, {n});\n}}\n\nint {name}_finish(uint8_t *A_)\n{{\n    return frugl_mtl_end(&mtl_, A_);\n}}",
+            up = name.to_ascii_uppercase(),
+            n = launches.len()
+        )
+        .unwrap();
+    }
     s
+}
+
+/// Whether a step of `p` can be queued before the step before it is done:
+/// it takes nothing from the host, which could not write it while a step
+/// runs, and it is one command buffer of the GPU, with no kernel in C and
+/// no GEMM of Metal Performance Shaders, which may commit on its own.
+fn runs_ahead(p: &KernelProgram, launches: &[Option<Launch>]) -> bool {
+    let gpu = |l: &Option<Launch>| l.is_some_and(|l| l != Launch::MpsGemm);
+    p.inputs.is_empty() && p.scalars.is_empty() && !launches.is_empty() && launches.iter().all(gpu)
 }
 
 /// Whether each kernel of `p` must wait for the kernels before it, because
