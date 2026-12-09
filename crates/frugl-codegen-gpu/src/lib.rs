@@ -45,11 +45,13 @@
 //! row with MPS GEMMs. A kernel waits for the kernels before it only if it
 //! touches memory that one of them writes, or writes memory that one of
 //! them reads, so independent kernels, such as the updates of different
-//! params, run at the same time. An MPS GEMM runs after every kernel
-//! before it and before every kernel after it.
+//! params, run at the same time. Kernels are put in an order that keeps
+//! independent kernels together (see `order.rs`). An MPS GEMM runs after
+//! every kernel before it and before every kernel after it.
 
 mod merge;
 mod metal;
+mod order;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
 use frugl_ir::DType;
@@ -106,7 +108,11 @@ pub fn emit_with(
     gemm: GemmKernel,
 ) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
-    let p = &merge::merge(p, &addr);
+    let gpu: Vec<bool> = launches(p, &addr, gemm)
+        .iter()
+        .map(Option::is_some)
+        .collect();
+    let p = &merge::merge(&order::order(p, &addr, &gpu), &addr);
     let launches = launches(p, &addr, gemm);
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
     let mut src = emit_external(p, layout, opts, &gpu)?;

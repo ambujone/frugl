@@ -56,7 +56,7 @@ pub fn merge(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
 }
 
 /// The extents and accesses of `k` if it runs one thread per iteration.
-fn elementwise<'k>(
+pub(crate) fn elementwise<'k>(
     p: &KernelProgram,
     addr: &[u64],
     k: &'k Kernel,
