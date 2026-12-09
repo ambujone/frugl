@@ -41,7 +41,7 @@ pub struct Message {
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
-                     and the headers of Llama 3 Instruct";
+                     Qwen3's ChatML with thinking off and the headers of Llama 3 Instruct";
 
 /// The chat format of an instruct model, read from its chat template.
 /// The template is a Jinja program. frugl does not run it: it finds which
@@ -53,6 +53,11 @@ pub enum Template {
     /// `<|im_start|>assistant\n`. `system` is the system message that the
     /// template writes first when a conversation does not start with one.
     ChatMl { system: Option<String> },
+    /// Qwen3's ChatML with its thinking turned off, as transformers writes
+    /// it with `enable_thinking=False`. A reply starts with
+    /// `<|im_start|>assistant\n<think>\n\n</think>\n\n`, and the template
+    /// drops the think block of each reply before the last user message.
+    Qwen3,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -107,8 +112,22 @@ impl Template {
         };
         let literals = literals(text);
         if has("<think>") {
+            // Qwen3 writes an empty think block after the start of a reply
+            // when thinking is off, and a think block in a reply after the
+            // last user message.
+            let lit = |s: &str| literals.iter().any(|l| l == s);
+            let qwen3 = ["<think>\n\n</think>\n\n", "\n<think>\n", "\n</think>\n\n"];
+            if has("<|im_start|>")
+                && has("enable_thinking is false")
+                && has("last_query_index")
+                && qwen3.iter().all(|s| lit(s))
+            {
+                need(&["<|im_start|>", "<|im_end|>"])?;
+                return Ok(Template::Qwen3);
+            }
             return Err(format!(
-                "the chat template writes <think> blocks, as Qwen3's does, which frugl cannot write. {KNOWN}"
+                "the chat template writes <think> blocks in a way that frugl cannot write, \
+                 such as a reply that always starts with <think>. {KNOWN}"
             ));
         }
         if has("<|im_start|>") && has("<|im_end|>") {
@@ -163,7 +182,7 @@ impl Template {
     /// The special token that ends a message.
     pub fn end(&self) -> &'static str {
         match self {
-            Template::ChatMl { .. } => "<|im_end|>",
+            Template::ChatMl { .. } | Template::Qwen3 => "<|im_end|>",
             Template::Llama3 { .. } => "<|eot_id|>",
         }
     }
@@ -173,14 +192,25 @@ impl Template {
     pub fn reply(&self) -> &'static str {
         match self {
             Template::ChatMl { .. } => "<|im_start|>assistant\n",
+            Template::Qwen3 => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
+        }
+    }
+
+    /// The empty think block at the end of [`Template::reply`], which
+    /// Qwen3's template leaves out of the replies before the last user
+    /// message. Other templates have none.
+    pub fn think_block(&self) -> &'static str {
+        match self {
+            Template::Qwen3 => "<think>\n\n</think>\n\n",
+            _ => "",
         }
     }
 
     /// The text that follows the content of a reply.
     pub fn close(&self) -> &'static str {
         match self {
-            Template::ChatMl { .. } => "<|im_end|>\n",
+            Template::ChatMl { .. } | Template::Qwen3 => "<|im_end|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
         }
     }
@@ -188,11 +218,13 @@ impl Template {
     /// The text before the messages after the first system message, with
     /// `system` the content of that message if there is one.
     pub fn start(&self, system: Option<&str>) -> String {
+        let chatml = |s: Option<&str>| match s {
+            Some(s) => format!("<|im_start|>system\n{s}<|im_end|>\n"),
+            None => String::new(),
+        };
         match self {
-            Template::ChatMl { system: default } => match system.or(default.as_deref()) {
-                Some(s) => format!("<|im_start|>system\n{s}<|im_end|>\n"),
-                None => String::new(),
-            },
+            Template::ChatMl { system: default } => chatml(system.or(default.as_deref())),
+            Template::Qwen3 => chatml(system),
             Template::Llama3 { date: Some(date) } => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n\
                  Cutting Knowledge Date: December 2023\nToday Date: {date}\n\n{}<|eot_id|>",
@@ -207,10 +239,18 @@ impl Template {
 
     /// The text of one message in pieces, each with whether its tokens are
     /// targets the loss counts: the content of a reply and the token that
-    /// ends it.
+    /// ends it. Qwen3 writes a reply this way before the last user message,
+    /// without its reasoning.
     pub fn message(&self, role: Role, content: &str) -> Vec<(String, bool)> {
         let (head, content) = match self {
             Template::ChatMl { .. } => (format!("<|im_start|>{}\n", role.name()), content),
+            Template::Qwen3 => (
+                format!("<|im_start|>{}\n", role.name()),
+                match role {
+                    Role::Assistant => think(content).1,
+                    _ => content,
+                },
+            ),
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
                 strip(content),
@@ -218,7 +258,7 @@ impl Template {
         };
         let end = self.end();
         let tail = match self {
-            Template::ChatMl { .. } => "\n",
+            Template::ChatMl { .. } | Template::Qwen3 => "\n",
             Template::Llama3 { .. } => "",
         };
         let mut pieces = match role {
@@ -234,12 +274,24 @@ impl Template {
     /// The text of `messages` in pieces, as [`Template::message`] marks
     /// them. With `reply` it ends with the start of a reply. This is the
     /// text that transformers' `apply_chat_template` writes, with Llama 3's
-    /// `date_string` set to the template's own date.
+    /// `date_string` set to the template's own date and Qwen3's
+    /// `enable_thinking` set to false.
     pub fn render(&self, messages: &[Message], reply: bool) -> Vec<(String, bool)> {
         let (system, rest) = match messages {
             [] => (None, messages),
             [m, rest @ ..] if m.role == Role::System => (Some(m.content.as_str()), rest),
             _ => (None, messages),
+        };
+        // Qwen3 writes the replies after the last user message with their
+        // think block. A user message that is only a tool's response does
+        // not count.
+        let query = match self {
+            Template::Qwen3 => messages.iter().rposition(|m| {
+                let c = &m.content;
+                m.role == Role::User
+                    && !(c.starts_with("<tool_response>") && c.ends_with("</tool_response>"))
+            }),
+            _ => None,
         };
         let mut pieces = Vec::new();
         // SmolLM2's template writes its system message for the first
@@ -247,8 +299,33 @@ impl Template {
         if !messages.is_empty() {
             pieces.push((self.start(system), false));
         }
-        for m in rest {
-            pieces.extend(self.message(m.role, &m.content));
+        let first = messages.len() - rest.len();
+        for (i, m) in (first..).zip(rest) {
+            let (reasoning, content) = think(&m.content);
+            let last = i + 1 == messages.len();
+            let after = m.role == Role::Assistant && query.is_some_and(|q| i > q);
+            if !(after && (last || !reasoning.is_empty())) {
+                pieces.extend(self.message(m.role, &m.content));
+                continue;
+            }
+            let head = "<|im_start|>assistant\n";
+            let content = content.trim_start_matches('\n');
+            // The empty think block is the end of the start of a reply,
+            // which the model reads but does not write.
+            pieces.extend(match reasoning {
+                "" => [
+                    (self.reply().to_string(), false),
+                    (format!("{content}<|im_end|>"), true),
+                ],
+                _ => [
+                    (head.to_string(), false),
+                    (
+                        format!("<think>\n{reasoning}\n</think>\n\n{content}<|im_end|>"),
+                        true,
+                    ),
+                ],
+            });
+            pieces.push(("\n".to_string(), false));
         }
         if reply {
             pieces.push((self.reply().to_string(), false));
@@ -342,6 +419,21 @@ fn date_string(text: &str) -> Option<String> {
     })
 }
 
+/// The reasoning and the rest of a reply, as Qwen3's template splits them
+/// when the reply holds `</think>`. Without it the reasoning is empty.
+fn think(reply: &str) -> (&str, &str) {
+    let Some((before, _)) = reply.split_once("</think>") else {
+        return ("", reply);
+    };
+    let before = before.trim_end_matches('\n');
+    let reasoning = before.rsplit("<think>").next().unwrap_or(before);
+    let after = reply.rsplit("</think>").next().unwrap_or(reply);
+    (
+        reasoning.trim_start_matches('\n'),
+        after.trim_start_matches('\n'),
+    )
+}
+
 /// `s` without the whitespace at its ends, as Jinja's `trim` and Python's
 /// `str.strip` remove it. Python counts U+001C to U+001F as whitespace
 /// and Rust does not.
@@ -360,13 +452,17 @@ pub struct Conversation {
 /// Reads conversations from a JSONL file: one JSON object a line, with
 /// `messages`, a list of objects with a `role` (`system`, `user` or
 /// `assistant`) and a `content` string, as OpenAI's fine-tuning files
-/// have them. Other members of the object are ignored. Blank lines are
+/// have them. Other members of the object are ignored, but for `tools`:
+/// frugl cannot write tool calls and their results yet. Blank lines are
 /// skipped. Each conversation needs a reply to train on.
 pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
     let bytes = std::fs::read(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
     parse_chats(&bytes).map_err(|e| format!("{}{e}", path.display()))
 }
+
+/// Why a conversation with tools is refused.
+const NO_TOOLS: &str = "frugl cannot write tool calls and their results yet";
 
 /// The conversations of the JSONL text `bytes`. An error starts with `:`
 /// and the line it is on.
@@ -384,6 +480,9 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
                 "expected an object with `messages`, a list of messages".into(),
             ));
         };
+        if v.get("tools").is_some() {
+            return Err(err(format!("`tools` is not supported, {NO_TOOLS}")));
+        }
         let mut messages = Vec::with_capacity(list.len());
         for (k, m) in list.iter().enumerate() {
             let at = |e: &str| err(format!("message {}: {e}", k + 1));
@@ -391,16 +490,19 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
                 return Err(at("not an object with a role and content"));
             };
             if let Some((key, _)) = members.iter().find(|(k, _)| k != "role" && k != "content") {
-                return Err(at(&format!(
-                    "`{key}` is not supported, a message has only `role` and `content`"
-                )));
+                let why = match key.starts_with("tool_") {
+                    true => NO_TOOLS,
+                    false => "a message has only `role` and `content`",
+                };
+                return Err(at(&format!("`{key}` is not supported, {why}")));
             }
             let role = m.get("role").and_then(Json::as_str);
             let role = role.ok_or_else(|| at("no `role` string"))?;
-            let role = Role::parse(role).ok_or_else(|| {
-                at(&format!(
+            let role = Role::parse(role).ok_or_else(|| match role {
+                "tool" => at(&format!("the role \"tool\" is not supported, {NO_TOOLS}")),
+                _ => at(&format!(
                     "the role {role:?} is not system, user or assistant"
-                ))
+                )),
             })?;
             let content = m.get("content").and_then(Json::as_str);
             let content = content.ok_or_else(|| at("no `content` string"))?;
@@ -775,14 +877,24 @@ impl<'t> Dialog<'t> {
             self.fed = self.tokens.len();
         }
         out(&text.finish());
-        let reply = self.tk.decode(&self.tokens[start..]);
+        let tokens = self.tokens[start..].to_vec();
+        let reply = self.tk.decode(&tokens);
+        // Qwen3's template writes this reply without its think block once
+        // the user answers, so the next turn reads the reply again from
+        // where the block started.
+        let block = self.template.think_block();
+        if !block.is_empty() {
+            let at = start - encode(block)?.len();
+            self.tokens.drain(at..start);
+            self.fed = at;
+        }
         self.messages.push(Message {
             role: Role::Assistant,
             content: reply.clone(),
         });
         Ok(Reply {
             text: reply,
-            tokens: self.tokens[start..].to_vec(),
+            tokens,
             end,
             dropped,
         })
@@ -852,6 +964,7 @@ mod tests {
                 date: Some("26 Jul 2024".into()),
             },
             "Meta-Llama-3-8B-Instruct" => Template::Llama3 { date: None },
+            "Qwen3-0.6B" => Template::Qwen3,
             m => panic!("no template for {m}"),
         }
     }
@@ -902,7 +1015,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 4);
+        assert_eq!(models.len(), 5);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, reply, text, ..) in cases {
@@ -938,7 +1051,7 @@ mod tests {
     }
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
-    /// merges `merges` and the added tokens of ChatML and Llama 3.
+    /// merges `merges` and the added tokens of ChatML, Qwen3 and Llama 3.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
@@ -954,6 +1067,8 @@ mod tests {
             "<|start_header_id|>",
             "<|end_header_id|>",
             "<|eot_id|>",
+            "<think>",
+            "</think>",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
@@ -1006,6 +1121,14 @@ mod tests {
         assert!(parse(&no_date).unwrap_err().contains("no date_string"));
         let think = plain.replace("m.content", "'<think>' + m.content");
         assert!(parse(&think).unwrap_err().contains("<think>"));
+        let qwen3 = "{%- set ns = namespace(last_query_index=messages|length - 1) %}\
+            {{- '<|im_start|>' + m.role + '\\n<think>\\n' + r + '\\n</think>\\n\\n' + c + '<|im_end|>\\n' }}\
+            {%- if enable_thinking is defined and enable_thinking is false %}\
+            {{- '<think>\\n\\n</think>\\n\\n' }}{%- endif %}";
+        assert_eq!(parse(qwen3), Ok(Template::Qwen3));
+        // Qwen3's Thinking models and QwQ always think.
+        let thinking = qwen3.replace("enable_thinking is false", "true");
+        assert!(parse(&thinking).unwrap_err().contains("<think>"));
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
         assert!(parse(&bos).unwrap_err().contains("bos_token"));
         let mistral =
@@ -1154,7 +1277,21 @@ mod tests {
             bad(&format!(
                 r#"{{"messages": [{ok}, {{"role": "tool", "content": "x"}}]}}"#
             )),
-            ":2: message 2: the role \"tool\" is not system, user or assistant"
+            format!(":2: message 2: the role \"tool\" is not supported, {NO_TOOLS}")
+        );
+        assert_eq!(
+            bad(&format!(
+                r#"{{"messages": [{ok}, {{"role": "critic", "content": "x"}}]}}"#
+            )),
+            ":2: message 2: the role \"critic\" is not system, user or assistant"
+        );
+        assert_eq!(
+            bad(r#"{"messages": [{"role": "assistant", "content": "", "tool_calls": []}]}"#),
+            format!(":2: message 1: `tool_calls` is not supported, {NO_TOOLS}")
+        );
+        assert_eq!(
+            bad(&format!(r#"{{"messages": [{ok}], "tools": []}}"#)),
+            format!(":2: `tools` is not supported, {NO_TOOLS}")
         );
         assert_eq!(
             bad(r#"{"messages": [{"role": "assistant", "content": "a", "name": "x"}]}"#),
@@ -1221,6 +1358,65 @@ mod tests {
             c.tokenize(&tk, &t, 24, 200),
             Err("c.jsonl:1: token 257, but the loss has 200 classes".into())
         );
+    }
+
+    /// Qwen3 trains on a reply after the empty think block and on a think
+    /// block with reasoning. A dialog feeds a reply again without its think
+    /// block once the user answers, so the model reads what transformers
+    /// writes.
+    #[test]
+    fn qwen3_leaves_the_think_block_out_of_past_replies() {
+        let tk = tokenizer(false, &[]);
+        let template = Template::Qwen3;
+        let message = |role, s: &str| Message {
+            role,
+            content: s.into(),
+        };
+        let targets = |m: &[Message]| -> Vec<String> {
+            let pieces = template.render(m, false);
+            pieces.into_iter().filter(|p| p.1).map(|p| p.0).collect()
+        };
+        let q = message(Role::User, "q");
+        let a = message(Role::Assistant, "<think>why</think>\n\nhi");
+        assert_eq!(
+            targets(&[q.clone(), a.clone()]),
+            ["<think>\nwhy\n</think>\n\nhi<|im_end|>"]
+        );
+        let plain = message(Role::Assistant, "hi");
+        assert_eq!(targets(&[q.clone(), plain]), ["hi<|im_end|>"]);
+        assert_eq!(targets(&[q.clone(), a, q.clone()]), ["hi<|im_end|>"]);
+
+        let end = tk.added("<|im_end|>").unwrap();
+        let prompt = tk.encoder().encode(template.reply()).unwrap();
+        let mut d =
+            Dialog::new(&tk, &template, Some("s".into()), 4096, tk.len(), 0.0, 0, 16).unwrap();
+        let mut messages = vec![message(Role::System, "s")];
+        // The tokens the model has read, by position.
+        let mut read: Vec<u32> = Vec::new();
+        for (say, reply) in [("a", "hi"), ("b", ""), ("c", "ok")] {
+            let script = tk.encoder().encode(reply).unwrap();
+            let mut logits = |f: crate::Feed| {
+                let crate::Feed::Next(k, pos) = f else {
+                    panic!("a prefill of the whole conversation")
+                };
+                assert!(pos <= read.len());
+                read.truncate(pos);
+                read.push(k);
+                // The reply so far follows the last start of a reply.
+                let next = (prompt.len()..=read.len())
+                    .rfind(|&i| read[i - prompt.len()..i] == prompt[..])
+                    .and_then(|at| script.get(read.len() - at).copied());
+                let mut row = vec![0.0; tk.len()];
+                row[next.unwrap_or(end) as usize] = 1.0;
+                Ok(row)
+            };
+            let r = d.say(say, &mut logits, true, &mut |_| {}).unwrap();
+            assert_eq!((r.text.as_str(), r.end), (reply, End::Stop));
+            messages.push(message(Role::User, say));
+            let want = template.tokens(&tk, &messages, true).unwrap().0;
+            assert_eq!(read, [want, script].concat(), "{say}");
+            messages.push(message(Role::Assistant, reply));
+        }
     }
 
     /// With a KV cache a dialog feeds each position once, in order, also
