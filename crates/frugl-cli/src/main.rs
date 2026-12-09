@@ -59,7 +59,8 @@ usage:
                                params, such as a fine-tuned checkpoint.
                                Reads a message a line from stdin and
                                writes each reply as it is generated
-  frugl export FILE.frugl --load FILE -o OUT.safetensors [--hf-gpt2]
+  frugl export FILE.frugl --load FILE -o OUT.safetensors
+                [--hf-gpt2 | --merge-lora]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
@@ -219,6 +220,12 @@ options for export:
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
+  --merge-lora                 add each LoRA update to the weight it
+                               adapts and leave out the LoRA params, so
+                               the file loads as the model without LoRA.
+                               An update is x @ w.T + (x @ a.T) @ b.T * s
+                               in the program, and w becomes
+                               w + s * b @ a
   --data FILE                  as for train
 ";
 
@@ -1700,7 +1707,7 @@ fn missing_line(t: &frugl_train::Trainer, params: &[frugl_train::Saved]) -> Opti
 
 fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
-    let (mut out, mut hf) = (None, false);
+    let (mut out, mut hf, mut merge) = (None, false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -1709,14 +1716,24 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             }
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
+            "--merge-lora" => merge = true,
             _ => return Err(unknown_option("export", a)),
         }
     }
     let load = o.load.ok_or("export needs --load FILE")?;
     let out = out.ok_or("export needs -o FILE")?;
+    if hf && merge {
+        return Err("--merge-lora does not go with --hf-gpt2".into());
+    }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
-    t.write_safetensors(&params, out, hf)?;
+    if merge {
+        for line in t.write_merged(&params, out)? {
+            println!("merged {line}");
+        }
+    } else {
+        t.write_safetensors(&params, out, hf)?;
+    }
     println!("wrote {}", out.display());
     Ok(())
 }

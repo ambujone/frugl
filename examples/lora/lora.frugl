@@ -5,7 +5,9 @@
 // the lines `let q` and `let v` in `forward` and the `freeze` line. The
 // learning rate is 1e-3 instead of 1e-5. The LoRA section of
 // docs/guide.md explains them. `frugl export` writes the LoRA params as
-// they are, next to the model's own. It does not merge them.
+// they are, next to the model's own. `frugl export --merge-lora` adds
+// each update to the weight it adapts and leaves the LoRA params out, so
+// the file loads as the plain model.
 //
 // A LlamaForCausalLM model, written by `frugl new` from the model's
 // config.json: 30 layers, 576 channels, 9 query heads over 3 key/value
