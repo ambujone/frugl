@@ -763,18 +763,29 @@ The capital of Italy is Rome.
 ```
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows two kinds of templates: ChatML, which
-SmolLM2 and Qwen2.5 Instruct use, and that of Llama 3 and 3.2 Instruct.
-Another template is an error. frugl writes the template in Rust instead of
-running its Jinja code, and its tokens are those of transformers'
-`apply_chat_template` on 10 conversations for each of SmolLM2-135M,
-Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct. With a SentencePiece
+`tokenizer_config.json`. frugl knows three kinds of templates: ChatML, which
+SmolLM2 and Qwen2.5 Instruct use, Qwen3's and that of Llama 3 and 3.2
+Instruct. Another template is an error. frugl writes the template in Rust
+instead of running its Jinja code, and its tokens are those of
+transformers' `apply_chat_template` on 10 conversations for each of
+SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, and on
+18 for Qwen3-0.6B. With a SentencePiece
 tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
 fine-tune of Mistral: the tokens and masks are those that transformers'
 `PreTrainedTokenizerFast` gives. Llama 3.2's template
 writes today's date into the system message in transformers. frugl writes
 the date the template falls back to, 26 Jul 2024, so the tokens do not
 change from day to day. The check gave transformers that date.
+
+Qwen3 can think before it answers. frugl turns thinking off, as
+`enable_thinking=False` does in transformers: the start of a reply ends
+with an empty think block, `<think>\n\n</think>\n\n`, and the replies
+before the last user message are written without their think blocks. A
+fine-tune learns the reply after the empty block, or the whole think block
+when a reply in the data has reasoning in `<think>` tags. Templates whose
+replies always start with `<think>`, as those of QwQ and Qwen3's Thinking
+models do, are an error. So are conversations with tools or tool calls,
+which frugl cannot write yet.
 
 The model keeps a KV cache of the conversation, so each turn reads only
 the new message. With a model directory the model reads at most 1024
