@@ -1852,11 +1852,13 @@ mod tests {
 
     /// The tiny example on Metal with its greedy model, and an arena with
     /// drawn params, or `None` with a note if this machine has no `cc` or
-    /// no Metal device. `FRUGL_REQUIRE_TOOLS=1` makes that a failure.
+    /// no Metal device. `FRUGL_REQUIRE_TOOLS=1` makes that a failure on
+    /// macOS. Metal is only on macOS, so elsewhere no test requires it.
     fn tiny_on_metal() -> Option<(Trainer, Sampler, Rc<Arena>)> {
         let cc = Command::new("cc").arg("--version").output();
         if !cc.is_ok_and(|o| o.status.success()) || check_metal().is_err() {
-            let required = std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1");
+            let required = cfg!(target_os = "macos")
+                && std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1");
             assert!(!required, "FRUGL_REQUIRE_TOOLS=1 requires `cc` and Metal");
             eprintln!("skipped, needs `cc` and a Metal device");
             return None;
