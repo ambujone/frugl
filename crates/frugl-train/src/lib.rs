@@ -107,24 +107,31 @@ pub struct Trainer {
     fitted: Option<Target>,
 }
 
-/// The `idx` of the prefill graph of `kv`, a graph on rows, that reads
-/// the windows `w`, one for each row: each row's tokens and zeros after
-/// them.
-pub(crate) fn row_windows(kv: &Kv, w: &[&[u32]]) -> Vec<i32> {
-    let width = kv.prefill.inputs[0].ty.elems() / w.len();
-    let mut idx = vec![0; w.len() * width];
-    for (row, w) in idx.chunks_mut(width).zip(w) {
-        for (d, &k) in row.iter_mut().zip(*w) {
-            *d = k as i32;
-        }
-    }
-    idx
-}
-
-/// The `pos` of a prefill graph on rows that reads the windows `w`: the
-/// position of each row's last token.
-pub(crate) fn row_ends(w: &[&[u32]]) -> Vec<i32> {
-    w.iter().map(|w| w.len() as i32 - 1).collect()
+/// The `idx` and `pos` of each call of the prefill graph of `kv`, a
+/// graph on rows, that reads the windows `w`, one for each row. Each row
+/// reads its window in chunks, as one row does (see [`Kv::chunks`]), with
+/// zeros after the tokens of a short chunk. A row with fewer chunks than
+/// another reads its last one again, which writes the same values into
+/// the same slots of its cache and gives the same logits.
+pub(crate) fn row_chunks(kv: &Kv, w: &[&[u32]]) -> Vec<(Vec<i32>, Vec<i32>)> {
+    let chunks: Vec<Vec<(usize, usize)>> = (w.iter())
+        .map(|w| Kv::chunks(kv.chunk, w.len()).collect())
+        .collect();
+    let calls = chunks.iter().map(Vec::len).max().unwrap_or(0);
+    (0..calls)
+        .map(|k| {
+            let mut idx = vec![0; w.len() * kv.chunk];
+            let mut pos = Vec::new();
+            for ((row, w), c) in idx.chunks_mut(kv.chunk).zip(w).zip(&chunks) {
+                let (start, end) = c[k.min(c.len() - 1)];
+                for (d, &t) in row.iter_mut().zip(&w[start..]) {
+                    *d = t as i32;
+                }
+                pos.push(end as i32);
+            }
+            (idx, pos)
+        })
+        .collect()
 }
 
 /// The forward graph that evaluation and sampling run: `graph` without
@@ -151,7 +158,7 @@ fn forward_model(graph: &Graph) -> Result<(Graph, usize, Result<Kv, String>), St
         name: LOGITS.into(),
         node: logits,
     });
-    let kv = Kv::new(&fwd, logits);
+    let kv = Kv::new(&fwd, logits, kv::chunk(fwd.ty(logits).shape[1]));
     Ok((fwd, classes, kv))
 }
 
@@ -477,6 +484,7 @@ impl Trainer {
             prefill: store_frozen(kv.prefill, &options.frozen, weights),
             step: store_frozen(kv.step, &options.frozen, weights),
             greedy: (kv.greedy).map(|g| store_frozen(g, &options.frozen, weights)),
+            chunk: kv.chunk,
         });
         let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
             unreachable!("the forward graph reads the batch as `idx`")
@@ -967,21 +975,27 @@ impl Trainer {
         kenv.states = (kv.step.states.iter())
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
             .collect();
-        let mut logits = |feeds: Feeds| {
-            let (g, idx, pos) = match feeds {
-                Feeds::Windows(w) => (&kv.prefill, row_windows(&kv, w), row_ends(w)),
-                Feeds::Next(n) => (
-                    &kv.step,
-                    n.iter().map(|x| x.0 as i32).collect(),
-                    n.iter().map(|x| x.1 as i32).collect(),
-                ),
-            };
+        let mut run = |g: &Graph, idx: &[i32], pos: &[i32]| {
             let f64s = |v: &[i32]| v.iter().map(|&x| x as f64).collect::<Vec<_>>();
             let width = idx.len() / rows;
-            set(g, &mut kenv, "idx", vec![rows, 1, width], &f64s(&idx))?;
-            set(g, &mut kenv, "pos", vec![rows, 1], &f64s(&pos))?;
+            set(g, &mut kenv, "idx", vec![rows, 1, width], &f64s(idx))?;
+            set(g, &mut kenv, "pos", vec![rows, 1], &f64s(pos))?;
             let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
-            Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
+            Ok::<_, String>(outs[0].data.iter().map(|v| v.to_f64()).collect())
+        };
+        let mut logits = |feeds: Feeds| match feeds {
+            Feeds::Windows(w) => {
+                let mut out = Vec::new();
+                for (idx, pos) in row_chunks(&kv, w) {
+                    out = run(&kv.prefill, &idx, &pos)?;
+                }
+                Ok(out)
+            }
+            Feeds::Next(n) => {
+                let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
+                let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
+                run(&kv.step, &idx, &pos)
+            }
         };
         self.decode_rows(s, rows, &mut logits)
     }
@@ -1028,22 +1042,25 @@ impl Trainer {
             .iter()
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
             .collect();
-        let t = self.shape[1];
-        let mut logits = |feed: Feed| {
-            let (g, idx, pos) = match feed {
-                Feed::Window(ctx) => {
-                    let mut idx = vec![0.0; t];
-                    for (d, &k) in idx.iter_mut().zip(ctx) {
-                        *d = k as f64;
-                    }
-                    (&kv.prefill, idx, ctx.len() - 1)
-                }
-                Feed::Next(k, pos) => (&kv.step, vec![k as f64], pos),
-            };
-            set(g, &mut kenv, "idx", vec![1, idx.len()], &idx)?;
+        let mut run = |g: &Graph, idx: &[f64], pos: usize| {
+            set(g, &mut kenv, "idx", vec![1, idx.len()], idx)?;
             set(g, &mut kenv, "pos", vec![1], &[pos as f64])?;
             let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
-            Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
+            Ok::<_, String>(outs[0].data.iter().map(|v| v.to_f64()).collect())
+        };
+        let mut logits = |feed: Feed| match feed {
+            Feed::Window(ctx) => {
+                let mut row = Vec::new();
+                for (start, pos) in Kv::chunks(kv.chunk, ctx.len()) {
+                    let mut idx = vec![0.0; kv.chunk];
+                    for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
+                        *d = k as f64;
+                    }
+                    row = run(&kv.prefill, &idx, pos)?;
+                }
+                Ok(row)
+            }
+            Feed::Next(k, pos) => run(&kv.step, &[k as f64], pos),
         };
         f(&mut logits, true)
     }

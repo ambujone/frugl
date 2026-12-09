@@ -26,7 +26,7 @@ use crate::safetensors::bf16_to_f32;
 use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models};
 use crate::{
     Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Saved,
-    Trainer, row_ends, row_windows,
+    Trainer, row_chunks,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
@@ -485,7 +485,9 @@ impl Trainer {
         let mut logits = |feeds: Feeds| {
             let m = match feeds {
                 Feeds::Windows(w) => {
-                    pre.run_tokens(&row_windows(kv, w), &row_ends(w))?;
+                    for (idx, pos) in row_chunks(kv, w) {
+                        pre.run_tokens(&idx, &pos)?;
+                    }
                     0
                 }
                 Feeds::Next(n) => {
@@ -719,7 +721,7 @@ impl<'a> Decoder<'a> {
             prefill,
             next,
             greedy,
-            idx: vec![0; t.shape[1]],
+            idx: vec![0; t.kv.as_ref().map_err(Clone::clone)?.chunk],
         })
     }
 }
@@ -728,11 +730,13 @@ impl Predict for Decoder<'_> {
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
         let (m, out) = match feed {
             Feed::Window(ctx) => {
-                self.idx.fill(0);
-                for (d, &k) in self.idx.iter_mut().zip(ctx) {
-                    *d = k as i32;
+                for (start, pos) in Kv::chunks(self.idx.len(), ctx.len()) {
+                    self.idx.fill(0);
+                    for (d, &k) in self.idx.iter_mut().zip(&ctx[start..]) {
+                        *d = k as i32;
+                    }
+                    (self.prefill).run_tokens(&self.idx, &[pos as i32])?;
                 }
-                (self.prefill).run_tokens(&self.idx, &[ctx.len() as i32 - 1])?;
                 (&self.prefill, self.outs[0])
             }
             Feed::Next(k, pos) => {
