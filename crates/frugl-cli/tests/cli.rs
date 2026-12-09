@@ -1594,12 +1594,12 @@ fn chat_answers_what_a_fine_tune_taught() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        // A run that fails on its arguments can exit before it reads its
+        // input, so the pipe may already be closed.
+        let wrote = child.stdin.take().unwrap().write_all(input.as_bytes());
+        if let Err(e) = wrote {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
         child.wait_with_output().unwrap()
     };
     let input = "ping\n\nsea\n/reset\nsea\n/exit\nping\n";
