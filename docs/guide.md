@@ -887,7 +887,8 @@ Otherwise it stops and names the config field it cannot follow: a
 `rope_scaling` other than Llama 3's, a `sliding_window` shorter than the
 context, an activation other than SiLU and extra biases. It also refuses
 other architectures, such as mixture-of-experts models like
-`Qwen3MoeForCausalLM`.
+`Qwen3MoeForCausalLM`. `Gemma3ForCausalLM` gets a program of its own,
+described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face).
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
@@ -1375,6 +1376,133 @@ Qwen3-4B has 32 heads of 128 channels over 2560 channels, so its queries
 are wider than its hidden size, as in Qwen3-0.6B. Neither model has been
 loaded yet. Not checked yet: other Qwen3 sizes, a context longer than 128
 tokens and the mixture-of-experts models, which `frugl new` refuses.
+
+## Gemma 3 270M from Hugging Face
+
+[Gemma 3 270M](https://huggingface.co/google/gemma-3-270m) has
+268,098,176 params: 18 layers, 640 channels, 4 query heads over 1
+key/value head of 256 channels and an LM head tied to the embedding. Its
+vocabulary has 262,144 tokens, so the embedding holds 168 million of the
+params. There is no example program: `frugl new` writes one from the
+model's `config.json`. Google's repository asks you to accept the Gemma
+Terms of Use first. The copy at `unsloth/gemma-3-270m`, which these
+checks used, needs no sign-in. Its weights are the same file as Google's,
+and the same terms apply to them. Download the config and the weights
+(536 MB), then plan a fine-tune:
+
+```
+curl -L -o config.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/config.json
+curl -L -o model.safetensors https://huggingface.co/unsloth/gemma-3-270m/resolve/main/model.safetensors
+./target/release/frugl new config.json -o gemma3-270m.frugl
+./target/release/frugl plan gemma3-270m.frugl
+```
+
+Gemma 3 differs from Llama in several places, and the program computes
+each as transformers' `modeling_gemma3.py` does:
+
+- The embedding is multiplied by the square root of the channels.
+- RMSNorm scales by `1 + w`, and each layer has four norms: before and
+  after attention and before and after the MLP.
+- The queries and keys of each head are normalized before RoPE.
+- The MLP is GeGLU, with the tanh approximation of GELU.
+- The heads have `head_dim` channels, 256 here, which is not the channels
+  over the heads. The attention scores are scaled by
+  `query_pre_attn_scalar ** -0.5`.
+- Five of every six layers attend to a sliding window of 512 tokens and
+  turn RoPE with base 10000. The others attend to every earlier token and
+  turn RoPE with base 1000000. Each layer picks its RoPE angles with
+  `where`.
+
+The program has no sliding window mask. A window at least as long as the
+context masks nothing, so `frugl new` refuses a context longer than
+`sliding_window`. It also refuses RoPE scaling, which Gemma 3's larger
+models use, logit soft-capping and bidirectional attention.
+
+frugl cannot read Gemma's `tokenizer.json` yet, so `frugl encode` and
+`frugl sample --prompt` do not work for Gemma. Token files can come from
+transformers' tokenizer in the format of
+[token files](#token-files-and-the-tokenizer). Save this as `encode.py`:
+
+```python
+import struct, sys
+from transformers import AutoTokenizer
+ids = AutoTokenizer.from_pretrained("unsloth/gemma-3-270m")(open(sys.argv[1], encoding="utf-8").read())["input_ids"]
+with open(sys.argv[2], "wb") as f:
+    f.write(struct.pack("<256i", 20240801, 7, len(ids), *[0] * 253))
+    f.write(struct.pack(f"<{len(ids)}I", *ids))
+```
+
+### Checked against transformers
+
+The program that `frugl new` writes was compared with transformers 5.27
+and PyTorch 2.15 in float32, on a batch of 1x128 tokens of tiny
+Shakespeare, with `generated_program_matches_transformers` in
+`crates/frugl-train/tests/smollm2.rs`:
+
+| | largest difference | largest value |
+|---|---|---|
+| logits | 1.1e-4 | 29.0 |
+| loss | 2.8e-8 | 3.325 |
+| gradients | 3.7e-3 | 1.44 |
+
+The loss is compared with transformers' logits summed in float64. The
+largest gradient difference is in the MLP of the last layer. There
+transformers' own float32 gradient is 4.6e-3 away from its float64
+gradient. `crates/frugl-train/tests/gemma3.rs` checks greedy decoding. It
+picks each token from the logits of the whole program, since frugl cannot
+tokenize a prompt for Gemma. For 4 prompts, "The capital of France is",
+"Once upon a time, there was a little dragon who", "def fibonacci(n):" and
+"ROMEO:", it picked the same 40 tokens as `generate` in transformers.
+
+To rerun the checks, put the model's `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
+reference scripts peaked at 6.3 GB and the gradient check at 7.6 GB:
+
+```
+curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+python examples/smollm2/reference.py DIR DIR/input.txt DIR 1 128
+python crates/frugl-train/tests/gemma3_reference.py DIR DIR
+FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
+FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
+```
+
+### Fine-tuning
+
+In float32 with AdamW the step at batch 4x128 plans 5.18 GiB. With a
+budget of 4.5 GiB the planner recomputes some activations in the backward
+pass and the step fits. This run used the program above with `eval every
+10 on val batches 10`:
+
+```
+examples/shakespeare/fetch.sh
+python encode.py examples/shakespeare/shakespeare.txt train.bin
+python encode.py examples/shakespeare/shakespeare_val.txt val.bin
+./target/release/frugl train gemma3-270m.frugl --backend c --threads 3 --budget 4.5GiB --steps 30 --seed 1 --save tuned.ck
+```
+
+```
+budget 4.50 GiB: planned 4.49 GiB
+recomputed in the backward pass: cheap ops in layers 1-17 and outside the layers, every op in layer 0
+  3824 values, 6.59 GFLOP more per step (+0.78%), 5.18 GiB planned without recomputation
+starting from model.safetensors
+268098176 params, token files, 287231 training tokens, batch 4x128
+```
+
+The loss on 10 held-out batches is 5.813 with the downloaded weights, the
+loss of a run with `lr = 0.0`. It fell to 4.177 after 10 steps, 3.990
+after 20 and 3.916 after 30. The first loss is high because a batch row
+starts anywhere in the token file, while Gemma expects `<bos>` first. On
+10 windows of 128 held-out tokens, transformers gives a loss of 5.448 as
+they are and 3.818 with `<bos>` put first. The steps took 2.1 seconds each
+on a fanless M4 MacBook Air with 3 threads, and the process peaked at 5.58
+GB. Compiling the step first took 51 seconds.
+
+On a small Gemma 3 config, sampling with the KV cache gives the logits
+of the whole program bit for bit (`crates/frugl-train/tests/sample.rs`).
+Not checked yet: `frugl sample` on the real model, which needs the
+tokenizer, a context longer than 128 tokens, a longer run and Gemma 3 1B,
+the other text-only size. The larger Gemma 3 models are
+`Gemma3ForConditionalGeneration`, which `frugl new` refuses.
 
 ## Against PyTorch
 
