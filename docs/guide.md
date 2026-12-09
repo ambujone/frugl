@@ -934,6 +934,67 @@ tokens, 128 here, so a chat with the tuned model holds a few short
 exchanges before it leaves out the oldest. A larger `T` makes each step
 slower, since every row is that long.
 
+## Serving
+
+`frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
+coding agent or any OpenAI client can use a model on your computer, such
+as a fine-tune. It takes a model as `frugl chat` does:
+
+```
+./target/release/frugl serve smol --backend metal
+```
+
+Before it loads the weights, it plans their memory with the KV cache and
+the models that read the prompt and write the reply. It refuses a model
+that does not fit in 3/4 of the computer's memory, or in `--budget`, and
+says what to change:
+
+```
+memory plan: bf16 weights 256.57 MiB, KV cache 45.00 MiB for 1024 tokens, working memory 97.38 MiB, 398.95 MiB in all, fits in 12.00 GiB (3/4 of this computer's 16.00 GiB)
+serving smol at http://127.0.0.1:8080/v1, Ctrl-C stops it
+```
+
+Give a client the base URL `http://127.0.0.1:8080/v1` and any API key:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+r = client.chat.completions.create(
+    model="smol", messages=[{"role": "user", "content": "What is the capital of France?"}]
+)
+print(r.choices[0].message.content)
+```
+
+Or with curl, streamed:
+
+```
+curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Hi"}], "stream": true}'
+```
+
+It serves `GET /v1/models` and `POST /v1/chat/completions` with
+`messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`,
+`stream` and `stream_options.include_usage`. It also reads `top_k` and
+`min_p`, which OpenAI's API does not have. `--temperature`, `--top-k`,
+`--top-p` and `--min-p` set them for requests that give none. Qwen3
+recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl
+does not use, such as `model` and `frequency_penalty`, are ignored. Tool
+calls are not supported yet, and a request with tools gets a 400 error
+that says so. So does a role other than system, user and assistant. A
+request runs while the others wait their turn, and `/v1/models` answers
+at once.
+
+frugl keeps the conversation of the last request in the KV cache. An
+agent sends the whole conversation with every request, so a request that
+continues it starts with the same tokens as the one before. frugl reads
+only the tokens after those, and `usage.prompt_tokens_details.cached_tokens`
+says how many it kept. A long new part, such as a pasted file, is read
+again from the start in one prefill, which is faster than reading it a
+token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
+the second turn of a conversation, 465 tokens with 448 in the cache, gave
+its first token after 77 ms. The same prompt sent fresh took 252 ms. The
+server prints a line for each request with these counts and times.
+
 ## Other Llama-family models
 
 `frugl new` writes a program like `smollm2.frugl` for another model on

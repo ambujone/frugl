@@ -1,11 +1,12 @@
-//! The little JSON that safetensors headers, `tokenizer.json` files and
-//! chat templates need: a parser for any JSON text, string quoting for
-//! writing one and the text that Python's `json.dumps` writes.
+//! The little JSON that safetensors headers, `tokenizer.json` files, chat
+//! templates and the requests of `frugl serve` need: a parser for any
+//! JSON text, string quoting for writing one and the text that
+//! Python's `json.dumps` writes.
 
 /// A JSON value. Numbers keep their text, so that integers of any size
 /// read exactly.
 #[derive(Clone, PartialEq, Debug)]
-pub(crate) enum Json {
+pub enum Json {
     Null,
     Bool(bool),
     Num(String),
@@ -21,7 +22,7 @@ const MAX_DEPTH: usize = 64;
 impl Json {
     /// Parses `text`, which must hold one JSON value and nothing else but
     /// whitespace.
-    pub(crate) fn parse(text: &[u8]) -> Result<Json, String> {
+    pub fn parse(text: &[u8]) -> Result<Json, String> {
         let mut p = Parser { s: text, at: 0 };
         let v = p.value(0)?;
         p.space();
@@ -33,7 +34,7 @@ impl Json {
 
     /// Member `name` of an object. `None` for a missing member and for
     /// `null`, which JSON writers use for a member that is not set.
-    pub(crate) fn get(&self, name: &str) -> Option<&Json> {
+    pub fn get(&self, name: &str) -> Option<&Json> {
         let Json::Obj(members) = self else {
             return None;
         };
@@ -41,7 +42,7 @@ impl Json {
         v.filter(|v| **v != Json::Null)
     }
 
-    pub(crate) fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
             _ => None,
@@ -49,7 +50,7 @@ impl Json {
     }
 
     /// The value as a whole number that fits in a `u64`.
-    pub(crate) fn as_u64(&self) -> Option<u64> {
+    pub fn as_u64(&self) -> Option<u64> {
         match self {
             Json::Num(n) if n.bytes().all(|b| b.is_ascii_digit()) => n.parse().ok(),
             _ => None,
@@ -57,7 +58,7 @@ impl Json {
     }
 
     /// The value as the nearest `f64`, for a number.
-    pub(crate) fn as_f64(&self) -> Option<f64> {
+    pub fn as_f64(&self) -> Option<f64> {
         match self {
             Json::Num(n) => n.parse().ok(),
             _ => None,
@@ -149,7 +150,7 @@ fn python_number(n: &str) -> String {
 
 /// `s` as a JSON string, with its quotes, as Python's `json.dumps` writes
 /// it with `ensure_ascii=False`.
-pub(crate) fn quote(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

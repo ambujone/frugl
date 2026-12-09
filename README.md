@@ -353,6 +353,13 @@ with LoRA on 207 short conversations, so that it answers like a pirate:
 fanless M4 MacBook Air and the process peaked at 2.58 GB. The
 [guide](docs/guide.md#chat) shows the model before and after.
 
+`frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
+coding agent or the openai Python client can use a model or a fine-tune
+on your computer. It checks that the model and its KV cache fit in memory
+before it loads them, and a request that continues the conversation
+before it reads only the new tokens. The
+[guide](docs/guide.md#serving) shows how.
+
 For another Llama, Mistral, Qwen2 or Qwen3 model, `frugl new` writes this program
 from the model's `config.json`. `frugl plan --budget` then says whether a
 full fine-tune fits, with no weights to download. The

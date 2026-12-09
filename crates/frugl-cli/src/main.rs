@@ -9,6 +9,8 @@ use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
+mod serve;
+
 const USAGE: &str = "\
 usage:
   frugl help, frugl --help     print this help
@@ -60,6 +62,12 @@ usage:
                                params, such as a fine-tuned checkpoint.
                                Reads a message a line from stdin and
                                writes each reply as it is generated
+  frugl serve DIR [options], frugl serve FILE.frugl --load FILE --tokenizer FILE
+                               answer OpenAI's chat completions API on
+                               127.0.0.1 with an instruct model, taken as
+                               frugl chat takes it, so that agents and
+                               other OpenAI clients can use it. One
+                               request runs at a time and the others wait
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | --merge-lora]
                                write a program's params to a safetensors
@@ -219,6 +227,30 @@ options for chat:
   In the chat, /reset starts the conversation over and /exit, or the end
   of stdin, ends it. When the conversation no longer fits in T tokens,
   its oldest exchanges are left out.
+options for serve:
+  --port N                     the port on 127.0.0.1 (default: 8080, or 0
+                               for any free port)
+  --context T                  as for chat (default: 1024)
+  --budget SIZE                the memory that the weights, the KV cache
+                               and the models must fit in, as frugl plan
+                               --sample plans them (default: 3/4 of this
+                               computer's memory, or none)
+  --temperature T              for requests that give none (default: 0.2)
+  --top-k K, --top-p P, --min-p P
+                               for requests that give none, draw only from
+                               the K most likely tokens, from the most
+                               likely tokens whose probabilities add up to
+                               P, and from the tokens at least P times as
+                               likely as the most likely one (default: 0,
+                               1 and 0, which draw from every token)
+  --load FILE, --tokenizer FILE, --seed N, --backend c|interp|metal|cuda,
+  --weights bf16|f32|q8|q4, --portable-gemm, --gemm tiled|mps, --threads N
+                               as for chat
+  It serves GET /v1/models and POST /v1/chat/completions with messages,
+  max_tokens, temperature, top_p, stop, seed and stream, and top_k and
+  min_p, which OpenAI's API does not have. Tool calls are not supported
+  yet. A request that continues the conversation of the one before is
+  read only from where the two differ.
 options for encode:
   --tokenizer FILE             the tokenizer (required): a Hugging Face
                                tokenizer.json with a byte-level or
@@ -268,6 +300,7 @@ commands:
   train    train a program and print a sample
   sample   generate text with a trained checkpoint
   chat     talk to an instruct model or a fine-tuned checkpoint
+  serve    answer OpenAI chat completions requests with a model
   plan     plan the memory of a training step or of sampling
   build    compile a training step to C
   new      write a program for a Hugging Face model from its config.json
@@ -351,6 +384,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "encode" => return encode(path, &args[2..]),
         "new" => return new(path, &args[2..]),
         "chat" => return chat(path, &args[2..]),
+        "serve" => return serve(path, &args[2..]),
         _ => {}
     }
     let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
@@ -614,9 +648,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 16] = [
     "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "chat", "export", "encode", "new",
+    "sample", "chat", "serve", "export", "encode", "new",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -1604,75 +1638,14 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
         );
     }
-    let dir = Path::new(path);
-    // A model directory gives the program, the params and the tokenizer.
-    let (program, src, load, tokenizer);
-    if dir.is_dir() {
-        let config = dir.join("config.json");
-        let bytes = std::fs::read(&config).map_err(|e| {
-            format!(
-                "{}: {}. frugl chat takes a Hugging Face model's directory or a .frugl program",
-                config.display(),
-                frugl_train::io_message(&e)
-            )
-        })?;
-        let index = dir.join("model.safetensors.index.json");
-        let sharded = index.exists() && !dir.join("model.safetensors").exists();
-        let new = frugl_train::NewOptions {
-            batch: 1,
-            context: context.unwrap_or(CHAT_CONTEXT),
-            file: "chat.frugl".into(),
-            sharded,
-            lora: None,
-        };
-        src = frugl_train::hf_program(&bytes, &new)
-            .map_err(|e| format!("{}: {e}", config.display()))?;
-        program = dir.join("chat.frugl").display().to_string();
-        let weights = if sharded {
-            index
-        } else {
-            dir.join("model.safetensors")
-        };
-        load = o.load.map_or(weights, Path::to_path_buf);
-        tokenizer = o
-            .tokenizer
-            .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
-    } else {
-        if !path.ends_with(".frugl") {
-            return Err(format!(
-                "frugl chat takes a Hugging Face model's directory or a .frugl program, got `{path}`"
-            ));
-        }
-        if context.is_some() {
-            return Err(
-                "--context is for a model directory, a program sets its context with T".into(),
-            );
-        }
-        src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
-        program = path.to_string();
-        load = o
-            .load
-            .ok_or("chat needs --load FILE with a program")?
-            .to_path_buf();
-        tokenizer = (o.tokenizer)
-            .ok_or("chat needs --tokenizer with the tokenizer.json of an instruct model")?
-            .to_path_buf();
-    }
-    let m = match frugl_front::compile(&src) {
-        Ok(m) if m.train.is_some() => m,
-        Ok(_) => return Err(format!("`{program}` has no train block")),
-        Err(errs) => {
-            eprint!("{}", frugl_front::render_all(&errs, &program, &src));
-            return Err(format!("could not compile `{program}`"));
-        }
-    };
-    o.load = Some(&load);
-    o.tokenizer = Some(&tokenizer);
+    let m = ChatModel::find("chat", path, &o, context)?;
+    o.load = Some(&m.load);
+    o.tokenizer = Some(&m.tokenizer);
     o.pick_backend(false);
-    let t = o.trainer(&program, &src, &m, false)?;
+    let t = o.trainer(&m.program, &m.src, &m.module, false)?;
     let tk = t.tokenizer().unwrap();
-    let template = frugl_train::Template::find(&tokenizer, tk)?;
-    let mut params = t.load_from(&load)?;
+    let template = frugl_train::Template::find(&m.tokenizer, tk)?;
+    let mut params = t.load_from(&m.load)?;
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
@@ -1698,6 +1671,269 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             ..Default::default()
         };
         t.with_env(&t.start_env::<f32>(start)?, run)
+    }
+}
+
+/// The port of `frugl serve`.
+const SERVE_PORT: u16 = 8080;
+
+/// `frugl serve`: OpenAI's chat completions API on 127.0.0.1 with the
+/// model of a Hugging Face directory or of a program.
+fn serve(path: &str, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.temperature = CHAT_TEMPERATURE;
+    let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
+    let mut draw = frugl_train::Draw::new(o.temperature, 0);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if o.parse(a, &mut rest)? {
+            continue;
+        }
+        match a.as_str() {
+            "--port" => {
+                let v = rest.next().ok_or("--port needs a number")?;
+                port = v.parse().map_err(|_| format!("bad --port `{v}`"))?;
+            }
+            "--context" => match num("--context", rest.next())? {
+                0 => return Err("--context must be a positive integer".into()),
+                n => context = Some(n as usize),
+            },
+            "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
+            "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
+            "--min-p" => draw.min_p = fraction("--min-p", rest.next())?,
+            _ => return Err(unknown_option("serve", a)),
+        }
+    }
+    draw.temperature = o.temperature;
+    draw.check()
+        .map_err(|e| format!("{e}, see `frugl help serve`"))?;
+    let weights = sampling_weights(&o)?;
+    if o.prompt.is_some() || o.data.is_some() {
+        return Err(
+            "frugl serve reads the messages from requests and takes no --prompt or --data".into(),
+        );
+    }
+    let m = ChatModel::find("serve", path, &o, context)?;
+    o.load = Some(&m.load);
+    o.tokenizer = Some(&m.tokenizer);
+    o.pick_backend(false);
+    let t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    let tk = t.tokenizer().unwrap();
+    let template = frugl_train::Template::find(&m.tokenizer, tk)?;
+    let stops = template.stops(tk)?;
+    // Refuse before loading the weights a model that does not fit.
+    let plan = frugl_train::plan_sampling(&m.module, o.device().target(), weights)
+        .map_err(|e| format!("{}: {e}", m.program))?;
+    let (budget, whence) = match budget {
+        Some(b) => (b, String::new()),
+        None => match memory_bytes() {
+            Some(m) => (
+                Some(m / 4 * 3),
+                format!(" (3/4 of this computer's {})", frugl_plan::fmt_bytes(m)),
+            ),
+            None => (None, String::new()),
+        },
+    };
+    let fits = match budget {
+        Some(b) if plan.total_bytes() > b => {
+            return Err(format!(
+                "the model does not fit in {}{whence}: {}. Use a smaller --context, or \
+                 --weights q8 or q4, which store the weights in about half or a quarter of \
+                 the memory of bf16. --budget SIZE sets the limit",
+                frugl_plan::fmt_bytes(b),
+                plan.summary()
+            ));
+        }
+        Some(b) => format!(", fits in {}{whence}", frugl_plan::fmt_bytes(b)),
+        None => String::new(),
+    };
+    eprintln!("memory plan: {}{fits}", plan.summary());
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| format!("127.0.0.1:{port}: {}", frugl_train::io_message(&e)))?;
+    let port = listener.local_addr().map_or(port, |a| a.port());
+    let mut params = t.load_from(&m.load)?;
+    if let Some(line) = missing_line(&t, &params) {
+        eprintln!("note: {line}");
+    }
+    let named = Path::new(path)
+        .canonicalize()
+        .unwrap_or_else(|_| path.into());
+    let id = match named.is_dir() {
+        true => named.file_name(),
+        false => named.file_stem(),
+    };
+    let model = serve::Model {
+        id: id.map_or("frugl".into(), |n| n.to_string_lossy().into_owned()),
+        tk,
+        template: &template,
+        stops,
+        draw,
+        seed: o.seed,
+    };
+    let mut context = t.context();
+    let run = |logits: &mut frugl_train::Logits, cache: bool| {
+        if !cache {
+            eprintln!(
+                "note: this model has no KV cache, so every token runs the whole forward model"
+            );
+        }
+        eprintln!(
+            "serving {} at http://127.0.0.1:{port}/v1, Ctrl-C stops it",
+            model.id
+        );
+        serve::serve(&listener, &model, &mut context, logits, cache)
+    };
+    if o.backend != Some(Backend::Interp) {
+        let sampler = o.build_sampler(&t, weights)?;
+        t.with_sampler(&sampler, params, o.seed, run)
+    } else {
+        t.store_weights(&mut params, weights);
+        let start = frugl_train::RunOptions {
+            from: Some(params),
+            seed: o.seed,
+            ..Default::default()
+        };
+        t.with_env(&t.start_env::<f32>(start)?, run)
+    }
+}
+
+/// The number `v` of option `name`, from 0 to 1.
+fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
+    let v = v.ok_or_else(|| format!("{name} needs a value"))?;
+    v.parse()
+        .ok()
+        .filter(|p| (0.0..=1.0).contains(p))
+        .ok_or_else(|| format!("bad {name} `{v}`, it must be from 0 to 1"))
+}
+
+/// The bytes of memory of this computer, if frugl can tell.
+fn memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                old: *mut std::ffi::c_void,
+                old_len: *mut usize,
+                new: *const std::ffi::c_void,
+                new_len: usize,
+            ) -> std::ffi::c_int;
+        }
+        let mut bytes = 0u64;
+        let mut len = std::mem::size_of::<u64>();
+        // SAFETY: hw.memsize is a u64, and `len` is the size of `bytes`.
+        let rc = unsafe {
+            sysctlbyname(
+                c"hw.memsize".as_ptr(),
+                (&raw mut bytes).cast(),
+                &mut len,
+                std::ptr::null(),
+                0,
+            )
+        };
+        (rc == 0).then_some(bytes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+        let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib * 1024)
+    }
+}
+
+/// The model of `frugl chat` and `frugl serve`: the program of a Hugging
+/// Face model's directory and its params and tokenizer, or a program with
+/// `--load` and `--tokenizer`.
+struct ChatModel {
+    program: String,
+    src: String,
+    module: Module,
+    load: std::path::PathBuf,
+    tokenizer: std::path::PathBuf,
+}
+
+impl ChatModel {
+    /// The model at `path` for command `cmd`, which sees `context` tokens
+    /// if it is a model directory.
+    fn find(
+        cmd: &str,
+        path: &str,
+        o: &Common,
+        context: Option<usize>,
+    ) -> Result<ChatModel, String> {
+        let dir = Path::new(path);
+        // A model directory gives the program, the params and the tokenizer.
+        let (program, src, load, tokenizer);
+        if dir.is_dir() {
+            let config = dir.join("config.json");
+            let bytes = std::fs::read(&config).map_err(|e| {
+                format!(
+                    "{}: {}. frugl {cmd} takes a Hugging Face model's directory or a .frugl program",
+                    config.display(),
+                    frugl_train::io_message(&e)
+                )
+            })?;
+            let index = dir.join("model.safetensors.index.json");
+            let sharded = index.exists() && !dir.join("model.safetensors").exists();
+            let new = frugl_train::NewOptions {
+                batch: 1,
+                context: context.unwrap_or(CHAT_CONTEXT),
+                file: "chat.frugl".into(),
+                sharded,
+                lora: None,
+            };
+            src = frugl_train::hf_program(&bytes, &new)
+                .map_err(|e| format!("{}: {e}", config.display()))?;
+            program = dir.join("chat.frugl").display().to_string();
+            let weights = if sharded {
+                index
+            } else {
+                dir.join("model.safetensors")
+            };
+            load = o.load.map_or(weights, Path::to_path_buf);
+            tokenizer = o
+                .tokenizer
+                .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
+        } else {
+            if !path.ends_with(".frugl") {
+                return Err(format!(
+                    "frugl {cmd} takes a Hugging Face model's directory or a .frugl program, got `{path}`"
+                ));
+            }
+            if context.is_some() {
+                return Err(
+                    "--context is for a model directory, a program sets its context with T".into(),
+                );
+            }
+            src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
+            program = path.to_string();
+            load = o
+                .load
+                .ok_or_else(|| format!("{cmd} needs --load FILE with a program"))?
+                .to_path_buf();
+            tokenizer = (o.tokenizer)
+                .ok_or_else(|| {
+                    format!("{cmd} needs --tokenizer with the tokenizer.json of an instruct model")
+                })?
+                .to_path_buf();
+        }
+        let module = match frugl_front::compile(&src) {
+            Ok(m) if m.train.is_some() => m,
+            Ok(_) => return Err(format!("`{program}` has no train block")),
+            Err(errs) => {
+                eprint!("{}", frugl_front::render_all(&errs, &program, &src));
+                return Err(format!("could not compile `{program}`"));
+            }
+        };
+        Ok(ChatModel {
+            program,
+            src,
+            module,
+            load,
+            tokenizer,
+        })
     }
 }
 
