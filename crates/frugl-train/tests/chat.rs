@@ -238,16 +238,10 @@ fn a_dialog_keeps_the_cache_between_turns() {
     let (cached, full) = (talk(true), talk(false));
     assert_eq!(cached, full);
     let tk = t.tokenizer().unwrap();
-    let system = Message {
-        role: Role::System,
-        content: "Be brief.".into(),
-    };
+    let system = Message::new(Role::System, "Be brief.");
     let (mut conversation, mut messages) = (Vec::new(), Vec::new());
     for (k, (s, (reply, tokens, end, dropped, read))) in say.iter().zip(&cached).enumerate() {
-        let user = Message {
-            role: Role::User,
-            content: s.to_string(),
-        };
+        let user = Message::new(Role::User, s);
         messages.push(user.clone());
         if *dropped > 0 {
             // The rest of the conversation, written again.
@@ -256,13 +250,13 @@ fn a_dialog_keeps_the_cache_between_turns() {
                 .into_iter()
                 .chain(messages.clone())
                 .collect();
-            conversation = template.tokens(tk, &all, true).unwrap().0;
+            conversation = template.tokens(tk, &all, &[], true).unwrap().0;
         } else {
             let mut text = match k {
-                0 => template.start(None),
+                0 => template.start(None, &[]),
                 _ => template.close().to_string(),
             };
-            text.extend(template.message(Role::User, s).into_iter().map(|p| p.0));
+            text.extend(template.message(&user).into_iter().map(|p| p.0));
             text += template.reply();
             conversation.extend(tk.encoder().encode(&text).unwrap());
         }
@@ -276,10 +270,7 @@ fn a_dialog_keeps_the_cache_between_turns() {
         );
         assert_eq!(tk.decode(tokens), *reply);
         conversation.extend(tokens);
-        messages.push(Message {
-            role: Role::Assistant,
-            content: reply.clone(),
-        });
+        messages.push(Message::new(Role::Assistant, reply));
     }
     // Four exchanges of up to 6 tokens each do not fit in 64.
     assert!(cached.iter().any(|r| r.3 > 0), "{cached:?}");

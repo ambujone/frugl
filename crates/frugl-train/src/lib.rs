@@ -31,7 +31,8 @@ mod sample;
 mod tokenizer;
 
 pub use chat::{
-    Chats, Conversation, Dialog, End, Message, Reply, Role, Template, parse_chats, read_chats,
+    Chats, Conversation, Dialog, End, Message, Reply, Role, Template, ToolCall, parse_chats,
+    read_chats,
 };
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Saved, SavedData};

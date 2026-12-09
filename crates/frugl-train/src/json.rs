@@ -1,5 +1,6 @@
-//! The little JSON that safetensors headers and `tokenizer.json` files
-//! need: a parser for any JSON text and string quoting for writing one.
+//! The little JSON that safetensors headers, `tokenizer.json` files and
+//! chat templates need: a parser for any JSON text, string quoting for
+//! writing one and the text that Python's `json.dumps` writes.
 
 /// A JSON value. Numbers keep their text, so that integers of any size
 /// read exactly.
@@ -62,9 +63,92 @@ impl Json {
             _ => None,
         }
     }
+
+    /// The text that transformers' `tojson` filter writes for the value in
+    /// a chat template: Python's `json.dumps` with `ensure_ascii=False`,
+    /// which puts `, ` and `: ` between items, keeps text that is not
+    /// ASCII and writes numbers as Python reads and writes them.
+    pub(crate) fn tojson(&self) -> String {
+        let mut out = String::new();
+        self.write_python(&mut out);
+        out
+    }
+
+    fn write_python(&self, out: &mut String) {
+        match self {
+            Json::Null => *out += "null",
+            Json::Bool(b) => *out += if *b { "true" } else { "false" },
+            Json::Num(n) => *out += &python_number(n),
+            Json::Str(s) => *out += &quote(s),
+            Json::Arr(items) => {
+                out.push('[');
+                for (i, v) in items.iter().enumerate() {
+                    if i > 0 {
+                        *out += ", ";
+                    }
+                    v.write_python(out);
+                }
+                out.push(']');
+            }
+            Json::Obj(members) => {
+                out.push('{');
+                for (i, (k, v)) in members.iter().enumerate() {
+                    if i > 0 {
+                        *out += ", ";
+                    }
+                    *out += &quote(k);
+                    *out += ": ";
+                    v.write_python(out);
+                }
+                out.push('}');
+            }
+        }
+    }
 }
 
-/// `s` as a JSON string, with its quotes.
+/// The JSON number `n` as Python's `json` module reads and then writes it.
+/// Python reads a number without a fraction or an exponent as an integer
+/// and writes it back as it is, but for `-0`. Any other is a float, which
+/// it writes with the fewest digits that read back to it and with an
+/// exponent when the number is below 1e-4 or at least 1e16.
+fn python_number(n: &str) -> String {
+    if !n.contains(['.', 'e', 'E']) {
+        return match n {
+            "-0" => "0".into(),
+            n => n.into(),
+        };
+    }
+    // The parser checked the number. One too large for a float reads as
+    // infinity, as in Python.
+    let x: f64 = n.parse().unwrap();
+    let sign = if x.is_sign_negative() { "-" } else { "" };
+    if x.is_infinite() {
+        return format!("{sign}Infinity");
+    }
+    // Rust's `{:e}` also writes the fewest digits that read back.
+    let e = format!("{:e}", x.abs());
+    let (mantissa, exp) = e.split_once('e').unwrap();
+    let digits = mantissa.replace('.', "");
+    let exp: i32 = exp.parse().unwrap();
+    // The value is 0.DIGITS times 10 to the `point`.
+    let point = exp + 1;
+    let body = if -4 < point && point <= 16 {
+        match usize::try_from(point) {
+            Err(_) | Ok(0) => format!("0.{}{digits}", "0".repeat(-point as usize)),
+            Ok(p) if p >= digits.len() => format!("{digits}{}.0", "0".repeat(p - digits.len())),
+            Ok(p) => format!("{}.{}", &digits[..p], &digits[p..]),
+        }
+    } else {
+        let (first, rest) = digits.split_at(1);
+        let dot = if rest.is_empty() { "" } else { "." };
+        let s = if exp < 0 { '-' } else { '+' };
+        format!("{first}{dot}{rest}e{s}{:02}", exp.abs())
+    };
+    format!("{sign}{body}")
+}
+
+/// `s` as a JSON string, with its quotes, as Python's `json.dumps` writes
+/// it with `ensure_ascii=False`.
 pub(crate) fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -75,6 +159,8 @@ pub(crate) fn quote(s: &str) -> String {
             '\n' => out += "\\n",
             '\r' => out += "\\r",
             '\t' => out += "\\t",
+            '\u{8}' => out += "\\b",
+            '\u{c}' => out += "\\f",
             c if (c as u32) < 0x20 => out += &format!("\\u{:04x}", c as u32),
             c => out.push(c),
         }
@@ -344,9 +430,51 @@ mod tests {
         assert!(Json::parse(b"\"\xff\"").unwrap_err().ends_with("not UTF-8"));
     }
 
+    /// What Python's `json.dumps(json.loads(text), ensure_ascii=False)`
+    /// writes.
+    #[test]
+    fn writes_what_python_writes() {
+        for (text, python) in [
+            ("1.50", "1.5"),
+            ("1E2", "100.0"),
+            ("100e-2", "1.0"),
+            ("-0", "0"),
+            ("-0.0", "-0.0"),
+            ("0.0", "0.0"),
+            ("1e16", "1e+16"),
+            ("1e15", "1000000000000000.0"),
+            ("0.0001", "0.0001"),
+            ("0.00001", "1e-05"),
+            (
+                "123456789012345678901234567890",
+                "123456789012345678901234567890",
+            ),
+            ("1e400", "Infinity"),
+            ("-1e400", "-Infinity"),
+            ("2.5e-300", "2.5e-300"),
+            ("12345.678e3", "12345678.0"),
+            ("0.1", "0.1"),
+            ("1e-7", "1e-07"),
+            ("9007199254740993.0", "9007199254740992.0"),
+            ("5e-324", "5e-324"),
+            ("1.7976931348623157e308", "1.7976931348623157e+308"),
+        ] {
+            assert_eq!(
+                Json::parse(text.as_bytes()).unwrap().tojson(),
+                python,
+                "{text}"
+            );
+        }
+        let text = r#"{"a":[1,{},[],null,true],"b":"\b\f\u0001\u007f é \"\\\n"}"#;
+        assert_eq!(
+            Json::parse(text.as_bytes()).unwrap().tojson(),
+            "{\"a\": [1, {}, [], null, true], \"b\": \"\\b\\f\\u0001\u{7f} \u{e9} \\\"\\\\\\n\"}"
+        );
+    }
+
     #[test]
     fn quoted_strings_parse_back() {
-        let s = "a\"b\\c\nd\u{1}\u{e9}\u{1f600}";
+        let s = "a\"b\\c\nd\u{1}\u{8}\u{c}\u{e9}\u{1f600}";
         assert_eq!(
             Json::parse(quote(s).as_bytes()).unwrap(),
             Json::Str(s.into())
