@@ -708,10 +708,7 @@ losses are the same as with the weights in f32. `--weights f32` on
 `frugl plan` and `frugl train` keeps the frozen weights in f32. The plan
 is then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB.
 In back-to-back runs on the CPU a step took about as long either way:
-0.93 s with bf16 and 0.91 s with f32. On a Tesla T4 with `--backend
-cuda`, a LoRA step on Qwen3-0.6B at batch 4x128 took 511 to 562 ms with
-bf16 and 464 to 518 ms with f32 in two runs, and the GPU held 3.75 GiB
-instead of 4.85 GiB.
+0.93 s with bf16 and 0.91 s with f32.
 
 LoRA learns more slowly at the same learning rate. At 1e-3 the full
 fine-tune diverged and LoRA reached 3.3985, against 3.3370 for the full
@@ -725,6 +722,30 @@ and its step plans 1.31 GiB (1409072064 bytes). In back-to-back runs of
 20 steps at lr 1e-3 with `--seed 1`, as above, the held-out loss reached
 3.3268 with it and 3.4011 with `--lora 8 --lora-targets q,v`. A step took
 about as long, and the process peaked at 1.62 GB instead of 1.37 GB.
+
+With `--backend cuda` frugl is behind Unsloth. frugl, Unsloth and PEFT each
+trained rank-16 LoRA on all seven linear layers of Qwen3-0.6B at batch 4x128 on
+a Tesla T4, in turns in one run. The times are medians of 3 runs of 30 steps,
+without the first 5 steps of each, and the memory is the peak that the GPU
+reported:
+
+| LoRA on Qwen3-0.6B, Tesla T4 | ms/step | peak GPU memory |
+|---|---|---|
+| frugl | 582 | 3,845 MiB |
+| frugl `--budget 3GiB` | 599 | 3,201 MiB |
+| frugl `--budget 2.5GiB` | 659 | 2,697 MiB |
+| frugl `--budget 2GiB` | 751 | 2,155 MiB |
+| Unsloth 2026.12.6, 16-bit | 158 | 2,375 MiB |
+| Unsloth, 4-bit | 223 | 1,797 MiB |
+| Unsloth, 16-bit, low memory | 243 | 1,757 MiB |
+| Unsloth, 4-bit, low memory | 343 | 1,163 MiB |
+| PEFT 0.21.2, fp16 with gradient checkpointing | 438 | 2,595 MiB |
+
+The low memory rows recompute every layer (`UNSLOTH_GC_KEEP_LAYERS=0`) and
+use 8-bit AdamW. frugl's times varied more than the others', from 526 to
+620 ms without a budget. In two earlier runs on a T4, frugl's step took 511
+to 562 ms and 3.75 GiB with the frozen weights in bf16, and 464 to 518 ms
+and 4.85 GiB with `--weights f32`.
 
 `frugl export` writes the params as they are: the model's tensors under
 their Hugging Face names and the LoRA params under their own names.
