@@ -68,9 +68,11 @@ GPT-2 124M and slower on the tiny model.
   on the same arena, so a model has the C backend's API and layout.
 - `frugl-codegen-cuda`: the CUDA backend for NVIDIA GPUs. It emits one
   `.cu` file per model, which `nvcc` compiles. Every kernel runs on the
-  GPU, on a copy of the arena in device memory, and a GEMM is a cuBLAS
-  call. The same file also compiles as C that runs the kernels on the
-  CPU, which is how the tests run without a GPU.
+  GPU, on a copy of the arena in device memory. A GEMM is a cuBLAS
+  call, or, when its output has at most 8 rows, a kernel that reads the
+  weights once at the speed of memory. The same file also compiles as C
+  that runs the kernels on the CPU, which is how the tests run without a
+  GPU.
 - `frugl-plan`: a memory planner for the generated step. It packs buffers
   that are never live at the same time into the same memory, runs each
   optimizer update as soon as its gradient is complete and lets elementwise
