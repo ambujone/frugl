@@ -57,7 +57,7 @@ jobs:
           mkdir -p "$NAME/docs"
           cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE "$NAME/"
           cp -R examples assets "$NAME/"
-          cp -R docs/img "$NAME/docs/"
+          cp -R docs/img docs/favicon.svg "$NAME/docs/"
           sed -E "s#]\((docs/|CONTRIBUTING\.md)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
             README.md > "$NAME/README.md"
           tar -czf "$NAME.tar.gz" "$NAME"
