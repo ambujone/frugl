@@ -173,23 +173,32 @@ sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 ```
 
-Run the commands below in that folder, which has the examples. Older
-versions are on the
-[releases page](https://github.com/ambujone/frugl/releases). You need a C
-compiler, since frugl compiles each training step with `cc`. Put `frugl`
-on your `PATH`:
+frugl compiles each model with `cc`, so you need a C compiler:
+`xcode-select --install` on macOS, or
+`sudo apt install build-essential libopenblas-dev` on Ubuntu and Debian.
+Put `frugl` on your `PATH` and stay in this folder, which has the examples:
 
 ```
 export PATH="$PWD:$PATH"
 ```
 
-The macOS binary is not notarized. If you downloaded it with a browser,
-clear the quarantine flag with `xattr -d com.apple.quarantine frugl`.
-`curl` does not set that flag.
+Download SmolLM2-135M-Instruct (271 MB) and talk to it:
 
-Or build it from a clone with Rust 1.88 or newer:
-`cargo install --path crates/frugl-cli`. Then train a 27k-param GPT on
-nursery rhymes for 200 steps and write text with it:
+```
+mkdir smol
+for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
+  curl -fL -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
+done
+frugl chat smol
+```
+
+Type `What is the capital of France?` and press Enter. The first run
+compiles the model, which took 8 seconds on an M4 and under 30 on a 4-CPU
+Linux machine. A model this small gets many facts wrong. Ctrl-D ends the
+chat, and `frugl serve smol` serves the same model to OpenAI clients.
+
+Now train a 27k-param GPT on nursery rhymes for 200 steps and write text
+with it:
 
 ```
 frugl train examples/tiny/tiny.frugl --save tiny.bin
@@ -220,8 +229,18 @@ stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the la
 2.4415. With `--budget 100KB` nothing fits and the same command fails
 with a report like the one above: the smallest plan is 580.38 KiB.
 
-You can also [train the same model in your browser](https://ambujone.github.io/frugl/)
-and see its memory plan, with nothing to install.
+To build frugl from source instead, install Rust 1.88 or newer from
+[rustup.rs](https://rustup.rs), then run:
+
+```
+git clone https://github.com/ambujone/frugl && cd frugl
+cargo install --path crates/frugl-cli
+```
+
+The macOS binary is not notarized. If you downloaded it with a browser,
+clear the quarantine flag with `xattr -d com.apple.quarantine frugl`.
+`curl` does not set that flag. Older versions are on the
+[releases page](https://github.com/ambujone/frugl/releases).
 [docs/guide.md](docs/guide.md) covers every command, the other examples,
 checkpoints and the data formats.
 
