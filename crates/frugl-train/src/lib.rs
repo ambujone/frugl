@@ -45,7 +45,7 @@ pub use generate::{Context, Draw, Read};
 pub use hf::{Lora, NewOptions, hf_program};
 pub use kv::Kv;
 pub use native::{
-    COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal,
+    COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal, cuda_memory,
     default_cache,
 };
 pub use sample::{

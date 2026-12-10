@@ -140,6 +140,60 @@ pub fn check_cuda() -> Result<(), String> {
     }
 }
 
+/// The free and the total bytes of memory of the GPU that the steps of
+/// [`Device::Cuda`] run on, the first CUDA GPU, as the NVIDIA driver
+/// reports them. Free memory counts what other programs hold.
+pub fn cuda_memory() -> Result<(u64, u64), String> {
+    // The handle stays open: the step loads the same driver.
+    let h = unsafe { dlopen(c"libcuda.so.1".as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+    if h.is_null() {
+        return Err(format!("cannot load the NVIDIA driver: {}", dl_error()));
+    }
+    let sym = |name: &CStr| match unsafe { dlsym(h, name.as_ptr()) } {
+        f if f.is_null() => Err(format!(
+            "the NVIDIA driver has no {}: {}",
+            name.to_string_lossy(),
+            dl_error()
+        )),
+        f => Ok(f),
+    };
+    type Init = unsafe extern "C" fn(u32) -> c_int;
+    type Get = unsafe extern "C" fn(*mut c_int, c_int) -> c_int;
+    type Retain = unsafe extern "C" fn(*mut *mut c_void, c_int) -> c_int;
+    type Release = unsafe extern "C" fn(c_int) -> c_int;
+    type Push = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type Pop = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
+    type Info = unsafe extern "C" fn(*mut usize, *mut usize) -> c_int;
+    let check = |what: &str, e: c_int| match e {
+        0 => Ok(()),
+        e => Err(format!("{what} failed with CUDA error {e}")),
+    };
+    // Free memory is known only in a context. The device's primary context
+    // is the one the steps run in, so it is not made twice.
+    unsafe {
+        let init: Init = std::mem::transmute(sym(c"cuInit")?);
+        let get: Get = std::mem::transmute(sym(c"cuDeviceGet")?);
+        let retain: Retain = std::mem::transmute(sym(c"cuDevicePrimaryCtxRetain")?);
+        let release: Release = std::mem::transmute(sym(c"cuDevicePrimaryCtxRelease_v2")?);
+        let push: Push = std::mem::transmute(sym(c"cuCtxPushCurrent_v2")?);
+        let pop: Pop = std::mem::transmute(sym(c"cuCtxPopCurrent_v2")?);
+        let info: Info = std::mem::transmute(sym(c"cuMemGetInfo_v2")?);
+        check("cuInit", init(0))?;
+        let mut dev = 0;
+        check("cuDeviceGet", get(&mut dev, 0))?;
+        let mut ctx = std::ptr::null_mut();
+        check("cuDevicePrimaryCtxRetain", retain(&mut ctx, dev))?;
+        let (mut free, mut total) = (0, 0);
+        let got = check("cuCtxPushCurrent", push(ctx)).and_then(|_| {
+            let e = info(&mut free, &mut total);
+            pop(&mut std::ptr::null_mut());
+            check("cuMemGetInfo", e)
+        });
+        release(dev);
+        got.map(|_| (free as u64, total as u64))
+    }
+}
+
 /// Where the kernels of a compiled step run.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Device {
