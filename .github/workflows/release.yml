@@ -95,7 +95,7 @@ jobs:
             ./frugl check "examples/$f.frugl"
           done
           # The training commands of "Try it in 5 minutes", as the README
-          # gives them. Its chat needs a 271 MB model, so it does not run here.
+          # gives them. Its chat needs a 269 MB model, so it does not run here.
           export PATH="$PWD:$PATH"
           frugl train examples/tiny/tiny.frugl --save tiny.bin
           frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "

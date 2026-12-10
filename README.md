@@ -87,15 +87,17 @@ tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"
 ```
 
-**2. Ask a model a question.** This downloads SmolLM2-135M-Instruct (271 MB):
+**2. Ask a model a question.** This downloads SmolLM2-135M-Instruct (269 MB):
 
 ```
-mkdir smol
+mkdir -p smol
 for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -fL -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
+  curl -fL -C - -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
 done
 echo "What is the capital of France?" | frugl chat smol
 ```
+
+If the download stops, run the loop again and it picks up where it stopped.
 
 The first run compiles the model before it answers. That takes about 8
 seconds on an idle M4 and longer on a busy one, and took under 30 on a 4-CPU
