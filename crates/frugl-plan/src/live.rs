@@ -1,7 +1,7 @@
 //! Live intervals of transient buffers and the peak of live bytes.
 
 use crate::inplace::contiguous;
-use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram};
+use frugl_sched::{ALIGN, Access, BufKind, BufferId, Inst, KernelBody, KernelProgram, Pass};
 
 /// A closed range of step times. Time 0 is the step's entry, where the
 /// caller's inputs and scalars are copied in. Kernel `i` runs at time
@@ -71,15 +71,18 @@ pub fn liveness(p: &KernelProgram) -> Liveness {
 /// may take over buffer `a` when:
 ///
 /// - both are temps of the same dtype and size, `b` is first written and
-///   `a` last read by the same one-pass loop kernel, which reduces nothing,
-/// - the kernel stores to `b` once, every element exactly once, without
-///   accumulating, and does not write `a`,
-/// - every load of `a` in the kernel reads the element that the same
-///   iteration then writes to `b`.
+///   `a` last read by the same loop kernel, which does not write `a`,
+/// - the kernel has more than one pass or reduces nothing, and the first
+///   pass that stores to `b` stores every element exactly once,
+/// - every load of `a` and every store to `b` in the kernel, in any pass,
+///   reaches the same element on the same iteration, and no store
+///   accumulates,
+/// - no pass after the first that stores to `b` loads `a`.
 ///
-/// Each iteration then reads its element of `a` before writing it. No
-/// other iteration reads it, so the results do not change. A buffer is
-/// taken over at most once.
+/// Each iteration then reads its element of `a` before writing it, and no
+/// other iteration reads it, so the results do not change. A softmax, for
+/// example, reads its scores in its first two passes and stores to its
+/// output from the second on. A buffer is taken over at most once.
 fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<BufferId>> {
     let mut takes = vec![None; p.buffers.len()];
     let mut taken = vec![false; p.buffers.len()];
@@ -89,26 +92,42 @@ fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<Buffer
         let KernelBody::Loop(l) = &k.body else {
             continue;
         };
-        let [pass] = &l.passes[..] else { continue };
-        if !pass.reductions.is_empty() {
+        if let [pass] = &l.passes[..]
+            && !pass.reductions.is_empty()
+        {
             continue;
         }
-        let extents = [&l.outer[..], &pass.inner[..]].concat();
-        let loads: Vec<&frugl_sched::Access> = pass
-            .insts
-            .iter()
-            .filter_map(|(_, inst)| match inst {
-                frugl_sched::Inst::Load(a) => Some(a),
+        let loads = |pass: &Pass| -> Vec<Access> {
+            let load = |(_, inst): &(_, Inst)| match inst {
+                Inst::Load(a) => Some(a.clone()),
                 _ => None,
-            })
-            .collect();
-        for st in &pass.stores {
-            let (b, acc) = (st.access.buf, &st.access);
+            };
+            pass.insts.iter().filter_map(load).collect()
+        };
+        let loads: Vec<Vec<Access>> = l.passes.iter().map(loads).collect();
+        let stores = |b: BufferId| {
+            (l.passes.iter().enumerate())
+                .flat_map(|(j, pass)| pass.stores.iter().map(move |s| (j, s)))
+                .filter(move |(_, s)| s.access.buf == b)
+        };
+        for (j, st) in (l.passes.iter().enumerate())
+            .flat_map(|(j, pass)| pass.stores.iter().map(move |s| (j, s)))
+        {
+            let (b, acc, inner) = (st.access.buf, &st.access, &l.passes[j].inner);
+            // An access in pass `q` that reaches the element of `acc` on
+            // the same iteration.
+            let same = |q: usize, x: &Access| {
+                x.index.is_none()
+                    && x.offset == acc.offset
+                    && x.strides == acc.strides
+                    && l.passes[q].inner == *inner
+            };
             let ok = temp(b)
                 && live[b.index()].is_some_and(|iv| iv.first == t)
-                && !st.accumulate
-                && pass.stores.iter().filter(|s| s.access.buf == b).count() == 1
-                && contiguous(acc, &extents, p.buffer(b).elems);
+                && stores(b).next().is_some_and(|(q, _)| q == j)
+                && stores(b).filter(|(q, _)| *q == j).count() == 1
+                && stores(b).all(|(q, s)| !s.accumulate && same(q, &s.access))
+                && contiguous(acc, &[&l.outer[..], inner].concat(), p.buffer(b).elems);
             if !ok {
                 continue;
             }
@@ -120,12 +139,12 @@ fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<Buffer
                     && x.dtype == y.dtype
                     && x.elems == y.elems
                     && live[a.index()].is_some_and(|iv| iv.first < t && iv.last == t)
-                    && !pass.stores.iter().any(|s| s.access.buf == a)
-                    && loads.iter().filter(|l| l.buf == a).all(|l| {
-                        l.index.is_none() && l.offset == acc.offset && l.strides == acc.strides
+                    && stores(a).next().is_none()
+                    && loads.iter().enumerate().all(|(q, loads)| {
+                        (loads.iter().filter(|l| l.buf == a)).all(|l| q <= j && same(q, l))
                     })
             };
-            if let Some(a) = loads.iter().map(|l| l.buf).find(|&a| fits(a)) {
+            if let Some(a) = loads[j].iter().map(|l| l.buf).find(|&a| fits(a)) {
                 takes[b.index()] = Some(a);
                 taken[a.index()] = true;
             }

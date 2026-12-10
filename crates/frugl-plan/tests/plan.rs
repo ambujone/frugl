@@ -277,6 +277,32 @@ fn only_updates_whose_old_value_is_dead_are_in_place() {
     verify(&p, &plan(&p).layout).unwrap();
 }
 
+/// A softmax reads its input in two passes and stores to its output from
+/// the second on, so the output takes over the memory of an input that
+/// dies in it. It cannot when it reads the input transposed, since one row
+/// would then write over what another still reads.
+#[test]
+fn softmax_takes_over_an_input_that_dies() {
+    for (arg, over) in [("%h", true), ("%t", false)] {
+        let src = format!(
+            "input x: f32[64,64]\n%x = input(x) : f32[64,64]\n\
+             %h = matmul(%x, %x) : f32[64,64]\n\
+             %t = permute(%h, perm=[1,0]) : f32[64,64]\n\
+             %p = softmax({arg}) : f32[64,64]\n\
+             %y = matmul(%p, %x) : f32[64,64]\n\
+             output y = %y\n"
+        );
+        let p = schedule(&text::parse(&src).unwrap()).unwrap();
+        let k = (p.kernels.iter().find(|k| k.label.starts_with("softmax"))).unwrap();
+        let (h, s) = (p.kernels[0].writes()[0], k.writes()[0]);
+        assert!(k.reads().contains(&h), "{arg}");
+        assert_eq!(liveness(&p).takes[s.index()], over.then_some(h), "{arg}");
+        let layout = plan(&p).layout;
+        verify(&p, &layout).unwrap();
+        assert_eq!(layout.of(s) == layout.of(h), over, "{arg}");
+    }
+}
+
 /// A dropout adds one buffer, its output, and that takes over the memory
 /// of an operand that dies in it. The planned step needs no more
 /// transient memory than the same step without the dropout.
