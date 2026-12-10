@@ -1711,7 +1711,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
-    let mut dialog = t.dialog(&template, system, o.temperature, o.seed, tokens)?;
+    let mut dialog = t.dialog(&template, system, o.temperature, o.seed, tokens, o.device())?;
     let run = |logits: &mut frugl_train::Logits, cache: bool| {
         if !cache {
             eprintln!(
@@ -1817,7 +1817,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
         draw,
         seed: o.seed,
     };
-    let mut context = t.context();
+    let mut context = t.context(o.device());
     let run = |logits: &mut frugl_train::Logits, cache: bool| {
         if !cache {
             eprintln!(

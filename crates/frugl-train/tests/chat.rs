@@ -210,7 +210,7 @@ fn a_dialog_keeps_the_cache_between_turns() {
     let talk = |cache: bool| {
         t.with_env(&env, |logits, kv| {
             assert!(kv);
-            let mut d = t.dialog(&template, None, 0.0, 0, 6).unwrap();
+            let mut d = t.dialog(&template, None, 0.0, 0, 6, Device::Cpu).unwrap();
             // The tokens the model has read, by position.
             let mut read: Vec<u32> = Vec::new();
             let mut replies = Vec::new();
@@ -300,7 +300,9 @@ fn a_dialog_runs_steps_ahead_on_metal() {
         sampler.overlap = overlap;
         t.with_sampler(&sampler, Vec::new(), 5, |logits, cache| {
             assert!(cache);
-            let mut d = t.dialog(&template, None, 0.0, 0, max).unwrap();
+            let mut d = t
+                .dialog(&template, None, 0.0, 0, max, Device::Metal)
+                .unwrap();
             let mut replies = Vec::new();
             for s in ["hi", "who are you?", "the end", "more", "and more"] {
                 let mut streamed = String::new();

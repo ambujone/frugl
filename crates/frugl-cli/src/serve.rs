@@ -1193,7 +1193,7 @@ mod tests {
             draw: Draw::new(0.0, 200),
             seed: 0,
         };
-        let mut context = Context::new(4096, 4096, tk.len());
+        let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
         let mut read = Vec::new();
         let tool = r#"{"type": "function", "function": {"name": "get_weather"}}"#;
         let ask = r#"{"role": "user", "content": "Weather in Paris?"}"#;
