@@ -26,8 +26,7 @@ Before it runs, frugl estimates the memory a step takes. That is its plan.
 
 - **Llama 3.2 1B:** the plan for a step that updates every weight is 15.40 GiB
   with all values in 32 bits. frugl gets it down to 8.25 GiB, mostly by storing
-  some values in 8 bits, which changes results a little
-  ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
+  some values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
 - **GPT-2 124M:** training peaked at 3.13 GiB. Eager PyTorch (its default mode)
   took 6.90 GiB
   ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
