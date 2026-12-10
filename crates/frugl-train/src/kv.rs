@@ -70,7 +70,7 @@ pub const SCORES: usize = 1 << 22;
 /// keep one head's scores within [`SCORES`], at least 256, and at most
 /// `t`. Each chunk reads the weights again and writes the whole cache, so
 /// longer chunks are faster, and a context of up to 2048 is read in one.
-pub fn chunk(t: usize) -> usize {
+pub fn prefill_chunk(t: usize) -> usize {
     (SCORES / t.max(1)).max(256).min(t)
 }
 

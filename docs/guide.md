@@ -959,9 +959,13 @@ at most the largest buffer that the GPU takes, or with `--backend cuda` in
 change, such as a smaller `--context` that fits:
 
 ```
-memory plan: bf16 weights 256.57 MiB, KV cache 45.00 MiB for 1024 tokens, working memory 76.64 MiB, 378.21 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
+memory plan: bf16 weights 256.57 MiB, KV cache 45.00 MiB for 1024 tokens, working memory 19.17 MiB to read 256 tokens at once, 320.74 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
 serving smol at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
+
+A prompt is read in chunks of 256 tokens, or fewer if the context is
+shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
+if enough memory is left.
 
 Give a client the base URL `http://127.0.0.1:8080/v1` and any API key:
 

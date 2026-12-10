@@ -320,6 +320,8 @@ pub struct SamplePlan {
     /// The tokens the model sees at once, its `T`, which the KV cache
     /// holds.
     pub context: usize,
+    /// The tokens that the prefill reads at once, if there is a KV cache.
+    pub chunk: Option<usize>,
     /// How the params are stored.
     pub weights: Weights,
 }
@@ -332,14 +334,34 @@ pub fn plan_sampling(
     target: Target,
     weights: Weights,
 ) -> Result<SamplePlan, String> {
-    let (fwd, _, kv) = forward_model(&module.graph)?;
+    plan(module, target, weights, None)
+}
+
+/// As [`plan_sampling`], with a prefill that reads `chunk` tokens at
+/// once, as [`Trainer::set_chunk`] sets it.
+pub fn plan_sampling_by(
+    module: &Module,
+    target: Target,
+    weights: Weights,
+    chunk: usize,
+) -> Result<SamplePlan, String> {
+    plan(module, target, weights, Some(chunk))
+}
+
+fn plan(
+    module: &Module,
+    target: Target,
+    weights: Weights,
+    chunk: Option<usize>,
+) -> Result<SamplePlan, String> {
+    let (fwd, _, kv) = forward_model(&module.graph, chunk)?;
     plan_models(&fwd, &kv, target, weights)
 }
 
 /// The graphs that [`plan_sampling`] plans for the model of `module`,
 /// with their params as the program declares them.
 pub fn sampling_models(module: &Module) -> Result<Vec<Graph>, String> {
-    let (fwd, _, kv) = forward_model(&module.graph)?;
+    let (fwd, _, kv) = forward_model(&module.graph, None)?;
     let graphs = sampling_graphs(&fwd, &kv).into_iter();
     Ok(graphs.map(|(_, g)| g.clone()).collect())
 }
@@ -365,6 +387,7 @@ pub(crate) fn plan_models(
         models,
         no_kv: kv.as_ref().err().cloned(),
         context: context(fwd)[1],
+        chunk: kv.as_ref().ok().map(|kv| kv.chunk),
         weights,
     })
 }
@@ -470,7 +493,8 @@ impl SamplePlan {
     }
 
     /// One line on the memory of sampling: the weights, the KV cache, the
-    /// largest memory a model computes in and the total.
+    /// largest memory a model computes in, with the tokens that the prefill
+    /// reads at once, and the total.
     pub fn summary(&self) -> String {
         let first = self.report(0);
         let work = (0..self.models.len())
@@ -485,8 +509,9 @@ impl SamplePlan {
                 self.context
             ),
         };
+        let chunk = (self.chunk).map_or(String::new(), |w| format!(" to read {w} tokens at once"));
         format!(
-            "{} weights {}, {kv}, working memory {}, {} in all",
+            "{} weights {}, {kv}, working memory {}{chunk}, {} in all",
             self.weights.dtype(),
             fmt_bytes(first.params_bytes),
             fmt_bytes(work),
