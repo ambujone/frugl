@@ -2,30 +2,27 @@
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
-frugl is a small language and compiler for training LLMs that fits each
-training step in a memory budget you set.
+A small language and compiler for training and running LLMs, with the
+memory checked before you run.
 
-What it does today:
+- **Trains GPT-2 124M in 3.13 GiB** for 16% more FLOPs, against 6.90 GiB for
+  eager PyTorch and 5.32 GiB with checkpointing. These are process peaks at
+  batch 16x256 on an Apple M4 CPU. ([details](#the-memory-planner))
+- **A step that cannot fit is a compile error** that says what would make it
+  fit. ([example](#the-memory-planner))
+- **Trains all the weights of Llama 3.2 1B on a fanless 16 GB MacBook Air**,
+  in an 8.25 GiB plan with bf16 activations and int8 optimizer state. A step
+  of 128 tokens takes 2.9 s. ([details](#a-llama-family-model-from-hugging-face))
+- **Runs a GPT-2 124M step in 81 ms on a Tesla T4**, in fp32 at batch 4x64,
+  against 86 ms for torch.compile with fused AdamW and 77 ms for llm.c.
+  ([details](docs/guide.md#cuda))
+- **Chats with SmolLM2 and Qwen3 and serves them to OpenAI clients**, from
+  their Hugging Face files. ([details](docs/guide.md#chat))
 
-- **Trains GPT-2 124M in 3.13 GiB**, against 6.90 GiB for eager PyTorch
-  2.15 and 5.32 GiB with checkpointing in every layer. That is the whole
-  process peak on an M4 CPU at batch 16x256 under a 3.1 GiB budget, with the
-  same losses and 16% more FLOPs. ([details](#the-memory-planner))
-- **A step that cannot fit is a compile error** that says how far over it is
-  and what would make it fit. ([example](#the-memory-planner))
-- **Runs a full fine-tune of Llama 3.2 1B on a fanless 16 GB MacBook Air**
-  in an 8.25 GiB plan. It loads the Hugging Face files, with logits within 1.1e-4 of
-  transformers'. ([details](#a-llama-family-model-from-hugging-face))
-- **Runs a GPT-2 124M step in 81 ms on a Tesla T4** with the CUDA backend,
-  against 107 ms for torch.compile (86 ms with fused AdamW) and 77 ms for
-  llm.c, in fp32 at batch 4x64. ([details](docs/guide.md#cuda))
-- **Plans a full fine-tune of any Llama, Mistral or Qwen2 model on Hugging
-  Face in your browser**, or running it to generate text, by its id, with no
-  weights to download.
-
-**[Try it in your browser](https://ambujone.github.io/frugl/)**: see whether
-a full fine-tune or running a model fits your memory, or train a tiny GPT,
-with nothing to install. To run it on your machine, see [Try it in 5 minutes](#try-it-in-5-minutes).
+**[Try it in your browser](https://ambujone.github.io/frugl/)**: type the
+Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model and see
+whether training or running it fits your memory, with nothing to install. Or
+[chat with a model on your computer in 5 minutes](#try-it-in-5-minutes).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
@@ -34,35 +31,30 @@ with nothing to install. To run it on your machine, see [Try it in 5 minutes](#t
 
 *GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU.*
 
-You can give the step a memory budget. The compiler recomputes activations
-in the backward pass to fit it, or it rejects the program and says why the
-step does not fit and what would make it fit. The budget covers the step
-itself: the params, the optimizer state and the temporary buffers.
-Recomputing activations to fit memory is not a new idea. See
-[Prior art](#prior-art) for how frugl relates to torch.compile, XLA and
-Checkmate.
-
 <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
 
 *The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
 
-You write the model, the loss and the optimizer in 84 lines. The compiler
-derives the backward pass, plans every buffer of the training step ahead of
-time and emits plain C, Metal on Apple silicon or CUDA for NVIDIA GPUs.
-frugl loads the real
-[SmolLM2-135M](#a-llama-family-model-from-hugging-face) and
-[Llama 3.2 1B](docs/guide.md#llama-32-1b-from-hugging-face) weights from
-Hugging Face. Their logits are within 1.4e-4 and 1.1e-4 of transformers'.
+You write the model, the loss and the optimizer, in 84 lines for a tiny
+GPT. The compiler derives the backward pass, plans every buffer of the
+training step ahead of time and emits plain C, Metal on Apple silicon or
+CUDA for NVIDIA GPUs.
+
+Give the step a memory budget and the compiler recomputes activations in
+the backward pass to fit it, or rejects the program and says why. The
+budget covers the step itself: the params, the optimizer state and the
+temporary buffers. Recomputing activations to fit memory is not a new
+idea. See [Prior art](#prior-art) for how frugl relates to torch.compile,
+XLA and Checkmate.
 
 Why a language and not a Python library? A frugl program is the whole
 training step with static shapes, so the compiler sees every value before
-anything runs. That is what lets it plan the memory ahead of time and turn
-a step that cannot fit into a compile error instead of an out-of-memory
-error at run time.
+anything runs. That is what lets it turn a step that cannot fit into a
+compile error instead of an out-of-memory error at run time.
 
-Today frugl trains small models on a laptop. The aim is to become a
-language people pick to write and train LLMs. It is pre-alpha: about
-24,000 lines of Rust (not counting tests, comments and blank lines) with no
+Today frugl trains and runs small models on a laptop. The aim is to become
+a language people pick to write and train LLMs. It is pre-alpha: about
+32,000 lines of Rust (not counting tests, comments and blank lines) with no
 third-party crates. It calls the system C compiler, plus Accelerate on
 macOS. It runs on macOS and Linux. The
 [language reference](docs/language.md) covers the syntax and the builtins.
@@ -379,8 +371,9 @@ Llama 3.2 1B needs no example file. `frugl new` writes its program from
 `config.json`, with Llama 3's RoPE scaling. Its logits are within 1.1e-4 of
 transformers' and its greedy tokens are the same. A full fine-tune with
 bf16 activations and int8 optimizer state fits in an 8.25 GiB plan and
-takes 2.9 s per step of 128 tokens on the same MacBook Air
-([guide](docs/guide.md#llama-32-1b-from-hugging-face)).
+takes 2.9 s per step of 128 tokens on the same MacBook Air. The longest
+run so far is 50 steps on tiny Shakespeare, which took the held-out loss
+from 3.777 to 3.678 ([guide](docs/guide.md#llama-32-1b-from-hugging-face)).
 
 TinyLlama 1.1B, a Llama 2 model, loads the same way. frugl reads its
 SentencePiece `tokenizer.json`, with byte fallback for characters that
