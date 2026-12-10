@@ -783,8 +783,8 @@ impl<'a> Decoder<'a> {
 impl Predict for Decoder<'_> {
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
         let (m, out) = match feed {
-            Feed::Window(ctx) => {
-                for (start, pos) in Kv::chunks(self.idx.len(), ctx.len()) {
+            Feed::Window(ctx, from) => {
+                for (start, pos) in Kv::chunks(self.idx.len(), from, ctx.len()) {
                     self.idx.fill(0);
                     for (d, &k) in self.idx.iter_mut().zip(&ctx[start..]) {
                         *d = k as i32;
@@ -1715,7 +1715,7 @@ impl<'a> Model<'a> {
         let (mut idx, tgt) = (vec![0; rows * cols], vec![0; rows * cols]);
         let mask = vec![1.0; rows * cols];
         let mut logits = |feed: Feed| {
-            let Feed::Window(ctx) = feed else {
+            let Feed::Window(ctx, _) = feed else {
                 unreachable!("the forward model keeps no cache")
             };
             for (d, &k) in idx.iter_mut().zip(ctx) {
@@ -2043,7 +2043,7 @@ mod tests {
     fn waited(d: &mut Decoder, classes: usize) -> ([u32; 3], u32, Vec<u32>) {
         let prompt = [1, 2, 3];
         let first = |d: &mut Decoder| {
-            let row = d.logits(Feed::Window(&prompt)).unwrap();
+            let row = d.logits(Feed::Window(&prompt, 0)).unwrap();
             crate::sample::pick(&row[..classes], 0.0, &mut crate::Rng(0)) as u32
         };
         let token = first(d);

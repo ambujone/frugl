@@ -94,12 +94,14 @@ impl Draw {
     }
 }
 
-/// How [`Context::generate`] read the tokens that the model had not read.
+/// How [`Context::generate`] read the tokens that the model had not read,
+/// after those the KV cache held.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Read {
-    /// One at a time, after the tokens the KV cache held: this many.
+    /// One at a time: this many.
     Steps(usize),
-    /// In a prefill of every token from position 0: this many.
+    /// In the chunks of a prefill: this many. A model without a KV cache
+    /// holds none, so it reads every token.
     Prefill(usize),
 }
 
@@ -115,18 +117,22 @@ pub struct Context {
     fed: usize,
     /// The tokens the model sees, its `T`.
     t: usize,
+    /// The tokens a call of the model's prefill reads, its `W`.
+    chunk: usize,
     /// The tokens a reply draws from.
     classes: usize,
 }
 
 impl Context {
-    /// An empty context for a model that sees `t` tokens and draws from
-    /// its first `classes` tokens.
-    pub fn new(t: usize, classes: usize) -> Context {
+    /// An empty context for a model that sees `t` tokens, reads `chunk`
+    /// of them at once in a prefill and draws from its first `classes`
+    /// tokens.
+    pub fn new(t: usize, chunk: usize, classes: usize) -> Context {
         Context {
             tokens: Vec::new(),
             fed: 0,
             t,
+            chunk: chunk.clamp(1, t.max(1)),
             classes,
         }
     }
@@ -199,11 +205,11 @@ impl Context {
         if self.fed == self.tokens.len() {
             return Err("internal error: no token to read before a reply".into());
         }
-        // The prefill reads the whole conversation again, up to `T`
-        // positions, which costs about as much as feeding `T / PREFILL`
-        // tokens one at a time.
+        // Each call of the prefill reads `chunk` tokens, which costs about
+        // as much as feeding `chunk / PREFILL` tokens one at a time.
         let new = self.tokens.len() - self.fed;
-        let (mut row, read) = match cache && new * PREFILL <= self.t {
+        let (mut row, read) = match cache && new * PREFILL <= new.div_ceil(self.chunk) * self.chunk
+        {
             true => {
                 let mut row = Vec::new();
                 while self.fed < self.tokens.len() {
@@ -213,12 +219,12 @@ impl Context {
                 (row, Read::Steps(new))
             }
             false => {
-                // The prefill writes the cache from position 0, so until
-                // it is done the cache holds nothing for sure.
+                // If the prefill fails, the cache holds nothing for sure.
+                let from = if cache { self.fed } else { 0 };
                 self.fed = 0;
-                let row = logits.logits(Feed::Window(&self.tokens))?;
+                let row = logits.logits(Feed::Window(&self.tokens, from))?;
                 self.fed = self.tokens.len();
-                (row, Read::Prefill(self.tokens.len()))
+                (row, Read::Prefill(self.tokens.len() - from))
             }
         };
         let mut end = End::Length;
@@ -268,7 +274,7 @@ impl Context {
             }
             row = match cache {
                 true => logits.logits(Feed::Next(next, self.tokens.len() - 1))?,
-                false => logits.logits(Feed::Window(&self.tokens))?,
+                false => logits.logits(Feed::Window(&self.tokens, 0))?,
             };
             self.fed = self.tokens.len();
         }
@@ -277,8 +283,10 @@ impl Context {
 }
 
 /// How many times faster than one token at a time a model with a KV
-/// cache reads a prompt in its prefill.
-const PREFILL: usize = 8;
+/// cache reads a prompt in its prefill. A chunk of Qwen3-0.6B with bf16
+/// weights read 4.4 to 4.6 times as many tokens as steps in the same time
+/// on a Tesla T4, and SmolLM2-135M 5.8 times on the Metal GPU of an M4.
+const PREFILL: usize = 4;
 
 #[cfg(test)]
 mod tests {
@@ -293,8 +301,8 @@ mod tests {
                     read.push((k, pos));
                     k
                 }
-                Feed::Window(w) => {
-                    read.extend(w.iter().enumerate().map(|(p, &k)| (k, p)));
+                Feed::Window(w, from) => {
+                    read.extend(w.iter().enumerate().skip(from).map(|(p, &k)| (k, p)));
                     *w.last().unwrap()
                 }
             };
@@ -314,7 +322,7 @@ mod tests {
     #[test]
     fn a_prompt_is_read_after_the_prefix_the_cache_holds() {
         let mut read = Vec::new();
-        let mut ctx = Context::new(64, 100);
+        let mut ctx = Context::new(64, 64, 100);
         let mut rng = Rng(0);
         let mut run = |ctx: &mut Context, prompt: &[u32], read: &mut Vec<(u32, usize)>| {
             let kept = ctx.reuse(prompt);
@@ -347,10 +355,14 @@ mod tests {
         // The same prompt again reads its last token again for its logits.
         assert_eq!(run(&mut ctx, &[1, 2, 9, 9], &mut read), (3, Read::Steps(1)));
         assert_eq!(read[0], (9, 3));
-        // A long new part is read in a prefill from position 0.
+        // A long new part is read in a prefill.
         let long: Vec<u32> = (0..20).collect();
         assert_eq!(run(&mut ctx, &long, &mut read), (0, Read::Prefill(20)));
         assert_eq!(ctx.tokens().len(), 23);
+        // So is one after the tokens the cache holds, from where it ends.
+        let longer: Vec<u32> = (0..43).collect();
+        assert_eq!(run(&mut ctx, &longer, &mut read), (22, Read::Prefill(21)));
+        assert_eq!(read[..2], [(22, 22), (23, 23)]);
         ctx.reset();
         assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
     }
@@ -361,7 +373,7 @@ mod tests {
     fn a_reply_stops_where_it_should() {
         let mut read = Vec::new();
         let mut rng = Rng(0);
-        let mut ctx = Context::new(64, 100);
+        let mut ctx = Context::new(64, 64, 100);
         ctx.append(&[1]);
         let mut logits = counting(&mut read);
         let r = ctx.generate(&mut logits, true, &greedy(10), &[4], &mut rng, &mut |_| {
@@ -375,7 +387,7 @@ mod tests {
         });
         assert_eq!(r.unwrap().0, End::Stop);
         assert_eq!(ctx.tokens(), [1, 2, 3, 3, 4, 5]);
-        let mut ctx = Context::new(4, 100);
+        let mut ctx = Context::new(4, 4, 100);
         ctx.append(&[1, 2]);
         let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |_| true);
         assert_eq!(r.unwrap().0, End::Context);
