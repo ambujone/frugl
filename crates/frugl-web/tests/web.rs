@@ -316,6 +316,41 @@ fn plans_a_model_from_its_config() {
     assert!(p.is_null());
 }
 
+/// `refusal` in docs/frugl.js finds these words in the errors and says them
+/// more plainly.
+#[test]
+fn refusals_have_the_words_the_page_looks_for() {
+    let config = include_str!("../../../docs/models/SmolLM2-360M.json");
+    let edited = |field: &str| config.replacen('{', &format!("{{ {field},"), 1);
+    let refused = |config: &str| {
+        let p = unsafe { frugl_plans_new_hf(config.as_ptr(), config.len(), 1, 256) };
+        assert!(p.is_null(), "{config}");
+        text()
+    };
+    for field in ["quantization_config", "quantization"] {
+        let e = refused(&edited(&format!(r#""{field}": {{"bits": 4}}"#)));
+        assert!(e.starts_with(&format!("`{field}` is set")), "{e}");
+    }
+    let e = refused(&config.replace(
+        r#""rope_scaling": null"#,
+        r#""rope_scaling": {"rope_type": "yarn"}"#,
+    ));
+    assert!(
+        e.starts_with("`rope_scaling.rope_type` is yarn, which"),
+        "{e}"
+    );
+    let wide = config.replace(
+        r#""intermediate_size": 2560"#,
+        r#""intermediate_size": 2560000"#,
+    );
+    assert_ne!(wide, config);
+    let e = refused(&wide);
+    assert!(
+        e.contains(" has a tensor f32[32,2560000,960], too large for this page"),
+        "{e}"
+    );
+}
+
 #[test]
 fn errors_come_back_as_text() {
     let w = new("model {", "", 0);

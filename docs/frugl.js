@@ -789,12 +789,26 @@ function refusal(model, error) {
     const moe = /moe|mixtral|deepseek|gptoss/i.test(arch[1]) ? "a mixture-of-experts model" : "another kind of model";
     return `${start} yet: it is ${moe} (${arch[1]}). ${kinds}`;
   }
-  if (error.startsWith("`quantization_config` is set")) {
+  if (/^`quantization(_config)?` is set/.test(error)) {
     return `${start}: its weights are already quantized. Try the id of the original model.`;
   }
   const window = error.match(/^`sliding_window` is (\d+), shorter than the context/);
   if (window) {
     return `${start} at this context: its attention has a sliding window of ${window[1]} tokens, and frugl takes contexts up to that. Pick a shorter one.`;
+  }
+  const rope = error.match(/^`rope_\w+\.rope_type` is (\w+), which/);
+  if (rope) {
+    return `${start} yet: it stretches its position encoding (RoPE) with ${rope[1]} scaling, and frugl takes only the kind that Llama 3 uses.`;
+  }
+  const large = error.match(/ has a tensor \w+\[([\d,]+)\], too large for this page/);
+  if (large) {
+    const run = fitMode() === "run";
+    const shorter = run && large[1].split(",").includes($("run-context").value);
+    return (
+      `${model} is too large for this page${shorter ? " at this context" : ""}, which runs the compiler in 32-bit WebAssembly. ` +
+      `${shorter ? "Pick a shorter context, or plan it" : "Plan it"} with frugl on your computer: ` +
+      `frugl new on its config.json, then frugl plan${run ? " --sample" : ""}.`
+    );
   }
   return `${start}: ${error}`;
 }
@@ -976,22 +990,28 @@ function pickModel(name) {
   fitChanged();
 }
 
+// Owners of public copies of gated models.
+const COPIES = ["unsloth", "NousResearch"];
+
 // Reads a model's config.json from Hugging Face, or fails with what a
 // visitor can do about it. Hugging Face answers 401 both for a gated model
 // and for one that does not exist or is private. Returns the id that was
-// read: for a gated model, that of unsloth's copy if there is one.
+// read: for a gated model, that of a public copy if one of COPIES has it.
 async function fetchConfig(id) {
   try {
     return { id, config: await readConfig(id), note: "" };
   } catch (e) {
     if (!e.gated) throw e;
   }
-  const copy = `unsloth/${id.split("/")[1]}`;
-  try {
-    return { id: copy, config: await readConfig(copy), note: `${id} is gated, so the page reads ${copy}, a public copy.` };
-  } catch {
-    throw new Error(`${id} is gated, so this page cannot read its config.json. Try the id of a public copy.`);
+  for (const owner of COPIES) {
+    const copy = `${owner}/${id.split("/")[1]}`;
+    try {
+      return { id: copy, config: await readConfig(copy), note: `${id} is gated, so the page reads ${copy}, a public copy.` };
+    } catch {
+      // The next owner may have one.
+    }
   }
+  throw new Error(`${id} is gated, so this page cannot read its config.json. Try the id of a public copy.`);
 }
 
 async function readConfig(id) {
@@ -1008,7 +1028,13 @@ async function readConfig(id) {
   if (code === "GatedRepo") {
     throw Object.assign(new Error(`${id} is gated.`), { gated: true });
   }
-  if (code === "EntryNotFound") throw new Error(`${id} has no config.json.`);
+  if (code === "EntryNotFound") {
+    throw new Error(
+      /gguf/i.test(id)
+        ? `${id} has no config.json, as many GGUF copies do not. Try the id of the original model.`
+        : `${id} has no config.json, which the page needs to plan a model.`,
+    );
+  }
   if ([401, 403, 404].includes(r.status)) {
     throw new Error(`Hugging Face has no public model ${id}. Check the id. Private models cannot be read here.`);
   }
@@ -1061,7 +1087,7 @@ $("fit-hf").addEventListener("submit", (e) => {
   e.preventDefault();
   pickId(
     $("fit-id")
-      .value.trim()
+      .value.replace(/[\s"'`]/g, "")
       .replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#]+\/[^/?#]+).*$/, "$4")
       .replace(/\/+$/, ""),
   );
@@ -1112,7 +1138,8 @@ function fitPlan() {
 
 // Fills the context list for a model's config.json. A context the model
 // also allows stays chosen. frugl takes contexts up to the sliding window
-// of Gemma 3 and Mistral models.
+// of Gemma 3 and Mistral models, so the contexts to train at that are
+// longer are turned off.
 function runContexts(config) {
   let max = Infinity;
   try {
@@ -1130,6 +1157,12 @@ function runContexts(config) {
   select.textContent = "";
   for (const n of list) select.append(new Option(`${tokens(n)} tokens`, n));
   select.value = list.filter((n) => n <= old).pop() ?? list[0];
+  const train = $("fit-context");
+  for (const o of train.options) o.disabled = Number(o.value) > max;
+  if (train.selectedOptions[0].disabled) {
+    const longest = [...train.options].filter((o) => !o.disabled).pop();
+    if (longest) longest.selected = true;
+  }
 }
 
 function runNext() {
