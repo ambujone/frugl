@@ -270,7 +270,7 @@ keeps values that PyTorch's fused kernels do not.
 ## Limits
 
 - Pre-alpha, with one author.
-- Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
+- Static shapes, GPT-style models (run so far: GPT-2, a small Llama,
   SmolLM2-135M and 360M, Qwen2.5-0.5B, Llama 3.2 1B, TinyLlama 1.1B,
   Qwen3-0.6B and Gemma 3 270M)
   and next-token data only, from text or from conversations. Chat knows
@@ -279,7 +279,8 @@ keeps values that PyTorch's fused kernels do not.
 - Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
   come, load through their `model.safetensors.index.json`. That was
   checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
-  Kaggle CPU machine. No other split model has been loaded yet.
+  Kaggle CPU machine. Qwen3-1.7B has also been loaded from its two files to
+  generate text on a T4, but not compared with transformers.
 - Three tokenizers for text input and no others: one token per character,
   GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
   Face `tokenizer.json` with a BPE model. The BPE model can be byte-level,
@@ -367,7 +368,8 @@ frugl sample smollm2.frugl --load model.safetensors --tokenizer tokenizer.json -
 The largest planet in the solar system is Jupiter. It is the largest planet in the solar system and
 ```
 
-The first run compiles the model, which takes a minute or more.
+The first run compiles the model, which took about 15 seconds on an M4 with
+other jobs running.
 
 [examples/lora](examples/lora/lora.frugl) adds rank-8 LoRA to the same
 model in a few lines. Its step plans 1.10 GiB against 2.59 GiB for a full
@@ -429,9 +431,10 @@ A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
 | llm.c, fp32 | 81.3 | 2,263 MiB |
 
 In fp32 llm.c is a little faster than frugl, and PyTorch in fp16 is much
-faster. frugl computes only in fp32. All of them took turns in the same run.
-On a 3.2M-param GPT in fp32, eager PyTorch was a little faster in an earlier
-run, 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
+faster. frugl computes only in fp32. It has the lowest peak GPU memory of the
+four, 24% below PyTorch and 7% below llm.c. All of them took turns in the
+same run. On a 3.2M-param GPT in fp32, eager PyTorch was a little faster in an
+earlier run, 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
 
 Generating text, in tokens per second:
 
