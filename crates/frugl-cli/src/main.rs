@@ -161,8 +161,7 @@ options for train:
   --weights bf16|f32           store the params that the train block
                                freezes in bf16, which takes half their
                                memory, or in f32. Each op still computes
-                               in f32. The default is bf16, and f32 with
-                               --backend cuda, where bf16 GEMMs are slow.
+                               in f32. The default is bf16.
                                Weights from a bf16 file keep their
                                values, and f32 values are rounded to
                                nearest even
@@ -946,12 +945,7 @@ impl<'a> Common<'a> {
         let dir = program_dir(path);
         let mut t = match train {
             true => {
-                // CUDA multiplies by bf16 weights with a plain kernel, much
-                // slower than cuBLAS in f32, so it keeps frozen params in f32.
-                let weights = training(self.weights.unwrap_or(match self.backend {
-                    Some(Backend::Cuda) => frugl_train::Weights::F32,
-                    _ => frugl_train::Weights::default(),
-                }))?;
+                let weights = training(self.weights.unwrap_or_default())?;
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
