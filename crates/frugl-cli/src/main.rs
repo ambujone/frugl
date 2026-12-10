@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
+mod fit;
 mod serve;
 
 const USAGE: &str = "\
@@ -959,16 +960,9 @@ impl<'a> Common<'a> {
         }
     }
 
-    /// The trainer of program `m`, read from `src` at `path`.
-    /// The trainer of program `m`. Unless `train` is set, it is for sampling
-    /// or export, and token files may be missing.
-    fn trainer(
-        &self,
-        path: &str,
-        src: &str,
-        m: &Module,
-        train: bool,
-    ) -> Result<frugl_train::Trainer, String> {
+    /// Checks that the options fit the backend and that this machine runs
+    /// it.
+    fn check_backend(&self) -> Result<(), String> {
         if self.portable && matches!(self.backend, Some(Backend::Interp | Backend::Cuda)) {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
@@ -989,10 +983,24 @@ impl<'a> Common<'a> {
             }
             _ => {}
         }
+        if self.threads.is_some() && self.backend != Some(Backend::C) {
+            return Err("--threads needs --backend c".into());
+        }
+        Ok(())
+    }
+
+    /// The trainer of program `m`, read from `src` at `path`.
+    /// The trainer of program `m`. Unless `train` is set, it is for sampling
+    /// or export, and token files may be missing.
+    fn trainer(
+        &self,
+        path: &str,
+        src: &str,
+        m: &Module,
+        train: bool,
+    ) -> Result<frugl_train::Trainer, String> {
+        self.check_backend()?;
         if let Some(n) = self.threads {
-            if self.backend != Some(Backend::C) {
-                return Err("--threads needs --backend c".into());
-            }
             // The generated C reads FRUGL_THREADS when it starts its threads.
             // SAFETY: no other thread is running yet.
             unsafe { std::env::set_var("FRUGL_THREADS", n.to_string()) };
@@ -1768,55 +1776,18 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
             "frugl serve reads the messages from requests and takes no --prompt or --data".into(),
         );
     }
-    let m = ChatModel::find("serve", path, &o, context)?;
+    o.pick_backend(false);
+    o.check_backend()?;
+    // Before loading the weights, pick what fits or refuse the model.
+    let (m, chunk, notes) = fit_serving(path, &o, context, budget, weights)?;
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
-    o.pick_backend(false);
-    let t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
+    t.set_chunk(&m.module, chunk)?;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(&m.tokenizer, tk)?;
     let stops = template.stops(tk)?;
-    // Refuse before loading the weights a model that does not fit.
-    let device = o.device();
-    let plan = frugl_train::plan_sampling(&m.module, device.target(), weights)
-        .map_err(|e| format!("{}: {e}", m.program))?;
-    let (budget, whence) = match budget {
-        Some(b) => (b, String::new()),
-        None => serve_budget(device),
-    };
-    let fits = match budget {
-        Some(b) if plan.total_bytes() > b => {
-            let t = plan.context;
-            let smaller = match Path::new(path).is_dir() {
-                true => (1..)
-                    .map(|k| t >> k)
-                    .take_while(|&c| c >= MIN_CONTEXT)
-                    .find(|&c| {
-                        let fits = |m: ChatModel| {
-                            let plan =
-                                frugl_train::plan_sampling(&m.module, device.target(), weights);
-                            plan.is_ok_and(|p| p.total_bytes() <= b)
-                        };
-                        ChatModel::find("serve", path, &o, Some(c)).is_ok_and(fits)
-                    }),
-                false => None,
-            };
-            let smaller = match smaller {
-                Some(c) => format!("Use --context {c}, which fits,"),
-                None => "Use a smaller --context,".into(),
-            };
-            return Err(format!(
-                "the model does not fit in {}{whence}: {}. {smaller} or --weights q8 or q4, \
-                 which store the weights in about half or a quarter of the memory of bf16. \
-                 --budget SIZE sets the limit",
-                frugl_plan::fmt_bytes(b),
-                plan.summary()
-            ));
-        }
-        Some(b) => format!(", fits in {}{whence}", frugl_plan::fmt_bytes(b)),
-        None => String::new(),
-    };
-    eprintln!("memory plan: {}{fits}", plan.summary());
+    eprintln!("{notes}");
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
         let hint = match e.kind() {
             std::io::ErrorKind::AddrInUse => {
@@ -1873,6 +1844,62 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The model that `frugl serve` runs, the tokens its prefill reads at once
+/// and what to say about them. Fails if the model does not fit in
+/// `budget`, or in [`serve_budget`] without one.
+fn fit_serving(
+    path: &str,
+    o: &Common,
+    context: Option<usize>,
+    budget: Option<Option<u64>>,
+    weights: frugl_train::Weights,
+) -> Result<(ChatModel, usize, String), String> {
+    let device = o.device();
+    let (limit, whence) = match budget {
+        Some(b) => (b, String::new()),
+        None => serve_budget(device),
+    };
+    let dir = Path::new(path).is_dir();
+    // A program has its own context and takes none.
+    let find = |t: usize| {
+        let context = if dir { Some(t) } else { context };
+        ChatModel::find("serve", path, o, context)
+    };
+    let plan = |m: &ChatModel, chunk: usize| {
+        frugl_train::plan_sampling_by(&m.module, device.target(), weights, chunk)
+            .map_err(|e| format!("{}: {e}", m.program))
+    };
+    let bytes = |t: usize, chunk: usize| Ok(plan(&find(t)?, chunk)?.total_bytes());
+    let t = match context {
+        Some(t) => t,
+        None if dir => CHAT_CONTEXT,
+        None => plan(&find(0)?, fit::SHORTEST)?.context,
+    };
+    let fitted = fit::pick(&[t], limit, bytes)?;
+    let (_, chunk) = fitted.unwrap_or((t, fit::SHORTEST));
+    let m = find(t)?;
+    let summary = plan(&m, chunk)?.summary();
+    let limit_text = limit.map(|b| format!("{}{whence}", frugl_plan::fmt_bytes(b)));
+    if fitted.is_some() {
+        let fits = limit_text.map_or(String::new(), |b| format!(", fits in {b}"));
+        return Ok((m, chunk, format!("memory plan: {summary}{fits}")));
+    }
+    let halves: Vec<usize> = (1..)
+        .map(|k| t >> k)
+        .take_while(|&c| dir && c >= fit::SHORTEST)
+        .collect();
+    let smaller = match fit::pick(&halves, limit, bytes) {
+        Ok(Some((c, _))) => format!("Use --context {c}, which fits,"),
+        _ => "Use a smaller --context,".into(),
+    };
+    Err(format!(
+        "the model does not fit in {}: {summary}. {smaller} or --weights q8 or q4, which store \
+         the weights in about half or a quarter of the memory of bf16. --budget SIZE sets the \
+         limit",
+        limit_text.unwrap_or_default()
+    ))
+}
+
 /// The number `v` of option `name`, from 0 to 1.
 fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
     let v = v.ok_or_else(|| format!("{name} needs a value"))?;
@@ -1881,10 +1908,6 @@ fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
         .filter(|p| (0.0..=1.0).contains(p))
         .ok_or_else(|| format!("bad {name} `{v}`, it must be from 0 to 1"))
 }
-
-/// The smallest context that `frugl serve` suggests when a model does not
-/// fit.
-const MIN_CONTEXT: usize = 256;
 
 /// The memory that `frugl serve` fits a model in on `device` without
 /// `--budget`, and where that number comes from, if frugl can tell. On a

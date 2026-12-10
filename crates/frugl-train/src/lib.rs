@@ -43,14 +43,14 @@ pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use generate::{Context, Draw, Read};
 pub use hf::{Lora, NewOptions, hf_program};
-pub use kv::Kv;
+pub use kv::{Kv, prefill_chunk};
 pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal, cuda_memory,
     default_cache, metal_max_buffer,
 };
 pub use sample::{
     Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampling, Weights, plan_sampling,
-    sampling_models,
+    plan_sampling_by, sampling_models,
 };
 pub use tokenizer::{Encoder, Tokenizer};
 
@@ -138,8 +138,12 @@ pub(crate) fn row_chunks(kv: &Kv, w: &[&[u32]]) -> Vec<(Vec<i32>, Vec<i32>)> {
 /// The forward graph that evaluation and sampling run: `graph` without
 /// dropout, with the logits that its loss reads as the output [`LOGITS`].
 /// Also gives the number of classes of the loss and the graphs of [`Kv`],
-/// or why there are none.
-fn forward_model(graph: &Graph) -> Result<(Graph, usize, Result<Kv, String>), String> {
+/// or why there are none. The prefill reads `chunk` tokens at once, or
+/// [`prefill_chunk`] of the context.
+fn forward_model(
+    graph: &Graph,
+    chunk: Option<usize>,
+) -> Result<(Graph, usize, Result<Kv, String>), String> {
     let mut fwd = graph.eval_mode();
     let (logits, classes) = fwd
         .nodes
@@ -159,7 +163,8 @@ fn forward_model(graph: &Graph) -> Result<(Graph, usize, Result<Kv, String>), St
         name: LOGITS.into(),
         node: logits,
     });
-    let kv = Kv::new(&fwd, logits, kv::chunk(fwd.ty(logits).shape[1]));
+    let t = fwd.ty(logits).shape[1];
+    let kv = Kv::new(&fwd, logits, chunk.unwrap_or_else(|| prefill_chunk(t)));
     Ok((fwd, classes, kv))
 }
 
@@ -449,6 +454,14 @@ impl Trainer {
         })
     }
 
+    /// Makes the prefill of a trainer that [`Trainer::for_model`] made of
+    /// `module` read `chunk` tokens at once, as [`plan_sampling_by`] plans
+    /// it. The logits do not depend on it.
+    pub fn set_chunk(&mut self, module: &Module, chunk: usize) -> Result<(), String> {
+        self.kv = forward_model(&module.graph, Some(chunk))?.2;
+        Ok(())
+    }
+
     /// Prepares `module` for training on texts in memory, one for each data
     /// source of the `train` block, in order, with the frozen params in
     /// bf16.
@@ -494,7 +507,7 @@ impl Trainer {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
         }
-        let (fwd, classes, kv) = forward_model(&module.graph)?;
+        let (fwd, classes, kv) = forward_model(&module.graph, None)?;
         let fwd = store_frozen(fwd, &options.frozen, weights);
         let kv = kv.map(|kv| Kv {
             prefill: store_frozen(kv.prefill, &options.frozen, weights),
