@@ -30,15 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The C backend calls OpenBLAS's GEMM on Linux when it is installed.
-      # Some runners cannot find the package at first, so this tries again.
       - name: Install OpenBLAS
         if: runner.os == 'Linux'
-        run: |
-          for wait in 10 20 40 0; do
-            sudo apt-get update && sudo apt-get install -y libopenblas-dev && exit 0
-            sleep $wait
-          done
-          exit 1
+        run: scripts/ci-install-openblas.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -74,12 +68,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install OpenBLAS
-        run: |
-          for wait in 10 20 40 0; do
-            sudo apt-get update && sudo apt-get install -y libopenblas-dev && exit 0
-            sleep $wait
-          done
-          exit 1
+        run: scripts/ci-install-openblas.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
