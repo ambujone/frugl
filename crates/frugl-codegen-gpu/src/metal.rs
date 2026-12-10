@@ -1030,6 +1030,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let mut offsets = gemm_offsets(p, addr, g);
     let (k, n, m) = (g.k, g.n, g.m);
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
+    let ix = index_ty(p, g);
     // Element l of row i of op(A).
     let x = |i: usize, l: &str| {
         if g.ta {
@@ -1069,11 +1070,11 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
                 let (codes, scales) = (d.code_bytes(ldb), ldb / QBLOCK);
                 writeln!(
                     w,
-                    "    b += (long)j_ * {codes};\n    bs += (long)j_ * {scales};"
+                    "    b += ({ix})j_ * {codes};\n    bs += ({ix})j_ * {scales};"
                 )
                 .unwrap()
             }
-            _ => writeln!(w, "    b += (long)j_ * {ldb};").unwrap(),
+            _ => writeln!(w, "    b += ({ix})j_ * {ldb};").unwrap(),
         }
         for i in 0..m {
             writeln!(w, "    float4 s{i} = 0.0f;").unwrap();
@@ -1082,7 +1083,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         if chunks > 0 {
             writeln!(
                 w,
-                "    for (long q = l_ * {VEC}u; q < {}; q += {}) {{",
+                "    for ({ix} q = l_ * {VEC}u; q < {}; q += {}) {{",
                 chunks * VEC,
                 lanes * VEC
             )
@@ -1102,7 +1103,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         if !k.is_multiple_of(VEC) {
             writeln!(
                 w,
-                "    for (long q = {} + l_; q < {k}; q += {lanes}) {{",
+                "    for ({ix} q = {} + l_; q < {k}; q += {lanes}) {{",
                 chunks * VEC
             )
             .unwrap();
@@ -1174,8 +1175,8 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         }
         // Columns past the end of C load zeros.
         let edge = !n.is_multiple_of(VEC * cols);
-        writeln!(w, "    for (long l = s_; l < {k}; l += {slices}) {{").unwrap();
-        writeln!(w, "        long r = l * {ldb} + j_;").unwrap();
+        writeln!(w, "    for ({ix} l = s_; l < {k}; l += {slices}) {{").unwrap();
+        writeln!(w, "        {ix} r = l * {ldb} + j_;").unwrap();
         if edge {
             let e: Vec<String> = (0..VEC)
                 .map(|e| {
@@ -1226,6 +1227,18 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         writeln!(w, "}}").unwrap();
     }
     (w, offsets)
+}
+
+/// The type of the GEMV's indices into its operands: 32 bits, which the
+/// GPU computes faster, if every operand's buffer has fewer elements than
+/// that reaches.
+fn index_ty(p: &KernelProgram, g: &Gemm) -> &'static str {
+    let fits = |m: &Matrix| p.buffer(m.buf).elems <= u32::MAX as usize;
+    if [&g.a, &g.b, &g.c].into_iter().all(fits) {
+        "uint"
+    } else {
+        "long"
+    }
 }
 
 /// Declares `name`, the iterations that limit `l` leaves of `n`, from the
