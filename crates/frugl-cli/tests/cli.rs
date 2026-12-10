@@ -1742,6 +1742,24 @@ fn serve_answers_chat_completions() {
             break rest.split('/').next().unwrap().parse().unwrap();
         }
     };
+    // A second server on the same port says how to pick another one.
+    let taken = frugl(&[
+        "serve",
+        model.to_str().unwrap(),
+        "--backend",
+        "interp",
+        "--port",
+        &port.to_string(),
+    ]);
+    assert_eq!(taken.status.code(), Some(1));
+    let taken = String::from_utf8(taken.stderr).unwrap();
+    assert!(
+        taken.ends_with(&format!(
+            "error: 127.0.0.1:{port}: Address already in use. Pick another port with --port N, \
+             or any free one with --port 0\n"
+        )),
+        "{taken}"
+    );
     let send = |head: &str, body: &str| {
         let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let len = body.len();
