@@ -35,9 +35,18 @@ longest run so far is 50 steps
 Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model, or
 [on your computer in 5 minutes](#try-it-in-5-minutes).
 
-<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
+Here a small chat model gets a new trainable part. frugl refuses the training
+step at 450 MiB and names the fix, and after training the model talks like a
+pirate:
 
-*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
+  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+</picture>
+
+*Training and the two compile waits are sped up, as the title bar shows. The question was picked from 10, and many of this small model's answers are wrong. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.*
+
+The edit is the feed-forward part of [(IA)³](https://arxiv.org/abs/2205.05638), which also scales the attention keys and values and is available in Hugging Face PEFT.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
