@@ -96,6 +96,10 @@ pub fn read_values(bytes: &[u8], pos: &mut usize, dtype: DType, elems: usize) ->
         .map(|c| match dtype {
             DType::F32 => f32::from_ne_bytes(c.try_into().unwrap()) as f64,
             DType::I32 => i32::from_ne_bytes(c.try_into().unwrap()) as f64,
+            DType::BF16 => {
+                let bits = u16::from_ne_bytes(c.try_into().unwrap());
+                f32::from_bits((bits as u32) << 16) as f64
+            }
             DType::Bool => c[0] as f64,
             d => panic!("unsupported dtype {d}"),
         })

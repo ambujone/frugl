@@ -17,6 +17,7 @@ use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
 };
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -539,6 +540,61 @@ fn large_gemm_and_parallel_loops() {
         scalars: &[],
     });
     assert_eq!(n.gpu, n.all());
+}
+
+/// Checks matmuls of every `m` in `ms`, `k` in `ks` and `n` in `ns`, with
+/// B a param of dtype `d` as stored and, unless it is quantized,
+/// transposed. A quantized B has rows of whole blocks, so it takes the
+/// next `n` that allows.
+fn check_products(d: DType, ms: &[usize], ks: &[usize], ns: &[usize]) {
+    let quant = d.is_quantized();
+    let (mut leaves, mut nodes, mut outs) = (String::new(), String::new(), String::new());
+    for &k in ks {
+        for &m in ms {
+            writeln!(leaves, "input x{m}_{k}: f32[{m},{k}]").unwrap();
+            writeln!(nodes, "%x{m}_{k} = input(x{m}_{k}) : f32[{m},{k}]").unwrap();
+        }
+        for &n in ns {
+            let n = if quant { n.next_multiple_of(32) } else { n };
+            for t in if quant { &["", "t"][..1] } else { &["", "t"] } {
+                let w = format!("w{t}{k}_{n}");
+                let (r, c) = stored(k, n, *t == "t");
+                writeln!(leaves, "param {w}: {d}[{r},{c}] = normal(1.0)").unwrap();
+                writeln!(nodes, "%{w} = param({w}) : {d}[{r},{c}]").unwrap();
+                let b = if d == DType::F32 {
+                    w.clone()
+                } else {
+                    writeln!(nodes, "%{w}f = cast(%{w}) : f32[{r},{c}]").unwrap();
+                    format!("{w}f")
+                };
+                let flag = if *t == "t" { ", tb" } else { "" };
+                for &m in ms {
+                    let o = format!("o{t}{m}_{k}_{n}");
+                    writeln!(nodes, "%{o} = matmul(%x{m}_{k}, %{b}{flag}) : f32[{m},{n}]").unwrap();
+                    writeln!(outs, "output {o} = %{o}").unwrap();
+                }
+            }
+        }
+    }
+    let n = check(Case {
+        name: format!("products_{d}").leak(),
+        src: format!("{leaves}\n{nodes}\n{outs}").leak(),
+        steps: 1,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
+/// Small products on both sides of the 8 rows that the GEMV takes, with fewer and with
+/// more products per sum than rows, wide enough that a threadgroup has
+/// few threads left to split k.
+#[test]
+fn small_products_of_few_rows() {
+    for d in [DType::F32, DType::BF16, DType::Q8, DType::Q4] {
+        check_products(d, &[1, 2, 3, 5, 8, 9], &[1, 2, 4, 9], &[7, 544]);
+    }
 }
 
 /// Weights stored in q8 and q4, read by the GEMV, the tiled and the
@@ -1168,6 +1224,10 @@ fn gemv_matches_an_f64_gemm() {
             sweep(1, 1, 1, 300, false, false),
             sweep(1, 1, 300, 1, false, false),
             sweep(1, 8, 21, 50, true, true),
+            sweep(1, 8, 70, 40, false, false),
+            sweep(1, 8, 256, 4, false, false),
+            sweep(2, 3, 300, 2, true, false),
+            sweep(1, 2, 513, 1, false, false),
             Sweep {
                 alpha: 0.5,
                 beta: 0.75,
