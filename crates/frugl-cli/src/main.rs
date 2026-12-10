@@ -235,7 +235,8 @@ options for serve:
                                --sample plans them (default: with
                                --backend cuda 9/10 of the GPU's free
                                memory, otherwise 3/4 of this computer's
-                               memory, or none)
+                               memory, with --backend metal at most the
+                               GPU's largest buffer, or none)
   --temperature T              for requests that give none (default: 0.2)
   --top-k K, --top-p P, --min-p P
                                for requests that give none, draw only from
@@ -1889,7 +1890,8 @@ const MIN_CONTEXT: usize = 256;
 /// `--budget`, and where that number comes from, if frugl can tell. On a
 /// CUDA GPU it is 9/10 of the memory that the GPU has free, which leaves
 /// room for cuBLAS and the code of the kernels. Elsewhere it is 3/4 of
-/// this computer's memory.
+/// this computer's memory, or on a Mac's GPU its largest buffer if that is
+/// less, since a larger plan does not run there.
 fn serve_budget(device: Device) -> (Option<u64>, String) {
     let fmt = frugl_plan::fmt_bytes;
     if device == Device::Cuda {
@@ -1904,12 +1906,19 @@ fn serve_budget(device: Device) -> (Option<u64>, String) {
             }
         };
     }
-    match memory_bytes() {
-        Some(m) => (
+    let buffer = match device {
+        Device::Metal => frugl_train::metal_max_buffer().ok(),
+        _ => None,
+    };
+    match (memory_bytes(), buffer) {
+        (m, Some(n)) if m.is_none_or(|m| n < m / 4 * 3) => {
+            (Some(n), " (the largest buffer of this Mac's GPU)".into())
+        }
+        (Some(m), _) => (
             Some(m / 4 * 3),
             format!(" (3/4 of this computer's {})", fmt(m)),
         ),
-        None => (None, String::new()),
+        (None, _) => (None, String::new()),
     }
 }
 
