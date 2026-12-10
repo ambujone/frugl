@@ -74,7 +74,8 @@ plus Accelerate on macOS.
 ## Try it in 5 minutes
 
 You need a C compiler: `xcode-select --install` on macOS, or
-`sudo apt install build-essential libopenblas-dev` on Ubuntu and Debian.
+`sudo apt update && sudo apt install build-essential libopenblas-dev` on
+Ubuntu and Debian.
 
 **1. Get frugl.** On macOS with Apple silicon:
 
@@ -145,7 +146,7 @@ Good to know:
   GPT takes about 7 seconds to compile on an idle M4, for `train` and again
   for `sample`, and then its 200 steps take well under a second.
 - A model as small as SmolLM2-135M gets many facts wrong.
-- The tiny GPT's loss falls from 3.42 to 2.44, with 2.50 on the held-out
+- The tiny GPT's loss falls from 3.42 to 2.44, with about 2.50 on the held-out
   rhymes. Its text is shaped like the rhymes but is not real words. For real
   text, try the [TinyStories model](#tinystories).
 - `tiny.frugl` allows bf16, so with the budget the loss at step 200 moves
