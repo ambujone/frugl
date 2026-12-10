@@ -462,6 +462,33 @@ fn small_kernels_of_one_row_run_as_one() {
     assert!(host.contains("kernels_[1]"), "{host}");
 }
 
+/// A small kernel joins the last kernel it waits for, past a kernel that
+/// does not touch what it reads or writes: the key's kernel and its write
+/// into the cache run as one kernel, beside the write of the value.
+#[test]
+fn small_kernels_join_past_kernels_they_do_not_wait_for() {
+    let case = || Case {
+        name: "kv_write",
+        src: include_str!("graphs/kv_write.fgir"),
+        steps: 4,
+        seed: 12,
+        int_bounds: &[("pos", 8)],
+        scalars: &[],
+    };
+    let n = check(case());
+    assert_eq!(n.gpu, n.all());
+    let p = schedule_for(&text::parse(case().src).unwrap(), Target::Gpu).unwrap();
+    assert_eq!(p.kernels.len(), 3);
+    let opts = Options {
+        name: "kv_write".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+    };
+    let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+    let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
+    assert!(host.contains("kernels_[2]"), "{host}");
+}
+
 /// Scheduled for a CPU, sums over leading axes and scatter_add accumulate
 /// into memory with a loop whose iterations may depend on each other, so
 /// they run on one GPU thread and still match the interpreter.
