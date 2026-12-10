@@ -161,11 +161,11 @@ embedding at q8 under q4 brought Llama 3.2 1B only to 3.476, for 131 MB
 more, so q4 quantizes it like the other weights.
 
 On a fanless M4 MacBook Air with 16 GB, q8 and q4 make Metal faster and
-leave the CPU about as fast. On Metal, SmolLM2-135M generates 371 tokens
-per second with q8 and 399 with q4, against 246 with bf16. These are
-medians of 3 rounds of 128 greedy tokens with no other build or test
-running, in which the weight types took turns, since this laptop slows
-down as it heats up. Llama 3.2 1B generated 26 tokens per second with q8 and 32
+leave the CPU about as fast. On Metal, SmolLM2-135M generates 429 tokens
+per second with q8 and 539 with q4, against 280 with bf16. These are
+medians of 5 rounds of 128 greedy tokens with no other build or test
+running. mlx-lm took turns with frugl in the same rounds, since this laptop
+slows down as it heats up, and generated 418, 565 and 289. Llama 3.2 1B generated 26 tokens per second with q8 and 32
 with q4, against 19 with bf16, on an older build whose Metal decode was
 slower, in 7 rounds while other jobs ran. On the CPU with 4 threads both
 models stay within 10% of bf16. Quantizing takes time at load: a run of
