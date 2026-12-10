@@ -711,8 +711,8 @@ is then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB.
 In back-to-back runs on the CPU a step took about as long either way:
 0.93 s with bf16 and 0.91 s with f32. On a Tesla T4 with `--backend
 cuda`, a LoRA step on Qwen3-0.6B at batch 4x128 took 511 to 562 ms with
-bf16 and 464 to 518 ms with f32 in two runs, and the GPU held 3.8 GB
-instead of 5.0 GB.
+bf16 and 464 to 518 ms with f32 in two runs, and the GPU held 3.75 GiB
+instead of 4.85 GiB.
 
 LoRA learns more slowly at the same learning rate. At 1e-3 the full
 fine-tune diverged and LoRA reached 3.3985, against 3.3370 for the full
