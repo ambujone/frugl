@@ -1015,6 +1015,25 @@ the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 77 ms. The same prompt sent fresh took 252 ms. The
 server prints a line for each request with these counts and times.
 
+## Models checked against transformers
+
+The largest difference between frugl's logits and those of transformers in
+float32, and a budget that a full fine-tune ran in. Greedy decoding gave the
+same text for every prompt tried. Each section has the batch, the method and
+what was not checked.
+
+| | logits within | full fine-tune in |
+|---|---|---|
+| [SmolLM2-135M](#smollm2-135m-from-hugging-face) | 1.4e-4 | 2.25 GiB |
+| [Qwen2.5-0.5B](#qwen25-05b-from-hugging-face) | 2.8e-4 | 4.5 GiB |
+| [Qwen2.5-3B](#llama-32-1b-from-hugging-face), on a Kaggle CPU | 1.6e-4 | 20.04 GiB, 5 steps |
+| [Qwen3-0.6B](#qwen3-06b-from-hugging-face) | 1.6e-4 | 4.5 GiB |
+| [Llama 3.2 1B](#llama-32-1b-from-hugging-face) | 1.1e-4 | 8.25 GiB, 50 steps |
+| [TinyLlama 1.1B](#tinyllama-11b-from-hugging-face) | 5.3e-5 | 7 GiB |
+| [Gemma 3 270M](#gemma-3-270m-from-hugging-face) | 1.1e-4 | 4.5 GiB |
+
+Qwen2.5-7B has not been run.
+
 ## Other Llama-family models
 
 `frugl new` writes a program like `smollm2.frugl` for another model on

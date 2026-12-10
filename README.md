@@ -2,62 +2,171 @@
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
-A small language and compiler for training and running LLMs, with the
-memory checked before you run.
+frugl is a small language and compiler for training and running LLMs.
+Before training starts, it tells you whether a step fits in memory and
+what to change if it doesn't:
 
-- **Trains GPT-2 124M in 3.13 GiB** for 16% more FLOPs, against 6.90 GiB for
-  eager PyTorch and 5.32 GiB with checkpointing. These are process peaks at
-  batch 16x256 on an Apple M4 CPU. ([details](#the-memory-planner))
-- **A step that cannot fit is a compile error** that says what would make it
-  fit. ([example](#the-memory-planner))
-- **Trains all the weights of Llama 3.2 1B on a fanless 16 GB MacBook Air**,
-  in an 8.25 GiB plan with bf16 activations and int8 optimizer state. A step
-  of 128 tokens takes 2.9 s. ([details](#a-llama-family-model-from-hugging-face))
-- **Runs a GPT-2 124M step in 81 ms on a Tesla T4**, in fp32 at batch 4x64,
-  against 86 ms for torch.compile with fused AdamW and 77 ms for llm.c.
-  ([details](docs/guide.md#cuda))
-- **Chats with SmolLM2 and Qwen3 and serves them to OpenAI clients**, from
-  their Hugging Face files. ([details](docs/guide.md#chat))
+```
+$ cd examples/gpt2-124m
+$ frugl plan gpt2.frugl --budget 1.5GiB
+...
+error: gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
+  ...
+  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
+```
 
-**[Try it in your browser](https://ambujone.github.io/frugl/)**: type the
-Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model and see
-whether training or running it fits your memory, with nothing to install. Or
-[chat with a model on your computer in 5 minutes](#try-it-in-5-minutes).
+Add that line to the train block and the same step fits in 1.24 GiB. int8
+state changes results a little and takes 8.85% more FLOPs here, so frugl uses
+it only where you allow it.
+
+**GPT-2 124M trains in 3.13 GiB**, against 6.90 GiB for eager PyTorch and
+5.32 GiB with checkpointing in every layer. These are process peaks at batch
+16x256 on an Apple M4 CPU. The plan was 3.08 GiB. frugl does 16% more FLOPs
+to get there, and without a budget it peaks at 8.91 GiB, more than PyTorch
+([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
+
+**All the weights of Llama 3.2 1B train on a fanless 16 GB MacBook Air**, in
+an 8.25 GiB plan with bf16 activations and int8 optimizer state. Most of the
+saving comes from the int8 state. A step of 128 tokens takes 2.9 s, and the
+longest run so far is 50 steps
+([details](docs/guide.md#llama-32-1b-from-hugging-face)).
+
+**[Try it in your browser](https://ambujone.github.io/frugl/)** with the
+Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model, or
+[on your computer in 5 minutes](#try-it-in-5-minutes).
+
+<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
+
+*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
   <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, frugl 3.13 GiB.">
 </picture>
 
-*GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU.*
-
-<img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl plan refuses GPT-2 124M at a 1.5 GiB budget and suggests int8 optimizer state, fits it at 1.75 GiB, then samples a short story from the TinyStories example.">
-
-*The planner refusing GPT-2 124M at 1.5 GiB and fitting it at 1.75 GiB, then a sample from the TinyStories example. The plan search is sped up and seed 7 was picked from 12 tries.*
+*GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU. In four runs, with and without a budget, frugl peaked at most 0.07 GiB above its plan.*
 
 You write the model, the loss and the optimizer, in 84 lines for a tiny
-GPT. The compiler derives the backward pass, plans every buffer of the
-training step ahead of time and emits plain C, Metal on Apple silicon or
-CUDA for NVIDIA GPUs.
+GPT. The compiler derives the backward pass, plans every buffer of the step
+and emits plain C, Metal or CUDA. Give it a budget and it recomputes
+activations to fit, or rejects the program. The budget covers the params,
+the optimizer state and the temporary buffers. frugl also runs models:
+[`frugl chat`](docs/guide.md#chat) talks to SmolLM2 and Qwen3 from their
+Hugging Face files, and [`frugl serve`](docs/guide.md#serving) serves them to
+OpenAI clients.
 
-Give the step a memory budget and the compiler recomputes activations in
-the backward pass to fit it, or rejects the program and says why. The
-budget covers the step itself: the params, the optimizer state and the
-temporary buffers. Recomputing activations to fit memory is not a new
-idea. See [Prior art](#prior-art) for how frugl relates to torch.compile,
-XLA and Checkmate.
+frugl is pre-alpha. Today it suits training and running small models on a
+laptop. The largest model it has trained is Qwen2.5-3B, for 5 steps on a
+Kaggle CPU machine. The aim is to become a language people pick to write and
+train LLMs. It is about 32,000 lines of Rust (not counting tests, comments
+and blank lines) with no third-party crates. It calls the system C compiler,
+plus Accelerate on macOS.
 
-Why a language and not a Python library? A frugl program is the whole
-training step with static shapes, so the compiler sees every value before
-anything runs. That is what lets it turn a step that cannot fit into a
-compile error instead of an out-of-memory error at run time.
+## Try it in 5 minutes
 
-Today frugl trains and runs small models on a laptop. The aim is to become
-a language people pick to write and train LLMs. It is pre-alpha: about
-32,000 lines of Rust (not counting tests, comments and blank lines) with no
-third-party crates. It calls the system C compiler, plus Accelerate on
-macOS. It runs on macOS and Linux. The
-[language reference](docs/language.md) covers the syntax and the builtins.
+You need a C compiler: `xcode-select --install` on macOS, or
+`sudo apt install build-essential libopenblas-dev` on Ubuntu and Debian.
+
+**1. Get frugl.** On macOS with Apple silicon:
+
+```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+tar -xzf frugl-macos-arm64.tar.gz && cd frugl-macos-arm64
+export PATH="$PWD:$PATH"
+```
+
+Or on Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later):
+
+```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
+export PATH="$PWD:$PATH"
+```
+
+**2. Ask a model a question.** This downloads SmolLM2-135M-Instruct (271 MB):
+
+```
+mkdir smol
+for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
+  curl -fL -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
+done
+echo "What is the capital of France?" | frugl chat smol
+```
+
+The first run compiles the model before it answers. That takes about 8
+seconds on an idle M4 and longer on a busy one, and took under 30 on a 4-CPU
+Linux machine. `frugl chat smol` alone keeps the chat open until Ctrl-D, and
+`frugl serve smol` serves the model to OpenAI clients.
+
+**3. Train a 27k-param GPT** on nursery rhymes and write text with it:
+
+```
+frugl train examples/tiny/tiny.frugl --save tiny.bin
+frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
+```
+
+**4. Give the step a budget** below the 1.66 MiB it plans by default:
+
+```
+frugl train examples/tiny/tiny.frugl --budget 900KiB
+```
+
+```
+budget 900.00 KiB: planned 737.38 KiB
+recomputed in the backward pass: cheap ops in layers 0-1
+  138 values, 364.54 kFLOP more per step (+1.56%), 1.66 MiB planned without recomputation
+stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the layers
+  256.00 KiB less than in f32, 766.46 kFLOP of conversions per step (+3.27%)
+...
+ 200  2.4415  val 2.5013
+```
+
+With `--budget 100KB` nothing fits and the same command fails with a report
+like the one at the top: the smallest plan is 580.38 KiB.
+
+Good to know:
+
+- frugl compiles with `cc` and keeps the result in `~/.cache/frugl`. The tiny
+  GPT takes about 7 seconds to compile on an idle M4, for `train` and again
+  for `sample`, and then its 200 steps take well under a second.
+- A model as small as SmolLM2-135M gets many facts wrong.
+- The tiny GPT's loss falls from 3.42 to 2.44, with 2.50 on the held-out
+  rhymes. Its text is shaped like the rhymes but is not real words. For real
+  text, try the [TinyStories model](#tinystories).
+- `tiny.frugl` allows bf16, so with the budget the loss at step 200 moves
+  from 2.4419 to 2.4415.
+- The macOS binary is not notarized. If you downloaded it with a browser,
+  clear the quarantine flag with `xattr -d com.apple.quarantine frugl`.
+  `curl` does not set that flag.
+- Older versions are on the
+  [releases page](https://github.com/ambujone/frugl/releases).
+
+To build from source instead, install Rust 1.88 or newer from
+[rustup.rs](https://rustup.rs), then run:
+
+```
+git clone https://github.com/ambujone/frugl && cd frugl
+cargo install --path crates/frugl-cli
+```
+
+[docs/guide.md](docs/guide.md) covers every command, the other examples,
+checkpoints and the data formats.
+
+## Questions
+
+**Why a language, when JAX also sees the whole step?** It is not the only way
+to plan memory, and JAX can report what a compiled step needs. In frugl the
+budget and what may be stored in lower precision are part of the program, so
+the compiler can refuse a step and name the line that would make it fit.
+
+**Doesn't PyTorch have a memory budget?** Yes, torch.compile has one for
+activations, a fraction from full checkpointing (0) to its default (1).
+frugl's is in bytes and also counts the params and the optimizer state. <!-- GAP torch-budget -->
+[Prior art](#prior-art) has more.
 
 ## The language
 
@@ -96,8 +205,8 @@ without comments and blank lines.
 ## The memory planner
 
 `frugl plan` plans one training step without running it. Nothing is
-trained or downloaded. With frugl installed (see
-[Try it](#try-it-in-5-minutes)), this fits a GPT-2 124M step (batch 4x64, AdamW) in 1.75 GiB:
+trained or downloaded. This fits a GPT-2 124M step (batch 4x64, AdamW) in
+1.75 GiB:
 
 ```
 $ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
@@ -110,18 +219,9 @@ recomputed in the backward pass: cheap ops in layers 0-10
   759 values, 95.20 MFLOP more per step (+0.05%), 1.93 GiB planned without recomputation
 ```
 
-At 1.5 GiB no plan fits. The compiler reports the smallest plan it found
-and which allowance would make the step fit:
-
-```
-$ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
-error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
-  recomputing cheap ops outside the layers, every op in layers 0-11
-  persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
-  ...
-  with `allow store bf16 for activations` the smallest plan is 1.59 GiB, still over by 91.39 MiB
-  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
-```
+At 1.5 GiB no plan fits, and the report at the top of this page names the
+allowance that would make it fit. The
+[planner's docs](docs/memory-planning.md) have the whole report.
 
 A failing search has to rule out every plan. It skips the plans that a
 lower bound on their size already rules out. Recomputation gives the same
@@ -144,105 +244,10 @@ a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 `frugl plan --sample` plans generating text instead: the params, the KV cache and the memory of the models that sample.
 
-Training the `3.1GiB` row on the CPU of the M4, the whole frugl process
-peaks at 3.13 GiB. PyTorch 2.15 in eager mode peaks at 6.90 GiB. With
-activation checkpointing in every layer it peaks at 5.32 GiB. Without a budget
-frugl peaks at 8.91 GiB, more than PyTorch, because it keeps values that
-PyTorch's fused kernels do not. The
-[method and commands](docs/memory-planning.md#measured-against-pytorch)
-are in the planner's docs.
-
-## Try it in 5 minutes
-
-Download the latest release, check it and unpack it. On macOS with Apple
-silicon:
-
-```
-curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
-curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
-shasum -a 256 -c --ignore-missing SHA256SUMS
-tar -xzf frugl-macos-arm64.tar.gz && cd frugl-macos-arm64
-```
-
-On Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later):
-
-```
-curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
-curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
-```
-
-frugl compiles each model with `cc`, so you need a C compiler:
-`xcode-select --install` on macOS, or
-`sudo apt install build-essential libopenblas-dev` on Ubuntu and Debian.
-Put `frugl` on your `PATH` and stay in this folder, which has the examples:
-
-```
-export PATH="$PWD:$PATH"
-```
-
-Download SmolLM2-135M-Instruct (271 MB) and talk to it:
-
-```
-mkdir smol
-for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -fL -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
-done
-frugl chat smol
-```
-
-Type `What is the capital of France?` and press Enter. The first run
-compiles the model, which took 8 seconds on an M4 and under 30 on a 4-CPU
-Linux machine. A model this small gets many facts wrong. Ctrl-D ends the
-chat, and `frugl serve smol` serves the same model to OpenAI clients.
-
-Now train a 27k-param GPT on nursery rhymes for 200 steps and write text
-with it:
-
-```
-frugl train examples/tiny/tiny.frugl --save tiny.bin
-frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
-```
-
-The first run compiles the step with `cc`, which takes about 7 seconds on
-an idle M4 and longer on a busy one. frugl keeps the compiled step in
-`~/.cache/frugl`. After that the 200 steps take well under a second.
-`sample` compiles its own step the first time, which takes as long.
-The loss falls from 3.42 to 2.44, with 2.50 on the held-out rhymes. The
-text is shaped like the rhymes but is not real words. For real text, try
-the [TinyStories model](#tinystories) below. Now give the step a
-budget below the 1.66 MiB it plans by default:
-
-```
-$ frugl train examples/tiny/tiny.frugl --budget 900KiB
-budget 900.00 KiB: planned 737.38 KiB
-recomputed in the backward pass: cheap ops in layers 0-1
-  138 values, 364.54 kFLOP more per step (+1.56%), 1.66 MiB planned without recomputation
-stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the layers
-  256.00 KiB less than in f32, 766.46 kFLOP of conversions per step (+3.27%)
-...
- 200  2.4415  val 2.5013
-```
-
-`tiny.frugl` allows bf16, so the loss at step 200 moves from 2.4419 to
-2.4415. With `--budget 100KB` nothing fits and the same command fails
-with a report like the one above: the smallest plan is 580.38 KiB.
-
-To build frugl from source instead, install Rust 1.88 or newer from
-[rustup.rs](https://rustup.rs), then run:
-
-```
-git clone https://github.com/ambujone/frugl && cd frugl
-cargo install --path crates/frugl-cli
-```
-
-The macOS binary is not notarized. If you downloaded it with a browser,
-clear the quarantine flag with `xattr -d com.apple.quarantine frugl`.
-`curl` does not set that flag. Older versions are on the
-[releases page](https://github.com/ambujone/frugl/releases).
-[docs/guide.md](docs/guide.md) covers every command, the other examples,
-checkpoints and the data formats.
+The peaks at the top of this page are from training the `3.1GiB` row, against
+PyTorch 2.15 in eager mode ([method and commands](docs/memory-planning.md#measured-against-pytorch)).
+Without a budget frugl needs more than PyTorch because it keeps values that
+PyTorch's fused kernels do not.
 
 ## Limits
 
@@ -280,12 +285,8 @@ checkpoints and the data formats.
   compared with a GPU framework. Generating text is slower than with
   mlx-lm ([Speed](#speed)).
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
-  new and has only been measured on one Tesla T4. There a GPT-2 124M step
-  at batch 4x64 took 81 ms, against 107 ms for torch.compile (86 ms with
-  fused AdamW), 154 ms for eager PyTorch 2.11.0 and 77 ms for llm.c's fp32
-  CUDA trainer. The C backend took 1,839 ms on that machine's 4 CPUs. On a
-  3.2M-param GPT eager PyTorch was a little faster: 9.7 ms against 10.9 ms
-  (see [the guide](docs/guide.md#cuda)).
+  new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
+  there ([Speed](#speed)).
 - LoRA on CUDA is behind Unsloth. On Qwen3-0.6B at batch 4x128 and rank 16,
   on a T4, frugl took 511 to 562 ms a step and 3.75 GiB of GPU memory. In
   another run Unsloth with fp16 weights took 154 ms and 2.32 GiB.
@@ -346,17 +347,6 @@ The largest planet in the solar system is Jupiter. It is the largest planet in t
 
 The first run compiles the model, which takes a minute or more.
 
-On a batch of 4x128 tokens, frugl's logits are within 1.4e-4 of Hugging
-Face transformers' (the largest logit is 36.4) and its gradients within
-7.6e-4. The tokenizer gives the same tokens as Hugging Face's on 728,368
-of 728,386 test strings. frugl reports an error for the other 18, which
-hold a control character that SmolLM2 has no token for. Hugging Face's
-tokenizer drops that character. Fine-tuned for 200 steps on tiny
-Shakespeare under a 2.25 GiB budget, the held-out loss fell from 3.57 to
-3.27, the process peaked at 2.52 GB and transformers loaded the exported
-result. The
-[guide](docs/guide.md#smollm2-135m-from-hugging-face) has the details.
-
 [examples/lora](examples/lora/lora.frugl) adds rank-8 LoRA to the same
 model in a few lines. Its step plans 1.10 GiB against 2.59 GiB for a full
 fine-tune, since the frozen weights stay in bf16, and the process peaked
@@ -383,41 +373,9 @@ writes a program from the model's `config.json`. `frugl plan --budget` then says
 full fine-tune fits, with no weights to download. The
 [guide](docs/guide.md#other-llama-family-models) shows SmolLM2-1.7B.
 
-Qwen2.5-0.5B loads straight from Hugging Face and matches transformers'
-logits and greedy tokens. It fine-tunes in a 4.5 GiB plan on a 16 GB
-MacBook Air ([guide](docs/guide.md#qwen25-05b-from-hugging-face)).
-Qwen2.5-3B loads from its two weight files through the index. On a Kaggle
-CPU machine its logits were within 1.6e-4 of transformers', its greedy
-text matched on 3 prompts and 5 steps of a full fine-tune ran in a 20.04
-GiB plan with bf16 activations and int8 optimizer state. Qwen2.5-7B has not
-been run.
-
-Llama 3.2 1B needs no example file. `frugl new` writes its program from
-`config.json`, with Llama 3's RoPE scaling. Its logits are within 1.1e-4 of
-transformers' and its greedy tokens are the same. A full fine-tune with
-bf16 activations and int8 optimizer state fits in an 8.25 GiB plan and
-takes 2.9 s per step of 128 tokens on the same MacBook Air. The longest
-run so far is 50 steps on tiny Shakespeare, which took the held-out loss
-from 3.777 to 3.678 ([guide](docs/guide.md#llama-32-1b-from-hugging-face)).
-
-TinyLlama 1.1B, a Llama 2 model, loads the same way. frugl reads its
-SentencePiece `tokenizer.json`, with byte fallback for characters that
-have no token. Its logits are within 5.3e-5 of transformers' and its
-greedy text is the same for 6 prompts. A full fine-tune with int8
-optimizer state fits in a 7 GiB plan
-([guide](docs/guide.md#tinyllama-11b-from-hugging-face)).
-
-Qwen3-0.6B also needs no example file. Its program puts RMSNorm on each
-query and key head and takes its 128-channel heads from `head_dim`. Its
-logits are within 1.6e-4 of transformers' and its greedy tokens are the
-same. A full fine-tune fits in a 4.5 GiB plan on the same MacBook Air
-([guide](docs/guide.md#qwen3-06b-from-hugging-face)).
-
-Gemma 3 270M loads the same way. Its logits are within 1.1e-4 of
-transformers' and greedy decoding writes the same text for 4 prompts. A
-full fine-tune at batch 4x128 fits in a 4.5 GiB plan. A context longer than
-its sliding window of 512 tokens is refused
-([guide](docs/guide.md#gemma-3-270m-from-hugging-face)).
+SmolLM2, Qwen2.5, Qwen3, Llama 3.2, TinyLlama and Gemma 3 models were
+checked against transformers, with logits within 2.8e-4
+([results for each model](docs/guide.md#models-checked-against-transformers)).
 
 ## Speed
 
@@ -438,6 +396,12 @@ with `--gemm mps`, against 268 ms for the C backend. The 3.2M-param GPT
 takes 23 and 18 ms/step on the GPU, against 31 on the CPU. On the tiny
 model the GPU is slower: 0.95 ms/step with the tiled kernel and 2.2 with
 MPS, against 0.47 for the C backend.
+
+On a Tesla T4 (`--backend cuda`), a GPT-2 124M step in fp32 at batch 4x64
+takes 81 ms, against 77 ms for llm.c, 86 ms for torch.compile with fused
+AdamW, 107 ms without it and 154 ms for eager PyTorch 2.11.0. The C backend
+took 1,839 ms on that machine's 4 CPUs. On a 3.2M-param GPT eager PyTorch
+was a little faster: 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
 
 Generating text, in tokens per second:
 
