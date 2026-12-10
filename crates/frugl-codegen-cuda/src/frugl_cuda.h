@@ -24,6 +24,8 @@
  *   <model>_step_v uploads the inputs and scalars, and downloads only the
  *       step status and the loss.
  *   <model>_output downloads the output.
+ *   <model>_reserve makes the device memory of an arena as large as the
+ *       largest model that shares it needs, so that no step grows it.
  *   <model>_release frees the device memory of an arena. Call it before
  *       freeing or reusing an arena that ran a step.
  *
@@ -389,17 +391,12 @@ static inline int frugl_cuda_push(frugl_cuda_ranges *r, size_t at, size_t bytes)
     return 1;
 }
 
-/* Starts a step on the host arena H: makes the device arena on the first
- * step, or grows it for a model that needs more memory, clears the step
- * status and uploads the tensors the caller may have written and the
- * persistent tensors of this model the device does not hold yet. Returns
- * NULL if the GPU has no room. */
-static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int count,
-                                                 const size_t *offset,
-                                                 const frugl_tensor_info *info)
+/* The device copy of the host arena H, made or grown to at least `bytes`.
+ * Growing it holds the old copy and the new one at once. Returns NULL if
+ * the GPU has no room. */
+static inline frugl_cuda_model *frugl_cuda_arena(uint8_t *H, size_t bytes)
 {
     frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
-    int i, zero = FRUGL_OK;
     if (!m) {
         m = (frugl_cuda_model *)calloc(1, sizeof *m);
         if (!m) {
@@ -424,6 +421,22 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
         m->dev = dev;
         m->bytes = bytes;
     }
+    return m;
+}
+
+/* Starts a step on the host arena H: makes the device arena on the first
+ * step, or grows it for a model that needs more memory, clears the step
+ * status and uploads the tensors the caller may have written and the
+ * persistent tensors of this model the device does not hold yet. Returns
+ * NULL if the GPU has no room. */
+static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int count,
+                                                 const size_t *offset,
+                                                 const frugl_tensor_info *info)
+{
+    frugl_cuda_model *m = frugl_cuda_arena(H, bytes);
+    int i, zero = FRUGL_OK;
+    if (!m)
+        return NULL;
     frugl_cuda_upload(m, 0, &zero, sizeof zero);
     for (i = 0; i < m->written.len; i++) {
         frugl_cuda_range r = m->written.at[i];

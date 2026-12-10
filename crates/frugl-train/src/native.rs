@@ -1386,6 +1386,7 @@ type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
 type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
+type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 /// One generated model in an arena, which other models may share.
@@ -1443,8 +1444,19 @@ impl<'a> Model<'a> {
                 Some(seed) => lib.sym::<CreateFn>(name, "create")?(arena.ptr.cast(), seed),
                 None => lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast()),
             };
-            if matches!(device, Device::Cuda | Device::CudaEmulated) {
+            // The first model makes the CUDA copy of the arena as large as
+            // the arena, so that a larger model that shares it later does
+            // not grow it, which would hold two copies at once.
+            if matches!(device, Device::Cuda | Device::CudaEmulated)
+                && arena.device_copy.get().is_none()
+            {
                 arena.device_copy.set(Some(lib.sym(name, "release")?));
+                if lib.sym::<ReserveFn>(name, "reserve")?(arena.ptr.cast(), arena.bytes) != 0 {
+                    return Err(format!(
+                        "the GPU has no room for the {} the models take",
+                        frugl_plan::fmt_bytes(arena.bytes as u64)
+                    ));
+                }
             }
             Ok(Model {
                 arena: Rc::clone(arena),
