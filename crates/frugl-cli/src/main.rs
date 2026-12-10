@@ -1815,8 +1815,15 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
         None => String::new(),
     };
     eprintln!("memory plan: {}{fits}", plan.summary());
-    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("127.0.0.1:{port}: {}", frugl_train::io_message(&e)))?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        let hint = match e.kind() {
+            std::io::ErrorKind::AddrInUse => {
+                ". Pick another port with --port N, or any free one with --port 0"
+            }
+            _ => "",
+        };
+        format!("127.0.0.1:{port}: {}{hint}", frugl_train::io_message(&e))
+    })?;
     let port = listener.local_addr().map_or(port, |a| a.port());
     let mut params = t.load_from(&m.load)?;
     if let Some(line) = missing_line(&t, &params) {
