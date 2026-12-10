@@ -147,9 +147,9 @@
   .numbers a, .name { white-space: nowrap; }
   @media (prefers-reduced-motion: no-preference) {
     html { scroll-behavior: smooth; }
-    .after i:nth-of-type(2) { animation: shrink-state 1.1s 0.5s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
-    .after i:nth-of-type(3) { animation: shrink-temp 1.1s 0.5s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
-    .after b { animation: appear 0.5s 1.4s backwards; }
+    .play .after i:nth-of-type(2) { animation: shrink-state 1.1s 0.5s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
+    .play .after i:nth-of-type(3) { animation: shrink-temp 1.1s 0.5s cubic-bezier(0.6, 0, 0.2, 1) backwards; }
+    .play .after b { animation: appear 0.5s 1.4s backwards; }
     @keyframes shrink-state { from { width: 57.4%; } }
     @keyframes shrink-temp { from { width: 9.9%; } }
     @keyframes appear { from { opacity: 0; } }
@@ -378,6 +378,10 @@
       <a class="button" href="#install">Get frugl</a></p>
   </div>
   <figure>
+    <script>
+      // A page that is not on screen shows the finished picture.
+      if (document.visibilityState === "visible") document.currentScript.parentElement.classList.add("play");
+    </script>
     <div role="img" aria-label="The memory of one training step of Llama 3.2 1B. As written it plans 15.40 GiB. frugl's plan is 8.25 GiB.">
       <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>as written</b></div>
       <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>with frugl's plan</small></b></div>
