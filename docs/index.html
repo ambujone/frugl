@@ -477,6 +477,11 @@ tools, such as llama.cpp or Ollama, use different amounts.</p>
 </div>
 <p id="fit-setup" class="small"></p>
 <p id="fit-timing" class="timing"></p>
+<div class="share">
+  <a class="button primary" href="#install">Get frugl</a>
+  <button type="button" id="fit-link">Copy link to this plan</button>
+  <span id="fit-link-note" class="small" role="status" aria-live="polite"></span>
+</div>
 <div class="settings">
 <div class="choose">
   <label class="field fit-only">Texts per step (batch) <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
@@ -492,10 +497,6 @@ tools, such as llama.cpp or Ollama, use different amounts.</p>
 <p class="muted small fit-only">These lines let frugl store some temporary values (activations) in 16 bits (bf16)
 and the optimizer state in 8 bits (int8), instead of 32. That saves memory and changes results a little.</p>
 <p class="muted small run-only" hidden>f32 stores each weight in 32 bits. bf16, q8 and q4 use about 16, 8 and 4.</p>
-<div class="share">
-  <button type="button" id="fit-link">Copy link to this plan</button>
-  <span id="fit-link-note" class="small" role="status" aria-live="polite"></span>
-</div>
 </div>
 <p class="muted small">From <a id="fit-source" href="https://huggingface.co/unsloth/Llama-3.2-1B/blob/main/config.json">unsloth/Llama-3.2-1B/config.json</a><span id="fit-params"></span></p>
 <div id="fit-more" hidden>
