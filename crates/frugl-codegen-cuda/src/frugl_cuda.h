@@ -108,6 +108,43 @@ static int frugl_cuda_phase;
 
 #endif
 
+/* Four f32 or u32 values next to each other in memory, which a GEMV
+ * kernel loads at once from an address that is a multiple of 16 bytes. */
+#if defined(FRUGL_CUDA_EMULATE)
+typedef struct {
+    float x, y, z, w;
+} frugl_f4;
+typedef struct {
+    uint32_t x, y, z, w;
+} frugl_u4;
+#else
+typedef float4 frugl_f4;
+typedef uint4 frugl_u4;
+#endif
+
+FRUGL_FN frugl_f4 frugl_load_f4(const float *p)
+{
+#if defined(FRUGL_CUDA_EMULATE)
+    frugl_f4 v;
+    memcpy(&v, p, sizeof v);
+    return v;
+#else
+    return *(const float4 *)p;
+#endif
+}
+
+/* Eight bf16 values: element 2i is the low half of word i. */
+FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
+{
+#if defined(FRUGL_CUDA_EMULATE)
+    frugl_u4 v;
+    memcpy(&v, p, sizeof v);
+    return v;
+#else
+    return *(const uint4 *)p;
+#endif
+}
+
 /* The place of a persistent tensor in the arena. */
 typedef struct {
     size_t at, bytes;

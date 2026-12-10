@@ -853,6 +853,10 @@ struct Sweep {
     alpha: f32,
     beta: f32,
     shared: Option<char>,
+    /// B is stored in bf16.
+    bf16: bool,
+    /// The rows of the operands start at multiples of 16 bytes.
+    aligned: bool,
 }
 
 /// Rows and columns as stored, for an operand that is transposed if `t`.
@@ -864,10 +868,10 @@ fn stored(rows: usize, cols: usize, t: bool) -> (usize, usize) {
 /// the old C, each at an offset in a buffer with padded rows, a copy of
 /// the old C into the output and the GEMM into it.
 fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
-    let mut buffer = |name: String, elems: usize, kind: BufKind| {
+    let mut buffer = |name: String, dtype: DType, elems: usize, kind: BufKind| {
         p.buffers.push(Buffer {
             name,
-            dtype: DType::F32,
+            dtype,
             elems,
             kind,
             init: None,
@@ -875,14 +879,17 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         });
         BufferId(p.buffers.len() as u32 - 1)
     };
-    let mut matrix = |name: String, (rows, cols): (usize, usize), batch: usize| {
-        let (offset, ld) = (5, cols + 3);
+    let mut matrix = |name: String, dtype: DType, (rows, cols): (usize, usize), batch: usize| {
+        let (offset, ld) = match s.aligned {
+            true => (16, (cols + 3).next_multiple_of(8)),
+            false => (5, cols + 3),
+        };
         let elems = offset + batch * rows * ld;
-        let buf = buffer(name, elems, BufKind::Input);
+        let buf = buffer(name, dtype, elems, BufKind::Input);
         let batch_stride = if batch > 1 { rows * ld } else { 0 };
         let m = Matrix {
             buf,
-            dtype: DType::F32,
+            dtype,
             offset,
             ld,
             batch_stride,
@@ -890,11 +897,18 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         (m, elems)
     };
     let shared = |x| if s.shared == Some(x) { 1 } else { s.batch };
-    let (a, _) = matrix(format!("a{i}"), stored(s.m, s.k, s.ta), shared('a'));
-    let (b, _) = matrix(format!("b{i}"), stored(s.k, s.n, s.tb), shared('b'));
-    let (old, elems) = matrix(format!("c{i}"), (s.m, s.n), s.batch);
+    let f32 = DType::F32;
+    let b_dtype = if s.bf16 { DType::BF16 } else { f32 };
+    let (a, _) = matrix(format!("a{i}"), f32, stored(s.m, s.k, s.ta), shared('a'));
+    let (b, _) = matrix(
+        format!("b{i}"),
+        b_dtype,
+        stored(s.k, s.n, s.tb),
+        shared('b'),
+    );
+    let (old, elems) = matrix(format!("c{i}"), f32, (s.m, s.n), s.batch);
     let c = Matrix {
-        buf: buffer(format!("out{i}"), elems, BufKind::Temp),
+        buf: buffer(format!("out{i}"), f32, elems, BufKind::Temp),
         ..old.clone()
     };
     let access = |buf| Access {
@@ -993,7 +1007,11 @@ fn gemm_sweep_matches_an_f64_gemm() {
         alpha: 1.0,
         beta: 0.0,
         shared: None,
+        bf16: false,
+        aligned: false,
     };
+    let wide = |s: Sweep| Sweep { aligned: true, ..s };
+    let bf16 = |s: Sweep| Sweep { bf16: true, ..s };
     let cases = [
         sweep(1, 256, 128, 64, false, false),
         sweep(1, 200, 150, 77, false, false),
@@ -1025,6 +1043,49 @@ fn gemm_sweep_matches_an_f64_gemm() {
         sweep(1, 16, 600, 45, true, false),
         sweep(1, 7, 9, 5, true, true),
         sweep(2, 40, 30, 300, false, false),
+        // Few rows of C: the GEMV kernels.
+        sweep(1, 1, 300, 1024, false, true),
+        sweep(1, 1, 37, 3075, false, true),
+        sweep(3, 2, 50, 64, false, true),
+        sweep(2, 8, 9, 130, true, true),
+        sweep(1, 1, 5, 3, false, true),
+        Sweep {
+            shared: Some('b'),
+            alpha: 0.5,
+            beta: 0.75,
+            ..sweep(4, 3, 65, 41, false, true)
+        },
+        sweep(1, 1, 300, 1024, false, false),
+        sweep(3, 2, 64, 300, false, false),
+        sweep(2, 8, 130, 9, true, false),
+        sweep(1, 1, 1, 77, false, false),
+        Sweep {
+            shared: Some('a'),
+            alpha: -2.0,
+            beta: 1.0,
+            ..sweep(4, 3, 41, 65, true, false)
+        },
+        // Rows that start at multiples of 16 bytes, loaded several
+        // elements at a time, and a B in bf16.
+        wide(sweep(1, 1, 300, 1024, false, true)),
+        wide(sweep(3, 2, 50, 67, false, true)),
+        wide(sweep(2, 8, 9, 130, true, true)),
+        wide(bf16(sweep(1, 1, 300, 1024, false, true))),
+        wide(bf16(sweep(1, 2, 37, 3075, false, true))),
+        wide(bf16(sweep(3, 8, 20, 70, true, true))),
+        bf16(sweep(2, 3, 50, 67, false, true)),
+        bf16(sweep(2, 3, 64, 300, false, false)),
+        wide(bf16(sweep(1, 1, 130, 40, true, false))),
+        // A bf16 B with a C of many rows, widened for cuBLAS.
+        bf16(sweep(1, 129, 257, 95, false, true)),
+        bf16(sweep(1, 200, 150, 77, false, false)),
+        bf16(sweep(3, 33, 47, 29, true, false)),
+        Sweep {
+            shared: Some('b'),
+            alpha: 0.5,
+            beta: 0.75,
+            ..bf16(sweep(2, 65, 64, 40, true, true))
+        },
     ];
     let mut p = KernelProgram::default();
     let mats: Vec<[Matrix; 3]> = cases
@@ -1034,16 +1095,21 @@ fn gemm_sweep_matches_an_f64_gemm() {
         .collect();
     let layout = Layout::no_reuse(&p);
     let mut rng = Rng(0x6E33);
+    // A bf16 input holds values that bf16 has.
     let inputs: Vec<Vec<f64>> = p
         .inputs
         .iter()
-        .map(|&b| (0..p.buffer(b).elems).map(|_| rng.uniform()).collect())
+        .map(|&b| {
+            let b = p.buffer(b);
+            let v = (0..b.elems).map(|_| rng.uniform()).collect();
+            frugl_interp::round_values(b.dtype, v)
+        })
         .collect();
     let n = "gemm_sweep";
     let dir = scratch(n);
     let mut feed = Vec::new();
-    for v in &inputs {
-        push_values(&mut feed, DType::F32, v);
+    for (v, &b) in inputs.iter().zip(&p.inputs) {
+        push_values(&mut feed, p.buffer(b).dtype, v);
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let files = emit(&p, &layout, &options(n)).unwrap().files;
