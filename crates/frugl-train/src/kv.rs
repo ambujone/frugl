@@ -92,13 +92,15 @@ impl Kv {
         })
     }
 
-    /// The calls of a prefill of `w` tokens that read the first `n`
-    /// tokens: the first position each reads from and its `pos`, the last
-    /// token's position. Each call reads `w` tokens, or the `n` there are,
-    /// and the last call gives the logits after them all.
-    pub fn chunks(w: usize, n: usize) -> impl Iterator<Item = (usize, usize)> {
-        (1..=n.div_ceil(w)).map(move |k| {
-            let pos = (k * w).min(n) - 1;
+    /// The calls of a prefill of `w` tokens that read the tokens from
+    /// position `from` to `n`, after a cache that holds the first `from`:
+    /// the first position each reads from and its `pos`, the last token's
+    /// position. Each call reads `w` tokens, or the `n` there are, so the
+    /// last one may read some cached tokens again, and the last call gives
+    /// the logits after them all.
+    pub fn chunks(w: usize, from: usize, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        (1..=(n - from).div_ceil(w)).map(move |k| {
+            let pos = (from + k * w).min(n) - 1;
             ((pos + 1).saturating_sub(w), pos)
         })
     }

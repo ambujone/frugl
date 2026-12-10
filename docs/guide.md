@@ -1001,8 +1001,8 @@ agent sends the whole conversation with every request, so a request that
 continues it starts with the same tokens as the one before. frugl reads
 only the tokens after those, and `usage.prompt_tokens_details.cached_tokens`
 says how many it kept. A long new part, such as a pasted file, is read
-again from the start in one prefill, which is faster than reading it a
-token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
+after those in the chunks of the prefill, which is faster than reading
+it a token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
 the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 77 ms. The same prompt sent fresh took 252 ms. The
 server prints a line for each request with these counts and times.

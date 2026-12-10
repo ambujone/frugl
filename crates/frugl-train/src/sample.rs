@@ -205,7 +205,7 @@ impl Trainer {
             let row = if next {
                 logits.logits(Feed::Next(tokens[len - 1], len - 1))?
             } else {
-                logits.logits(Feed::Window(&tokens[len.saturating_sub(t)..]))?
+                logits.logits(Feed::Window(&tokens[len.saturating_sub(t)..], 0))?
             };
             // Once the context is longer than T, every token moves the
             // window and so the position of every token in it.
@@ -556,9 +556,10 @@ impl SamplePlan {
 /// What the model is fed to compute the logits of the next token.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum Feed<'a> {
-    /// At most `T` tokens, from position 0. A model with a KV cache keeps
-    /// what it computed for them.
-    Window(&'a [u32]),
+    /// At most `T` tokens from position 0, of which a model with a KV
+    /// cache already holds the first so many. It reads the rest and keeps
+    /// what it computed for them. A model without one reads them all.
+    Window(&'a [u32], usize),
     /// One token and its position, after the tokens fed before. Only a
     /// model with a KV cache takes it.
     Next(u32, usize),

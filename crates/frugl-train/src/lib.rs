@@ -116,7 +116,7 @@ pub struct Trainer {
 /// the same slots of its cache and gives the same logits.
 pub(crate) fn row_chunks(kv: &Kv, w: &[&[u32]]) -> Vec<(Vec<i32>, Vec<i32>)> {
     let chunks: Vec<Vec<(usize, usize)>> = (w.iter())
-        .map(|w| Kv::chunks(kv.chunk, w.len()).collect())
+        .map(|w| Kv::chunks(kv.chunk, 0, w.len()).collect())
         .collect();
     let calls = chunks.iter().map(Vec::len).max().unwrap_or(0);
     (0..calls)
@@ -915,14 +915,15 @@ impl Trainer {
     }
 
     /// An empty [`Context`] for generating with this model: it sees `T`
-    /// tokens and draws from the classes that the tokenizer has tokens
-    /// for.
+    /// tokens, reads the chunks of its prefill and draws from the classes
+    /// that the tokenizer has tokens for.
     pub fn context(&self) -> Context {
         let classes = match &self.tokenizer {
             Some(tk) => self.classes.min(tk.len()),
             None => self.classes,
         };
-        Context::new(self.shape[1], classes)
+        let t = self.shape[1];
+        Context::new(t, self.kv.as_ref().map_or(t, |kv| kv.chunk), classes)
     }
 
     /// The tokenizer that turns the tokens of token files into text.
@@ -1050,9 +1051,9 @@ impl Trainer {
             Ok::<_, String>(outs[0].data.iter().map(|v| v.to_f64()).collect())
         };
         let mut logits = |feed: Feed| match feed {
-            Feed::Window(ctx) => {
+            Feed::Window(ctx, from) => {
                 let mut row = Vec::new();
-                for (start, pos) in Kv::chunks(kv.chunk, ctx.len()) {
+                for (start, pos) in Kv::chunks(kv.chunk, from, ctx.len()) {
                     let mut idx = vec![0.0; kv.chunk];
                     for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
                         *d = k as f64;
@@ -1083,7 +1084,7 @@ impl Trainer {
             mask: None,
         };
         let mut logits = |feed: Feed| {
-            let Feed::Window(ctx) = feed else {
+            let Feed::Window(ctx, _) = feed else {
                 unreachable!("the forward graph keeps no cache")
             };
             for (d, &k) in batch.idx.iter_mut().zip(ctx) {

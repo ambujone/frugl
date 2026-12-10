@@ -202,7 +202,8 @@ fn bits<F: Float>(v: &[F]) -> Vec<u64> {
 /// bit for bit: prefill at every position, steps from an empty cache and
 /// steps that continue a prefill of the first 3 tokens. So does a prefill
 /// that reads 3 tokens at a time, in the calls of [`Kv::chunks`], for
-/// prompts of every length, and steps that continue one of 5 tokens.
+/// prompts of every length, from position 0 or after a cache that holds
+/// the first tokens, and steps that continue one of 5 tokens.
 fn same_logits<F: Float>(t: &Trainer) {
     let kv = t.kv.as_ref().unwrap();
     let three = kv_of(t, 3);
@@ -248,10 +249,10 @@ fn same_logits<F: Float>(t: &Trainer) {
         }
         false => eval(kenv, &kv.step, &[idx[p]], p),
     };
-    // The calls that read the first `len` tokens, 3 at a time.
-    let chunks = |kenv: &mut Env<F>, len: usize| {
+    // The calls that read the tokens from `from` to `len`, 3 at a time.
+    let chunks = |kenv: &mut Env<F>, from: usize, len: usize| {
         let mut out = Vec::new();
-        for (start, p) in Kv::chunks(three.chunk, len) {
+        for (start, p) in Kv::chunks(three.chunk, from, len) {
             let mut w = idx[start..len].to_vec();
             w.resize(3, 0.0);
             out = eval(kenv, &three.prefill, &w, p);
@@ -273,10 +274,16 @@ fn same_logits<F: Float>(t: &Trainer) {
     }
     for len in 1..=cols {
         clear(&mut kenv);
-        assert_eq!(chunks(&mut kenv, len), want(len - 1), "chunks of {len}");
+        assert_eq!(chunks(&mut kenv, 0, len), want(len - 1), "chunks of {len}");
+        for from in 1..len {
+            clear(&mut kenv);
+            chunks(&mut kenv, 0, from);
+            let got = chunks(&mut kenv, from, len);
+            assert_eq!(got, want(len - 1), "chunks of {len} after {from}");
+        }
     }
     clear(&mut kenv);
-    chunks(&mut kenv, 5);
+    chunks(&mut kenv, 0, 5);
     for p in 5..cols {
         assert_eq!(
             run(&mut kenv, false, p, p + 1),
@@ -730,6 +737,45 @@ fn long_prompts_sample_as_the_forward_model() {
     }
 }
 
+/// A compiled model with a cache that holds the first tokens of a prompt
+/// reads the rest in the chunks of its prefill and gives the logits, bit
+/// for bit, that it gives when it reads the whole prompt, in C and on the
+/// GPU.
+#[test]
+fn compiled_prefill_reads_after_the_cache() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let mut devices = vec![Device::Cpu];
+    if have_metal() {
+        devices.push(Device::Metal);
+    }
+    let bits = |row: Vec<f64>| row.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for device in devices {
+        for t in [chunked(shakespeare(), 16), chunked(qwen2(), 3)] {
+            let sampler = t.build_sampler(&opts, device, Weights::F32, || {}).unwrap();
+            let n = t.shape[1] - 1;
+            let prompt: Vec<u32> = (0..n).map(|i| (i * 7 + 3) as u32 % 20).collect();
+            t.with_sampler(&sampler, loud(&t), 0, |m, cache| {
+                assert!(cache);
+                let whole = bits(m.logits(Feed::Window(&prompt, 0))?);
+                for from in [1, 2, 3, 5, n - 1] {
+                    m.logits(Feed::Window(&prompt[..from], 0))?;
+                    let rest = bits(m.logits(Feed::Window(&prompt, from))?);
+                    assert!(rest == whole, "{device:?}, after {from}");
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+}
+
 /// On Metal, sampling at temperature 0 queues the step of the next token
 /// while the GPU runs the current one, and the GPU picks each token. The
 /// text is the same as when every step waits and the host picks, also past
@@ -811,7 +857,7 @@ fn metal_steps_stop_early_and_go_on() {
             assert!(cache);
             let mut all: Vec<u32> = Vec::new();
             let mut pos = 4;
-            let mut token = first(&m.logits(Feed::Window(&[3, 1, 4, 1]))?);
+            let mut token = first(&m.logits(Feed::Window(&[3, 1, 4, 1], 0))?);
             // Each turn takes at most `steps` tokens and stops after
             // `stop` of them. Then two tokens of a new message follow.
             for (steps, stop) in [(8, 3), (6, 1), (5, 9), (1, 1), (7, 7)] {

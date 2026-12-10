@@ -604,7 +604,7 @@ fn answer(
         e.code = Some("context_length_exceeded");
         return refuse(e);
     }
-    let cached = context.reuse(&prompt);
+    context.reuse(&prompt);
     let d = &model.draw;
     let draw = Draw {
         temperature: r.temperature.unwrap_or(d.temperature),
@@ -680,10 +680,8 @@ fn answer(
             return;
         }
     };
-    // A prefill reads the whole prompt again.
     let cached = match read {
-        Read::Steps(_) => cached,
-        Read::Prefill(_) => 0,
+        Read::Steps(k) | Read::Prefill(k) => prompt.len() - k,
     };
     text.push(&utf8.finish());
     text.finish();
@@ -755,7 +753,7 @@ fn answer(
     }
     let read = match read {
         Read::Steps(k) => format!("read {k} new one at a time"),
-        Read::Prefill(k) => format!("read all {k} in a prefill"),
+        Read::Prefill(k) => format!("read {k} new in a prefill"),
     };
     let first = first.map_or("no token".into(), |t| {
         format!("first token after {:.3} s", t.as_secs_f64())
@@ -1113,7 +1111,10 @@ mod tests {
         let end = tk.added("<|im_end|>").unwrap();
         let mut logits = |f: frugl_train::Feed| {
             match f {
-                frugl_train::Feed::Window(w) => *read = w.to_vec(),
+                frugl_train::Feed::Window(w, from) => {
+                    assert_eq!(read[..from], w[..from]);
+                    *read = w.to_vec()
+                }
                 frugl_train::Feed::Next(k, pos) => {
                     read.truncate(pos);
                     read.push(k);
@@ -1192,7 +1193,7 @@ mod tests {
             draw: Draw::new(0.0, 200),
             seed: 0,
         };
-        let mut context = Context::new(4096, tk.len());
+        let mut context = Context::new(4096, 4096, tk.len());
         let mut read = Vec::new();
         let tool = r#"{"type": "function", "function": {"name": "get_weather"}}"#;
         let ask = r#"{"role": "user", "content": "Weather in Paris?"}"#;

@@ -217,7 +217,10 @@ fn a_dialog_keeps_the_cache_between_turns() {
             for s in say {
                 let mut feed = |f: Feed| {
                     match f {
-                        Feed::Window(w) => read = w.to_vec(),
+                        Feed::Window(w, from) => {
+                            assert_eq!(read[..from], w[..from]);
+                            read = w.to_vec()
+                        }
                         Feed::Next(k, pos) => {
                             assert!(pos <= read.len());
                             read.truncate(pos);
