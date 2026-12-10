@@ -558,6 +558,42 @@ Qwen2.5-3B was checked against Hugging Face transformers on a Kaggle CPU machine
 </details>
 </section>
 
+<section class="demo" id="demo" aria-labelledby="demo-title">
+<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds, on a 450 MiB budget</h2>
+<p class="sub">The same question to SmolLM2-135M-Instruct, before and after 100 training steps on an M4 MacBook Air.</p>
+<div class="chat">
+  <div class="ask"><p>Where should I go on holiday?</p></div>
+  <div><h3>Before</h3><p>Where to go on holiday can vary greatly depending on your preferences, budget,
+    and interests. However, I can suggest a few popular destinations that offer a mix of relaxation, adventure, and
+    cultural experiences.</p></div>
+  <div class="new"><h3>After</h3><p>Arr, I recommend the island of Tortuga, matey, where the gold doubloons are
+    worth a king's ransom.</p></div>
+</div>
+<div class="recording">
+<script>
+  // Here, before the image, so that the browser does not load it yet.
+  {
+    const box = document.currentScript.parentElement;
+    box.classList.add("waiting");
+    new IntersectionObserver(([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      box.classList.remove("waiting");
+      observer.disconnect();
+    }, { threshold: 0.3 }).observe(box);
+  }
+</script>
+<picture>
+  <source media="(max-width: 600px)" srcset="img/frugl-demo-phone.svg" width="422" height="702">
+  <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+</picture>
+<p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
+</div>
+<p class="muted small">Training and the two compile waits are sped up, as the title bar shows. The question
+was picked from 10, and many of this small model's answers are wrong. Only a small part added to the model is
+trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
+<a href="https://github.com/ambujone/frugl#readme">What the recording does</a></p>
+</section>
+
 <section class="planner" aria-labelledby="planner-title">
 <h2 id="planner-title">Too big? The compiler names the fix</h2>
 <p class="sub">Here is a training step of <span id="model-name">GPT-2 124M</span>. Take the compiler's suggestion or drag the budget.</p>
@@ -634,42 +670,6 @@ answers: does not fit, the smallest plan is 1.59 GiB. With
   it as is. Training it needs the weights and the data, which the page does not load.</p>
   <pre id="gpt2-src"></pre>
 </details>
-</section>
-
-<section class="demo" id="demo" aria-labelledby="demo-title">
-<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds, on a 450 MiB budget</h2>
-<p class="sub">The same question to SmolLM2-135M-Instruct, before and after 100 training steps on an M4 MacBook Air.</p>
-<div class="chat">
-  <div class="ask"><p>Where should I go on holiday?</p></div>
-  <div><h3>Before</h3><p>Where to go on holiday can vary greatly depending on your preferences, budget,
-    and interests. However, I can suggest a few popular destinations that offer a mix of relaxation, adventure, and
-    cultural experiences.</p></div>
-  <div class="new"><h3>After</h3><p>Arr, I recommend the island of Tortuga, matey, where the gold doubloons are
-    worth a king's ransom.</p></div>
-</div>
-<div class="recording">
-<script>
-  // Here, before the image, so that the browser does not load it yet.
-  {
-    const box = document.currentScript.parentElement;
-    box.classList.add("waiting");
-    new IntersectionObserver(([entry], observer) => {
-      if (!entry.isIntersecting) return;
-      box.classList.remove("waiting");
-      observer.disconnect();
-    }, { threshold: 0.3 }).observe(box);
-  }
-</script>
-<picture>
-  <source media="(max-width: 600px)" srcset="img/frugl-demo-phone.svg" width="422" height="702">
-  <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
-</picture>
-<p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
-</div>
-<p class="muted small">Training and the two compile waits are sped up, as the title bar shows. The question
-was picked from 10, and many of this small model's answers are wrong. Only a small part added to the model is
-trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
-<a href="https://github.com/ambujone/frugl#readme">What the recording does</a></p>
 </section>
 
 <section class="training" aria-labelledby="train-title">
