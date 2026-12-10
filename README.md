@@ -308,7 +308,7 @@ keeps values that PyTorch's fused kernels do not.
   than with mlx-lm in q4 and bf16, and level in q8 ([Speed](#speed)).
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
   new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
-  there ([Speed](#speed)).
+  there, and so is PyTorch's in fp16 ([Speed](#speed)).
 - LoRA on CUDA is behind Unsloth. On Qwen3-0.6B at batch 4x128 and rank 16,
   on a T4, frugl took 511 to 562 ms a step and 3.75 GiB of GPU memory. In
   another run Unsloth with fp16 weights took 154 ms and 2.32 GiB.
@@ -419,11 +419,19 @@ takes 23 and 18 ms/step on the GPU, against 31 on the CPU. On the tiny
 model the GPU is slower: 0.95 ms/step with the tiled kernel and 2.2 with
 MPS, against 0.47 for the C backend.
 
-On a Tesla T4 (`--backend cuda`), a GPT-2 124M step in fp32 at batch 4x64
-takes 81 ms, against 77 ms for llm.c, 86 ms for torch.compile with fused
-AdamW, 107 ms without it and 154 ms for eager PyTorch 2.11.0. The C backend
-took 1,839 ms on that machine's 4 CPUs. On a 3.2M-param GPT eager PyTorch
-was a little faster: 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
+A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
+
+| | ms/step | peak GPU memory |
+|---|---|---|
+| frugl, fp32 | 85.8 | 2,101 MiB |
+| PyTorch 2.11.0, torch.compile with fused AdamW, fp16 | 52.6 | 2,755 MiB |
+| PyTorch 2.11.0, torch.compile with fused AdamW, fp32 | 90.8 | 2,765 MiB |
+| llm.c, fp32 | 81.3 | 2,263 MiB |
+
+In fp32 llm.c is a little faster than frugl, and PyTorch in fp16 is much
+faster. frugl computes only in fp32. All of them took turns in the same run.
+On a 3.2M-param GPT in fp32, eager PyTorch was a little faster in an earlier
+run, 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
 
 Generating text, in tokens per second:
 
