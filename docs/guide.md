@@ -1014,7 +1014,7 @@ says how many it kept. A long new part, such as a pasted file, is read
 after those in the chunks of the prefill, which is faster than reading
 it a token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
 the second turn of a conversation, 465 tokens with 448 in the cache, gave
-its first token after 77 ms. The same prompt sent fresh took 252 ms. The
+its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
 
 ## Models checked against transformers
