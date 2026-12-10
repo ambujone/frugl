@@ -53,6 +53,10 @@ enum { FRUGL_ERR_GPU = 2 };
  * outer iteration. */
 #define FRUGL_CUDA_BLOCK 256
 
+/* The most f32 values that a bf16 GEMM widens at a time, unless one row
+ * of B has more: 16 MiB. */
+#define FRUGL_CUDA_WIDE (1 << 22)
+
 #if defined(FRUGL_CUDA_EMULATE)
 
 /* A kernel is a function that runs once per thread and finds its place in
@@ -171,6 +175,10 @@ typedef struct {
      * their tables of offsets. */
     const size_t *synced[8];
     int n_synced;
+    /* Memory outside the arena that bf16 GEMMs widen B into, of
+     * wide_floats f32 values. */
+    float *wide;
+    size_t wide_floats;
 } frugl_cuda_model;
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
@@ -351,35 +359,47 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
 }
 
 #if !defined(FRUGL_CUDA_EMULATE)
-/* Element (p, i, j) of C for frugl_cuda_gemm_bf16, one thread each, with
- * the products added in order of k as the portable C GEMM adds them. */
-__global__ static void frugl_cuda_bf16_k(int ta, int tb, long batch, int mm, int n, int k,
-                                         float alpha, const float *a, int lda, long sa,
-                                         const uint16_t *b, int ldb, long sb, float beta,
-                                         float *c, int ldc, long sc)
+/* Widens `rows` rows of `cols` bf16 values, `ld` values apart, to rows of
+ * f32 next to each other, one thread per value. */
+__global__ static void frugl_cuda_widen_k(const uint16_t *b, long ld, float *w, int rows,
+                                          int cols)
 {
-    long t = (long)blockIdx.x * blockDim.x + threadIdx.x, p, l;
-    int i, j;
-    float acc;
-    if (t >= batch * mm * n)
-        return;
-    p = t / ((long)mm * n);
-    i = (int)(t / n % mm);
-    j = (int)(t % n);
-    a += p * sa, b += p * sb, c += p * sc;
-    acc = beta != 0.0f ? beta * c[(long)i * ldc + j] : 0.0f;
-    for (l = 0; l < k; l++) {
-        float x = ta ? a[l * lda + i] : a[(long)i * lda + l];
-        float y = frugl_bf16_load(tb ? b[(long)j * ldb + l] : b[l * ldb + j]);
-        acc = acc + (alpha == 1.0f ? x : alpha * x) * y;
+    unsigned t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t < (unsigned)(rows * cols))
+        w[t] = frugl_bf16_load(b[(long)(t / (unsigned)cols) * ld + t % (unsigned)cols]);
+}
+
+/* The f32 memory of at least `floats` values that bf16 GEMMs widen B
+ * into, or NULL after a failure. */
+static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
+{
+    if (m->err != FRUGL_OK)
+        return NULL;
+    if (floats > m->wide_floats) {
+        void *w = NULL;
+        cudaError_t e;
+        cudaFree(m->wide);
+        m->wide = NULL;
+        m->wide_floats = 0;
+        e = cudaMalloc(&w, floats * sizeof(float));
+        if (e != cudaSuccess) {
+            frugl_cuda_fail(m, "no GPU memory to widen bf16 weights", cudaGetErrorString(e));
+            return NULL;
+        }
+        m->wide = (float *)w;
+        m->wide_floats = floats;
     }
-    c[(long)i * ldc + j] = acc;
+    return m->wide;
 }
 #endif
 
-/* frugl_cuda_gemm with B in bf16. cuBLAS has no GEMM of an f32 A and a
- * bf16 B, so a kernel of frugl's own runs it, with one thread per element
- * of C. A batch stride of B is in bf16 values. */
+/* frugl_cuda_gemm with B in bf16, for a C of more rows than a GEMV kernel
+ * takes. cuBLAS has no GEMM of an f32 A and a bf16 B, so B is widened to
+ * f32 a slice at a time, of at most FRUGL_CUDA_WIDE values or one row,
+ * into memory outside the arena, and cuBLAS multiplies each slice: the
+ * columns of C that a slice of a transposed B gives, or the part of the
+ * sums over k of a slice of B as stored. A batch stride of B is in bf16
+ * values. */
 static inline void frugl_cuda_gemm_bf16(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
                                         int n, int k, float alpha, size_t a, int lda, long sa,
                                         size_t b, int ldb, long sb, float beta, size_t c,
@@ -388,16 +408,33 @@ static inline void frugl_cuda_gemm_bf16(frugl_cuda_model *m, int ta, int tb, lon
     const float *pa = (const float *)(m->dev + a);
     const uint16_t *pb = (const uint16_t *)(m->dev + b);
     float *pc = (float *)(m->dev + c);
-#if defined(FRUGL_CUDA_EMULATE)
     long p;
+#if defined(FRUGL_CUDA_EMULATE)
     for (p = 0; p < batch; p++)
         frugl_sgemm_bf16(ta, tb, mm, n, k, alpha, pa + p * sa, lda, pb + p * sb, ldb, beta,
                          pc + p * sc, ldc);
 #else
-    long threads = batch * mm * n;
-    frugl_cuda_bf16_k<<<(unsigned)((threads + 255) / 256), 256>>>(
-        ta, tb, batch, mm, n, k, alpha, pa, lda, sa, pb, ldb, sb, beta, pc, ldc, sc);
-    frugl_cuda_check(m);
+    /* Rows of B as stored and their length. */
+    int rows = tb ? n : k, cols = tb ? k : n;
+    int step = FRUGL_CUDA_WIDE / cols > 0 ? FRUGL_CUDA_WIDE / cols : 1, r;
+    float *w = frugl_cuda_wide(m, (size_t)(step < rows ? step : rows) * (size_t)cols);
+    if (!w)
+        return;
+    for (p = 0; p < batch; p++)
+        for (r = 0; r < rows; r += step) {
+            int nr = rows - r < step ? rows - r : step;
+            unsigned threads = (unsigned)nr * (unsigned)cols;
+            frugl_cuda_widen_k<<<(threads + 255) / 256, 256>>>(
+                pb + p * sb + (long)r * ldb, ldb, w, nr, cols);
+            frugl_cuda_check(m);
+            if (tb)
+                frugl_cuda_sgemm(m, ta, 1, mm, nr, k, alpha, pa + p * sa, lda, w, cols, beta,
+                                 pc + p * sc + r, ldc);
+            else
+                frugl_cuda_sgemm(m, ta, 0, mm, n, nr, alpha,
+                                 pa + p * sa + (ta ? (long)r * lda : (long)r), lda, w, cols,
+                                 r ? 1.0f : beta, pc + p * sc, ldc);
+        }
 #endif
 }
 
@@ -561,6 +598,9 @@ static inline void frugl_cuda_release(uint8_t *H)
     if (!m)
         return;
     frugl_cuda_free(m->dev);
+#if !defined(FRUGL_CUDA_EMULATE)
+    cudaFree(m->wide);
+#endif
     free(m->on_dev.at);
     free(m->written.at);
     free(m);
