@@ -50,6 +50,7 @@ pub use native::{
 };
 pub use sample::{
     Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampling, Weights, plan_sampling,
+    sampling_models,
 };
 pub use tokenizer::{Encoder, Tokenizer};
 
