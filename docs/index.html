@@ -52,6 +52,7 @@
   code, pre, textarea { font: 13px/1.5 var(--mono); }
   .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 16px 0; }
   [hidden] { display: none !important; }
+  h2:focus { outline: none; }
   :focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
   pre { background: var(--panel); padding: 14px 16px; border-radius: 10px; white-space: pre-wrap; margin: 8px 0; }
   pre:empty { display: none; }
@@ -242,6 +243,7 @@
   .planning[data-mode="fit"] #fit-result[hidden], .planning[data-mode="run"] #run-result[hidden] { display: block !important; visibility: hidden; }
   .settings { border-top: 1px solid var(--line); padding-top: 20px; margin: 22px 0 0; }
   .card > #fit-setup { max-width: none; margin: 14px 0 0; min-height: 1.5em; }
+  .share { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 16px 0 0; }
 
   /* The recording. */
   .chat { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 24px 0; }
@@ -371,7 +373,8 @@
       <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>as written</b></div>
       <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>with frugl's plan</small></b></div>
     </div>
-    <figcaption>One training step of 128 tokens, with bf16 and int8 storage.</figcaption>
+    <figcaption>One training step of 128 tokens, with bf16 and int8 storage.
+      <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></figcaption>
   </figure>
 </div>
 <ul class="numbers">
@@ -387,7 +390,7 @@
 <main class="wrap">
 
 <section class="fit" id="fit" data-mode="fit" aria-labelledby="fit-title">
-<h2 id="fit-title">Will your model fit?</h2>
+<h2 id="fit-title" tabindex="-1">Will your model fit?</h2>
 <p class="sub">Pick a model, or paste a Hugging Face id, and drag the budget. frugl's compiler
 answers in this page, without downloading any weights.</p>
 <div class="card">
@@ -467,6 +470,10 @@ runtime. Other tools, such as llama.cpp or Ollama, use different amounts.</p>
 <div class="row allow fit-only">
   <label><input type="checkbox" id="fit-bf16" checked> <code>allow store bf16 for activations</code></label>
   <label><input type="checkbox" id="fit-int8" checked> <code>allow store int8 for optimizer</code></label>
+</div>
+<div class="share">
+  <button type="button" id="fit-link">Copy link to this plan</button>
+  <span id="fit-link-note" class="small" role="status" aria-live="polite"></span>
 </div>
 </div>
 <p class="muted small">From <a id="fit-source" href="https://huggingface.co/unsloth/Llama-3.2-1B/blob/main/config.json">unsloth/Llama-3.2-1B/config.json</a><span id="fit-params"></span></p>

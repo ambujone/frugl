@@ -598,6 +598,8 @@ const fit = {
   configs: new Map(),
   // The id whose config.json is being read from Hugging Face.
   fetching: null,
+  // Whether it is the model of a link, whose other settings are set.
+  linked: false,
   // Answers by model, shape, budget and allow items.
   cache: new Map(),
   // The program `frugl new` writes, by model and shape.
@@ -908,6 +910,7 @@ for (const id of ["run-context", "run-weights"]) $(id).addEventListener("change"
 // A model picked from the list replaces one being read from Hugging Face.
 $("fit-model").addEventListener("change", () => {
   fit.fetching = null;
+  fit.linked = false;
   idNote("");
 });
 for (const id of ["fit-bf16", "fit-int8"]) $(id).addEventListener("change", () => fitPlan());
@@ -1010,10 +1013,12 @@ async function readConfig(id) {
 
 const validId = (id) => HF_ID.test(id) && !/--|\.\./.test(id) && id.length <= 96;
 
-// Plans a model by its Hugging Face id.
-function pickId(id) {
+// Plans a model by its Hugging Face id. `linked` says that it comes from a
+// link, so that no other model is planned with the link's settings.
+function pickId(id, linked = false) {
   const listed = HF.find((h) => h[1].toLowerCase() === id.toLowerCase());
   fit.fetching = null;
+  fit.linked = false;
   if (listed) {
     idNote("");
     pickModel(listed[0]);
@@ -1024,19 +1029,25 @@ function pickId(id) {
     pickModel(id);
   } else {
     fit.fetching = id;
+    fit.linked = linked;
     idNote(`Reading ${id}/config.json from Hugging Face...`);
+    const done = () => {
+      fit.fetching = null;
+      fit.linked = false;
+    };
     fetchConfig(id).then(
       (c) => {
         fit.configs.set(c.id, c.config);
         if (fit.fetching !== id) return;
-        fit.fetching = null;
+        done();
         idNote(c.note);
         pickModel(c.id);
       },
       (err) => {
         if (fit.fetching !== id) return;
-        fit.fetching = null;
+        done();
         idNote(err.message, true);
+        loadConfig();
       },
     );
   }
@@ -1076,6 +1087,8 @@ const gen = {
   queued: false,
   timer: 0,
   since: null,
+  // The context a link asks for, until the model's contexts are listed.
+  context: null,
 };
 
 // The contexts offered, up to the model's max_position_embeddings.
@@ -1086,9 +1099,11 @@ const fitMode = () => document.querySelector('input[name="fit-mode"]:checked').v
 
 // Plans what the mode asks for.
 function fitPlan() {
+  if (fit.linked) return;
   if (!plansReady) fitWaiting();
   else if (fitMode() === "run") runRequest();
   else fitRequest();
+  syncLink();
 }
 
 // Fills the context list for a model's config.json. A context the model
@@ -1106,7 +1121,8 @@ function runContexts(config) {
   let list = CONTEXTS.filter((n) => n <= max);
   if (!list.length) list = [max];
   const select = $("run-context");
-  const old = Number(select.value) || 4096;
+  const old = gen.context ?? (Number(select.value) || 4096);
+  gen.context = null;
   select.textContent = "";
   for (const n of list) select.append(new Option(`${tokens(n)} tokens`, n));
   select.value = list.filter((n) => n <= old).pop() ?? list[0];
@@ -1262,6 +1278,131 @@ for (const r of document.querySelectorAll('input[name="fit-mode"]')) {
     fitPlan();
   });
 }
+
+// ---------------------------------------------------------------------------
+// Links to a plan. The choice is in the URL's fragment, which the browser
+// does not send to the server.
+
+const isPlanLink = () => /^#(.*&)?model=/.test(location.hash);
+
+function planLink() {
+  const run = fitMode() === "run";
+  const p = new URLSearchParams({ model: $("fit-model").value, mode: run ? "run" : "fit" });
+  if (run) {
+    p.set("context", $("run-context").value);
+    p.set("weights", $("run-weights").value);
+  } else {
+    p.set("batch", $("fit-batch").value);
+    p.set("context", $("fit-context").value);
+    p.set("allow", ["none", "bf16", "int8", "bf16,int8"][fitAdd()]);
+  }
+  p.set("budget", $("fit-budget").value);
+  return "#" + p.toString().replaceAll("%2F", "/").replaceAll("%2C", ",");
+}
+
+// Puts the current choice in the address bar. Browsers refuse it when it is
+// done too often.
+function setLink() {
+  try {
+    history.replaceState(null, "", planLink());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Keeps the address of an opened link true to the choice shown.
+let linkTimer = 0;
+function syncLink() {
+  clearTimeout(linkTimer);
+  linkTimer = setTimeout(() => {
+    if (isPlanLink() && !fit.fetching && planLink() !== location.hash) setLink();
+  }, 500);
+}
+
+// Sets the controls from a link and plans its choice. Anyone can write a
+// link, so each setting must be one that the page offers. Others are left
+// as they are, with a note.
+function openLink() {
+  if (!isPlanLink()) return;
+  const p = new URLSearchParams(location.hash.slice(1));
+  let valid = true;
+  const set = (name, ok, use) => {
+    const v = p.get(name);
+    if (v === null) return;
+    if (ok(v)) use(v);
+    else valid = false;
+  };
+  const select = (id) => [
+    (v) => [...$(id).options].some((o) => o.value === v),
+    (v) => {
+      $(id).value = v;
+    },
+  ];
+  set("mode", (v) => v === "fit" || v === "run", (v) => {
+    for (const r of document.querySelectorAll('input[name="fit-mode"]')) r.checked = r.value === v;
+  });
+  showMode();
+  if (fitMode() === "run") {
+    set("context", (v) => /^[1-9]\d{0,6}$/.test(v), (v) => {
+      gen.context = Number(v);
+    });
+    set("weights", ...select("run-weights"));
+  } else {
+    set("batch", ...select("fit-batch"));
+    set("context", ...select("fit-context"));
+    set("allow", (v) => ["none", "bf16", "int8", "bf16,int8"].includes(v), (v) => {
+      $("fit-bf16").checked = v.includes("bf16");
+      $("fit-int8").checked = v.includes("int8");
+    });
+  }
+  set("budget", (v) => /^[1-9]\d{0,4}(\.(25|5|50|75|0|00))?$/.test(v), (v) => {
+    const b = $("fit-budget");
+    b.max = Math.max(Number(b.max), Math.ceil(Number(v)));
+    b.value = v;
+  });
+  fitBudgetLabel();
+  const name = p.get("model");
+  clearAnswer();
+  if (HF.some((h) => h[0] === name)) {
+    fit.fetching = null;
+    fit.linked = false;
+    idNote("");
+    pickModel(name);
+  } else if (validId(name)) {
+    pickId(name, true);
+  } else {
+    valid = false;
+    loadConfig();
+  }
+  $("fit-link-note").textContent = valid ? "" : "Part of this link is not valid. The page kept its own choice there.";
+}
+
+// Opens a link followed in the page, where no element has its name.
+function followLink() {
+  if (!isPlanLink()) return;
+  openLink();
+  $("fit").scrollIntoView();
+  $("fit-title").focus({ preventScroll: true });
+}
+window.addEventListener("hashchange", followLink);
+for (const a of document.querySelectorAll('a[href^="#model="]')) {
+  // The address does not change if it is this link already.
+  a.addEventListener("click", () => {
+    if (a.hash === location.hash) followLink();
+  });
+}
+
+$("fit-link").addEventListener("click", async () => {
+  const url = location.origin + location.pathname + planLink();
+  const set = setLink();
+  $("fit-link-note").textContent = "";
+  $("fit-link-note").textContent = (await copyText(url))
+    ? "Link copied."
+    : set
+      ? "The browser did not allow copying. The link is in the address bar."
+      : "The browser did not allow copying.";
+});
 
 // ---------------------------------------------------------------------------
 // The install commands.
@@ -1538,5 +1679,10 @@ draw();
 showSaved();
 // A browser may restore the mode chosen before a reload.
 showMode();
-loadConfig();
+if (isPlanLink()) {
+  openLink();
+  $("fit").scrollIntoView();
+} else {
+  loadConfig();
+}
 startPlanner();
