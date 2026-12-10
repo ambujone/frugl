@@ -410,6 +410,7 @@ function drawFix(p) {
     if (m.fits) {
       li.append(`: fits in ${fmtBytes(m.total)}, recomputing ${m.recompute}.`);
       const b = document.createElement("button");
+      b.className = "button primary";
       b.textContent = "Add it";
       b.onclick = () => {
         if (m.allow.includes("for activations")) $("allow-bf16").checked = true;
