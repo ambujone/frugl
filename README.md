@@ -542,6 +542,12 @@ Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
 request.
 
+## Contact
+
+frugl is made by Ambuj A. For questions, or to work together, message me on
+[LinkedIn](https://www.linkedin.com/in/ambujaa/). For bugs, open an
+[issue](https://github.com/ambujone/frugl/issues).
+
 ## License
 
 Licensed under either the [MIT license](LICENSE-MIT) or the
