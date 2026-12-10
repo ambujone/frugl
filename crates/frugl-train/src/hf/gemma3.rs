@@ -57,8 +57,20 @@ struct Config {
 }
 
 pub(super) fn program(config: &[u8], o: &NewOptions) -> Result<String, String> {
-    let c = read(config, o.context as u64)?;
+    let c = read(config)?;
+    super::check_window(c.sliding(), o.context)?;
     Ok(write(&c, o))
+}
+
+/// The tokens of the sliding window of `config`, if a layer has one.
+pub(super) fn window(config: &[u8]) -> Result<Option<u64>, String> {
+    Ok(read(config)?.sliding())
+}
+
+impl Config {
+    fn sliding(&self) -> Option<u64> {
+        self.full.contains(&false).then_some(self.window)
+    }
 }
 
 /// A positive whole number of `obj`, or `default` if it has none.
@@ -105,7 +117,7 @@ fn plain_rope(field: &str, v: &Json) -> Result<(), String> {
 
 /// Reads `config` as transformers' `Gemma3TextConfig` does, with its
 /// defaults for the fields that a config leaves out.
-fn read(config: &[u8], context: u64) -> Result<Config, String> {
+fn read(config: &[u8]) -> Result<Config, String> {
     let j = Json::parse(config)?;
     let (vocab, hidden, layers, heads, mlp) = (
         count(&j, "vocab_size", None)?,
@@ -184,12 +196,6 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         }
     };
     let window = count(&j, "sliding_window", Some(4096))?;
-    if full.contains(&false) && window < context {
-        return Err(refused(
-            "sliding_window",
-            &format!("is {window}, shorter than the context of {context} tokens"),
-        ));
-    }
 
     // transformers takes each base from `rope_parameters` first, then from
     // `rope_theta` and `rope_local_base_freq`. `rope_scaling` applies to
@@ -529,7 +535,7 @@ fn forward(c: &Config, full: &[u64], lora: Option<&Lora>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::hf_program;
+    use super::super::{hf_longest, hf_program};
     use super::*;
 
     fn opts() -> NewOptions {
@@ -696,6 +702,8 @@ mod tests {
             ["\"full_attention\""; 18].join(", ")
         ));
         assert!(hf_program(full.as_bytes(), &long).is_ok());
+        assert_eq!(hf_longest(GEMMA3_270M.as_bytes()), Ok(Some(512)));
+        assert_eq!(hf_longest(full.as_bytes()), Ok(Some(32768)));
     }
 
     #[test]

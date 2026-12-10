@@ -42,7 +42,7 @@ pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, w
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use generate::{Context, Draw, Read};
-pub use hf::{Lora, NewOptions, hf_program};
+pub use hf::{Lora, NewOptions, hf_longest, hf_program};
 pub use kv::{Kv, prefill_chunk};
 pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal, cuda_memory,

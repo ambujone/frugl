@@ -251,6 +251,8 @@ struct Config {
     llama3: Option<Llama3Rope>,
     eps: f64,
     tied: bool,
+    /// The tokens of its sliding window, if it has one.
+    window: Option<u64>,
 }
 
 /// The fields of a `rope_type` llama3 RoPE scaling. transformers'
@@ -276,11 +278,43 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     if gemma3::is_gemma3(config) {
         return gemma3::program(config, o);
     }
-    let c = read(config, o.context as u64)?;
+    let c = read(config)?;
+    check_window(c.window, o.context)?;
     Ok(program(&c, o))
 }
 
-fn read(config: &[u8], context: u64) -> Result<Config, String> {
+/// The longest context of the model of `config`, the bytes of a
+/// `config.json`: its `max_position_embeddings`, or its sliding window if
+/// that is shorter, since [`hf_program`] takes no longer context. `None`
+/// if the config gives neither.
+pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
+    let window = match gemma3::is_gemma3(config) {
+        true => gemma3::window(config)?,
+        false => read(config)?.window,
+    };
+    let positions = (Json::parse(config)?.get("max_position_embeddings"))
+        .and_then(Json::as_u64)
+        .filter(|&n| n > 0);
+    Ok([positions, window]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|n| n as usize))
+}
+
+/// Refuses a context longer than the sliding window. One as long as the
+/// context changes nothing: every query sees every earlier key either way.
+fn check_window(window: Option<u64>, context: usize) -> Result<(), String> {
+    match window {
+        Some(w) if w < context as u64 => Err(refused(
+            "sliding_window",
+            &format!("is {w}, shorter than the context of {context} tokens"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn read(config: &[u8]) -> Result<Config, String> {
     let j = Json::parse(config)?;
     if !matches!(j, Json::Obj(_)) {
         return Err("a config.json holds a JSON object".into());
@@ -426,8 +460,6 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         return Err(refused("attention_dropout", "is not 0"));
     }
     not_quantized(&j)?;
-    // A sliding window as long as the context changes nothing: every
-    // query sees every earlier key either way.
     let sliding = match arch {
         Arch::Llama => false,
         Arch::Mistral => true,
@@ -439,18 +471,13 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
             flag("use_sliding_window")? || layer_types
         }
     };
-    if sliding && let Some(w) = j.get("sliding_window") {
-        match w.as_u64() {
-            Some(w) if w >= context => {}
-            Some(w) => {
-                return Err(refused(
-                    "sliding_window",
-                    &format!("is {w}, shorter than the context of {context} tokens"),
-                ));
-            }
+    let window = match j.get("sliding_window").filter(|_| sliding) {
+        None => None,
+        Some(w) => match w.as_u64() {
             None => return Err(refused("sliding_window", "is not a whole number")),
-        }
-    }
+            w => w,
+        },
+    };
     let eps = number(&j, "rms_norm_eps")?.unwrap_or(1e-6);
     if eps <= 0.0 {
         return Err(refused("rms_norm_eps", "is not above 0"));
@@ -468,6 +495,7 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
         llama3,
         eps,
         tied: flag("tie_word_embeddings")?,
+        window,
     })
 }
 
@@ -1260,7 +1288,8 @@ mod tests {
     const QWEN3_0_6B: &str = r#"{
       "architectures": ["Qwen3ForCausalLM"], "attention_bias": false,
       "attention_dropout": 0.0, "head_dim": 128, "hidden_act": "silu",
-      "hidden_size": 1024, "intermediate_size": 3072, "max_window_layers": 28,
+      "hidden_size": 1024, "intermediate_size": 3072, "max_position_embeddings": 40960,
+      "max_window_layers": 28,
       "num_attention_heads": 16, "num_hidden_layers": 28, "num_key_value_heads": 8,
       "rms_norm_eps": 1e-06, "rope_scaling": null, "rope_theta": 1000000,
       "sliding_window": null, "tie_word_embeddings": true, "use_sliding_window": false,
@@ -1340,6 +1369,12 @@ mod tests {
         );
         let on = on.replace(r#""sliding_window": null"#, r#""sliding_window": 128"#);
         assert!(hf_program(on.as_bytes(), &opts()).is_ok());
+        // The longest context is the shorter of the window and the
+        // positions.
+        assert_eq!(hf_longest(on.as_bytes()), Ok(Some(128)));
+        assert_eq!(hf_longest(QWEN3_0_6B.as_bytes()), Ok(Some(40960)));
+        let none = edited(r#""max_position_embeddings": null"#);
+        assert_eq!(hf_longest(none.as_bytes()), Ok(None));
     }
 
     /// The RoPE scaling of Llama 3.2 1B's config.json.
