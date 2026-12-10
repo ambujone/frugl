@@ -13,7 +13,7 @@
 //! memory after a wait. Each element of C adds its products in an order
 //! that depends only on the GEMM, so every run gives the same bits.
 
-use crate::kernel::Kernel;
+use crate::kernel::{GUARD, Kernel};
 use crate::{BLOCK, MAX_GRID};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::literal;
@@ -130,8 +130,9 @@ fn pairwise(terms: &[String]) -> String {
     }
 }
 
-/// The function that runs `g` and its launch.
-pub fn kernel(addr: &[u64], g: &Gemm) -> Result<Kernel, CgError> {
+/// The function that runs `g` and its launch. With `guard` it first reads
+/// the step status and does nothing after a failure.
+pub fn kernel(addr: &[u64], g: &Gemm, guard: bool) -> Result<Kernel, CgError> {
     let mut offsets: Vec<i64> = [&g.a, &g.b, &g.c]
         .iter()
         .map(|m| at(addr, m) as i64)
@@ -143,7 +144,8 @@ pub fn kernel(addr: &[u64], g: &Gemm) -> Result<Kernel, CgError> {
         along_columns(&mut w, addr, g, &mut offsets)
     };
     let args: String = (0..offsets.len()).map(|k| format!(", long o{k}")).collect();
-    let text = format!("(uint8_t *A_{args})\n{{\n{w}}}\n");
+    let guard = if guard { GUARD } else { "" };
+    let text = format!("(uint8_t *A_{args})\n{{\n{guard}{w}}}\n");
     if blocks > MAX_GRID {
         return Err(CgError(format!(
             "a GEMM of {} x {}x{}x{} has too many columns for one CUDA launch",

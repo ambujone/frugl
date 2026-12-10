@@ -17,6 +17,10 @@ use std::fmt::Write;
 /// combine the reductions of a block.
 const FOLD: usize = 16;
 
+/// The first line of a kernel that writes params or state after a kernel
+/// that checked a runtime index: it does nothing if the step has failed.
+pub const GUARD: &str = "    if (*(const int *)A_ != FRUGL_OK)\n        return;\n";
+
 /// A kernel function and how one kernel launches it.
 pub struct Kernel {
     /// The function after its name: arguments and body.
@@ -30,12 +34,14 @@ pub struct Kernel {
     pub phases: usize,
 }
 
-/// The function that runs `l` as `launch`.
+/// The function that runs `l` as `launch`. With `guard` it first reads the
+/// step status and does nothing after a failure.
 pub fn kernel(
     p: &KernelProgram,
     addr: &[u64],
     l: &LoopNest,
     launch: Launch,
+    guard: bool,
 ) -> Result<Kernel, CgError> {
     let ptrs = Ptrs::new(l);
     let rows: usize = l.outer.iter().product();
@@ -44,6 +50,9 @@ pub fn kernel(
         .map(|k| format!(", long o{k}"))
         .collect();
     writeln!(w, "(uint8_t *A_{args})\n{{").unwrap();
+    if guard {
+        w.push_str(GUARD);
+    }
     let (threads, block, phases) = match launch {
         Launch::Elementwise => {
             let ext = [&l.outer[..], &l.passes[0].inner[..]].concat();
