@@ -989,10 +989,24 @@ fn gemv_cols(g: &Gemm) -> usize {
     g.n.div_ceil(VEC).next_power_of_two().min(most)
 }
 
+/// Whether each thread of the GEMV with a transposed B runs two lanes,
+/// `l` and `l + 4`. A q4 block keeps element `i` and element `i + 16` in
+/// one byte, so the four bytes that a lane loads hold the other lane's
+/// elements too, and one thread that uses both halves loads each byte
+/// once.
+fn gemv_paired(g: &Gemm) -> bool {
+    g.b.dtype == DType::Q4 && gemv_lanes(g) >= 8
+}
+
+/// Threads per column of C of the GEMV with a transposed B.
+fn gemv_threads(g: &Gemm) -> usize {
+    gemv_lanes(g) / if gemv_paired(g) { 2 } else { 1 }
+}
+
 /// Threadgroups of the GEMV of `g`.
 pub fn gemv_groups(g: &Gemm) -> usize {
     if g.tb {
-        (g.batch * g.n * gemv_lanes(g)).div_ceil(GROUP)
+        (g.batch * g.n * gemv_threads(g)).div_ceil(GROUP)
     } else {
         g.batch * g.n.div_ceil(VEC * gemv_cols(g))
     }
@@ -1025,7 +1039,9 @@ fn operands(w: &mut String, g: &Gemm) {
 /// elements of B at a time, next to those of their neighbours. With a
 /// transposed B, whose rows run along k, [`gemv_lanes`] threads of a
 /// simdgroup take each column of C, split its row of B and add their
-/// sums with an xor butterfly. With B as stored, the threads of a
+/// sums with an xor butterfly. A thread runs one lane, or two of a q4 B
+/// (see [`gemv_paired`]), and adds the same sums in the same order either
+/// way. With B as stored, the threads of a
 /// threadgroup take [`gemv_cols`] times `VEC` columns of C and split k
 /// over the rest, and their sums meet in threadgroup memory. Either way
 /// each element of C adds its products in the same order on every run.
@@ -1047,18 +1063,29 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     };
     if g.tb {
         let lanes = gemv_lanes(g);
+        let (paired, threads) = (gemv_paired(g), gemv_threads(g));
         let outs = g.batch * n;
         writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
         // Threads past the last column run the last column again, so that
         // every lane takes part in the butterfly, and do not store.
-        let live = !(outs * lanes).is_multiple_of(GROUP);
+        let live = !(outs * threads).is_multiple_of(GROUP);
         if live {
-            writeln!(w, "    bool live_ = t_ < {}u;", outs * lanes).unwrap();
-            writeln!(w, "    uint u_ = min(t_ / {lanes}u, {}u);", outs - 1).unwrap();
+            writeln!(w, "    bool live_ = t_ < {}u;", outs * threads).unwrap();
+            writeln!(w, "    uint u_ = min(t_ / {threads}u, {}u);", outs - 1).unwrap();
         } else {
-            writeln!(w, "    uint u_ = t_ / {lanes}u;").unwrap();
+            writeln!(w, "    uint u_ = t_ / {threads}u;").unwrap();
         }
-        writeln!(w, "    uint l_ = t_ % {lanes}u;").unwrap();
+        // A thread of a pair runs lanes l_ and l_ + 4: bit 4 of the lane
+        // is not in the thread's index.
+        if paired {
+            writeln!(
+                w,
+                "    uint h_ = t_ % {threads}u;\n    uint l_ = (h_ & 3u) | (h_ >> 2 << 3);"
+            )
+            .unwrap();
+        } else {
+            writeln!(w, "    uint l_ = t_ % {lanes}u;").unwrap();
+        }
         if g.batch > 1 {
             writeln!(w, "    uint p_ = u_ / {n}u, j_ = u_ % {n}u;").unwrap();
         } else {
@@ -1084,9 +1111,68 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         }
         for i in 0..m {
             writeln!(w, "    float4 s{i} = 0.0f;").unwrap();
+            if paired {
+                writeln!(w, "    float4 h{i} = 0.0f;").unwrap();
+            }
         }
         let chunks = k / VEC;
-        if chunks > 0 {
+        if paired {
+            // Every lane takes `full` steps of `lanes * VEC` elements and
+            // the first `rest` lanes one more. A step moves a lane by whole
+            // blocks, so its place in the block is worked out once.
+            let (full, rest) = (chunks / lanes, chunks % lanes);
+            let xv = |i: usize, q: &str| {
+                if g.ta {
+                    let e: Vec<String> = (0..VEC).map(|e| x(i, &format!("{q} + {e}"))).collect();
+                    format!("float4({})", e.join(", "))
+                } else {
+                    format!("frugl_load4(a + {i} * {lda} + {q})")
+                }
+            };
+            writeln!(
+                w,
+                "    device const uchar4 *bq_ = (device const uchar4 *)(b + l_ / 8u * {}u + l_ % 4u * {VEC}u);\n    device const uint16_t *bsq_ = bs + l_ / 8u;",
+                QBLOCK / 2
+            )
+            .unwrap();
+            let step = |w: &mut String, pad: &str, n: &str, lo: bool, hi: bool| {
+                writeln!(
+                    w,
+                    "{pad}{ix} q = l_ * {VEC}u + {n} * {}u;\n{pad}uint4 y = uint4(bq_[{n} * {}u]);\n{pad}float e = frugl_bf16_load(bsq_[{n} * {}u]);",
+                    lanes * VEC,
+                    lanes * VEC / QBLOCK * (QBLOCK / 2 / VEC),
+                    lanes * VEC / QBLOCK
+                )
+                .unwrap();
+                if lo {
+                    writeln!(w, "{pad}float4 yl = float4(int4(y & 15u) - 8) * e;").unwrap();
+                }
+                if hi {
+                    writeln!(w, "{pad}float4 yh = float4(int4(y >> 4) - 8) * e;").unwrap();
+                }
+                for i in 0..m {
+                    if lo {
+                        writeln!(w, "{pad}s{i} = s{i} + {} * yl;", xv(i, "q")).unwrap();
+                    }
+                    if hi {
+                        let q = format!("q + {}", QBLOCK / 2);
+                        writeln!(w, "{pad}h{i} = h{i} + {} * yh;", xv(i, &q)).unwrap();
+                    }
+                }
+            };
+            if full > 0 {
+                writeln!(w, "    for (uint n = 0; n < {full}u; n++) {{").unwrap();
+                step(&mut w, "        ", "n", true, true);
+                writeln!(w, "    }}").unwrap();
+            }
+            for (lo, first) in [(true, 0), (false, 4)] {
+                if rest > first {
+                    writeln!(w, "    if (l_ < {}u) {{", rest - first).unwrap();
+                    step(&mut w, "        ", &format!("{full}u"), lo, !lo);
+                    writeln!(w, "    }}").unwrap();
+                }
+            }
+        } else if chunks > 0 {
             writeln!(
                 w,
                 "    for ({ix} q = l_ * {VEC}u; q < {}; q += {}) {{",
@@ -1122,7 +1208,29 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         for i in 0..m {
             writeln!(w, "    float v{i} = (s{i}.x + s{i}.y) + (s{i}.z + s{i}.w);").unwrap();
         }
-        if lanes > 1 {
+        if paired {
+            // The butterfly over lanes, with the step of 4 inside the
+            // thread. The steps above it reach the thread half as far.
+            for i in 0..m {
+                writeln!(w, "    float w{i} = (h{i}.x + h{i}.y) + (h{i}.z + h{i}.w);").unwrap();
+            }
+            if lanes > 8 {
+                writeln!(w, "    for (ushort d = {}; d > 2; d >>= 1) {{", lanes / 4).unwrap();
+                for i in 0..m {
+                    writeln!(w, "        v{i} = v{i} + simd_shuffle_xor(v{i}, d);").unwrap();
+                    writeln!(w, "        w{i} = w{i} + simd_shuffle_xor(w{i}, d);").unwrap();
+                }
+                writeln!(w, "    }}").unwrap();
+            }
+            for i in 0..m {
+                writeln!(w, "    v{i} = v{i} + w{i};").unwrap();
+            }
+            writeln!(w, "    for (ushort d = 2; d > 0; d >>= 1) {{").unwrap();
+            for i in 0..m {
+                writeln!(w, "        v{i} = v{i} + simd_shuffle_xor(v{i}, d);").unwrap();
+            }
+            writeln!(w, "    }}").unwrap();
+        } else if lanes > 1 {
             writeln!(w, "    for (ushort d = {}; d > 0; d >>= 1) {{", lanes / 2).unwrap();
             for i in 0..m {
                 writeln!(w, "        v{i} = v{i} + simd_shuffle_xor(v{i}, d);").unwrap();
