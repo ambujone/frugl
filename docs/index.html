@@ -8,7 +8,7 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://ambujone.github.io/frugl/">
 <meta property="og:title" content="frugl: fit LLM training in a memory budget">
-<meta property="og:description" content="Drag a memory budget and watch the frugl compiler, running in the page, plan a GPT-2 124M training step to fit it.">
+<meta property="og:description" content="Type a Hugging Face model id and see whether fine-tuning or running it fits your memory. The compiler runs in the page, with no weights to download.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -256,9 +256,9 @@ fits, or fails to compile and says what would make it fit.</p>
 
 <section class="fit" id="fit" aria-labelledby="fit-title">
 <h2 id="fit-title">Will your model fit?</h2>
-<p>Pick a model or type any Llama, Mistral or Qwen2 id from Hugging Face, then
-drag the budget. The compiler plans a full fine-tune, or running the model to
-generate text, in this page without downloading weights.</p>
+<p>Pick a model or type the Hugging Face id of a Llama, Mistral, Qwen or text-only
+Gemma 3 model, then drag the budget. The compiler plans a full fine-tune, or running
+the model to generate text, in this page without downloading weights.</p>
 <div class="card">
 <fieldset class="models">
   <legend class="sr-only">What to plan</legend>
@@ -274,7 +274,7 @@ generate text, in this page without downloading weights.</p>
   <label class="run-only" hidden>Weights <select id="run-weights"><option>f32</option><option selected>bf16</option><option>q8</option><option>q4</option></select></label>
 </div>
 <form class="row" id="fit-hf">
-  <label>or a Hugging Face id <input id="fit-id" type="text" placeholder="Qwen/Qwen2.5-Coder-1.5B"
+  <label>or a Hugging Face id <input id="fit-id" type="text" placeholder="Qwen/Qwen3-0.6B"
     spellcheck="false" autocomplete="off" autocapitalize="off"></label>
   <button type="submit">Plan</button>
 </form>
@@ -305,7 +305,7 @@ generate text, in this page without downloading weights.</p>
   <div class="lane"><i class="bar" id="fit-bar-written"></i><i class="line" id="fit-line-written"></i></div>
   <span class="num" id="fit-written-value">-</span>
 </div>
-<p class="muted small">The black line is the budget. As written means the same step
+<p class="muted small">The vertical line is the budget. As written means the same step
 with nothing recomputed and everything in f32.</p>
 <ul class="facts-list">
   <li><b>Planned memory:</b> <span id="fit-parts"></span></li>
@@ -332,7 +332,7 @@ with nothing recomputed and everything in f32.</p>
   <li><span class="swatch" style="background: var(--s2)"></span>KV cache <b id="run-kv-value"></b></li>
   <li><span class="swatch" style="background: var(--s3)"></span>temporary buffers <b id="run-temp-value"></b></li>
 </ul>
-<p class="muted small">The black line is the budget. The KV cache holds
+<p class="muted small">The vertical line is the budget. The KV cache holds
 <span id="run-kv-note"></span>. frugl reads a prompt longer than 2048 tokens in
 chunks, so its temporary buffers grow in step with the context. This plan is for frugl's own
 runtime. Other tools, such as llama.cpp or Ollama, use different amounts.</p>
@@ -347,8 +347,8 @@ runtime. Other tools, such as llama.cpp or Ollama, use different amounts.</p>
 </div>
 </div>
 <p class="muted small">These are plans, not measured runs. frugl plans every model
-here. It can train the SmolLM2 models, Qwen2.5-0.5B to 3B, Llama-3.2-1B and
-TinyLlama-1.1B.
+here. It can train the SmolLM2 models, Qwen2.5-0.5B to 3B, Qwen3-0.6B, Llama-3.2-1B
+and TinyLlama-1.1B.
 Qwen2.5-3B loads from its split weight files and was checked against transformers
 on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
 <details class="note run-only" hidden>
