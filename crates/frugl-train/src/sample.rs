@@ -336,6 +336,14 @@ pub fn plan_sampling(
     plan_models(&fwd, &kv, target, weights)
 }
 
+/// The graphs that [`plan_sampling`] plans for the model of `module`,
+/// with their params as the program declares them.
+pub fn sampling_models(module: &Module) -> Result<Vec<Graph>, String> {
+    let (fwd, _, kv) = forward_model(&module.graph)?;
+    let graphs = sampling_graphs(&fwd, &kv).into_iter();
+    Ok(graphs.map(|(_, g)| g.clone()).collect())
+}
+
 /// Plans the models that sample with the forward graph `fwd` and its
 /// graphs `kv`, scheduled for `target`, with params stored as `weights`.
 /// [`Trainer::build_sampler`] compiles the same programs with the same
@@ -486,7 +494,9 @@ impl SamplePlan {
         )
     }
 
-    fn report(&self, k: usize) -> Report<'_> {
+    /// The report of model `k`, in the order of [`SamplePlan::models`].
+    /// Its persistent memory is that of every model.
+    pub fn report(&self, k: usize) -> Report<'_> {
         let (_, p, plan) = &self.models[k];
         Report::new(p, plan).naming_states("KV cache")
     }
