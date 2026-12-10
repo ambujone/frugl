@@ -1,64 +1,94 @@
 #!/usr/bin/env python3
 """Records the terminal demo to an asciicast v2 file.
 
-Each command runs for real in a pseudo-terminal from the repo root, with
-`frugl` from target/release on PATH. The output and its timings are what
-the command printed, except that runs of lines matching a command's
-`elide` patterns become one "..." line, as in the README. Only the typing
-is simulated, at a steady pace with a fixed seed, and so are the pauses
-for reading between commands.
+Each command runs for real in a pseudo-terminal, with `frugl` from
+target/release on PATH. The output and its timings are what the command
+printed, except that runs of lines matching a command's `elide` patterns
+become one "..." line, as in the README. Only the typing is simulated, at
+a steady pace with a fixed seed, and so are the pauses for reading between
+commands. A command with `speed` gets markers in the cast, and render.py
+plays it that many times faster and says so in the title bar.
 
-The sample needs the TinyStories model and tokenizer from the v0.1.1
-release in examples/tinystories/ (see the README). Run the sample command
-once before recording, so the recording does not include its first
-compile. Then:
+The demo changes a model and fine-tunes it. It runs in DIR, which needs
+config.json, model.safetensors, tokenizer.json and tokenizer_config.json
+of SmolLM2-135M-Instruct, train.jsonl and val.jsonl from examples/chat and
+the two .diff files from this directory. The commands run with an empty
+cache, so the recording includes every compile:
 
-    python3 scripts/demo/record.py assets/frugl-demo.cast
+    python3 scripts/demo/record.py assets/frugl-demo.cast DIR
     python3 scripts/demo/render.py assets/frugl-demo.cast assets/frugl-demo.svg
+    python3 scripts/demo/render.py assets/frugl-demo.cast assets/frugl-demo-phone.svg 50 34
 """
 
 import json
 import os
+import platform
 import pty
 import random
 import re
 import select
 import sys
+import tempfile
 import time
 
-COLS, ROWS = 128, 24
 PROMPT = "$ "
+COLS, ROWS = 112, 24
 TITLE = (
-    "frugl rejects a GPT-2 124M training step at a 1.5 GiB budget and says what would fit,"
-    " plans it at 1.75 GiB by recomputing activations, then samples a story"
-    " from its TinyStories model"
+    "frugl writes SmolLM2-135M-Instruct as a program, two changed lines add a trainable gain to every"
+    " MLP neuron, the compiler refuses the training step at 450 MiB and says what would fit,"
+    " fits it in 447 MiB instead of 1.13 GiB, and after a short fine-tune the model answers like a pirate"
 )
+# The question is one of 10 that were tried. It is not in train.jsonl, and no
+# question there is like it.
 SESSION = [
+    {"note": "# an open-weights chat model, SmolLM2-135M, as a 121-line program"},
+    {"cmd": "frugl new config.json -o smol.frugl", "read": 0.3},
+    {"note": "# change the model: a trainable volume knob on each of its 46,080 MLP neurons"},
+    {"cmd": "cat model.diff && patch -s smol.frugl model.diff", "read": 2.2},
+    {"note": "# 7 more lines: train only the knobs, on 207 pirate chats, in 450 MiB"},
     {
-        "cmd": "frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB",
-        "elide": [r"^  peak live", r"^  live at the peak", r"^    "],
-        "read": 3.5,
+        "cmd": "patch -s smol.frugl train.diff && frugl plan smol.frugl",
+        "elide": [r"^  recomputing", r"^  persistent", r"^  transient", r"^  peak live", r"^  live at", r"^    "],
+        "status": 1,
+        "read": 4.6,
     },
+    {"note": "# refused before anything ran. uncomment the `allow` line it asks for"},
+    {"cmd": "sed -i.bak 's|// allow|allow|' smol.frugl && grep allow smol.frugl", "read": 0.5},
     {
-        "cmd": "frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB",
-        "elide": [r"^param and", r"^\d+ kernels", r"^largest live", r"^    "],
-        "read": 3.5,
+        "cmd": "frugl plan smol.frugl",
+        "elide": [r"^param and", r"^\d+ kernels", r"^persistent", r"^transient", r"^peak", r"^total", r"^largest", r"^    "],
+        "read": 3.0,
     },
-    {"cmd": "cd examples/tinystories", "read": 0.2},
+    {"note": "# 447 MiB instead of 1.13 GiB, for 26% more compute. now train it"},
     {
-        "cmd": "frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin"
-        ' --prompt "Once upon a time" --seed 7 --tokens 111',
-        "read": 1.0,
+        "cmd": "frugl train smol.frugl --tokenizer tokenizer.json --backend metal --save pirate.ck",
+        "elide": [r"^recomputed", r"^stored in", r"^  \d+ values", r"^  [\d.]+ MiB less"],
+        "speed": 30,
+        "read": 0.5,
+    },
+    {"note": "# before: the downloaded model"},
+    {"cmd": 'echo "Where should I go on holiday?" | frugl chat . --tokens 40 --temperature 0', "read": 1.8},
+    {"note": "# after: the same question to the fine-tuned model"},
+    {
+        "cmd": 'echo "Where should I go on holiday?" |\n'
+        "frugl chat smol.frugl --load pirate.ck --tokenizer tokenizer.json --temperature 0",
+        "read": 1.5,
+        "last": True,
     },
 ]
 
 
-def run(cmd, cwd, env):
-    """Runs `cmd` in a pseudo-terminal. Yields (seconds, line) per line."""
+def run(cmd, cwd, env, expected):
+    """Runs `cmd` in a pseudo-terminal. Yields (seconds, line) per line. On
+    macOS, prints the peak memory footprint of its process at the end."""
+    argv, usage = ["sh", "-c", cmd], None
+    if sys.platform == "darwin":
+        usage = tempfile.NamedTemporaryFile("r")
+        argv = ["/usr/bin/time", "-l", "-o", usage.name] + argv
     pid, fd = pty.fork()
     if pid == 0:
         os.chdir(cwd)
-        os.execvpe("sh", ["sh", "-c", cmd], env)
+        os.execvpe(argv[0], argv, env)
     start, buf = time.monotonic(), ""
     while True:
         ready, _, _ = select.select([fd], [], [], 0.05)
@@ -77,61 +107,77 @@ def run(cmd, cwd, env):
     if buf:
         yield time.monotonic() - start, buf
     _, status = os.waitpid(pid, 0)
-    if os.WEXITSTATUS(status) not in (0, 1):
-        sys.exit(f"`{cmd}` exited with status {os.WEXITSTATUS(status)}")
+    if os.waitstatus_to_exitcode(status) != expected:
+        sys.exit(f"`{cmd}` exited with status {os.waitstatus_to_exitcode(status)}")
+    if usage and cmd.startswith("frugl "):
+        peak = re.search(r"(\d+)  peak memory footprint", usage.read())
+        print(f"{int(peak[1]) / 1e6:.0f} MB peak: {cmd}")
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: record.py OUT.cast")
+    if len(sys.argv) != 3:
+        sys.exit("usage: record.py OUT.cast DIR")
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    cwd, home = os.path.abspath(sys.argv[2]), tempfile.mkdtemp()
     env = {
         "PATH": os.path.join(root, "target", "release") + ":/usr/bin:/bin",
-        "HOME": os.environ["HOME"],
+        "HOME": home,
         "TERM": "xterm-256color",
         "COLUMNS": str(COLS),
         "LINES": str(ROWS),
     }
-    private = [re.escape(root), re.escape(os.environ["HOME"])]
-    if os.environ.get("USER"):
-        private.append(r"\b" + re.escape(os.environ["USER"]) + r"\b")
-    private = re.compile("|".join(private))
+    paths = {root, cwd, home, os.environ["HOME"]}
+    names = {os.environ.get("USER"), platform.node(), platform.node().split(".")[0]} - {None, ""}
+    private = re.compile("|".join([re.escape(p) for p in paths] + [rf"\b{re.escape(n)}\b" for n in names]))
     rng = random.Random(4)
-    events, t, cwd = [], 0.0, root
+    events, t = [], 0.0
 
-    def out(text):
-        events.append([round(t, 3), "o", text])
+    def out(text, kind="o"):
+        events.append([round(t, 3), kind, text])
+
+    def typed(ch):
+        return rng.uniform(0.01, 0.022) + (rng.uniform(0.0, 0.02) if ch == " " else 0)
 
     out(PROMPT)
     t += 0.5
     for step in SESSION:
+        if "note" in step:
+            out(step["note"])
+            t += 0.5
+            out("\r\n")
+            out(PROMPT)
+            t += 0.3
+            continue
         cmd = step["cmd"]
-        for i, ch in enumerate(cmd):
-            out(ch)
-            t += rng.uniform(0.022, 0.045)
-            if ch == " ":
-                t += rng.uniform(0.0, 0.04)
+        for ch in cmd:
+            out("\r\n> " if ch == "\n" else ch)
+            t += typed(ch)
         t += 0.3
         out("\r\n")
-        if cmd.startswith("cd "):
-            cwd = os.path.join(cwd, cmd[3:])
-        else:
-            base, eliding = t, False
-            elide = re.compile("|".join(step["elide"])) if "elide" in step else None
-            for at, line in run(cmd, cwd, env):
-                if private.search(line):
-                    sys.exit(f"`{cmd}` printed a local path or name")
-                t = base + at
-                if elide and elide.search(line):
-                    if not eliding:
-                        out(line[: len(line) - len(line.lstrip())] + "...\r\n")
-                    eliding = True
-                    continue
-                eliding = False
-                out(line + "\r\n")
+        base = t
+        if "speed" in step:
+            out(f"speed {step['speed']}", "m")
+        eliding = False
+        elide = re.compile("|".join(step["elide"])) if "elide" in step else None
+        for at, line in run(cmd, cwd, env, step.get("status", 0)):
+            t = base + at
+            if elide and elide.search(line):
+                if not eliding:
+                    out(line[: len(line) - len(line.lstrip())] + "...\r\n")
+                eliding = True
+                continue
+            eliding = False
+            out(line + "\r\n")
+        if "speed" in step:
+            out("speed 1", "m")
         t += step["read"]
+        if "last" in step:
+            out("")
+            break
         out(PROMPT)
         t += 0.4
+    if private.search("".join(text for _, _, text in events)):
+        sys.exit("the recording holds a local path or name")
     header = {"version": 2, "width": COLS, "height": ROWS, "title": TITLE}
     with open(sys.argv[1], "w") as f:
         f.write(json.dumps(header) + "\n")

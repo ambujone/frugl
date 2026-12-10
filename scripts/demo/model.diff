@@ -1,0 +1,7 @@
+--- smol.frugl
++++ smol.frugl
+@@ -46,0 +47 @@
++  param knob:      f32[L, H]     = ones;   // a volume knob for each MLP neuron
+@@ -92 +93 @@
+-    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
++    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T) * m.knob[l]) @ m.down_w[l].T;
