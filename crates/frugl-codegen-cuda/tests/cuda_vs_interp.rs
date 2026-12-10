@@ -691,6 +691,62 @@ fn bad_index_fails_the_step() {
     }
 }
 
+/// A step that fails on an index leaves the params as they were, though
+/// the host only reads the step status at the end: the kernel that updates
+/// the table reads it on the GPU. The next step runs as usual.
+#[test]
+fn failed_step_leaves_params_alone() {
+    if !have_cc() {
+        eprintln!("failed_step: skipped, no `cc` found");
+        return;
+    }
+    let n = "failed_step";
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/gather.fgir"
+    ))
+    .unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let layout = Layout::no_reuse(&p);
+    let mut files = emit(&p, &layout, &options(n)).unwrap().files;
+    let cu = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
+    assert!(!cu.contains("frugl_cuda_status(m_)"), "{cu}");
+    let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
+    main.1 = format!(
+        "#include \"{n}.h\"
+int main(void)
+{{
+    {n}_model *m = {n}_create(malloc({n}_arena_bytes()), 3);
+    int32_t idx[6] = {{0, 1, 2, 3, 4, 5}}, idx1[3] = {{0, 1, 2}};
+    float src[24], before[20], lr = 0.25f;
+    const void *in[3] = {{idx, idx1, src}};
+    int i;
+    for (i = 0; i < 24; i++)
+        src[i] = (float)(i + 1);
+    memcpy(before, {n}_persistent_data(m, 0), sizeof before);
+    /* The last index is out of range for 5 rows. */
+    {n}_step_v(m, in, &lr);
+    if ({n}_error(m) != FRUGL_ERR_INDEX)
+        return 2;
+    if (memcmp(before, {n}_persistent_data(m, 0), sizeof before))
+        return 3;
+    idx[5] = 0;
+    {n}_step_v(m, in, &lr);
+    if ({n}_error(m) != FRUGL_OK)
+        return 4;
+    return memcmp(before, {n}_persistent_data(m, 0), sizeof before) ? 0 : 5;
+}}
+"
+    );
+    let dir = scratch(n);
+    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    for (exe, reverse) in [("fwd", false), ("rev", !on_gpu())] {
+        build(&dir, n, &files, exe, reverse);
+        let out = driver(&dir, exe).output().unwrap();
+        assert!(out.status.success(), "{n} {exe}: {}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The planned layout, which reuses memory and updates in place, gives the
 /// same bits as a layout where every buffer has its own memory.
 fn planned_matches_no_reuse(

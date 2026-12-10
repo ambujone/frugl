@@ -120,13 +120,45 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut body = String::new();
     let (mut gemms, mut serial) = (0, 0);
+    // True if a kernel has checked a runtime index since the host last
+    // read the step status.
+    let mut unchecked = false;
     for (i, k) in p.kernels.iter().enumerate() {
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
-        let (k, l) = match &k.body {
+        // A kernel that checks a runtime index reports a bad one in the
+        // step status. No later kernel may then write params or state.
+        // Until the host has read the status, a loop kernel that writes
+        // them reads it first, on the GPU, and the host reads it before
+        // anything else that writes them.
+        let persistent = |b: frugl_sched::BufferId| p.buffer(b).kind.is_persistent();
+        let (writes, on_device) = match &k.body {
+            KernelBody::Loop(l) => {
+                let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+                let rows = matches!(launch(p, &addr, l), Launch::Rows { .. });
+                // The threads of a block that wait for each other must
+                // all see the same status.
+                (
+                    stores.any(|s| persistent(s.access.buf)),
+                    !(rows && kernel::indexed(l)),
+                )
+            }
+            KernelBody::Gemm(g) => (persistent(g.c.buf), gemv::fits(g)),
+        };
+        let guard = unchecked && writes && on_device;
+        if unchecked && writes && !on_device {
+            writeln!(
+                body,
+                "    if (frugl_cuda_status(m_) != FRUGL_OK)\n        return frugl_cuda_end(m_, H_, 0);"
+            )
+            .unwrap();
+            unchecked = false;
+        }
+        let k = match &k.body {
             KernelBody::Loop(l) => {
                 let launch = launch(p, &addr, l);
                 serial += (launch == Launch::Serial) as usize;
-                (kernel::kernel(p, &addr, l, launch)?, Some(l))
+                unchecked |= kernel::indexed(l);
+                kernel::kernel(p, &addr, l, launch, guard)?
             }
             KernelBody::Gemm(g) => {
                 gemms += 1;
@@ -134,7 +166,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
                     writeln!(body, "    {}", gemm(&addr, g)?).unwrap();
                     continue;
                 }
-                (gemv::kernel(&addr, g)?, None)
+                gemv::kernel(&addr, g, guard)?
             }
         };
         let f = *seen.entry(k.text).or_insert_with_key(|text| {
@@ -148,14 +180,6 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
             k.grid, k.block, k.phases
         )
         .unwrap();
-        // Stop before any later kernel writes params or state.
-        if l.is_some_and(kernel::indexed) {
-            writeln!(
-                body,
-                "    if (frugl_cuda_status(m_) != FRUGL_OK)\n        return frugl_cuda_end(m_, H_, 0);"
-            )
-            .unwrap();
-        }
     }
 
     let mut s = String::new();
