@@ -918,11 +918,14 @@ function fitPlan() {
 }
 
 // Fills the context list for a model's config.json. A context the model
-// also allows stays chosen.
+// also allows stays chosen. frugl takes contexts up to the sliding window
+// of Gemma 3 and Mistral models.
 function runContexts(config) {
   let max = Infinity;
   try {
-    max = JSON.parse(config).max_position_embeddings ?? Infinity;
+    const c = JSON.parse(config);
+    max = c.max_position_embeddings ?? Infinity;
+    if (["gemma3_text", "mistral"].includes(c.model_type)) max = Math.min(max, c.sliding_window ?? Infinity);
   } catch {
     // frugl says what is wrong with the config when it plans it.
   }

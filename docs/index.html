@@ -364,7 +364,8 @@ on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
   attention scores stay within 16 MiB and the temporary buffers grow in step with the
   context, as the KV cache does. q8 and q4 store the weights in blocks of 32 values
   with one bf16 scale each. Every op computes in f32, so the KV cache is f32 too,
-  whatever the weights are.</p>
+  whatever the weights are. For a model whose attention has a sliding window, such as
+  Gemma 3 270M, frugl takes contexts up to the window.</p>
 </details>
 <details class="note fit-only">
   <summary>What the plan covers</summary>
