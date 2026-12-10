@@ -120,7 +120,7 @@ const MODELS = {
     file: "gpt2.frugl",
     // The README's example that is refused and fits with int8.
     start: 1536 * 2 ** 20,
-    note: "GPT-2 124M at batch 4x64 has 474.84 MiB of params and twice that in AdamW state.",
+    note: "GPT-2 124M at batch 4x64 has 474.84 MiB of weights and twice that in AdamW state.",
   },
   tiny: {
     name: "the tiny GPT",
@@ -330,7 +330,7 @@ function show(p, ms) {
   if (plan.lowered) low.push(`${plan.lowered} values in bf16`);
   if (plan.int8_states) low.push(`${plan.int8_states} states in int8`);
   $("st-low").textContent = low.length ? (plan.int8_states && plan.lowered ? "bf16, int8" : plan.lowered ? "bf16" : "int8") : "none";
-  $("st-low-note").textContent = low.length ? low.join(", ") : "everything in f32";
+  $("st-low-note").textContent = low.length ? low.join(", ") : "every value in 32 bits";
 
   drawLayers(p);
   drawFix(p);
@@ -362,9 +362,9 @@ function drawBar(p) {
   const plan = p.plan;
   const scale = range.max;
   const parts = [
-    ["params", "params", plan.params],
+    ["params", "weights", plan.params],
     ["states", "optimizer state", plan.persistent - plan.params],
-    ["temp", "activations and temporaries", plan.transient],
+    ["temp", "temporary values", plan.transient],
   ];
   drawParts("track", parts, scale, p.budget);
   parts.forEach(([, name, bytes], i) => {
@@ -433,7 +433,7 @@ function drawFix(p) {
   const list = document.createElement("ul");
   const fitting = p.more.filter((m) => m.fits);
   head.textContent = p.more.length
-    ? "No plan fits. Each allow line the program does not have would give:"
+    ? "No plan fits as it is. With one of these lines added to the program:"
     : "No plan fits, even with every allow line.";
   // What fits comes first.
   for (const m of [...p.more].sort((a, b) => b.fits - a.fits)) {
@@ -842,7 +842,7 @@ function fitShow(q, a) {
   if (p.fits) {
     v.className = "verdict fits";
     v.innerHTML = ICON_OK;
-    v.append(` ${q.model} fits in ${gib(budget)}: the step plans ${gib(plan.total)}.`);
+    v.append(` ${q.model} fits in ${gib(budget)}: frugl plans ${gib(plan.total)} for a training step.`);
   } else {
     v.className = "verdict over";
     v.innerHTML = ICON_NO;
@@ -852,9 +852,9 @@ function fitShow(q, a) {
 
   const scale = Number($("fit-budget").max) * GIB;
   const partsOf = (x) => [
-    ["params", "params", x.params],
+    ["params", "weights", x.params],
     ["states", "optimizer state", x.persistent - x.params],
-    ["temp", "activations and temporaries", x.transient],
+    ["temp", "temporary values", x.transient],
   ];
   const label = (x) => partsOf(x).map(([, name, n]) => `${name} ${gib(n)}`).join(", ");
   drawParts("fit-bar-plan", partsOf(plan), scale, budget);
@@ -877,10 +877,10 @@ function fitShow(q, a) {
   const used = names.filter((_, i) => (i ? plan.int8_states : plan.lowered));
   const unused = names.filter((n, i) => q.add & (1 << i) && !used.includes(n));
   $("fit-low").textContent = used.map((n) => n.split(" ")[0]).join(", ") || "none";
-  $("fit-low-note").textContent = used.map((n) => n.replace(/^\S+ /, "")).join(", ") || "everything in f32";
+  $("fit-low-note").textContent = used.map((n) => n.replace(/^\S+ /, "")).join(", ") || "every value in 32 bits";
   $("fit-setup").textContent =
-    `This is ${p.fits ? "a plan" : "the smallest plan found"} for one training step at batch ${q.batch} and context ${q.context}. ` +
-    (used.length ? `It uses ${used.join(" and ")}` : "It keeps everything in f32") +
+    `This is ${p.fits ? "a plan" : "the smallest plan found"} for one training step on ${q.batch} ${q.batch == 1 ? "text" : "texts"} of ${q.context} tokens. ` +
+    (used.length ? `It uses ${used.join(" and ")}` : "It keeps every value in 32 bits") +
     (unused.length ? `, and ${unused.join(" and ")} ${unused[0] === names[0] ? "are" : "is"} allowed too.` : ".");
 
   const file = "model.frugl";
@@ -1258,7 +1258,7 @@ function runShow(q, a) {
   v.className = `verdict ${p.fits ? "fits" : "over"}`;
   v.innerHTML = p.fits ? ICON_OK : ICON_NO;
   v.append(
-    ` ${q.model} ${p.fits ? "fits" : "does not fit"} in ${gib(p.budget)}: generating text plans ${fmtBytes(p.total)}.`,
+    ` ${q.model} ${p.fits ? "fits" : "does not fit"} in ${gib(p.budget)}: frugl plans ${fmtBytes(p.total)} to generate text.`,
   );
   const ms = a.ms < 1000 ? `${Math.max(1, Math.round(a.ms))} ms` : `${(a.ms / 1000).toFixed(1)} s`;
   $("fit-timing").textContent = `Planned in ${ms} in this page.`;
