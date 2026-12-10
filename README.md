@@ -177,13 +177,14 @@ budget and what may be stored in lower precision are part of the program, so
 the compiler can refuse a step and name the line that would make it fit.
 
 **Doesn't PyTorch have a memory budget?** Yes, torch.compile has one for
-activations, a fraction from full checkpointing (0) to its default (1). The
-3.82 GiB setup above uses it: each layer is compiled on its own at 0, and each
-param is updated as soon as its gradient is ready. It is also faster than
-frugl at the 3.1 GiB budget, 3.25 s a step against 3.61 s. It was found by
-trying settings and measuring each run. With frugl you state the budget in
-bytes, for the params and the optimizer state too, and get a plan or a refusal
-before the run. [Prior art](#prior-art) has more.
+activations, a fraction from full checkpointing (0) to its default (1). Tuned
+by hand with it, PyTorch trains the GPT-2 above in 3.82 GiB, against 3.13 GiB
+for frugl: each layer is compiled on its own at 0, and each param is updated
+as soon as its gradient is ready. It is also faster than frugl at the 3.1 GiB
+budget, 3.25 s a step against 3.61 s. That setup was found by trying settings
+and measuring each run. With frugl you state the budget in bytes, for the
+params and the optimizer state too, and get a plan or a refusal before the
+run. [Prior art](#prior-art) has more.
 
 ## The language
 
@@ -261,10 +262,13 @@ a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 [docs/memory-planning.md](docs/memory-planning.md) explains the planner.
 `frugl plan --sample` plans generating text instead: the params, the KV cache and the memory of the models that sample.
 
-The peaks at the top of this page are from training the `3.1GiB` row, against
-PyTorch 2.15 ([method and commands](docs/memory-planning.md#measured-against-pytorch)).
-Without a budget frugl needs more than PyTorch because it keeps values that
-PyTorch's fused kernels do not.
+The 3.13 GiB at the top of this page is the process peak of training the
+`3.1GiB` row on an Apple M4 CPU. The plan was 3.08 GiB, and frugl does 16%
+more FLOPs to get there. PyTorch 2.15 peaked at 6.90 GiB in eager mode, at
+5.32 GiB with checkpointing in every layer and at 3.82 GiB in the best setup
+found by tuning it by hand ([method and commands](docs/memory-planning.md#measured-against-pytorch)).
+Without a budget frugl peaks at 8.91 GiB, more than eager PyTorch, because it
+keeps values that PyTorch's fused kernels do not.
 
 ## Limits
 
@@ -294,6 +298,10 @@ PyTorch's fused kernels do not.
   process peaks at 2.12 GB as the example runs it, starting from
   `gpt2_124M.bin` with evaluation. Both are peak memory footprints on
   macOS.
+- The 8.25 GiB plan of Llama 3.2 1B stores activations in bf16 and optimizer
+  state in int8, which changes results a little. Most of the saving comes
+  from the int8 state. It is at batch 1x128 on a fanless M4 MacBook Air, where
+  a step takes 2.9 s, and the longest run so far is 50 steps.
 - On Linux install OpenBLAS (`libopenblas-dev`): without it frugl uses
   its own GEMM, which is about 10x slower than Accelerate at GPT-2 size.
 - The Metal backend (`--backend metal`, macOS only) runs every example.
