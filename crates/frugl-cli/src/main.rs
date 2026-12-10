@@ -233,8 +233,10 @@ options for serve:
   --context T                  as for chat (default: 1024)
   --budget SIZE                the memory that the weights, the KV cache
                                and the models must fit in, as frugl plan
-                               --sample plans them (default: 3/4 of this
-                               computer's memory, or none)
+                               --sample plans them (default: with
+                               --backend cuda 9/10 of the GPU's free
+                               memory, otherwise 3/4 of this computer's
+                               memory, or none)
   --temperature T              for requests that give none (default: 0.2)
   --top-k K, --top-p P, --min-p P
                                for requests that give none, draw only from
@@ -1723,24 +1725,38 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let template = frugl_train::Template::find(&m.tokenizer, tk)?;
     let stops = template.stops(tk)?;
     // Refuse before loading the weights a model that does not fit.
-    let plan = frugl_train::plan_sampling(&m.module, o.device().target(), weights)
+    let device = o.device();
+    let plan = frugl_train::plan_sampling(&m.module, device.target(), weights)
         .map_err(|e| format!("{}: {e}", m.program))?;
     let (budget, whence) = match budget {
         Some(b) => (b, String::new()),
-        None => match memory_bytes() {
-            Some(m) => (
-                Some(m / 4 * 3),
-                format!(" (3/4 of this computer's {})", frugl_plan::fmt_bytes(m)),
-            ),
-            None => (None, String::new()),
-        },
+        None => serve_budget(device),
     };
     let fits = match budget {
         Some(b) if plan.total_bytes() > b => {
+            let t = plan.context;
+            let smaller = match Path::new(path).is_dir() {
+                true => (1..)
+                    .map(|k| t >> k)
+                    .take_while(|&c| c >= MIN_CONTEXT)
+                    .find(|&c| {
+                        let fits = |m: ChatModel| {
+                            let plan =
+                                frugl_train::plan_sampling(&m.module, device.target(), weights);
+                            plan.is_ok_and(|p| p.total_bytes() <= b)
+                        };
+                        ChatModel::find("serve", path, &o, Some(c)).is_ok_and(fits)
+                    }),
+                false => None,
+            };
+            let smaller = match smaller {
+                Some(c) => format!("Use --context {c}, which fits,"),
+                None => "Use a smaller --context,".into(),
+            };
             return Err(format!(
-                "the model does not fit in {}{whence}: {}. Use a smaller --context, or \
-                 --weights q8 or q4, which store the weights in about half or a quarter of \
-                 the memory of bf16. --budget SIZE sets the limit",
+                "the model does not fit in {}{whence}: {}. {smaller} or --weights q8 or q4, \
+                 which store the weights in about half or a quarter of the memory of bf16. \
+                 --budget SIZE sets the limit",
                 frugl_plan::fmt_bytes(b),
                 plan.summary()
             ));
@@ -1805,6 +1821,38 @@ fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
         .ok()
         .filter(|p| (0.0..=1.0).contains(p))
         .ok_or_else(|| format!("bad {name} `{v}`, it must be from 0 to 1"))
+}
+
+/// The smallest context that `frugl serve` suggests when a model does not
+/// fit.
+const MIN_CONTEXT: usize = 256;
+
+/// The memory that `frugl serve` fits a model in on `device` without
+/// `--budget`, and where that number comes from, if frugl can tell. On a
+/// CUDA GPU it is 9/10 of the memory that the GPU has free, which leaves
+/// room for cuBLAS and the code of the kernels. Elsewhere it is 3/4 of
+/// this computer's memory.
+fn serve_budget(device: Device) -> (Option<u64>, String) {
+    let fmt = frugl_plan::fmt_bytes;
+    if device == Device::Cuda {
+        return match frugl_train::cuda_memory() {
+            Ok((free, _)) => (
+                Some(free / 10 * 9),
+                format!(" (9/10 of the {} free on the GPU)", fmt(free)),
+            ),
+            Err(e) => {
+                eprintln!("note: {e}, so frugl cannot check that the model fits on the GPU");
+                (None, String::new())
+            }
+        };
+    }
+    match memory_bytes() {
+        Some(m) => (
+            Some(m / 4 * 3),
+            format!(" (3/4 of this computer's {})", fmt(m)),
+        ),
+        None => (None, String::new()),
+    }
 }
 
 /// The bytes of memory of this computer, if frugl can tell.
