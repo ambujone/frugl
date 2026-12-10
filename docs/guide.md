@@ -953,12 +953,13 @@ as a fine-tune. It takes a model as `frugl chat` does:
 
 Before it loads the weights, it plans their memory with the KV cache and
 the models that read the prompt and write the reply. It refuses a model
-that does not fit in 3/4 of the computer's memory, or with `--backend
-cuda` in 9/10 of the memory the GPU has free, or in `--budget`, and says
-what to change, such as a smaller `--context` that fits:
+that does not fit in 3/4 of the computer's memory, with `--backend metal`
+at most the largest buffer that the GPU takes, or with `--backend cuda` in
+9/10 of the memory the GPU has free, or in `--budget`, and says what to
+change, such as a smaller `--context` that fits:
 
 ```
-memory plan: bf16 weights 256.57 MiB, KV cache 45.00 MiB for 1024 tokens, working memory 97.38 MiB, 398.95 MiB in all, fits in 12.00 GiB (3/4 of this computer's 16.00 GiB)
+memory plan: bf16 weights 256.57 MiB, KV cache 45.00 MiB for 1024 tokens, working memory 76.64 MiB, 378.21 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
 serving smol at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
 

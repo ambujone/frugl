@@ -79,6 +79,31 @@ pub fn default_cache() -> Option<PathBuf> {
 /// Checks that this machine can run the steps of [`Trainer::build_metal`]:
 /// it must run macOS and have a Metal GPU.
 pub fn check_metal() -> Result<(), String> {
+    metal_device().map(|_| ())
+}
+
+/// The bytes of the largest buffer of this Mac's GPU. A step of
+/// [`Device::Metal`] shares its whole arena with the GPU as one buffer, so
+/// a larger arena does not run, though the computer may have the memory.
+pub fn metal_max_buffer() -> Result<u64, String> {
+    let (h, dev) = metal_device()?;
+    let sym = |name: &CStr| match unsafe { dlsym(h, name.as_ptr()) } {
+        f if f.is_null() => Err(format!("no {}: {}", name.to_string_lossy(), dl_error())),
+        f => Ok(f),
+    };
+    type Sel = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+    type Get = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
+    // SAFETY: `dev` is an MTLDevice, whose property maxBufferLength is an
+    // NSUInteger. Metal links the Objective-C runtime.
+    unsafe {
+        let sel: Sel = std::mem::transmute(sym(c"sel_registerName")?);
+        let get: Get = std::mem::transmute(sym(c"objc_msgSend")?);
+        Ok(get(dev, sel(c"maxBufferLength".as_ptr())) as u64)
+    }
+}
+
+/// The Metal framework and this Mac's GPU, an `MTLDevice`.
+fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
     if !cfg!(target_os = "macos") {
         return Err("Metal needs macOS and a Metal GPU".into());
     }
@@ -93,10 +118,10 @@ pub fn check_metal() -> Result<(), String> {
         return Err(format!("the Metal framework has no device: {}", dl_error()));
     }
     let create: unsafe extern "C" fn() -> *mut c_void = unsafe { std::mem::transmute(f) };
-    if unsafe { create() }.is_null() {
-        return Err("this Mac has no Metal device".into());
+    match unsafe { create() } {
+        dev if dev.is_null() => Err("this Mac has no Metal device".into()),
+        dev => Ok((h, dev)),
     }
-    Ok(())
 }
 
 /// Checks that this machine can build and run the steps of
@@ -2013,6 +2038,15 @@ impl Drop for Library {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// Every Metal GPU takes buffers of at least 256 MiB.
+    #[test]
+    fn the_largest_metal_buffer_is_known() {
+        match check_metal() {
+            Ok(()) => assert!(metal_max_buffer().unwrap() >= 256 << 20),
+            Err(e) => assert_eq!(metal_max_buffer(), Err(e)),
+        }
+    }
 
     /// The tiny example on Metal with its greedy model, and an arena with
     /// drawn params, or `None` with a note if this machine has no `cc` or
