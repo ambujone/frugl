@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The web page fine-tunes a Gemma 3 model at a context within its sliding window instead of refusing the context the page starts with. It also reads gated models such as `meta-llama/Meta-Llama-3-8B-Instruct` and `meta-llama/Llama-2-7b-hf` from NousResearch's public copies, and says in plain words what to do with a GGUF copy or a model that is too large for the page.
 - `frugl new` refuses a config with MLX's `quantization` field, whose weights are quantized, as it refuses `quantization_config`. Before, it wrote a program for the original model, whose weights the files do not hold.
 
 ## 0.5.0 (2026-12-11)
