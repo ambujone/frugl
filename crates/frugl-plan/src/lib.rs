@@ -42,7 +42,7 @@ pub use fit::{
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
 pub use lower::{quantizable, store_params};
-pub use pack::{Plan, plan};
+pub use pack::{GPU_GAP, GPU_SMALL, Plan, plan, plan_for};
 pub use quant::{BLOCK, Int8State};
 pub use remat::{flops, node_flops, rewrite};
 pub use report::{Report, fmt_bytes};

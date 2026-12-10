@@ -52,6 +52,13 @@ checks every layout for overlap, alignment and arena bounds. With the
 portable GEMM (general matrix multiply), the planned build gives
 bit-identical results to a build without reuse.
 
+On a GPU, a kernel waits for the kernels before it that touch the same
+bytes, even when it only reuses memory that one of them is done with.
+So for a GPU, a buffer of at most 64 KiB keeps its memory for 8 more
+kernels after its last use. That costs a few KiB and lets more of the
+small kernels of a model that decodes one token at a time run side by
+side.
+
 ## Recomputation
 
 Which values the backward pass recomputes is a minimum cut between the
