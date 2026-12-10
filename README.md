@@ -1,36 +1,11 @@
+<img src="docs/favicon.svg" width="72" alt="">
+
 # frugl
 
-[![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
+**Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air.**
 
-frugl is a small language and compiler for training and running LLMs.
-Before training starts, it tells you whether a step fits in memory and
-what to change if it doesn't:
-
-```
-$ cd examples/gpt2-124m
-$ frugl plan gpt2.frugl --budget 1.5GiB
-...
-error: gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
-  ...
-  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
-```
-
-Add that line to the train block and the same step fits in 1.24 GiB. int8
-state changes results a little and takes 8.85% more FLOPs here, so frugl uses
-it only where you allow it.
-
-**GPT-2 124M trains in 3.13 GiB**, against 6.90 GiB for eager PyTorch,
-5.32 GiB with checkpointing in every layer and 3.82 GiB for the best PyTorch
-setup found by tuning it by hand. These are process peaks at batch 16x256 on
-an Apple M4 CPU. The plan was 3.08 GiB. frugl does 16% more FLOPs to get
-there, and without a budget it peaks at 8.91 GiB, more than eager PyTorch
-([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
-
-**All the weights of Llama 3.2 1B train on a fanless 16 GB MacBook Air**, in
-an 8.25 GiB plan with bf16 activations and int8 optimizer state. Most of the
-saving comes from the int8 state. A step of 128 tokens takes 2.9 s, and the
-longest run so far is 50 steps
-([details](docs/guide.md#llama-32-1b-from-hugging-face)).
+frugl is a small language and compiler for training and running LLMs in the
+memory you have.
 
 **[Try it in your browser](https://ambujone.github.io/frugl/)** with the
 Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model, or
@@ -45,9 +20,31 @@ pirate:
   <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
 </picture>
 
-*Training and the two compile waits are sped up, as the title bar shows. The question was picked from 10, and many of this small model's answers are wrong. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.*
+*Training and the two compile waits are sped up, and the question was picked from 10. The 447 MiB plan is for the training step, and the whole process peaked at 623 MB. The edit is the feed-forward part of [(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.*
 
-The edit is the feed-forward part of [(IA)³](https://arxiv.org/abs/2205.05638), which also scales the attention keys and values and is available in Hugging Face PEFT.
+- **Llama 3.2 1B:** a step that trains every weight takes 15.40 GiB as
+  written. frugl plans it in 8.25 GiB
+  ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
+- **GPT-2 124M:** trains in 3.13 GiB. Eager PyTorch takes 6.90 GiB
+  ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
+- **Text generation:** 539 tokens per second with SmolLM2-135M in q4 on a
+  MacBook Air ([speed](#speed)).
+
+Before training starts, frugl tells you whether a step fits in memory and
+what to change if it doesn't:
+
+```
+$ cd examples/gpt2-124m
+$ frugl plan gpt2.frugl --budget 1.5GiB
+...
+error: gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
+  ...
+  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
+```
+
+Add that line to the train block and the same step fits in 1.24 GiB. int8
+state changes results a little and takes 8.85% more FLOPs here, so frugl uses
+it only where you allow it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
@@ -446,6 +443,8 @@ its first token after a 26-token prompt came in 0.03 s, against about 0.2 s
 for frugl.
 
 ## How it is checked
+
+[![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
 Each op's backward rule is checked against central differences. With
 frugl's own GEMM, the generated C matches the interpreter bit for bit on
