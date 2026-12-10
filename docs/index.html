@@ -200,6 +200,7 @@
   @media (max-width: 640px) {
     main { padding-top: 16px; }
     .brand { margin-bottom: 10px; }
+    .brand .wide { display: none; }
     .bars { grid-template-columns: 5.5em 1fr 5.2em; }
     .smallest { font-size: 13px; }
     .smallest th, .smallest td { padding: 4px 3px; }
@@ -229,30 +230,85 @@
 <main>
 <header>
 <nav class="brand"><b>frugl</b>
+  <a href="#fit">Will your model fit?</a>
   <a href="https://github.com/ambujone/frugl">GitHub</a>
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></nav>
+  <a class="wide" href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></nav>
 <h1>A compiler that fits LLM training in a memory budget</h1>
-<p class="lede">frugl is a small language and compiler for training LLMs. Give a
-training step a memory budget and the compiler picks what to recompute so it
-fits, or fails to compile and says what would make it fit.</p>
-<ul class="facts">
-  <li><span class="value">3.13 vs 6.90 GiB</span><span class="label">Peak memory training
-    GPT-2 124M on an M4 CPU, frugl vs eager PyTorch (5.32 GiB with checkpointing).
-    Same losses, 16% more FLOPs.</span></li>
-  <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
-    fanless 16 GB MacBook Air, in an 8.25 GiB plan with bf16 activations and int8
-    optimizer state. A step of 128 tokens takes 2.9 s.</span></li>
-  <li><span class="value">81 vs 86 ms</span><span class="label">A GPT-2 124M step on a T4
-    in fp32 at batch 4x64, frugl's CUDA backend vs torch.compile with fused AdamW.
-    llm.c takes 77 ms.</span></li>
-</ul>
-<p class="muted small sources">Measured runs. How:
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#cuda">T4</a>.</p>
-<p class="cta"><a class="button primary" href="#fit">Will your model fit?</a>
-  <a class="button" href="https://github.com/ambujone/frugl">frugl on GitHub</a></p>
+<p class="lede">frugl is a small language for training LLMs. Its compiler recomputes
+activations to fit a training step in the memory you give it, or refuses and says
+what would make it fit.</p>
 </header>
+
+<section class="planner" aria-labelledby="planner-title">
+<h2 id="planner-title">Fit a training step of <span id="model-name">GPT-2 124M</span></h2>
+<p>Take the compiler's suggestion or drag the budget.</p>
+<div class="card">
+<fieldset class="models">
+  <legend class="sr-only">Program to plan</legend>
+  <label><input type="radio" name="model" value="gpt2" checked> GPT-2 124M</label>
+  <label><input type="radio" name="model" value="tiny"> The tiny GPT below</label>
+</fieldset>
+<div class="budget-row">
+  <label for="budget">Budget</label>
+  <input id="budget" type="range" min="0" max="1" step="1" value="0" disabled>
+  <output id="budget-value" for="budget">1.75 GiB</output>
+</div>
+<p id="verdict" class="verdict" role="status" aria-live="polite">Loading the compiler (1 MB)...</p>
+<p id="timing" class="timing"></p>
+<div id="fix" class="fix" hidden></div>
+<div class="row allow">
+  <label><input type="checkbox" id="allow-bf16"> <code>allow store bf16 for activations</code></label>
+  <label><input type="checkbox" id="allow-int8"> <code>allow store int8 for optimizer</code></label>
+</div>
+<div id="plan-result" hidden>
+<div id="chart" class="chart">
+  <div id="track" class="track" role="img" aria-label="Planned memory"></div>
+  <div id="budget-line" class="budget-line" hidden><span></span></div>
+  <div id="axis" class="axis" aria-hidden="true"></div>
+</div>
+<ul class="legend">
+  <li><span class="swatch" style="background: var(--s1)"></span>params <b id="leg-params"></b></li>
+  <li><span class="swatch" style="background: var(--s2)"></span>optimizer state <b id="leg-states"></b></li>
+  <li><span class="swatch" style="background: var(--s3)"></span>activations and temporaries <b id="leg-temp"></b></li>
+</ul>
+<ul id="stats" class="stats">
+  <li><span class="label">Planned</span><span class="value" id="st-total">-</span><span class="note" id="st-total-note"></span></li>
+  <li><span class="label">Recomputed</span><span class="value" id="st-values">-</span><span class="note">values in the backward pass</span></li>
+  <li><span class="label">Extra FLOPs</span><span class="value" id="st-flops">-</span><span class="note" id="st-flops-note"></span></li>
+  <li><span class="label">Lower precision</span><span class="value" id="st-low">-</span><span class="note" id="st-low-note"></span></li>
+</ul>
+<div id="layers" class="layers">
+  <h3 id="layers-title">What each layer recomputes</h3>
+  <div id="strip" class="strip" role="list" aria-labelledby="layers-title"></div>
+  <div class="keys" aria-hidden="true">
+    <span><i class="box"></i>kept from the forward pass</span>
+    <span class="cheap"><i class="box"></i>cheap ops recomputed</span>
+    <span class="every"><i class="box"></i>every op recomputed</span>
+  </div>
+</div>
+<details id="report-box">
+  <summary>The compiler's report, as <code>frugl plan</code> prints it</summary>
+  <pre id="report"></pre>
+</details>
+</div>
+</div>
+<details class="note">
+  <summary>How the compiler picks a plan</summary>
+  <p class="muted small">Cheap ops are elementwise arithmetic, reductions and views.
+  The compiler tries plans in order of extra work and takes the first that fits, so
+  a lower budget costs more FLOPs. It keeps the size of each plan it has made, so
+  later budgets plan faster. bf16 activations and int8 optimizer state change the
+  results a little, so the compiler uses them only with an <code>allow</code> line.
+  Planning reads only the program, so no weights are downloaded.
+  <span id="model-note"></span></p>
+</details>
+<details>
+  <summary>The GPT-2 program</summary>
+  <p class="muted small">This is <code>examples/gpt2-124m/gpt2.frugl</code>. The page plans
+  it as is. Training it needs the weights and the data, which the page does not load.</p>
+  <pre id="gpt2-src"></pre>
+</details>
+</section>
 
 <section class="fit" id="fit" aria-labelledby="fit-title">
 <h2 id="fit-title">Will your model fit?</h2>
@@ -404,77 +460,23 @@ columns are the smallest plans the compiler found.</p>
 </table>
 </section>
 
-<section class="planner" aria-labelledby="planner-title">
-<h2 id="planner-title">Fit a training step in a budget</h2>
-<p>Drag the budget and watch the compiler plan a training step of
-<span id="model-name">GPT-2 124M</span>, recomputing activations in the backward
-pass until it fits.</p>
-<div class="card">
-<fieldset class="models">
-  <legend class="sr-only">Program to plan</legend>
-  <label><input type="radio" name="model" value="gpt2" checked> GPT-2 124M, batch 4x64, AdamW</label>
-  <label><input type="radio" name="model" value="tiny"> The tiny GPT on this page</label>
-</fieldset>
-<div class="budget-row">
-  <label for="budget">Budget</label>
-  <input id="budget" type="range" min="0" max="1" step="1" value="0" disabled>
-  <output id="budget-value" for="budget">1.75 GiB</output>
-</div>
-<div class="row allow">
-  <label><input type="checkbox" id="allow-bf16"> <code>allow store bf16 for activations</code></label>
-  <label><input type="checkbox" id="allow-int8"> <code>allow store int8 for optimizer</code></label>
-</div>
-<p id="verdict" class="verdict" role="status" aria-live="polite">Loading the compiler (1 MB)...</p>
-<p id="timing" class="timing"></p>
-<div id="plan-result" hidden>
-<div id="chart" class="chart">
-  <div id="track" class="track" role="img" aria-label="Planned memory"></div>
-  <div id="budget-line" class="budget-line" hidden><span></span></div>
-  <div id="axis" class="axis" aria-hidden="true"></div>
-</div>
-<ul class="legend">
-  <li><span class="swatch" style="background: var(--s1)"></span>params <b id="leg-params"></b></li>
-  <li><span class="swatch" style="background: var(--s2)"></span>optimizer state <b id="leg-states"></b></li>
-  <li><span class="swatch" style="background: var(--s3)"></span>activations and temporaries <b id="leg-temp"></b></li>
+<section aria-labelledby="measured-title">
+<h2 id="measured-title">Measured runs</h2>
+<ul class="facts">
+  <li><span class="value">3.13 vs 6.90 GiB</span><span class="label">Peak memory training
+    GPT-2 124M on an M4 CPU, frugl vs eager PyTorch (5.32 GiB with checkpointing).
+    Same losses, 16% more FLOPs.</span></li>
+  <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
+    fanless 16 GB MacBook Air, in an 8.25 GiB plan with bf16 activations and int8
+    optimizer state. A step of 128 tokens takes 2.9 s.</span></li>
+  <li><span class="value">81 vs 86 ms</span><span class="label">A GPT-2 124M step on a T4
+    in fp32 at batch 4x64, frugl's CUDA backend vs torch.compile with fused AdamW.
+    llm.c takes 77 ms.</span></li>
 </ul>
-<ul id="stats" class="stats">
-  <li><span class="label">Planned</span><span class="value" id="st-total">-</span><span class="note" id="st-total-note"></span></li>
-  <li><span class="label">Recomputed</span><span class="value" id="st-values">-</span><span class="note">values in the backward pass</span></li>
-  <li><span class="label">Extra FLOPs</span><span class="value" id="st-flops">-</span><span class="note" id="st-flops-note"></span></li>
-  <li><span class="label">Lower precision</span><span class="value" id="st-low">-</span><span class="note" id="st-low-note"></span></li>
-</ul>
-<div id="layers" class="layers">
-  <h3 id="layers-title">What each layer recomputes</h3>
-  <div id="strip" class="strip" role="list" aria-labelledby="layers-title"></div>
-  <div class="keys" aria-hidden="true">
-    <span><i class="box"></i>kept from the forward pass</span>
-    <span class="cheap"><i class="box"></i>cheap ops recomputed</span>
-    <span class="every"><i class="box"></i>every op recomputed</span>
-  </div>
-</div>
-<div id="fix" class="fix" hidden></div>
-<details id="report-box">
-  <summary>The compiler's report, as <code>frugl plan</code> prints it</summary>
-  <pre id="report"></pre>
-</details>
-</div>
-</div>
-<details class="note">
-  <summary>How the compiler picks a plan</summary>
-  <p class="muted small">Cheap ops are elementwise arithmetic, reductions and views.
-  The compiler tries plans in order of extra work and takes the first that fits, so
-  a lower budget costs more FLOPs. It keeps the size of each plan it has made, so
-  later budgets plan faster. bf16 activations and int8 optimizer state change the
-  results a little, so the compiler uses them only with an <code>allow</code> line.
-  Planning reads only the program, so no weights are downloaded.
-  <span id="model-note"></span></p>
-</details>
-<details>
-  <summary>The GPT-2 program</summary>
-  <p class="muted small">This is <code>examples/gpt2-124m/gpt2.frugl</code>. The page plans
-  it as is. Training it needs the weights and the data, which the page does not load.</p>
-  <pre id="gpt2-src"></pre>
-</details>
+<p class="muted small sources">How they were measured:
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#cuda">T4</a>.</p>
 </section>
 
 <section class="training" aria-labelledby="train-title">
