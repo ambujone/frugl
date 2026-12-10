@@ -639,11 +639,10 @@ A frozen param gets no gradient, no update and no optimizer state, so the
 step plans less memory. It is also stored in bf16, which halves its memory,
 and each op still reads it as f32. Weights from a bf16 file keep their
 values, and f32 values are rounded to nearest even. `frugl train --weights
-f32` and `frugl plan --weights f32` keep frozen params in f32, as `frugl
-train --backend cuda` does by default. Gradients still flow through it to
-the params that train. A frozen param cannot be in a group, a name that
-matches no param is an error and at least one param must train. `frugl
-check` lists the frozen params. Checkpoints and `frugl export` still hold
+f32` and `frugl plan --weights f32` keep frozen params in f32. Gradients
+still flow through it to the params that train. A frozen param cannot be
+in a group, a name that matches no param is an error and at least one
+param must train. `frugl check` lists the frozen params. Checkpoints and `frugl export` still hold
 them. A group with `lr = 0` is not the same: its params keep their
 gradients and optimizer state. [LoRA](guide.md#lora) freezes every param of
 the model it loads.
