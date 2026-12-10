@@ -2,68 +2,51 @@
 
 ### Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air
 
-frugl is a small language and compiler for training and running LLMs in the
-memory you have. **[Try it in your browser](https://ambujone.github.io/frugl/)**
-with the Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model,
-or **[on your computer in 5 minutes](#try-it-in-5-minutes)**.
+frugl is a small programming language for training and running LLMs in the
+memory you have. You set a memory limit. Before training starts, frugl makes it
+fit or tells you what to change.
 
-Here a small chat model gets a new trainable part. frugl refuses the training
-step at 450 MiB and names the fix, and after training the model talks like a
-pirate:
+**[See if your model fits](https://ambujone.github.io/frugl/)** in your browser,
+with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3
+model. Or **[try frugl on your computer in 5 minutes](#try-it-in-5-minutes)**.
+
+Here a small chat model learns to talk like a pirate. Training doesn't fit the
+450 MiB limit at first, so frugl stops and names the line to add. With that
+line it fits:
 
 <picture>
   <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
   <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
 </picture>
 
-*Training and the two compile waits are sped up, and the question was picked from 10. The 447 MiB plan is for the training step, and the whole process peaked at 623 MB. The edit is the feed-forward part of [(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.*
+*Training and compiling are sped up, and the question was picked from 10. Only a small part added to the model is trained. The 447 MiB is frugl's plan for a training step, and the whole process peaked at 623 MB.*
 
-- **Llama 3.2 1B:** a step that trains every weight takes 15.40 GiB as
-  written. frugl plans it in 8.25 GiB
+Training repeats one step many times: read some text, then update the weights.
+Before it runs, frugl estimates the memory a step takes. That is its plan.
+
+- **Llama 3.2 1B:** the plan for a step that updates every weight is 15.40 GiB
+  with all values in 32 bits. frugl gets it down to 8.25 GiB, mostly by storing
+  some values in 8 bits, which changes results a little
   ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
-- **GPT-2 124M:** trains in 3.13 GiB. Eager PyTorch takes 6.90 GiB
+- **GPT-2 124M:** training peaked at 3.13 GiB. Eager PyTorch (its default mode)
+  took 6.90 GiB
   ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
-- **Text generation:** 539 tokens per second with SmolLM2-135M in q4 on a
-  MacBook Air ([speed](#speed)).
+- **Text generation:** 539 tokens per second on a MacBook Air with SmolLM2-135M,
+  a small model, in 4-bit weights ([speed](#speed)).
 
-Before training starts, frugl tells you whether a step fits in memory and
-what to change if it doesn't:
+You write the model, the loss (the error to reduce) and the optimizer (how the
+weights are updated). A tiny GPT takes 84 lines. frugl works out the rest of the
+training step and turns it into C, Metal or CUDA code. To save memory it can
+drop some values and compute them again when they are needed. That takes more
+computing but gives the same results.
 
-```
-$ cd examples/gpt2-124m
-$ frugl plan gpt2.frugl --budget 1.5GiB
-...
-error: gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
-  ...
-  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
-```
-
-Add that line to the train block and the same step fits in 1.24 GiB. int8
-state changes results a little and takes 8.85% more FLOPs here, so frugl uses
-it only where you allow it.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
-  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl 3.13 GiB.">
-</picture>
-
-*GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU. In four runs, with and without a budget, frugl peaked at most 0.07 GiB above its plan.*
-
-You write the model, the loss and the optimizer, in 84 lines for a tiny
-GPT. The compiler derives the backward pass, plans every buffer of the step
-and emits plain C, Metal or CUDA. Give it a budget and it recomputes
-activations to fit, or rejects the program. The budget covers the params,
-the optimizer state and the temporary buffers. frugl also runs models:
-[`frugl chat`](docs/guide.md#chat) talks to SmolLM2 and Qwen3 from their
-Hugging Face files, and [`frugl serve`](docs/guide.md#serving) serves them to
-OpenAI clients.
+frugl also runs models. [`frugl chat`](docs/guide.md#chat) talks to SmolLM2 and
+Qwen3 models from Hugging Face. [`frugl serve`](docs/guide.md#serving) lets apps
+made for OpenAI's chat API use them on your computer.
 
 frugl is pre-alpha. Today it suits training and running small models on a
-laptop. The largest model it has trained is Qwen2.5-3B, for 5 steps on a
-Kaggle CPU machine. The aim is to become a language people pick to write and
-train LLMs. It is about 32,000 lines of Rust (not counting tests, comments
-and blank lines) with no third-party crates. It calls the system C compiler,
-plus Accelerate on macOS.
+laptop. The largest model it has trained is Qwen2.5-3B, for 5 steps on a Kaggle
+CPU machine. See [what it can't do yet](#limits).
 
 ## Try it in 5 minutes
 
@@ -104,18 +87,21 @@ echo "What is the capital of France?" | frugl chat smol
 If the download stops, run the loop again and it picks up where it stopped.
 
 The first run compiles the model before it answers. That takes about 8
-seconds on an idle M4 and longer on a busy one, and took about 30 on a 4-CPU
-Linux machine. `frugl chat smol` alone keeps the chat open until Ctrl-D, and
-`frugl serve smol` serves the model to OpenAI clients.
+seconds on an idle M4 Mac and longer on a busy one. It took about 30 seconds on
+a 4-CPU Linux machine.
 
-**3. Train a 27k-param GPT** on nursery rhymes and write text with it:
+To keep chatting, run `frugl chat smol` and press Ctrl-D when you are done.
+`frugl serve smol` lets apps made for OpenAI's chat API use the model.
+
+**3. Train a tiny GPT** with 27k weights on nursery rhymes, then let it write:
 
 ```
 frugl train examples/tiny/tiny.frugl --save tiny.bin
 frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
-**4. Give the step a budget** below the 1.66 MiB it plans by default:
+**4. Set a memory limit,** called a budget. By default frugl plans 1.66 MiB for a
+training step of this model. Give it less:
 
 ```
 frugl train examples/tiny/tiny.frugl --budget 900KiB
@@ -131,23 +117,28 @@ stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the la
  200  2.4415  val 2.5013
 ```
 
-With `--budget 100KB` nothing fits and the same command fails with a report
-like the one at the top: the smallest plan is 580.38 KiB.
+The plan is now 737.38 KiB. frugl computes some values twice instead of
+keeping them, and stores others in bf16, a 16-bit number format, instead of the
+usual 32 bits (f32). The last line shows the loss, which is the model's error,
+after 200 steps. `val` is the loss on rhymes kept out of training.
+
+With `--budget 100KB` nothing fits. frugl stops before training and tells you
+the smallest plan, 580.38 KiB.
 
 Good to know:
 
-- frugl compiles with `cc` and keeps the result in `~/.cache/frugl`. The tiny
-  GPT takes about 7 seconds to compile on an idle M4, for `train` and again
-  for `sample`, and then its 200 steps take well under a second.
+- The tiny GPT takes about 7 seconds to compile on an idle M4, for `train` and
+  again for `sample`. Its 200 steps then take well under a second. frugl keeps
+  what it compiled in `~/.cache/frugl`.
 - A model as small as SmolLM2-135M gets many facts wrong.
-- The tiny GPT's loss falls from 3.42 to 2.44, with about 2.50 on the held-out
-  rhymes. Its text is shaped like the rhymes but is not real words. For real
-  text, try the [TinyStories model](#tinystories).
-- `tiny.frugl` allows bf16, so with the budget the loss at step 200 moves
-  from 2.4419 to 2.4415.
-- The macOS binary is not notarized. If you downloaded it with a browser,
-  clear the quarantine flag with `xattr -d com.apple.quarantine frugl`.
-  `curl` does not set that flag.
+- The tiny GPT's loss falls from 3.42 to 2.44, with about 2.50 on the rhymes kept
+  out of training. Its text is shaped like the rhymes but is not real words. For
+  real text, try the [TinyStories model](#tinystories).
+- bf16 changes results a little. With the budget, the loss at step 200 is 2.4415
+  instead of 2.4419.
+- Apple has not checked (notarized) the macOS binary. If you downloaded it with a
+  browser, run `xattr -d com.apple.quarantine frugl` so that macOS lets it run.
+  A download with `curl` doesn't need this.
 - Older versions are on the
   [releases page](https://github.com/ambujone/frugl/releases).
 
@@ -164,24 +155,30 @@ checkpoints and the data formats.
 
 ## Questions
 
-**Why a language, when JAX also sees the whole step?** It is not the only way
-to plan memory, and JAX can report what a compiled step needs. In frugl the
-budget and what may be stored in lower precision are part of the program, so
-the compiler can refuse a step and name the line that would make it fit.
+**Why a language, when JAX also sees the whole step?** A language is not the
+only way to plan memory, and JAX can report what a compiled step needs. In a
+frugl program you also write the budget and which values may be stored in fewer
+bits. So the compiler can refuse a step and name the line that would make it
+fit.
 
 **Doesn't PyTorch have a memory budget?** Yes, torch.compile has one for
-activations, a fraction from full checkpointing (0) to its default (1). Tuned
-by hand with it, PyTorch trains the GPT-2 above in 3.82 GiB, against 3.13 GiB
-for frugl: each layer is compiled on its own at 0, and each param is updated
-as soon as its gradient is ready. It is also faster than frugl at the 3.1 GiB
-budget, 3.25 s a step against 3.61 s. That setup was found by trying settings
-and measuring each run. With frugl you state the budget in bytes, for the
-params and the optimizer state too, and get a plan or a refusal before the
-run. [Prior art](#prior-art) has more.
+activations, the intermediate values kept for computing gradients. It is a
+fraction, from 0 (recompute as much as it can) to 1 (the default).
+
+Tuned by hand with it, PyTorch trains the GPT-2 above in 3.82 GiB, against 3.13
+GiB for frugl. PyTorch is also faster there: 3.25 s a step, against 3.61 s for
+frugl at the 3.1 GiB budget. That setup compiles each layer on its own at 0 and
+updates each param as soon as its gradient is ready. It was found by trying
+settings and measuring each run.
+
+frugl's budget is in bytes and also covers the params (the weights) and the
+optimizer state. You get a plan or a refusal before the run.
+[Prior art](#prior-art) has more.
 
 ## The language
 
-The forward pass and the train block of the tiny example:
+Here are two parts of the tiny example. `forward` computes the model's output
+and the `train` block says how to train it:
 
 ```
 fn forward(m: GPT2, idx: i32[B, T]) -> f32[B, T, Vp] {
@@ -215,9 +212,9 @@ without comments and blank lines.
 
 ## The memory planner
 
-`frugl plan` plans one training step without running it. Nothing is
-trained or downloaded. This fits a GPT-2 124M step (batch 4x64, AdamW) in
-1.75 GiB:
+`frugl plan` works out the memory of one training step without running it.
+Nothing is trained or downloaded. This fits a GPT-2 124M step in 1.75 GiB, with
+the AdamW optimizer and a batch of 4x64 (4 texts of 64 tokens):
 
 ```
 $ frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
@@ -230,15 +227,41 @@ recomputed in the backward pass: cheap ops in layers 0-10
   759 values, 95.20 MFLOP more per step (+0.05%), 1.93 GiB planned without recomputation
 ```
 
-At 1.5 GiB no plan fits, and the report at the top of this page names the
-allowance that would make it fit. The
-[planner's docs](docs/memory-planning.md) have the whole report.
+Persistent memory lasts for the whole run. It holds the params and the
+optimizer state, which is what AdamW remembers from earlier steps. Transient
+memory holds temporary values.
 
-A failing search has to rule out every plan. It skips the plans that a
-lower bound on their size already rules out. Recomputation gives the same
-losses and params, bit for bit. bf16 activations and int8 optimizer state
-change results a little, so the planner uses them only where the train
-block has an `allow` line. Each row below is one command, at batch 16x256:
+At 1.5 GiB nothing fits, so frugl refuses the step and says what would help:
+
+```
+$ cd examples/gpt2-124m
+$ frugl plan gpt2.frugl --budget 1.5GiB
+...
+error: gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.59 GiB, over by 96.27 MiB
+  ...
+  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
+```
+
+Add that line to the train block and the same step fits in 1.24 GiB. It lets
+frugl store the optimizer state in 8 bits (int8) instead of 32. Here that takes
+8.85% more FLOPs (arithmetic operations).
+
+Recomputing values gives the same losses and params, bit for bit. Storing
+activations in bf16 or optimizer state in int8 changes results a little, so
+frugl does it only where the train block has an `allow` line. The
+[planner's docs](docs/memory-planning.md) have the whole report and explain how
+frugl searches for a plan.
+
+A smaller budget takes more computing:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
+  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl 3.13 GiB.">
+</picture>
+
+*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peaks are for the whole process on an Apple M4 CPU. In four runs, with and without a budget, frugl peaked at most 0.07 GiB above its plan.*
+
+Each row below is one command, run from the folder you unpacked or cloned:
 `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |
@@ -250,54 +273,56 @@ block has an `allow` line. Each row below is one command, at batch 16x256:
 | also optimizer state in int8 | 1.93 GiB | 17% | `2GiB` (fails) |
 
 The file has no `allow` line, so the last two rows come from the failure
-report at `2GiB`. FLOPs are not time: on
+report at `2GiB`. Extra FLOPs are not the same as extra time. On
 a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
-[docs/memory-planning.md](docs/memory-planning.md) explains the planner.
-`frugl plan --sample` plans generating text instead: the params, the KV cache and the memory of the models that sample.
 
-The 3.13 GiB at the top of this page is the process peak of training the
-`3.1GiB` row on an Apple M4 CPU. The plan was 3.08 GiB, and frugl does 16%
-more FLOPs to get there. PyTorch 2.15 peaked at 6.90 GiB in eager mode, at
-5.32 GiB with checkpointing in every layer and at 3.82 GiB in the best setup
-found by tuning it by hand ([method and commands](docs/memory-planning.md#measured-against-pytorch)).
+`frugl plan --sample` plans generating text instead. It counts the params, the
+temporary buffers and the KV cache, which holds what the model keeps about the
+text so far.
+
+The 3.13 GiB at the top of this page is the measured peak of the whole process
+for the `3.1GiB` row, on an Apple M4 CPU. The plan was 3.08 GiB, and frugl does
+16% more FLOPs to get there. PyTorch 2.15 peaked at 6.90 GiB in eager mode and at
+5.32 GiB with checkpointing (recomputing) in every layer. The best setup found by
+tuning it by hand peaked at 3.82 GiB
+([method and commands](docs/memory-planning.md#measured-against-pytorch)).
 Without a budget frugl peaks at 8.91 GiB, more than eager PyTorch, because it
 keeps values that PyTorch's fused kernels do not.
 
 ## Limits
 
 - Pre-alpha, with one author.
-- Static shapes, GPT-style models (run so far: GPT-2, a small Llama,
-  SmolLM2-135M and 360M, Qwen2.5-0.5B, Llama 3.2 1B, TinyLlama 1.1B,
-  Qwen3-0.6B and Gemma 3 270M)
-  and next-token data only, from text or from conversations. Chat knows
-  three templates: ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off
-  and Llama 3. Only Qwen3's writes tool calls.
-- Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B
-  come, load through their `model.safetensors.index.json`. That was
-  checked on SmolLM2-135M split into two files and on Qwen2.5-3B on a
-  Kaggle CPU machine. Qwen3-1.7B has also been loaded from its two files to
-  generate text on a T4, but not compared with transformers.
-- Three tokenizers for text input and no others: one token per character,
-  GPT-2's byte-pair encoding from llm.c's tokenizer file and a Hugging
-  Face `tokenizer.json` with a BPE model. The BPE model can be byte-level,
-  as in GPT-2, SmolLM2, Qwen2.5, Qwen3 and Llama 3, or SentencePiece's, as
-  in Llama 2, Mistral and Gemma 3. Unigram models, such as T5's, do not
-  load.
+- Only GPT-style models that predict the next token, with sizes fixed when the
+  program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
+  Qwen2.5-0.5B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and Gemma 3 270M.
+- Training data is text or conversations. Chat knows three formats (templates):
+  ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off and Llama 3. Only Qwen3's
+  writes tool calls.
+- Weights split across several files, as Qwen2.5-3B and Llama 3.2 3B come, load
+  through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
+  split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
+  also been loaded from its two files to generate text on a T4, but not compared
+  with transformers.
+- Three kinds of tokenizer, which splits text into tokens: one token per
+  character, GPT-2's from llm.c's tokenizer file and a Hugging Face
+  `tokenizer.json` with a BPE model. The BPE model can be byte-level, as in
+  GPT-2, SmolLM2, Qwen2.5, Qwen3 and Llama 3, or SentencePiece's, as in Llama 2,
+  Mistral and Gemma 3. Unigram models, such as T5's, do not load.
 - The budget covers the training step: its params, optimizer state and
-  temporary buffers. It does not cover the rest of the process, which is
-  the data, the runtime and the compiled step. With the C backend,
-  evaluation and sampling run on the step's params and in its memory. The
-  TinyStories step plans 1.10 GiB (1.18 GB) and the process peaks at 1.21
-  GB. The GPT-2 124M step at batch 4x64 plans 1.93 GiB (2.07 GB) and the
-  process peaks at 2.12 GB as the example runs it, starting from
-  `gpt2_124M.bin` with evaluation. Both are peak memory footprints on
-  macOS.
+  temporary buffers. It does not cover the rest of the process, which is the
+  data, the runtime and the compiled step. With the C backend, evaluation and
+  sampling run on the step's params and in its memory. Two peaks of the whole
+  process on macOS: the TinyStories step plans 1.10 GiB (1.18 GB) and peaks at
+  1.21 GB. The GPT-2 124M step at batch 4x64 plans 1.93 GiB (2.07 GB) and peaks
+  at 2.12 GB as the example runs it, starting from `gpt2_124M.bin` with
+  evaluation.
 - The 8.25 GiB plan of Llama 3.2 1B stores activations in bf16 and optimizer
   state in int8, which changes results a little. Most of the saving comes
   from the int8 state. It is at batch 1x128 on a fanless M4 MacBook Air, where
   a step takes 2.9 s, and the longest run so far is 50 steps.
 - On Linux install OpenBLAS (`libopenblas-dev`): without it frugl uses
-  its own GEMM, which is about 10x slower than Accelerate at GPT-2 size.
+  its own matrix multiply (GEMM), which is about 10x slower than Apple's
+  Accelerate at GPT-2 size.
 - The Metal backend (`--backend metal`, macOS only) runs every example.
   With `--gemm mps` it is about 2x faster than the C backend at GPT-2
   size, but on the tiny model it is slower. Its training step has not been
@@ -306,8 +331,8 @@ keeps values that PyTorch's fused kernels do not.
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
   new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
   there, and so is PyTorch's in fp16 ([Speed](#speed)).
-- LoRA on CUDA is behind Unsloth. On Qwen3-0.6B at batch 4x128 and rank 16,
-  on a T4, a step takes frugl 582 ms and 3,845 MiB of GPU memory, or 751 ms
+- LoRA, which trains a small add-on instead of all the weights, is behind
+  Unsloth on CUDA. On Qwen3-0.6B at batch 4x128 and rank 16, on a T4, a step takes frugl 582 ms and 3,845 MiB of GPU memory, or 751 ms
   and 2,155 MiB with `--budget 2GiB`. Unsloth with 16-bit weights took 158
   ms and 2,375 MiB in the same run, and its other settings use less memory
   still, 1,163 MiB at the lowest ([guide](docs/guide.md#lora)).
@@ -351,8 +376,8 @@ frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --pr
 
 [examples/smollm2/smollm2.frugl](examples/smollm2/smollm2.frugl) is
 [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M): 30
-layers, grouped-query attention, RMSNorm, SwiGLU and RoPE, in about 110
-lines. It reads the model's own `model.safetensors` (269 MB) and
+layers in about 110 lines, with the parts that Llama models use
+(grouped-query attention, RMSNorm, SwiGLU and RoPE). It reads the model's own `model.safetensors` (269 MB) and
 `tokenizer.json`. Start from the folder of the tarball or the clone again:
 
 ```
@@ -369,12 +394,12 @@ The largest planet in the solar system is Jupiter. It is the largest planet in t
 The first run compiles the model, which took about 15 seconds on an M4 with
 other jobs running.
 
-[examples/lora](examples/lora/lora.frugl) adds rank-8 LoRA to the same
-model in a few lines. Its step plans 1.10 GiB against 2.59 GiB for a full
-fine-tune, since the frozen weights stay in bf16, and the process peaked
-at 1.26 GB. `frugl new --lora 16` writes LoRA on all seven linear layers
-of each layer for any model that `frugl new` takes. The
-[guide](docs/guide.md#lora) compares them.
+[examples/lora](examples/lora/lora.frugl) adds LoRA to the same model in a few
+lines. LoRA trains small added matrices (rank 8 here) and leaves the model's own
+weights frozen. The step plans 1.10 GiB against 2.59 GiB for a full fine-tune,
+since the frozen weights stay in bf16, and the process peaked at 1.26 GB.
+`frugl new --lora 16` writes a rank-16 LoRA program for any model that
+`frugl new` takes. The [guide](docs/guide.md#lora) compares them.
 
 `frugl chat` talks to an instruct model from its Hugging Face directory.
 [examples/chat](examples/chat/chat.frugl) fine-tunes SmolLM2-360M-Instruct
@@ -383,20 +408,20 @@ with LoRA on 207 short conversations, so that it answers like a pirate:
 fanless M4 MacBook Air and the process peaked at 2.58 GB. The
 [guide](docs/guide.md#chat) shows the model before and after.
 
-`frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
-coding agent or the openai Python client can use a model or a fine-tune
-on your computer. It checks that the model and its KV cache fit in memory
-before it loads them, and a request that continues the conversation
-before it reads only the new tokens. The
+`frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a coding
+agent or the openai Python client can use a model or a fine-tune on your
+computer. It checks that the model and its KV cache fit in memory before it
+loads them. When a conversation goes on, it reads only the new tokens. The
 [guide](docs/guide.md#serving) shows how.
 
-For another Llama, Mistral, Qwen2, Qwen3 or Gemma 3 model, `frugl new`
+For another Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3 model, `frugl new`
 writes a program from the model's `config.json`. `frugl plan --budget` then says whether a
 full fine-tune fits, with no weights to download. The
 [guide](docs/guide.md#other-llama-family-models) shows SmolLM2-1.7B.
 
 SmolLM2, Qwen2.5, Qwen3, Llama 3.2, TinyLlama and Gemma 3 models were
-checked against transformers, with logits within 2.8e-4
+checked against Hugging Face transformers. Their raw outputs (logits) are
+within 2.8e-4
 ([results for each model](docs/guide.md#models-checked-against-transformers)).
 
 ## Speed
@@ -407,8 +432,8 @@ chip should be faster. The fair comparison is the 3.2M-param GPT
 (`bench/gpt_3m.frugl`, batch 16x64): frugl takes 56 ms/step and PyTorch 53
 on one thread, and 31 against 30 on four. On the 27k-param tiny model
 frugl takes 0.47 ms/step and PyTorch 0.91, but that mostly measures
-PyTorch's overhead per op. Max RSS at 3.2M params is 231 MB against 437
-MB. PyTorch holds about 315 MB even for the tiny model, so this shows a
+PyTorch's overhead per op. Peak memory (max RSS) at 3.2M params is 231 MB
+against 437 MB. PyTorch holds about 315 MB even for the tiny model, so this shows a
 smaller footprint, not a better plan. The [guide](docs/guide.md#against-pytorch)
 has the method and the commands.
 
@@ -434,7 +459,8 @@ four, 24% below PyTorch and 7% below llm.c. All of them took turns in the
 same run. On a 3.2M-param GPT in fp32, eager PyTorch was a little faster in an
 earlier run, 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
 
-Generating text, in tokens per second:
+Generating text, in tokens per second. bf16, q8 and q4 store each weight
+in about 16, 8 and 4 bits:
 
 | | frugl | other |
 |---|---|---|
@@ -460,8 +486,8 @@ generated 52 to 59 tokens per second and Ollama 66. The
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 
-Each op's backward rule is checked against central differences. With
-frugl's own GEMM, the generated C matches the interpreter bit for bit on
+The gradient rule of each op is checked against a numerical estimate (central
+differences). With frugl's own matrix multiply, the generated C matches the interpreter bit for bit on
 every test graph. Plans that reuse memory or recompute activations give
 the same bits as a plan with no reuse. CI runs the tests on macOS and
 Linux. Loaded with the GPT-2 124M weights, frugl matches the values that
@@ -494,12 +520,20 @@ adds is one budget for the params, the optimizer state and the packed
 buffers together, and a compile error with a report when the step cannot
 fit.
 
+The part that the demo at the top adds to the model is the feed-forward part of
+[(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
+
 ## Docs and roadmap
 
 Every stage prints its output (`frugl lower`, `grad`, `plan` and `build`).
 [docs/how-it-works.md](docs/how-it-works.md) follows one line of the tiny
 model from source to the generated C.
-[docs/architecture.md](docs/architecture.md) says what each crate does.
+[docs/architecture.md](docs/architecture.md) says what each crate does. frugl
+is about 32,000 lines of Rust (not counting tests, comments and blank lines)
+with no third-party crates. It calls the system C compiler, plus Accelerate on
+macOS.
+
+The aim is to become a language people pick to write and train LLMs.
 Next on the roadmap: faster Metal kernels, then larger Llama-family models
 from Hugging Face.
 Later, if people ask for it: a small MCP server, so you can ask your AI
