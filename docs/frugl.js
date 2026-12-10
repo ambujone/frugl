@@ -778,8 +778,8 @@ function fitBudgetLabel() {
 
 // Why a model has no plan, in plain words for a model that is not of a
 // kind frugl takes and for a context it cannot have.
-function refusal(model, error) {
-  const start = `frugl cannot plan ${model}`;
+function refusal(q, error) {
+  const start = `frugl cannot plan ${q.model}`;
   const kinds = "frugl takes Llama, Mistral, Qwen2, Qwen3 and text-only Gemma 3 models.";
   if (error.includes("the config has no `architectures`")) {
     return `${start}: its config.json does not say what kind of model it is. If this is a GGUF copy, try the id of the original model. ${kinds}`;
@@ -800,14 +800,12 @@ function refusal(model, error) {
   if (rope) {
     return `${start} yet: it stretches its position encoding (RoPE) with ${rope[1]} scaling, and frugl takes only the kind that Llama 3 uses.`;
   }
-  const large = error.match(/ has a tensor \w+\[([\d,]+)\], too large for this page/);
-  if (large) {
-    const run = fitMode() === "run";
-    const shorter = run && large[1].split(",").includes($("run-context").value);
+  if (error.includes(", too large for this page")) {
+    const run = q.weights !== undefined;
     return (
-      `${model} is too large for this page${shorter ? " at this context" : ""}, which runs the compiler in 32-bit WebAssembly. ` +
-      `${shorter ? "Pick a shorter context, or plan it" : "Plan it"} with frugl on your computer: ` +
-      `frugl new on its config.json, then frugl plan${run ? " --sample" : ""}.`
+      `${q.model} is too large to plan on this page. frugl on your computer can plan it. Download its config.json and run: ` +
+      `frugl new config.json -o model.frugl --batch ${run ? 1 : q.batch} --context ${q.context} && ` +
+      `frugl plan model.frugl${run ? ` --sample --weights ${q.weights}` : ""}`
     );
   }
   return `${start}: ${error}`;
@@ -820,7 +818,7 @@ function fitShow(q, a) {
   if (a.error) {
     fit.since = null;
     $("fit-verdict").className = "verdict";
-    $("fit-verdict").textContent = refusal(q.model, a.error);
+    $("fit-verdict").textContent = refusal(q, a.error);
     hideAnswer();
     return;
   }
@@ -1087,7 +1085,7 @@ $("fit-hf").addEventListener("submit", (e) => {
   e.preventDefault();
   pickId(
     $("fit-id")
-      .value.replace(/[\s"'`]/g, "")
+      .value.replace(/[\s"'`“”‘’]/g, "")
       .replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#]+\/[^/?#]+).*$/, "$4")
       .replace(/\/+$/, ""),
   );
@@ -1243,7 +1241,7 @@ function runShow(q, a) {
   gen.since = null;
   if (a.error) {
     v.className = "verdict";
-    v.textContent = refusal(q.model, a.error);
+    v.textContent = refusal(q, a.error);
     hideAnswer();
     return;
   }
