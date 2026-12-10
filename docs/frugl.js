@@ -657,11 +657,11 @@ function fitShow(q, a) {
   if (p.fits) {
     v.className = "verdict fits";
     v.innerHTML = ICON_OK;
-    v.append(` Fits in ${gib(budget)}: the step plans ${gib(plan.total)}.`);
+    v.append(` ${q.model} fits in ${gib(budget)}: the step plans ${gib(plan.total)}.`);
   } else {
     v.className = "verdict over";
     v.innerHTML = ICON_NO;
-    v.append(` Does not fit in ${gib(budget)}: the smallest plan is ${gib(plan.total)}.`);
+    v.append(` ${q.model} does not fit in ${gib(budget)}: the smallest plan is ${gib(plan.total)}.`);
   }
   $("fit-timing").textContent = `Planned in ${(a.ms / 1000).toFixed(1)} s in this page.`;
 
@@ -699,7 +699,21 @@ function fitShow(q, a) {
     lines.join("\n") + "\n" + p.report.replace(/^training step/, `${file}: training step`);
 }
 
+// Takes away the answer shown, which is for another model, shape or mode.
+function clearAnswer() {
+  clearTimeout(fit.timer);
+  clearTimeout(gen.timer);
+  fit.since = gen.since = null;
+  $("fit-result").hidden = $("run-result").hidden = true;
+  $("fit-timing").textContent = "";
+  if (plansReady) {
+    $("fit-verdict").className = "verdict";
+    $("fit-verdict").textContent = "Planning...";
+  }
+}
+
 function fitChanged() {
+  clearAnswer();
   $("fit-src").textContent = "";
   $("run-src").textContent = "";
   $("fit-params").textContent = "";
@@ -980,7 +994,9 @@ function runShow(q, a) {
   $("run-result").hidden = false;
   v.className = `verdict ${p.fits ? "fits" : "over"}`;
   v.innerHTML = p.fits ? ICON_OK : ICON_NO;
-  v.append(` ${p.fits ? "Fits" : "Does not fit"} in ${gib(p.budget)}: generating text plans ${fmtBytes(p.total)}.`);
+  v.append(
+    ` ${q.model} ${p.fits ? "fits" : "does not fit"} in ${gib(p.budget)}: generating text plans ${fmtBytes(p.total)}.`,
+  );
   const ms = a.ms < 1000 ? `${Math.max(1, Math.round(a.ms))} ms` : `${(a.ms / 1000).toFixed(1)} s`;
   $("fit-timing").textContent = `Planned in ${ms} in this page.`;
 
@@ -1026,15 +1042,7 @@ function fitModeChanged() {
   const run = fitMode() === "run";
   for (const e of document.querySelectorAll(".fit-only")) e.hidden = run;
   for (const e of document.querySelectorAll(".run-only")) e.hidden = !run;
-  clearTimeout(fit.timer);
-  clearTimeout(gen.timer);
-  fit.since = gen.since = null;
-  $("fit-result").hidden = $("run-result").hidden = true;
-  $("fit-timing").textContent = "";
-  if (plansReady) {
-    $("fit-verdict").className = "verdict";
-    $("fit-verdict").textContent = "Planning...";
-  }
+  clearAnswer();
   fitPlan();
 }
 for (const r of document.querySelectorAll('input[name="fit-mode"]')) {
