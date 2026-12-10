@@ -1,15 +1,11 @@
-<img src="docs/favicon.svg" width="72" alt="">
+# <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-# frugl
-
-**Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air.**
+### Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air
 
 frugl is a small language and compiler for training and running LLMs in the
-memory you have.
-
-**[Try it in your browser](https://ambujone.github.io/frugl/)** with the
-Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model, or
-[on your computer in 5 minutes](#try-it-in-5-minutes).
+memory you have. **[Try it in your browser](https://ambujone.github.io/frugl/)**
+with the Hugging Face id of a Llama, Mistral, Qwen or text-only Gemma 3 model,
+or **[on your computer in 5 minutes](#try-it-in-5-minutes)**.
 
 Here a small chat model gets a new trainable part. frugl refuses the training
 step at 450 MiB and names the fix, and after training the model talks like a
