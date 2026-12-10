@@ -488,6 +488,8 @@ model from source to the generated C.
 [docs/architecture.md](docs/architecture.md) says what each crate does.
 Next on the roadmap: faster Metal kernels, then larger Llama-family models
 from Hugging Face.
+Later, if people ask for it: a small MCP server, so you can ask your AI
+assistant "will this model fit on my Mac?" and it checks with frugl's planner.
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
