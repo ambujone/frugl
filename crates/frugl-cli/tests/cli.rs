@@ -553,7 +553,7 @@ fn quantized_weights_plan_and_sample() {
 
 /// Training without its files names every missing one, in the source
 /// where the program names it, and how to get them: the example's fetch
-/// script, or the README for llm.c's files.
+/// script, or the guide for a Hugging Face model's and llm.c's files.
 #[test]
 fn missing_files_are_all_named_in_their_source() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-fetch-{}", std::process::id()));
@@ -620,7 +620,7 @@ fn missing_files_are_all_named_in_their_source() {
     let from = tiny.replace(model, "model     GPT2 from \"w.bin\";");
     std::fs::write(&prog, &from).unwrap();
     let llmc = "They come from llm.c (its dev/data scripts write the token files), \
-                and the README section for this example shows how to get them";
+                and docs/guide.md shows how to get them";
     assert_eq!(
         train(&[]),
         format!(
@@ -629,6 +629,14 @@ fn missing_files_are_all_named_in_their_source() {
             at(&from, data[0].1, "the data file", data[0].0)
         )
     );
+    let hf = tiny.replace(model, "model     GPT2 from \"model.safetensors\";");
+    std::fs::write(&prog, hf).unwrap();
+    let e = train(&[]);
+    assert!(
+        e.contains("2 files are missing. They come from a Hugging Face model"),
+        "{e}"
+    );
+    std::fs::write(&prog, &from).unwrap();
     assert_eq!(
         train(&["--load", "x.ck"]),
         format!(

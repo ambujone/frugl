@@ -230,7 +230,7 @@ pub fn missing_files(module: &Module, dir: &Path, data: Option<&Path>, from: boo
 }
 
 /// How to get the missing `files` of a program in `dir`: its fetch script,
-/// or for llm.c's `.bin` files the README.
+/// or the guide for a Hugging Face model's files and llm.c's `.bin` files.
 pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
     let (it, they) = match files {
         [] => return None,
@@ -240,15 +240,23 @@ pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
     if let Some(f) = fetch_script(dir) {
         return Some(format!("Run {} to download {it}", f.display()));
     }
-    files
-        .iter()
-        .any(|f| f.extension().is_some_and(|e| e == "bin"))
-        .then(|| {
-            format!(
-                "{they} from llm.c (its dev/data scripts write the token files), \
-                 and the README section for this example shows how to get {it}"
-            )
-        })
+    let any = |ext: &str| {
+        files
+            .iter()
+            .any(|f| f.extension().is_some_and(|e| e == ext))
+    };
+    if any("safetensors") {
+        return Some(format!(
+            "{they} from a Hugging Face model and a text that `frugl encode` turns into \
+             tokens, and docs/guide.md shows how to get {it}"
+        ));
+    }
+    any("bin").then(|| {
+        format!(
+            "{they} from llm.c (its dev/data scripts write the token files), \
+             and docs/guide.md shows how to get {it}"
+        )
+    })
 }
 
 /// How to get a C compiler on this system.
