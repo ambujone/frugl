@@ -311,8 +311,10 @@ keeps values that PyTorch's fused kernels do not.
   new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
   there, and so is PyTorch's in fp16 ([Speed](#speed)).
 - LoRA on CUDA is behind Unsloth. On Qwen3-0.6B at batch 4x128 and rank 16,
-  on a T4, frugl took 511 to 562 ms a step and 3.75 GiB of GPU memory. In
-  another run Unsloth with fp16 weights took 154 ms and 2.32 GiB.
+  on a T4, a step takes frugl 582 ms and 3,845 MiB of GPU memory, or 751 ms
+  and 2,155 MiB with `--budget 2GiB`. Unsloth with 16-bit weights took 158
+  ms and 2,375 MiB in the same run, and its other settings use less memory
+  still, 1,163 MiB at the lowest ([guide](docs/guide.md#lora)).
 - The CUDA backend does not run q8 or q4 weights yet.
 
 ## TinyStories
