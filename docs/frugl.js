@@ -52,6 +52,65 @@ function planningVerdict(el, text, t0) {
   return tick;
 }
 
+// Puts a slider's thumb and the budget lines at its value on a scale from 0
+// to the slider's max, which is also the scale of the bars below it.
+function placeBudget(input, lines) {
+  const max = Number(input.max);
+  const at = Number(input.value) / max;
+  input.parentElement.style.setProperty("--lo", Number(input.min) / max);
+  input.parentElement.style.setProperty("--at", at);
+  for (const id of lines) $(id).style.left = `${100 * at}%`;
+}
+
+// The last bars drawn, by the id of their track.
+const bars = new Map();
+
+// Draws a plan as a bar of parts, each a class, a name and its bytes. The
+// parts stay in the page, so that they move to the sizes of the next plan.
+// What is over the budget, if one is given, is red.
+function drawParts(id, parts, scale, budget = Infinity) {
+  bars.set(id, [parts, scale, budget]);
+  const track = $(id);
+  if (!track.firstChild) {
+    for (const [cls] of parts) {
+      const part = document.createElement("div");
+      part.className = `part ${cls}`;
+      part.append(document.createElement("span"));
+      track.append(part);
+    }
+    const excess = document.createElement("i");
+    excess.className = "excess";
+    track.append(excess);
+  }
+  const pct = (n) => `${((100 * n) / scale).toFixed(3)}%`;
+  let at = 0;
+  parts.forEach(([, , bytes], i) => {
+    const part = track.children[i];
+    part.style.left = pct(at);
+    // A 2px gap separates touching parts.
+    part.style.width = `max(0px, ${pct(bytes)} - 2px)`;
+    const span = part.firstChild;
+    span.textContent = fmtBytes(bytes);
+    // A value is printed in its part only where it fits.
+    const free = Math.min(bytes, budget - at);
+    span.classList.toggle("off", span.offsetWidth + 22 > (track.clientWidth * free) / scale);
+    at += bytes;
+  });
+  const over = Math.max(0, at - budget);
+  track.lastChild.style.left = pct(at - over);
+  track.lastChild.style.width = pct(over);
+}
+
+// Copies text and says whether the browser let it.
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The planner.
 
@@ -151,7 +210,7 @@ function request(quiet = false) {
 // at the first budget, with the allow items chosen.
 function showSaved() {
   if (model !== "gpt2" || typeof SAVED_PLANS === "undefined") {
-    $("plan-result").hidden = $("fix").hidden = true;
+    $("plan-result").hidden = $("plan-more").hidden = $("fix").hidden = true;
     $("timing").textContent = "";
     if (loadError) $("verdict").textContent = "The compiler did not load: " + loadError;
     return;
@@ -224,6 +283,7 @@ function updateBudgetLabel() {
   const v = fmtBytes(currentBudget());
   $("budget-value").textContent = v;
   $("budget").setAttribute("aria-valuetext", v);
+  if (range) placeBudget($("budget"), ["budget-line"]);
 }
 
 const ICON_OK =
@@ -233,7 +293,7 @@ const ICON_NO =
 
 function show(p, ms) {
   shown = p;
-  $("plan-result").hidden = false;
+  $("plan-result").hidden = $("plan-more").hidden = false;
   const plan = p.plan;
   const budget = p.budget;
   const v = $("verdict");
@@ -252,7 +312,6 @@ function show(p, ms) {
     );
   }
   $("timing").textContent = `Planned in ${Math.round(ms)} ms in this page.`;
-  $("chart").classList.toggle("over", !p.fits);
 
   drawBar(p);
   $("leg-params").textContent = fmtBytes(plan.params);
@@ -302,49 +361,24 @@ function show(p, ms) {
 function drawBar(p) {
   const plan = p.plan;
   const scale = range.max;
-  const pct = (n) => `${(100 * n) / scale}%`;
   const parts = [
     ["params", "params", plan.params],
     ["states", "optimizer state", plan.persistent - plan.params],
     ["temp", "activations and temporaries", plan.transient],
   ];
-  const track = $("track");
-  track.textContent = "";
-  let at = 0;
-  for (const [cls, name, bytes] of parts) {
-    const seg = document.createElement("div");
-    seg.className = `seg ${cls}`;
-    seg.tabIndex = 0;
-    // A 2px gap separates touching segments.
-    seg.style.left = `calc(${pct(at)} + ${at ? 1 : 0}px)`;
-    seg.style.width = `calc(${pct(bytes)} - ${at ? 2 : 1}px)`;
-    const share = `${((100 * bytes) / plan.total).toFixed(0)}% of the plan`;
-    const label = `${name}: ${fmtBytes(bytes)}, ${share}`;
-    seg.setAttribute("aria-label", label);
-    seg.dataset.tip = label;
-    const span = document.createElement("span");
-    span.textContent = fmtBytes(bytes);
-    seg.append(span);
-    track.append(seg);
-    at += bytes;
-  }
-  track.setAttribute(
+  drawParts("track", parts, scale, p.budget);
+  parts.forEach(([, name, bytes], i) => {
+    const part = $("track").children[i];
+    const label = `${name}: ${fmtBytes(bytes)}, ${((100 * bytes) / plan.total).toFixed(0)}% of the plan`;
+    part.tabIndex = 0;
+    part.setAttribute("role", "img");
+    part.setAttribute("aria-label", label);
+    part.dataset.tip = label;
+  });
+  $("track").setAttribute(
     "aria-label",
     `Planned memory ${fmtBytes(plan.total)} against a budget of ${fmtBytes(p.budget)}`,
   );
-  // A value is printed in its segment only where it fits.
-  for (const seg of track.children) {
-    const span = seg.firstChild;
-    span.hidden = span.offsetWidth + 12 > seg.clientWidth;
-  }
-
-  const line = $("budget-line");
-  line.hidden = false;
-  const x = p.budget / scale;
-  line.style.left = `${100 * x}%`;
-  line.classList.toggle("right", x > 0.85);
-  line.classList.toggle("left", x < 0.12);
-  line.firstChild.textContent = `budget ${fmtBytes(p.budget)}`;
 
   const axis = $("axis");
   if (axis.dataset.scale !== String(scale)) {
@@ -410,7 +444,7 @@ function drawFix(p) {
     if (m.fits) {
       li.append(`: fits in ${fmtBytes(m.total)}, recomputing ${m.recompute}.`);
       const b = document.createElement("button");
-      b.className = "button primary";
+      b.className = "primary";
       b.textContent = "Add it";
       b.onclick = () => {
         if (m.allow.includes("for activations")) $("allow-bf16").checked = true;
@@ -436,8 +470,9 @@ function plannerMessage(e) {
   const m = e.data;
   if (m.type === "ready") {
     plansReady = true;
-    if (gpt2Src !== null) startPlanning();
     fitPlan();
+    if (gpt2Src !== null) startPlanning();
+    startTrainer();
   } else if (m.type === "plan") {
     inflight = false;
     clearTimeout(busyTimer);
@@ -483,7 +518,7 @@ function startPlanner() {
 }
 
 // The worker or frugl.wasm did not load. Tries once more, then neither
-// planner can run and the saved answer stays.
+// planner can run and the saved answers stay.
 function notLoaded(message) {
   planner.terminate();
   if (!retried) {
@@ -493,8 +528,8 @@ function notLoaded(message) {
   }
   loadError = message;
   showSaved();
-  $("fit-verdict").className = "verdict";
-  $("fit-verdict").textContent = "The compiler did not load: " + message;
+  fitPlan();
+  startTrainer();
 }
 
 $("budget").addEventListener("input", () => {
@@ -510,7 +545,7 @@ $("src").addEventListener("change", () => {
   if (model === "tiny") selectModel("tiny");
 });
 
-// One tooltip for the bar's segments, on hover and on keyboard focus.
+// One tooltip for the bar's parts, on hover and on keyboard focus.
 function tipFor(target, x, y) {
   const tip = $("tip");
   if (!target) {
@@ -524,8 +559,8 @@ function tipFor(target, x, y) {
   tip.style.top = `${y - tip.offsetHeight - 8}px`;
 }
 $("track").addEventListener("pointermove", (e) => {
-  const seg = e.target.closest(".seg");
-  tipFor(seg, e.clientX, seg ? seg.getBoundingClientRect().top : 0);
+  const part = e.target.closest(".part");
+  tipFor(part, e.clientX, part ? part.getBoundingClientRect().top : 0);
 });
 $("track").addEventListener("pointerleave", () => tipFor(null));
 $("track").addEventListener("focusin", (e) => {
@@ -553,6 +588,11 @@ const HF = [
   ["Mistral-7B-v0.3", "mistralai/Mistral-7B-v0.3"],
 ];
 const GIB = 2 ** 30;
+// The choice the page starts with. The compiler's answers for it, as
+// written and in the budget, are shown until the compiler has loaded.
+// The test saved_fit_is_current in crates/frugl-web writes them.
+const SAVED_CHOICE = "Llama-3.2-1B 1x1024 16GiB 3";
+const SAVED_FIT = {"written":{"budget":null,"layers":16,"allow":"","fits":true,"plan":{"total":22949433600,"persistent":14829772800,"params":4943257600,"states":9886515200,"transient":8119660800,"base_bytes":22949433600,"flops":8037659943430,"base_flops":8037659943430,"recomputed":0,"recompute":"nothing","cheap":[],"all":[],"lowered":0,"int8_states":0},"more":[],"report":"training step with AdamW\nparam and optimizer state updates: 438 of 438 written in place\n1986 kernels, 1854 buffers\npersistent            13.81 GiB  (14829772800 bytes)  params 4.60 GiB, optimizer state 9.21 GiB\ntransient no reuse    31.07 GiB  (33358656192 bytes)\ntransient planned      7.56 GiB  (8119660800 bytes)\npeak live              7.56 GiB  (8119660800 bytes)  at k549 (matmul f32[128256,2048], bwd/forward)\ntotal planned         21.37 GiB  (22949433600 bytes)\nlargest live at the peak:\n    1002.00 MiB  n4087 f32[262668288]  bwd/forward  live k549..k1984\n    501.00 MiB  n4083 f32[131334144]  bwd  live k547..k549\n    128.00 MiB  n2306 f32[33554432]  fwd/forward/l0/attention  live k24..k1928\n    128.00 MiB  n2420 f32[33554432]  fwd/forward/l1/attention  live k57..k1839\n    128.00 MiB  n2534 f32[33554432]  fwd/forward/l2/attention  live k90..k1750\n      5.72 GiB  and 378 smaller buffers\n         240 B  alignment padding\nno budget\n"},"plan":{"budget":17179869184,"layers":16,"allow":"allow store bf16 for activations, store int8 for optimizer","fits":true,"plan":{"total":15573168512,"persistent":7453507712,"params":4943257600,"states":2510248000,"transient":8119660800,"base_bytes":22949433600,"flops":8208202330630,"base_flops":8037659943430,"recomputed":0,"recompute":"nothing","cheap":[],"all":[],"lowered":0,"int8_states":292},"more":[],"report":"training step with AdamW\nparam and optimizer state updates: 438 of 730 written in place, 292 through a temporary buffer\n2570 kernels, 2438 buffers\npersistent             6.94 GiB  (7453507712 bytes)  params 4.60 GiB, optimizer state 2.34 GiB, alignment padding 2.06 KiB\ntransient no reuse    31.10 GiB  (33397277504 bytes)\ntransient planned      7.56 GiB  (8119660800 bytes)\npeak live              7.56 GiB  (8119660800 bytes)  at k549 (matmul f32[128256,2048], bwd/forward)\ntotal planned         14.50 GiB  (15573168512 bytes)\nlargest live at the peak:\n    1002.00 MiB  n2043 f32[262668288]  bwd/forward  live k549..k2277\n    501.00 MiB  n2039 f32[131334144]  bwd  live k547..k549\n    128.00 MiB  n262 f32[33554432]  fwd/forward/l0/attention  live k24..k2210\n    128.00 MiB  n376 f32[33554432]  fwd/forward/l1/attention  live k57..k2103\n    128.00 MiB  n490 f32[33554432]  fwd/forward/l2/attention  live k90..k1996\n      5.72 GiB  and 378 smaller buffers\n         240 B  alignment padding\nbudget 16.00 GiB: fits, 1.50 GiB to spare\noptimizer state stored in int8: 292 states, with a scale per block of up to 256 values\n  6.87 GiB less than in f32, 170.54 GFLOP more per step to read and store it (+2.12%)\n"}};
 const fit = {
   // The config.json of each model, by name or Hugging Face id.
   configs: new Map(),
@@ -567,6 +607,8 @@ const fit = {
   lastId: 0,
   inflight: null,
   queued: false,
+  // Whether the saved answer is shown while the compiler plans it again.
+  quiet: false,
   timer: 0,
   // When planning began while no result was shown.
   since: null,
@@ -590,6 +632,33 @@ function gib(n) {
   return `${(n / GIB).toFixed(2)} GiB`;
 }
 
+const isSavedChoice = () =>
+  fitMode() === "fit" &&
+  `${shapeKey(fitShape())} ${$("fit-budget").value}GiB ${fitAdd()}` === SAVED_CHOICE;
+
+function showSavedFit() {
+  const q = { ...fitShape(), budget: `${$("fit-budget").value}GiB`, add: fitAdd() };
+  fitShow({ ...q, key: shapeKey(q) }, SAVED_FIT);
+  $("fit-timing").textContent = loadError
+    ? `This is a saved answer. The compiler did not load, so the page cannot plan other choices: ${loadError}. Reload to try again.`
+    : plansReady
+      ? "A saved answer from the compiler, which is planning it again in this page."
+      : "A saved answer from the compiler, which is loading (1 MB).";
+}
+
+// Shows the saved answer, or that the choice waits for the compiler.
+function fitWaiting() {
+  if (isSavedChoice()) {
+    showSavedFit();
+    return;
+  }
+  clearAnswer();
+  $("fit").classList.toggle("planning", !loadError);
+  $("fit-verdict").textContent = loadError
+    ? `The compiler did not load, so the page cannot plan this: ${loadError}. Reload to try again.`
+    : "Loading the compiler (1 MB). It plans this next.";
+}
+
 // What to ask the planner next: the plan without a budget for a new model
 // and shape, then the plan for the budget on the slider.
 function fitNext() {
@@ -605,7 +674,6 @@ const answerKey = (q) => `${q.key} ${q.budget} ${q.add}`;
 // change while the planner works waits for its answer, so that only the
 // latest choice is planned next.
 function fitRequest() {
-  if (!plansReady || fitMode() !== "fit") return;
   const q = fitNext();
   const config = fit.configs.get(q.model);
   if (config === undefined) return;
@@ -614,13 +682,24 @@ function fitRequest() {
     fitShow(q, cached);
     return;
   }
+  const saved = isSavedChoice();
   if (fit.inflight) {
     fit.queued = true;
+    if (saved) showSavedFit();
+    else if (fit.quiet) fitBusy(q);
+    fit.quiet = saved;
     return;
   }
   fit.inflight = q;
   fit.queued = false;
   planner.postMessage({ type: "fit", id: ++fit.lastId, config, ...q });
+  fit.quiet = saved;
+  if (saved) showSavedFit();
+  else fitBusy(q);
+}
+
+// Says what is being planned until its answer comes.
+function fitBusy(q) {
   clearTimeout(fit.timer);
   if ($("fit-result").hidden) {
     // Nothing is shown yet: the verdict says what is being planned. The
@@ -679,13 +758,13 @@ function fitRange(total) {
     b.value = Math.min(v, max);
     fitBudgetLabel();
   }
-  b.disabled = false;
 }
 
 function fitBudgetLabel() {
   const v = `${Number($("fit-budget").value).toFixed(2)} GiB`;
   $("fit-budget-value").textContent = v;
   $("fit-budget").setAttribute("aria-valuetext", v);
+  placeBudget($("fit-budget"), ["fit-line", "run-line"]);
   for (const p of document.querySelectorAll(".presets button")) {
     p.setAttribute("aria-pressed", String(Number(p.dataset.gib) === Number($("fit-budget").value)));
   }
@@ -722,21 +801,22 @@ function fitShow(q, a) {
     fit.since = null;
     $("fit-verdict").className = "verdict";
     $("fit-verdict").textContent = refusal(q.model, a.error);
-    $("fit-timing").textContent = "";
-    $("fit-result").hidden = true;
+    hideAnswer();
     return;
   }
-  const written = fit.written.get(q.key);
+  const written = a.written ?? fit.written.get(q.key);
   if (written) fitRange(written.plan.total);
   const src = fit.sources.get(q.key);
   if (src) {
     $("fit-src").textContent = src;
+    $("fit-program").hidden = false;
     const params = src.match(/ ([0-9,]+) params\./);
     $("fit-params").textContent = params ? `, ${params[1]} params` : "";
   }
   if (q.budget === "") return;
   fit.since = null;
-  $("fit-result").hidden = false;
+  $("fit").classList.remove("planning");
+  $("fit-result").hidden = $("fit-more").hidden = false;
   const p = a.plan;
   const plan = p.plan;
   const v = $("fit-verdict");
@@ -752,28 +832,38 @@ function fitShow(q, a) {
   }
   $("fit-timing").textContent = `Planned in ${(a.ms / 1000).toFixed(1)} s in this page.`;
 
-  const scale = Math.max(written.plan.total, budget, plan.total);
-  const pct = (n) => `${((100 * n) / scale).toFixed(2)}%`;
-  $("fit-bar-plan").style.width = pct(plan.total);
-  $("fit-bar-plan").classList.toggle("over", !p.fits);
-  $("fit-bar-written").style.width = pct(written.plan.total);
+  const scale = Number($("fit-budget").max) * GIB;
+  const partsOf = (x) => [
+    ["params", "params", x.params],
+    ["states", "optimizer state", x.persistent - x.params],
+    ["temp", "activations and temporaries", x.transient],
+  ];
+  const label = (x) => partsOf(x).map(([, name, n]) => `${name} ${gib(n)}`).join(", ");
+  drawParts("fit-bar-plan", partsOf(plan), scale, budget);
+  drawParts("fit-bar-written", partsOf(written.plan), scale);
+  $("fit-bar-plan").setAttribute("aria-label", `Planned ${gib(plan.total)}: ${label(plan)}, against a budget of ${gib(budget)}`);
+  $("fit-bar-written").setAttribute("aria-label", `As written ${gib(written.plan.total)}: ${label(written.plan)}`);
   $("fit-plan-value").textContent = gib(plan.total);
   $("fit-written-value").textContent = gib(written.plan.total);
-  for (const id of ["fit-line-plan", "fit-line-written"]) $(id).style.left = pct(budget);
-  $("fit-line-plan").title = $("fit-line-written").title = `budget ${gib(budget)}`;
+  $("fit-params-value").textContent = gib(plan.params);
+  $("fit-states-value").textContent = gib(plan.persistent - plan.params);
+  $("fit-temp-value").textContent = gib(plan.transient);
 
-  $("fit-parts").textContent =
-    `params ${gib(plan.params)}, optimizer state ${gib(plan.persistent - plan.params)}, ` +
-    `activations and temporaries ${gib(plan.transient)}`;
+  const saved = written.plan.total - plan.total;
+  $("fit-saved").textContent = `${((100 * saved) / written.plan.total).toFixed(0)}%`;
+  $("fit-saved-note").textContent = `${gib(saved)} of ${gib(written.plan.total)}`;
   const extra = plan.flops - plan.base_flops;
-  $("fit-recompute").textContent =
-    plan.recompute === "nothing"
-      ? "nothing"
-      : `${plan.recompute}, for ${((100 * extra) / plan.base_flops).toFixed(1)}% more FLOPs`;
-  const used = [];
-  if (plan.lowered) used.push("store bf16 for activations");
-  if (plan.int8_states) used.push("store int8 for optimizer");
-  $("fit-allow").textContent = used.length ? `allow ${used.join(", ")};` : "none, everything in f32";
+  $("fit-flops").textContent = `+${((100 * extra) / plan.base_flops).toFixed(1)}%`;
+  $("fit-recompute").textContent = plan.recompute === "nothing" ? "nothing recomputed" : `recomputing ${plan.recompute}`;
+  const names = ["bf16 activations", "int8 optimizer state"];
+  const used = names.filter((_, i) => (i ? plan.int8_states : plan.lowered));
+  const unused = names.filter((n, i) => q.add & (1 << i) && !used.includes(n));
+  $("fit-low").textContent = used.map((n) => n.split(" ")[0]).join(", ") || "none";
+  $("fit-low-note").textContent = used.map((n) => n.replace(/^\S+ /, "")).join(", ") || "everything in f32";
+  $("fit-setup").textContent =
+    `This is ${p.fits ? "a plan" : "the smallest plan found"} for one training step at batch ${q.batch} and context ${q.context}. ` +
+    (used.length ? `It uses ${used.join(" and ")}` : "It keeps everything in f32") +
+    (unused.length ? `, and ${unused.join(" and ")} ${unused[0] === names[0] ? "are" : "is"} allowed too.` : ".");
 
   const file = "model.frugl";
   const lines = [`$ frugl new config.json -o ${file} --batch ${q.batch} --context ${q.context}`];
@@ -786,34 +876,41 @@ function fitShow(q, a) {
     lines.join("\n") + "\n" + p.report.replace(/^training step/, `${file}: training step`);
 }
 
+function hideAnswer() {
+  for (const id of ["fit-result", "fit-more", "run-result", "run-more"]) $(id).hidden = true;
+  $("fit").classList.remove("planning");
+  $("fit-setup").textContent = $("fit-timing").textContent = "";
+}
+
 // Takes away the answer shown, which is for another model, shape or mode.
+// Its place is kept for the next one.
 function clearAnswer() {
   clearTimeout(fit.timer);
   clearTimeout(gen.timer);
   fit.since = gen.since = null;
-  $("fit-result").hidden = $("run-result").hidden = true;
-  $("fit-timing").textContent = "";
-  if (plansReady) {
-    $("fit-verdict").className = "verdict";
-    $("fit-verdict").textContent = "Planning...";
-  }
+  fit.quiet = false;
+  hideAnswer();
+  $("fit").classList.add("planning");
+  $("fit-verdict").className = "verdict";
+  $("fit-verdict").textContent = "Planning...";
 }
 
 function fitChanged() {
   clearAnswer();
   $("fit-src").textContent = "";
+  $("fit-program").hidden = true;
   $("run-src").textContent = "";
   $("fit-params").textContent = "";
   loadConfig();
 }
 for (const id of ["fit-model", "fit-batch", "fit-context"]) $(id).addEventListener("change", fitChanged);
-for (const id of ["run-context", "run-weights"]) $(id).addEventListener("change", runRequest);
+for (const id of ["run-context", "run-weights"]) $(id).addEventListener("change", fitPlan);
 // A model picked from the list replaces one being read from Hugging Face.
 $("fit-model").addEventListener("change", () => {
   fit.fetching = null;
   idNote("");
 });
-for (const id of ["fit-bf16", "fit-int8"]) $(id).addEventListener("change", fitRequest);
+for (const id of ["fit-bf16", "fit-int8"]) $(id).addEventListener("change", () => fitPlan());
 $("fit-budget").addEventListener("input", () => {
   fitBudgetLabel();
   fitPlan();
@@ -837,6 +934,7 @@ function loadConfig() {
     fitPlan();
     return;
   }
+  fitPlan();
   fetchText(`models/${name}.json`)
     .then((c) => {
       fit.configs.set(name, c);
@@ -845,6 +943,9 @@ function loadConfig() {
       fitPlan();
     })
     .catch((e) => {
+      if ($("fit-model").value !== name) return;
+      hideAnswer();
+      $("fit-verdict").className = "verdict";
       $("fit-verdict").textContent = "Cannot load the config: " + e.message;
     });
 }
@@ -907,18 +1008,16 @@ async function readConfig(id) {
   throw new Error(`Hugging Face answered ${r.status} for ${id}/config.json. Try again later.`);
 }
 
-$("fit-hf").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const id = $("fit-id")
-    .value.trim()
-    .replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#]+\/[^/?#]+).*$/, "$4")
-    .replace(/\/+$/, "");
+const validId = (id) => HF_ID.test(id) && !/--|\.\./.test(id) && id.length <= 96;
+
+// Plans a model by its Hugging Face id.
+function pickId(id) {
   const listed = HF.find((h) => h[1].toLowerCase() === id.toLowerCase());
   fit.fetching = null;
   if (listed) {
     idNote("");
     pickModel(listed[0]);
-  } else if (!HF_ID.test(id) || /--|\.\./.test(id) || id.length > 96) {
+  } else if (!validId(id)) {
     idNote("A Hugging Face id has an owner and a name, such as Qwen/Qwen3-0.6B.", true);
   } else if (fit.configs.has(id)) {
     idNote("");
@@ -941,6 +1040,16 @@ $("fit-hf").addEventListener("submit", (e) => {
       },
     );
   }
+}
+
+$("fit-hf").addEventListener("submit", (e) => {
+  e.preventDefault();
+  pickId(
+    $("fit-id")
+      .value.trim()
+      .replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#]+\/[^/?#]+).*$/, "$4")
+      .replace(/\/+$/, ""),
+  );
 });
 
 for (const [name] of HF) {
@@ -948,7 +1057,7 @@ for (const [name] of HF) {
   o.value = o.textContent = name;
   $("fit-model").append(o);
 }
-$("fit-model").value = "SmolLM2-1.7B";
+$("fit-model").value = SAVED_CHOICE.split(" ")[0];
 fitBudgetLabel();
 
 // ---------------------------------------------------------------------------
@@ -977,7 +1086,8 @@ const fitMode = () => document.querySelector('input[name="fit-mode"]:checked').v
 
 // Plans what the mode asks for.
 function fitPlan() {
-  if (fitMode() === "run") runRequest();
+  if (!plansReady) fitWaiting();
+  else if (fitMode() === "run") runRequest();
   else fitRequest();
 }
 
@@ -1016,7 +1126,6 @@ function runNext() {
 // Asks the planner for the current choice, or shows it from the cache, as
 // fitRequest does.
 function runRequest() {
-  if (!plansReady || fitMode() !== "run") return;
   const config = fit.configs.get($("fit-model").value);
   if (config === undefined || !$("run-context").value) return;
   const q = runNext();
@@ -1082,8 +1191,7 @@ function runShow(q, a) {
   if (a.error) {
     v.className = "verdict";
     v.textContent = refusal(q.model, a.error);
-    $("fit-timing").textContent = "";
-    $("run-result").hidden = true;
+    hideAnswer();
     return;
   }
   const src = gen.sources.get(q.key);
@@ -1094,7 +1202,8 @@ function runShow(q, a) {
   }
   const p = a.plan;
   fitRange(p.total);
-  $("run-result").hidden = false;
+  $("fit").classList.remove("planning");
+  $("run-result").hidden = $("run-more").hidden = false;
   v.className = `verdict ${p.fits ? "fits" : "over"}`;
   v.innerHTML = p.fits ? ICON_OK : ICON_NO;
   v.append(
@@ -1105,20 +1214,16 @@ function runShow(q, a) {
 
   // Alignment padding, if any, counts with the temporary buffers.
   const temp = p.transient + p.padding;
-  const scale = Math.max(p.total, p.budget);
-  const pct = (n) => `${((100 * n) / scale).toFixed(2)}%`;
-  let at = 0;
-  for (const [id, n] of [
-    ["weights", p.weights],
-    ["kv", p.kv],
-    ["temp", temp],
-  ]) {
-    $(`run-bar-${id}`).style.left = pct(at);
-    $(`run-bar-${id}`).style.width = pct(n);
-    at += n;
-  }
-  $("run-line").style.left = pct(p.budget);
-  $("run-line").title = `budget ${gib(p.budget)}`;
+  drawParts(
+    "run-lane",
+    [
+      ["params", "weights", p.weights],
+      ["states", "KV cache", p.kv],
+      ["temp", "temporary buffers", temp],
+    ],
+    Number($("fit-budget").max) * GIB,
+    p.budget,
+  );
   $("run-total").textContent = fmtBytes(p.total);
   $("run-weights-value").textContent = fmtBytes(p.weights);
   $("run-kv-value").textContent = fmtBytes(p.kv);
@@ -1132,6 +1237,9 @@ function runShow(q, a) {
     ? "nothing: this model has no KV cache, so every token runs the whole model"
     : `${fmtBytes(p.kv / p.context)} for each of the ${p.context} tokens`;
 
+  $("fit-setup").textContent =
+    `This is a plan for generating text with ${q.weights} weights and a context of ${q.context} tokens.`;
+
   const file = "model.frugl";
   const budget = `${p.budget / GIB}GiB`;
   $("run-report").textContent =
@@ -1140,24 +1248,44 @@ function runShow(q, a) {
     (p.fits ? `${file}: ${p.report}` : `error: ${file}: ${p.report}\n`);
 }
 
-// Shows the controls of the mode and plans for it.
-function fitModeChanged() {
+// Shows the controls of the mode.
+function showMode() {
   const run = fitMode() === "run";
+  $("fit").dataset.mode = run ? "run" : "fit";
   for (const e of document.querySelectorAll(".fit-only")) e.hidden = run;
   for (const e of document.querySelectorAll(".run-only")) e.hidden = !run;
-  clearAnswer();
-  fitPlan();
 }
 for (const r of document.querySelectorAll('input[name="fit-mode"]')) {
-  r.addEventListener("change", fitModeChanged);
+  r.addEventListener("change", () => {
+    showMode();
+    clearAnswer();
+    fitPlan();
+  });
 }
-// A browser may restore the mode chosen before a reload.
-if (fitMode() === "run") fitModeChanged();
+
+// ---------------------------------------------------------------------------
+// The install commands.
+
+for (const b of document.querySelectorAll("[data-copy]")) {
+  let timer = 0;
+  b.addEventListener("click", async () => {
+    const pre = $(b.dataset.copy);
+    const copied = await copyText(pre.textContent);
+    if (!copied) getSelection().selectAllChildren(pre);
+    b.textContent = copied ? "Copied" : "Selected";
+    $("copy-note").textContent = copied ? "Commands copied." : "Commands selected. Copy them with the keyboard.";
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      b.textContent = "Copy";
+      $("copy-note").textContent = "";
+    }, 2000);
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Training.
 
-const worker = new Worker("worker.js");
+let worker = null;
 let training = false;
 let train = [];
 let val = [];
@@ -1197,7 +1325,14 @@ function addSnapshot(step, prompt, text) {
   $("snapshots").prepend(li);
 }
 
-worker.onmessage = (e) => {
+// Loads the training worker. The planner loads first, since it is at the top.
+function startTrainer() {
+  worker = new Worker("worker.js");
+  worker.onmessage = trainerMessage;
+  worker.onerror = trainerError;
+}
+
+function trainerMessage(e) {
   const m = e.data;
   if (m.type === "ready") {
     loaded();
@@ -1249,17 +1384,17 @@ worker.onmessage = (e) => {
       status(train.length ? "Stopped by an error." : "Training failed.");
     }
   }
-};
+}
 
 // The worker script did not load or threw an error that it did not report.
-worker.onerror = (e) => {
+function trainerError(e) {
   $("error").textContent = "the training thread failed: " + (e.message || "worker.js did not load");
   if (loading > 0) status("Could not load the demo.");
   else status("Failed. Reload the page.");
   setTraining(false);
   $("train").disabled = true;
   $("sample").disabled = true;
-};
+}
 
 $("train").onclick = () => {
   if (training) {
@@ -1275,6 +1410,7 @@ $("train").onclick = () => {
   $("info").textContent = "";
   $("snapshots").textContent = "";
   $("sample").disabled = true;
+  $("train-live").hidden = false;
   setTraining(true);
   status("Compiling...");
   draw();
@@ -1368,7 +1504,7 @@ function draw() {
 
 window.addEventListener("resize", () => {
   draw();
-  if (shown) drawBar(shown);
+  for (const [id, bar] of bars) drawParts(id, ...bar);
 });
 
 const fetchText = (f) =>
@@ -1400,5 +1536,7 @@ fetchText("gpt2/gpt2.frugl")
 $("model-note").textContent = MODELS[model].note;
 draw();
 showSaved();
-startPlanner();
+// A browser may restore the mode chosen before a reload.
+showMode();
 loadConfig();
+startPlanner();
