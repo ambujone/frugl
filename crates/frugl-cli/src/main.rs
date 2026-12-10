@@ -81,9 +81,9 @@ usage:
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
             [--lora RANK [--lora-targets LIST] [--lora-alpha A]]
                                write a program that fine-tunes a Hugging
-                               Face Llama, Mistral, Qwen2 or Qwen3 model,
-                               from the model's config.json, to plan or
-                               train
+                               Face Llama, Mistral, Qwen2, Qwen3 or
+                               Gemma 3 model, from the model's
+                               config.json, to plan or train
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
