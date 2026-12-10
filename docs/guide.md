@@ -999,16 +999,27 @@ as a fine-tune. It takes a model as `frugl chat` does:
 ```
 
 Before it loads the weights, it plans their memory with the KV cache and
-the models that read the prompt and write the reply. It refuses a model
-that does not fit in 3/4 of the computer's memory, with `--backend metal`
-at most the largest buffer that the GPU takes, or with `--backend cuda` in
-9/10 of the memory the GPU has free, or in `--budget`, and says what to
-change, such as a smaller `--context` that fits:
+the models that read the prompt and write the reply, and picks a context
+that fits:
 
 ```
-memory plan: bf16 weights 256.57 MiB, KV cache 45.00 MiB for 1024 tokens, working memory 19.17 MiB to read 256 tokens at once, 320.74 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
+context: 8192 tokens, as many as the model takes. --context T sets it
+memory plan: bf16 weights 256.57 MiB, KV cache 360.00 MiB for 8192 tokens, working memory 146.98 MiB to read 256 tokens at once, 763.55 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
 serving smol at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
+
+The limit is 3/4 of the computer's memory. With `--backend metal` it is at
+most the largest buffer that the GPU takes, and with `--backend cuda` it
+is 9/10 of the memory the GPU has free. `--budget` sets another limit.
+
+The context is the longest conversation that the model can read, with its
+reply. Without `--context`, a model directory gets as many tokens as fit,
+up to what the model takes and at most 8192. A longer context needs more
+memory and reads prompts more slowly, even short ones, so set `--context`
+for more, or for less to make a small chat faster. If config.json does not
+say how many tokens the model takes, or with `--budget none`, the context
+is 1024. frugl never lowers a `--context` that you set. If it does not
+fit, `frugl serve` stops and names a smaller one that does.
 
 A prompt is read in chunks of 256 tokens, or fewer if the context is
 shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,

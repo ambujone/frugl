@@ -410,8 +410,8 @@ fanless M4 MacBook Air and the process peaked at 2.58 GB. The
 
 `frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a coding
 agent or the openai Python client can use a model or a fine-tune on your
-computer. It checks that the model and its KV cache fit in memory before it
-loads them. When a conversation goes on, it reads only the new tokens. The
+computer. It picks a context that fits in memory before it loads the model.
+When a conversation goes on, it reads only the new tokens. The
 [guide](docs/guide.md#serving) shows how.
 
 For another Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3 model, `frugl new`
