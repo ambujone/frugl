@@ -468,8 +468,9 @@ columns are the smallest plans the compiler found.</p>
 <section aria-labelledby="measured-title">
 <h2 id="measured-title">Measured runs</h2>
 <ul class="facts">
-  <li><span class="value">3.13 vs 6.90 GiB</span><span class="label">Peak memory training
-    GPT-2 124M on an M4 CPU, frugl vs eager PyTorch (5.32 GiB with checkpointing).
+  <li><span class="value">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
+    GPT-2 124M on an M4 CPU, frugl vs the best PyTorch setup
+    found by tuning it by hand. Eager PyTorch takes 6.90 GiB.
     Same losses, 16% more FLOPs.</span></li>
   <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
     fanless 16 GB MacBook Air, in an 8.25 GiB plan with bf16 activations and int8
