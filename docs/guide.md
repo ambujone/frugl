@@ -165,35 +165,32 @@ leave the CPU about as fast. On Metal, SmolLM2-135M generates 429 tokens
 per second with q8 and 539 with q4, against 280 with bf16. These are
 medians of 5 rounds of 128 greedy tokens with no other build or test
 running. mlx-lm took turns with frugl in the same rounds, since this laptop
-slows down as it heats up, and generated 418, 565 and 289. Llama 3.2 1B generated 26 tokens per second with q8 and 32
-with q4, against 19 with bf16, on an older build whose Metal decode was
-slower, in 7 rounds while other jobs ran. On the CPU with 4 threads both
-models stay within 10% of bf16. Quantizing takes time at load: a run of
-Llama 3.2 1B that generates one token on the CPU takes 5.4 s with q8
-and 8.7 s with q4, against 3.4 s with bf16. The
+slows down as it heats up, and generated 418, 565 and 289. On the CPU with
+4 threads SmolLM2-135M and Llama 3.2 1B stay within 10% of bf16. Quantizing
+takes time at load: a run of Llama 3.2 1B that generates one token on the
+CPU takes 5.4 s with q8 and 8.7 s with q4, against 3.4 s with bf16. The
 process still peaks near the size of the bf16 weight file, since the
-weights are read whole before they are stored: 2.64 GiB with q8 and
-2.51 GiB with q4, against 2.88 GiB with bf16.
+weights are read whole before they are stored: 2.64 GiB with q8 and 2.51
+GiB with q4, against 2.88 GiB with bf16.
 
 A longer context is read in chunks. Each chunk attends to the KV cache
 filled so far and to itself, so its attention scores are a chunk by T
 instead of T by T. A chunk holds as many tokens as keep one head's scores
 within 16 MiB, at least 256, so a context of up to 2048 tokens is read in
 one. At 4096 tokens the same model plans 3.57 GiB, or 5.87 GiB with f32
-weights, and at 32768 tokens 6.31 GiB. Reading all T tokens at once took
-6.72 GiB at 4096 tokens and 261.62 GiB at 32768. `frugl
-sample` runs these models on their own, in the memory of this plan and
-a 64-byte header. It keeps no optimizer state, and the weights move into
-that memory one tensor at a time, so they are held once. For Llama 3.2
-1B with a context of 256 the plan is 2.34 GiB, or 4.64 GiB with f32
-weights.
+weights, and at 32768 tokens 6.31 GiB. frugl 0.4.0, which read all T tokens
+at once with f32 weights, planned 9.03 GiB at 4096 tokens and 264.05 GiB at
+32768. `frugl sample` runs these models on their own, in the memory of this
+plan and a 64-byte header. It keeps no optimizer state, and the weights
+move into that memory one tensor at a time, so they are held once. For
+Llama 3.2 1B with a context of 256 the plan is 2.34 GiB, or 4.64 GiB with
+f32 weights.
 
 SmolLM2-135M plans 264 MiB with bf16 weights and 521 MiB with f32. On a
 fanless M4 MacBook Air, sampling it peaks at 372 MB on the CPU and 380 MB
-on Metal, against 640 MB and 650 MB with f32. Each new token takes 5.7
-ms on the CPU and 7.4 ms on Metal, against 10.1 ms and 11.3 ms with f32.
-These are medians of 3 runs of 40 greedy tokens, and both give the same
-text.
+on Metal, against 640 MB and 650 MB with f32. Each new token takes 5.7 ms
+on the CPU, against 10.1 ms with f32. These are medians of 3 runs of 40
+greedy tokens, and both give the same text.
 
 ## The tiny example
 
