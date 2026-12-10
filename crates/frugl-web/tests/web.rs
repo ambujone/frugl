@@ -211,6 +211,38 @@ fn saved_plans_are_current() {
     );
 }
 
+/// The page starts with Llama 3.2 1B at batch 1x1024 in 16 GiB and shows
+/// these answers, as written and in the budget, until the compiler has
+/// loaded. FRUGL_WRITE_PLANS=1 writes them again, as above.
+#[test]
+fn saved_fit_is_current() {
+    let config = include_str!("../../../docs/models/Llama-3.2-1B.json");
+    let p = unsafe { frugl_plans_new_hf(config.as_ptr(), config.len(), 1, 1024) };
+    assert!(!p.is_null(), "{}", text());
+    let (status, written) = plan(p, "", 0);
+    assert_eq!(status, 0, "{written}");
+    let both = frugl_web::ADD_BF16 | frugl_web::ADD_INT8;
+    let (status, fits) = plan(p, "16GiB", both);
+    assert_eq!(status, 0, "{fits}");
+    unsafe { frugl_plans_drop(p) };
+    let want = format!(r#"const SAVED_FIT = {{"written":{written},"plan":{fits}}};"#);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/frugl.js");
+    let mut js = std::fs::read_to_string(&path).unwrap();
+    let line = js
+        .lines()
+        .find(|l| l.starts_with("const SAVED_FIT = "))
+        .expect("docs/frugl.js has no SAVED_FIT")
+        .to_string();
+    if line != want && std::env::var_os("FRUGL_WRITE_PLANS").is_some() {
+        js = js.replace(&line, &want);
+        std::fs::write(&path, &js).unwrap();
+    }
+    assert!(
+        js.lines().any(|l| l == want),
+        "SAVED_FIT in docs/frugl.js is out of date, run this test with FRUGL_WRITE_PLANS=1"
+    );
+}
+
 /// An `allow` item the page adds lets a budget fit that does not fit
 /// without it. The report without it says what it would give.
 #[test]
