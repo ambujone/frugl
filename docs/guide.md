@@ -1209,8 +1209,8 @@ The cover of night shall be sprung on me.
 
 The gradients were checked with the program that `frugl new` writes, as
 [Other Llama-family models](#other-llama-family-models) says. Not checked
-yet: other Qwen2.5 sizes and a context longer than the 128 tokens the
-program sets with `T`.
+yet: Qwen2.5 sizes other than 0.5B and 3B, and a context longer than the
+128 tokens the program sets with `T`.
 
 ## Llama 3.2 1B from Hugging Face
 
@@ -1236,10 +1236,9 @@ curl -L -o tokenizer.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/ma
 The capital of France is Paris. It is the most populous city in France and the country’s capital and largest city. Paris is the most populous urban area in the European Union and the world’s 4th most populous urban
 ```
 
-These are the 40 tokens that transformers picks. The run took 22 seconds
-on an M4 with 2 threads, compiling included. The process peaked at 10.05
-GB. frugl keeps the params in f32, about 5 GB for a 1B model, and sampling
-holds a second copy of them.
+These are the 40 tokens that transformers picks. Sampling keeps the params
+in bf16 and holds them once. A run that generates one token on the CPU
+peaked at 2.88 GiB.
 
 Llama 3 scales RoPE so that the model reads contexts longer than its
 training. `frugl new` writes the scaling into the program as a function,
@@ -1327,8 +1326,9 @@ losses and a greedy sample were the same as from its one file.
 Qwen2.5-3B was loaded from its two files on a Kaggle CPU machine. Over 128
 tokens its logits were within 1.6e-4 of transformers' in f32, and greedy
 text matched for 3 prompts. Five steps of a full fine-tune ran in a
-20.04 GiB plan, with bf16 activations and int8 optimizer state. No other
-split model has been loaded yet.
+20.04 GiB plan, with bf16 activations and int8 optimizer state. Qwen3-1.7B
+has also been loaded from its two files to generate text on a T4, but not
+compared with transformers.
 
 ## TinyLlama 1.1B from Hugging Face
 
@@ -1564,9 +1564,10 @@ The same program plans the larger dense Qwen3 models from their
 | Qwen3-4B | 2048 | 91.54 GiB | 48.71 GiB | 26.01 GiB |
 
 Qwen3-4B has 32 heads of 128 channels over 2560 channels, so its queries
-are wider than its hidden size, as in Qwen3-0.6B. Neither model has been
-loaded yet. Not checked yet: other Qwen3 sizes, a context longer than 128
-tokens and the mixture-of-experts models, which `frugl new` refuses.
+are wider than its hidden size, as in Qwen3-0.6B. Qwen3-1.7B has only
+generated text, on a T4. Qwen3-4B has not been loaded yet. Not checked yet:
+the logits of other Qwen3 sizes, a context longer than 128 tokens and the
+mixture-of-experts models, which `frugl new` refuses.
 
 ## Gemma 3 270M from Hugging Face
 
