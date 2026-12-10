@@ -9,7 +9,7 @@
 //! leaves its message there, starting with `internal error: `, before the
 //! module traps.
 
-use crate::{Plans, Web};
+use crate::{Generation, Plans, Web};
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -203,6 +203,64 @@ pub unsafe extern "C" fn frugl_plans_warm(p: *mut Plans) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_plans_drop(p: *mut Plans) {
     drop(unsafe { Box::from_raw(p) });
+}
+
+/// Writes the program that `frugl new --batch 1 --context CONTEXT` writes
+/// for the Hugging Face config `config` and plans generating text with it,
+/// with the params stored as `weights`, a name that `--weights` takes.
+/// Returns the plan with the program's source in the text buffer, or null
+/// with the error there.
+///
+/// # Safety
+/// The pointers must point to that many readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_generation_new_hf(
+    config: *const u8,
+    config_len: usize,
+    context: u32,
+    weights: *const u8,
+    weights_len: usize,
+) -> *mut Generation {
+    report_panics();
+    let config = unsafe { std::slice::from_raw_parts(config, config_len) };
+    let made = unsafe { text(weights, weights_len) }
+        .and_then(|w| Generation::from_config(config, context as usize, w));
+    match made {
+        Ok((g, src)) => {
+            put(src);
+            Box::into_raw(Box::new(g))
+        }
+        Err(e) => {
+            put(e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Writes the plan of generating text as JSON to the text buffer (see
+/// [`Generation::plan`]). `budget` is a size as `--budget` takes it, or
+/// empty for none. A plan that does not fit is not a failure.
+///
+/// # Safety
+/// `g` must be a live plan and `budget` must point to `budget_len`
+/// readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_generation_plan(
+    g: *const Generation,
+    budget: *const u8,
+    budget_len: usize,
+) -> i32 {
+    let g = unsafe { &*g };
+    status(unsafe { text(budget, budget_len) }.and_then(|b| g.plan(b)))
+}
+
+/// Frees a plan of generating text.
+///
+/// # Safety
+/// `g` must come from [`frugl_generation_new_hf`] and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn frugl_generation_drop(g: *mut Generation) {
+    drop(unsafe { Box::from_raw(g) });
 }
 
 /// Frees a session.

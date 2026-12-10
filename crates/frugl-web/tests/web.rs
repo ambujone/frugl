@@ -272,3 +272,97 @@ fn errors_come_back_as_text() {
     assert_eq!(text(), "the prompt has 'M', which is not in the vocabulary");
     unsafe { frugl_drop(w) };
 }
+
+fn generation(config: &str, context: u32, weights: &str) -> *mut frugl_web::Generation {
+    unsafe {
+        frugl_generation_new_hf(
+            config.as_ptr(),
+            config.len(),
+            context,
+            weights.as_ptr(),
+            weights.len(),
+        )
+    }
+}
+
+fn generation_plan(g: *mut frugl_web::Generation, budget: &str) -> String {
+    let status = unsafe { frugl_generation_plan(g, budget.as_ptr(), budget.len()) };
+    assert_eq!(status, 0, "{}", text());
+    text()
+}
+
+/// A number in the page's JSON.
+fn field(json: &str, name: &str) -> u64 {
+    let (_, rest) = json.split_once(&format!(r#""{name}":"#)).expect(json);
+    rest[..rest.find([',', '}']).unwrap()].parse().unwrap()
+}
+
+/// The page plans generating text with a Hugging Face model as `frugl new
+/// --batch 1 --context T` writes the program and `frugl plan --sample`
+/// plans it, with the same report. The totals are those that the command
+/// line printed, and the weights, KV cache and the rest add up to them.
+#[test]
+fn plans_generating_text_from_a_config() {
+    let smol = include_str!("../../../docs/models/SmolLM2-135M.json");
+    let llama = include_str!("../../../docs/models/Llama-3.2-1B.json");
+    for (config, context, weights, total) in [
+        (smol, 1024, "bf16", 396578368),
+        (smol, 4096, "bf16", 767801920),
+        (smol, 8192, "f32", 1223711936),
+        (llama, 1024, "bf16", 2821096768),
+        (llama, 2048, "f32", 6181148992),
+        (llama, 4096, "bf16", 3830903104),
+        (llama, 8192, "bf16", 4092952896),
+        (llama, 32768, "q4", 5002125632),
+    ] {
+        let g = generation(config, context, weights);
+        assert!(!g.is_null(), "{}", text());
+        let o = frugl_train::NewOptions {
+            batch: 1,
+            context: context as usize,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora: None,
+        };
+        let src = frugl_train::hf_program(config.as_bytes(), &o).unwrap();
+        assert_eq!(text(), src);
+        let m = frugl_front::compile(&src).unwrap();
+        let w = frugl_train::Weights::parse(weights).unwrap();
+        let native = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, w).unwrap();
+
+        let json = generation_plan(g, "16GiB");
+        assert_eq!(report(&json), native.text(Some(16 << 30)).unwrap());
+        assert_eq!(field(&json, "total"), total, "{context} {weights}");
+        let parts = ["weights", "kv", "padding", "transient"].map(|f| field(&json, f));
+        assert_eq!(parts.iter().sum::<u64>(), total, "{json}");
+        assert_eq!(field(&json, "context"), context as u64);
+
+        let json = generation_plan(g, &total.to_string());
+        assert!(json.contains(r#""fits":true,"#), "{json}");
+        let json = generation_plan(g, &(total - 1).to_string());
+        assert!(json.contains(r#""fits":false,"#), "{json}");
+        assert_eq!(
+            report(&json),
+            native.text(Some(total - 1)).unwrap_err(),
+            "{json}"
+        );
+        unsafe { frugl_generation_drop(g) };
+    }
+
+    // With 64 heads, as Llama 3.1 70B has, the prefill's attention scores
+    // at 131072 tokens have 2^31 values, more than 32-bit WebAssembly
+    // counts.
+    let heads = llama.replace(
+        r#""num_attention_heads": 32"#,
+        r#""num_attention_heads": 64"#,
+    );
+    assert_ne!(heads, llama);
+    assert!(generation(&heads, 131072, "bf16").is_null());
+    assert_eq!(
+        text(),
+        "at 131072 tokens the model has a tensor f32[1,8,8,256,131072], too large \
+         for this page. frugl plan --sample on the command line plans it"
+    );
+    assert!(generation(smol, 1024, "f16").is_null());
+    assert_eq!(text(), "unknown weights `f16`");
+}
