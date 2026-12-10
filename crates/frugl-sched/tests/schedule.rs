@@ -371,3 +371,38 @@ fn kv_cache_writes_only_the_slot_at_pos() {
         assert!(!p.kernels.iter().any(|k| iota(&k)), "{target:?}");
     }
 }
+
+/// The scaling and the mask of attention scores are computed in the loops
+/// of the softmax that reads them, so they get no kernel and no buffer.
+#[test]
+fn softmax_computes_its_operand_in_place() {
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/kv_attention.fgir"
+    ))
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let softmax: Vec<&Kernel> = (p.kernels.iter())
+            .filter(|k| k.label.contains("softmax"))
+            .collect();
+        let [k] = softmax[..] else {
+            panic!("{target:?}: {} softmax kernels", softmax.len())
+        };
+        // It reads both halves of the scores as the GEMMs wrote them.
+        let scores: Vec<_> = (gemms(&p).iter())
+            .filter(|g| g.n == 8)
+            .map(|g| g.c.buf)
+            .collect();
+        assert_eq!(scores.len(), 2, "{target:?}");
+        assert!(scores.iter().all(|s| k.reads().contains(s)), "{target:?}");
+        let KernelBody::Loop(l) = &k.body else {
+            unreachable!()
+        };
+        let selects = |pass: &frugl_sched::Pass| {
+            let is = |i: &Inst| matches!(i, Inst::Select(..));
+            pass.insts.iter().filter(|(_, i)| is(i)).count()
+        };
+        let selects: Vec<usize> = l.passes.iter().map(selects).collect();
+        assert_eq!(selects, [1, 1, 0], "{target:?}");
+    }
+}

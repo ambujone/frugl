@@ -359,16 +359,18 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     Ok(s.p)
 }
 
-const FUSED_READERS: &str =
-    "fused values are read only by elementwise ops, reductions, masks, dropouts and concats";
+const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions, \
+     softmaxes, masks, dropouts and concats";
 
 /// Elementwise nodes whose every use ends up in one kernel, and that are
 /// neither outputs nor updates: each reader is an elementwise op, a
-/// reduction, a causal mask, a dropout or a concat, and is that kernel's
-/// node or is itself fused into it. The kernel computes them once per
-/// element in its own loop, so they get no kernel and no buffer. Each
-/// element is computed by the same ops in the same order as before. A
-/// bf16, f16 or i8 value is never fused: storing it is what rounds it.
+/// reduction, a softmax, a causal mask, a dropout or a concat, and is that
+/// kernel's node or is itself fused into it. The kernel computes them
+/// where it reads them, once per element in each of its loops that do, so
+/// they get no kernel and no buffer. A softmax reads its input in two
+/// loops. Each element is computed by the same ops in the same order as
+/// before. A bf16, f16 or i8 value is never fused: storing it is what
+/// rounds it.
 fn fusable(g: &Graph) -> Vec<bool> {
     let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
     let n = g.nodes.len();
@@ -390,7 +392,11 @@ fn fusable(g: &Graph) -> Vec<bool> {
         let reads = ew(&node.op)
             || matches!(
                 node.op,
-                Op::Reduce { .. } | Op::CausalMask { .. } | Op::Dropout { .. } | Op::Concat { .. }
+                Op::Reduce { .. }
+                    | Op::Softmax
+                    | Op::CausalMask { .. }
+                    | Op::Dropout { .. }
+                    | Op::Concat { .. }
             );
         let to = match (reads, fuse[i]) {
             (false, _) => None,
