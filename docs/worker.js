@@ -1,6 +1,7 @@
 // Runs frugl's WebAssembly module off the main thread. The page starts two
-// of these: one trains and one plans. Training runs in short slices so
-// that stop and sample messages are handled between them. The planner
+// of these: one trains and one plans training and generating text.
+// Training runs in short slices so that stop and sample messages are
+// handled between them. The planner
 // makes plans ahead of time while it is idle, one at a time, so that
 // later budgets are planned faster.
 
@@ -9,8 +10,10 @@ let x = null;
 let session = 0;
 let run = null;
 let plans = 0;
-// The planners of Hugging Face models, by model and shape, oldest first.
+// The planners of Hugging Face models, by model and shape, and their
+// plans of generating text, by model, context and weights, oldest first.
 let models = new Map();
+let generations = new Map();
 const MODELS_KEPT = 6;
 // The planner that plans ahead while the worker is idle: the last one used.
 let current = 0;
@@ -37,6 +40,7 @@ async function reset() {
   session = 0;
   plans = 0;
   models = new Map();
+  generations = new Map();
   current = 0;
 }
 
@@ -175,14 +179,61 @@ function modelPlans(m) {
   p = withStrings([m.config], (c) => x.frugl_plans_new_hf(c[0], c[1], m.batch, m.context));
   if (!p) throw new Failure(text());
   const src = text();
-  models.set(key, p);
-  if (models.size > MODELS_KEPT) {
-    const [oldest, q] = models.entries().next().value;
-    models.delete(oldest);
+  keep(models, key, p, (q) => {
     if (current === q) current = 0;
     x.frugl_plans_drop(q);
-  }
+  });
   return [p, src];
+}
+
+// Adds p to the kept map, dropping the oldest entry if it is full.
+function keep(map, key, p, drop) {
+  map.set(key, p);
+  if (map.size > MODELS_KEPT) {
+    const [oldest, q] = map.entries().next().value;
+    map.delete(oldest);
+    drop(q);
+  }
+}
+
+// Returns the plan of generating text with a Hugging Face model and, if it
+// is new, the program's source, as modelPlans does for training.
+function generation(m) {
+  const key = `${m.model} ${m.context} ${m.weights}`;
+  let g = generations.get(key);
+  if (g) {
+    generations.delete(key);
+    generations.set(key, g);
+    return [g, null];
+  }
+  g = withStrings([m.config, m.weights], (c, w) =>
+    x.frugl_generation_new_hf(c[0], c[1], m.context, w[0], w[1]),
+  );
+  if (!g) throw new Failure(text());
+  const src = text();
+  keep(generations, key, g, (q) => x.frugl_generation_drop(q));
+  return [g, src];
+}
+
+// Plans generating text with a Hugging Face model for one budget and
+// posts the plan with the time it took, or a failure, as plan does.
+function generate(m) {
+  let posted = false;
+  let error = null;
+  try {
+    const t = performance.now();
+    const [g, src] = generation(m);
+    const status = withStrings([m.budget], (b) => x.frugl_generation_plan(g, b[0], b[1]));
+    const ms = performance.now() - t;
+    check(status);
+    postMessage({ type: m.type, id: m.id, plan: JSON.parse(text()), ms, src });
+    posted = true;
+  } catch (e) {
+    error = e.message;
+    throw e;
+  } finally {
+    if (!posted) postMessage({ type: m.type, id: m.id, failed: true, error });
+  }
 }
 
 // Plans the step for one budget and posts the plan with the time it took,
@@ -245,6 +296,7 @@ onmessage = (e) => {
     run = null;
   } else if (m.type === "sample") guard(() => sample(m));
   else if (m.type === "plan" || m.type === "fit") guard(() => plan(m), false, m.type);
+  else if (m.type === "run") guard(() => generate(m), false, m.type);
 };
 
 load().catch((e) => postMessage({ type: "error", message: "cannot load frugl.wasm: " + e.message }));

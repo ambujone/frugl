@@ -157,6 +157,10 @@
   #fit-bar-plan { background: var(--s3); }
   #fit-bar-plan.over { background: var(--s2); }
   #fit-bar-written { background: var(--axis); }
+  .fit-only[hidden], .run-only[hidden] { display: none; }
+  .bars .bar.weights { background: var(--s1); }
+  .bars .bar.kv { background: var(--s2); }
+  .bars .bar.temp { background: var(--s3); }
   .bars .line { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--fg); }
   .facts-list { margin: 12px 0 0; padding: 0; list-style: none; font-size: 14px; }
   .facts-list li { margin: 4px 0; }
@@ -253,13 +257,21 @@ fits, or fails to compile and says what would make it fit.</p>
 <section class="fit" id="fit" aria-labelledby="fit-title">
 <h2 id="fit-title">Will your model fit?</h2>
 <p>Pick a model or type any Llama, Mistral or Qwen2 id from Hugging Face, then
-drag the budget. The compiler plans one step of a full fine-tune in this page,
-without downloading weights.</p>
+drag the budget. The compiler plans a full fine-tune, or running the model to
+generate text, in this page without downloading weights.</p>
 <div class="card">
+<fieldset class="models">
+  <legend class="sr-only">What to plan</legend>
+  <label><input type="radio" name="fit-mode" value="fit" checked> Fine-tune</label>
+  <label><input type="radio" name="fit-mode" value="run"> Run (generate text)</label>
+</fieldset>
 <div class="row">
   <label>Model <select id="fit-model"></select></label>
-  <label>Batch <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
-  <label>Context <select id="fit-context"><option>128</option><option selected>256</option><option>512</option><option>1024</option></select></label>
+  <label class="fit-only">Batch <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
+  <label class="fit-only">Context <select id="fit-context"><option>128</option><option selected>256</option><option>512</option><option>1024</option></select></label>
+  <label class="run-only" hidden>Context <select id="run-context"></select></label>
+  <!-- Each option is a name that `frugl plan --sample --weights` takes. -->
+  <label class="run-only" hidden>Weights <select id="run-weights"><option>f32</option><option selected>bf16</option><option>q8</option><option>q4</option></select></label>
 </div>
 <form class="row" id="fit-hf">
   <label>or a Hugging Face id <input id="fit-id" type="text" placeholder="Qwen/Qwen2.5-Coder-1.5B"
@@ -278,7 +290,7 @@ without downloading weights.</p>
   <button type="button" data-gib="16">16 GiB</button>
   <button type="button" data-gib="24">24 GiB</button>
 </div>
-<div class="row allow">
+<div class="row allow fit-only">
   <label><input type="checkbox" id="fit-bf16" checked> <code>allow store bf16 for activations</code></label>
   <label><input type="checkbox" id="fit-int8" checked> <code>allow store int8 for optimizer</code></label>
 </div>
@@ -309,13 +321,52 @@ with nothing recomputed and everything in f32.</p>
   <pre id="fit-src"></pre>
 </details>
 </div>
+<div id="run-result" hidden>
+<div class="bars">
+  <span>Planned</span>
+  <div class="lane" id="run-lane" role="img"><i class="bar weights" id="run-bar-weights"></i><i class="bar kv" id="run-bar-kv"></i><i class="bar temp" id="run-bar-temp"></i><i class="line" id="run-line"></i></div>
+  <span class="num" id="run-total">-</span>
+</div>
+<ul class="legend">
+  <li><span class="swatch" style="background: var(--s1)"></span>weights <b id="run-weights-value"></b></li>
+  <li><span class="swatch" style="background: var(--s2)"></span>KV cache <b id="run-kv-value"></b></li>
+  <li><span class="swatch" style="background: var(--s3)"></span>temporary buffers <b id="run-temp-value"></b></li>
+</ul>
+<p class="muted small">The black line is the budget. The KV cache holds
+<span id="run-kv-note"></span>. frugl reads a prompt longer than 2048 tokens in
+chunks, so its temporary buffers grow in step with the context. This plan is for frugl's own
+runtime. Other tools, such as llama.cpp or Ollama, use different amounts.</p>
+<details>
+  <summary>The compiler's report, as <code>frugl plan --sample</code> prints it</summary>
+  <pre id="run-report"></pre>
+</details>
+<details>
+  <summary>The program <code>frugl new</code> writes</summary>
+  <pre id="run-src"></pre>
+</details>
+</div>
 </div>
 <p class="muted small">These are plans, not measured runs. frugl plans every model
 here. It can train the SmolLM2 models, Qwen2.5-0.5B to 3B, Llama-3.2-1B and
 TinyLlama-1.1B.
 Qwen2.5-3B loads from its split weight files and was checked against transformers
 on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
-<details class="note">
+<details class="note run-only" hidden>
+  <summary>What the plan covers</summary>
+  <p class="muted small">The page writes the program from the model's config.json as
+  <code>frugl new</code> does, then plans generating text as <code>frugl plan --sample</code>
+  does. The plan covers the weights, a KV cache for the whole context and the temporary
+  buffers of the two models that generate text: one reads the prompt and one adds a
+  token at a time. It does not cover the rest of the process, such as the runtime and
+  the compiled code.</p>
+  <p class="muted small">frugl reads a prompt of up to 2048 tokens in one pass. It reads
+  a longer one in chunks, each attending to the KV cache filled so far, so one head's
+  attention scores stay within 16 MiB and the temporary buffers grow in step with the
+  context, as the KV cache does. q8 and q4 store the weights in blocks of 32 values
+  with one bf16 scale each. Every op computes in f32, so the KV cache is f32 too,
+  whatever the weights are.</p>
+</details>
+<details class="note fit-only">
   <summary>What the plan covers</summary>
   <p class="muted small">The page writes the training program from the model's
   config.json as <code>frugl new</code> does, then plans one step of a full fine-tune
@@ -330,11 +381,11 @@ on a Kaggle CPU machine. Qwen2.5-7B has not been run.</p>
   <p class="muted small">frugl reads Mistral's SentencePiece tokenizer, but no Mistral
   weights have been loaded yet, since the smallest are 14 GB.</p>
 </details>
-<h3>The smallest budget for each model</h3>
-<p class="muted small">From <code>frugl plan</code> at batch 1x256, for a full
+<h3 class="fit-only">The smallest budget for each model</h3>
+<p class="muted small fit-only">From <code>frugl plan</code> at batch 1x256, for a full
 fine-tune with AdamW. As written means nothing recomputed and everything in f32. The other two
 columns are the smallest plans the compiler found.</p>
-<table class="smallest">
+<table class="smallest fit-only">
   <thead><tr><th>Model</th><th>As written</th><th>Smallest in f32</th><th>With bf16 and int8</th></tr></thead>
   <tbody id="smallest">
     <tr><td>SmolLM2-135M</td><td>2.13 GiB</td><td>1.67 GiB</td><td>939.59 MiB</td></tr>
