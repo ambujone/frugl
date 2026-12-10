@@ -104,7 +104,7 @@ echo "What is the capital of France?" | frugl chat smol
 If the download stops, run the loop again and it picks up where it stopped.
 
 The first run compiles the model before it answers. That takes about 8
-seconds on an idle M4 and longer on a busy one, and took under 30 on a 4-CPU
+seconds on an idle M4 and longer on a busy one, and took about 30 on a 4-CPU
 Linux machine. `frugl chat smol` alone keeps the chat open until Ctrl-D, and
 `frugl serve smol` serves the model to OpenAI clients.
 
