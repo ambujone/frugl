@@ -965,6 +965,10 @@ pub const GEMV_ROWS: usize = 8;
 /// Elements of B that a GEMV thread loads at once.
 const VEC: usize = 4;
 
+/// Sums of the GEMV with B as stored that a thread loads into registers
+/// at once before it adds them.
+const FOLD: usize = 8;
+
 /// Most threads along n of a threadgroup of the GEMV with B as stored,
 /// so that a long row of C still spreads over many threadgroups.
 const GEMV_COLS: usize = 8;
@@ -977,9 +981,11 @@ fn gemv_lanes(g: &Gemm) -> usize {
 
 /// Threads along n of the GEMV with B as stored. Each loads `VEC`
 /// columns, and the other threads of the threadgroup split k, so more
-/// threads go along n if k is short.
+/// threads go along n if k is short. Each of them comes with at least as
+/// many threads as C has rows, since one thread per row adds the sums.
 fn gemv_cols(g: &Gemm) -> usize {
-    let most = GEMV_COLS.max(GROUP / g.k.next_power_of_two().min(GROUP));
+    let slices = g.k.max(g.m).next_power_of_two().min(GROUP);
+    let most = GEMV_COLS.max(GROUP / slices);
     g.n.div_ceil(VEC).next_power_of_two().min(most)
 }
 
@@ -1153,7 +1159,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             "({ARGS},\n    uint g_ [[threadgroup_position_in_grid]], uint t_ [[thread_index_in_threadgroup]])\n{{"
         )
         .unwrap();
-        writeln!(w, "    threadgroup float4 red_[{GROUP}];").unwrap();
+        writeln!(w, "    threadgroup float4 red_[{}];", GROUP * m).unwrap();
         if g.batch > 1 {
             writeln!(w, "    uint p_ = g_ / {blocks}u, b_ = g_ % {blocks}u;").unwrap();
         } else {
@@ -1200,30 +1206,47 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             writeln!(w, "        s{i} = s{i} + {} * y;", x(i, "l")).unwrap();
         }
         writeln!(w, "    }}").unwrap();
+        // The sums of all rows meet in threadgroup memory at once, and a
+        // thread per row and VEC columns adds the slices' sums in order.
+        // It loads them a few at a time into registers first, so that the
+        // loads do not wait for the additions.
         for i in 0..m {
-            if i > 0 {
-                writeln!(w, "    threadgroup_barrier(mem_flags::mem_threadgroup);").unwrap();
-            }
-            writeln!(w, "    red_[t_] = s{i};").unwrap();
-            writeln!(w, "    threadgroup_barrier(mem_flags::mem_threadgroup);").unwrap();
-            writeln!(w, "    if (t_ < {cols}u) {{").unwrap();
-            writeln!(w, "        float4 v = red_[t_];").unwrap();
-            writeln!(
-                w,
-                "        for (uint q = 1; q < {slices}u; q++)\n            v = v + red_[q * {cols}u + t_];"
-            )
-            .unwrap();
-            for e in 0..VEC {
-                let at = format!("c[{i} * {ldc} + j_ + {e}]");
-                let st = format!("{at} = {};", gemv_out(g, &at, &format!("v[{e}]")));
-                if edge {
-                    writeln!(w, "        if (j_ + {e} < {n}u)\n            {st}").unwrap();
-                } else {
-                    writeln!(w, "        {st}").unwrap();
-                }
-            }
-            writeln!(w, "    }}").unwrap();
+            writeln!(w, "    red_[{} + t_] = s{i};", i * GROUP).unwrap();
         }
+        writeln!(w, "    threadgroup_barrier(mem_flags::mem_threadgroup);").unwrap();
+        writeln!(w, "    if (t_ < {}u) {{", m * cols).unwrap();
+        let i = if m > 1 {
+            writeln!(w, "        uint i_ = t_ / {cols}u;").unwrap();
+            "i_"
+        } else {
+            "0"
+        };
+        writeln!(
+            w,
+            "        threadgroup const float4 *r_ = red_ + {i} * {GROUP} + t_ % {cols}u;\n        float4 v = r_[0];"
+        )
+        .unwrap();
+        for first in (1..slices).step_by(FOLD) {
+            let qs = first..(first + FOLD).min(slices);
+            writeln!(w, "        {{").unwrap();
+            for q in qs.clone() {
+                writeln!(w, "            float4 x{q} = r_[{}];", q * cols).unwrap();
+            }
+            for q in qs {
+                writeln!(w, "            v = v + x{q};").unwrap();
+            }
+            writeln!(w, "        }}").unwrap();
+        }
+        for e in 0..VEC {
+            let at = format!("c[{i} * {ldc} + j_ + {e}]");
+            let st = format!("{at} = {};", gemv_out(g, &at, &format!("v[{e}]")));
+            if edge {
+                writeln!(w, "        if (j_ + {e} < {n}u)\n            {st}").unwrap();
+            } else {
+                writeln!(w, "        {st}").unwrap();
+            }
+        }
+        writeln!(w, "    }}").unwrap();
         writeln!(w, "}}").unwrap();
     }
     (w, offsets)
