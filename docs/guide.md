@@ -1777,12 +1777,36 @@ way. `--portable-gemm` and `--threads` do not apply.
 
 Generating one token at a time reads every weight once per token, so its
 matmuls run as matrix-vector kernels that read the weights at close to the
-speed of the GPU's memory. On a Tesla T4, `frugl serve --backend cuda`
-with bf16 weights and a context of 4096 generated 124 to 126 tokens per
-second with Qwen3-0.6B and 52 to 59 with Qwen3-1.7B in two runs. Ollama
-0.40.21 with fp16 weights on a Tesla T4 generated 120 and 66 in another
-run. Ollama's default 4-bit Qwen3-0.6B generated 226, and the CUDA
-backend does not run q8 or q4 weights yet.
+speed of the GPU's memory. `frugl serve --backend cuda` and Ollama 0.40.21
+answered the same requests on a Tesla T4 with Qwen3-0.6B, each at a context
+of 4096. They took turns for 3 rounds in one run, and these are medians:
+
+| Qwen3-0.6B, Tesla T4 | frugl, bf16 | Ollama, fp16 | Ollama's default, 4-bit |
+|---|---|---|---|
+| tokens per second | 125.4 | 117.3 | 216.9 |
+| first token, new prompt of 25 to 30 tokens | 0.109 s | 0.024 s | 0.025 s |
+| first token, second turn of a chat | 0.115 s | 0.039 s | 0.036 s |
+| first token, prompt of about 950 tokens | 0.521 s | 0.103 s | 0.110 s |
+| whole reply to a request with a tool | 0.289 s | 0.230 s | 0.155 s |
+| peak GPU memory | 2,295 MiB | 1,753 MiB | 1,035 MiB |
+
+frugl decodes about 7% faster at 16-bit: 123.2 to 133.6 tokens per second
+over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows,
+and the CUDA backend does not run q8 or q4 weights yet. Qwen3-1.7B was only
+timed in earlier, separate runs: frugl generated 52 to 59 tokens per second
+in two, and Ollama with fp16 weights 66 in another.
+
+How soon frugl's reply starts depends on how many new tokens it reads. In
+the same run, at the default context of 1024, `frugl serve` gave its first
+token after about 0.10 s for 13 to 190 new tokens, 0.49 s for 790 and 0.50
+s for 1,000. At a context of 4096 it took 1.2 s for 2,000 and 3.1 s for 3,900.
+`frugl chat` started its reply after 0.15 s for a short message, 0.32 s for
+about 100 new tokens and 0.34 s for about 200.
+
+The plan and `--budget` do not count what CUDA itself keeps on the GPU. An
+empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126 MiB
+above the plan for a GPT-2 124M training step and 134 MiB above it for the
+server in the table. Leave that much free when you set a budget.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
 against the C backend and eager PyTorch 2.11.0 (`bench/torch_gpt.py
