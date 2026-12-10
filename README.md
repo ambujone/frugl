@@ -432,15 +432,20 @@ Generating text, in tokens per second:
 | SmolLM2-135M, bf16, M4 GPU | 280 | mlx-lm 289 |
 | SmolLM2-135M, q8, M4 GPU | 429 | mlx-lm 418 |
 | SmolLM2-135M, q4, M4 GPU | 539 | mlx-lm 565 |
-| Qwen3-0.6B, 16-bit, Tesla T4 | 124 to 126 | Ollama 120 |
-| Qwen3-1.7B, 16-bit, Tesla T4 | 52 to 59 | Ollama 66 |
+| Qwen3-0.6B, 16-bit, Tesla T4 | 125 | Ollama 117 |
 
 On the M4, frugl and mlx-lm took turns in the same rounds. frugl reaches
-about 95% of mlx-lm's speed in q4 and 97% in bf16, and is level in q8. On
-the T4 each tool was timed in its own run, so small gaps may be noise.
-Ollama's default 4-bit Qwen3-0.6B generated 226 on a T4. Ollama also starts sooner:
-its first token after a 26-token prompt came in 0.03 s, against about 0.2 s
-for frugl.
+about 95% of mlx-lm's speed in q4 and 97% in bf16, and is level in q8.
+
+On the T4, `frugl serve` and Ollama took turns in the same run, both at a
+context of 4096. frugl decodes about 7% faster at 16-bit. Ollama starts
+sooner: its first token came after 0.02 s for a new prompt of about 30
+tokens and 0.10 s for one of about 950, against 0.11 s and 0.52 s for
+frugl. It also uses less GPU memory, 1,753 MiB at its peak against 2,295.
+With its default 4-bit weights Ollama generates 217 tokens per second in
+1,035 MiB. Qwen3-1.7B was only timed in earlier, separate runs: frugl
+generated 52 to 59 tokens per second and Ollama 66. The
+[guide](docs/guide.md#cuda) has the full table.
 
 ## How it is checked
 
