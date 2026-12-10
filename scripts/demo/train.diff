@@ -1,0 +1,17 @@
+--- smol.frugl
++++ smol.frugl
+@@ -112,5 +112,6 @@
+-  data      train = tokens("train.bin", B, T),
+-            val   = tokens("val.bin", B, T);
+-  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+-  optimizer AdamW(lr = 1e-5);
+-  steps     200;
++  data      train = tokens("train.jsonl", B, T),
++            val   = tokens("val.jsonl", B, T);
++  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
++  optimizer AdamW(lr = 1e-2);
++  freeze    wte, *_norm, *_w;   // train only the knobs
++  steps     100;
+@@ -118 +119 @@
+-  budget    none;
++  budget    450MiB;
