@@ -378,9 +378,17 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
-        _ => return Err(format!("`{}` needs a file, see `frugl --help`", args[0])),
+        _ => {
+            let c = &args[0];
+            let what = match c.as_str() {
+                "chat" | "serve" => "the directory of a Hugging Face model or a .frugl program",
+                _ => "a file",
+            };
+            return Err(format!("`{c}` needs {what}, see `frugl help {c}`"));
+        }
     };
-    std::fs::metadata(path).map_err(|e| file_error(Path::new(path), &e))?;
+    std::fs::metadata(path)
+        .map_err(|e| file_error(Path::new(path), &e) + &download_hint(cmd, path))?;
     match cmd {
         "encode" => return encode(path, &args[2..]),
         "new" => return new(path, &args[2..]),
@@ -710,6 +718,54 @@ fn unknown_option(cmd: &str, a: &str) -> String {
 fn file_error(path: &Path, e: &std::io::Error) -> String {
     format!("{}: {}", path.display(), frugl_train::io_message(e))
 }
+
+/// How to get the model that `cmd` was asked for when there is no file
+/// `path`, which may be a Hugging Face id. Empty for other commands.
+fn download_hint(cmd: &str, path: &str) -> String {
+    if !matches!(cmd, "chat" | "serve" | "new") || path.ends_with(".frugl") {
+        return String::new();
+    }
+    let part = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    let name = match path.split_once('/') {
+        Some((owner, name)) if part(owner) && part(name) && !name.ends_with(".json") => name,
+        _ if cmd == "new" => return String::new(),
+        _ => {
+            return format!(
+                "\nfrugl {cmd} takes a directory with the files of a Hugging Face model. \
+                 To get one, see https://github.com/ambujone/frugl/blob/main/docs/guide.md#chat"
+            );
+        }
+    };
+    let url = format!("https://huggingface.co/{path}/resolve/main");
+    if cmd == "new" {
+        return format!(
+            "\nfrugl new takes a model's config.json and downloads nothing. To get this one:\n  \
+             curl -fL -o config.json {url}/config.json\n  \
+             frugl new config.json -o {name}.frugl"
+        );
+    }
+    // curl fills in the braces and #1 itself, so this works in any shell.
+    format!(
+        "\nfrugl {cmd} takes a directory with the model's files and downloads nothing. To get \
+         this model:\n  \
+         curl -fL --create-dirs -o \"{name}/#1\" \"{url}/{{{}}}\"\n  \
+         frugl {cmd} {name}",
+        MODEL_FILES.join(",")
+    )
+}
+
+/// The files of a Hugging Face model's directory that `frugl chat` and
+/// `frugl serve` read.
+const MODEL_FILES: [&str; 4] = [
+    "config.json",
+    "model.safetensors",
+    "tokenizer.json",
+    "tokenizer_config.json",
+];
 
 /// The number of single-character insertions, deletions, substitutions
 /// and swaps of neighbours that turn `a` into `b`.
@@ -1938,6 +1994,29 @@ impl ChatModel {
             tokenizer = o
                 .tokenizer
                 .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
+            let template = ["chat_template.jinja", "tokenizer_config.json"]
+                .iter()
+                .any(|f| tokenizer.with_file_name(f).exists());
+            let missing: Vec<&str> = [
+                (o.load.is_some() || load.exists(), "model.safetensors"),
+                (
+                    o.tokenizer.is_some() || tokenizer.exists(),
+                    "tokenizer.json",
+                ),
+                (template, "tokenizer_config.json"),
+            ]
+            .iter()
+            .filter_map(|&(found, f)| (!found).then_some(f))
+            .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "{path} has no {}. frugl {cmd} needs these files from the model's Hugging \
+                     Face page: {}. Weights split across several files need \
+                     model.safetensors.index.json and every file it names",
+                    missing.join(" and no "),
+                    MODEL_FILES.join(", ")
+                ));
+            }
         } else {
             if !path.ends_with(".frugl") {
                 return Err(format!(
