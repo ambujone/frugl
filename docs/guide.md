@@ -1827,22 +1827,29 @@ evaluation loss of the run. The losses of the 3.2M-param GPT are sensitive
 to rounding: the two backends agree to 5.4e-7 for the first 6 steps and
 then drift apart. The GPT-2 runs start from random params and read the
 nursery rhymes as characters, so they measure the step, not training.
+In fp16 with torch.compile PyTorch is faster than frugl on GPT-2, as the next
+table shows.
 
-A second run on the same kind of Kaggle machine also timed torch.compile
-and llm.c on the GPT-2 124M step at batch 4x64. Everything ran in fp32 with
-TF32 off. The times are medians after 2 warmup steps, over 10 to 48 steps:
+A later run on the same kind of Kaggle machine timed torch.compile and llm.c
+on the GPT-2 124M step at batch 4x64. Each tool ran 5 times, in turns, for
+100 steps after 10 warmup steps. The times are medians of the runs' median
+steps, and the memory is the peak that the GPU reported:
 
-| GPT-2 124M, batch 4x64, Tesla T4 | ms/step |
-|---|---|
-| frugl, CUDA backend | 80.9 |
-| llm.c `train_gpt2_fp32.cu` | 77.0 |
-| PyTorch 2.11.0, torch.compile with fused AdamW | 85.8 |
-| PyTorch 2.11.0, torch.compile | 107.1 |
-| PyTorch 2.11.0, torch.compile `max-autotune-no-cudagraphs` | 108.6 |
-| PyTorch 2.11.0, eager | 154.3 |
+| GPT-2 124M, batch 4x64, Tesla T4 | ms/step | peak GPU memory |
+|---|---|---|
+| frugl, CUDA backend, fp32 | 85.8 | 2,101 MiB |
+| PyTorch 2.11.0, torch.compile with fused AdamW, fp16 | 52.6 | 2,755 MiB |
+| PyTorch 2.11.0, torch.compile with fused AdamW, fp32 | 90.8 | 2,765 MiB |
+| PyTorch 2.11.0, torch.compile, fp32 | 111.3 | 2,991 MiB |
+| llm.c `train_gpt2_fp32.cu`, fp32 | 81.3 | 2,263 MiB |
 
-On a cold start torch.compile took 27 s to compile the step and frugl
-25 s. llm.c reads tinyshakespeare as GPT-2 tokens instead of the rhymes
+In fp32 llm.c is a little faster than frugl, and PyTorch in fp16 is much
+faster. frugl computes only in fp32. The fp16 row runs the script below with
+`torch.autocast` and a `GradScaler` added. The fp32 rows have TF32 off. An
+earlier run also timed eager PyTorch 2.11.0 in fp32, at 154.3 ms, and
+torch.compile with `max-autotune-no-cudagraphs`, at 108.6, against 80.9 for
+frugl. On a cold start there, torch.compile took 27 s to compile the step and
+frugl 25 s. llm.c reads tinyshakespeare as GPT-2 tokens instead of the rhymes
 as characters, which does not change the shapes of the step. The PyTorch
 times come from `bench/torch_compile_gpt2.py`.
 
