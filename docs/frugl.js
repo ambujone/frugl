@@ -801,14 +801,27 @@ function refusal(q, error) {
     return `${start} yet: it stretches its position encoding (RoPE) with ${rope[1]} scaling, and frugl takes only the kind that Llama 3 uses.`;
   }
   if (error.includes(", too large for this page")) {
-    const run = q.weights !== undefined;
-    return (
-      `${q.model} is too large to plan on this page. frugl on your computer can plan it. Download its config.json and run: ` +
-      `frugl new config.json -o model.frugl --batch ${run ? 1 : q.batch} --context ${q.context} && ` +
-      `frugl plan model.frugl${run ? ` --sample --weights ${q.weights}` : ""}`
-    );
+    return `${q.model} is too large to plan on this page. frugl on your computer can plan it. Download its config.json and run:`;
   }
   return `${start}: ${error}`;
+}
+
+// Shows why there is no plan, with the commands that plan a model which is
+// too large for the page.
+function showRefusal(v, q, error) {
+  v.className = "verdict";
+  const box = document.createElement("span");
+  box.textContent = refusal(q, error);
+  if (error.includes(", too large for this page")) {
+    const run = q.weights !== undefined;
+    const code = document.createElement("code");
+    code.tabIndex = 0;
+    code.textContent =
+      `frugl new config.json -o model.frugl --batch ${run ? 1 : q.batch} --context ${q.context}\n` +
+      `frugl plan model.frugl${run ? ` --sample --weights ${q.weights}` : ""} --budget ${$("fit-budget").value}GiB`;
+    box.append(code);
+  }
+  v.replaceChildren(box);
 }
 
 function fitShow(q, a) {
@@ -817,8 +830,7 @@ function fitShow(q, a) {
   $("fit-result").classList.remove("busy");
   if (a.error) {
     fit.since = null;
-    $("fit-verdict").className = "verdict";
-    $("fit-verdict").textContent = refusal(q, a.error);
+    showRefusal($("fit-verdict"), q, a.error);
     hideAnswer();
     return;
   }
@@ -1240,8 +1252,7 @@ function runShow(q, a) {
   const v = $("fit-verdict");
   gen.since = null;
   if (a.error) {
-    v.className = "verdict";
-    v.textContent = refusal(q, a.error);
+    showRefusal(v, q, a.error);
     hideAnswer();
     return;
   }
