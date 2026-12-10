@@ -709,9 +709,9 @@ losses are the same as with the weights in f32. `--weights f32` on
 `frugl plan` and `frugl train` keeps the frozen weights in f32. The plan
 is then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB.
 In back-to-back runs on the CPU a step took about as long either way:
-0.93 s with bf16 and 0.91 s with f32. `--backend cuda` keeps the frozen
-weights in f32 unless `--weights bf16` asks for bf16, since its bf16
-matmuls do not use cuBLAS yet.
+0.93 s with bf16 and 0.91 s with f32. On a Tesla T4 with `--backend
+cuda`, a LoRA step on Qwen3-0.6B at batch 4x128 took 511 ms with bf16 and
+464 ms with f32, and the GPU held 3.8 GB instead of 7.6 GB.
 
 LoRA learns more slowly at the same learning rate. At 1e-3 the full
 fine-tune diverged and LoRA reached 3.3985, against 3.3370 for the full
@@ -1748,6 +1748,14 @@ It needs `nvcc` from the CUDA toolkit on the `PATH`, which compiles the
 step, and the NVIDIA driver. Without them the command stops and says what
 is missing. `frugl sample --backend cuda` runs the forward model the same
 way. `--portable-gemm` and `--threads` do not apply.
+
+Generating one token at a time reads every weight once per token, so its
+matmuls run as matrix-vector kernels that read the weights at close to the
+speed of the GPU's memory. On a Tesla T4, `frugl serve --backend cuda`
+with bf16 weights and a context of 4096 generates 126 tokens per second
+with Qwen3-0.6B and 59 with Qwen3-1.7B. Ollama 0.40.21 with fp16 weights
+on the same GPU generates 120 and 66. Ollama's default 4-bit Qwen3-0.6B
+generates 226, and the CUDA backend does not run q8 or q4 weights yet.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
 against the C backend and PyTorch 2.11.0 (`bench/torch_gpt.py --device
