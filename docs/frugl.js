@@ -627,6 +627,29 @@ function fitBudgetLabel() {
   }
 }
 
+// Why a model has no plan, in plain words for a model that is not of a
+// kind frugl takes and for a context it cannot have.
+function refusal(model, error) {
+  const start = `frugl cannot plan ${model}`;
+  const kinds = "frugl takes Llama, Mistral, Qwen2, Qwen3 and text-only Gemma 3 models.";
+  if (error.includes("the config has no `architectures`")) {
+    return `${start}: its config.json does not say what kind of model it is. If this is a GGUF copy, try the id of the original model. ${kinds}`;
+  }
+  const arch = error.match(/^`architectures` is (\w+)\./);
+  if (arch) {
+    const moe = /moe|mixtral|deepseek|gptoss/i.test(arch[1]) ? "a mixture-of-experts model" : "another kind of model";
+    return `${start} yet: it is ${moe} (${arch[1]}). ${kinds}`;
+  }
+  if (error.startsWith("`quantization_config` is set")) {
+    return `${start}: its weights are already quantized. Try the id of the original model.`;
+  }
+  const window = error.match(/^`sliding_window` is (\d+), shorter than the context/);
+  if (window) {
+    return `${start} at this context: its attention has a sliding window of ${window[1]} tokens, and frugl takes contexts up to that. Pick a shorter one.`;
+  }
+  return `${start}: ${error}`;
+}
+
 function fitShow(q, a) {
   // An answer for the current choice replaces any planning message.
   clearTimeout(fit.timer);
@@ -634,7 +657,7 @@ function fitShow(q, a) {
   if (a.error) {
     fit.since = null;
     $("fit-verdict").className = "verdict";
-    $("fit-verdict").textContent = "The compiler failed: " + a.error;
+    $("fit-verdict").textContent = refusal(q.model, a.error);
     $("fit-timing").textContent = "";
     $("fit-result").hidden = true;
     return;
@@ -991,7 +1014,7 @@ function runShow(q, a) {
   gen.since = null;
   if (a.error) {
     v.className = "verdict";
-    v.textContent = "The compiler cannot plan this: " + a.error;
+    v.textContent = refusal(q.model, a.error);
     $("fit-timing").textContent = "";
     $("run-result").hidden = true;
     return;
