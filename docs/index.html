@@ -387,7 +387,7 @@
     </script>
     <div role="img" aria-label="The memory of one training step of Llama 3.2 1B. As written it plans 15.40 GiB. frugl's plan is 8.25 GiB.">
       <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>as written</b></div>
-      <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>with frugl's plan</small></b></div>
+      <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>46% less with frugl</small></b></div>
     </div>
     <figcaption>Planned memory of one training step on 128 tokens. As written, all values
       are in 32 bits. frugl's plan stores some in 16 or 8 bits.
@@ -395,9 +395,9 @@
   </figure>
 </div>
 <ul class="numbers">
-  <li><b>46% less</b><span>memory planned for that Llama step than with all values in 32 bits.
-    <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face" aria-label="See how the Llama 3.2 1B run was measured">See how</a></span></li>
-  <li><b>3.13 GiB</b><span>to train GPT-2 124M. Eager PyTorch (its default mode) takes 6.90&nbsp;GiB.
+  <li><b>40 seconds</b><span>to teach a small model to talk like a pirate, on a MacBook Air.
+    <a href="#demo" aria-label="See the pirate demo">See it</a></span></li>
+  <li><b>55% less</b><span>memory to train GPT-2 124M than eager PyTorch (its default mode): 3.13&nbsp;GiB, not 6.90.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
   <li><b>539 tokens/s</b><span>written on a MacBook Air by <span class="name">SmolLM2-135M</span>, a small model with 4-bit weights.
     <a href="https://github.com/ambujone/frugl#speed" aria-label="See how the 539 tokens per second were measured">See how</a></span></li>
