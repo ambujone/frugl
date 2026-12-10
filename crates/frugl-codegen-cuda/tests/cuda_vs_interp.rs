@@ -411,6 +411,37 @@ fn softmax_and_causal_mask() {
     assert!(n.rows > 0);
 }
 
+/// One token of attention over a KV cache.
+#[test]
+fn attention_over_a_kv_cache() {
+    let n = check(Case {
+        name: "kv_attention",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/kv_attention.fgir"),
+        steps: 6,
+        seed: 21,
+        int_bounds: &[("pos", 8)],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
+/// Softmaxes of rows masked past a position, longer and shorter than the
+/// threads of a block. The rows are outputs, so each step must store the
+/// zeros past its position over the larger values of earlier steps.
+#[test]
+fn masked_softmax_stores_zeros_past_the_position() {
+    let n = check(Case {
+        name: "masked_softmax",
+        src: include_str!("graphs/masked_softmax.fgir"),
+        steps: 12,
+        seed: 22,
+        int_bounds: &[("pos", 700), ("at", 40)],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+    assert_eq!(n.rows, 2);
+}
+
 #[test]
 fn softmax_xent_with_padding() {
     let n = check(Case {

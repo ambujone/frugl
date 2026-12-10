@@ -106,6 +106,7 @@ fn outermost(k: &Kernel, ext: &[usize]) -> Kernel {
     };
     let pass = Pass {
         inner: Vec::new(),
+        limit: None,
         ..l.passes[0].clone()
     };
     Kernel {
@@ -167,6 +168,7 @@ fn append(merged: &mut Kernel, k: &Kernel) {
     });
     m.passes.push(Pass {
         inner: Vec::new(),
+        limit: None,
         insts: insts.collect(),
         reductions: Vec::new(),
         stores: stores.collect(),

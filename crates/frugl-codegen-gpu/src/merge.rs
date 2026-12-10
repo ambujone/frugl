@@ -107,6 +107,7 @@ fn outermost(k: &Kernel, ext: &[usize]) -> Kernel {
     };
     let pass = Pass {
         inner: Vec::new(),
+        limit: None,
         ..l.passes[0].clone()
     };
     Kernel {
@@ -183,6 +184,7 @@ pub(crate) fn renumber(pass: &Pass, base: u32) -> Pass {
     });
     Pass {
         inner: pass.inner.clone(),
+        limit: pass.limit,
         insts: insts.collect(),
         reductions: reductions.collect(),
         stores: stores.collect(),

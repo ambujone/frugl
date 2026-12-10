@@ -1,6 +1,8 @@
 //! In-place updates of params and optimizer state.
 
-use frugl_sched::{Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Matrix};
+use frugl_sched::{
+    Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, Limit, LoopNest, Matrix,
+};
 use std::fmt;
 
 /// How many updates [`update_in_place`] made in place.
@@ -240,6 +242,7 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
                 for a in loads.chain(pass.stores.iter().map(|s| &s.access)) {
                     v.push((a.buf, span(a, &extents, p.buffer(a.buf).elems)));
                 }
+                v.extend(pass.limit.iter().map(limit_span));
             }
         }
         KernelBody::Gemm(g) => {
@@ -248,12 +251,15 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
             for (m, rows, cols) in [(&g.a, ar, ac), (&g.b, br, bc), (&g.c, g.m, g.n)] {
                 v.push((m.buf, matrix_span(m, rows, cols, g.batch)));
             }
-            for l in g.limits() {
-                v.push((l.buf, (l.offset as isize, l.offset as isize + 1)));
-            }
+            v.extend(g.limits().map(limit_span));
         }
     }
     v
+}
+
+/// The buffer that holds a limit, with the element range it is read from.
+fn limit_span(l: &Limit) -> (BufferId, (isize, isize)) {
+    (l.buf, (l.offset as isize, l.offset as isize + 1))
 }
 
 /// The element range `[lo, hi)` an access touches over loops of `extents`,
@@ -290,9 +296,21 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
             a.offset += copy.shift;
         }
     };
+    let limit = |l: &mut Limit| {
+        if l.buf == copy.src {
+            l.buf = copy.dst;
+            l.offset += copy.shift as usize;
+        }
+    };
     for &k in users {
         match &mut p.kernels[k].body {
-            KernelBody::Loop(l) => each_access(l, access),
+            KernelBody::Loop(l) => {
+                each_access(l, access);
+                l.passes
+                    .iter_mut()
+                    .flat_map(|p| &mut p.limit)
+                    .for_each(limit);
+            }
             KernelBody::Gemm(g) => {
                 for m in [&mut g.a, &mut g.b, &mut g.c] {
                     if m.buf == copy.src {
@@ -300,12 +318,7 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
                         m.offset += copy.shift as usize;
                     }
                 }
-                for l in g.n_limit.iter_mut().chain(&mut g.k_limit) {
-                    if l.buf == copy.src {
-                        l.buf = copy.dst;
-                        l.offset += copy.shift as usize;
-                    }
-                }
+                (g.n_limit.iter_mut().chain(&mut g.k_limit)).for_each(limit);
             }
         }
     }
@@ -345,7 +358,12 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
     };
     for k in &mut p.kernels {
         match &mut k.body {
-            KernelBody::Loop(l) => each_access(l, |a| map(&mut a.buf)),
+            KernelBody::Loop(l) => {
+                each_access(l, |a| map(&mut a.buf));
+                for l in l.passes.iter_mut().flat_map(|p| &mut p.limit) {
+                    map(&mut l.buf);
+                }
+            }
             KernelBody::Gemm(g) => {
                 for m in [&mut g.a, &mut g.b, &mut g.c] {
                     map(&mut m.buf);

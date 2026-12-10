@@ -161,6 +161,12 @@ pub struct Store {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Pass {
     pub inner: Vec<usize>,
+    /// From this limit on, the iterations of the last inner loop change no
+    /// reduction and store zeros, as those of a softmax do past the filled
+    /// part of a KV cache. A backend may ignore it, or skip them if it
+    /// stores the zeros. Then a NaN before the limit no longer makes the
+    /// elements past it NaN.
+    pub limit: Option<Limit>,
     pub insts: Vec<(Reg, Inst)>,
     pub reductions: Vec<Reduction>,
     pub stores: Vec<Store>,
@@ -264,6 +270,7 @@ impl Kernel {
         match &self.body {
             KernelBody::Loop(l) => {
                 for p in &l.passes {
+                    v.extend(p.limit.map(|l| l.buf));
                     for (_, i) in &p.insts {
                         if let Inst::Load(a) = i {
                             v.push(a.buf);

@@ -1397,6 +1397,7 @@ impl Sched<'_> {
                 let (outer, n_) = rows(&ty.shape);
                 let out = self.temp(name(), ty, &src.origin);
                 let os = contiguous(&ty.shape);
+                let limit = masked_softmax(g, id).and_then(|p| self.limit(p, id));
                 let mut lb = Lb::default();
                 lb.pass(vec![n_]);
                 let v = lb.load_same(&x, xd);
@@ -1411,6 +1412,9 @@ impl Sched<'_> {
                 let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
                 let y = lb.bin(BinaryOp::Div, e, s);
                 lb.store(access(out, 0, os), y, false);
+                for pass in &mut lb.passes {
+                    pass.limit = limit;
+                }
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }

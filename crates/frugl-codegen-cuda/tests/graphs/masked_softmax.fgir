@@ -1,0 +1,31 @@
+// Softmaxes of scaled rows that are masked past a position read at run
+// time, as attention over a KV cache computes them for a chunk of tokens.
+input x: f32[2,5,700]
+input pos: i32[1]
+input z: f32[3,40]
+input at: i32[1]
+
+%x = input(x) : f32[2,5,700]
+%pos = input(pos) : i32[1]
+%h0 = const(4) : f32[2,5,700]
+%s0 = mul(%x, %h0) : f32[2,5,700]
+%i0 = iota(axis=2) : i32[2,5,700]
+%p0 = broadcast(%pos) : i32[2,5,700]
+%k0 = le(%i0, %p0) : bool[2,5,700]
+%n0 = const(-inf) : f32[2,5,700]
+%m0 = where(%k0, %s0, %n0) : f32[2,5,700]
+%y0 = softmax(%m0) : f32[2,5,700]
+
+%z = input(z) : f32[3,40]
+%at = input(at) : i32[1]
+%h1 = const(4) : f32[3,40]
+%s1 = mul(%z, %h1) : f32[3,40]
+%i1 = iota(axis=1) : i32[3,40]
+%p1 = broadcast(%at) : i32[3,40]
+%k1 = le(%i1, %p1) : bool[3,40]
+%n1 = const(-inf) : f32[3,40]
+%m1 = where(%k1, %s1, %n1) : f32[3,40]
+%y1 = softmax(%m1) : f32[3,40]
+
+output long = %y0
+output short = %y1

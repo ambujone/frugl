@@ -43,7 +43,7 @@ pub fn kernel(
     launch: Launch,
     guard: bool,
 ) -> Result<Kernel, CgError> {
-    let ptrs = Ptrs::new(l);
+    let ptrs = Ptrs::new(l, matches!(launch, Launch::Rows { .. }));
     let rows: usize = l.outer.iter().product();
     let mut w = String::new();
     let args: String = (0..ptrs.list.len())
@@ -121,10 +121,25 @@ struct Ptrs {
     list: Vec<(BufferId, isize, bool)>,
 }
 
+/// The limit that a row kernel stops `pass` at, if it has one inner loop.
+fn limit(pass: &Pass) -> Option<Access> {
+    let l = pass.limit.filter(|_| pass.inner.len() == 1)?;
+    Some(Access {
+        buf: l.buf,
+        offset: l.offset as isize,
+        strides: Vec::new(),
+        index: None,
+    })
+}
+
 impl Ptrs {
-    fn new(l: &LoopNest) -> Ptrs {
+    /// The pointers of `l`, with those to its limits if `limits`.
+    fn new(l: &LoopNest, limits: bool) -> Ptrs {
         let mut ptrs = Ptrs { list: Vec::new() };
         for pass in &l.passes {
+            if let Some(a) = limit(pass).filter(|_| limits) {
+                ptrs.add(&a, false);
+            }
             for (_, i) in &pass.insts {
                 if let Inst::Load(a) = i {
                     ptrs.add(a, false);
@@ -317,6 +332,10 @@ fn elementwise(
 /// same bits, on every run. A wide sum does all of this in f64 and is
 /// rounded to f32 once.
 ///
+/// A pass stops at its limit. The loop then goes on over the elements past
+/// it to store the zeros, unless a later pass does. No thread gets other
+/// elements for it, so the results have the same bits as without.
+///
 /// Registers do not outlive a phase (see `frugl_cuda.h`), so every pass
 /// first loads the accumulators of the passes before it from shared
 /// memory. Returns the number of phases.
@@ -361,14 +380,36 @@ fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads
             accumulator(w, pad, red);
         }
         let n = inner(l, i);
-        writeln!(
-            w,
-            "{pad}for (unsigned n_ = j_; n_ < {n}u; n_ += {threads}u) {{"
-        )
-        .unwrap();
+        let end = match limit(pass) {
+            Some(a) => {
+                let at = element(&ptrs.local(&a), None);
+                writeln!(w, "{pad}unsigned e_ = (unsigned)frugl_limit({at}, {n});").unwrap();
+                "e_".into()
+            }
+            None => format!("{n}u"),
+        };
+        writeln!(w, "{pad}unsigned n_ = j_;").unwrap();
+        writeln!(w, "{pad}for (; n_ < {end}; n_ += {threads}u) {{").unwrap();
         digits(w, "            ", "n_", &pass.inner, l.outer.len(), "u");
         iteration(w, "            ", p, ptrs, l, pass, &mut ix);
         writeln!(w, "{pad}}}").unwrap();
+        // Later passes that all stop at the same limit read nothing past it.
+        let rest = &l.passes[i + 1..];
+        let stop = (rest.iter()).all(|q| (q.limit, &q.inner) == (pass.limit, &pass.inner));
+        let later =
+            |a: &Access| stop && rest.iter().flat_map(|q| &q.stores).any(|s| s.access == *a);
+        let zeros: Vec<_> = (pass.stores.iter())
+            .filter(|s| limit(pass).is_some() && !later(&s.access))
+            .collect();
+        if !zeros.is_empty() {
+            writeln!(w, "{pad}for (; n_ < {n}u; n_ += {threads}u) {{").unwrap();
+            digits(w, "            ", "n_", &pass.inner, l.outer.len(), "u");
+            for s in zeros {
+                let at = element(&ptrs.local(&s.access), None);
+                writeln!(w, "            {at} = 0;").unwrap();
+            }
+            writeln!(w, "{pad}}}").unwrap();
+        }
 
         // Where each reduction keeps the partial results of the threads.
         let (mut nf, mut nd) = (0, 0);
