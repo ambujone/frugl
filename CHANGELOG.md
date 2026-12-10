@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- `frugl new` refuses a config with MLX's `quantization` field, whose weights are quantized, as it refuses `quantization_config`. Before, it wrote a program for the original model, whose weights the files do not hold.
+
 ## 0.5.0 (2026-12-11)
 
 frugl now runs models as well as training them. `frugl chat` talks to an instruct model and `frugl serve` answers OpenAI's chat completions API. Qwen3 and Gemma 3 load from Hugging Face, models fine-tune on conversations, and generating text is faster on Metal.

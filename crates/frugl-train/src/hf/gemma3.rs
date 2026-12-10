@@ -18,7 +18,7 @@
 
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
-    model_block, qk_norm_lines, refused, train_block, usage,
+    model_block, not_quantized, qk_norm_lines, refused, train_block, usage,
 };
 use crate::json::Json;
 
@@ -155,12 +155,7 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
     {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    if j.get("quantization_config").is_some() {
-        return Err(refused(
-            "quantization_config",
-            "is set: the weights are quantized",
-        ));
-    }
+    not_quantized(&j)?;
 
     // Layer i has full attention when `layer_types` says so. Older configs
     // give only `sliding_window_pattern`: every sixth layer by default.
@@ -750,6 +745,10 @@ mod tests {
             (
                 r#""quantization_config": {"bits": 4}"#,
                 "`quantization_config` is set",
+            ),
+            (
+                r#""quantization": {"group_size": 64, "bits": 4}"#,
+                "`quantization` is set",
             ),
             (
                 r#""num_key_value_heads": 3"#,
