@@ -3,7 +3,9 @@
 This page walks through every command, the example programs, the data
 formats and checkpoints. The [README](../README.md) has the short version
 and the [language reference](language.md) covers the syntax and the
-builtins. Run the commands from the repository root.
+builtins. Run the commands from the repository root. If you downloaded a
+release, run them in its folder and type `./frugl` where they say
+`./target/release/frugl`.
 
 ## Commands
 
