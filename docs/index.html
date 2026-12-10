@@ -255,6 +255,12 @@
   .chat .ask { grid-column: 1 / -1; justify-self: end; background: none; border: 1px solid var(--axis); padding: 12px 20px; font-weight: 600; }
   .recording img { display: block; width: 100%; max-width: 906px; height: auto; margin: 0 auto; }
   .still { display: none; }
+  /* The recording starts when the image is first shown, so the script holds
+     its place until it is in view. */
+  @media (prefers-reduced-motion: no-preference) {
+    .recording.waiting { max-width: 906px; aspect-ratio: 906 / 512; margin: 0 auto; border-radius: 8px; background: #0d1117; }
+    .recording.waiting picture { display: none; }
+  }
   @media (prefers-reduced-motion: reduce) {
     .recording picture { display: none; }
     .still { display: block; }
@@ -344,6 +350,9 @@
     .code pre { padding: 56px 14px 14px; }
     .allow label { flex: 1 1 100%; }
     .allow code { font-size: 12.5px; }
+  }
+  @media (max-width: 600px) and (prefers-reduced-motion: no-preference) {
+    .recording.waiting { aspect-ratio: 422 / 702; }
   }
   @media (max-width: 350px) {
     .smallest { font-size: 11px; }
@@ -626,6 +635,18 @@ answers: does not fit, the smallest plan is 1.59 GiB. With
     worth a king's ransom.</p></div>
 </div>
 <div class="recording">
+<script>
+  // Here, before the image, so that the browser does not load it yet.
+  {
+    const box = document.currentScript.parentElement;
+    box.classList.add("waiting");
+    new IntersectionObserver(([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      box.classList.remove("waiting");
+      observer.disconnect();
+    }, { threshold: 0.3 }).observe(box);
+  }
+</script>
 <picture>
   <source media="(max-width: 600px)" srcset="img/frugl-demo-phone.svg" width="422" height="702">
   <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
