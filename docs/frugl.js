@@ -59,8 +59,8 @@ const MODELS = {
   gpt2: {
     name: "GPT-2 124M",
     file: "gpt2.frugl",
-    // The budget the README's example uses.
-    start: 1792 * 2 ** 20,
+    // The README's example that is refused and fits with int8.
+    start: 1536 * 2 ** 20,
     note: "GPT-2 124M at batch 4x64 has 474.84 MiB of params and twice that in AdamW state.",
   },
   tiny: {
@@ -360,7 +360,8 @@ function drawFix(p) {
   head.textContent = p.more.length
     ? "No plan fits. Each allow line the program does not have would give:"
     : "No plan fits, even with every allow line.";
-  for (const m of p.more) {
+  // What fits comes first.
+  for (const m of [...p.more].sort((a, b) => b.fits - a.fits)) {
     const li = document.createElement("li");
     const code = document.createElement("code");
     code.textContent = m.allow;
