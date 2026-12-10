@@ -135,7 +135,8 @@
   .fix p { margin: 0 0 6px; }
   .fix ul { margin: 0; padding-left: 18px; }
   .fix li { margin: 4px 0; }
-  .fix button { min-width: 0; padding: 2px 10px; font-size: 14px; margin-left: 6px; }
+  .fix .button { min-width: 0; padding: 6px 20px; margin: 2px 0 2px 8px; }
+  .fix .button:focus-visible { outline: 3px solid var(--fg); }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   #report, #fit-report { white-space: pre; overflow-x: auto; }
@@ -213,6 +214,7 @@
     .facts .label { margin-top: 2px; }
     .cta { margin-top: 12px; }
     .button { padding: 8px 14px; }
+    .fix .button { display: block; min-height: 44px; margin: 4px 0 6px; }
     .stats { grid-template-columns: 1fr 1fr; }
     .budget-row { grid-template-columns: 1fr auto; }
     #fit-hf label { flex-wrap: wrap; }
