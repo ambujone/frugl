@@ -1857,6 +1857,67 @@ fn serve_answers_chat_completions() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Without `--context`, `frugl serve` picks one that fits the model and the
+/// memory. A context that the user set is refused if it does not fit.
+#[test]
+fn serve_picks_a_context_that_fits() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-fit-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    let config = model.join("config.json");
+    let plain = std::fs::read_to_string(&config).unwrap();
+    let long = plain.replacen('{', r#"{"max_position_embeddings": 32768,"#, 1);
+    let args = |extra: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(["serve", model.to_str().unwrap(), "--port", "0"]);
+        c.args(["--backend", "interp"]).args(extra);
+        c
+    };
+    // The lines before the server starts.
+    let start = |extra: &[&str]| {
+        let mut child = args(extra).stderr(Stdio::piped()).spawn().unwrap();
+        let log = BufReader::new(child.stderr.take().unwrap()).lines();
+        let lines: Vec<String> = (log.map(Result::unwrap))
+            .take_while(|l| !l.starts_with("serving "))
+            .collect();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        lines.join("\n")
+    };
+    let refuse = |extra: &[&str]| {
+        let run = args(extra).output().unwrap();
+        assert!(!run.status.success(), "{run:?}");
+        String::from_utf8(run.stderr).unwrap()
+    };
+    let out = start(&["--budget", "1GiB"]);
+    let want = "context: 1024 tokens, the default when config.json does not say the longest";
+    assert!(out.starts_with(want), "{out}");
+
+    std::fs::write(&config, long).unwrap();
+    let out = start(&["--budget", "1GiB"]);
+    let want = "context: 8192 tokens, though the model takes up to 32768";
+    assert!(out.starts_with(want), "{out}");
+    assert!(
+        out.contains("for 8192 tokens, working memory ") && out.contains(" to read 256 tokens"),
+        "{out}"
+    );
+    let out = start(&["--budget", "4MiB"]);
+    let want = "context: 768 tokens, to fit in memory. --context T sets it\nmemory plan: ";
+    assert!(out.starts_with(want), "{out}");
+    let out = start(&["--budget", "4MiB", "--context", "512"]);
+    assert!(out.starts_with("memory plan: "), "{out}");
+
+    let out = refuse(&["--budget", "4MiB", "--context", "4096"]);
+    assert!(out.contains("does not fit in 4.00 MiB: "), "{out}");
+    assert!(out.contains("Use --context 512, which fits, or "), "{out}");
+    let out = refuse(&["--budget", "10KiB"]);
+    let want = "does not fit in 10.00 KiB even with a context of 256 tokens: ";
+    assert!(out.contains(want), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny model trains on conversations, and `frugl chat` answers the
 /// messages of stdin with what it learned, from the program and its
 /// checkpoint or from a model directory.

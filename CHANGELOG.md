@@ -7,6 +7,7 @@ User-visible changes in each release. A pull request that changes what users see
 - The web page also plans LoRA fine-tunes. Pick LoRA under Train, a rank and the layers, and it plans the program that `frugl new --lora` writes, as `frugl plan` does, with the model's own weights frozen in bf16. Llama 3.2 1B with rank-16 LoRA on all linear layers at batch 1x1024 plans 9.23 GiB as written and 7.92 GiB in an 8 GiB budget. A link to a plan keeps the LoRA choice.
 - The web page fine-tunes a Gemma 3 model at a context within its sliding window instead of refusing the context the page starts with. It also reads gated models such as `meta-llama/Meta-Llama-3-8B-Instruct` and `meta-llama/Llama-2-7b-hf` from NousResearch's public copies, and says in plain words what to do with a GGUF copy or a model that is too large for the page.
 - `frugl new` refuses a config with MLX's `quantization` field, whose weights are quantized, as it refuses `quantization_config`. Before, it wrote a program for the original model, whose weights the files do not hold.
+- `frugl serve` picks the context of a model directory when `--context` is not set, instead of always 1024 tokens: as many as fit in memory, up to what the model takes and at most 8192. It prints the choice. SmolLM2-135M-Instruct gets 8192 tokens and a 764 MiB plan. A longer context reads prompts more slowly, so `--context 1024` is faster for short chats. A `--context` that you set is never lowered.
 
 ## 0.5.0 (2026-12-11)
 

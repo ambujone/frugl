@@ -230,7 +230,9 @@ options for chat:
 options for serve:
   --port N                     the port on 127.0.0.1 (default: 8080, or 0
                                for any free port)
-  --context T                  as for chat (default: 1024)
+  --context T                  as for chat (default: the most that fits in
+                               the memory below, up to what the model
+                               takes and 8192. 1024 if frugl cannot tell)
   --budget SIZE                the memory that the weights, the KV cache
                                and the models must fit in, as frugl plan
                                --sample plans them (default: with
@@ -1845,8 +1847,9 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
 }
 
 /// The model that `frugl serve` runs, the tokens its prefill reads at once
-/// and what to say about them. Fails if the model does not fit in
-/// `budget`, or in [`serve_budget`] without one.
+/// and what to say about them. A model directory without `--context` gets
+/// the longest context of [`fit::contexts`] that fits in `budget`, or in
+/// [`serve_budget`] without one. Fails if the model does not fit.
 fn fit_serving(
     path: &str,
     o: &Common,
@@ -1870,33 +1873,57 @@ fn fit_serving(
             .map_err(|e| format!("{}: {e}", m.program))
     };
     let bytes = |t: usize, chunk: usize| Ok(plan(&find(t)?, chunk)?.total_bytes());
-    let t = match context {
-        Some(t) => t,
-        None if dir => CHAT_CONTEXT,
-        None => plan(&find(0)?, fit::SHORTEST)?.context,
+    let (contexts, longest) = match context {
+        Some(t) => (vec![t], None),
+        None if dir => {
+            let config = Path::new(path).join("config.json");
+            let longest = frugl_train::hf_longest(&model_config("serve", &config)?)
+                .map_err(|e| format!("{}: {e}", config.display()))?;
+            let most = match (longest, limit) {
+                (Some(n), Some(_)) => n,
+                (n, _) => n.map_or(fit::UNKNOWN, |n| n.min(fit::UNKNOWN)),
+            };
+            (fit::contexts(most), Some(longest))
+        }
+        None => (vec![plan(&find(0)?, fit::SHORTEST)?.context], None),
     };
-    let fitted = fit::pick(&[t], limit, bytes)?;
-    let (_, chunk) = fitted.unwrap_or((t, fit::SHORTEST));
+    let fitted = fit::pick(&contexts, limit, bytes)?;
+    let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
     let summary = plan(&m, chunk)?.summary();
     let limit_text = limit.map(|b| format!("{}{whence}", frugl_plan::fmt_bytes(b)));
     if fitted.is_some() {
         let fits = limit_text.map_or(String::new(), |b| format!(", fits in {b}"));
-        return Ok((m, chunk, format!("memory plan: {summary}{fits}")));
+        let mut notes = format!("memory plan: {summary}{fits}");
+        if let Some(longest) = longest {
+            let why = fit::why(t, longest, limit.is_some());
+            notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
+        }
+        return Ok((m, chunk, notes));
     }
-    let halves: Vec<usize> = (1..)
-        .map(|k| t >> k)
-        .take_while(|&c| dir && c >= fit::SHORTEST)
-        .collect();
-    let smaller = match fit::pick(&halves, limit, bytes) {
-        Ok(Some((c, _))) => format!("Use --context {c}, which fits,"),
-        _ => "Use a smaller --context,".into(),
+    let limit_text = limit_text.unwrap_or_default();
+    let quantize = "--weights q8 or q4, which store the weights in about half or a quarter of \
+                    the memory of bf16";
+    let (even, instead) = if longest.is_some() {
+        let instead = match device {
+            Device::Cuda => "Use a smaller model".into(),
+            _ => format!("Use a smaller model or {quantize}"),
+        };
+        (format!(" even with a context of {t} tokens"), instead)
+    } else {
+        let halves: Vec<usize> = (1..)
+            .map(|k| t >> k)
+            .take_while(|&c| dir && c >= fit::SHORTEST)
+            .collect();
+        let smaller = match fit::pick(&halves, limit, bytes) {
+            Ok(Some((c, _))) => format!("Use --context {c}, which fits,"),
+            _ => "Use a smaller --context,".into(),
+        };
+        (String::new(), format!("{smaller} or {quantize}"))
     };
     Err(format!(
-        "the model does not fit in {}: {summary}. {smaller} or --weights q8 or q4, which store \
-         the weights in about half or a quarter of the memory of bf16. --budget SIZE sets the \
-         limit",
-        limit_text.unwrap_or_default()
+        "the model does not fit in {limit_text}{even}: {summary}. {instead}. --budget SIZE sets \
+         the limit"
     ))
 }
 
@@ -1981,6 +2008,18 @@ fn memory_bytes() -> Option<u64> {
     }
 }
 
+/// The bytes of `config`, the config.json of a model directory, for
+/// command `cmd`.
+fn model_config(cmd: &str, config: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(config).map_err(|e| {
+        format!(
+            "{}: {}. frugl {cmd} takes a Hugging Face model's directory or a .frugl program",
+            config.display(),
+            frugl_train::io_message(&e)
+        )
+    })
+}
+
 /// The model of `frugl chat` and `frugl serve`: the program of a Hugging
 /// Face model's directory and its params and tokenizer, or a program with
 /// `--load` and `--tokenizer`.
@@ -2006,13 +2045,7 @@ impl ChatModel {
         let (program, src, load, tokenizer);
         if dir.is_dir() {
             let config = dir.join("config.json");
-            let bytes = std::fs::read(&config).map_err(|e| {
-                format!(
-                    "{}: {}. frugl {cmd} takes a Hugging Face model's directory or a .frugl program",
-                    config.display(),
-                    frugl_train::io_message(&e)
-                )
-            })?;
+            let bytes = model_config(cmd, &config)?;
             let index = dir.join("model.safetensors.index.json");
             let sharded = index.exists() && !dir.join("model.safetensors").exists();
             let new = frugl_train::NewOptions {
