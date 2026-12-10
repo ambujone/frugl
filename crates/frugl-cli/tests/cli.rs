@@ -678,7 +678,10 @@ fn train_runs_the_c_step_by_default() {
     assert!(!stdout.contains("C step"), "{stdout}");
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "note: no C compiler (`cc`) found, so this runs in the slower interpreter\n"
+        format!(
+            "note: no C compiler (`cc`) found, so this runs in the slower interpreter. {}\n",
+            frugl_train::CC_HINT
+        )
     );
     if have_cc() {
         // The first run says that it compiles the step, which takes

@@ -950,7 +950,8 @@ impl<'a> Common<'a> {
             let cc = !interp && have_cc();
             if !interp && !cc {
                 eprintln!(
-                    "note: no C compiler (`cc`) found, so this runs in the slower interpreter"
+                    "note: no C compiler (`cc`) found, so this runs in the slower interpreter. {}",
+                    frugl_train::CC_HINT
                 );
             }
             self.backend = Some(if cc { Backend::C } else { Backend::Interp });
