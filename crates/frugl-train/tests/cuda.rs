@@ -16,10 +16,13 @@ use frugl_interp::Env;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
-use frugl_train::{Batch, COptions, Device, Log, Run, RunOptions, Sampling, Trainer, Weights};
+use frugl_train::{
+    Batch, COptions, Device, Feed, Kv, Log, Run, RunOptions, Sampling, Trainer, Weights,
+};
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
 const GPT_3M: &str = include_str!("../../../bench/gpt_3m.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
@@ -322,6 +325,68 @@ fn rows_sample_as_c_samples_each_row_alone() {
             let texts = t.sample_rows_from(&sampler, params.clone(), 0, &all);
             assert_eq!(texts.unwrap(), want, "{weights:?}, {rows} rows");
         }
+    }
+}
+
+/// A prefill of chunks of 16 tokens gives the logits of the whole forward
+/// model, which has no cache, however far the cache is filled: with one
+/// token, around the end of a chunk and up to a full cache, from position
+/// 0 and after tokens the cache holds. Before each prompt the cache is
+/// filled with other tokens, which attention must not read.
+#[test]
+fn prefill_reads_only_the_filled_cache() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let mut t = trainer(SHAKESPEARE, &[], Allow::default());
+    let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+    let logits = (t.fwd.outputs.iter()).find(|o| o.name == "logits");
+    let kv = Kv::new(&t.fwd, logits.unwrap().node, 16).unwrap();
+    let full = t.shape[1];
+    let tokens =
+        |by: usize| -> Vec<u32> { (0..full).map(|i| ((i * by + 3) % 20) as u32).collect() };
+    let (prompt, other) = (tokens(7), tokens(11));
+    let fills = [1, 2, 15, 16, 17, 31, 32, 33, full - 1, full];
+    for weights in [Weights::F32, Weights::Bf16] {
+        t.kv = Err("turned off".into());
+        let forward = t
+            .build_sampler(&portable(), device(), weights, || {})
+            .unwrap();
+        let want: Vec<Vec<f64>> = t
+            .with_sampler(&forward, params.clone(), 0, |m, cache| {
+                assert!(!cache);
+                (fills.iter())
+                    .map(|&n| m.logits(Feed::Window(&prompt[..n], 0)))
+                    .collect()
+            })
+            .unwrap();
+        t.kv = Ok(kv.clone());
+        let sampler = t
+            .build_sampler(&portable(), device(), weights, || {})
+            .unwrap();
+        t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
+            assert!(cache);
+            for (&n, want) in fills.iter().zip(&want) {
+                for from in [0, 1, 9, 16, 30].into_iter().filter(|&from| from < n) {
+                    m.logits(Feed::Window(&other, 0))?;
+                    if from > 0 {
+                        m.logits(Feed::Window(&prompt[..from], 0))?;
+                    }
+                    let got = m.logits(Feed::Window(&prompt[..n], from))?;
+                    // The two models round differently.
+                    let tol = if on_gpu() { 1e-3 } else { 1e-5 };
+                    let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+                    let off = off.fold(0.0, f64::max);
+                    assert!(
+                        off <= tol,
+                        "{weights:?}, {n} tokens after {from}: off by {off}"
+                    );
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }
 
