@@ -257,10 +257,19 @@ which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 These runs check the plans against real processes and against PyTorch. Each
 trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on the CPU
 of an Apple M4 with 16 GB, from random weights and without evaluation.
-PyTorch is 2.15 in eager mode with the same model and AdamW settings
-(`bench/torch_gpt.py --config gpt2-124m`). Its checkpointed run wraps each
+PyTorch is 2.15 with the same model and AdamW settings. The first two runs
+are in eager mode (`bench/torch_gpt.py --config gpt2-124m`). The checkpointed run wraps each
 layer in `torch.utils.checkpoint`, which keeps only the layer's input for
-the backward pass and runs the layer again there. Memory is that of the
+the backward pass and runs the layer again there.
+
+The tuned run (`bench/torch_budget.py`) is the lowest peak found by trying
+PyTorch's settings by hand. It compiles the layer and the head with the loss
+as separate graphs with torch.compile, at an activation memory budget of 0,
+which recomputes as much as it can in each. It also updates each param as
+soon as its gradient is complete, and reads the weights from a file straight
+into the params.
+
+Memory is that of the
 whole process as `/usr/bin/time -l` reports it, so it includes the runtime
 and, for frugl, the compiled step. Max RSS (resident set size) is the most
 memory the process held in RAM. The peak memory footprint also counts
@@ -270,6 +279,7 @@ pages that macOS compressed.
 |---|---|---|---|
 | PyTorch eager | | 6.90 GiB | 7.12 GiB |
 | PyTorch, checkpointing each layer | | 5.32 GiB | 5.26 GiB |
+| PyTorch, tuned by hand | | 3.82 GiB | 3.76 GiB |
 | frugl, no budget | 8.87 GiB | 8.91 GiB | 8.92 GiB |
 | frugl, `--budget 5.5GiB` | 5.49 GiB | 5.56 GiB | 5.55 GiB |
 | frugl, `--budget 4GiB` | 3.88 GiB | 3.95 GiB | 3.94 GiB |
@@ -279,10 +289,11 @@ Each frugl process peaks at most 0.07 GiB above its plan. With
 `--budget 5.5GiB` frugl recomputes cheap ops in every layer, for 0.05% more
 FLOPs, and peaks below PyTorch eager. With `--budget 3.1GiB`, the smallest
 budget that fits, it recomputes every op in every layer, for 16% more FLOPs.
-Its max RSS is 2.19 GiB below PyTorch's with checkpointing. Part of
-that gap does not depend on the plan: PyTorch's process holds about 0.3 GiB besides the params
-before training starts and PyTorch keeps every gradient, 0.46 GiB, until
-`opt.step()`. frugl applies each update as soon as its gradient is
+Its max RSS is about 0.7 GiB below that of PyTorch tuned by hand and 2.19 GiB
+below PyTorch with checkpointing. Part of these gaps does not depend on the
+plan: PyTorch's process holds about 0.3 GiB besides the params before training
+starts. Except in the tuned run, PyTorch also keeps every gradient, 0.46 GiB,
+until `opt.step()`. frugl applies each update as soon as its gradient is
 complete.
 
 Without a budget frugl plans 8.87 GiB and peaks at 8.91 GiB, more than
@@ -300,6 +311,13 @@ weights from a file and, at `--budget 3.1GiB`, peaks at 3.14 GiB like the
 run from random weights. The Mac ran on battery in Low Power Mode, so these
 runs do not compare time.
 
+The tuned PyTorch row comes from a later session with another file of random
+tokens and Low Power Mode off. It had the same peaks in 3 runs. In that session
+frugl at `--budget 3.1GiB` peaked at 3.14 GiB in 3 runs, since runs differ by
+about 0.01 GiB. From the same initial weights, its loss is within 0.0001 of
+PyTorch's at every step, 10.9867 at step 1 and 10.9802 at step 5. PyTorch was
+faster there, with a median of 3.25 s a step against 3.61 s for frugl.
+
 To rerun, put an llm.c token file in `TOKENS.bin`. The runs above used 2^20
 random tokens below 50257 and the memory does not depend on the tokens.
 Run one process at a time on an otherwise idle machine. When memory is
@@ -310,14 +328,15 @@ line. Run each command under `VECLIB_MAXIMUM_THREADS=4 /usr/bin/time -l`:
 
 ```
 python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4
-python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4 --checkpoint
+python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4 --checkpoint --init-out init.bin
+python bench/torch_budget.py --data TOKENS.bin --init init.bin --region parts --budget 0 --per-layer --opt-in-backward
 frugl train gpt2_rand.frugl --backend c --threads 4 --steps 5 --warmup 1 --budget 3.1GiB
 ```
 
 The other frugl rows change `--budget` or leave it out.
 
-For the same initial weights, add `--init-out init.bin` to the PyTorch
-command and train a copy of `gpt2_rand.frugl` with
+For the same initial weights, use the `init.bin` that the second command
+writes and train a copy of `gpt2_rand.frugl` with
 `model GPT2 from "init.bin";`.
 
 ## Does int8 state train as well?

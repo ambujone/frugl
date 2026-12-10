@@ -33,6 +33,7 @@ BUDGETS = [round(10.5 - 0.1 * i, 1) for i in range(75)] + [3.0]
 # table in docs/memory-planning.md#measured-against-pytorch.
 TORCH_EAGER = 6.90
 TORCH_CHECKPOINT = 5.32
+TORCH_TUNED = 3.82
 FRUGL_MEASURED = (3.1, 3.13)  # (--budget, max RSS)
 
 
@@ -206,10 +207,11 @@ def draw(theme, base, fits, refused):
 
     # PyTorch reference lines: measured process peaks, the same at any budget.
     # Labels go where the plan line is not: the eager one above its line on
-    # the right, the checkpointed one below its line on the left.
+    # the right, the other two below their lines on the left.
     for v, label, tx, dy, anchor in (
             (TORCH_EAGER, "PyTorch 2.15 eager", RIGHT - 6, -7, "end"),
-            (TORCH_CHECKPOINT, "PyTorch 2.15, checkpointing every layer", LEFT + 6, 18, "start")):
+            (TORCH_CHECKPOINT, "PyTorch 2.15, checkpointing every layer", LEFT + 6, 18, "start"),
+            (TORCH_TUNED, "PyTorch 2.15, tuned by hand", LEFT + 6, 18, "start")):
         yy = y(TOP, v)
         s.append(line(LEFT, yy, RIGHT, yy, c["torch"], 2))
         s.append(text("%s, measured: %.2f GiB" % (label, v), tx, yy + dy, c["ink"], 13, anchor))

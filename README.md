@@ -19,10 +19,11 @@ Add that line to the train block and the same step fits in 1.24 GiB. int8
 state changes results a little and takes 8.85% more FLOPs here, so frugl uses
 it only where you allow it.
 
-**GPT-2 124M trains in 3.13 GiB**, against 6.90 GiB for eager PyTorch and
-5.32 GiB with checkpointing in every layer. These are process peaks at batch
-16x256 on an Apple M4 CPU. The plan was 3.08 GiB. frugl does 16% more FLOPs
-to get there, and without a budget it peaks at 8.91 GiB, more than PyTorch
+**GPT-2 124M trains in 3.13 GiB**, against 6.90 GiB for eager PyTorch,
+5.32 GiB with checkpointing in every layer and 3.82 GiB for the best PyTorch
+setup found by tuning it by hand. These are process peaks at batch 16x256 on
+an Apple M4 CPU. The plan was 3.08 GiB. frugl does 16% more FLOPs to get
+there, and without a budget it peaks at 8.91 GiB, more than eager PyTorch
 ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
 
 **All the weights of Llama 3.2 1B train on a fanless 16 GB MacBook Air**, in
@@ -50,7 +51,7 @@ The edit is the feed-forward part of [(IA)³](https://arxiv.org/abs/2205.05638),
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
-  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, frugl 3.13 GiB.">
+  <img src="docs/img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl 3.13 GiB.">
 </picture>
 
 *GPT-2 124M at batch 16x256: planned memory and extra FLOPs from `frugl plan` at each budget, beside process peaks measured on an Apple M4 CPU. In four runs, with and without a budget, frugl peaked at most 0.07 GiB above its plan.*
@@ -176,9 +177,13 @@ budget and what may be stored in lower precision are part of the program, so
 the compiler can refuse a step and name the line that would make it fit.
 
 **Doesn't PyTorch have a memory budget?** Yes, torch.compile has one for
-activations, a fraction from full checkpointing (0) to its default (1).
-frugl's is in bytes and also counts the params and the optimizer state. <!-- GAP torch-budget -->
-[Prior art](#prior-art) has more.
+activations, a fraction from full checkpointing (0) to its default (1). The
+3.82 GiB setup above uses it: each layer is compiled on its own at 0, and each
+param is updated as soon as its gradient is ready. It is also faster than
+frugl at the 3.1 GiB budget, 3.25 s a step against 3.61 s. It was found by
+trying settings and measuring each run. With frugl you state the budget in
+bytes, for the params and the optimizer state too, and get a plan or a refusal
+before the run. [Prior art](#prior-art) has more.
 
 ## The language
 
@@ -257,7 +262,7 @@ a 3.2M-param GPT, 17.5% more FLOPs made a step 35% slower (56 to 76 ms).
 `frugl plan --sample` plans generating text instead: the params, the KV cache and the memory of the models that sample.
 
 The peaks at the top of this page are from training the `3.1GiB` row, against
-PyTorch 2.15 in eager mode ([method and commands](docs/memory-planning.md#measured-against-pytorch)).
+PyTorch 2.15 ([method and commands](docs/memory-planning.md#measured-against-pytorch)).
 Without a budget frugl needs more than PyTorch because it keeps values that
 PyTorch's fused kernels do not.
 

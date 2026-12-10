@@ -49,6 +49,8 @@
 <text x="800.0" y="181.5" fill="#191919" font-size="13" text-anchor="end">PyTorch 2.15 eager, measured: 6.90 GiB</text>
 <line x1="64.0" y1="225.5" x2="806.0" y2="225.5" stroke="#8a8a8a" stroke-width="2"/>
 <text x="70.0" y="243.5" fill="#191919" font-size="13" text-anchor="start">PyTorch 2.15, checkpointing every layer, measured: 5.32 GiB</text>
+<line x1="64.0" y1="260.6" x2="806.0" y2="260.6" stroke="#8a8a8a" stroke-width="2"/>
+<text x="70.0" y="278.6" fill="#191919" font-size="13" text-anchor="start">PyTorch 2.15, tuned by hand, measured: 3.82 GiB</text>
 <path d="M64.0,142.5 H206.4 V149.1 H231.0 V155.6 H255.5 V162.2 H280.1 V168.8 H304.6 V175.4 H329.2 V182.0 H353.8 V188.6 H378.3 V195.1 H402.9 V201.7 H427.4 V208.3 H452.0 V214.9 H476.5 V221.5 H501.1 V226.7 H520.5 V231.3 H537.9 V236.0 H555.3 V240.7 H572.7 V245.3 H590.1 V250.0 H607.5 V254.7 H624.9 V259.3 H642.3 V264.0 H659.7 V268.6 H677.1 V273.3 H694.4 V278.0 H711.8" fill="none" stroke="#257de0" stroke-width="2.5" stroke-linejoin="round"/>
 <path d="M64.0,468.0 H206.4 V468.0 H231.0 V468.0 H255.5 V468.0 H280.1 V467.9 H304.6 V467.9 H329.2 V467.9 H353.8 V467.9 H378.3 V467.9 H402.9 V467.9 H427.4 V467.9 H452.0 V467.8 H476.5 V467.8 H501.1 V463.1 H520.5 V458.4 H537.9 V453.8 H555.3 V449.1 H572.7 V444.4 H590.1 V439.7 H607.5 V435.0 H624.9 V430.4 H642.3 V425.7 H659.7 V421.0 H677.1 V416.3 H694.4 V411.6 H711.8" fill="none" stroke="#257de0" stroke-width="2.5" stroke-linejoin="round"/>
 <text x="70.0" y="162.5" fill="#191919" font-size="13" text-anchor="start">no budget: 8.87 GiB</text>
