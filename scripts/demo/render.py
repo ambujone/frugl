@@ -7,7 +7,9 @@ The SVG holds the whole transcript once. Three CSS animations replay it:
 one scrolls the text, one moves a cover that hides the rows not printed
 yet and one moves the cursor with a cover for the rest of its row. A wait
 inside a command's output longer than MAX_IDLE is shown as SKIP seconds
-and the title bar says how long the real wait was. Rows that match
+and the title bar says how long the real wait was. Output after a
+"speed N" marker plays N times faster, up to "speed 1", and the title bar
+says so. Rows that match
 HIGHLIGHTS get a tinted background. Only append-only output is supported:
 text, newlines and color codes, which are dropped.
 """
@@ -20,9 +22,10 @@ from html import escape
 FONT_SIZE, CW, LH = 13, 7.8, 19
 PAD_X, PAD_TOP, PAD_BOTTOM, BAR = 16, 12, 14, 30
 MAX_IDLE, SKIP, HOLD = 3.0, 1.5, 4.0
-PROMPT = "$ "
+PROMPTS = ("$ ", "> ")
 BG, BORDER, BAR_BG, FG = "#0d1117", "#30363d", "#161b22", "#c9d1d9"
-PROMPT_FG, CMD_FG, CURSOR = "#3fb950", "#f0f6fc", "#c9d1d9"
+PROMPT_FG, CMD_FG, NOTE_FG, CURSOR = "#3fb950", "#f0f6fc", "#79c0ff", "#c9d1d9"
+ADDED_FG, REMOVED_FG = "#56d364", "#ff7b72"
 # Rows to mark with a tinted background, so the key lines stand out.
 HIGHLIGHTS = [
     (re.compile(r"^error: "), "#f85149"),
@@ -35,7 +38,7 @@ def load(path):
     with open(path) as f:
         header = json.loads(f.readline())
         events = [json.loads(line) for line in f if line.strip()]
-    return header, [(t, text) for t, kind, text in events if kind == "o"]
+    return header, events
 
 
 class Screen:
@@ -66,28 +69,35 @@ class Screen:
 
 def timeline(events, cols):
     """Replays the events. Returns the screen, the cursor after each event
-    on the shortened clock, the waits that were shortened and the length."""
+    on the shortened clock, the labels of the sped up parts and the length."""
     screen = Screen(cols)
-    steps, skips = [], []
+    steps, waits = [], []
     shown, last = 0.0, 0.0
-    typing = True
-    for t, text in events:
-        gap = t - last
-        if not typing and text != PROMPT and gap > MAX_IDLE:
-            skips.append((shown, shown + SKIP, gap))
+    typing, speed, since = True, 1, None
+    for t, event, text in events:
+        gap = (t - last) / speed
+        if speed == 1 and not typing and text not in PROMPTS and gap > MAX_IDLE:
+            waits.append((shown, shown + SKIP, f"sped up: real wait {gap:.0f} s"))
             gap = SKIP
         shown += gap
         last = t
-        if text == PROMPT:
+        if event == "m":
+            if speed > 1:
+                waits.append((since[0], shown, f"{speed}x speed: {t - since[1]:.0f} s in real time"))
+            speed, since = int(text.removeprefix("speed ")), (shown, t)
+            continue
+        if text in PROMPTS:
             typing = True
             screen.write(text, "prompt")
         elif text == "\r\n" and typing:
             typing = False
             screen.write(text, "cmd")
+        elif typing:
+            screen.write(text, "note" if text.startswith("# ") else "cmd")
         else:
-            screen.write(text, "cmd" if typing else "out")
+            screen.write(text, "out")
         steps.append((shown, screen.cursor()))
-    return screen, steps, skips, shown + HOLD
+    return screen, steps, waits, shown + HOLD
 
 
 def keyframes(name, frames, total):
@@ -118,7 +128,7 @@ def row_svg(cells, y):
     parts, run, kind = [], "", None
     for ch, k in cells + [("", None)]:
         if k != kind and run:
-            fill = {"prompt": PROMPT_FG, "cmd": CMD_FG}.get(kind)
+            fill = {"prompt": PROMPT_FG, "cmd": CMD_FG, "note": NOTE_FG, "+": ADDED_FG, "-": REMOVED_FG}.get(kind)
             attr = f' fill="{fill}"' if fill else ""
             parts.append(f"<tspan{attr}>{escape(run, quote=False)}</tspan>")
             run = ""
@@ -131,7 +141,7 @@ def row_svg(cells, y):
 
 def render(header, events):
     cols, rows = header["width"], header["height"]
-    screen, steps, skips, total = timeline(events, cols)
+    screen, steps, waits, total = timeline(events, cols)
     width = round(PAD_X * 2 + cols * CW)
     view = rows * LH
     height = BAR + PAD_TOP + view + PAD_BOTTOM
@@ -158,11 +168,11 @@ def render(header, events):
         ".b{animation:b 1s steps(1,end) infinite}",
     ]
     labels = []
-    for i, (start, end, real) in enumerate(skips):
+    for i, (start, end, label) in enumerate(waits):
         css.append(appear(f"w{i}", start, total, end))
         labels.append(
             f'<text class="t w{i}" x="{width - 14}" y="{BAR // 2 + 4}" text-anchor="end">'
-            f"sped up: real wait {real:.0f} s</text>"
+            f"{label}</text>"
         )
 
     # A row is done when the cursor leaves it. Highlights appear then.
@@ -181,6 +191,8 @@ def render(header, events):
                     f'<rect class="{name}" x="{PAD_X - 6}" y="{i * LH}" width="{len(line) * CW + 12:.1f}"'
                     f' height="{LH}" rx="3" fill="{color}" fill-opacity="0.16"/>'
                 )
+        if line[:1] in ("+", "-") and cells[0][1] == "out":
+            cells = [(ch, line[0]) for ch, _ in cells]
         if cells:
             body.append(row_svg(cells, i * LH + base))
     full = len(screen.rows) * LH + LH
