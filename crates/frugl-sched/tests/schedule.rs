@@ -404,5 +404,11 @@ fn softmax_computes_its_operand_in_place() {
         };
         let selects: Vec<usize> = l.passes.iter().map(selects).collect();
         assert_eq!(selects, [1, 1, 0], "{target:?}");
+        // Each of its passes may stop at `pos`.
+        let pos = p.inputs[3];
+        for pass in &l.passes {
+            assert_eq!(pass.limit.map(|l| (l.buf, l.offset)), Some((pos, 0)));
+        }
+        assert!(k.reads().contains(&pos), "{target:?}");
     }
 }
