@@ -20,11 +20,12 @@ What it does today:
   against 107 ms for torch.compile (86 ms with fused AdamW) and 77 ms for
   llm.c, in fp32 at batch 4x64. ([details](docs/guide.md#cuda))
 - **Plans a full fine-tune of any Llama, Mistral or Qwen2 model on Hugging
-  Face in your browser**, by its id, with no weights to download.
+  Face in your browser**, or running it to generate text, by its id, with no
+  weights to download.
 
 **[Try it in your browser](https://ambujone.github.io/frugl/)**: see whether
-a full fine-tune fits your memory, or train a tiny GPT, with nothing to
-install. To run it on your machine, see [Try it in 5 minutes](#try-it-in-5-minutes).
+a full fine-tune or running a model fits your memory, or train a tiny GPT,
+with nothing to install. To run it on your machine, see [Try it in 5 minutes](#try-it-in-5-minutes).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/memory-budget-dark.svg">
