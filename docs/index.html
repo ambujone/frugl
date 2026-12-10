@@ -764,7 +764,8 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
   <li><span class="value">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
     GPT-2 124M on an M4 CPU, frugl vs the best PyTorch setup
     found by tuning it by hand. Eager PyTorch takes 6.90 GiB.
-    Same losses. frugl does 16% more computing (FLOPs) to get there.</span></li>
+    Same losses. To save that memory, frugl does 16% more computing (FLOPs)
+    than it would without a budget.</span></li>
   <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
     fanless 16 GB MacBook Air. The plan is 8.25 GiB, with some values stored in 16 or
     8 bits. A step of 128 tokens takes 2.9 s, and the longest run so far is
