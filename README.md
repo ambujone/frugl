@@ -248,7 +248,8 @@ checkpoints and the data formats.
 
 - Pre-alpha, with one author.
 - Static shapes, GPT-style models (the examples are GPT-2, a small Llama,
-  SmolLM2-135M and 360M, Qwen2.5-0.5B, Llama 3.2 1B and TinyLlama 1.1B)
+  SmolLM2-135M and 360M, Qwen2.5-0.5B, Llama 3.2 1B, TinyLlama 1.1B,
+  Qwen3-0.6B and Gemma 3 270M)
   and next-token data only, from text or from conversations. Chat knows
   three templates: ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off
   and Llama 3. Only Qwen3's writes tool calls.
@@ -275,8 +276,9 @@ checkpoints and the data formats.
   its own GEMM, which is about 10x slower than Accelerate at GPT-2 size.
 - The Metal backend (`--backend metal`, macOS only) runs every example.
   With `--gemm mps` it is about 2x faster than the C backend at GPT-2
-  size, but on the tiny model it is slower. It has not been compared with
-  a GPU framework.
+  size, but on the tiny model it is slower. Its training step has not been
+  compared with a GPU framework. Generating text is slower than with
+  mlx-lm ([Speed](#speed)).
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
   new and has only been measured on one Tesla T4. There a GPT-2 124M step
   at batch 4x64 took 81 ms, against 107 ms for torch.compile (86 ms with
@@ -284,6 +286,10 @@ checkpoints and the data formats.
   CUDA trainer. The C backend took 1,839 ms on that machine's 4 CPUs. On a
   3.2M-param GPT eager PyTorch was a little faster: 9.7 ms against 10.9 ms
   (see [the guide](docs/guide.md#cuda)).
+- LoRA on CUDA is behind Unsloth. On Qwen3-0.6B at batch 4x128 and rank 16,
+  on a T4, frugl took 511 to 562 ms a step and 3.75 GiB of GPU memory. In
+  another run Unsloth with fp16 weights took 154 ms and 2.32 GiB.
+- The CUDA backend does not run q8 or q4 weights yet.
 
 ## TinyStories
 
@@ -372,8 +378,8 @@ before it loads them, and a request that continues the conversation
 before it reads only the new tokens. The
 [guide](docs/guide.md#serving) shows how.
 
-For another Llama, Mistral, Qwen2 or Qwen3 model, `frugl new` writes this program
-from the model's `config.json`. `frugl plan --budget` then says whether a
+For another Llama, Mistral, Qwen2, Qwen3 or Gemma 3 model, `frugl new`
+writes a program from the model's `config.json`. `frugl plan --budget` then says whether a
 full fine-tune fits, with no weights to download. The
 [guide](docs/guide.md#other-llama-family-models) shows SmolLM2-1.7B.
 
@@ -407,6 +413,12 @@ logits are within 1.6e-4 of transformers' and its greedy tokens are the
 same. A full fine-tune fits in a 4.5 GiB plan on the same MacBook Air
 ([guide](docs/guide.md#qwen3-06b-from-hugging-face)).
 
+Gemma 3 270M loads the same way. Its logits are within 1.1e-4 of
+transformers' and greedy decoding writes the same text for 4 prompts. A
+full fine-tune at batch 4x128 fits in a 4.5 GiB plan. A context longer than
+its sliding window of 512 tokens is refused
+([guide](docs/guide.md#gemma-3-270m-from-hugging-face)).
+
 ## Speed
 
 Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
@@ -426,6 +438,21 @@ with `--gemm mps`, against 268 ms for the C backend. The 3.2M-param GPT
 takes 23 and 18 ms/step on the GPU, against 31 on the CPU. On the tiny
 model the GPU is slower: 0.95 ms/step with the tiled kernel and 2.2 with
 MPS, against 0.47 for the C backend.
+
+Generating text, in tokens per second:
+
+| | frugl | other |
+|---|---|---|
+| SmolLM2-135M, bf16, M4 GPU | 246 | mlx-lm 302 |
+| SmolLM2-135M, q8, M4 GPU | 371 | mlx-lm 438 |
+| SmolLM2-135M, q4, M4 GPU | 399 | mlx-lm 581 |
+| Qwen3-0.6B, 16-bit, Tesla T4 | 124 to 126 | Ollama 120 |
+| Qwen3-1.7B, 16-bit, Tesla T4 | 52 to 59 | Ollama 66 |
+
+Each tool was timed in its own run, so small gaps may be noise. Ollama's
+default 4-bit Qwen3-0.6B generated 226 on a T4. Ollama also starts sooner:
+its first token after a 26-token prompt came in 0.03 s, against about 0.2 s
+for frugl.
 
 ## How it is checked
 
