@@ -71,7 +71,10 @@ const MODELS = {
   },
 };
 
-const planner = new Worker("worker.js");
+let planner = null;
+// Why the compiler did not load, after a second try.
+let loadError = null;
+let retried = false;
 let model = "gpt2";
 let gpt2Src = null;
 let plansReady = false;
@@ -101,13 +104,19 @@ function currentBudget() {
 
 // Sends the plan for the current budget, or marks it to be sent when the
 // planner answers the one in flight, so that only the latest budget waits.
-function request() {
-  if (!plansReady) return;
-  if (inflight) {
-    queued = true;
+// A quiet request leaves the answer shown as it is until the new one comes.
+function request(quiet = false) {
+  if (!plansReady) {
+    showSaved();
     return;
   }
-  inflight = true;
+  if (inflight) {
+    queued = true;
+    // Add it answers at once while the first plan is still being made.
+    if (inflight === "quiet" && currentBudget() === SAVED_PLANS[0].budget) showSaved();
+    return;
+  }
+  inflight = quiet ? "quiet" : true;
   queued = false;
   const m = { type: "plan", id: ++lastId, budget: budgetText(currentBudget()), add: addBits() };
   if (needSrc) {
@@ -115,7 +124,9 @@ function request() {
     needSrc = false;
   }
   clearTimeout(busyTimer);
-  if ($("plan-result").hidden) {
+  if (quiet) {
+    // The saved answer shown is for the same budget.
+  } else if ($("plan-result").hidden) {
     // Nothing is shown yet: say what is being planned and for how long.
     const tick = planningVerdict($("verdict"), `Planning ${MODELS[model].name}...`, performance.now());
     const loop = () => {
@@ -134,6 +145,36 @@ function request() {
     }, 120);
   }
   planner.postMessage(m);
+}
+
+// Until the compiler has loaded, the page shows its saved answer for GPT-2
+// at the first budget, with the allow items chosen.
+function showSaved() {
+  if (model !== "gpt2" || typeof SAVED_PLANS === "undefined") {
+    $("plan-result").hidden = $("fix").hidden = true;
+    $("timing").textContent = "";
+    if (loadError) $("verdict").textContent = "The compiler did not load: " + loadError;
+    return;
+  }
+  const p = SAVED_PLANS[addBits()];
+  if (!range) setRange(p);
+  $("budget").disabled = !plansReady;
+  show(p);
+  $("timing").textContent = loadError
+    ? `This is a saved answer. The compiler did not load, so the page cannot plan other budgets: ${loadError}. Reload to try again.`
+    : plansReady
+      ? "A saved answer from the compiler, which is planning it again in this page."
+      : "A saved answer from the compiler, which is loading (1 MB).";
+}
+
+// Plans in the page once the compiler and the GPT-2 program have loaded.
+function startPlanning() {
+  if (model === "gpt2" && shown) {
+    $("budget").disabled = false;
+    request(true);
+  } else {
+    selectModel(model);
+  }
 }
 
 function selectModel(name) {
@@ -390,11 +431,11 @@ function drawFix(p) {
   }
 }
 
-planner.onmessage = (e) => {
+function plannerMessage(e) {
   const m = e.data;
   if (m.type === "ready") {
     plansReady = true;
-    if (gpt2Src !== null) selectModel(model);
+    if (gpt2Src !== null) startPlanning();
     fitPlan();
   } else if (m.type === "plan") {
     inflight = false;
@@ -414,31 +455,52 @@ planner.onmessage = (e) => {
     // After a trap the worker starts over, so send the program again.
     needSrc = true;
     if (!plansReady) {
-      // frugl.wasm did not load, so neither planner can run.
-      for (const id of ["verdict", "fit-verdict"]) {
-        $(id).className = "verdict";
-        $(id).textContent = "The compiler did not load: " + m.message;
-      }
+      notLoaded(m.message);
       return;
     }
     if (m.kind === "fit" || m.kind === "run") return;
     $("verdict").className = "verdict";
     $("verdict").textContent = "The compiler failed: " + m.message;
   }
-};
+}
 
-planner.onerror = (e) => {
+function plannerError(e) {
+  if (!plansReady) {
+    notLoaded(e.message || "worker.js did not load");
+    return;
+  }
   for (const id of ["verdict", "fit-verdict"]) {
     $(id).className = "verdict";
-    $(id).textContent = "The planner failed: " + (e.message || "worker.js did not load");
+    $(id).textContent = "The planner failed: " + (e.message || "the worker stopped");
   }
-};
+}
+
+function startPlanner() {
+  planner = new Worker("worker.js");
+  planner.onmessage = plannerMessage;
+  planner.onerror = plannerError;
+}
+
+// The worker or frugl.wasm did not load. Tries once more, then neither
+// planner can run and the saved answer stays.
+function notLoaded(message) {
+  planner.terminate();
+  if (!retried) {
+    retried = true;
+    startPlanner();
+    return;
+  }
+  loadError = message;
+  showSaved();
+  $("fit-verdict").className = "verdict";
+  $("fit-verdict").textContent = "The compiler did not load: " + message;
+}
 
 $("budget").addEventListener("input", () => {
   updateBudgetLabel();
   request();
 });
-for (const id of ["allow-bf16", "allow-int8"]) $(id).addEventListener("change", request);
+for (const id of ["allow-bf16", "allow-int8"]) $(id).addEventListener("change", () => request());
 for (const r of document.querySelectorAll('input[name="model"]')) {
   r.addEventListener("change", () => selectModel(r.value));
 }
@@ -1328,12 +1390,14 @@ fetchText("gpt2/gpt2.frugl")
   .then((src) => {
     gpt2Src = src;
     $("gpt2-src").textContent = src;
-    if (plansReady) selectModel(model);
+    if (plansReady) startPlanning();
   })
   .catch((e) => {
-    $("verdict").textContent = "Cannot load the GPT-2 program: " + e.message;
+    $("timing").textContent = "This is a saved answer. The GPT-2 program did not load: " + e.message;
   });
 
 $("model-note").textContent = MODELS[model].note;
 draw();
+showSaved();
+startPlanner();
 loadConfig();

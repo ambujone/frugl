@@ -253,8 +253,11 @@ what would make it fit.</p>
   <input id="budget" type="range" min="0" max="1" step="1" value="0" disabled>
   <output id="budget-value" for="budget">1.50 GiB</output>
 </div>
-<p id="verdict" class="verdict" role="status" aria-live="polite">Loading the compiler (1 MB)...</p>
+<p id="verdict" class="verdict" role="status" aria-live="polite"></p>
 <p id="timing" class="timing"></p>
+<noscript><p>The compiler runs in this page with JavaScript and WebAssembly. At 1.50 GiB it
+answers: does not fit, the smallest plan is 1.59 GiB. With
+<code>allow store int8 for optimizer</code> it fits in 1.24 GiB.</p></noscript>
 <div id="fix" class="fix" hidden></div>
 <div class="row allow">
   <label><input type="checkbox" id="allow-bf16"> <code>allow store bf16 for activations</code></label>
@@ -544,6 +547,7 @@ README shows how to download it, check it and train the tiny GPT in about 5 minu
 </footer>
 </main>
 <div id="tip" class="tip" hidden></div>
+<script src="gpt2/plans.js"></script>
 <script src="frugl.js"></script>
 </body>
 </html>
