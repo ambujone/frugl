@@ -18,7 +18,7 @@ use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, emit, launches};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
-    LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
+    Limit, LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1185,5 +1185,106 @@ fn gemm_sweep_matches_an_f64_gemm() {
         "{n}: {} GEMMs, two runs identical: max error {worst:.1e} relative to the largest element of C",
         cases.len()
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A cuBLAS GEMM stops at a limit that is an input: B is NaN past a limit
+/// along k, and the columns of C past one along n keep their bits. A GEMM
+/// with a bf16 B ignores its limits.
+#[test]
+fn gemms_stop_at_limits_from_inputs() {
+    if !have_cc() {
+        eprintln!("gemm limits: skipped, no `cc` found");
+        return;
+    }
+    let (m, n, k) = (20, 48, 40);
+    let mut p = KernelProgram::default();
+    let mut inputs: Vec<Vec<f64>> = Vec::new();
+    let mut wants = Vec::new();
+    let mut rng = Rng(0x11F7);
+    for along_k in [true, false] {
+        let full = if along_k { k } else { n };
+        for (pos, bf16) in [-1, 0, 1, 17, full as i32 - 2, full as i32 - 1, 1000]
+            .map(|pos| (pos, false))
+            .into_iter()
+            .chain([(-1, true), (17, true)])
+        {
+            let s = Sweep {
+                batch: 2,
+                m,
+                n,
+                k,
+                ta: false,
+                tb: !along_k,
+                alpha: 1.0,
+                beta: 0.0,
+                shared: None,
+                bf16,
+                aligned: false,
+            };
+            let mats = add_gemm(&mut p, wants.len(), &s);
+            p.buffers.push(Buffer {
+                name: format!("pos{}", wants.len()),
+                dtype: DType::I32,
+                elems: 2,
+                kind: BufKind::Input,
+                init: None,
+                origin: Default::default(),
+            });
+            let buf = BufferId(p.buffers.len() as u32 - 1);
+            p.inputs.push(buf);
+            let limit = Some(Limit { buf, offset: 1 });
+            let KernelBody::Gemm(g) = &mut p.kernels.last_mut().unwrap().body else {
+                unreachable!()
+            };
+            if along_k {
+                g.k_limit = limit;
+            } else {
+                g.n_limit = limit;
+            }
+            let stop = if bf16 {
+                full
+            } else {
+                (pos + 1).clamp(0, full as i32) as usize
+            };
+            let [a, mut b, c] = [0, 1, 2].map(|j| {
+                let buf = p.buffer(p.inputs[p.inputs.len() - 4 + j]);
+                let v = (0..buf.elems).map(|_| rng.uniform()).collect();
+                frugl_interp::round_values(buf.dtype, v)
+            });
+            let small = if along_k {
+                Sweep { k: stop, ..s }
+            } else {
+                Sweep { n: stop, ..s }
+            };
+            wants.push(sweep_reference(&small, &mats, &a, &b, &c));
+            // Rows of the stored B are k, or n if it is transposed.
+            for batch in 0..s.batch {
+                for row in stop..full {
+                    let at = mats[1].offset + batch * mats[1].batch_stride + row * mats[1].ld;
+                    b[at..at + if along_k { n } else { k }].fill(f64::NAN);
+                }
+            }
+            inputs.extend([a, b, c, vec![0.0, pos as f64]]);
+        }
+    }
+    let name = "gemm_limits";
+    let dir = scratch(name);
+    let mut feed = Vec::new();
+    for (v, &b) in inputs.iter().zip(&p.inputs) {
+        push_values(&mut feed, p.buffer(b).dtype, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let files = emit(&p, &Layout::no_reuse(&p), &options(name))
+        .unwrap()
+        .files;
+    let got = parse_dump(&p, &build_and_dump(&dir, name, &files, 1, 0, &[]), 1);
+    for (i, want) in wants.iter().enumerate() {
+        let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
+        for (j, (&g, &w)) in got[i].iter().zip(want).enumerate() {
+            let ok = (g - w).abs() / scale <= GEMM_TOL;
+            assert!(ok, "{name} case {i}, element {j}: {g} vs {w}");
+        }
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

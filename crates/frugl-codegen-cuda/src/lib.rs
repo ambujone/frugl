@@ -23,7 +23,8 @@
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
-//! that reads B once at the speed of memory (see `gemv.rs`). A program
+//! that reads B once at the speed of memory (see `gemv.rs`). Both stop at
+//! the filled part of a KV cache. A program
 //! with q8 or q4 params fails to emit: the backend does not run quantized
 //! weights yet.
 //!
@@ -42,7 +43,7 @@ mod merge;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::DType;
-use frugl_sched::{Access, Gemm, Inst, KernelBody, KernelProgram, Layout, LoopNest};
+use frugl_sched::{Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -163,7 +164,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
             KernelBody::Gemm(g) => {
                 gemms += 1;
                 if !gemv::fits(g) {
-                    writeln!(body, "    {}", gemm(&addr, g)?).unwrap();
+                    writeln!(body, "    {}", gemm(p, &addr, g)?).unwrap();
                     continue;
                 }
                 gemv::kernel(&addr, g, guard)?
@@ -296,7 +297,12 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
 }
 
 /// The call that runs `g`, with its operands as byte offsets in the arena.
-fn gemm(addr: &[u64], g: &Gemm) -> Result<String, CgError> {
+/// It stops at a limit of `g` that is an input, such as the position that
+/// a KV cache is filled up to, which the host reads from the caller's
+/// memory. Reading any other limit would wait for the GPU, so it is
+/// ignored, as are those of a B not in f32, which holds weights and no
+/// cache.
+fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
     let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
     if dims.iter().any(|&d| d > i32::MAX as usize) {
         return Err(CgError(format!(
@@ -313,6 +319,14 @@ fn gemm(addr: &[u64], g: &Gemm) -> Result<String, CgError> {
         )
     };
     let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
+    let dim = |n: usize, l: &Option<Limit>| {
+        let input = |l: &Limit| p.inputs.iter().position(|&b| b == l.buf);
+        let l = l.filter(|_| g.b.dtype == DType::F32);
+        match l.and_then(|l| Some((input(&l)?, l.offset))) {
+            Some((i, at)) => format!("frugl_limit(((const int32_t *)inputs[{i}])[{at}], {n})"),
+            None => n.to_string(),
+        }
+    };
     // A bf16 B has a GEMM of its own.
     let callee = match g.b.dtype {
         DType::BF16 => "frugl_cuda_gemm_bf16",
@@ -324,8 +338,8 @@ fn gemm(addr: &[u64], g: &Gemm) -> Result<String, CgError> {
         g.tb as u8,
         g.batch,
         g.m,
-        g.n,
-        g.k,
+        dim(g.n, &g.n_limit),
+        dim(g.k, &g.k_limit),
         float(g.alpha),
         operand(&g.a),
         operand(&g.b),
