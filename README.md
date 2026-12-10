@@ -284,8 +284,8 @@ PyTorch's fused kernels do not.
 - The Metal backend (`--backend metal`, macOS only) runs every example.
   With `--gemm mps` it is about 2x faster than the C backend at GPT-2
   size, but on the tiny model it is slower. Its training step has not been
-  compared with a GPU framework. Generating text is slower than with
-  mlx-lm ([Speed](#speed)).
+  compared with a GPU framework. Generating text is a little slower
+  than with mlx-lm in q4 and bf16, and level in q8 ([Speed](#speed)).
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
   new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
   there ([Speed](#speed)).
@@ -409,14 +409,16 @@ Generating text, in tokens per second:
 
 | | frugl | other |
 |---|---|---|
-| SmolLM2-135M, bf16, M4 GPU | 246 | mlx-lm 302 |
-| SmolLM2-135M, q8, M4 GPU | 371 | mlx-lm 438 |
-| SmolLM2-135M, q4, M4 GPU | 399 | mlx-lm 581 |
+| SmolLM2-135M, bf16, M4 GPU | 280 | mlx-lm 289 |
+| SmolLM2-135M, q8, M4 GPU | 429 | mlx-lm 418 |
+| SmolLM2-135M, q4, M4 GPU | 539 | mlx-lm 565 |
 | Qwen3-0.6B, 16-bit, Tesla T4 | 124 to 126 | Ollama 120 |
 | Qwen3-1.7B, 16-bit, Tesla T4 | 52 to 59 | Ollama 66 |
 
-Each tool was timed in its own run, so small gaps may be noise. Ollama's
-default 4-bit Qwen3-0.6B generated 226 on a T4. Ollama also starts sooner:
+On the M4, frugl and mlx-lm took turns in the same rounds. frugl reaches
+about 95% of mlx-lm's speed in q4 and 97% in bf16, and is level in q8. On
+the T4 each tool was timed in its own run, so small gaps may be noise.
+Ollama's default 4-bit Qwen3-0.6B generated 226 on a T4. Ollama also starts sooner:
 its first token after a 26-token prompt came in 0.03 s, against about 0.2 s
 for frugl.
 
