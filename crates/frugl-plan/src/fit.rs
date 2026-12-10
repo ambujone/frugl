@@ -6,7 +6,7 @@ use crate::lower::lower;
 use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, is_view, rewrite};
 use crate::report::{Report, fmt_bytes};
-use crate::{InPlace, Plan, plan, update_in_place, verify};
+use crate::{InPlace, Plan, plan_for, update_in_place, verify};
 use frugl_ir::{DType, Graph, Op, Phase};
 use frugl_sched::{KernelProgram, Target, own_buffers, schedule_for};
 use std::borrow::Cow;
@@ -953,7 +953,7 @@ fn make(
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let mut program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
     let in_place = update_in_place(&mut program);
-    let plan = plan(&program);
+    let plan = plan_for(&program, target);
     verify(&program, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
     Ok((program, in_place, plan))
 }

@@ -3,8 +3,12 @@
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
-use frugl_plan::{InPlace, Report, liveness, plan, update_in_place, verify};
-use frugl_sched::{ALIGN, Arena, BufKind, BufferId, KernelBody, KernelProgram, Layout, schedule};
+use frugl_plan::{
+    GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, update_in_place, verify,
+};
+use frugl_sched::{
+    ALIGN, Arena, BufKind, BufferId, KernelBody, KernelProgram, Layout, Target, schedule,
+};
 
 const GRAPHS: &[(&str, &str)] = &[
     ("mlp", include_str!("../../../examples/mlp.fgir")),
@@ -115,6 +119,45 @@ fn every_planned_layout_verifies() {
             plan.layout.transient_bytes,
             no_reuse.transient_bytes
         );
+    }
+}
+
+/// On a GPU, a small transient buffer does not take bytes that another
+/// buffer used in the last `GPU_GAP` kernels, apart from the buffers whose
+/// memory it takes over in place. The layout still verifies.
+#[test]
+fn gpu_plans_leave_small_buffers_alone_for_a_while() {
+    for (name, p) in programs() {
+        let plan = plan_for(&p, Target::Gpu);
+        verify(&p, &plan.layout).unwrap_or_else(|e| panic!("{name} planned for a GPU: {e}"));
+        let lv = &plan.liveness;
+        let root = |mut b: usize| {
+            while let Some(a) = lv.takes[b] {
+                b = a.index();
+            }
+            b
+        };
+        let bufs: Vec<(usize, u64, u64)> = (0..p.buffers.len())
+            .filter(|&b| lv.live[b].is_some())
+            .map(|b| {
+                let (_, off) = plan.layout.place[b];
+                (b, off, off + p.buffers[b].bytes())
+            })
+            .collect();
+        for &(a, alo, ahi) in &bufs {
+            for &(b, blo, bhi) in &bufs {
+                let (ia, ib) = (lv.live[a].unwrap(), lv.live[b].unwrap());
+                if root(a) == root(b) || !(alo < bhi && blo < ahi) || ia.first >= ib.first {
+                    continue;
+                }
+                let small = p.buffers[a].bytes().div_ceil(ALIGN) * ALIGN <= GPU_SMALL;
+                let gap = if small { GPU_GAP } else { 0 };
+                assert!(
+                    ib.first > ia.last + gap,
+                    "{name}: buffer {b} reuses the bytes of buffer {a} too soon"
+                );
+            }
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! Offset assignment for transient buffers.
 
 use crate::live::{Interval, Liveness, aligned, liveness};
-use frugl_sched::{Arena, BufferId, KernelProgram, Layout};
+use frugl_sched::{Arena, BufferId, KernelProgram, Layout, Target};
 
 /// A layout and the liveness it was planned from.
 #[derive(Clone, PartialEq, Debug)]
@@ -21,6 +21,26 @@ pub struct Plan {
 /// offset stays aligned. Transient buffers that nothing accesses are placed
 /// at offset 0.
 pub fn plan(p: &KernelProgram) -> Plan {
+    plan_for(p, Target::Cpu)
+}
+
+/// Most bytes of a transient buffer that keeps its memory [`GPU_GAP`]
+/// kernels past its last use on a GPU.
+pub const GPU_SMALL: u64 = 64 << 10;
+
+/// Kernels past its last use for which a small transient buffer keeps its
+/// memory on a GPU.
+pub const GPU_GAP: usize = 8;
+
+/// Plans `p`'s memory as [`plan`] does, for `target`. On a GPU, a kernel
+/// waits for the kernels before it that touch the same bytes, even when it
+/// only reuses memory that one of them is done with, and the GPU then
+/// cannot run them at the same time. So there a transient buffer of at
+/// most [`GPU_SMALL`] bytes keeps its memory for [`GPU_GAP`] more kernels
+/// after its last use. Small buffers are those of a model that decodes one
+/// token at a time, whose kernels are short and mostly wait for each other,
+/// and the memory this keeps is a few KiB.
+pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
     let liveness = liveness(p);
     let mut layout = Layout::no_reuse(p);
     let root = |mut b: usize| {
@@ -40,6 +60,15 @@ pub fn plan(p: &KernelProgram) -> Plan {
                     last: x.last.max(iv.last),
                 },
             });
+        }
+    }
+    if target == Target::Gpu {
+        for (b, iv) in span.iter_mut().enumerate() {
+            if let Some(iv) = iv
+                && aligned(p.buffers[b].bytes()) <= GPU_SMALL
+            {
+                iv.last += GPU_GAP;
+            }
         }
     }
     let mut order: Vec<(u64, Interval, BufferId)> = p
