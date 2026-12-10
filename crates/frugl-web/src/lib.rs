@@ -2,16 +2,17 @@
 //!
 //! [`Web`] compiles a `.frugl` program, trains it in f32 one step at a time
 //! and generates text, with the data given as text instead of files.
-//! [`Plans`] plans the memory of a training step for any budget. The
+//! [`Plans`] plans the memory of a training step for any budget and
+//! [`Generation`] the memory of generating text. The
 //! functions in [`abi`] export it to JavaScript through a C ABI, so the
 //! page needs no glue code beyond plain `WebAssembly.instantiate`.
 
 pub mod abi;
 
-use frugl_ir::DType;
+use frugl_ir::{DType, Graph, TensorType};
 use frugl_plan::{Allow, Fit, FitError, Planner};
 use frugl_sched::Target;
-use frugl_train::{Log, Sampling, Session, Trainer};
+use frugl_train::{Log, SamplePlan, Sampling, Session, Trainer, Weights};
 use std::borrow::Cow;
 
 /// A program in training.
@@ -54,24 +55,11 @@ impl Plans {
         let o = frugl_train::step_options(train);
         let step = frugl_train::build_step(&m.graph, "loss", opt, &o, Default::default())
             .map_err(|e| format!("cannot build the training step: {e}"))?;
-        // Element counts and offsets are `usize` and `isize`, which are 32
-        // bits in WebAssembly, so a larger tensor is refused here rather
-        // than planned wrong.
-        let g = &step;
-        let types = (g.params.iter().map(|p| &p.ty))
-            .chain(g.states.iter().map(|s| &s.ty))
-            .chain(g.nodes.iter().map(|n| &n.ty));
-        for ty in types {
-            let elems = ty
-                .shape
-                .iter()
-                .try_fold(1u64, |n, &d| n.checked_mul(d as u64));
-            if elems.is_none_or(|n| n > isize::MAX as u64) {
-                return Err(format!(
-                    "the step has a tensor {ty}, too large for this page. frugl plan on \
-                     the command line plans it"
-                ));
-            }
+        if let Some(ty) = too_large(&step) {
+            return Err(format!(
+                "the step has a tensor {ty}, too large for this page. frugl plan on \
+                 the command line plans it"
+            ));
         }
         let (allow, notes) = Allow::of(&train.allow);
         Ok(Plans {
@@ -192,6 +180,94 @@ impl Plans {
     pub fn warm(&mut self) -> Result<bool, String> {
         let all = self.allow(ADD_BF16 | ADD_INT8);
         self.planner.warm(all).map_err(|e| e.to_string())
+    }
+}
+
+/// The first tensor of `g` with more elements than this page can count.
+/// Element counts and offsets are `usize` and `isize`, which are 32 bits
+/// in WebAssembly, so a larger tensor is refused rather than planned wrong.
+/// The limit is the same in a native build, so that tests see what the
+/// page does.
+fn too_large(g: &Graph) -> Option<&TensorType> {
+    let types = (g.params.iter().map(|p| &p.ty))
+        .chain(g.states.iter().map(|s| &s.ty))
+        .chain(g.nodes.iter().map(|n| &n.ty));
+    types.into_iter().find(|ty| {
+        let elems = ty
+            .shape
+            .iter()
+            .try_fold(1u64, |n, &d| n.checked_mul(d as u64));
+        elems.is_none_or(|n| n > i32::MAX as u64)
+    })
+}
+
+/// Generating text with a Hugging Face model, planned once. A budget only
+/// changes whether it fits.
+pub struct Generation {
+    plan: SamplePlan,
+}
+
+impl Generation {
+    /// Writes the program that `frugl new --batch 1 --context CONTEXT`
+    /// writes for the Hugging Face `config` and plans generating text with
+    /// it as `frugl plan --sample --weights WEIGHTS` does. `weights` is a
+    /// name that `--weights` takes. Returns the plan with the program's
+    /// source.
+    pub fn from_config(
+        config: &[u8],
+        context: usize,
+        weights: &str,
+    ) -> Result<(Generation, String), String> {
+        let weights =
+            Weights::parse(weights).ok_or_else(|| format!("unknown weights `{weights}`"))?;
+        let o = frugl_train::NewOptions {
+            batch: 1,
+            context,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora: None,
+        };
+        let src = frugl_train::hf_program(config, &o)?;
+        let m = frugl_front::compile(&src)
+            .map_err(|e| frugl_front::render_all(&e, "model.frugl", &src))?;
+        for g in frugl_train::sampling_models(&m)? {
+            if let Some(ty) = too_large(&g) {
+                return Err(format!(
+                    "at {context} tokens the model has a tensor {ty}, too large for this \
+                     page. frugl plan --sample on the command line plans it"
+                ));
+            }
+        }
+        let plan = frugl_train::plan_sampling(&m, Target::Cpu, weights)?;
+        Ok((Generation { plan }, src))
+    }
+
+    /// The plan within `budget`, read as `--budget` is, or with no budget
+    /// if it is empty or `none`, as a JSON object: the total, its parts
+    /// and the report that `frugl plan --sample` prints, or the one it
+    /// fails with.
+    pub fn plan(&self, budget: &str) -> Result<String, String> {
+        let budget = match budget.trim() {
+            "" => None,
+            b => frugl_front::parse_budget(b).map_err(|e| format!("bad budget `{b}`: {e}"))?,
+        };
+        let p = &self.plan;
+        let r = p.report(0);
+        let total = p.total_bytes();
+        let persistent = r.persistent_bytes();
+        let (Ok(report) | Err(report)) = p.text(budget);
+        Ok(format!(
+            r#"{{"budget":{},"fits":{},"total":{total},"weights":{},"kv":{},"padding":{},"transient":{},"context":{},"no_kv":{},"report":{}}}"#,
+            budget.map_or("null".into(), |b| b.to_string()),
+            budget.is_none_or(|b| total <= b),
+            r.params_bytes,
+            r.states_bytes,
+            persistent - r.params_bytes - r.states_bytes,
+            total - persistent,
+            p.context,
+            p.no_kv.as_deref().map_or("null".into(), string),
+            string(&report),
+        ))
     }
 }
 
