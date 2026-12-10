@@ -1,13 +1,16 @@
 // Weights stored in q8 and q4 and read as f32: matmuls that read them as
 // B, transposed and as stored, with few rows of C and with many, large
-// ones that split over threads or run tiled on a GPU, a layer of a stacked
-// param, a gather, an elementwise op and an output of their values.
+// ones that split over threads or run tiled on a GPU, rows of one block
+// and of five, a layer of a stacked param, a gather, an elementwise op and
+// an output of their values.
 param w8: q8[24,64] = normal(1.0)
 param w4: q4[24,64] = normal(1.0)
 param s4: q4[2,24,96] = normal(0.5)
 param e8: q8[7,32] = normal(1.0)
 param big: q4[512,256] = normal(0.1)
 param big8: q8[256,128] = normal(0.1)
+param n4: q4[16,32] = normal(1.0)
+param m4: q4[16,160] = normal(1.0)
 input x: f32[4,64]
 input xx: f32[12,64]
 input y: f32[3,24]
@@ -15,6 +18,8 @@ input z: f32[4,96]
 input zb: f32[2,256]
 input xt: f32[64,256]
 input idx: i32[2,3]
+input u: f32[2,32]
+input v: f32[2,160]
 
 %w8 = param(w8) : q8[24,64]
 %w8f = cast(%w8) : f32[24,64]
@@ -49,6 +54,14 @@ input idx: i32[2,3]
 %big8 = param(big8) : q8[256,128]
 %big8f = cast(%big8) : f32[256,128]
 %t8 = matmul(%xt, %big8f) : f32[64,128] loc("q8/tiled_as_stored")
+%n4 = param(n4) : q4[16,32]
+%n4f = cast(%n4) : f32[16,32]
+%u = input(u) : f32[2,32]
+%o4 = matmul(%u, %n4f, tb) : f32[2,16] loc("q4/one_block")
+%m4 = param(m4) : q4[16,160]
+%m4f = cast(%m4) : f32[16,160]
+%v = input(v) : f32[2,160]
+%p4 = matmul(%v, %m4f, tb) : f32[2,16] loc("q4/five_blocks")
 
 output a8 = %a8
 output b8 = %b8
@@ -62,4 +75,6 @@ output h8 = %h8
 output f4 = %f4
 output t4 = %t4
 output t8 = %t8
+output o4 = %o4
+output p4 = %p4
 output w4 = %w4f
