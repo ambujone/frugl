@@ -251,6 +251,13 @@ pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
         })
 }
 
+/// How to get a C compiler on this system.
+pub const CC_HINT: &str = if cfg!(target_os = "macos") {
+    "To install one, run `xcode-select --install`"
+} else {
+    "To install one on Debian or Ubuntu, run `sudo apt install build-essential`"
+};
+
 /// The message of `e` without the OS error code that std adds to it.
 pub fn io_message(e: &std::io::Error) -> String {
     let s = e.to_string();

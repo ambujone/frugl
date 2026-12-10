@@ -1232,8 +1232,12 @@ fn compile_in(
     let lib = dir.join("step.so");
     cc.arg("-o").arg(&lib).args(flags);
     let out = cc.output().map_err(|e| {
+        let hint = match compiler.program {
+            "cc" => format!(". {}", crate::CC_HINT),
+            _ => String::new(),
+        };
         format!(
-            "cannot run `{}` to compile the C step: {}",
+            "cannot run `{}` to compile the C step: {}{hint}",
             compiler.program,
             crate::io_message(&e)
         )
