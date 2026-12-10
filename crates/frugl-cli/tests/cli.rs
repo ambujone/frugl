@@ -132,11 +132,46 @@ fn unknown_command_is_a_short_error() {
         ),
         (
             &["train"],
-            "error: `train` needs a file, see `frugl --help`\n",
+            "error: `train` needs a file, see `frugl help train`\n",
         ),
         (
             &["train", "x.frugll"],
             "error: x.frugll: No such file or directory\n",
+        ),
+        (
+            &["chat"],
+            "error: `chat` needs the directory of a Hugging Face model or a .frugl program, \
+             see `frugl help chat`\n",
+        ),
+        // A Hugging Face id is no directory, so the error says how to
+        // download the model.
+        (
+            &["chat", "some-owner/Model-1B"],
+            "error: some-owner/Model-1B: No such file or directory\n\
+             frugl chat takes a directory with the model's files and downloads nothing. To get \
+             this model:\n  \
+             curl -fL --create-dirs -o \"Model-1B/#1\" \
+             \"https://huggingface.co/some-owner/Model-1B/resolve/main/\
+             {config.json,model.safetensors,tokenizer.json,tokenizer_config.json}\"\n  \
+             frugl chat Model-1B\n",
+        ),
+        (
+            &["new", "some-owner/Model-1B", "-o", "m.frugl"],
+            "error: some-owner/Model-1B: No such file or directory\n\
+             frugl new takes a model's config.json and downloads nothing. To get this one:\n  \
+             curl -fL -o config.json \
+             https://huggingface.co/some-owner/Model-1B/resolve/main/config.json\n  \
+             frugl new config.json -o Model-1B.frugl\n",
+        ),
+        (
+            &["serve", "no-such-dir"],
+            "error: no-such-dir: No such file or directory\n\
+             frugl serve takes a directory with the files of a Hugging Face model. To get one, \
+             see https://github.com/ambujone/frugl/blob/main/docs/guide.md#chat\n",
+        ),
+        (
+            &["new", "no/such/config.json"],
+            "error: no/such/config.json: No such file or directory\n",
         ),
     ];
     for (args, want) in cases {
@@ -145,6 +180,41 @@ fn unknown_command_is_a_short_error() {
         assert!(out.stdout.is_empty(), "{args:?}");
         assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
     }
+}
+
+/// A model directory without some of its files is an error that names
+/// them all and the files that are needed.
+#[test]
+fn a_model_directory_names_its_missing_files() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-model-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_hidden_layers": 2,
+        "rms_norm_eps": 1e-05, "vocab_size": 259, "hidden_act": "silu"}"#;
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    let d = dir.to_str().unwrap();
+    let serve = || {
+        let out = frugl(&["serve", d, "--backend", "interp"]);
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let needs = "frugl serve needs these files from the model's Hugging Face page: config.json, \
+                 model.safetensors, tokenizer.json, tokenizer_config.json. Weights split across \
+                 several files need model.safetensors.index.json and every file it names\n";
+    assert_eq!(
+        serve(),
+        format!(
+            "error: {d} has no model.safetensors and no tokenizer.json and no \
+             tokenizer_config.json. {needs}"
+        )
+    );
+    std::fs::write(dir.join("model.safetensors.index.json"), "{}").unwrap();
+    std::fs::write(dir.join("chat_template.jinja"), "").unwrap();
+    assert_eq!(
+        serve(),
+        format!("error: {d} has no tokenizer.json. {needs}")
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `frugl check` lists the params of each optimizer group.
