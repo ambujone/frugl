@@ -74,6 +74,7 @@ pub fn push_values(out: &mut Vec<u8>, dtype: DType, vals: &[f64]) {
             DType::F32 => out.extend((v as f32).to_ne_bytes()),
             DType::I32 => out.extend((v as i32).to_ne_bytes()),
             DType::Bool => out.push((v != 0.0) as u8),
+            DType::BF16 => out.extend(frugl_interp::to_bf16(v as f32).to_ne_bytes()),
             d => panic!("unsupported dtype {d}"),
         }
     }

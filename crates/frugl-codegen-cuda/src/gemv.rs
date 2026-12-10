@@ -1,0 +1,453 @@
+//! The text of GEMV kernels: GEMMs whose C has few rows, such as the
+//! matrix-vector products and the attention over a KV cache of a model
+//! that generates one token at a time.
+//!
+//! Such a GEMM is memory-bound: it reads all of B once and little else. So
+//! its threads load the elements of B next to those of their neighbours,
+//! several at a time where B is aligned for it, and every row of C keeps
+//! its own sums, so B is read once for all of them. A GEMV follows the
+//! limits of its GEMM, which stop it at the filled part of a KV cache.
+//!
+//! The text is the common subset of C99 and CUDA C++, as that of the loop
+//! kernels (see `kernel.rs`), and the threads of a block meet in shared
+//! memory after a wait. Each element of C adds its products in an order
+//! that depends only on the GEMM, so every run gives the same bits.
+
+use crate::kernel::Kernel;
+use crate::{BLOCK, MAX_GRID};
+use frugl_codegen_c::CgError;
+use frugl_codegen_c::expr::literal;
+use frugl_ir::DType;
+use frugl_sched::{Gemm, Limit, Matrix};
+use std::fmt::Write;
+
+/// Most rows of C that a GEMV computes. A GEMM with more runs in cuBLAS.
+pub const ROWS: usize = 8;
+
+/// Partial sums that one thread adds up in each of the two steps that
+/// combine the sums of the threads of a column.
+const FOLD: usize = 16;
+
+/// Most threads of a block that split k for one column of C with B as
+/// stored, so that the one thread that adds their sums has few to add.
+const SLICES: usize = 16;
+
+/// Most columns of C that a block takes with B as stored.
+const COLS: usize = 32;
+
+/// True if `g` runs as a GEMV.
+pub fn fits(g: &Gemm) -> bool {
+    let outs = g.batch.checked_mul(g.n);
+    g.m <= ROWS
+        && matches!(g.b.dtype, DType::F32 | DType::BF16)
+        && outs.is_some_and(|o| o <= u32::MAX as usize)
+        && [g.k, g.a.ld, g.b.ld, g.c.ld]
+            .iter()
+            .all(|&d| d <= i32::MAX as usize)
+}
+
+/// The byte offset in the arena of the first element of `m`.
+fn at(addr: &[u64], m: &Matrix) -> u64 {
+    addr[m.buf.index()] + (m.offset * m.dtype.size()) as u64
+}
+
+/// True if every row of `m`, of rows `ld` elements apart, starts at a
+/// multiple of 16 bytes in the arena, which starts at one itself.
+fn aligned(addr: &[u64], m: &Matrix) -> bool {
+    let per = 16 / m.dtype.size();
+    at(addr, m).is_multiple_of(16) && m.ld.is_multiple_of(per) && m.batch_stride.is_multiple_of(per)
+}
+
+/// Declares the pointer `name` to the first element of `m` in batch `p_`.
+fn operand(w: &mut String, o: usize, name: &str, m: &Matrix, written: bool, batches: bool) {
+    let ty = match m.dtype {
+        DType::BF16 => "uint16_t",
+        _ => "float",
+    };
+    let q = if written { "" } else { "const " };
+    let shift = match (batches, m.batch_stride) {
+        (false, _) | (_, 0) => String::new(),
+        (true, s) => format!(" + (long)p_ * {s}"),
+    };
+    writeln!(w, "    {q}{ty} *{name} = ({q}{ty} *)(A_ + o{o}){shift};").unwrap();
+}
+
+/// Declares `name`, the iterations that limit `l` leaves of `n`, read
+/// through the next pointer argument, whose offset it adds to `offsets`.
+fn limit(w: &mut String, offsets: &mut Vec<i64>, addr: &[u64], name: &str, n: usize, l: &Limit) {
+    let o = offsets.len();
+    writeln!(
+        w,
+        "    unsigned {name} = (unsigned)frugl_limit(*(const int32_t *)(A_ + o{o}), {n});"
+    )
+    .unwrap();
+    offsets.push(addr[l.buf.index()] as i64 + 4 * l.offset as i64);
+}
+
+/// The value of C after the GEMM at `at`, from the sum `v` of products.
+fn out(g: &Gemm, at: &str, v: &str) -> String {
+    let f32 = |v: f32| literal(v as f64, DType::F32);
+    let mut v = v.to_string();
+    if g.alpha != 1.0 {
+        v = format!("{} * {v}", f32(g.alpha));
+    }
+    if g.beta != 0.0 {
+        v = format!("{} * {at} + {v}", f32(g.beta));
+    }
+    v
+}
+
+/// Element `l` of row `i` of op(A).
+fn x(g: &Gemm, i: usize, l: &str) -> String {
+    let lda = g.a.ld;
+    if g.ta {
+        format!("a[(long)({l}) * {lda} + {i}]")
+    } else {
+        format!("a[{} + {l}]", i * lda)
+    }
+}
+
+/// Element `e` of B as f32.
+fn y(g: &Gemm, e: &str) -> String {
+    match g.b.dtype {
+        DType::BF16 => format!("frugl_bf16_load(b[{e}])"),
+        _ => format!("b[{e}]"),
+    }
+}
+
+/// `terms` added in pairs: (t0 + t1) + (t2 + t3) and so on.
+fn pairwise(terms: &[String]) -> String {
+    match terms {
+        [t] => t.clone(),
+        _ => {
+            let (lo, hi) = terms.split_at(terms.len() / 2);
+            let side = |t: &[String]| match t {
+                [t] => t.clone(),
+                _ => format!("({})", pairwise(t)),
+            };
+            format!("{} + {}", side(lo), side(hi))
+        }
+    }
+}
+
+/// The function that runs `g` and its launch.
+pub fn kernel(addr: &[u64], g: &Gemm) -> Result<Kernel, CgError> {
+    let mut offsets: Vec<i64> = [&g.a, &g.b, &g.c]
+        .iter()
+        .map(|m| at(addr, m) as i64)
+        .collect();
+    let mut w = String::new();
+    let (blocks, block, phases) = if g.tb {
+        along_rows(&mut w, addr, g, &mut offsets)
+    } else {
+        along_columns(&mut w, addr, g, &mut offsets)
+    };
+    let args: String = (0..offsets.len()).map(|k| format!(", long o{k}")).collect();
+    let text = format!("(uint8_t *A_{args})\n{{\n{w}}}\n");
+    if blocks > MAX_GRID {
+        return Err(CgError(format!(
+            "a GEMM of {} x {}x{}x{} has too many columns for one CUDA launch",
+            g.batch, g.m, g.n, g.k
+        )));
+    }
+    Ok(Kernel {
+        text,
+        offsets,
+        grid: blocks.max(1),
+        block,
+        phases,
+    })
+}
+
+/// Elements of a row of B that a thread loads at once, if the rows of B
+/// are aligned for it.
+fn vector(addr: &[u64], g: &Gemm) -> usize {
+    match g.b.dtype {
+        _ if !aligned(addr, &g.b) => 1,
+        DType::BF16 => 8,
+        _ => 4,
+    }
+}
+
+/// The GEMV with a transposed B, whose rows run along k. `lanes` threads
+/// take each column of C and split its row of B in chunks of
+/// [`vector`] elements: lane `l` takes chunks `l`, `l + lanes`, ... in
+/// order, with a sum for each element of a chunk and each row of C. A
+/// lane adds its sums in pairs, the first lane of every [`FOLD`] adds
+/// theirs in order and the first lane of the column adds those in order.
+/// Returns the blocks, the threads of a block and the phases.
+fn along_rows(
+    w: &mut String,
+    addr: &[u64],
+    g: &Gemm,
+    offsets: &mut Vec<i64>,
+) -> (usize, usize, usize) {
+    let (k, n, m) = (g.k, g.n, g.m);
+    let outs = g.batch * n;
+    let vec = vector(addr, g);
+    let chunks = k / vec;
+    let lanes = lanes(chunks.max(k % vec));
+    // Columns of a block.
+    let cols = (BLOCK / lanes).min(outs.next_power_of_two());
+    let block = cols * lanes;
+    if lanes > 1 {
+        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * block).unwrap();
+    }
+    writeln!(
+        w,
+        "    unsigned t_ = threadIdx.x, u_ = blockIdx.x * {cols}u + t_ / {lanes}u, l_ = t_ % {lanes}u;"
+    )
+    .unwrap();
+    // Threads past the last column have no work, but wait with the others.
+    writeln!(w, "    int live_ = u_ < {outs}u;").unwrap();
+    let batches = g.batch > 1;
+    if batches {
+        writeln!(w, "    unsigned p_ = u_ / {n}u, j_ = u_ % {n}u;").unwrap();
+    } else {
+        writeln!(w, "    unsigned j_ = u_;").unwrap();
+    }
+    if let Some(l) = &g.n_limit {
+        limit(w, offsets, addr, "n_", n, l);
+        writeln!(w, "    live_ = live_ && j_ < n_;").unwrap();
+    }
+    operand(w, 0, "a", &g.a, false, batches);
+    operand(w, 1, "b", &g.b, false, batches);
+    operand(w, 2, "c", &g.c, true, batches);
+    writeln!(w, "    b += (long)j_ * {};", g.b.ld).unwrap();
+    writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
+    writeln!(w, "        if (live_) {{").unwrap();
+    let pad = "            ";
+    for i in 0..m {
+        let s: Vec<String> = (0..vec).map(|e| format!("s{i}_{e} = 0.0f")).collect();
+        writeln!(w, "{pad}float {};", s.join(", ")).unwrap();
+    }
+    // A may be loaded four elements at a time if its rows are aligned
+    // and run along k.
+    let a4 = vec >= 4 && !g.ta && aligned(addr, &g.a);
+    if chunks > 0 {
+        writeln!(
+            w,
+            "{pad}for (unsigned q = l_ * {vec}u; q < {}u; q += {}u) {{",
+            chunks * vec,
+            lanes * vec
+        )
+        .unwrap();
+        let ys: Vec<String> = match (g.b.dtype, vec) {
+            (DType::BF16, 8) => {
+                writeln!(w, "{pad}    frugl_u4 y = frugl_load_u4(b + q);").unwrap();
+                ["x", "y", "z", "w"]
+                    .iter()
+                    .flat_map(|c| {
+                        [
+                            format!("frugl_float(y.{c} << 16)"),
+                            format!("frugl_float(y.{c} & 0xffff0000u)"),
+                        ]
+                    })
+                    .collect()
+            }
+            (_, 4) => {
+                writeln!(w, "{pad}    frugl_f4 y = frugl_load_f4(b + q);").unwrap();
+                ["x", "y", "z", "w"]
+                    .iter()
+                    .map(|c| format!("y.{c}"))
+                    .collect()
+            }
+            _ => vec![y(g, "q")],
+        };
+        for i in 0..m {
+            let xs: Vec<String> = if a4 {
+                for h in 0..vec / 4 {
+                    writeln!(
+                        w,
+                        "{pad}    frugl_f4 x{i}_{h} = frugl_load_f4(a + {} + q);",
+                        i * g.a.ld + 4 * h
+                    )
+                    .unwrap();
+                }
+                (0..vec)
+                    .map(|e| format!("x{i}_{}.{}", e / 4, ["x", "y", "z", "w"][e % 4]))
+                    .collect()
+            } else {
+                (0..vec).map(|e| x(g, i, &format!("q + {e}"))).collect()
+            };
+            for (e, (xv, yv)) in xs.iter().zip(&ys).enumerate() {
+                writeln!(w, "{pad}    s{i}_{e} = s{i}_{e} + {xv} * {yv};").unwrap();
+            }
+        }
+        writeln!(w, "{pad}}}").unwrap();
+    }
+    if !k.is_multiple_of(vec) {
+        writeln!(
+            w,
+            "{pad}for (unsigned q = {}u + l_; q < {k}u; q += {lanes}u) {{",
+            chunks * vec
+        )
+        .unwrap();
+        writeln!(w, "{pad}    float y = {};", y(g, "q")).unwrap();
+        for i in 0..m {
+            writeln!(w, "{pad}    s{i}_0 = s{i}_0 + {} * y;", x(g, i, "q")).unwrap();
+        }
+        writeln!(w, "{pad}}}").unwrap();
+    }
+    for i in 0..m {
+        let s: Vec<String> = (0..vec).map(|e| format!("s{i}_{e}")).collect();
+        let v = pairwise(&s);
+        if lanes > 1 {
+            writeln!(w, "{pad}pf_[{} + t_] = {v};", i * block).unwrap();
+        } else {
+            let at = format!("c[{} + j_]", i * g.c.ld);
+            writeln!(w, "{pad}{at} = {};", out(g, &at, &format!("({v})"))).unwrap();
+        }
+    }
+    writeln!(w, "        }}\n    }}").unwrap();
+    if lanes == 1 {
+        return (outs.div_ceil(cols), block, 1);
+    }
+    let mut phase = 0;
+    let mut wait = |w: &mut String| {
+        phase += 1;
+        writeln!(w, "    FRUGL_SYNC;\n    FRUGL_PHASE({phase}) {{").unwrap();
+    };
+    // The sums left for the first lane of a column and how far apart.
+    let (mut left, mut step) = (lanes, 1);
+    if lanes > FOLD {
+        wait(w);
+        writeln!(w, "        if (live_ && l_ % {FOLD}u == 0)").unwrap();
+        writeln!(w, "            for (unsigned q = 1; q < {FOLD}u; q++) {{").unwrap();
+        for i in 0..m {
+            let o = i * block;
+            writeln!(
+                w,
+                "                pf_[{o} + t_] = pf_[{o} + t_] + pf_[{o} + t_ + q];"
+            )
+            .unwrap();
+        }
+        writeln!(w, "            }}\n    }}").unwrap();
+        (left, step) = (lanes / FOLD, FOLD);
+    }
+    wait(w);
+    writeln!(w, "        if (live_ && l_ == 0) {{").unwrap();
+    for i in 0..m {
+        writeln!(w, "            float v{i} = pf_[{} + t_];", i * block).unwrap();
+    }
+    writeln!(w, "            for (unsigned q = 1; q < {left}u; q++) {{").unwrap();
+    for i in 0..m {
+        writeln!(
+            w,
+            "                v{i} = v{i} + pf_[{} + t_ + q * {step}u];",
+            i * block
+        )
+        .unwrap();
+    }
+    writeln!(w, "            }}").unwrap();
+    for i in 0..m {
+        let at = format!("c[{} + j_]", i * g.c.ld);
+        writeln!(w, "            {at} = {};", out(g, &at, &format!("v{i}"))).unwrap();
+    }
+    writeln!(w, "        }}\n    }}").unwrap();
+    (outs.div_ceil(cols), block, phase + 1)
+}
+
+/// Threads per column of C for a row of B of `chunks` loads: a power of
+/// two up to [`BLOCK`], so that a lane has one load, or a few of a long
+/// row. On a Tesla T4 that reads B a little faster than fewer lanes with
+/// more loads each.
+fn lanes(chunks: usize) -> usize {
+    chunks.next_power_of_two().min(BLOCK)
+}
+
+/// The GEMV with B as stored, whose columns are those of C. The threads of
+/// a block take up to [`COLS`] columns next to each other and split k
+/// over up to [`SLICES`] slices: slice `s` adds the products of elements
+/// `s`, `s + slices`, ... of k in order, and the first slice adds the sums
+/// of all slices in order. Returns the blocks, the threads of a block and
+/// the phases.
+fn along_columns(
+    w: &mut String,
+    addr: &[u64],
+    g: &Gemm,
+    offsets: &mut Vec<i64>,
+) -> (usize, usize, usize) {
+    let (k, n, m) = (g.k, g.n, g.m);
+    let cols = n.next_power_of_two().min(COLS);
+    let slices = k.next_power_of_two().min(SLICES).min(BLOCK / cols);
+    let block = cols * slices;
+    // Blocks of a batch.
+    let per = n.div_ceil(cols);
+    if slices > 1 {
+        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * block).unwrap();
+    }
+    writeln!(
+        w,
+        "    unsigned t_ = threadIdx.x, u_ = blockIdx.x, s_ = t_ / {cols}u;"
+    )
+    .unwrap();
+    let batches = g.batch > 1;
+    if batches {
+        writeln!(w, "    unsigned p_ = u_ / {per}u;").unwrap();
+        writeln!(w, "    unsigned j_ = u_ % {per}u * {cols}u + t_ % {cols}u;").unwrap();
+    } else {
+        writeln!(w, "    unsigned j_ = u_ * {cols}u + t_ % {cols}u;").unwrap();
+    }
+    writeln!(w, "    int live_ = j_ < {n}u;").unwrap();
+    let k_ = match &g.k_limit {
+        Some(l) => {
+            limit(w, offsets, addr, "k_", k, l);
+            "k_".to_string()
+        }
+        None => format!("{k}u"),
+    };
+    operand(w, 0, "a", &g.a, false, batches);
+    operand(w, 1, "b", &g.b, false, batches);
+    operand(w, 2, "c", &g.c, true, batches);
+    writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
+    writeln!(w, "        if (live_) {{").unwrap();
+    let pad = "            ";
+    for i in 0..m {
+        writeln!(w, "{pad}float s{i} = 0.0f;").unwrap();
+    }
+    writeln!(w, "{pad}for (unsigned l = s_; l < {k_}; l += {slices}u) {{").unwrap();
+    writeln!(
+        w,
+        "{pad}    float y = {};",
+        y(g, &format!("(long)l * {} + j_", g.b.ld))
+    )
+    .unwrap();
+    for i in 0..m {
+        writeln!(w, "{pad}    s{i} = s{i} + {} * y;", x(g, i, "l")).unwrap();
+    }
+    writeln!(w, "{pad}}}").unwrap();
+    for i in 0..m {
+        if slices > 1 {
+            writeln!(w, "{pad}pf_[{} + t_] = s{i};", i * block).unwrap();
+        } else {
+            let at = format!("c[{} + j_]", i * g.c.ld);
+            writeln!(w, "{pad}{at} = {};", out(g, &at, &format!("s{i}"))).unwrap();
+        }
+    }
+    writeln!(w, "        }}\n    }}").unwrap();
+    if slices == 1 {
+        return (g.batch * per, block, 1);
+    }
+    writeln!(w, "    FRUGL_SYNC;\n    FRUGL_PHASE(1) {{").unwrap();
+    writeln!(w, "        if (live_ && s_ == 0) {{").unwrap();
+    for i in 0..m {
+        writeln!(w, "            float v{i} = pf_[{} + t_];", i * block).unwrap();
+    }
+    writeln!(w, "            for (unsigned q = 1; q < {slices}u; q++) {{").unwrap();
+    for i in 0..m {
+        writeln!(
+            w,
+            "                v{i} = v{i} + pf_[{} + t_ + q * {cols}u];",
+            i * block
+        )
+        .unwrap();
+    }
+    writeln!(w, "            }}").unwrap();
+    for i in 0..m {
+        let at = format!("c[{} + j_]", i * g.c.ld);
+        writeln!(w, "            {at} = {};", out(g, &at, &format!("v{i}"))).unwrap();
+    }
+    writeln!(w, "        }}\n    }}").unwrap();
+    (g.batch * per, block, 2)
+}
