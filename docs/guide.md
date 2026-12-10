@@ -1788,8 +1788,8 @@ run. Ollama's default 4-bit Qwen3-0.6B generated 226, and the CUDA
 backend does not run q8 or q4 weights yet.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
-against the C backend and PyTorch 2.11.0 (`bench/torch_gpt.py --device
-cuda`) on the same machine:
+against the C backend and eager PyTorch 2.11.0 (`bench/torch_gpt.py
+--device cuda`) on the same machine, all in fp32:
 
 | Model | CUDA | PyTorch on the T4 | C backend | Largest loss difference |
 |---|---|---|---|---|
