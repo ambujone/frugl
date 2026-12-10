@@ -1,0 +1,31 @@
+// The writes of a key and a value into a KV cache of 8 positions, as the
+// model that generates the next token runs them: a small kernel computes
+// the key first, and the write of the value, which is wider, comes
+// between that kernel and the write of the key.
+input k: f32[1,2,1,1,4]
+input v: f32[1,2,1,1,8]
+input pos: i32[1]
+state kc: f32[1,2,1,8,4] = zeros
+state vc: f32[1,2,1,8,8] = zeros
+
+%k = input(k) : f32[1,2,1,1,4]
+%v = input(v) : f32[1,2,1,1,8]
+%pos = input(pos) : i32[1]
+%two = const(2.0) : f32[1,2,1,1,4]
+%k2 = mul(%k, %two) : f32[1,2,1,1,4]
+%vc = state(vc) : f32[1,2,1,8,8]
+%vi = iota(axis=3) : i32[1,2,1,8,8]
+%vp = broadcast(%pos) : i32[1,2,1,8,8]
+%vat = eq(%vi, %vp) : bool[1,2,1,8,8]
+%vr = broadcast(%v) : f32[1,2,1,8,8]
+%vn = where(%vat, %vr, %vc) : f32[1,2,1,8,8]
+%kc = state(kc) : f32[1,2,1,8,4]
+%ki = iota(axis=3) : i32[1,2,1,8,4]
+%kp = broadcast(%pos) : i32[1,2,1,8,4]
+%kat = eq(%ki, %kp) : bool[1,2,1,8,4]
+%kr = broadcast(%k2) : f32[1,2,1,8,4]
+%kn = where(%kat, %kr, %kc) : f32[1,2,1,8,4]
+
+output k2 = %k2
+update kc = %kn
+update vc = %vn

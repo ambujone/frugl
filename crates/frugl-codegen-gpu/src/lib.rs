@@ -11,10 +11,11 @@
 //!
 //! Loop kernels run on the GPU in one of four ways. A parallel kernel
 //! whose passes store each element at most once, never accumulate into
-//! memory and never store through a runtime index runs one thread per
-//! element if it has one pass and no reductions, or if no pass has inner
-//! loops or reductions, as after consecutive such kernels over the same
-//! loops are merged into one (see `merge.rs`). Otherwise it runs a fixed
+//! memory and never store through a runtime index that differs between
+//! iterations runs one thread per element if it has one pass and no
+//! reductions, or if no pass has inner loops or reductions, as after
+//! consecutive such kernels over the same loops are merged into one (see
+//! `merge.rs`). Otherwise it runs a fixed
 //! number of threads per outer iteration, which split the inner iterations
 //! of each pass and combine their reductions in a fixed order. Any other
 //! parallel kernel runs one thread per outer iteration, which runs the
@@ -58,7 +59,7 @@ mod order;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
 use frugl_ir::DType;
-use frugl_sched::{Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest};
+use frugl_sched::{Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass};
 
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
@@ -271,16 +272,31 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
         .flat_map(|(i, pass)| pass.stores.iter().map(move |s| (i, &s.access)))
         .collect();
     let rows: usize = l.outer.iter().product();
+    // A store at a runtime index that is the same on every iteration, as
+    // the write of a KV cache's slot is, reaches different elements on
+    // different iterations if its strides do.
+    let uniform = |pass: &Pass, a: &Access| {
+        a.index.as_ref().is_none_or(|ix| {
+            pass.insts.iter().any(|(r, i)| match i {
+                Inst::Load(b) => {
+                    *r == ix.reg && b.index.is_none() && b.strides.iter().all(|&s| s == 0)
+                }
+                _ => false,
+            })
+        })
+    };
     let ok = (l.parallel || rows == 1)
         && l.passes.iter().enumerate().all(|(i, pass)| {
             let extents = [&l.outer[..], &pass.inner[..]].concat();
             pass.stores.iter().all(|s| {
-                !s.accumulate && s.access.index.is_none() && one_to_one(&s.access.strides, &extents)
+                !s.accumulate && uniform(pass, &s.access) && one_to_one(&s.access.strides, &extents)
             }) && pass.insts.iter().all(|(_, inst)| {
                 let Inst::Load(a) = inst else { return true };
                 stores.iter().all(|&(j, s)| {
                     !overlap(a, s)
-                        || a.index.is_none() && (j != i || affine(p, addr, a) == affine(p, addr, s))
+                        || a.index.is_none()
+                            && s.index.is_none()
+                            && (j != i || affine(p, addr, a) == affine(p, addr, s))
                 })
             })
         });

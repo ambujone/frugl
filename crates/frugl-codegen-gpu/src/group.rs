@@ -15,6 +15,10 @@
 //! kernel without reductions joins only if it has at most [`SMALL`]
 //! iterations. A kernel joins only a group that it would wait for, since
 //! kernels that do not wait for each other already run at the same time.
+//! It joins the last kernel it waits for, which need not be the one just
+//! before it: it can run before the kernels in between, as it does not
+//! wait for them. So a layer's rotation of its keys and their writes into
+//! the cache are one kernel, though the write of the values comes between.
 //! A group runs only as a row kernel (see `launch`), and with the threads
 //! of each row kernel with reductions in it, so that reductions add in the
 //! same order and every element gets the same bits.
@@ -28,51 +32,60 @@ use frugl_sched::{Kernel, KernelBody, KernelProgram, LoopNest, Pass};
 /// threadgroup runs them in a few rounds, in less time than a dispatch.
 const SMALL: usize = 8 * GROUP;
 
-/// `p` with each run of kernels that can be grouped as one kernel.
-pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
-    let mut kernels = Vec::new();
-    // The kernels of the open group, the group as one kernel and the
-    // threads its reductions need.
-    let mut open: Vec<&Kernel> = Vec::new();
-    let mut joined: Option<(Kernel, Option<usize>)> = None;
-    for k in &p.kernels {
-        let Some(part) = single(p, addr, k) else {
-            close(&mut kernels, &mut open, &mut joined);
-            kernels.push(k.clone());
-            continue;
-        };
-        let next = joined
-            .as_ref()
-            .filter(|(g, _)| Touch::of(p, addr, k).after(&Touch::of(p, addr, g)))
-            .and_then(|g| join(p, addr, g, &part));
-        if let Some(both) = next {
-            joined = Some(both);
-        } else {
-            close(&mut kernels, &mut open, &mut joined);
-            joined = Some(part);
-        }
-        open.push(k);
-    }
-    close(&mut kernels, &mut open, &mut joined);
-    KernelProgram {
-        kernels,
-        ..p.clone()
-    }
+/// How many kernels back a kernel looks for the kernel it waits for.
+const BACK: usize = 16;
+
+/// A kernel of the grouped program.
+struct Out<'k> {
+    /// The kernel as it was, while it is a group of one.
+    kernel: &'k Kernel,
+    touch: Touch,
+    /// False for a kernel that the host runs, which nothing moves past.
+    gpu: bool,
+    /// The kernel as a group, with the threads its reductions need, if
+    /// kernels can join it.
+    group: Option<(Kernel, Option<usize>)>,
+    /// How many kernels the group holds.
+    count: usize,
 }
 
-/// Ends the open group: a group of one stays the kernel it was.
-fn close(
-    kernels: &mut Vec<Kernel>,
-    open: &mut Vec<&Kernel>,
-    joined: &mut Option<(Kernel, Option<usize>)>,
-) {
-    match (open.len(), joined.take()) {
-        (0, _) => {}
-        (1, _) => kernels.push(open[0].clone()),
-        (_, Some((k, _))) => kernels.push(k),
-        (_, None) => unreachable!("a group of kernels is joined"),
+/// `p` with each run of kernels that can be grouped as one kernel.
+pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
+    let mut out: Vec<Out> = Vec::new();
+    for k in &p.kernels {
+        let touch = Touch::of(p, addr, k);
+        let part = single(p, addr, k);
+        // The last kernel that `k` waits for, which it joins if it can.
+        // `k` waits for none of the kernels after it, and none of them
+        // waits for `k`, so `k` can run before them.
+        if let Some(part) = &part
+            && let Some(o) = (out.iter_mut().rev().take(BACK))
+                .take_while(|o| o.gpu)
+                .find(|o| touch.after(&o.touch))
+            && let Some(both) = o.group.as_ref().and_then(|g| join(p, addr, g, part))
+        {
+            o.touch = Touch::of(p, addr, &both.0);
+            o.group = Some(both);
+            o.count += 1;
+            continue;
+        }
+        out.push(Out {
+            kernel: k,
+            touch,
+            gpu: launch(p, addr, k, GemmKernel::Tiled).is_some(),
+            group: part,
+            count: 1,
+        });
     }
-    open.clear();
+    let kernels = out.into_iter().map(|o| match (o.count, o.group) {
+        (1, _) => o.kernel.clone(),
+        (_, Some((k, _))) => k,
+        (_, None) => unreachable!("a group of kernels is joined"),
+    });
+    KernelProgram {
+        kernels: kernels.collect(),
+        ..p.clone()
+    }
 }
 
 /// `k` as a kernel with one outer iteration, and the threads of its row if
