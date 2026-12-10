@@ -104,13 +104,15 @@ static inline float4 frugl_bf16_load4(device const uint16_t *p)
 
 /* As in frugl_rt.h: q8 and q4 weights in blocks of 32 values with a bf16
    scale each. Element i of a tensor whose codes start at c and scales at
-   s. */
-static inline float frugl_q8_at(device const uint8_t *c, device const uint16_t *s, long i)
+   s. The index is a long or, where it fits, a uint, which is faster. */
+template <typename I>
+static inline float frugl_q8_at(device const uint8_t *c, device const uint16_t *s, I i)
 {
     return (float)(int8_t)c[i] * frugl_bf16_load(s[i / 32]);
 }
 
-static inline float frugl_q4_at(device const uint8_t *c, device const uint16_t *s, long i)
+template <typename I>
+static inline float frugl_q4_at(device const uint8_t *c, device const uint16_t *s, I i)
 {
     uint8_t b = c[i / 32 * 16 + i % 16];
     int q = (i % 32 < 16 ? b & 15 : b >> 4) - 8;
@@ -130,12 +132,14 @@ static inline float frugl_q4_load(device const uint8_t *p, long scales, long i)
 }
 
 /* Elements i to i + 3, for i a multiple of 4, which share a block. */
-static inline float4 frugl_q8_load4(device const uint8_t *c, device const uint16_t *s, long i)
+template <typename I>
+static inline float4 frugl_q8_load4(device const uint8_t *c, device const uint16_t *s, I i)
 {
     return float4(*(device const char4 *)(c + i)) * frugl_bf16_load(s[i / 32]);
 }
 
-static inline float4 frugl_q4_load4(device const uint8_t *c, device const uint16_t *s, long i)
+template <typename I>
+static inline float4 frugl_q4_load4(device const uint8_t *c, device const uint16_t *s, I i)
 {
     uint4 b = uint4(*(device const uchar4 *)(c + i / 32 * 16 + i % 16));
     int4 q = int4(i % 32 < 16 ? b & 15u : b >> 4) - 8;
