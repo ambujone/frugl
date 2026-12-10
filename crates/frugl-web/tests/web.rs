@@ -180,6 +180,37 @@ fn plans_gpt2_without_its_files() {
     unsafe { frugl_plans_drop(p) };
 }
 
+/// The page shows these answers for GPT-2 until the compiler has loaded,
+/// one for each choice of allow items. Set FRUGL_WRITE_PLANS=1 to write
+/// them again when the planner changes.
+#[test]
+fn saved_plans_are_current() {
+    let p = plans(include_str!("../../../examples/gpt2-124m/gpt2.frugl"));
+    assert!(!p.is_null(), "{}", text());
+    let answers: Vec<String> = (0..4)
+        .map(|add| {
+            let (status, json) = plan(p, "1536MiB", add);
+            assert_eq!(status, 0, "{json}");
+            json
+        })
+        .collect();
+    unsafe { frugl_plans_drop(p) };
+    let want = format!(
+        "// The compiler's answers for GPT-2 124M in 1536 MiB, by the allow items added: none,\n\
+         // bf16, int8 and both. Written by the test saved_plans_are_current in crates/frugl-web.\n\
+         const SAVED_PLANS = [\n{},\n];\n",
+        answers.join(",\n")
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/gpt2/plans.js");
+    if std::env::var_os("FRUGL_WRITE_PLANS").is_some() {
+        std::fs::write(&path, &want).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).is_ok_and(|s| s == want),
+        "docs/gpt2/plans.js is out of date, run this test with FRUGL_WRITE_PLANS=1"
+    );
+}
+
 /// An `allow` item the page adds lets a budget fit that does not fit
 /// without it. The report without it says what it would give.
 #[test]
