@@ -447,8 +447,12 @@ function drawFix(p) {
       b.className = "primary";
       b.textContent = "Add it";
       b.onclick = () => {
-        if (m.allow.includes("for activations")) $("allow-bf16").checked = true;
-        if (m.allow.includes("for optimizer")) $("allow-int8").checked = true;
+        // The button goes away, so the focus moves to the box it checks.
+        for (const [id, item] of [["allow-bf16", "for activations"], ["allow-int8", "for optimizer"]]) {
+          if (!m.allow.includes(item)) continue;
+          $(id).checked = true;
+          $(id).focus({ preventScroll: true });
+        }
         request();
       };
       li.append(b);
