@@ -3,7 +3,7 @@
 
 use crate::chat::End;
 use crate::sample::pick;
-use crate::{Feed, Logits, Rng};
+use crate::{Device, Feed, Logits, Rng};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -119,20 +119,23 @@ pub struct Context {
     t: usize,
     /// The tokens a call of the model's prefill reads, its `W`.
     chunk: usize,
+    /// The [`prefill`] of the device that the model runs on.
+    prefill: usize,
     /// The tokens a reply draws from.
     classes: usize,
 }
 
 impl Context {
-    /// An empty context for a model that sees `t` tokens, reads `chunk`
-    /// of them at once in a prefill and draws from its first `classes`
-    /// tokens.
-    pub fn new(t: usize, chunk: usize, classes: usize) -> Context {
+    /// An empty context for a model on `device` that sees `t` tokens,
+    /// reads `chunk` of them at once in a prefill and draws from its first
+    /// `classes` tokens.
+    pub fn new(t: usize, chunk: usize, classes: usize, device: Device) -> Context {
         Context {
             tokens: Vec::new(),
             fed: 0,
             t,
             chunk: chunk.clamp(1, t.max(1)),
+            prefill: prefill(device),
             classes,
         }
     }
@@ -206,10 +209,10 @@ impl Context {
             return Err("internal error: no token to read before a reply".into());
         }
         // Each call of the prefill reads `chunk` tokens, which costs about
-        // as much as feeding `chunk / PREFILL` tokens one at a time.
+        // as much as feeding `chunk / prefill` tokens one at a time.
         let new = self.tokens.len() - self.fed;
-        let (mut row, read) = match cache && new * PREFILL <= new.div_ceil(self.chunk) * self.chunk
-        {
+        let steps = cache && new * self.prefill <= new.div_ceil(self.chunk) * self.chunk;
+        let (mut row, read) = match steps {
             true => {
                 let mut row = Vec::new();
                 while self.fed < self.tokens.len() {
@@ -283,10 +286,20 @@ impl Context {
 }
 
 /// How many times faster than one token at a time a model with a KV
-/// cache reads a prompt in its prefill. A chunk of Qwen3-0.6B with bf16
-/// weights read 4.4 to 4.6 times as many tokens as steps in the same time
-/// on a Tesla T4, and SmolLM2-135M 5.8 times on the Metal GPU of an M4.
-const PREFILL: usize = 4;
+/// cache on `device` reads a prompt in its prefill.
+///
+/// Measured with Qwen3-0.6B in bf16 on a Tesla T4, with few tokens in the
+/// cache, a chunk of 256 took as long as 15 steps at a context of 4096, 17
+/// at 8192 and 21 at 16384, and a chunk of 1024 as long as about 50 at
+/// 4096. With 16, chunks of 256 are used from 17 new tokens on and chunks
+/// of 1024 from 65. SmolLM2-135M read 5.8 times as many tokens in a chunk
+/// as in steps on the Metal GPU of an M4.
+fn prefill(device: Device) -> usize {
+    match device {
+        Device::Cuda | Device::CudaEmulated => 16,
+        Device::Cpu | Device::Metal => 4,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -322,7 +335,7 @@ mod tests {
     #[test]
     fn a_prompt_is_read_after_the_prefix_the_cache_holds() {
         let mut read = Vec::new();
-        let mut ctx = Context::new(64, 64, 100);
+        let mut ctx = Context::new(64, 64, 100, Device::Cpu);
         let mut rng = Rng(0);
         let mut run = |ctx: &mut Context, prompt: &[u32], read: &mut Vec<(u32, usize)>| {
             let kept = ctx.reuse(prompt);
@@ -367,13 +380,54 @@ mod tests {
         assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
     }
 
+    /// A few new tokens are read one at a time and more in chunks. On CUDA,
+    /// where a chunk takes as long as fewer steps, chunks start sooner, but
+    /// a first prompt of 13 tokens is still read one at a time.
+    #[test]
+    fn chunks_start_where_they_are_faster() {
+        use Device::{Cpu, Cuda, CudaEmulated, Metal};
+        for (device, chunk, most) in [
+            (Cpu, 256, 64),
+            (Metal, 256, 64),
+            (Cuda, 256, 16),
+            (CudaEmulated, 256, 16),
+            (Cpu, 1024, 256),
+            (Cuda, 1024, 64),
+        ] {
+            let how = |cached: usize, new: usize| {
+                let mut ctx = Context::new(4096, chunk, 100, device);
+                ctx.append(&vec![1; cached + new]);
+                ctx.fed = cached;
+                let mut read = Vec::new();
+                let r = ctx.generate(
+                    &mut counting(&mut read),
+                    true,
+                    &greedy(1),
+                    &[],
+                    &mut Rng(0),
+                    &mut |_| true,
+                );
+                assert_eq!(read.len(), new);
+                r.unwrap().1
+            };
+            for cached in [0, 190] {
+                for n in [1, 13, most] {
+                    assert_eq!(how(cached, n), Read::Steps(n), "{device:?} by {chunk}");
+                }
+                for n in [most + 1, chunk, chunk + 1, 2 * chunk + 1] {
+                    assert_eq!(how(cached, n), Read::Prefill(n), "{device:?} by {chunk}");
+                }
+            }
+        }
+    }
+
     /// A reply stops at a stop token, which it leaves out, when the
     /// caller says so, and where it fills the context.
     #[test]
     fn a_reply_stops_where_it_should() {
         let mut read = Vec::new();
         let mut rng = Rng(0);
-        let mut ctx = Context::new(64, 64, 100);
+        let mut ctx = Context::new(64, 64, 100, Device::Cpu);
         ctx.append(&[1]);
         let mut logits = counting(&mut read);
         let r = ctx.generate(&mut logits, true, &greedy(10), &[4], &mut rng, &mut |_| {
@@ -387,7 +441,7 @@ mod tests {
         });
         assert_eq!(r.unwrap().0, End::Stop);
         assert_eq!(ctx.tokens(), [1, 2, 3, 3, 4, 5]);
-        let mut ctx = Context::new(4, 4, 100);
+        let mut ctx = Context::new(4, 4, 100, Device::Cpu);
         ctx.append(&[1, 2]);
         let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |_| true);
         assert_eq!(r.unwrap().0, End::Context);

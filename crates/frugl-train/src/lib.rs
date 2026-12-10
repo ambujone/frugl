@@ -927,7 +927,7 @@ impl Trainer {
     /// A conversation with the model, written as `template` writes it,
     /// that starts with the `system` message, or else the template's own.
     /// A reply takes at most `max` tokens, drawn at `temperature` from a
-    /// generator seeded with `seed`.
+    /// generator seeded with `seed`. The model runs on `device`.
     pub fn dialog<'t>(
         &'t self,
         template: &'t Template,
@@ -935,23 +935,25 @@ impl Trainer {
         temperature: f64,
         seed: u64,
         max: usize,
+        device: Device,
     ) -> Result<Dialog<'t>, String> {
         let tk = (self.tokenizer.as_ref())
             .ok_or("a chat needs the tokenizer.json of an instruct model")?;
-        let context = self.context();
+        let context = self.context(device);
         Dialog::new(tk, template, system, context, temperature, seed, max)
     }
 
-    /// An empty [`Context`] for generating with this model: it sees `T`
-    /// tokens, reads the chunks of its prefill and draws from the classes
+    /// An empty [`Context`] for generating with this model on `device`: it
+    /// sees `T` tokens, reads the chunks of its prefill and draws from the classes
     /// that the tokenizer has tokens for.
-    pub fn context(&self) -> Context {
+    pub fn context(&self, device: Device) -> Context {
         let classes = match &self.tokenizer {
             Some(tk) => self.classes.min(tk.len()),
             None => self.classes,
         };
         let t = self.shape[1];
-        Context::new(t, self.kv.as_ref().map_or(t, |kv| kv.chunk), classes)
+        let chunk = self.kv.as_ref().map_or(t, |kv| kv.chunk);
+        Context::new(t, chunk, classes, device)
     }
 
     /// The tokenizer that turns the tokens of token files into text.

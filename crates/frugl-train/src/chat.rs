@@ -1560,7 +1560,7 @@ mod tests {
 
         let end = tk.added("<|im_end|>").unwrap();
         let prompt = tk.encoder().encode(template.reply()).unwrap();
-        let context = Context::new(4096, 4096, tk.len());
+        let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
         let mut d = Dialog::new(&tk, &template, Some("s".into()), context, 0.0, 0, 16).unwrap();
         let mut messages = vec![message(Role::System, "s")];
         // The tokens the model has read, by position.
@@ -1752,7 +1752,7 @@ mod tests {
             &tk,
             &template,
             None,
-            Context::new(4096, 4096, tk.len()),
+            Context::new(4096, 4096, tk.len(), crate::Device::Cpu),
             0.0,
             0,
             4,
