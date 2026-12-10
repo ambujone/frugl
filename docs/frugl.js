@@ -783,8 +783,23 @@ function pickModel(name) {
 
 // Reads a model's config.json from Hugging Face, or fails with what a
 // visitor can do about it. Hugging Face answers 401 both for a gated model
-// and for one that does not exist or is private.
+// and for one that does not exist or is private. Returns the id that was
+// read: for a gated model, that of unsloth's copy if there is one.
 async function fetchConfig(id) {
+  try {
+    return { id, config: await readConfig(id), note: "" };
+  } catch (e) {
+    if (!e.gated) throw e;
+  }
+  const copy = `unsloth/${id.split("/")[1]}`;
+  try {
+    return { id: copy, config: await readConfig(copy), note: `${id} is gated, so the page reads ${copy}, a public copy.` };
+  } catch {
+    throw new Error(`${id} is gated, so this page cannot read its config.json. Try the id of a public copy.`);
+  }
+}
+
+async function readConfig(id) {
   let r;
   try {
     r = await fetch(`https://huggingface.co/${id}/resolve/main/config.json`, {
@@ -796,9 +811,7 @@ async function fetchConfig(id) {
   }
   const code = r.headers.get("x-error-code");
   if (code === "GatedRepo") {
-    throw new Error(
-      `${id} is gated, and this page cannot read gated models. Try an ungated copy, such as one from unsloth.`,
-    );
+    throw Object.assign(new Error(`${id} is gated.`), { gated: true });
   }
   if (code === "EntryNotFound") throw new Error(`${id} has no config.json.`);
   if ([401, 403, 404].includes(r.status)) {
@@ -811,7 +824,7 @@ $("fit-hf").addEventListener("submit", (e) => {
   e.preventDefault();
   const id = $("fit-id")
     .value.trim()
-    .replace(/^https?:\/\/(www\.)?huggingface\.co\//, "")
+    .replace(/^(https?:\/\/)?(www\.)?(huggingface\.co|hf\.co)\/([^/?#]+\/[^/?#]+).*$/, "$4")
     .replace(/\/+$/, "");
   const listed = HF.find((h) => h[1].toLowerCase() === id.toLowerCase());
   fit.fetching = null;
@@ -819,7 +832,7 @@ $("fit-hf").addEventListener("submit", (e) => {
     idNote("");
     pickModel(listed[0]);
   } else if (!HF_ID.test(id) || /--|\.\./.test(id) || id.length > 96) {
-    idNote("A Hugging Face model id looks like Qwen/Qwen2.5-Coder-1.5B.", true);
+    idNote("A Hugging Face id has an owner and a name, such as Qwen/Qwen3-0.6B.", true);
   } else if (fit.configs.has(id)) {
     idNote("");
     pickModel(id);
@@ -828,11 +841,11 @@ $("fit-hf").addEventListener("submit", (e) => {
     idNote(`Reading ${id}/config.json from Hugging Face...`);
     fetchConfig(id).then(
       (c) => {
-        fit.configs.set(id, c);
+        fit.configs.set(c.id, c.config);
         if (fit.fetching !== id) return;
         fit.fetching = null;
-        idNote("");
-        pickModel(id);
+        idNote(c.note);
+        pickModel(c.id);
       },
       (err) => {
         if (fit.fetching !== id) return;
