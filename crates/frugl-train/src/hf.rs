@@ -414,12 +414,7 @@ fn read(config: &[u8], context: u64) -> Result<Config, String> {
     if number(&j, "attention_dropout")?.is_some_and(|p| p != 0.0) {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    if j.get("quantization_config").is_some() {
-        return Err(refused(
-            "quantization_config",
-            "is set: the weights are quantized",
-        ));
-    }
+    not_quantized(&j)?;
     // A sliding window as long as the context changes nothing: every
     // query sees every earlier key either way.
     let sliding = match arch {
@@ -497,6 +492,17 @@ fn llama3_rope(field: &str, v: &Json) -> Result<Llama3Rope, String> {
         ));
     }
     Ok(r)
+}
+
+/// Refuses a config whose weights are quantized. MLX names the field
+/// `quantization`, and its older files have only that one.
+fn not_quantized(j: &Json) -> Result<(), String> {
+    for field in ["quantization_config", "quantization"] {
+        if j.get(field).is_some() {
+            return Err(refused(field, "is set: the weights are quantized"));
+        }
+    }
+    Ok(())
 }
 
 /// The error for a config whose `field` asks for what the program cannot
@@ -1511,6 +1517,10 @@ mod tests {
             (
                 r#""quantization_config": {"bits": 4}"#,
                 "`quantization_config` is set",
+            ),
+            (
+                r#""quantization": {"group_size": 64, "bits": 4}"#,
+                "`quantization` is set",
             ),
             (
                 r#""num_key_value_heads": 2"#,
