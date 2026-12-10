@@ -782,12 +782,14 @@ Face directory, with its `config.json`, `model.safetensors`,
 `tokenizer.json` and `tokenizer_config.json`:
 
 ```
-mkdir smol
+mkdir -p smol
 for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -L -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
+  curl -fL -C - -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
 done
 ./target/release/frugl chat smol
 ```
+
+If the download stops, run the loop again and it picks up where it stopped.
 
 Type a message and press Enter. The reply appears as the model writes it.
 `/reset` starts the conversation over and `/exit` or Ctrl-D ends it.
@@ -891,7 +893,7 @@ fine-tune it and talk to the result:
 
 ```
 for f in model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -L -o examples/chat/$f https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/$f
+  curl -fL -C - -o examples/chat/$f https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/$f
 done
 ./target/release/frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
 ./target/release/frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
