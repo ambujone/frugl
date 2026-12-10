@@ -756,9 +756,10 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
     fanless 16 GB MacBook Air, in an 8.25 GiB plan with bf16 activations and int8
     optimizer state. A step of 128 tokens takes 2.9 s, and the longest run so far is
     50 steps.</span></li>
-  <li><span class="value">81 vs 86 ms</span><span class="label">A GPT-2 124M step on a T4
-    in fp32 at batch 4x64, frugl's CUDA backend vs torch.compile with fused AdamW.
-    llm.c takes 77 ms.</span></li>
+  <li><span class="value">86 vs 91 ms</span><span class="label">A GPT-2 124M step on a T4
+    in fp32 at batch 4x64, frugl's CUDA backend vs torch.compile with fused AdamW,
+    with a GPU peak of 2.05 vs 2.70 GiB. llm.c takes 81 ms, and PyTorch in fp16
+    53 ms.</span></li>
 </ul>
 <p class="muted small sources">How they were measured:
   <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
