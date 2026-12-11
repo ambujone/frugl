@@ -7,9 +7,10 @@
 //! Each file is downloaded to a name ending in `.part` and renamed when it
 //! is whole and, for the large files that Hugging Face lists a SHA-256
 //! for, matches it. So a file with its own name is always complete, and a
-//! stopped download resumes from its `.part` file. The weights come last, so a
-//! directory that has them has every file and is used without asking
-//! Hugging Face.
+//! stopped download resumes from its `.part` file. The weights come last,
+//! so a directory that has them has every file and is used without asking
+//! Hugging Face. A frugl that downloads a model locks its directory, and
+//! another that wants the same model waits for it.
 
 use frugl_train::json::Json;
 use std::io::{IsTerminal, Write};
@@ -106,6 +107,11 @@ fn fetch(id: &str, dir: &Path, need: Need) -> Result<(), String> {
     let repo = hub.repo(id)?;
     let (files, split) = plan(id, &repo, need)?;
     std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+    let _lock = lock(dir, id)?;
+    // Another frugl may have downloaded the files while this one waited.
+    if complete(dir, need) {
+        return Ok(());
+    }
     match need {
         Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
         Need::Model => eprintln!(
@@ -132,6 +138,44 @@ fn fetch(id: &str, dir: &Path, need: Need) -> Result<(), String> {
         hub.download(id, &repo, f, dir)?;
     }
     Ok(())
+}
+
+/// Locks the directory `dir` of model `id` until the file this returns is
+/// closed, waiting while another frugl has it. Two downloads into the same
+/// `.part` file would mix their bytes. The system frees the lock when
+/// frugl ends, however it ends, so a stopped download leaves no stale
+/// lock behind.
+fn lock(dir: &Path, id: &str) -> Result<std::fs::File, String> {
+    let path = dir.join(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| crate::file_error(&path, &e))?;
+    #[cfg(unix)]
+    {
+        use std::ffi::c_int;
+        use std::os::fd::AsRawFd;
+        const LOCK_EX: c_int = 2;
+        const LOCK_NB: c_int = 4;
+        unsafe extern "C" {
+            fn flock(fd: c_int, op: c_int) -> c_int;
+        }
+        let fd = file.as_raw_fd();
+        // SAFETY: `flock` is the C library's and `fd` is open. If locking
+        // fails for another reason than a lock held elsewhere, such as a
+        // file system without locks, the download goes on as without one.
+        if unsafe { flock(fd, LOCK_EX | LOCK_NB) } != 0
+            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
+        {
+            eprintln!("Another frugl is downloading {id}. Waiting for it to finish.");
+            unsafe { flock(fd, LOCK_EX) };
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = id;
+    Ok(file)
 }
 
 /// Refuses the model in `dir` before its weights download if frugl cannot
@@ -717,6 +761,26 @@ mod tests {
         assert!(complete(&dir, Need::Model));
         std::fs::remove_file(dir.join("chat_template.jinja")).unwrap();
         assert!(!complete(&dir, Need::Model));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A second lock of a model's directory waits until the first is
+    /// closed.
+    #[cfg(unix)]
+    #[test]
+    fn a_locked_directory_waits() {
+        let dir = std::env::temp_dir().join(format!("frugl-hub-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = lock(&dir, "o/m").unwrap();
+        let start = std::time::Instant::now();
+        let second = std::thread::scope(|s| {
+            let waiter = s.spawn(|| lock(&dir, "o/m").map(|_| start.elapsed()));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!waiter.is_finished());
+            drop(first);
+            waiter.join().unwrap().unwrap()
+        });
+        assert!(second >= Duration::from_millis(300), "{second:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
