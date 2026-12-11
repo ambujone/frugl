@@ -8,7 +8,7 @@ fit or tells you what to change.
 
 **[See if your model fits](https://ambujone.github.io/frugl/)** in your browser,
 with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3
-model. Or **[try frugl on your computer in 5 minutes](#try-it-in-5-minutes)**.
+model of up to about 8B. Or **[try frugl on your computer in 5 minutes](#try-it-in-5-minutes)**.
 
 Here a small chat model learns to talk like a pirate. Training doesn't fit the
 450 MiB limit at first, so frugl stops and names the line to add. With that
