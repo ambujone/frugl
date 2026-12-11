@@ -102,7 +102,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     let weights = weights.unwrap_or_default();
     let b = batch.unwrap_or(1);
-    let plan = |lora: bool| -> Result<Result<Fit, FitError>, String> {
+    let plan = |lora: bool, weights: Weights| -> Result<Result<Fit, FitError>, String> {
         let lora = lora.then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
         let (g, train, _) = crate::training_step(path, program(b, t, lora)?, Some(weights))?;
         let allow = Allow::of(&train.allow).0;
@@ -115,7 +115,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         _ => format!("a rank-{LORA_RANK} LoRA fine-tune"),
     };
     let what = format!("{path}: {what} at batch {b} x {t} tokens");
-    let e = match plan(task == Task::Lora)? {
+    let e = match plan(task == Task::Lora, weights)? {
         Ok(fit) => {
             println!("{what} {}", budget.fits(fit.total_bytes()));
             if let Some(d) = fit.describe() {
@@ -146,7 +146,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     // LoRA trains far fewer weights, so it is what to try when no allow
     // line is enough.
     if task != Task::Lora && more.iter().all(|m| m.1.is_err()) {
-        let line = match plan(true)? {
+        let line = match plan(true, weights)? {
             Ok(fit) => format!(" it fits: {}", fmt_bytes(fit.total_bytes())),
             // The first allow line that fits, or the smallest plan.
             Err(FitError::TooBig { best, more, .. }) => {
@@ -178,6 +178,29 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             Err(e) => return Err(format!("{path}: {e}")),
         };
         s += &format!("\n  with --task lora{line}");
+    }
+    // QLoRA: LoRA with the frozen weights in q8 or q4, which plans the
+    // same step with smaller weights.
+    if task == Task::Lora && !weights.dtype().is_quantized() {
+        for w in [Weights::Q8, Weights::Q4] {
+            let line = match plan(true, w)? {
+                Ok(fit) => format!("it fits: {}", fmt_bytes(fit.total_bytes())),
+                Err(FitError::TooBig { best, .. }) => {
+                    let least = best.total_bytes();
+                    format!(
+                        "the smallest plan is {}, still over by {}",
+                        fmt_bytes(least),
+                        fmt_bytes(least - b)
+                    )
+                }
+                Err(e) => return Err(format!("{path}: {e}")),
+            };
+            let fits = line.starts_with("it fits");
+            s += &format!("\n  with --weights {} {line}", w.dtype());
+            if fits {
+                break;
+            }
+        }
     }
     Err(s)
 }
