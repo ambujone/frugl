@@ -397,15 +397,16 @@ fn run(args: &[String]) -> Result<(), String> {
             let c = &args[0];
             let what = match c.as_str() {
                 "chat" | "serve" => "a Hugging Face model's id or directory, or a .frugl program",
+                "fit" => "a Hugging Face model's id or directory, or its config.json",
                 _ => "a file",
             };
             return Err(format!("`{c}` needs {what}, see `frugl help {c}`"));
         }
     };
     if let Err(e) = std::fs::metadata(path) {
-        // chat, serve and new download a Hugging Face model given its id,
-        // once they have read their options.
-        let id = matches!(cmd, "chat" | "serve" | "new") && hub::is_id(path);
+        // chat, serve, new and fit download a Hugging Face model given its
+        // id, once they have read their options.
+        let id = matches!(cmd, "chat" | "serve" | "new" | "fit") && hub::is_id(path);
         if !id || e.kind() != std::io::ErrorKind::NotFound {
             return Err(file_error(Path::new(path), &e) + &download_hint(cmd, path));
         }
@@ -413,6 +414,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match cmd {
         "encode" => return encode(path, &args[2..]),
         "new" => return new(path, &args[2..]),
+        "fit" => return fit::command(path, &args[2..]),
         "chat" => return chat(path, &args[2..]),
         "serve" => return serve(path, &args[2..]),
         _ => {}
@@ -453,20 +455,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         text::parse(&source()?).map_err(|e| format!("{path}:{e}"))
     };
-    // The training step of a program, its train block and its optimizer.
-    let train_step = |weights| -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
-        let m = compile()?;
-        let t = m
-            .train
-            .ok_or_else(|| format!("`{path}` has no train block"))?;
-        let s = m
-            .step
-            .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
-        let o = frugl_train::step_options(&t);
-        let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
-            .map_err(|e| format!("{path}: {e}"))?;
-        Ok((step, t, s))
-    };
+    let train_step = |weights| training_step(path, compile()?, weights);
     match cmd {
         "check" if frugl => {
             let m = compile()?;
@@ -677,10 +666,29 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The training step of program `m` at `path`, its train block and its
+/// optimizer. The step stores frozen params as `weights`.
+fn training_step(
+    path: &str,
+    m: Module,
+    weights: frugl_train::Weights,
+) -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
+    let t = m
+        .train
+        .ok_or_else(|| format!("`{path}` has no train block"))?;
+    let s = m
+        .step
+        .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
+    let o = frugl_train::step_options(&t);
+    let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
+        .map_err(|e| format!("{path}: {e}"))?;
+    Ok((step, t, s))
+}
+
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 17] = [
     "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "chat", "serve", "export", "encode", "new",
+    "sample", "chat", "serve", "export", "encode", "new", "fit",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -2325,13 +2333,6 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
     };
     let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
     let mut rest = args.iter();
-    let count = |name: &str, v: Option<&String>| -> Result<usize, String> {
-        let v = v.ok_or_else(|| format!("{name} needs a number"))?;
-        v.parse()
-            .ok()
-            .filter(|&n| n > 0)
-            .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
-    };
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
@@ -2386,6 +2387,15 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
     std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
     println!("wrote {}", out.display());
     Ok(())
+}
+
+/// The value `v` of option `name`, a whole number above 0.
+fn count(name: &str, v: Option<&String>) -> Result<usize, String> {
+    let v = v.ok_or_else(|| format!("{name} needs a number"))?;
+    v.parse()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
 }
 
 /// Runs `plan`, which fits a step in `budget`. If the search is still

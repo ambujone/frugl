@@ -1590,6 +1590,136 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl fit` plans what `frugl new` writes for a config and says whether
+/// it fits, and what would make it fit if not.
+#[test]
+fn fit_says_whether_a_model_fits_and_what_would_make_it() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-fit-command-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.json").to_str().unwrap().to_string();
+    let small = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 576,
+        "intermediate_size": 1536, "num_attention_heads": 9, "num_hidden_layers": 4,
+        "num_key_value_heads": 3, "tie_word_embeddings": true, "vocab_size": 49152}"#;
+    std::fs::write(&config, small).unwrap();
+    let dir = dir.to_str().unwrap();
+    let fit = |args: &[&str]| {
+        let out = frugl(&[&["fit"], args].concat());
+        let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+        (out.status.success(), text)
+    };
+
+    // The config or its directory, in the memory that frugl serve takes
+    // or in --budget.
+    let (ok, text) = fit(&[dir]);
+    assert!(ok, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "{dir}: a full fine-tune at batch 1 x 1024 tokens fits in "
+        )),
+        "{text}"
+    );
+    assert!(text.contains(" of this computer's "), "{text}");
+    let (ok, text) = fit(&[
+        &config,
+        "--budget",
+        "none",
+        "--batch",
+        "2",
+        "--context",
+        "256",
+    ]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        text,
+        format!("{config}: a full fine-tune at batch 2 x 256 tokens plans 823.66 MiB\n")
+    );
+
+    // A step that does not fit gives each allow line, then LoRA.
+    let (ok, text) = fit(&[&config, "--budget", "1MiB"]);
+    assert!(!ok);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[0],
+        format!(
+            "error: {config}: a full fine-tune at batch 1 x 1024 tokens does not fit in \
+             1.00 MiB: the smallest plan is 881.57 MiB, over by 880.57 MiB"
+        )
+    );
+    assert_eq!(
+        lines[3],
+        "  with `allow store bf16 for activations, store int8 for optimizer` the smallest \
+         plan is 554.56 MiB, still over by 553.56 MiB"
+    );
+    assert_eq!(
+        lines[4],
+        "  with --task lora and `allow store bf16 for activations, store int8 for optimizer` \
+         the smallest plan is 378.52 MiB, still over by 377.52 MiB"
+    );
+    assert_eq!(lines.len(), 5, "{text}");
+    let (ok, text) = fit(&[&config, "--budget", "700MiB"]);
+    assert!(!ok);
+    assert!(
+        text.contains("\n  with `allow store int8 for optimizer` it fits: "),
+        "{text}"
+    );
+    assert!(!text.contains("--task lora"), "{text}");
+    let (ok, text) = fit(&[&config, "--budget", "1GiB", "--task", "lora"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "{config}: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 1.00 GiB: "
+        )),
+        "{text}"
+    );
+
+    // Generating text: smaller weights, then a shorter context.
+    let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "45MiB"]);
+    assert!(!ok);
+    assert_eq!(
+        text,
+        format!(
+            "error: {dir}: generating text with 1024 tokens of context does not fit in \
+             45.00 MiB: bf16 weights 81.01 MiB, KV cache 6.00 MiB for 1024 tokens, working \
+             memory 19.17 MiB to read 256 tokens at once, 106.18 MiB in all, over by 61.18 MiB\n  \
+             with --weights q8 it is 68.21 MiB, still over by 23.21 MiB\n  \
+             with --weights q4 it is 47.96 MiB, still over by 2.96 MiB\n  \
+             with --context 512 and --weights q4 it fits\n"
+        )
+    );
+    let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "60MiB"]);
+    assert!(!ok);
+    assert!(
+        text.ends_with("\n  with --weights q4 it fits: 47.96 MiB\n"),
+        "{text}"
+    );
+    let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "1GiB"]);
+    assert!(ok, "{text}");
+    assert!(
+        text.ends_with(", 106.18 MiB in all, 917.82 MiB to spare\n"),
+        "{text}"
+    );
+
+    for (args, err) in [
+        (
+            &["--task", "talk"][..],
+            "--task needs finetune, lora, train or infer",
+        ),
+        (
+            &["--task", "infer", "--batch", "2"],
+            "--batch is for training",
+        ),
+        (&["--weights", "q4"], "--weights q4 is for sampling"),
+    ] {
+        let (ok, text) = fit(&[&[dir][..], args].concat());
+        assert!(!ok);
+        assert!(
+            text.starts_with(&format!("error: {err}")),
+            "{args:?}: {text}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A byte-level `tokenizer.json` with a token for every byte and the
 /// added tokens of ChatML: 259 tokens.
 fn chatml_tokenizer() -> String {
