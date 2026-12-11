@@ -2109,7 +2109,8 @@ fn chat_answers_what_a_fine_tune_taught() {
 }
 
 /// A stand-in for Hugging Face on 127.0.0.1. It serves the files of the
-/// model directory `dir` as the model `owner/tiny` and lists them for
+/// model directory `dir` as the model `owner/tiny`, and as `owner/bad`,
+/// whose listed SHA-256 of model.safetensors is wrong. It lists them for
 /// `owner/gated`, whose files need a token it never accepts. It cuts off
 /// the first download of model.safetensors halfway and logs the path and
 /// the first byte asked for of each request. Returns its URL and the log.
@@ -2125,17 +2126,23 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
         "tokenizer.json",
         "tokenizer_config.json",
     ];
-    let siblings: Vec<String> = files
-        .iter()
-        .map(|f| {
-            let size = std::fs::metadata(dir.join(f)).unwrap().len();
-            format!(r#"{{"rfilename": "{f}", "blobId": "b10b", "size": {size}}}"#)
-        })
-        .collect();
-    let api = format!(
-        r#"{{"sha": "c0ffee", "siblings": [{}]}}"#,
-        siblings.join(", ")
-    );
+    // The listing, with `lfs` after the size of model.safetensors.
+    let listing = |lfs: &str| {
+        let siblings: Vec<String> = files
+            .iter()
+            .map(|f| {
+                let size = std::fs::metadata(dir.join(f)).unwrap().len();
+                let lfs = if *f == "model.safetensors" { lfs } else { "" };
+                format!(r#"{{"rfilename": "{f}", "blobId": "b10b", "size": {size}{lfs}}}"#)
+            })
+            .collect();
+        format!(
+            r#"{{"sha": "c0ffee", "siblings": [{}]}}"#,
+            siblings.join(", ")
+        )
+    };
+    let api = listing("");
+    let bad = listing(&format!(r#", "lfs": {{"sha256": "{}"}}"#, "0".repeat(64)));
     std::thread::spawn(move || {
         let mut cut = true;
         for stream in listener.incoming() {
@@ -2165,8 +2172,11 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 "/api/models/owner/tiny?blobs=true" | "/api/models/owner/gated?blobs=true" => {
                     ("200 OK", api.clone().into_bytes())
                 }
-                p if p.starts_with("/owner/tiny/resolve/c0ffee/") => {
-                    let f = &p["/owner/tiny/resolve/c0ffee/".len()..];
+                "/api/models/owner/bad?blobs=true" => ("200 OK", bad.clone().into_bytes()),
+                p if p.starts_with("/owner/tiny/resolve/c0ffee/")
+                    || p.starts_with("/owner/bad/resolve/c0ffee/") =>
+                {
+                    let f = p.split_once("/resolve/c0ffee/").unwrap().1;
                     let bytes = std::fs::read(dir.join(f)).unwrap();
                     if f == "model.safetensors" && cut {
                         cut = false;
@@ -2367,6 +2377,28 @@ fn a_hugging_face_id_downloads_the_model() {
     );
     let (ok, _, err) = run(&chat, offline, None);
     assert!(ok, "{err}");
+
+    // Weights that do not match their SHA-256 are deleted, not used.
+    let (ok, _, err) = run(&["chat", "owner/bad", "--backend", "interp"], &url, None);
+    assert!(!ok);
+    assert!(
+        err.ends_with(
+            "error: the download of model.safetensors does not match the SHA-256 that Hugging \
+             Face lists for it, so frugl deleted it. Run the same command again to download it \
+             again\n"
+        ),
+        "{err}"
+    );
+    let bad = cache.join("frugl/hf/owner/bad");
+    let mut left: Vec<_> = std::fs::read_dir(&bad)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["config.json", "tokenizer.json", "tokenizer_config.json"]
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
