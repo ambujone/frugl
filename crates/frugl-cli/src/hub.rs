@@ -54,6 +54,17 @@ pub fn is_id(s: &str) -> bool {
 /// this is the directory of its downloaded files, or for [`Need::Config`]
 /// the config.json in it, after downloading those that are missing.
 pub fn local(path: &str, need: Need) -> Result<String, String> {
+    local_checked(path, need, |_| Ok(()))
+}
+
+/// As [`local`], but a download runs `fits` on the model's directory once
+/// it has every file but the weights, and stops if `fits` fails. So a
+/// model that does not fit is refused before its weights download.
+pub fn local_checked(
+    path: &str,
+    need: Need,
+    fits: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
     if Path::new(path).exists() || !is_id(path) {
         return Ok(path.into());
     }
@@ -61,17 +72,20 @@ pub fn local(path: &str, need: Need) -> Result<String, String> {
         "frugl keeps downloaded models in ~/.cache/frugl/hf, but HOME is not set. \
          Set HOME or XDG_CACHE_HOME",
     )?;
-    let dir = model_dir(&cache, path);
-    if !complete(&dir, need) {
-        fetch(path, &dir, need)?;
-    }
-    let p = match need {
-        Need::Config => dir.join("config.json"),
-        Need::Model => dir,
+    let utf8 = |p: PathBuf| {
+        p.into_os_string()
+            .into_string()
+            .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
     };
-    p.into_os_string()
-        .into_string()
-        .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
+    let dir = model_dir(&cache, path);
+    let text = utf8(dir.clone())?;
+    if !complete(&dir, need) {
+        fetch(path, &dir, need, || fits(&text))?;
+    }
+    match need {
+        Need::Config => utf8(dir.join("config.json")),
+        Need::Model => Ok(text),
+    }
 }
 
 /// The directory of model `id` in the cache directory `cache`.
@@ -101,8 +115,13 @@ fn complete(dir: &Path, need: Need) -> bool {
 }
 
 /// Downloads the files of model `id` that `need` reads to `dir`, skipping
-/// those it has.
-fn fetch(id: &str, dir: &Path, need: Need) -> Result<(), String> {
+/// those it has. `fits` runs before the weights download.
+fn fetch(
+    id: &str,
+    dir: &Path,
+    need: Need,
+    fits: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let hub = Hub::from_env();
     let repo = hub.repo(id)?;
     let (files, split) = plan(id, &repo, need)?;
@@ -126,6 +145,7 @@ fn fetch(id: &str, dir: &Path, need: Need) -> Result<(), String> {
         return Ok(());
     }
     check(id, dir, split)?;
+    fits()?;
     let weights = match split {
         true => {
             let index = dir.join(INDEX);
