@@ -3,9 +3,11 @@
 This page walks through every command, the example programs, the data
 formats and checkpoints. The [README](../README.md) has the short version
 and the [language reference](language.md) covers the syntax and the
-builtins. Run the commands from the repository root. If you downloaded a
-release, run them in its folder and type `./frugl` where they say
-`./target/release/frugl`.
+builtins. Run the commands from the folder of the release you unpacked,
+with frugl on your `PATH` as the README's first step puts it, or from the
+root of the repository. From a source build, `cargo install --path
+crates/frugl-cli` puts `frugl` on your `PATH`, or run
+`export PATH="$PWD/target/release:$PATH"` after `cargo build --release`.
 
 ## Commands
 
@@ -17,17 +19,18 @@ To install only the `frugl` binary, without the examples, run
 
 ```
 cargo build --release
-./target/release/frugl check examples/mlp.fgir
-./target/release/frugl check examples/gpt2-124m/gpt2.frugl
-./target/release/frugl lower examples/tiny/tiny.frugl
-./target/release/frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
-./target/release/frugl grad examples/mlp_forward.fgir --opt sgd
-./target/release/frugl plan examples/gpt2-124m/gpt2.frugl
-./target/release/frugl build examples/mlp.fgir -o build/mlp --emit-main
-./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
-./target/release/frugl train examples/tiny/tiny.frugl --save tiny.bin
-./target/release/frugl train examples/tiny/tiny.frugl --backend interp
-./target/release/frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
+export PATH="$PWD/target/release:$PATH"
+frugl check examples/mlp.fgir
+frugl check examples/gpt2-124m/gpt2.frugl
+frugl lower examples/tiny/tiny.frugl
+frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+frugl grad examples/mlp_forward.fgir --opt sgd
+frugl plan examples/gpt2-124m/gpt2.frugl
+frugl build examples/mlp.fgir -o build/mlp --emit-main
+frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
+frugl train examples/tiny/tiny.frugl --save tiny.bin
+frugl train examples/tiny/tiny.frugl --backend interp
+frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 cargo test --release
 ```
 
@@ -35,7 +38,7 @@ On Apple silicon, `--backend metal` runs the step's kernels on the GPU.
 It is macOS only:
 
 ```
-./target/release/frugl train examples/tiny/tiny.frugl --backend metal
+frugl train examples/tiny/tiny.frugl --backend metal
 ```
 
 Metal runs every example. Tests cover the tiny model and the 3.2M-param
@@ -97,7 +100,7 @@ When the step needs recomputation to fit, `plan` says what it recomputes and
 what that costs:
 
 ```
-./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
+frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
 ...
 total planned          1.74 GiB  (1863341312 bytes)
 ...
@@ -120,8 +123,8 @@ block's budget is for training, so it does not count here. Planning needs
 no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
 
 ```
-./target/release/frugl new config.json -o llama-3.2-1b.frugl --context 2048
-./target/release/frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
+frugl new config.json -o llama-3.2-1b.frugl --context 2048
+frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
 llama-3.2-1b.frugl: sampling with bf16 weights and a KV cache of 2048 tokens, 64.00 KiB per token
 persistent             2.43 GiB  (2605846528 bytes)  params 2.30 GiB, KV cache 128.00 MiB
 prefill, 2048 tokens at once:
@@ -258,8 +261,8 @@ evaluation.
 
 ```
 examples/shakespeare/fetch.sh
-VECLIB_MAXIMUM_THREADS=1 ./target/release/frugl train examples/shakespeare/shakespeare.frugl --backend c --threads 1 --save shakespeare.bin
-./target/release/frugl sample examples/shakespeare/shakespeare.frugl --load shakespeare.bin --prompt "ROMEO:" --tokens 400 --seed 1
+VECLIB_MAXIMUM_THREADS=1 frugl train examples/shakespeare/shakespeare.frugl --backend c --threads 1 --save shakespeare.bin
+frugl sample examples/shakespeare/shakespeare.frugl --load shakespeare.bin --prompt "ROMEO:" --tokens 400 --seed 1
 ```
 
 On one core of an Apple M4, the 5,000 steps of 12 windows of 64
@@ -333,7 +336,7 @@ end-of-text token, then the tokens of the text. It writes uint16 tokens for
 a vocabulary of at most 65,536 tokens and uint32 tokens for a larger one.
 
 ```
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
 ```
 
 ## TinyStories
@@ -366,9 +369,9 @@ In an llm.c checkout, `python dev/data/tinystories.py` writes
 to `examples/tinystories/` and run:
 
 ```
-./target/release/frugl train examples/tinystories/stories.frugl --backend c --warmup 10 --tokenizer examples/tinystories/gpt2_tokenizer.bin --save stories.ck
-./target/release/frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin
-./target/release/frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
+frugl train examples/tinystories/stories.frugl --backend c --warmup 10 --tokenizer examples/tinystories/gpt2_tokenizer.bin --save stories.ck
+frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin
+frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
 
 The last command continues the prompt. The model of that run wrote, with
@@ -457,7 +460,7 @@ MB) and the tokenizer, then continue a prompt:
 ```
 curl -L -o examples/smollm2/model.safetensors https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
 curl -L -o examples/smollm2/tokenizer.json https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
-./target/release/frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 60 --seed 1
+frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 60 --seed 1
 ```
 
 One run wrote:
@@ -476,7 +479,7 @@ tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
 Give `--prompt` more than once to generate several texts at once:
 
 ```sh
-./target/release/frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --temperature 0 --tokens 40 --prompt "The capital of France is" --prompt "Once upon a time, there was a little dragon who"
+frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --temperature 0 --tokens 40 --prompt "The capital of France is" --prompt "Once upon a time, there was a little dragon who"
 ```
 
 Each prompt gets a row of the model with its own KV cache, and every
@@ -574,9 +577,9 @@ text, at batch 4x128 with AdamW. This run used tiny Shakespeare, split by
 
 ```
 examples/shakespeare/fetch.sh
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/val.bin
-./target/release/frugl train examples/smollm2/smollm2.frugl --backend c --threads 3 --budget 2.25GiB --tokenizer examples/smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save tuned.ck
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/val.bin
+frugl train examples/smollm2/smollm2.frugl --backend c --threads 3 --budget 2.25GiB --tokenizer examples/smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save tuned.ck
 ```
 
 ```
@@ -612,7 +615,7 @@ file, so transformers loads the result. Put the model's `config.json` next
 to it:
 
 ```
-./target/release/frugl export examples/smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
+frugl export examples/smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
 ```
 
 `AutoModelForCausalLM.from_pretrained("tuned")` loaded that file and at
@@ -680,10 +683,10 @@ token files as for the full fine-tune, then plan and train:
 examples/shakespeare/fetch.sh
 curl -L -o examples/lora/model.safetensors https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
 curl -L -o examples/lora/tokenizer.json https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/val.bin
-./target/release/frugl plan examples/lora/lora.frugl
-./target/release/frugl train examples/lora/lora.frugl --backend c --threads 3 --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save lora.ck
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/val.bin
+frugl plan examples/lora/lora.frugl
+frugl train examples/lora/lora.frugl --backend c --threads 3 --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save lora.ck
 ```
 
 These runs compared LoRA with a full fine-tune, the program `frugl new`
@@ -756,7 +759,7 @@ the LoRA params out, so the file holds only the model's own tensors and
 loads as the plain model:
 
 ```
-./target/release/frugl export examples/lora/lora.frugl --load lora.ck --merge-lora -o tuned/model.safetensors
+frugl export examples/lora/lora.frugl --load lora.ck --merge-lora -o tuned/model.safetensors
 merged `q_a` and `q_b` into `q_w`, scale 2, 30 updates
 merged `v_a` and `v_b` into `v_w`, scale 2, 30 updates
 wrote tuned/model.safetensors
@@ -804,7 +807,7 @@ mkdir -p smol
 for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
   curl -fL -C - -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
 done
-./target/release/frugl chat smol
+frugl chat smol
 ```
 
 If the download stops, run the loop again and it picks up where it stopped.
@@ -815,7 +818,7 @@ frugl chat reads one message a line from stdin, so it also answers in a
 pipe:
 
 ```
-$ printf 'What is the capital of France?\nAnd of Italy?\n' | ./target/release/frugl chat smol --temperature 0
+$ printf 'What is the capital of France?\nAnd of Italy?\n' | frugl chat smol --temperature 0
 The capital of France is Paris.
 The capital of Italy is Rome.
 ```
@@ -865,7 +868,7 @@ window, 512 tokens for the 270M and 1B models, so give `frugl chat` and
 `frugl serve` `--context 512` for them:
 
 ```
-./target/release/frugl chat gemma-3-270m-it --context 512
+frugl chat gemma-3-270m-it --context 512
 ```
 
 Mistral 7B Instruct v0.3's template writes each user message between
@@ -940,9 +943,9 @@ fine-tune it and talk to the result:
 for f in model.safetensors tokenizer.json tokenizer_config.json; do
   curl -fL -C - -o examples/chat/$f https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/$f
 done
-./target/release/frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
-./target/release/frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
-./target/release/frugl chat examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json
+frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
+frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
+frugl chat examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json
 ```
 
 This run was on a fanless MacBook Air (M4, 16 GB) with other jobs
@@ -995,7 +998,7 @@ coding agent or any OpenAI client can use a model on your computer, such
 as a fine-tune. It takes a model as `frugl chat` does:
 
 ```
-./target/release/frugl serve smol --backend metal
+frugl serve smol --backend metal
 ```
 
 Before it loads the weights, it plans their memory with the KV cache and
@@ -1102,8 +1105,8 @@ downloaded:
 
 ```
 curl -L -o config.json https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B/resolve/main/config.json
-./target/release/frugl new config.json -o smollm2-1.7b.frugl
-./target/release/frugl plan smollm2-1.7b.frugl --budget 12GiB
+frugl new config.json -o smollm2-1.7b.frugl
+frugl plan smollm2-1.7b.frugl --budget 12GiB
 ```
 
 The program trains at batch 4x128 with AdamW. `--batch` and `--context`
@@ -1194,7 +1197,7 @@ MB) and the tokenizer, then continue a prompt:
 ```
 curl -L -o examples/qwen2.5/model.safetensors https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/model.safetensors
 curl -L -o examples/qwen2.5/tokenizer.json https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/tokenizer.json
-./target/release/frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
+frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
 ```
 
 The 40 tokens are the ones transformers picks.
@@ -1240,9 +1243,9 @@ optimizer state, so with a budget of 4.5 GiB it fits on a 16 GB Mac:
 
 ```
 examples/shakespeare/fetch.sh
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/val.bin
-./target/release/frugl train examples/qwen2.5/qwen2.5.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer examples/qwen2.5/tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/val.bin
+frugl train examples/qwen2.5/qwen2.5.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer examples/qwen2.5/tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
 ```
 
 ```
@@ -1287,8 +1290,8 @@ continue a prompt:
 curl -L -o config.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/config.json
 curl -L -o model.safetensors https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/model.safetensors
 curl -L -o tokenizer.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/tokenizer.json
-./target/release/frugl new config.json -o llama3.2-1b.frugl --batch 1 --context 128
-./target/release/frugl sample llama3.2-1b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
+frugl new config.json -o llama3.2-1b.frugl --batch 1 --context 128
+frugl sample llama3.2-1b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
 ```
 
 ```
@@ -1342,9 +1345,9 @@ program above with its `allow` line on and `eval every 10 on val batches
 
 ```
 examples/shakespeare/fetch.sh
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-./target/release/frugl train llama3.2-1b.frugl --backend c --threads 2 --budget 8.25GiB --tokenizer tokenizer.json --steps 50 --seed 1
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+frugl train llama3.2-1b.frugl --backend c --threads 2 --budget 8.25GiB --tokenizer tokenizer.json --steps 50 --seed 1
 ```
 
 ```
@@ -1403,8 +1406,8 @@ the tokenizer, then continue a prompt:
 curl -L -o config.json https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/config.json
 curl -L -o model.safetensors https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/model.safetensors
 curl -L -o tokenizer.json https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/tokenizer.json
-./target/release/frugl new config.json -o tinyllama.frugl --batch 1 --context 128
-./target/release/frugl sample tinyllama.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
+frugl new config.json -o tinyllama.frugl --batch 1 --context 128
+frugl sample tinyllama.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
 ```
 
 ```
@@ -1475,9 +1478,9 @@ optimizer state it fits in 7 GiB. This run used the program above with its
 
 ```
 examples/shakespeare/fetch.sh
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-./target/release/frugl train tinyllama.frugl --backend c --threads 2 --budget 7GiB --tokenizer tokenizer.json --steps 20 --seed 1
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+frugl train tinyllama.frugl --backend c --threads 2 --budget 7GiB --tokenizer tokenizer.json --steps 20 --seed 1
 ```
 
 ```
@@ -1511,8 +1514,8 @@ curl -L -o config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/confi
 curl -L -o model.safetensors https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/model.safetensors
 curl -L -o tokenizer.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json
 curl -L -o generation_config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/generation_config.json
-./target/release/frugl new config.json -o qwen3-0.6b.frugl --batch 1 --context 128
-./target/release/frugl sample qwen3-0.6b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
+frugl new config.json -o qwen3-0.6b.frugl --batch 1 --context 128
+frugl sample qwen3-0.6b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
 ```
 
 ```
@@ -1581,10 +1584,10 @@ activations and int8 optimizer state it fits in 4.5 GiB:
 
 ```
 examples/shakespeare/fetch.sh
-./target/release/frugl new config.json -o qwen3-0.6b-train.frugl
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-./target/release/frugl train qwen3-0.6b-train.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
+frugl new config.json -o qwen3-0.6b-train.frugl
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+frugl train qwen3-0.6b-train.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
 ```
 
 ```
@@ -1645,8 +1648,8 @@ and the same terms apply to them. Download the config, the weights
 curl -L -o config.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/config.json
 curl -L -o model.safetensors https://huggingface.co/unsloth/gemma-3-270m/resolve/main/model.safetensors
 curl -L -o tokenizer.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/tokenizer.json
-./target/release/frugl new config.json -o gemma3-270m.frugl
-./target/release/frugl plan gemma3-270m.frugl
+frugl new config.json -o gemma3-270m.frugl
+frugl plan gemma3-270m.frugl
 ```
 
 Gemma 3 differs from Llama in several places, and the program computes
@@ -1673,8 +1676,8 @@ models use, logit soft-capping and bidirectional attention.
 To generate text, write a program with a batch of 1:
 
 ```
-./target/release/frugl new config.json -o gemma3-sample.frugl --batch 1 --context 128
-./target/release/frugl sample gemma3-sample.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
+frugl new config.json -o gemma3-sample.frugl --batch 1 --context 128
+frugl sample gemma3-sample.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
 ```
 
 ```
@@ -1753,9 +1756,9 @@ pass and the step fits. This run used the program above with `eval every
 
 ```
 examples/shakespeare/fetch.sh
-./target/release/frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-./target/release/frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-./target/release/frugl train gemma3-270m.frugl --backend c --threads 3 --budget 4.5GiB --steps 30 --seed 1 --save tuned.ck
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
+frugl train gemma3-270m.frugl --backend c --threads 3 --budget 4.5GiB --steps 30 --seed 1 --save tuned.ck
 ```
 
 ```
@@ -1827,7 +1830,7 @@ On a machine with an NVIDIA GPU, `--backend cuda` runs the step's kernels
 on the GPU and its matrix products in cuBLAS:
 
 ```
-./target/release/frugl train examples/tiny/tiny.frugl --backend cuda
+frugl train examples/tiny/tiny.frugl --backend cuda
 ```
 
 It needs `nvcc` from the CUDA toolkit on the `PATH`, which compiles the
