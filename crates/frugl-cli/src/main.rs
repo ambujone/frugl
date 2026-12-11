@@ -43,8 +43,7 @@ usage:
                                check that they fit in SIZE. --weights
                                stores the params that the train block
                                freezes, or with --sample every param, in
-                               bf16 (default) or f32. q8 and q4 are for
-                               --sample only
+                               bf16 (default), f32, q8 or q4
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -178,13 +177,17 @@ options for train:
                                prompt into tokens
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
-  --weights bf16|f32           store the params that the train block
+  --weights bf16|f32|q8|q4     store the params that the train block
                                freezes in bf16, which takes half their
                                memory, or in f32. Each op still computes
                                in f32. The default is bf16.
                                Weights from a bf16 file keep their
                                values, and f32 values are rounded to
-                               nearest even
+                               nearest even. q8 and q4 quantize the
+                               frozen weights of matmuls and the token
+                               embedding, as for sample, so that LoRA
+                               trains on a quantized model. Not on CUDA
+                               yet
 options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file, a
@@ -640,7 +643,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             let (g, own, allow) = if frugl {
-                let (g, t, s) = train_step(training(weights)?)?;
+                let (g, t, s) = train_step(weights)?;
                 println!("{path}: training step with {}", s.optimizer);
                 (g, t.budget, t.allow)
             } else {
@@ -1039,7 +1042,7 @@ impl<'a> Common<'a> {
         let dir = program_dir(path);
         let mut t = match train {
             true => {
-                let weights = training(self.weights.unwrap_or_default())?;
+                let weights = stored_weights(self)?;
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
@@ -1600,7 +1603,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     o.prompt = prompts.first().copied();
     let load = o.load.ok_or("sample needs --load FILE")?;
-    let weights = sampling_weights(&o)?;
+    let weights = stored_weights(&o)?;
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
     if prompts.len() > 1 || rows.is_some() {
@@ -1722,7 +1725,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("chat", a)),
         }
     }
-    let weights = sampling_weights(&o)?;
+    let weights = stored_weights(&o)?;
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
@@ -1799,7 +1802,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     draw.temperature = o.temperature;
     draw.check()
         .map_err(|e| format!("{e}, see `frugl help serve`"))?;
-    let weights = sampling_weights(&o)?;
+    let weights = stored_weights(&o)?;
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl serve reads the messages from requests and takes no --prompt or --data".into(),
@@ -2253,8 +2256,9 @@ fn talk(
     Ok(())
 }
 
-/// The weights that `sample` and `chat` keep the params in.
-fn sampling_weights(o: &Common) -> Result<frugl_train::Weights, String> {
+/// The weights that `sample` and `chat` keep the params in, and that
+/// `train` keeps the frozen params in.
+fn stored_weights(o: &Common) -> Result<frugl_train::Weights, String> {
     let weights = o.weights.unwrap_or_default();
     match o.backend == Some(Backend::Cuda) && weights.dtype().is_quantized() {
         true => Err(format!(
@@ -2262,18 +2266,6 @@ fn sampling_weights(o: &Common) -> Result<frugl_train::Weights, String> {
             weights.dtype()
         )),
         false => Ok(weights),
-    }
-}
-
-/// `w`, if a training step can store its frozen params so. A backward
-/// pass reads them in ways that q8 and q4 do not support.
-fn training(w: frugl_train::Weights) -> Result<frugl_train::Weights, String> {
-    match w.dtype().is_quantized() {
-        true => Err(format!(
-            "--weights {} is for sampling: training stores frozen params in bf16 or f32",
-            w.dtype()
-        )),
-        false => Ok(w),
     }
 }
 
