@@ -349,7 +349,8 @@ keeps values that PyTorch's fused kernels do not.
 - Pre-alpha, with one author.
 - Only GPT-style models that predict the next token, with sizes fixed when the
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
-  Qwen2.5-0.5B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and Gemma 3 270M.
+  Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and Gemma 3
+  270M.
 - Training data is text or conversations. Chat knows five formats (templates):
   ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off, Llama 3, Gemma 3 and
   Mistral 7B Instruct v0.3. Only Qwen3's writes tool calls.
