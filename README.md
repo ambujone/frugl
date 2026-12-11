@@ -53,7 +53,17 @@ You need a C compiler: `xcode-select --install` on macOS, or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
 Ubuntu and Debian.
 
-**1. Get frugl.** On macOS with Apple silicon:
+**1. Get frugl.** With Homebrew, on an Apple silicon Mac or on Linux x86_64:
+
+```
+brew install ambujone/tap/frugl
+mkdir frugl-try && cd frugl-try
+cp -R "$(brew --prefix)/share/frugl/examples" .
+```
+
+The last line copies the examples that the next steps use.
+
+Or download it yourself. On macOS with Apple silicon:
 
 ```
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
