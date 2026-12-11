@@ -1,0 +1,25 @@
+# frugl
+
+> frugl is an open-source programming language and compiler for training and running LLMs in the memory you have. You set a memory budget, and before training starts frugl makes the step fit or tells you what to change.
+
+frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air. The plan for a step of 128 tokens is 15.40 GiB with all values in 32 bits and 8.25 GiB with frugl, which stores some values in 16 or 8 bits.
+
+You write the model, the loss and the optimizer. frugl works out the rest of the training step and turns it into C, Metal or CUDA code. To save memory it can drop some values and compute them again when they are needed. It also runs models: `frugl chat` talks to an instruct model and `frugl serve` answers OpenAI's chat completions API.
+
+It reads Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3 and text-only Gemma 3 architectures. The web page plans models up to about 8B in the browser, with no weights to download. frugl comes as one binary for macOS on Apple silicon and Linux x86_64, under MIT or Apache-2.0. It is pre-alpha, with one author.
+
+## Docs
+
+- [Web page](https://ambujone.github.io/frugl/): check whether a model fits a memory budget, see measured runs and the smallest budget for each model
+- [README](https://github.com/ambujone/frugl#readme): what frugl does, a 5-minute start, limits and speed
+- [Guide](https://ambujone.github.io/frugl/guide.md): every command, the example programs, data formats and checkpoints
+- [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
+- [Memory planning](https://ambujone.github.io/frugl/memory-planning.md): how the planner packs buffers and fits a step in a budget, and how memory was measured against PyTorch
+
+## Optional
+
+- [How frugl compiles a training step](https://ambujone.github.io/frugl/how-it-works.md): one line of a program followed through each compiler stage
+- [What is in frugl](https://ambujone.github.io/frugl/architecture.md): what each crate does and how results are checked
+- [Checked against llm.c](https://ambujone.github.io/frugl/llmc-check.md): accuracy and speed compared with llm.c
+- [Releases](https://github.com/ambujone/frugl/releases): binaries and checksums
+- [Changelog](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md): user-visible changes in each release
