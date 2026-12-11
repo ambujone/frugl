@@ -65,7 +65,7 @@ impl Weights {
         }
         let mut ok = vec![true; n];
         for g in graphs {
-            for (ok, q) in ok.iter_mut().zip(quantizable(g)) {
+            for (ok, q) in ok.iter_mut().zip(quantizable(g, false)) {
                 *ok &= q;
             }
         }

@@ -175,7 +175,11 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
 /// matmul that reads it as `B` and sums over its last dim, or a gather
 /// that reads it as the table, such as a token embedding. A GEMM then
 /// reads it as it is stored, with each row as stored a run of blocks.
-pub fn quantizable(g: &Graph) -> Vec<bool> {
+///
+/// With `columns`, a matmul may also read it with its last dim as the
+/// columns of `op(B)`, as the backward pass reads a weight to compute the
+/// gradient of the matmul's input.
+pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
     let mut ok: Vec<bool> = (g.params.iter())
         .map(|p| {
             let n = p.ty.rank();
@@ -185,17 +189,18 @@ pub fn quantizable(g: &Graph) -> Vec<bool> {
                 && matches!(p.source, ParamSource::Init(_))
         })
         .collect();
-    for p in &g.params {
-        if let ParamSource::Slice { parent, .. } = p.source {
-            ok[parent as usize] = false;
-        }
-    }
-    // For each node that is a view of a param: the param and where the
-    // param's last dim is among the node's dims.
+    // For each node that is a view of a root param: the param and where
+    // the param's last dim is among the node's dims. A slice of a param
+    // has its last dim and starts a row of it, so a read of the slice is
+    // a read of the param.
     let mut view: Vec<Option<(usize, usize)>> = vec![None; g.nodes.len()];
     for (i, node) in g.nodes.iter().enumerate() {
         if let Op::Param(p) = node.op {
-            view[i] = Some((p as usize, node.ty.rank() - 1));
+            let root = match g.params[p as usize].source {
+                ParamSource::Slice { parent, .. } => parent as usize,
+                ParamSource::Init(_) => p as usize,
+            };
+            view[i] = Some((root, node.ty.rank() - 1));
             continue;
         }
         for (k, a) in node.args.iter().enumerate() {
@@ -220,7 +225,10 @@ pub fn quantizable(g: &Graph) -> Vec<bool> {
                 continue;
             }
             let read = match node.op {
-                Op::MatMul { tb, .. } if k == 1 => at + if tb { 1 } else { 2 } == from.rank(),
+                Op::MatMul { tb, .. } if k == 1 => {
+                    let (sum, col) = if tb { (1, 2) } else { (2, 1) };
+                    at + sum == from.rank() || columns && at + col == from.rank()
+                }
                 Op::Gather { .. } => k == 0,
                 _ => false,
             };
