@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The web page also plans LoRA fine-tunes. Pick LoRA under Train, a rank and the layers, and it plans the program that `frugl new --lora` writes, as `frugl plan` does, with the model's own weights frozen in bf16. Llama 3.2 1B with rank-16 LoRA on all linear layers at batch 1x1024 plans 9.23 GiB as written and 7.92 GiB in an 8 GiB budget. A link to a plan keeps the LoRA choice.
 - The web page fine-tunes a Gemma 3 model at a context within its sliding window instead of refusing the context the page starts with. It also reads gated models such as `meta-llama/Meta-Llama-3-8B-Instruct` and `meta-llama/Llama-2-7b-hf` from NousResearch's public copies, and says in plain words what to do with a GGUF copy or a model that is too large for the page.
 - `frugl new` refuses a config with MLX's `quantization` field, whose weights are quantized, as it refuses `quantization_config`. Before, it wrote a program for the original model, whose weights the files do not hold.
 

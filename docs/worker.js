@@ -164,19 +164,22 @@ function newPlans(m) {
   if (!plans) throw new Failure(text());
 }
 
-// Returns the planner of a Hugging Face model at one shape and, if it is
-// new, the program's source. The planner is made from the model's
-// config.json as `frugl new` makes the program. The planners of the last
-// few models and shapes are kept with the plans they have made.
+// Returns the planner of a Hugging Face model at one shape and LoRA rank
+// and, if it is new, the program's source. The planner is made from the
+// model's config.json as `frugl new` makes the program. A rank of 0 is a
+// full fine-tune. The planners of the last few models and shapes are kept
+// with the plans they have made.
 function modelPlans(m) {
-  const key = `${m.model} ${m.batch}x${m.context}`;
+  const key = `${m.model} ${m.batch}x${m.context} ${m.lora} ${m.targets}`;
   let p = models.get(key);
   if (p) {
     models.delete(key);
     models.set(key, p);
     return [p, null];
   }
-  p = withStrings([m.config], (c) => x.frugl_plans_new_hf(c[0], c[1], m.batch, m.context));
+  p = withStrings([m.config, m.targets], (c, t) =>
+    x.frugl_plans_new_hf(c[0], c[1], m.batch, m.context, m.lora, t[0], t[1]),
+  );
   if (!p) throw new Failure(text());
   const src = text();
   keep(models, key, p, (q) => {
