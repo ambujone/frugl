@@ -91,6 +91,9 @@ The capital of France is Paris. It is a city known for its historical landmarks,
 ```
 
 If the download stops, run the command again and it picks up where it stopped.
+To only chat, `frugl chat HuggingFaceTB/SmolLM2-135M-Instruct` is a shortcut:
+frugl downloads the model itself and keeps it in `~/.cache/frugl/hf`. Step 3
+needs the `smol` folder, so use the command above here.
 
 The first run compiles the model before it answers. That takes about 8
 seconds on an idle M4 Mac and longer on a busy one. It took about 30 seconds on
