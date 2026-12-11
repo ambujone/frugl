@@ -532,16 +532,16 @@ and the optimizer state in 8 bits, instead of 21.37 GiB with all values in 32 bi
 <div class="lanes">
   <i class="budget-line" id="fit-line"></i>
   <div class="track" id="fit-bar-plan" role="img"></div>
-  <p class="lane-head"><b id="fit-plan-value">-</b><span class="muted">frugl's plan</span></p>
+  <p class="lane-head"><b id="fit-plan-value">-</b><span class="muted" id="fit-plan-label">frugl's plan</span></p>
   <div class="track old" id="fit-bar-written" role="img"></div>
-  <p class="lane-head"><b id="fit-written-value">-</b><span class="muted">as written: all values in 32 bits (f32), none recomputed</span></p>
+  <p class="lane-head"><b id="fit-written-value">-</b><span class="muted" id="fit-written-label">as written: all values in 32 bits (f32), none recomputed</span></p>
 </div>
 <ul class="legend">
   <li><span class="swatch params"></span>weights (params) <b id="fit-params-value"></b></li>
   <li><span class="swatch states"></span>optimizer state <b id="fit-states-value"></b></li>
   <li><span class="swatch temp"></span>temporary values <b id="fit-temp-value"></b></li>
 </ul>
-<p class="muted small">A training step reads some text, then updates the weights. The optimizer state is
+<p class="muted small" id="fit-step-note">A training step reads some text, then updates the weights. The optimizer state is
 what training remembers from earlier steps.</p>
 <ul class="stats three">
   <li><span class="label">Less memory planned</span><span class="value" id="fit-saved">-</span><span class="note" id="fit-saved-note"></span></li>
@@ -575,6 +575,10 @@ tools, such as llama.cpp or Ollama, use different amounts.</p>
 <div class="choose">
   <label class="field fit-only">Texts per step (batch) <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
   <label class="field fit-only">Tokens per text (context) <select id="fit-context"><option>128</option><option>256</option><option>512</option><option selected>1024</option></select></label>
+  <label class="field fit-only">Train <select id="fit-lora"><option value="full" selected>all weights (full)</option><option value="lora">LoRA</option></select></label>
+  <!-- Each rank and list is one that `frugl new --lora RANK --lora-targets LIST` takes. -->
+  <label class="field lora-only" hidden>LoRA rank <select id="fit-lora-rank"><option>8</option><option selected>16</option><option>32</option><option>64</option></select></label>
+  <label class="field lora-only" hidden>LoRA on <select id="fit-lora-targets"><option value="all" selected>all linear layers</option><option value="q,v">q and v</option></select></label>
   <label class="field run-only" hidden>Context <select id="run-context"></select></label>
   <!-- Each option is a name that `frugl plan --sample --weights` takes. -->
   <label class="field run-only" hidden>Weights <select id="run-weights"><option>f32</option><option selected>bf16</option><option>q8</option><option>q4</option></select></label>
@@ -640,6 +644,9 @@ Not every model in the list has been run yet.</p>
   with the AdamW optimizer. A full fine-tune updates every weight. To fit the budget, the
   compiler drops some temporary values (activations) and computes them again when they are
   needed. Where you allow it, it also stores activations in bf16 and optimizer state in int8.</p>
+  <p class="muted small">With LoRA, the page writes the program as <code>frugl new --lora</code>
+  does. LoRA trains small added weights and keeps the model's own weights frozen, stored in
+  bf16, so the optimizer state is only for the added weights.</p>
   <p class="muted small">The budget covers the training step: its weights (params), optimizer
   state and temporary buffers. It does not cover the rest of the process, such as the
   data, the runtime and the compiled step (see

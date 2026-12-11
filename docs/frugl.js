@@ -620,11 +620,15 @@ const fit = {
   since: null,
 };
 
+// A LoRA rank of 0 is a full fine-tune.
 function fitShape() {
+  const lora = $("fit-lora").value === "lora";
   return {
     model: $("fit-model").value,
     batch: Number($("fit-batch").value),
     context: Number($("fit-context").value),
+    lora: lora ? Number($("fit-lora-rank").value) : 0,
+    targets: lora ? $("fit-lora-targets").value : "",
   };
 }
 
@@ -632,7 +636,11 @@ function fitAdd() {
   return ($("fit-bf16").checked ? 1 : 0) | ($("fit-int8").checked ? 2 : 0);
 }
 
-const shapeKey = (s) => `${s.model} ${s.batch}x${s.context}`;
+const shapeKey = (s) => `${s.model} ${s.batch}x${s.context}${s.lora ? ` lora ${s.lora} ${s.targets}` : ""}`;
+
+// The options of `frugl new` that add the LoRA of q, if any.
+const loraFlags = (q) => (q.lora ? ` --lora ${q.lora}${q.targets === "all" ? "" : ` --lora-targets ${q.targets}`}` : "");
+const loraOn = (q) => (q.targets === "all" ? "all linear layers" : q.targets.replace(",", " and "));
 
 function gib(n) {
   return `${(n / GIB).toFixed(2)} GiB`;
@@ -827,7 +835,7 @@ function showRefusal(v, q, error) {
     const source = (HF.find((h) => h[0] === q.model) || [q.model, q.model])[1];
     code.textContent =
       `curl -fLo config.json https://huggingface.co/${source}/resolve/main/config.json\n` +
-      `frugl new config.json -o model.frugl --batch ${run ? 1 : q.batch} --context ${q.context}\n` +
+      `frugl new config.json -o model.frugl --batch ${run ? 1 : q.batch} --context ${q.context}${run ? "" : loraFlags(q)}\n` +
       `frugl plan model.frugl${run ? ` --sample --weights ${q.weights}` : ""} --budget ${$("fit-budget").value}GiB`;
     box.append(code);
   }
@@ -861,14 +869,15 @@ function fitShow(q, a) {
   const plan = p.plan;
   const v = $("fit-verdict");
   const budget = p.budget;
+  const lora = q.lora ? ` with rank-${q.lora} LoRA` : "";
   if (p.fits) {
     v.className = "verdict fits";
     v.innerHTML = ICON_OK;
-    v.append(` ${q.model} fits in ${gib(budget)}: frugl plans ${gib(plan.total)} for a training step.`);
+    v.append(` ${q.model} fits in ${gib(budget)}${lora}: frugl plans ${gib(plan.total)} for a training step.`);
   } else {
     v.className = "verdict over";
     v.innerHTML = ICON_NO;
-    v.append(` ${q.model} does not fit in ${gib(budget)}: the smallest plan is ${gib(plan.total)}.`);
+    v.append(` ${q.model} does not fit in ${gib(budget)}${lora}: the smallest plan is ${gib(plan.total)}.`);
   }
   $("fit-timing").textContent = `Planned in ${(a.ms / 1000).toFixed(1)} s in this page.`;
 
@@ -888,6 +897,17 @@ function fitShow(q, a) {
   $("fit-params-value").textContent = gib(plan.params);
   $("fit-states-value").textContent = gib(plan.persistent - plan.params);
   $("fit-temp-value").textContent = gib(plan.transient);
+  // LoRA keeps the model's own weights frozen, in bf16 as `frugl plan`
+  // stores them by default.
+  $("fit-plan-label").textContent = q.lora ? `frugl's plan, rank-${q.lora} LoRA` : "frugl's plan";
+  $("fit-written-label").textContent = q.lora
+    ? "as written: frozen weights in bf16, the rest in 32 bits (f32), none recomputed"
+    : "as written: all values in 32 bits (f32), none recomputed";
+  $("fit-step-note").textContent = q.lora
+    ? "A LoRA training step reads some text, then updates only the small LoRA weights. The model's own weights " +
+      "stay frozen. The optimizer state is what training remembers from earlier steps."
+    : "A training step reads some text, then updates the weights. The optimizer state is what training " +
+      "remembers from earlier steps.";
 
   const saved = written.plan.total - plan.total;
   $("fit-saved").textContent = `${((100 * saved) / written.plan.total).toFixed(0)}%`;
@@ -898,15 +918,23 @@ function fitShow(q, a) {
   const names = ["bf16 activations", "int8 optimizer state"];
   const used = names.filter((_, i) => (i ? plan.int8_states : plan.lowered));
   const unused = names.filter((n, i) => q.add & (1 << i) && !used.includes(n));
-  $("fit-low").textContent = used.map((n) => n.split(" ")[0]).join(", ") || "none";
-  $("fit-low-note").textContent = used.map((n) => n.replace(/^\S+ /, "")).join(", ") || "every value in 32 bits";
+  const low = q.lora ? ["bf16 frozen weights", ...used] : used;
+  $("fit-low").textContent = [...new Set(low.map((n) => n.split(" ")[0]))].join(", ") || "none";
+  $("fit-low-note").textContent = low.map((n) => n.replace(/^\S+ /, "")).join(", ") || "every value in 32 bits";
+  // The program's header says how many params LoRA adds, over lines.
+  const trains = src?.replace(/\n\/\/ ?/g, " ").match(/ LoRA on .*? adds ([0-9,]+) params/);
   $("fit-setup").textContent =
-    `This is ${p.fits ? "a plan" : "the smallest plan found"} for one training step on ${q.batch} ${q.batch == 1 ? "text" : "texts"} of ${q.context} tokens. ` +
-    (used.length ? `It uses ${used.join(" and ")}` : "It keeps every value in 32 bits") +
+    `This is ${p.fits ? "a plan" : "the smallest plan found"} for one training step ` +
+    (q.lora ? `of rank-${q.lora} LoRA on ${loraOn(q)}, ` : "") +
+    `on ${q.batch} ${q.batch == 1 ? "text" : "texts"} of ${q.context} tokens. ` +
+    (q.lora
+      ? `${trains ? `LoRA trains ${trains[1]} params, and t` : "T"}he model's own weights stay frozen in bf16. `
+      : "") +
+    (used.length ? `It uses ${used.join(" and ")}` : `It keeps every ${q.lora ? "other " : ""}value in 32 bits`) +
     (unused.length ? `, and ${unused.join(" and ")} ${unused[0] === names[0] ? "are" : "is"} allowed too.` : ".");
 
   const file = "model.frugl";
-  const lines = [`$ frugl new config.json -o ${file} --batch ${q.batch} --context ${q.context}`];
+  const lines = [`$ frugl new config.json -o ${file} --batch ${q.batch} --context ${q.context}${loraFlags(q)}`];
   const add = [];
   if (q.add & 1) add.push("store bf16 for activations");
   if (q.add & 2) add.push("store int8 for optimizer");
@@ -943,7 +971,10 @@ function fitChanged() {
   $("fit-params").textContent = "";
   loadConfig();
 }
-for (const id of ["fit-model", "fit-batch", "fit-context"]) $(id).addEventListener("change", fitChanged);
+for (const id of ["fit-model", "fit-batch", "fit-context", "fit-lora", "fit-lora-rank", "fit-lora-targets"]) {
+  $(id).addEventListener("change", fitChanged);
+}
+$("fit-lora").addEventListener("change", showMode);
 for (const id of ["run-context", "run-weights"]) $(id).addEventListener("change", fitPlan);
 // A model picked from the list replaces one being read from Hugging Face.
 $("fit-model").addEventListener("change", () => {
@@ -1328,6 +1359,7 @@ function showMode() {
   $("fit").dataset.mode = run ? "run" : "fit";
   for (const e of document.querySelectorAll(".fit-only")) e.hidden = run;
   for (const e of document.querySelectorAll(".run-only")) e.hidden = !run;
+  for (const e of document.querySelectorAll(".lora-only")) e.hidden = run || $("fit-lora").value !== "lora";
 }
 for (const r of document.querySelectorAll('input[name="fit-mode"]')) {
   r.addEventListener("change", () => {
@@ -1353,6 +1385,11 @@ function planLink() {
     p.set("batch", $("fit-batch").value);
     p.set("context", $("fit-context").value);
     p.set("allow", ["none", "bf16", "int8", "bf16,int8"][fitAdd()]);
+    const s = fitShape();
+    if (s.lora) {
+      p.set("lora", s.lora);
+      p.set("lora-targets", s.targets);
+    }
   }
   p.set("budget", $("fit-budget").value);
   return "#" + p.toString().replaceAll("%2F", "/").replaceAll("%2C", ",");
@@ -1413,6 +1450,12 @@ function openLink() {
       $("fit-bf16").checked = v.includes("bf16");
       $("fit-int8").checked = v.includes("int8");
     });
+    // A link without LoRA, as links made before it was offered are, plans
+    // a full fine-tune.
+    $("fit-lora").value = p.has("lora") ? "lora" : "full";
+    set("lora", ...select("fit-lora-rank"));
+    set("lora-targets", ...select("fit-lora-targets"));
+    showMode();
   }
   set("budget", (v) => /^[1-9]\d{0,4}(\.(25|5|50|75|0|00))?$/.test(v), (v) => {
     const b = $("fit-budget");
