@@ -962,6 +962,15 @@ impl<'t> Dialog<'t> {
         })
     }
 
+    /// The text of the conversation from the system message to the end of
+    /// `messages`, then the start of a reply.
+    fn text(&self, messages: &[Message]) -> Result<String, String> {
+        let system = (self.system.as_deref()).map(|s| Message::new(Role::System, s));
+        let all: Vec<Message> = system.into_iter().chain(messages.iter().cloned()).collect();
+        let pieces = self.template.render(&all, &[], true)?;
+        Ok(pieces.into_iter().map(|p| p.0).collect())
+    }
+
     /// Starts the conversation over.
     pub fn reset(&mut self) {
         self.messages.clear();
@@ -983,16 +992,17 @@ impl<'t> Dialog<'t> {
                 .map_err(|c| format!("the message has {c:?}, which the tokenizer has no token for"))
         };
         // The end of the reply before, this message and the start of the
-        // reply, which transformers writes the same way.
-        let mut turn = match self.messages.is_empty() {
-            true => self.template.start(self.system.as_deref(), &[]),
-            false => self.template.close().to_string(),
-        };
+        // reply, which transformers writes the same way. The first turn
+        // starts the conversation, with the system message.
         let message = Message::new(Role::User, text);
-        for (piece, _) in self.template.message(&message) {
-            turn += &piece;
-        }
-        turn += self.template.reply();
+        let turn = match self.messages.is_empty() {
+            true => self.text(std::slice::from_ref(&message))?,
+            false => {
+                let mut turn = self.template.close().to_string();
+                turn.extend(self.template.message(&message).into_iter().map(|p| p.0));
+                turn + self.template.reply()
+            }
+        };
         let turn = encode(&turn)?;
         self.messages.push(message);
         let mut dropped = 0;
@@ -1003,12 +1013,7 @@ impl<'t> Dialog<'t> {
             // Leave out the oldest exchanges until the rest fits with room
             // for a reply.
             loop {
-                let mut text = self.template.start(self.system.as_deref(), &[]);
-                for m in &self.messages[dropped..] {
-                    text.extend(self.template.message(m).into_iter().map(|p| p.0));
-                }
-                text += self.template.reply();
-                let tokens = encode(&text)?;
+                let tokens = encode(&self.text(&self.messages[dropped..])?)?;
                 if tokens.len() < size {
                     self.context.reset();
                     self.context.append(&tokens);
