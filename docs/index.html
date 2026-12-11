@@ -211,6 +211,7 @@
   .pitch { display: grid; grid-template-columns: 5fr 7fr; gap: 24px 56px; align-items: center; margin: clamp(16px, 3.4vh, 32px) 0 auto; }
   .lede { font-size: 20px; line-height: 1.45; margin: 0; color: #dcdce0; }
   .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 0; }
+  .button .star { width: 18px; height: 18px; margin-right: 8px; flex: none; }
   .hero .button { min-height: 52px; padding: 10px 24px; font-size: 18px; border-radius: 12px; }
   .hero .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
   figure { margin: 0; min-width: 0; overflow: hidden; }
@@ -459,7 +460,7 @@
   <a class="wide" href="#fit">Will it fit?</a>
   <a class="wide" href="#demo">Demo</a>
   <a class="wide" href="#train-title">Train in the browser</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
+  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
 </nav>
 <h1>Fine-tune all 1.2&nbsp;billion <br>weights of Llama&nbsp;3.2&nbsp;1B <br>on a 16&nbsp;GB MacBook&nbsp;Air</h1>
 <div class="pitch">
@@ -467,7 +468,8 @@
     <p class="lede">frugl is an open-source programming language for training and
     running LLMs in the memory you have. If training doesn't fit, it tells you what to change.</p>
     <p class="cta"><a class="button primary" href="#fit">Check your model</a>
-      <a class="button" href="#install">Get frugl</a></p>
+      <a class="button" href="#install">Get frugl</a>
+      <a class="button" href="https://github.com/ambujone/frugl"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Star on GitHub</a></p>
   </div>
   <figure>
     <script>
@@ -571,6 +573,7 @@ tools, such as llama.cpp or Ollama, use different amounts.</p>
   <button type="button" id="fit-link">Copy link to this plan</button>
   <span id="fit-link-note" class="small" role="status" aria-live="polite"></span>
 </div>
+<p class="muted small">Useful? <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a> so others find it.</p>
 <div class="settings">
 <div class="choose">
   <label class="field fit-only">Texts per step (batch) <select id="fit-batch"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
