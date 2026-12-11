@@ -437,9 +437,13 @@ pub struct Run<F> {
 impl Trainer {
     /// Prepares `module` for training. Data paths are relative to `dir`.
     /// `data` replaces the first data source. The params that the train
-    /// block freezes are stored in bf16.
+    /// block freezes are stored as it says, in bf16 by default.
     pub fn new(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
-        Trainer::with_weights(module, dir, data, Weights::default())
+        let weights = module
+            .train
+            .as_ref()
+            .map_or_else(Weights::default, Weights::frozen);
+        Trainer::with_weights(module, dir, data, weights)
     }
 
     /// As [`Trainer::new`], with the frozen params stored as `weights`.
@@ -480,8 +484,8 @@ impl Trainer {
     }
 
     /// Prepares `module` for training on texts in memory, one for each data
-    /// source of the `train` block, in order, with the frozen params in
-    /// bf16.
+    /// source of the `train` block, in order, with the frozen params
+    /// stored as the train block says.
     pub fn from_texts(module: &Module, texts: &[&str]) -> Result<Trainer, String> {
         let n = module.train.as_ref().map_or(0, |t| t.data.len());
         if module.train.is_some() && texts.len() != n {
@@ -490,7 +494,11 @@ impl Trainer {
                 texts.len()
             ));
         }
-        Trainer::build(module, Weights::default(), |k, file| {
+        let weights = module
+            .train
+            .as_ref()
+            .map_or_else(Weights::default, Weights::frozen);
+        Trainer::build(module, weights, |k, file| {
             Ok((file.to_string(), Some(Data::Text(texts[k].to_string()))))
         })
     }

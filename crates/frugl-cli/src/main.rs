@@ -87,7 +87,8 @@ usage:
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
-            [--lora RANK [--lora-targets LIST] [--lora-alpha A]] [--chat]
+            [--lora RANK [--lora-targets LIST] [--lora-alpha A]
+            [--weights W]] [--chat]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3 or
                                Gemma 3 model, from the model's
@@ -302,6 +303,11 @@ options for new:
                                full fine-tune)
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
+  --weights bf16|f32|q8|q4     how the program stores the model's frozen
+                               weights (default: bf16). q8 and q4
+                               quantize them, as QLoRA does, so that a
+                               larger model fits. The program then says
+                               `store q4 for frozen;`
   --chat                       fine-tune on conversations: read
                                train.jsonl and val.jsonl, one
                                conversation a line, and learn only from
@@ -627,7 +633,6 @@ fn run(args: &[String]) -> Result<(), String> {
             if weights.is_some() && !frugl {
                 return Err(format!("--weights needs a .frugl program, got `{path}`"));
             }
-            let weights = weights.unwrap_or_default();
             if sample {
                 if !frugl {
                     return Err(format!("--sample needs a .frugl program, got `{path}`"));
@@ -635,6 +640,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 // The train block's budget is for the training step.
                 let budget = budget.flatten();
                 let m = program()?.1;
+                let weights = weights.unwrap_or_default();
                 let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
                     .map_err(|e| format!("{path}: {e}"))?;
                 let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
@@ -659,7 +665,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "build" if frugl => {
-            let (g, t, s) = train_step(Default::default())?;
+            let (g, t, s) = train_step(None)?;
             // The driver counts the steps in the optimizer's step number,
             // gives dropout the seed of the run and gives the other scalars
             // the train block's values.
@@ -696,11 +702,12 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// The training step of program `m` at `path`, its train block and its
-/// optimizer. The step stores frozen params as `weights`.
+/// optimizer. The step stores frozen params as `weights`, or as the train
+/// block says.
 fn training_step(
     path: &str,
     m: Module,
-    weights: frugl_train::Weights,
+    weights: Option<frugl_train::Weights>,
 ) -> Result<(Graph, frugl_front::Train, frugl_front::Step), String> {
     let t = m
         .train
@@ -709,6 +716,7 @@ fn training_step(
         .step
         .ok_or_else(|| format!("`{path}` selects no optimizer"))?;
     let o = frugl_train::step_options(&t);
+    let weights = weights.unwrap_or_else(|| frugl_train::Weights::frozen(&t));
     let step = frugl_train::build_step(&m.graph, "loss", &s, &o, weights)
         .map_err(|e| format!("{path}: {e}"))?;
     Ok((step, t, s))
@@ -1041,7 +1049,10 @@ impl<'a> Common<'a> {
         let dir = program_dir(path);
         let mut t = match train {
             true => {
-                let weights = self.weights.unwrap_or_default();
+                let program = m.train.as_ref();
+                let weights = (self.weights)
+                    .or_else(|| program.map(frugl_train::Weights::frozen))
+                    .unwrap_or_default();
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
@@ -2339,6 +2350,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         chat: false,
     };
     let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
+    let mut weights = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -2347,6 +2359,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
             "--context" => o.context = count(a, rest.next())?,
             "--lora" => lora = Some(count(a, rest.next())?),
             "--chat" => o.chat = true,
+            "--weights" => weights = Some(parse_weights(rest.next())?),
             "--lora-targets" => {
                 let v = rest
                     .next()
@@ -2365,8 +2378,8 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("new", a)),
         }
     }
-    if lora.is_none() && (targets.is_some() || alpha.is_some()) {
-        return Err("--lora-targets and --lora-alpha need --lora RANK".into());
+    if lora.is_none() && (targets.is_some() || alpha.is_some() || weights.is_some()) {
+        return Err("--lora-targets, --lora-alpha and --weights need --lora RANK".into());
     }
     // LoRA on every linear layer, the MLP's too, comes closest to a full
     // fine-tune ("LoRA Without Regret", Thinking Machines, 2025).
@@ -2374,6 +2387,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         let targets = targets.unwrap_or_else(|| frugl_train::Lora::targets("all").unwrap());
         let mut l = frugl_train::Lora::new(rank, targets);
         l.alpha = alpha.unwrap_or(l.alpha);
+        l.weights = weights.unwrap_or(l.weights);
         l
     });
     let out = out.ok_or("new needs -o FILE.frugl")?;

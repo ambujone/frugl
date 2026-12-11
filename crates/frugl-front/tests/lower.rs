@@ -491,6 +491,10 @@ fn train_settings_are_recorded() {
             (DType::I8, "optimizer".to_string())
         ]
     );
+    assert_eq!(t.frozen_dtype, None);
+    let src = TINY.replacen("  steps", "  store q4 for frozen;\n  steps", 1);
+    let t = compile(&src).unwrap().train.unwrap();
+    assert_eq!(t.frozen_dtype, Some(DType::Q4));
 }
 
 #[test]

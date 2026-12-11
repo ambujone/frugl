@@ -15,6 +15,7 @@
 //! has a program of its own, written by [`gemma3`]. Either program may add
 //! LoRA to the linear layers that [`Lora`] picks.
 
+use crate::Weights;
 use crate::json::Json;
 
 mod gemma3;
@@ -51,6 +52,9 @@ pub struct Lora {
     /// The linear layers to adapt, among q, k, v, o, gate, up and down, in
     /// that order, as [`Lora::targets`] reads them.
     pub targets: Vec<&'static str>,
+    /// How the model's own params, which are frozen, are stored: bf16, or
+    /// q8 or q4 for QLoRA.
+    pub weights: Weights,
 }
 
 /// The linear layers of a layer that LoRA can adapt: the name of each, as
@@ -75,6 +79,7 @@ impl Lora {
             rank,
             alpha: 2.0 * rank as f64,
             targets,
+            weights: Weights::default(),
         }
     }
 
@@ -897,7 +902,8 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
     if !c.tied {
         frozen.push("lm_head");
     }
-    s += &train_block(m, w.weights, lora.map(|_| frozen.join(", ")), o.chat);
+    let frozen = lora.map(|l| (frozen.join(", "), l.weights));
+    s += &train_block(m, w.weights, frozen, o.chat);
     s
 }
 
@@ -1026,16 +1032,30 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
 
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
-/// params. With `chat` it trains on conversations and counts only the
-/// replies.
-fn train_block(m: &str, weights: &str, frozen: Option<String>, chat: bool) -> String {
+/// params and how they are stored. With `chat` it trains on conversations
+/// and counts only the replies.
+fn train_block(m: &str, weights: &str, frozen: Option<(String, Weights)>, chat: bool) -> String {
     let optimizer = match frozen {
         None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
-        Some(frozen) => format!(
-            "  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune\n\
-             {:39} // train only the LoRA params\n",
-            format!("  freeze    {frozen};")
-        ),
+        Some((frozen, w)) => {
+            let store = match w {
+                Weights::Bf16 => String::new(),
+                Weights::F32 => "  store     f32 for frozen;\n".into(),
+                w => {
+                    let d = w.dtype();
+                    let bits = if d == frugl_ir::DType::Q8 { 8 } else { 4 };
+                    format!(
+                        "{:39} // keep the frozen params in {bits} bits (QLoRA)\n",
+                        format!("  store     {d} for frozen;")
+                    )
+                }
+            };
+            format!(
+                "  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune\n\
+                 {:39} // train only the LoRA params\n{store}",
+                format!("  freeze    {frozen};")
+            )
+        }
     };
     let (ext, loss) = match chat {
         false => (
@@ -1256,6 +1276,7 @@ mod tests {
                     rank,
                     alpha,
                     targets: vec!["q"],
+                    weights: Default::default(),
                 }),
                 ..opts()
             };

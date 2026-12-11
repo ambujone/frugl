@@ -132,6 +132,7 @@ fn clause(c: &ClauseKind) -> String {
                 .collect();
             format!("allow {}", s.join(", "))
         }
+        ClauseKind::Store(a) => format!("store {} for {}", a.dtype.name, a.class.name),
     }
 }
 
