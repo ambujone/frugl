@@ -82,12 +82,7 @@ impl SafeTensors<std::fs::File> {
         let bytes = std::fs::read(path).map_err(|e| crate::io_message(&e))?;
         let map = parse_index(&bytes)?;
         let dir = path.parent().unwrap_or(std::path::Path::new("."));
-        let mut names: Vec<&str> = Vec::new();
-        for (_, f) in &map {
-            if !names.contains(&f.as_str()) {
-                names.push(f);
-            }
-        }
+        let names = files_of(&map);
         let mut shards = Vec::with_capacity(names.len());
         for f in &names {
             shards.push(SafeTensors::open(&dir.join(f)).map_err(|e| format!("{f}: {e}"))?);
@@ -131,6 +126,25 @@ impl SafeTensors<std::fs::File> {
 /// index, a JSON object.
 pub fn is_index(head: &[u8]) -> bool {
     head.trim_ascii_start().starts_with(b"{")
+}
+
+/// The files that the safetensors index `bytes` names, each once, in the
+/// order of the index.
+pub fn index_files(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let map = parse_index(bytes)?;
+    Ok(files_of(&map).into_iter().map(String::from).collect())
+}
+
+/// The files of the tensors of an index, each once, in the order of the
+/// index.
+fn files_of(map: &[(String, String)]) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for (_, f) in map {
+        if !names.contains(&f.as_str()) {
+            names.push(f);
+        }
+    }
+    names
 }
 
 /// The tensors of a safetensors index, each with the file that holds it,
@@ -661,5 +675,25 @@ mod tests {
         assert!(!is_safetensors(b"frugl checkpoint 1\n"));
         assert!(!is_safetensors(&file("[]", &[])));
         assert!(!is_safetensors(&[0; 8]));
+    }
+
+    /// An index names each of its files once, in the order of the index.
+    #[test]
+    fn index_files_are_named_once_in_order() {
+        let index = br#"{"metadata": {"total_size": 16},
+            "weight_map": {"b": "model-00002-of-00002.safetensors",
+                           "a": "model-00001-of-00002.safetensors",
+                           "c": "model-00002-of-00002.safetensors"}}"#;
+        assert_eq!(
+            index_files(index).unwrap(),
+            [
+                "model-00002-of-00002.safetensors",
+                "model-00001-of-00002.safetensors"
+            ]
+        );
+        assert_eq!(
+            index_files(b"{}").unwrap_err(),
+            "bad safetensors index: no `weight_map` object"
+        );
     }
 }
