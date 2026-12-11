@@ -10,8 +10,8 @@
 
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Draw, End, Logits, Message, Read, Rng, Role, Template, Tokenizer, ToolCall, Utf8,
-    message_of, tools_of,
+    Context, Draw, End, Lead, Logits, Message, Read, Rng, Role, Template, Tokenizer, ToolCall,
+    Utf8, message_of, tools_of,
 };
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::net::{TcpListener, TcpStream};
@@ -648,6 +648,9 @@ fn answer(
     }
     let mut first = None;
     let mut utf8 = Utf8::default();
+    // Mistral's template writes the space that starts a reply itself, so
+    // the content leaves it out.
+    let mut lead = Lead::new(model.template.lead());
     let mut text = StopText::new(&r.stop);
     // The tool calls after the content of a reply, and the newline before
     // them, are not streamed as content.
@@ -661,7 +664,7 @@ fn answer(
     let content = |s: &str| format!(r#"{{"content":{}}}"#, quote(s));
     let result = context.generate(logits, cache, &draw, &model.stops, &mut rng, &mut |k| {
         first.get_or_insert_with(|| started.elapsed());
-        let new = shown.push(text.push(&utf8.push(&model.tk.tokens[k as usize])));
+        let new = shown.push(text.push(&lead.push(&utf8.push(&model.tk.tokens[k as usize]))));
         streamed += new.len();
         if r.stream && !new.is_empty() && !chunk(&mut conn, &event(&content(new), "null")) {
             return false;
@@ -683,7 +686,8 @@ fn answer(
     let cached = match read {
         Read::Steps(k) | Read::Prefill(k) => prompt.len() - k,
     };
-    text.push(&utf8.finish());
+    text.push(&lead.push(&utf8.finish()));
+    text.push(&lead.finish());
     text.finish();
     let (content_text, calls) = reply_of(model.template, &text.text, !r.tools.is_empty(), n);
     let written = context.tokens().len() - prompt.len();
@@ -1075,16 +1079,24 @@ mod tests {
                 format!("{}: {b}", quote(&c.to_string()))
             })
             .collect();
-        let added: Vec<String> = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                format!(
-                    r#"{{"id": {}, "content": "{t}", "special": true}}"#,
-                    256 + i
-                )
-            })
-            .collect();
+        let added: Vec<String> = [
+            "<|endoftext|>",
+            "<|im_start|>",
+            "<|im_end|>",
+            "<s>",
+            "</s>",
+            "[INST]",
+            "[/INST]",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            format!(
+                r#"{{"id": {}, "content": "{t}", "special": true}}"#,
+                256 + i
+            )
+        })
+        .collect();
         let json = format!(
             r#"{{"added_tokens": [{}], "normalizer": null,
                "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
@@ -1106,9 +1118,15 @@ mod tests {
         reply: &str,
     ) -> String {
         let tk = model.tk;
-        let start = tk.encoder().encode(model.template.reply()).unwrap();
+        // Nothing starts Mistral's replies, which follow the [/INST] that
+        // ends the prompt.
+        let start = match model.template.reply() {
+            "" => "[/INST]",
+            s => s,
+        };
+        let start = tk.encoder().encode(start).unwrap();
         let reply = tk.encoder().encode(reply).unwrap();
-        let end = tk.added("<|im_end|>").unwrap();
+        let end = tk.added(model.template.end()).unwrap();
         let mut logits = |f: frugl_train::Feed| {
             match f {
                 frugl_train::Feed::Window(w, from) => {
@@ -1175,6 +1193,49 @@ mod tests {
             }
         }
         (content, finish)
+    }
+
+    /// Mistral's model writes a space before the content of a reply, which
+    /// the template writes itself, so the content leaves it out. Sent back,
+    /// the reply is written as the model wrote it, and the system message
+    /// moves to the last user message.
+    #[test]
+    fn leaves_the_space_before_mistral_replies_out() {
+        let tk = byte_tokenizer();
+        let template = Template::Mistral;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+        };
+        let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
+        let mut read = Vec::new();
+        let system = r#"{"role": "system", "content": "S"}"#;
+        let ask = r#"{"role": "user", "content": "Hi"}"#;
+        let body = format!(r#"{{"messages": [{system}, {ask}]}}"#);
+        let out = answer_with(&model, &mut context, &mut read, &body, " Hello.");
+        let want = r#""message":{"role":"assistant","content":"Hello."},"finish_reason":"stop""#;
+        assert!(out.contains(want), "{out}");
+        let stream = format!(r#"{{"messages": [{system}, {ask}], "stream": true}}"#);
+        let out = answer_with(&model, &mut context, &mut read, &stream, " Hello.");
+        let (content, finish) = streamed(&out);
+        assert_eq!(
+            (content.concat(), finish.as_str()),
+            ("Hello.".into(), "stop")
+        );
+
+        let turn = format!(
+            r#"{{"messages": [{system}, {ask}, {{"role": "assistant", "content": "Hello."}}, {{"role": "user", "content": "Bye"}}]}}"#
+        );
+        let out = answer_with(&model, &mut context, &mut read, &turn, " Bye.");
+        assert!(out.contains(r#""content":"Bye.""#), "{out}");
+        assert_eq!(
+            tk.decode(&read),
+            "<s>[INST] Hi[/INST] Hello.</s>[INST] S\n\nBye[/INST] Bye."
+        );
     }
 
     /// A reply that calls tools comes back as OpenAI's tool calls, with
