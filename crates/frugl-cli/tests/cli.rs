@@ -2221,7 +2221,8 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
 /// and uses it from there. A download that stops resumes where it
 /// stopped, a directory named like the id comes first, and a gated or
 /// unknown model is an error that says what to do. `frugl serve` refuses
-/// a model that does not fit before its weights download.
+/// a model that does not fit before its weights download. A model and a
+/// token that Hugging Face's own library keeps are used.
 #[test]
 fn a_hugging_face_id_downloads_the_model() {
     if !have_curl() {
@@ -2240,7 +2241,9 @@ fn a_hugging_face_id_downloads_the_model() {
             .current_dir(&dir)
             .env("XDG_CACHE_HOME", &cache)
             .env("HF_ENDPOINT", hub)
-            .env_remove("HF_TOKEN");
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE");
         if let Some(t) = token {
             c.env("HF_TOKEN", t);
         }
@@ -2424,6 +2427,49 @@ fn a_hugging_face_id_downloads_the_model() {
             "tokenizer_config.json"
         ]
     );
+
+    // A model in the cache of Hugging Face's library is used from there.
+    let hf = cache.join("huggingface");
+    let repo = hf.join("hub/models--owner--cached");
+    std::fs::create_dir_all(repo.join("refs")).unwrap();
+    std::fs::write(repo.join("refs/main"), "abc123").unwrap();
+    let snapshot = repo.join("snapshots/abc123");
+    std::fs::create_dir_all(&snapshot).unwrap();
+    for f in [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ] {
+        std::fs::copy(model.join(f), snapshot.join(f)).unwrap();
+    }
+    let cached = [
+        "chat",
+        "owner/cached",
+        "--backend",
+        "interp",
+        "--temperature",
+        "0",
+    ];
+    let (ok, out, err) = run(&cached, offline, None);
+    assert!(ok, "{err}");
+    assert_eq!((out.as_str(), err.as_str()), ("pong\n", ""));
+    assert!(!cache.join("frugl/hf/owner/cached").exists());
+
+    // So is the token that `hf auth login` keeps there, which no message
+    // shows.
+    std::fs::write(hf.join("token"), "hf_secret\n").unwrap();
+    let (ok, _, err) = run(&gated, &url, None);
+    assert!(!ok);
+    assert!(
+        err.ends_with(&format!(
+            "error: owner/gated is gated and the token in {} cannot read it: accept its \
+             license at {url}/owner/gated with the account of the token\n",
+            hf.join("token").display()
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("hf_secret"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
