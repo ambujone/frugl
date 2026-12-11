@@ -12,7 +12,7 @@ pub mod abi;
 use frugl_ir::{DType, Graph, TensorType};
 use frugl_plan::{Allow, Fit, FitError, Planner};
 use frugl_sched::Target;
-use frugl_train::{Log, SamplePlan, Sampling, Session, Trainer, Weights};
+use frugl_train::{Log, Lora, SamplePlan, Sampling, Session, Trainer, Weights};
 use std::borrow::Cow;
 
 /// A program in training.
@@ -72,20 +72,22 @@ impl Plans {
     }
 
     /// Writes the program that `frugl new` writes for the Hugging Face
-    /// `config` at batch `batch` x `context`. `config` holds the bytes of a
-    /// `config.json`. The program is compiled as [`Plans::new`] compiles
-    /// one. Returns the planner with the program's source.
+    /// `config` at batch `batch` x `context`, with `lora` if given, as
+    /// `--lora` adds it. `config` holds the bytes of a `config.json`. The
+    /// program is compiled as [`Plans::new`] compiles one. Returns the
+    /// planner with the program's source.
     pub fn from_config(
         config: &[u8],
         batch: usize,
         context: usize,
+        lora: Option<Lora>,
     ) -> Result<(Plans, String), String> {
         let o = frugl_train::NewOptions {
             batch,
             context,
             file: "model.frugl".into(),
             sharded: false,
-            lora: None,
+            lora,
         };
         let src = frugl_train::hf_program(config, &o)?;
         Ok((Plans::new(&src)?, src))

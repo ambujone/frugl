@@ -10,6 +10,7 @@
 //! module traps.
 
 use crate::{Generation, Plans, Web};
+use frugl_train::Lora;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -130,22 +131,39 @@ pub unsafe extern "C" fn frugl_plans_new(src: *const u8, src_len: usize) -> *mut
 
 /// Writes the program that `frugl new` writes for the Hugging Face config
 /// `config` at batch `batch` x `context`, then builds its training step for
-/// planning. `config` holds the bytes of a `config.json`. Returns the
+/// planning. `config` holds the bytes of a `config.json`. A `lora_rank`
+/// above 0 adds LoRA of that rank to the linear layers that `targets`
+/// names, as `frugl new --lora RANK --lora-targets LIST` does. Returns the
 /// planner with the program's source in the text buffer, or null with the
 /// error there.
 ///
 /// # Safety
-/// `config` must point to `config_len` readable bytes.
+/// The pointers must point to that many readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn frugl_plans_new_hf(
     config: *const u8,
     config_len: usize,
     batch: u32,
     context: u32,
+    lora_rank: u32,
+    targets: *const u8,
+    targets_len: usize,
 ) -> *mut Plans {
     report_panics();
     let config = unsafe { std::slice::from_raw_parts(config, config_len) };
-    match Plans::from_config(config, batch as usize, context as usize) {
+    let made = (|| {
+        let lora = match lora_rank {
+            0 => None,
+            rank => {
+                let list = unsafe { text(targets, targets_len)? };
+                let targets =
+                    Lora::targets(list).map_err(|e| format!("bad LoRA layers `{list}`: {e}"))?;
+                Some(Lora::new(rank as usize, targets))
+            }
+        };
+        Plans::from_config(config, batch as usize, context as usize, lora)
+    })();
+    match made {
         Ok((p, src)) => {
             put(src);
             Box::into_raw(Box::new(p))
