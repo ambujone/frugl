@@ -638,14 +638,23 @@ False` does in PyTorch. It picks params by name as a group does:
 A frozen param gets no gradient, no update and no optimizer state, so the
 step plans less memory. It is also stored in bf16, which halves its memory,
 and each op still reads it as f32. Weights from a bf16 file keep their
-values, and f32 values are rounded to nearest even. `frugl train --weights
-f32` and `frugl plan --weights f32` keep frozen params in f32. Gradients
+values, and f32 values are rounded to nearest even. `store q4 for frozen;`
+stores them otherwise, and `--weights` on `frugl train` and `frugl plan`
+overrides it. Gradients
 still flow through it to the params that train. A frozen param cannot be
 in a group, a name that matches no param is an error and at least one
 param must train. `frugl check` lists the frozen params. Checkpoints and `frugl export` still hold
 them. A group with `lr = 0` is not the same: its params keep their
 gradients and optimizer state. [LoRA](guide.md#lora) freezes every param of
 the model it loads.
+
+**`store DTYPE for frozen;`** stores the frozen params in `bf16` (the
+default), `f32`, `q8` or `q4`. q8 and q4 quantize the weights of matmuls
+and the token embedding in blocks of 32 values with a scale each, as
+`frugl sample --weights` does, and keep the other frozen params in bf16.
+Training LoRA on such a model is QLoRA. The forward pass and the backward
+pass read the same quantized values, and the params that train stay f32.
+`frugl train --weights` and `frugl plan --weights` override the clause.
 
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the
