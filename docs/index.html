@@ -807,6 +807,33 @@ recomputed. The other two columns are the smallest plans that <code>frugl plan</
 </table>
 </section>
 
+<section id="faq" aria-labelledby="faq-title">
+<h2 id="faq-title">Questions</h2>
+<h3>What is frugl?</h3>
+<p>frugl is an open-source programming language and compiler for training and running LLMs
+in the memory you have. You set a memory budget and it plans every buffer of the training
+step before the run starts. If the step can't fit, it says by how much and what would help.</p>
+<h3>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</h3>
+<p>Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air.
+The plan for a step of 128 tokens is 8.25 GiB, with some values stored in 16 or 8 bits.
+The longest run so far is 50 steps.</p>
+<h3>How much memory does fine-tuning an LLM take?</h3>
+<p>It depends on the model, the context length and how values are stored. Pick a model or
+paste a Hugging Face id in the <a href="#fit">planner above</a> to see the plan for your
+budget. The <a href="#smallest-title">table above</a> lists the smallest plans for full
+fine-tunes at 256 tokens, for example 8.07&nbsp;GiB for Llama-3.2-1B and 45.03&nbsp;GiB for
+Qwen2.5-7B with bf16 and int8.</p>
+<h3>Which models does frugl support?</h3>
+<p>Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3 and text-only Gemma 3
+architectures. The planner on this page handles models up to about 8B. Not every model
+has been run with frugl yet. The list under the planner says which have.</p>
+<h3>Which computers does it run on?</h3>
+<p>Macs with Apple silicon and Linux x86_64. It runs on the CPU, on Apple GPUs with Metal
+and on NVIDIA GPUs with CUDA.</p>
+<h3>Is frugl free?</h3>
+<p>Yes. It is open source under MIT or Apache-2.0.</p>
+</section>
+
 <footer>
 <p>Made by Ambuj A. Questions, or want to work together?
   <a href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>.</p>
