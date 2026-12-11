@@ -1,7 +1,284 @@
-//! The context and the prefill chunk that `frugl serve` picks so that a
-//! model fits in memory.
+//! Fitting a model in memory: `frugl fit`, and the context and the
+//! prefill chunk that `frugl serve` picks so that a model fits.
 
-use frugl_train::prefill_chunk;
+use crate::{count, hub};
+use frugl_front::Module;
+use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
+use frugl_sched::Target;
+use frugl_train::{Device, Lora, NewOptions, SamplePlan, Weights, plan_sampling_by, prefill_chunk};
+use std::path::Path;
+
+/// The tokens that `frugl fit` plans for without `--context`, as `frugl
+/// chat` and the web page do.
+const CONTEXT: usize = 1024;
+
+/// The rank of the LoRA that `frugl fit --task lora` plans, on every
+/// linear layer, as `frugl new --lora 16` adds it.
+const LORA_RANK: usize = 16;
+
+/// What `frugl fit` plans.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Task {
+    /// A training step that updates every weight: a full fine-tune, or
+    /// training from scratch, which plans the same.
+    Full(&'static str),
+    Lora,
+    Infer,
+}
+
+/// `frugl fit MODEL`: whether a fine-tune, a training step or generating
+/// text with a Hugging Face model fits in `--budget`, or without it in the
+/// memory that `frugl serve` takes, and what would make it fit. MODEL is
+/// an id, whose config.json alone downloads, a model's directory or its
+/// config.json. Fails with the verdict if the model does not fit.
+pub fn command(path: &str, args: &[String]) -> Result<(), String> {
+    let mut task = Task::Full("a full fine-tune");
+    let (mut budget, mut batch, mut context, mut weights) = (None, None, None, None);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--budget" => budget = Some(crate::parse_budget(rest.next())?),
+            "--task" => {
+                task = match rest.next().map(String::as_str) {
+                    Some("finetune") => Task::Full("a full fine-tune"),
+                    Some("train") => Task::Full("training every weight"),
+                    Some("lora") => Task::Lora,
+                    Some("infer") => Task::Infer,
+                    _ => return Err("--task needs finetune, lora, train or infer".into()),
+                }
+            }
+            "--batch" => batch = Some(count(a, rest.next())?),
+            "--context" => context = Some(count(a, rest.next())?),
+            "--weights" => weights = Some(crate::parse_weights(rest.next())?),
+            _ => return Err(crate::unknown_option("fit", a)),
+        }
+    }
+    let (limit, whence) = match budget {
+        Some(b) => (b, String::new()),
+        None => match crate::serve_budget(Device::Cpu) {
+            (Some(b), whence) => (Some(b), whence),
+            (None, _) => {
+                return Err("frugl cannot tell how much memory this computer has. \
+                            Pass --budget SIZE, such as --budget 16GB"
+                    .into());
+            }
+        },
+    };
+    let file = hub::local(path, hub::Need::Config)?;
+    let file = match Path::new(&file).is_dir() {
+        true => Path::new(&file).join("config.json"),
+        false => file.into(),
+    };
+    let config = std::fs::read(&file).map_err(|e| crate::file_error(&file, &e))?;
+    // The program that `frugl new` writes for the model.
+    let program = |batch: usize, context: usize, lora: Option<Lora>| -> Result<Module, String> {
+        let o = NewOptions {
+            batch,
+            context,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora,
+        };
+        let src =
+            frugl_train::hf_program(&config, &o).map_err(|e| format!("{}: {e}", file.display()))?;
+        frugl_front::compile(&src).map_err(|errs| {
+            let errs = frugl_front::render_all(&errs, "model.frugl", &src);
+            format!("the program for {path} does not compile:\n{errs}")
+        })
+    };
+    let t = context.unwrap_or(CONTEXT);
+    let budget = Budget { limit, whence };
+    if task == Task::Infer {
+        if batch.is_some() {
+            return Err("--batch is for training, generating text reads one sequence".into());
+        }
+        let plan = |w: Weights, t: usize, chunk: usize| {
+            plan_sampling_by(&program(1, t, None)?, Target::Cpu, w, chunk)
+                .map_err(|e| format!("{path}: {e}"))
+        };
+        let what = format!("{path}: generating text with {t} tokens of context");
+        return infer(&what, &budget, t, weights.unwrap_or_default(), plan);
+    }
+    let weights = crate::training(weights.unwrap_or_default())?;
+    let b = batch.unwrap_or(1);
+    let plan = |lora: bool| -> Result<Result<Fit, FitError>, String> {
+        let lora = lora.then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
+        let (g, train, _) = crate::training_step(path, program(b, t, lora)?, weights)?;
+        let allow = Allow::of(&train.allow).0;
+        Ok(crate::noting_slow_plan(limit, || {
+            frugl_plan::fit(&g, limit, allow)
+        }))
+    };
+    let what = match task {
+        Task::Full(what) => what.to_string(),
+        _ => format!("a rank-{LORA_RANK} LoRA fine-tune"),
+    };
+    let what = format!("{path}: {what} at batch {b} x {t} tokens");
+    let e = match plan(task == Task::Lora)? {
+        Ok(fit) => {
+            println!("{what} {}", budget.fits(fit.total_bytes()));
+            if let Some(d) = fit.describe() {
+                println!("  {}", d.replace('\n', "\n  "));
+            }
+            return Ok(());
+        }
+        Err(e) => e,
+    };
+    let FitError::TooBig {
+        budget: b,
+        best,
+        more,
+    } = &e
+    else {
+        return Err(format!("{path}: {e}"));
+    };
+    let total = best.total_bytes();
+    let mut s = format!(
+        "{what} does not fit in {}: the smallest plan is {}, over by {}",
+        budget.text(*b),
+        fmt_bytes(total),
+        fmt_bytes(total - b)
+    );
+    for line in e.allow_lines() {
+        s += &format!("\n  {line}");
+    }
+    // LoRA trains far fewer weights, so it is what to try when no allow
+    // line is enough.
+    if task != Task::Lora && more.iter().all(|m| m.1.is_err()) {
+        let line = match plan(true)? {
+            Ok(fit) => format!(" it fits: {}", fmt_bytes(fit.total_bytes())),
+            // The first allow line that fits, or the smallest plan.
+            Err(FitError::TooBig { best, more, .. }) => {
+                let and = |a: &Allow| format!(" and `{}`", a.line());
+                let mut smallest = (String::new(), best.total_bytes());
+                let mut fits = None;
+                for (a, r) in &more {
+                    match r {
+                        Ok(fit) => {
+                            let total = fmt_bytes(fit.total_bytes());
+                            fits = Some(format!("{} it fits: {total}", and(a)));
+                            break;
+                        }
+                        Err(FitError::TooBig { best, .. }) if best.total_bytes() < smallest.1 => {
+                            smallest = (and(a), best.total_bytes())
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let (and, least) = smallest;
+                fits.unwrap_or_else(|| {
+                    format!(
+                        "{and} the smallest plan is {}, still over by {}",
+                        fmt_bytes(least),
+                        fmt_bytes(least - b)
+                    )
+                })
+            }
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
+        s += &format!("\n  with --task lora{line}");
+    }
+    Err(s)
+}
+
+/// The memory that `frugl fit` fits a model in, if any, and where that
+/// number comes from when frugl picked it.
+struct Budget {
+    limit: Option<u64>,
+    whence: String,
+}
+
+impl Budget {
+    /// `b` bytes, with where they come from.
+    fn text(&self, b: u64) -> String {
+        format!("{}{}", fmt_bytes(b), self.whence)
+    }
+
+    /// What a plan of `total` bytes that fits says about the budget.
+    fn fits(&self, total: u64) -> String {
+        match self.limit {
+            Some(b) => format!(
+                "fits in {}: planned {}, {} to spare",
+                self.text(b),
+                fmt_bytes(total),
+                fmt_bytes(b - total)
+            ),
+            None => format!("plans {}", fmt_bytes(total)),
+        }
+    }
+}
+
+/// Says whether generating text with `t` tokens of context and the
+/// weights stored as `weights` fits in `budget`, as `frugl serve` decides
+/// it, with the summary of the plan. If not, it fails with what smaller
+/// weights or contexts would give. `plan` plans weights, a context and a
+/// prefill chunk. `what` names the model and the task.
+fn infer(
+    what: &str,
+    budget: &Budget,
+    t: usize,
+    weights: Weights,
+    plan: impl Fn(Weights, usize, usize) -> Result<SamplePlan, String>,
+) -> Result<(), String> {
+    let limit = budget.limit;
+    let plan = &plan;
+    let bytes = |w| move |t, chunk| Ok(plan(w, t, chunk)?.total_bytes());
+    let fitted = pick(&[t], limit, bytes(weights))?;
+    let (_, chunk) = fitted.unwrap_or((t, SHORTEST));
+    let p = plan(weights, t, chunk)?;
+    let (summary, total) = (p.summary(), p.total_bytes());
+    let Some(b) = limit else {
+        println!("{what}: {summary}");
+        return Ok(());
+    };
+    if fitted.is_some() {
+        println!(
+            "{what} fits in {}: {summary}, {} to spare",
+            budget.text(b),
+            fmt_bytes(b - total)
+        );
+        return Ok(());
+    }
+    let mut s = format!(
+        "{what} does not fit in {}: {summary}, over by {}",
+        budget.text(b),
+        fmt_bytes(total - b)
+    );
+    // Smaller weights, until they fit, then shorter contexts with the
+    // smallest.
+    let order = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
+    let mut least = weights;
+    for &w in order.iter().skip_while(|&&w| w != weights).skip(1) {
+        least = w;
+        let line = match pick(&[t], limit, bytes(w))? {
+            Some((_, chunk)) => format!("it fits: {}", fmt_bytes(plan(w, t, chunk)?.total_bytes())),
+            None => {
+                let total = plan(w, t, SHORTEST)?.total_bytes();
+                format!(
+                    "it is {}, still over by {}",
+                    fmt_bytes(total),
+                    fmt_bytes(total - b)
+                )
+            }
+        };
+        s += &format!("\n  with --weights {} {line}", w.dtype());
+        if line.starts_with("it fits") {
+            return Err(s);
+        }
+    }
+    let halves: Vec<usize> = (1..)
+        .map(|k| t >> k)
+        .take_while(|&c| c >= SHORTEST)
+        .collect();
+    if let Some((c, _)) = pick(&halves, limit, bytes(least))? {
+        let w = match least == weights {
+            true => String::new(),
+            false => format!(" and --weights {}", least.dtype()),
+        };
+        s += &format!("\n  with --context {c}{w} it fits");
+    }
+    Err(s)
+}
 
 /// The longest context that `frugl serve` picks by itself. Every token of
 /// the context takes memory for its keys and values, used or not, and a
