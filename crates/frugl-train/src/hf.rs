@@ -64,6 +64,17 @@ const LINEAR: [(&str, &str, &str); 7] = [
 ];
 
 impl Lora {
+    /// LoRA of rank `rank` on `targets`, with alpha twice the rank, which
+    /// is that of examples/lora and what `frugl new --lora` uses unless
+    /// `--lora-alpha` is given.
+    pub fn new(rank: usize, targets: Vec<&'static str>) -> Lora {
+        Lora {
+            rank,
+            alpha: 2.0 * rank as f64,
+            targets,
+        }
+    }
+
     /// The linear layers that `list` names: `all`, or names among q, k, v,
     /// o, gate, up and down separated by commas.
     pub fn targets(list: &str) -> Result<Vec<&'static str>, String> {
@@ -1093,11 +1104,7 @@ mod tests {
     /// LoRA of `rank` with alpha twice the rank on the linear layers that
     /// `targets` names.
     fn lora(rank: usize, targets: &str) -> Option<Lora> {
-        Some(Lora {
-            rank,
-            alpha: 2.0 * rank as f64,
-            targets: Lora::targets(targets).unwrap(),
-        })
+        Some(Lora::new(rank, Lora::targets(targets).unwrap()))
     }
 
     /// examples/lora, with its LoRA params renamed, is the program that
