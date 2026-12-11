@@ -43,7 +43,7 @@ pub fn kernel(
     launch: Launch,
     guard: bool,
 ) -> Result<Kernel, CgError> {
-    let ptrs = Ptrs::new(l, matches!(launch, Launch::Rows { .. }));
+    let ptrs = Ptrs::new(p, l, matches!(launch, Launch::Rows { .. }));
     let rows: usize = l.outer.iter().product();
     let mut w = String::new();
     let args: String = (0..ptrs.list.len())
@@ -119,6 +119,9 @@ pub fn indexed(l: &LoopNest) -> bool {
 /// offset. Accesses then index from 0.
 struct Ptrs {
     list: Vec<(BufferId, isize, bool)>,
+    /// The quantized buffers. Each has one pointer, to its start, since a
+    /// quantized element is found from its index in the buffer.
+    whole: Vec<BufferId>,
 }
 
 /// The limit that a row kernel stops `pass` at, if it has one inner loop.
@@ -134,8 +137,15 @@ fn limit(pass: &Pass) -> Option<Access> {
 
 impl Ptrs {
     /// The pointers of `l`, with those to its limits if `limits`.
-    fn new(l: &LoopNest, limits: bool) -> Ptrs {
-        let mut ptrs = Ptrs { list: Vec::new() };
+    fn new(p: &KernelProgram, l: &LoopNest, limits: bool) -> Ptrs {
+        let whole = (0..p.buffers.len())
+            .map(|b| BufferId(b as u32))
+            .filter(|&b| p.buffer(b).dtype.is_quantized())
+            .collect();
+        let mut ptrs = Ptrs {
+            list: Vec::new(),
+            whole,
+        };
         for pass in &l.passes {
             if let Some(a) = limit(pass).filter(|_| limits) {
                 ptrs.add(&a, false);
@@ -152,27 +162,33 @@ impl Ptrs {
         ptrs
     }
 
+    /// The offset in `a`'s buffer of the pointer that `a` reads through.
+    fn base(&self, a: &Access) -> isize {
+        match self.whole.contains(&a.buf) {
+            true => 0,
+            false => a.offset,
+        }
+    }
+
     fn add(&mut self, a: &Access, written: bool) {
-        match self
-            .list
-            .iter_mut()
-            .find(|e| (e.0, e.1) == (a.buf, a.offset))
-        {
+        let at = self.base(a);
+        match self.list.iter_mut().find(|e| (e.0, e.1) == (a.buf, at)) {
             Some(e) => e.2 |= written,
-            None => self.list.push((a.buf, a.offset, written)),
+            None => self.list.push((a.buf, at, written)),
         }
     }
 
     /// `a` relative to its pointer.
     fn local(&self, a: &Access) -> Access {
+        let at = self.base(a);
         let k = self
             .list
             .iter()
-            .position(|e| (e.0, e.1) == (a.buf, a.offset))
+            .position(|e| (e.0, e.1) == (a.buf, at))
             .unwrap();
         Access {
             buf: BufferId(k as u32),
-            offset: 0,
+            offset: a.offset - at,
             ..a.clone()
         }
     }
@@ -194,8 +210,9 @@ impl Ptrs {
     fn offsets(&self, p: &KernelProgram, addr: &[u64]) -> Vec<i64> {
         self.list
             .iter()
-            .map(|&(b, off, _)| {
-                addr[b.index()] as i64 + off as i64 * p.buffer(b).dtype.size() as i64
+            .map(|&(b, off, _)| match off {
+                0 => addr[b.index()] as i64,
+                _ => addr[b.index()] as i64 + off as i64 * p.buffer(b).dtype.size() as i64,
             })
             .collect()
     }

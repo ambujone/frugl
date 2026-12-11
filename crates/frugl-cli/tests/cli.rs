@@ -503,31 +503,10 @@ fn quantized_weights_plan_and_sample() {
             assert_eq!(c, text, "{weights}");
         }
     }
-    let args = [
-        "sample",
-        tiny,
-        "--load",
-        ck,
-        "--weights",
-        "q4",
-        "--backend",
-        "cuda",
-    ];
-    let out = frugl(&args);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "error: --weights q4 does not run on CUDA yet: use --weights bf16\n"
-    );
     let out = frugl(&["sample", tiny, "--load", ck, "--weights", "q5"]);
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         "error: --weights needs bf16, f32, q8 or q4\n"
-    );
-    let out = frugl(&["plan", tiny, "--weights", "q8"]);
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        "error: --weights q8 is for sampling: training stores frozen params in bf16 or f32\n"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1708,7 +1687,6 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
             &["--task", "infer", "--batch", "2"],
             "--batch is for training",
         ),
-        (&["--weights", "q4"], "--weights q4 is for sampling"),
     ] {
         let (ok, text) = fit(&[&[dir][..], args].concat());
         assert!(!ok);
@@ -2123,14 +2101,6 @@ fn chat_answers_what_a_fine_tune_taught() {
             let c = chat(&[&hot[..], &c[..]].concat(), input);
             assert_eq!(c.stdout, text, "{w}");
         }
-        let cuda = chat(
-            &[&hot[..], &["--weights", w, "--backend", "cuda"]].concat(),
-            input,
-        );
-        assert_eq!(
-            String::from_utf8(cuda.stderr).unwrap(),
-            format!("error: --weights {w} does not run on CUDA yet: use --weights bf16\n")
-        );
     }
 
     // The same model as a Hugging Face directory.
