@@ -116,15 +116,12 @@ To keep chatting, run `frugl chat smol` and press Ctrl-D when you are done.
 
 **3. Teach it to talk like a pirate** in under a minute of training.
 `frugl new` writes the model as a program with LoRA, a small add-on that
-learns while the model's own weights stay frozen. The `sed` line points it at
-207 pirate chats that come with frugl and makes it learn only from the
-replies:
+learns while the model's own weights stay frozen. `--chat` makes it learn
+from 207 pirate chats that come with frugl, and only from the replies:
 
 ```
-frugl new smol/config.json --lora 16 -o smol/pirate.frugl
+frugl new smol/config.json --lora 16 --chat -o smol/pirate.frugl
 cp examples/chat/train.jsonl examples/chat/val.jsonl smol/
-sed -i.bak -e 's/\.bin"/.jsonl"/' \
-  -e 's|mean(\(cross_entropy(.*)\));|sum(\1 * batch.mask) / sum(batch.mask);|' smol/pirate.frugl
 frugl train smol/pirate.frugl --tokenizer smol/tokenizer.json --steps 100 --save pirate.ck
 echo "Where should I go on holiday?" |
   frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json --temperature 0
