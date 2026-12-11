@@ -5,8 +5,9 @@
 //! `curl` downloads them.
 //!
 //! Each file is downloaded to a name ending in `.part` and renamed when it
-//! is whole, so a file with its own name is always complete, and a stopped
-//! download resumes from its `.part` file. The weights come last, so a
+//! is whole and, for the large files that Hugging Face lists a SHA-256
+//! for, matches it. So a file with its own name is always complete, and a
+//! stopped download resumes from its `.part` file. The weights come last, so a
 //! directory that has them has every file and is used without asking
 //! Hugging Face.
 
@@ -167,6 +168,9 @@ struct RepoFile {
     /// partly downloaded file, so a download resumes only into the same
     /// contents.
     blob: Option<String>,
+    /// The SHA-256 of the contents, which Hugging Face lists for files
+    /// kept with Git LFS, such as the weights.
+    sha256: Option<String>,
 }
 
 /// Reads the answer of Hugging Face's `/api/models/OWNER/NAME?blobs=true`.
@@ -189,6 +193,11 @@ fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
                     .and_then(Json::as_str)
                     .filter(word)
                     .map(String::from),
+                sha256: s
+                    .get("lfs")
+                    .and_then(|l| l.get("sha256")?.as_str())
+                    .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(str::to_ascii_lowercase),
             })
         })
         .collect::<Option<Vec<_>>>()
@@ -377,6 +386,20 @@ impl Hub {
                  again to resume it"
             ));
         }
+        if let Some(want) = known.and_then(|r| r.sha256.as_deref()) {
+            // Hashing takes seconds a gigabyte, so a large file says so.
+            if got >= 1_000_000_000 {
+                eprintln!("  checking {file}");
+            }
+            let got = crate::sha256::file(&part).map_err(|e| crate::file_error(&part, &e))?;
+            if got != want {
+                let _ = std::fs::remove_file(&part);
+                return Err(format!(
+                    "the download of {file} does not match the SHA-256 that Hugging Face lists \
+                     for it, so frugl deleted it. Run the same command again to download it again"
+                ));
+            }
+        }
         std::fs::rename(&part, &dest).map_err(|e| crate::file_error(&dest, &e))
     }
 
@@ -556,10 +579,27 @@ mod tests {
         assert_eq!(r.files[1].name, "model.safetensors");
         assert_eq!(r.files[1].size, Some(269060552));
         assert_eq!(r.files[1].blob.as_deref(), Some("abc123def456"));
+        assert_eq!(r.files[1].sha256, None);
         // A commit that is not a plain word does not go in a URL.
         let r = parse_repo(br#"{"sha": "../x", "siblings": []}"#).unwrap();
         assert_eq!(r.sha, "main");
         assert!(parse_repo(br#"{"error": "x"}"#).is_err());
+    }
+
+    /// Files kept with Git LFS have a SHA-256 to check downloads against.
+    #[test]
+    fn large_files_have_a_checksum() {
+        let sum = "5AF571CBF074E6D21A03528D2330792E532CA608F24AC70A143F6B369968AB8C";
+        let json = format!(
+            r#"{{"sha": "c0ffee", "siblings": [
+                {{"rfilename": "model.safetensors", "size": 3,
+                  "lfs": {{"sha256": "{sum}", "size": 3, "pointerSize": 134}}}},
+                {{"rfilename": "a.bin", "lfs": {{"sha256": "not-hex"}}}},
+                {{"rfilename": "b.bin", "lfs": {{"sha256": "abc"}}}}]}}"#
+        );
+        let r = parse_repo(json.as_bytes()).unwrap();
+        let sums: Vec<_> = r.files.iter().map(|f| f.sha256.as_deref()).collect();
+        assert_eq!(sums, [Some(&*sum.to_ascii_lowercase()), None, None]);
     }
 
     #[test]

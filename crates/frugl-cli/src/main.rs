@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 mod fit;
 mod hub;
 mod serve;
+mod sha256;
 
 const USAGE: &str = "\
 usage:
