@@ -81,15 +81,10 @@ fn program(t: usize) -> frugl_front::Module {
         file: "tiny.frugl".into(),
         sharded: false,
         lora: None,
+        chat: true,
     };
     let src = hf_program(config.as_bytes(), &o)
         .unwrap()
-        .replace("train.bin", "train.jsonl")
-        .replace("val.bin", "val.jsonl")
-        .replace(
-            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
-            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
-        )
         .replace("every 50 on val batches 10", "every 2 on val batches 2")
         .replace("lr = 1e-5", "lr = 1e-2");
     frugl_front::compile(&src).unwrap()

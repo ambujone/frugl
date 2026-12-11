@@ -88,7 +88,7 @@ usage:
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
-            [--lora RANK [--lora-targets LIST] [--lora-alpha A]]
+            [--lora RANK [--lora-targets LIST] [--lora-alpha A]] [--chat]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3 or
                                Gemma 3 model, from the model's
@@ -300,6 +300,10 @@ options for new:
                                full fine-tune)
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
+  --chat                       fine-tune on conversations: read
+                               train.jsonl and val.jsonl, one
+                               conversation a line, and learn only from
+                               the replies
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
                                computer's memory, as frugl serve takes)
@@ -2094,6 +2098,7 @@ impl ChatModel {
                 file: "chat.frugl".into(),
                 sharded,
                 lora: None,
+                chat: false,
             };
             src = frugl_train::hf_program(&bytes, &new)
                 .map_err(|e| format!("{}: {e}", config.display()))?;
@@ -2353,6 +2358,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         file: String::new(),
         sharded: false,
         lora: None,
+        chat: false,
     };
     let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
     let mut rest = args.iter();
@@ -2362,6 +2368,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
             "--batch" => o.batch = count(a, rest.next())?,
             "--context" => o.context = count(a, rest.next())?,
             "--lora" => lora = Some(count(a, rest.next())?),
+            "--chat" => o.chat = true,
             "--lora-targets" => {
                 let v = rest
                     .next()

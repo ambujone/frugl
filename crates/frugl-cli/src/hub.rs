@@ -257,6 +257,7 @@ fn check(id: &str, dir: &Path, split: bool) -> Result<(), String> {
         file: "chat.frugl".into(),
         sharded: split,
         lora: None,
+        chat: false,
     };
     frugl_train::hf_program(&bytes, &new).map_err(|e| format!("{}: {e}", config.display()))?;
     let path = dir.join("tokenizer.json");

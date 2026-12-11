@@ -310,6 +310,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         file,
         &w,
         lora.is_some(),
+        o.chat,
         "The loss covers all V rows of the embedding, as in transformers. \
          The tokenizer's image token has no row, so a prompt or a token file \
          with it is refused.",
@@ -451,7 +452,7 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
         true => "wte, *_norm, *_w".to_string(),
         false => "wte, *_norm, *_w, lm_head".to_string(),
     });
-    s += &train_block("Gemma3", w.weights, frozen);
+    s += &train_block("Gemma3", w.weights, frozen, o.chat);
     s
 }
 
@@ -545,6 +546,7 @@ mod tests {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
+            chat: false,
         }
     }
 

@@ -34,6 +34,9 @@ pub struct NewOptions {
     pub sharded: bool,
     /// LoRA to add, if any. The program then trains only the LoRA params.
     pub lora: Option<Lora>,
+    /// Whether the program fine-tunes on conversations: it reads
+    /// `train.jsonl` and `val.jsonl`, and its loss counts only the replies.
+    pub chat: bool,
 }
 
 /// LoRA for `frugl new` to add: a low-rank update to some linear layers of
@@ -650,6 +653,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         &o.file,
         &w,
         lora.is_some(),
+        o.chat,
         &format!(
             "frugl reads the weights from {} and a tokenizer.json with a \
              byte-level or SentencePiece BPE model. The loss covers all V rows \
@@ -893,7 +897,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
     if !c.tied {
         frozen.push("lm_head");
     }
-    s += &train_block(m, w.weights, lora.map(|_| frozen.join(", ")));
+    s += &train_block(m, w.weights, lora.map(|_| frozen.join(", ")), o.chat);
     s
 }
 
@@ -931,8 +935,9 @@ impl WeightFiles {
 
 /// The part of a program's header comment that says where its params come
 /// from and how to plan, sample and fine-tune the program `file`, with
-/// LoRA if `lora`. `note` ends the paragraph on fine-tuning.
-fn usage(file: &str, w: &WeightFiles, lora: bool, note: &str) -> String {
+/// LoRA if `lora` and on conversations if `chat`. `note` ends the
+/// paragraph on fine-tuning.
+fn usage(file: &str, w: &WeightFiles, lora: bool, chat: bool, note: &str) -> String {
     let mut s = String::from("//\n");
     s += &comment(&format!(
         "Each param names its tensor in the model's {} with `from`. \
@@ -948,6 +953,20 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, note: &str) -> String {
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
     s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
     s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
+    if chat {
+        s += &comment(&format!(
+            "To fine-tune, download {}, `tokenizer.json` and \
+             `tokenizer_config.json`, which holds the chat template, from the \
+             model's page to this directory. Write conversations to \
+             train.jsonl and val.jsonl, one a line in the format of OpenAI's \
+             chat API. A batch holds one conversation a row, cut at T + 1 \
+             tokens and padded. The loss counts only the replies and the token \
+             that ends each, so the model learns to answer, not to ask. {note}",
+            w.download
+        ));
+        s += &format!("//\n//   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n");
+        return s;
+    }
     s += &comment(&format!(
         "To fine-tune, download {} and `tokenizer.json` from the model's page \
          to this directory and write tokens of your own text to train.bin and \
@@ -1007,14 +1026,25 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
 
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
-/// params.
-fn train_block(m: &str, weights: &str, frozen: Option<String>) -> String {
+/// params. With `chat` it trains on conversations and counts only the
+/// replies.
+fn train_block(m: &str, weights: &str, frozen: Option<String>, chat: bool) -> String {
     let optimizer = match frozen {
         None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
         Some(frozen) => format!(
             "  optimizer AdamW(lr = 1e-3);           // LoRA takes a higher rate than a full fine-tune\n\
              {:39} // train only the LoRA params\n",
             format!("  freeze    {frozen};")
+        ),
+    };
+    let (ext, loss) = match chat {
+        false => (
+            "bin",
+            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
+        ),
+        true => (
+            "jsonl",
+            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
         ),
     };
     format!(
@@ -1033,9 +1063,9 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32
 
 train finetune {{
   model     {m} from "{weights}";
-  data      train = tokens("train.bin", B, T),
-            val   = tokens("val.bin", B, T);
-  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  data      train = tokens("train.{ext}", B, T),
+            val   = tokens("val.{ext}", B, T);
+  loss      {loss};
 {optimizer}  steps     200;
   eval      every 50 on val batches 10;
   budget    none;
@@ -1058,6 +1088,7 @@ mod tests {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
+            chat: false,
         }
     }
 
@@ -1233,8 +1264,8 @@ mod tests {
         }
     }
 
-    /// examples/chat is the program that `frugl new` writes for
-    /// SmolLM2-360M-Instruct with the LoRA of examples/lora, trained on
+    /// examples/chat is the program that `frugl new --chat` writes for
+    /// SmolLM2-360M-Instruct with the LoRA of examples/lora: it trains on
     /// conversations with a loss that reads `batch.mask`.
     #[test]
     fn chat_example_is_lora_on_the_new_program() {
@@ -1248,7 +1279,11 @@ mod tests {
         ] {
             config = config.replace(a, b);
         }
-        let new = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
+        let o = NewOptions {
+            chat: true,
+            ..opts()
+        };
+        let new = compile(&hf_program(config.as_bytes(), &o).unwrap());
         let chat = compile(include_str!("../../../examples/chat/chat.frugl"));
         let names: Vec<&str> = new.graph.params.iter().map(|p| p.name.as_str()).collect();
         let (a, b) = (chat.train.as_ref().unwrap(), new.train.as_ref().unwrap());
@@ -1258,10 +1293,13 @@ mod tests {
         // Rank 8 on q (960 to 960) and v (960 to 320) in 32 layers.
         let added = 32 * 8 * (960 + 960 + 960 + 320);
         assert_eq!(param_count(&chat), param_count(&new) + added);
+        assert_eq!(a.data, b.data);
         let files: Vec<&str> = a.data.iter().map(|d| d.1.as_str()).collect();
         assert_eq!(files, ["train.jsonl", "val.jsonl"]);
-        let inputs: Vec<&str> = chat.graph.inputs.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(inputs, ["idx", "tgt", crate::MASK]);
+        for m in [&chat, &new] {
+            let inputs: Vec<&str> = m.graph.inputs.iter().map(|i| i.name.as_str()).collect();
+            assert_eq!(inputs, ["idx", "tgt", crate::MASK]);
+        }
     }
 
     #[test]
@@ -1402,6 +1440,7 @@ mod tests {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
+            chat: false,
         };
         let m = compile(&hf_program(src.as_bytes(), &o).unwrap());
         let g = &m.graph;

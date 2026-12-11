@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- `frugl new --chat` writes a program that fine-tunes on conversations: it reads `train.jsonl` and `val.jsonl`, and its loss counts only the replies. Before, the program read token files and its data and loss lines had to be edited by hand. The README's pirate fine-tune now needs no `sed` line.
+
 ## 0.5.1 (2026-12-11)
 
 `frugl fit` says in a few seconds whether a model fits in memory, from its config.json alone. `frugl chat`, `frugl serve` and `frugl new` take a Hugging Face model id and download the model themselves. Chat and fine-tuning also work with Gemma 3 and Mistral 7B Instruct v0.3, `frugl serve` picks a context that fits in memory, and the web page plans LoRA fine-tunes. frugl installs with Homebrew, the README's quickstart fine-tunes, trains and plans, and a notebook runs frugl on a free Kaggle GPU.
