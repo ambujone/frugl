@@ -10,6 +10,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 mod fit;
+mod hub;
 mod serve;
 
 const USAGE: &str = "\
@@ -57,13 +58,18 @@ usage:
                                print the loss and a sample
   frugl sample FILE.frugl --load FILE [options]
                                generate text with a trained checkpoint
-  frugl chat DIR [options], frugl chat FILE.frugl --load FILE --tokenizer FILE
+  frugl chat MODEL [options], frugl chat FILE.frugl --load FILE --tokenizer FILE
                                talk to an instruct model: a Hugging Face
-                               model's directory, or a program with its
+                               model's id, such as
+                               HuggingFaceTB/SmolLM2-135M-Instruct, or
+                               its directory, or a program with its
                                params, such as a fine-tuned checkpoint.
-                               Reads a message a line from stdin and
-                               writes each reply as it is generated
-  frugl serve DIR [options], frugl serve FILE.frugl --load FILE --tokenizer FILE
+                               An id downloads the model's files to
+                               ~/.cache/frugl/hf once, with curl and
+                               $HF_TOKEN for a gated model. Reads a
+                               message a line from stdin and writes each
+                               reply as it is generated
+  frugl serve MODEL [options], frugl serve FILE.frugl --load FILE --tokenizer FILE
                                answer OpenAI's chat completions API on
                                127.0.0.1 with an instruct model, taken as
                                frugl chat takes it, so that agents and
@@ -83,7 +89,9 @@ usage:
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3 or
                                Gemma 3 model, from the model's
-                               config.json, to plan or train
+                               config.json, to plan or train. A model's
+                               id in place of CONFIG.json downloads its
+                               config.json
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -216,8 +224,8 @@ options for chat:
   --system TEXT                the system message (default: the chat
                                template's own, if it has one)
   --tokens N                   the most tokens in a reply (default: 512)
-  --context T                  with a model directory, the tokens of the
-                               conversation the model sees, its T
+  --context T                  with a model's id or directory, the tokens
+                               of the conversation the model sees, its T
                                (default: 1024). A program has its own T
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
@@ -385,14 +393,20 @@ fn run(args: &[String]) -> Result<(), String> {
         _ => {
             let c = &args[0];
             let what = match c.as_str() {
-                "chat" | "serve" => "the directory of a Hugging Face model or a .frugl program",
+                "chat" | "serve" => "a Hugging Face model's id or directory, or a .frugl program",
                 _ => "a file",
             };
             return Err(format!("`{c}` needs {what}, see `frugl help {c}`"));
         }
     };
-    std::fs::metadata(path)
-        .map_err(|e| file_error(Path::new(path), &e) + &download_hint(cmd, path))?;
+    if let Err(e) = std::fs::metadata(path) {
+        // chat, serve and new download a Hugging Face model given its id,
+        // once they have read their options.
+        let id = matches!(cmd, "chat" | "serve" | "new") && hub::is_id(path);
+        if !id || e.kind() != std::io::ErrorKind::NotFound {
+            return Err(file_error(Path::new(path), &e) + &download_hint(cmd, path));
+        }
+    }
     match cmd {
         "encode" => return encode(path, &args[2..]),
         "new" => return new(path, &args[2..]),
@@ -723,42 +737,16 @@ fn file_error(path: &Path, e: &std::io::Error) -> String {
     format!("{}: {}", path.display(), frugl_train::io_message(e))
 }
 
-/// How to get the model that `cmd` was asked for when there is no file
-/// `path`, which may be a Hugging Face id. Empty for other commands.
+/// What `cmd` takes in place of the missing file `path`. Empty for
+/// commands other than `chat` and `serve` and for a program.
 fn download_hint(cmd: &str, path: &str) -> String {
-    if !matches!(cmd, "chat" | "serve" | "new") || path.ends_with(".frugl") {
+    if !matches!(cmd, "chat" | "serve") || path.ends_with(".frugl") {
         return String::new();
     }
-    let part = |s: &str| {
-        s.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
-    let name = match path.split_once('/') {
-        Some((owner, name)) if part(owner) && part(name) && !name.ends_with(".json") => name,
-        _ if cmd == "new" => return String::new(),
-        _ => {
-            return format!(
-                "\nfrugl {cmd} takes a directory with the files of a Hugging Face model. \
-                 To get one, see https://github.com/ambujone/frugl/blob/main/docs/guide.md#chat"
-            );
-        }
-    };
-    let url = format!("https://huggingface.co/{path}/resolve/main");
-    if cmd == "new" {
-        return format!(
-            "\nfrugl new takes a model's config.json and downloads nothing. To get this one:\n  \
-             curl -fL -o config.json {url}/config.json\n  \
-             frugl new config.json -o {name}.frugl"
-        );
-    }
-    // curl fills in the braces and #1 itself, so this works in any shell.
     format!(
-        "\nfrugl {cmd} takes a directory with the model's files and downloads nothing. To get \
-         this model:\n  \
-         curl -fL --create-dirs -o \"{name}/#1\" \"{url}/{{{}}}\"\n  \
-         frugl {cmd} {name}",
-        MODEL_FILES.join(",")
+        "\nfrugl {cmd} takes a Hugging Face model's id, such as \
+         HuggingFaceTB/SmolLM2-135M-Instruct, which it downloads, or a directory with the \
+         model's files"
     )
 }
 
@@ -1702,6 +1690,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
         );
     }
+    let path = &hub::local(path, hub::Need::Model)?;
     let m = ChatModel::find("chat", path, &o, context)?;
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
@@ -1780,6 +1769,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     }
     o.pick_backend(false);
     o.check_backend()?;
+    let path = &hub::local(path, hub::Need::Model)?;
     // Before loading the weights, pick what fits or refuse the model.
     let (m, chunk, notes) = fit_serving(path, &o, context, budget, weights)?;
     o.load = Some(&m.load);
@@ -2363,6 +2353,7 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         ));
     }
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
+    let path = &hub::local(path, hub::Need::Config)?;
     // Larger models split their weights across several files with an
     // index. The config's directory says which this model does.
     let dir = Path::new(path).parent().unwrap_or(Path::new("."));

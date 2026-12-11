@@ -1,0 +1,699 @@
+//! Hugging Face model ids. `frugl chat`, `serve` and `new` take an id such
+//! as `HuggingFaceTB/SmolLM2-135M-Instruct` in place of a model's directory
+//! or config.json, and download the files they read to
+//! `~/.cache/frugl/hf/OWNER/NAME`. frugl uses no crates, so the system's
+//! `curl` downloads them.
+//!
+//! Each file is downloaded to a name ending in `.part` and renamed when it
+//! is whole, so a file with its own name is always complete, and a stopped
+//! download resumes from its `.part` file. The weights come last, so a
+//! directory that has them has every file and is used without asking
+//! Hugging Face.
+
+use frugl_train::json::Json;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+/// The weights of a model in one file.
+const WEIGHTS: &str = "model.safetensors";
+
+/// The index of weights split across several files.
+const INDEX: &str = "model.safetensors.index.json";
+
+/// What a command reads of a model.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Need {
+    /// `config.json` for `frugl new`, and the index of split weights,
+    /// whose presence tells `frugl new` that the program reads several
+    /// files.
+    Config,
+    /// Everything that `frugl chat` and `frugl serve` read.
+    Model,
+}
+
+/// Whether `s` reads as a Hugging Face model id, `OWNER/NAME`. A missing
+/// file that frugl reads, such as `models/config.json`, does not.
+pub fn is_id(s: &str) -> bool {
+    let part = |p: &str| {
+        p.len() <= 96
+            && p.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    let file = [".json", ".frugl", ".fgir", ".safetensors"]
+        .iter()
+        .any(|e| s.ends_with(e));
+    matches!(s.split_once('/'), Some((owner, name)) if part(owner) && part(name)) && !file
+}
+
+/// `path` if it exists. Otherwise `path` is a Hugging Face model id, and
+/// this is the directory of its downloaded files, or for [`Need::Config`]
+/// the config.json in it, after downloading those that are missing.
+pub fn local(path: &str, need: Need) -> Result<String, String> {
+    if Path::new(path).exists() || !is_id(path) {
+        return Ok(path.into());
+    }
+    let cache = frugl_train::default_cache().ok_or(
+        "frugl keeps downloaded models in ~/.cache/frugl/hf, but HOME is not set. \
+         Set HOME or XDG_CACHE_HOME",
+    )?;
+    let dir = model_dir(&cache, path);
+    if !complete(&dir, need) {
+        fetch(path, &dir, need)?;
+    }
+    let p = match need {
+        Need::Config => dir.join("config.json"),
+        Need::Model => dir,
+    };
+    p.into_os_string()
+        .into_string()
+        .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
+}
+
+/// The directory of model `id` in the cache directory `cache`.
+fn model_dir(cache: &Path, id: &str) -> PathBuf {
+    let (owner, name) = id.split_once('/').unwrap();
+    cache.join("hf").join(owner).join(name)
+}
+
+/// Whether `dir` has every file that `need` reads. Only a whole file has
+/// its own name, so this needs no network.
+fn complete(dir: &Path, need: Need) -> bool {
+    let has = |f: &str| dir.join(f).is_file();
+    if !has("config.json") {
+        return false;
+    }
+    if need == Need::Config {
+        return true;
+    }
+    let split = || {
+        let files = std::fs::read(dir.join(INDEX)).ok()?;
+        let files = frugl_train::safetensors::index_files(&files).ok()?;
+        Some(files.iter().all(|f| has(f)))
+    };
+    (has(WEIGHTS) || split() == Some(true))
+        && has("tokenizer.json")
+        && (has("tokenizer_config.json") || has("chat_template.jinja"))
+}
+
+/// Downloads the files of model `id` that `need` reads to `dir`, skipping
+/// those it has.
+fn fetch(id: &str, dir: &Path, need: Need) -> Result<(), String> {
+    let hub = Hub::from_env();
+    let repo = hub.repo(id)?;
+    let (files, split) = plan(id, &repo, need)?;
+    std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+    match need {
+        Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
+        Need::Model => eprintln!(
+            "Downloading {id} to {}. If it stops, run the same command again to resume.",
+            dir.display()
+        ),
+    }
+    for f in &files {
+        hub.download(id, &repo, f, dir)?;
+    }
+    if need == Need::Config {
+        return Ok(());
+    }
+    check(id, dir, split)?;
+    let weights = match split {
+        true => {
+            let index = dir.join(INDEX);
+            let bytes = std::fs::read(&index).map_err(|e| crate::file_error(&index, &e))?;
+            shards(id, &bytes, &repo)?
+        }
+        false => vec![WEIGHTS.to_string()],
+    };
+    for f in &weights {
+        hub.download(id, &repo, f, dir)?;
+    }
+    Ok(())
+}
+
+/// Refuses the model in `dir` before its weights download if frugl cannot
+/// run it or does not know its chat template.
+fn check(id: &str, dir: &Path, split: bool) -> Result<(), String> {
+    let config = dir.join("config.json");
+    let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
+    let new = frugl_train::NewOptions {
+        batch: 1,
+        context: 1,
+        file: "chat.frugl".into(),
+        sharded: split,
+        lora: None,
+    };
+    frugl_train::hf_program(&bytes, &new).map_err(|e| format!("{}: {e}", config.display()))?;
+    let path = dir.join("tokenizer.json");
+    let tk = frugl_train::Tokenizer::read(&path)?;
+    frugl_train::Template::find(&path, &tk)
+        .map(|_| ())
+        .map_err(|e| format!("{id}: {e}"))
+}
+
+/// What Hugging Face says about a model.
+struct Repo {
+    /// The commit that every file is downloaded from, so that they match.
+    sha: String,
+    files: Vec<RepoFile>,
+}
+
+struct RepoFile {
+    name: String,
+    size: Option<u64>,
+    /// The id of the file's contents in git. It goes in the name of a
+    /// partly downloaded file, so a download resumes only into the same
+    /// contents.
+    blob: Option<String>,
+}
+
+/// Reads the answer of Hugging Face's `/api/models/OWNER/NAME?blobs=true`.
+fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
+    let bad = |e: &str| format!("Hugging Face's answer is not a model's files: {e}");
+    let j = Json::parse(bytes).map_err(|e| bad(&e))?;
+    let word = |s: &&str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let sha = j.get("sha").and_then(Json::as_str).filter(word);
+    let Some(Json::Arr(siblings)) = j.get("siblings") else {
+        return Err(bad("no `siblings` list"));
+    };
+    let files = siblings
+        .iter()
+        .map(|s| {
+            Some(RepoFile {
+                name: s.get("rfilename")?.as_str()?.to_string(),
+                size: s.get("size").and_then(Json::as_u64),
+                blob: s
+                    .get("blobId")
+                    .and_then(Json::as_str)
+                    .filter(word)
+                    .map(String::from),
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| bad("a file without `rfilename`"))?;
+    Ok(Repo {
+        sha: sha.unwrap_or("main").to_string(),
+        files,
+    })
+}
+
+/// The files of `repo` other than the weights that `need` reads, in the
+/// order to download them, and whether the weights are split across
+/// several files. `config.json` comes after the index of split weights, so
+/// a directory with `config.json` shows `frugl new` whether they are.
+fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), String> {
+    let has = |f: &str| repo.files.iter().any(|r| r.name == f);
+    if !has("config.json") {
+        return Err(format!(
+            "{id} has no config.json. frugl reads a model's config.json and safetensors \
+             files, as transformers does, and not GGUF files"
+        ));
+    }
+    let split = has(INDEX) && !has(WEIGHTS);
+    let mut files = Vec::new();
+    if need == Need::Model {
+        let missing = if !has(WEIGHTS) && !split {
+            Some("model.safetensors, so it has no weights that frugl reads")
+        } else if !has("tokenizer.json") {
+            Some("tokenizer.json")
+        } else if !has("tokenizer_config.json") && !has("chat_template.jinja") {
+            Some("tokenizer_config.json or chat_template.jinja, so its chat template is unknown")
+        } else {
+            None
+        };
+        if let Some(m) = missing {
+            return Err(format!("{id} has no {m}"));
+        }
+        let optional = [
+            "generation_config.json",
+            "tokenizer_config.json",
+            "chat_template.jinja",
+        ];
+        files.extend(optional.into_iter().filter(|f| has(f)));
+        files.push("tokenizer.json");
+    }
+    if split {
+        files.push(INDEX);
+    }
+    files.push("config.json");
+    Ok((files, split))
+}
+
+/// The files that the index `bytes` of model `id` names. Each must be a
+/// file of `repo` in the index's directory.
+fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
+    let files =
+        frugl_train::safetensors::index_files(bytes).map_err(|e| format!("{id}: {INDEX}: {e}"))?;
+    for f in &files {
+        let plain = !f.starts_with('.') && !f.contains(['/', '\\']);
+        if !plain || !repo.files.iter().any(|r| r.name == *f) {
+            return Err(format!(
+                "{id}: {INDEX} names `{f}`, which is not a file of the model"
+            ));
+        }
+    }
+    Ok(files)
+}
+
+/// Where models come from: `$HF_ENDPOINT`, as in Hugging Face's own
+/// library, or huggingface.co, with the access token `$HF_TOKEN`.
+struct Hub {
+    endpoint: String,
+    token: Option<String>,
+}
+
+impl Hub {
+    fn from_env() -> Hub {
+        let var = |name| std::env::var(name).ok().filter(|v: &String| !v.is_empty());
+        let endpoint = var("HF_ENDPOINT").unwrap_or_else(|| "https://huggingface.co".into());
+        Hub {
+            endpoint: endpoint.trim_end_matches('/').to_string(),
+            token: var("HF_TOKEN"),
+        }
+    }
+
+    /// Starts curl with `args`. It follows redirects, prints only errors
+    /// and writes the HTTP status to stdout. The token goes in through
+    /// stdin, so it is not in the command line that other users can see,
+    /// and curl sends it only to the endpoint, not to the hosts it is
+    /// redirected to.
+    fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, String> {
+        let mut c = Command::new("curl");
+        c.args(["--location", "--silent", "--show-error"])
+            .args(["--user-agent", concat!("frugl/", env!("CARGO_PKG_VERSION"))])
+            .args(["--write-out", "\n%{http_code}"])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if self.token.is_some() {
+            c.args(["--config", "-"]).stdin(Stdio::piped());
+        } else {
+            c.stdin(Stdio::null());
+        }
+        let mut child = c.spawn().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "frugl downloads models with curl, which is not installed. Install curl and \
+                 run this again"
+                    .to_string()
+            }
+            _ => format!("curl: {}", frugl_train::io_message(&e)),
+        })?;
+        if let Some(t) = &self.token {
+            let t = t.replace('\\', "\\\\").replace('"', "\\\"");
+            let mut stdin = child.stdin.take().unwrap();
+            // A write fails only if curl has already ended, which its
+            // status then says.
+            let _ = writeln!(stdin, "header = \"Authorization: Bearer {t}\"");
+        }
+        Ok(child)
+    }
+
+    /// The files of model `id` at its latest commit.
+    fn repo(&self, id: &str) -> Result<Repo, String> {
+        let url = format!("{}/api/models/{id}?blobs=true", self.endpoint);
+        let out = self
+            .curl(&[url.as_ref()])?
+            .wait_with_output()
+            .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+        let stdout = &out.stdout[..];
+        let at = stdout.iter().rposition(|&b| b == b'\n').unwrap_or(0);
+        let (body, code) = (&stdout[..at], String::from_utf8_lossy(&stdout[at..]));
+        match code.trim() {
+            "200" => parse_repo(body),
+            "401" | "403" | "404" => Err(match self.token {
+                None => format!(
+                    "no directory {id} here, and Hugging Face has no public model {id}. \
+                     Check the spelling, or set HF_TOKEN for a private model"
+                ),
+                Some(_) => format!(
+                    "no directory {id} here, and Hugging Face has no model {id} that HF_TOKEN \
+                     can read. Check the spelling and the token"
+                ),
+            }),
+            "000" | "" => Err(format!(
+                "could not reach {}: {}. Check the internet connection and run this again",
+                self.endpoint,
+                curl_error(&out.stderr)
+            )),
+            c => Err(format!(
+                "{} answered HTTP {c} for {id}. Try again later",
+                self.endpoint
+            )),
+        }
+    }
+
+    /// Downloads `file` of model `id` to `dir` unless `dir` has it.
+    fn download(&self, id: &str, repo: &Repo, file: &str, dir: &Path) -> Result<(), String> {
+        let dest = dir.join(file);
+        if dest.is_file() {
+            return Ok(());
+        }
+        let known = repo.files.iter().find(|r| r.name == file);
+        let size = known.and_then(|r| r.size);
+        let blob = known.and_then(|r| r.blob.as_deref());
+        let tag = blob.map_or(String::new(), |b| format!(".{}", &b[..b.len().min(8)]));
+        let part = dir.join(format!("{file}{tag}.part"));
+        let len = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+        if size.is_some_and(|n| len(&part) > n) {
+            std::fs::remove_file(&part).map_err(|e| crate::file_error(&part, &e))?;
+        }
+        if size == Some(0) {
+            // curl writes no file for an empty one.
+            std::fs::File::create(&dest).map_err(|e| crate::file_error(&dest, &e))?;
+            return Ok(());
+        }
+        if size != Some(len(&part)) {
+            self.get(id, repo, file, &part, size)?;
+        }
+        let got = len(&part);
+        if let Some(n) = size.filter(|&n| n != got) {
+            if got > n {
+                let _ = std::fs::remove_file(&part);
+            }
+            return Err(format!(
+                "the download of {file} ended at {got} of {n} bytes. Run the same command \
+                 again to resume it"
+            ));
+        }
+        std::fs::rename(&part, &dest).map_err(|e| crate::file_error(&dest, &e))
+    }
+
+    /// Runs curl to download `file` to `part`, resuming from the bytes
+    /// that `part` has, and shows how far it got.
+    fn get(
+        &self,
+        id: &str,
+        repo: &Repo,
+        file: &str,
+        part: &Path,
+        size: Option<u64>,
+    ) -> Result<(), String> {
+        let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
+        let args = ["--fail", "--continue-at", "-", "--output"].map(std::ffi::OsStr::new);
+        let mut child = self.curl(&[&args[..], &[part.as_os_str(), url.as_ref()]].concat())?;
+        let terminal = std::io::stderr().is_terminal();
+        let total = size.map_or(String::new(), |n| format!(" of {}", megabytes(n)));
+        if !terminal {
+            let have = std::fs::metadata(part).map_or(0, |m| m.len());
+            let notes: Vec<String> = [
+                size.map(megabytes),
+                (have > 0).then(|| format!("resuming at {}", megabytes(have))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            match notes.is_empty() {
+                true => eprintln!("  {file}"),
+                false => eprintln!("  {file} ({})", notes.join(", ")),
+            }
+        }
+        let mut shown = 0;
+        let mut show = |end: &str| {
+            let got = std::fs::metadata(part).map_or(0, |m| m.len());
+            let pct = size
+                .filter(|&n| n > 0)
+                .map_or(String::new(), |n| format!(", {}%", got * 100 / n));
+            let line = format!("  {file}: {}{total}{pct}", megabytes(got));
+            eprint!("\r{line:shown$}{end}");
+            shown = line.len();
+        };
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if terminal => show(""),
+                Ok(None) => {}
+                Err(e) => return Err(format!("curl: {}", frugl_train::io_message(&e))),
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        if terminal {
+            show("\n");
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+        if status.success() {
+            return Ok(());
+        }
+        let stopped = || {
+            format!(
+                "the download of {file} stopped: {}. Run the same command again to resume it",
+                curl_error(&out.stderr)
+            )
+        };
+        let code = String::from_utf8_lossy(&out.stdout);
+        Err(match code.trim() {
+            "401" | "403" => match self.token {
+                None => format!(
+                    "{id} is gated: accept its license at {}/{id} and set HF_TOKEN to an access \
+                     token from {}/settings/tokens",
+                    self.endpoint, self.endpoint
+                ),
+                Some(_) => format!(
+                    "{id} is gated and HF_TOKEN cannot read it: accept its license at {}/{id} \
+                     with the account of the token",
+                    self.endpoint
+                ),
+            },
+            c if c.len() == 3 && (c.starts_with('4') || c.starts_with('5')) => {
+                format!("{url} answered HTTP {c}. Run the same command again later")
+            }
+            _ if status.code().is_none() => {
+                "the download stopped. Run the same command again to resume it".into()
+            }
+            _ => stopped(),
+        })
+    }
+}
+
+/// The message of curl's error on `stderr`, without its `curl: (N)`.
+fn curl_error(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no answer");
+    let line = line.strip_prefix("curl: ").unwrap_or(line);
+    let line = match line.strip_prefix('(') {
+        Some(rest) => rest.split_once(") ").map_or(line, |(_, m)| m),
+        None => line,
+    };
+    line.trim().to_string()
+}
+
+/// `bytes` in megabytes or gigabytes, as Hugging Face's pages show sizes.
+fn megabytes(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1_000_000_000 => format!("{:.2} GB", b as f64 / 1e9),
+        b if b >= 1_000_000 => format!("{:.0} MB", b as f64 / 1e6),
+        b => format!("{} kB", b.div_ceil(1000)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_owner_and_name() {
+        for id in [
+            "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "Qwen/Qwen3-0.6B",
+            "google/gemma-3-270m",
+            "meta-llama/Llama-3.2-1B",
+            "a_b/c.d",
+        ] {
+            assert!(is_id(id), "{id}");
+        }
+        for not in [
+            "smol",
+            "./smol",
+            "/models/smol",
+            "~/smol",
+            "a/b/c",
+            "owner/",
+            "/name",
+            "-x/name",
+            "owner/.name",
+            "models/config.json",
+            "examples/chat/chat.frugl",
+            "a b/c",
+        ] {
+            assert!(!is_id(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn models_are_kept_by_owner_and_name() {
+        assert_eq!(
+            model_dir(Path::new("/c/frugl"), "Qwen/Qwen3-0.6B"),
+            Path::new("/c/frugl/hf/Qwen/Qwen3-0.6B")
+        );
+    }
+
+    /// The answer of the Hugging Face API for a model with `files`, each
+    /// with its size.
+    fn answer(files: &[(&str, u64)]) -> Repo {
+        let files: Vec<String> = files
+            .iter()
+            .map(|(f, n)| {
+                format!(r#"{{"rfilename": "{f}", "blobId": "abc123def456", "size": {n}}}"#)
+            })
+            .collect();
+        let json = format!(
+            r#"{{"id": "o/m", "sha": "0123abcd", "gated": false, "siblings": [{}]}}"#,
+            files.join(", ")
+        );
+        parse_repo(json.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn the_api_answer_gives_the_commit_and_files() {
+        let r = answer(&[("config.json", 861), ("model.safetensors", 269060552)]);
+        assert_eq!(r.sha, "0123abcd");
+        assert_eq!(r.files[1].name, "model.safetensors");
+        assert_eq!(r.files[1].size, Some(269060552));
+        assert_eq!(r.files[1].blob.as_deref(), Some("abc123def456"));
+        // A commit that is not a plain word does not go in a URL.
+        let r = parse_repo(br#"{"sha": "../x", "siblings": []}"#).unwrap();
+        assert_eq!(r.sha, "main");
+        assert!(parse_repo(br#"{"error": "x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_model_downloads_its_small_files_first() {
+        let smol = answer(&[
+            ("README.md", 1),
+            ("config.json", 1),
+            ("generation_config.json", 1),
+            ("model.safetensors", 1),
+            ("onnx/model.onnx", 1),
+            ("tokenizer.json", 1),
+            ("tokenizer_config.json", 1),
+        ]);
+        assert_eq!(
+            plan("o/m", &smol, Need::Model).unwrap(),
+            (
+                vec![
+                    "generation_config.json",
+                    "tokenizer_config.json",
+                    "tokenizer.json",
+                    "config.json"
+                ],
+                false
+            )
+        );
+        assert_eq!(
+            plan("o/m", &smol, Need::Config).unwrap(),
+            (vec!["config.json"], false)
+        );
+        let split = answer(&[
+            ("chat_template.jinja", 1),
+            ("config.json", 1),
+            ("model-00001-of-00002.safetensors", 1),
+            ("model-00002-of-00002.safetensors", 1),
+            (INDEX, 1),
+            ("tokenizer.json", 1),
+        ]);
+        assert_eq!(
+            plan("o/m", &split, Need::Model).unwrap(),
+            (
+                vec![
+                    "chat_template.jinja",
+                    "tokenizer.json",
+                    INDEX,
+                    "config.json"
+                ],
+                true
+            )
+        );
+        assert_eq!(
+            plan("o/m", &split, Need::Config).unwrap(),
+            (vec![INDEX, "config.json"], true)
+        );
+    }
+
+    #[test]
+    fn a_model_without_a_needed_file_is_refused_first() {
+        let err = |files: &[(&str, u64)], need| plan("o/m", &answer(files), need).unwrap_err();
+        let gguf = [("README.md", 1), ("model-q4_k_m.gguf", 1)];
+        assert_eq!(
+            err(&gguf, Need::Config),
+            "o/m has no config.json. frugl reads a model's config.json and safetensors files, \
+             as transformers does, and not GGUF files"
+        );
+        let bin = [("config.json", 1), ("pytorch_model.bin", 1)];
+        assert_eq!(
+            err(&bin, Need::Model),
+            "o/m has no model.safetensors, so it has no weights that frugl reads"
+        );
+        let base = [("config.json", 1), (WEIGHTS, 1), ("tokenizer.json", 1)];
+        assert_eq!(
+            err(&base, Need::Model),
+            "o/m has no tokenizer_config.json or chat_template.jinja, so its chat template \
+             is unknown"
+        );
+        // frugl new reads only the config.
+        assert!(plan("o/m", &answer(&bin), Need::Config).is_ok());
+    }
+
+    #[test]
+    fn the_index_names_the_weights_to_download() {
+        let a = "model-00001-of-00002.safetensors";
+        let b = "model-00002-of-00002.safetensors";
+        let repo = answer(&[(a, 1), (b, 1), (INDEX, 1)]);
+        let index = format!(r#"{{"weight_map": {{"x": "{a}", "y": "{b}", "z": "{a}"}}}}"#);
+        assert_eq!(shards("o/m", index.as_bytes(), &repo).unwrap(), [a, b]);
+        for bad in ["../../.bashrc", "onnx/model.onnx", "other.safetensors"] {
+            let index = format!(r#"{{"weight_map": {{"x": "{bad}"}}}}"#);
+            assert_eq!(
+                shards("o/m", index.as_bytes(), &repo).unwrap_err(),
+                format!("o/m: {INDEX} names `{bad}`, which is not a file of the model")
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_is_complete_with_every_file_its_command_reads() {
+        let dir = std::env::temp_dir().join(format!("frugl-hub-complete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |f: &str, text: &str| std::fs::write(dir.join(f), text).unwrap();
+        assert!(!complete(&dir, Need::Config));
+        put("config.json", "{}");
+        assert!(complete(&dir, Need::Config));
+        put("tokenizer.json", "{}");
+        put("chat_template.jinja", "");
+        put(
+            INDEX,
+            r#"{"weight_map": {"x": "a.safetensors", "y": "b.safetensors"}}"#,
+        );
+        put("a.safetensors", "");
+        // A partly downloaded file does not count.
+        put("b.safetensors.abc.part", "");
+        assert!(!complete(&dir, Need::Model));
+        put("b.safetensors", "");
+        assert!(complete(&dir, Need::Model));
+        std::fs::remove_file(dir.join("chat_template.jinja")).unwrap();
+        assert!(!complete(&dir, Need::Model));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn curl_errors_lose_their_prefix() {
+        assert_eq!(
+            curl_error(b"curl: (6) Could not resolve host: huggingface.co\n"),
+            "Could not resolve host: huggingface.co"
+        );
+        assert_eq!(curl_error(b""), "no answer");
+    }
+
+    #[test]
+    fn sizes_read_as_on_hugging_face() {
+        assert_eq!(megabytes(269_060_552), "269 MB");
+        assert_eq!(megabytes(1_503_300_328), "1.50 GB");
+        assert_eq!(megabytes(861), "1 kB");
+        assert_eq!(megabytes(0), "0 kB");
+    }
+}
