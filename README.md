@@ -211,6 +211,28 @@ cargo install --path crates/frugl-cli
 [docs/guide.md](docs/guide.md) covers every command, the other examples,
 checkpoints and the data formats.
 
+## Will a model fit?
+
+`frugl fit` answers in a few seconds for a Hugging Face model. It reads only
+the model's config.json, so no weights download:
+
+```
+frugl fit unsloth/Llama-3.2-1B --budget 8GiB
+```
+
+```
+error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not fit in 8.00 GiB: the smallest plan is 15.43 GiB, over by 7.43 GiB
+  with `allow store bf16 for activations` the smallest plan is 15.36 GiB, still over by 7.36 GiB
+  with `allow store int8 for optimizer` the smallest plan is 8.56 GiB, still over by 571.48 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.49 GiB, still over by 503.36 MiB
+  with --task lora it fits: 7.92 GiB
+```
+
+Without `--budget` it uses 3/4 of your computer's memory, as `frugl serve`
+does. `--task lora`, `train` and `infer` plan a LoRA fine-tune, training from
+scratch and generating text. An `allow` line goes in the train block of the
+program that `frugl new` writes.
+
 ## Questions
 
 **Why a language, when JAX also sees the whole step?** A language is not the

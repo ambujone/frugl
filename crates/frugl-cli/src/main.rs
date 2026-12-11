@@ -95,6 +95,14 @@ usage:
                                config.json, to plan or train. A model's
                                id in place of CONFIG.json downloads its
                                config.json
+  frugl fit MODEL [--budget SIZE] [--task finetune|lora|train|infer]
+                               say whether a model fits in memory, and
+                               if not, what would make it fit. MODEL is
+                               a Hugging Face model's id, such as
+                               Qwen/Qwen2.5-0.5B, its directory or its
+                               config.json. An id downloads only the
+                               config.json. Plans the program that
+                               frugl new writes, as frugl plan does
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -292,6 +300,20 @@ options for new:
                                full fine-tune)
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
+options for fit:
+  --budget SIZE                the memory to fit in (default: 3/4 of this
+                               computer's memory, as frugl serve takes)
+  --task finetune|lora|train|infer
+                               plan a full fine-tune (default), a rank-16
+                               LoRA fine-tune on every linear layer,
+                               training every weight, which plans the
+                               same as a full fine-tune, or generating
+                               text
+  --batch B                    rows in a training batch (default: 1)
+  --context T                  tokens in a row, or the context to
+                               generate text in (default: 1024)
+  --weights bf16|f32|q8|q4     how generating text stores the weights,
+                               and LoRA its frozen ones (default: bf16)
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
@@ -320,6 +342,7 @@ commands:
   plan     plan the memory of a training step or of sampling
   build    compile a training step to C
   new      write a program for a Hugging Face model from its config.json
+  fit      say whether a Hugging Face model fits in memory
   lower, print, grad, run, export, encode
 Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
