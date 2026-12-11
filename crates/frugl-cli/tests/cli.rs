@@ -2310,6 +2310,7 @@ fn a_hugging_face_id_downloads_the_model() {
     assert_eq!(
         left,
         [
+            ".lock",
             "config.json",
             "model.safetensors",
             "tokenizer.json",
@@ -2397,7 +2398,12 @@ fn a_hugging_face_id_downloads_the_model() {
     left.sort();
     assert_eq!(
         left,
-        ["config.json", "tokenizer.json", "tokenizer_config.json"]
+        [
+            ".lock",
+            "config.json",
+            "tokenizer.json",
+            "tokenizer_config.json"
+        ]
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
