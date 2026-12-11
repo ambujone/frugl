@@ -314,7 +314,13 @@ fn parse_header(head: &[u8], data: u64) -> Result<(Metadata, Vec<TensorInfo>), S
         }
         at = t.end;
     }
-    if at != data {
+    if at > data {
+        return Err(format!(
+            "the file looks cut short: its tensors take {at} bytes, but it has \
+             {data} bytes of data. Download it again"
+        ));
+    }
+    if at < data {
         return Err(bad(format!(
             "the tensors take {at} bytes, but the file has {data} bytes of data"
         )));
@@ -627,7 +633,8 @@ mod tests {
             ),
             (
                 file(&format!("{{{ok}}}"), &[0; 4]),
-                "the tensors take 8 bytes, but the file has 4 bytes of data",
+                "the file looks cut short: its tensors take 8 bytes, but it has 4 bytes \
+                 of data. Download it again",
             ),
             (
                 file(r#"{"__metadata__":{"a":1}}"#, &[]),
