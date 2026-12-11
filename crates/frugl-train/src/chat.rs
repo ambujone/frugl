@@ -81,7 +81,13 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
-                     Qwen3's ChatML with thinking off and the headers of Llama 3 Instruct";
+                     Qwen3's ChatML with thinking off, the headers of Llama 3 Instruct \
+                     and the turns of Gemma 3";
+
+/// Why a conversation is refused with Gemma 3's template, which raises an
+/// exception for it in transformers.
+const ALTERNATE: &str = "Gemma 3's chat template needs the roles after the system message to \
+                         alternate user/assistant/user/assistant/...";
 
 /// The chat format of an instruct model, read from its chat template.
 /// The template is a Jinja program. frugl does not run it: it finds which
@@ -109,6 +115,13 @@ pub enum Template {
     /// knowledge cutoff and that date, then the conversation's own system
     /// message.
     Llama3 { date: Option<String> },
+    /// The turns of Gemma 3. The text starts with `<bos>` and each message
+    /// is `<start_of_turn>ROLE\nCONTENT<end_of_turn>\n`, with the content
+    /// trimmed and `model` for the assistant. A reply starts with
+    /// `<start_of_turn>model\n`. The system message is no turn of its own:
+    /// its content and two newlines start the first user message. The
+    /// messages after it must alternate user, assistant, user and so on.
+    Gemma3,
 }
 
 impl Template {
@@ -154,11 +167,35 @@ impl Template {
             Ok(())
         };
         let literals = literals(text);
+        let lit = |s: &str| literals.iter().any(|l| l == s);
+        if has("<start_of_turn>") || has("<end_of_turn>") {
+            // Gemma 3 puts the system message at the start of the first
+            // user message, where Gemma 2 refuses it.
+            let gemma3 = [
+                "<start_of_turn>",
+                "\n",
+                "model",
+                "\n\n",
+                "<end_of_turn>\n",
+                "<start_of_turn>model\n",
+            ];
+            if has("bos_token")
+                && has("first_user_prefix")
+                && has("trim")
+                && gemma3.iter().all(|s| lit(s))
+            {
+                need(&["<bos>", "<start_of_turn>", "<end_of_turn>"])?;
+                return Ok(Template::Gemma3);
+            }
+            return Err(format!(
+                "the chat template writes Gemma's turns in a way that frugl cannot write, \
+                 such as one that refuses a system message. {KNOWN}"
+            ));
+        }
         if has("<think>") {
             // Qwen3 writes an empty think block after the start of a reply
             // when thinking is off, a think block in a reply after the
             // last user message, and tools, tool calls and their results.
-            let lit = |s: &str| literals.iter().any(|l| l == s);
             let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
             let qwen3 = [
                 "<think>\n\n</think>\n\n",
@@ -239,6 +276,7 @@ impl Template {
         match self {
             Template::ChatMl { .. } | Template::Qwen3 => "<|im_end|>",
             Template::Llama3 { .. } => "<|eot_id|>",
+            Template::Gemma3 => "<end_of_turn>",
         }
     }
 
@@ -249,6 +287,7 @@ impl Template {
             Template::ChatMl { .. } => "<|im_start|>assistant\n",
             Template::Qwen3 => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
+            Template::Gemma3 => "<start_of_turn>model\n",
         }
     }
 
@@ -267,13 +306,15 @@ impl Template {
         match self {
             Template::ChatMl { .. } | Template::Qwen3 => "<|im_end|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
+            Template::Gemma3 => "<end_of_turn>\n",
         }
     }
 
     /// The text before the messages after the first system message, with
     /// `system` the content of that message if there is one. Qwen3 lists
     /// `tools` in the system message, each as [`Template::render`] takes
-    /// them.
+    /// them. Gemma 3 writes the system message in the first user message
+    /// instead, as [`Template::render`] does.
     pub fn start(&self, system: Option<&str>, tools: &[String]) -> String {
         let chatml = |s: Option<&str>| match s {
             Some(s) => format!("<|im_start|>system\n{s}<|im_end|>\n"),
@@ -303,6 +344,7 @@ impl Template {
                     system.map(|s| self.message(&Message::new(Role::System, s))[0].0.clone());
                 format!("<|begin_of_text|>{}", first.unwrap_or_default())
             }
+            Template::Gemma3 => "<bos>".into(),
         }
     }
 
@@ -312,6 +354,12 @@ impl Template {
     /// last user message, without its reasoning, and the result of a tool
     /// this way when no other result is next to it.
     pub fn message(&self, m: &Message) -> Vec<(String, bool)> {
+        self.turn(m, "")
+    }
+
+    /// The pieces of [`Template::message`] with `prefix` after the role,
+    /// where Gemma 3 writes the system message in the first user message.
+    fn turn(&self, m: &Message, prefix: &str) -> Vec<(String, bool)> {
         let role = m.role;
         if let (Template::Qwen3, Role::Tool) = (self, role) {
             return vec![(tool_response(&m.content, true, true), false)];
@@ -329,10 +377,21 @@ impl Template {
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
                 strip(&m.content),
             ),
+            Template::Gemma3 => (
+                format!(
+                    "<start_of_turn>{}\n",
+                    match role {
+                        Role::Assistant => "model",
+                        r => r.name(),
+                    }
+                ),
+                strip(&m.content),
+            ),
         };
+        let head = head + prefix;
         let end = self.end();
         let tail = match self {
-            Template::ChatMl { .. } | Template::Qwen3 => "\n",
+            Template::ChatMl { .. } | Template::Qwen3 | Template::Gemma3 => "\n",
             Template::Llama3 { .. } => "",
         };
         let mut pieces = match role {
@@ -358,7 +417,8 @@ impl Template {
     /// the template's own date and Qwen3's `enable_thinking` set to false.
     /// Each tool is the JSON text that transformers' `tojson` writes for
     /// it. Only Qwen3's template writes tools, tool calls and the results
-    /// of tools.
+    /// of tools. Gemma 3's refuses messages whose roles do not alternate,
+    /// as its template does.
     pub fn render(
         &self,
         messages: &[Message],
@@ -374,6 +434,11 @@ impl Template {
             [m, rest @ ..] if m.role == Role::System => (Some(m.content.as_str()), rest),
             _ => (None, messages),
         };
+        if *self == Template::Gemma3
+            && (rest.iter().enumerate()).any(|(k, m)| (m.role == Role::User) != (k % 2 == 0))
+        {
+            return Err(ALTERNATE.into());
+        }
         // Qwen3 writes the replies after the last user message with their
         // think block. A user message that is only a tool's response does
         // not count.
@@ -397,6 +462,12 @@ impl Template {
                 let open = i == 0 || messages[i - 1].role != Role::Tool;
                 let close = messages.get(i + 1).is_none_or(|n| n.role != Role::Tool);
                 pieces.push((tool_response(&m.content, open, close), false));
+                continue;
+            }
+            if let (Template::Gemma3, Some(s)) = (self, system)
+                && i == first
+            {
+                pieces.extend(self.turn(m, &format!("{s}\n\n")));
                 continue;
             }
             let (reasoning, content) = think(&m.content);
@@ -1126,13 +1197,20 @@ mod tests {
             },
             "Meta-Llama-3-8B-Instruct" => Template::Llama3 { date: None },
             "Qwen3-0.6B" => Template::Qwen3,
+            "gemma-3-270m-it" => Template::Gemma3,
             m => panic!("no template for {m}"),
         }
     }
 
     /// A case of the golden file: the messages, the tools, whether a reply
-    /// starts after them, and transformers' text, tokens and mask.
-    type Case = (Vec<Message>, Vec<String>, bool, String, Vec<u32>, Vec<bool>);
+    /// starts after them, and transformers' text, tokens and mask, or
+    /// `None` if the template refused the messages.
+    type Case = (
+        Vec<Message>,
+        Vec<String>,
+        bool,
+        Option<(String, Vec<u32>, Vec<bool>)>,
+    );
 
     /// Each model's name and cases.
     fn golden() -> Vec<(String, Vec<Case>)> {
@@ -1153,13 +1231,18 @@ mod tests {
                     let messages = list(c.get("messages").unwrap()).iter();
                     let nums =
                         |k: &str| list(c.get(k).unwrap()).iter().map(|n| n.as_u64().unwrap());
+                    let written = c.get("text").map(|text| {
+                        (
+                            text.as_str().unwrap().to_string(),
+                            nums("tokens").map(|n| n as u32).collect(),
+                            nums("mask").map(|n| n == 1).collect(),
+                        )
+                    });
                     (
                         messages.map(|m| message_of(m).unwrap()).collect(),
                         c.get("tools").map_or(Vec::new(), |t| tools_of(t).unwrap()),
                         c.get("reply") == Some(&Json::Bool(true)),
-                        c.get("text").unwrap().as_str().unwrap().to_string(),
-                        nums("tokens").map(|n| n as u32).collect(),
-                        nums("mask").map(|n| n == 1).collect(),
+                        written,
                     )
                 });
                 (
@@ -1173,12 +1256,16 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 5);
+        assert_eq!(models.len(), 6);
         for (model, cases) in models {
             let t = template_of(&model);
-            for (messages, tools, reply, text, ..) in cases {
-                let pieces = t.render(&messages, &tools, reply).unwrap();
-                let ours: String = pieces.iter().map(|p| p.0.as_str()).collect();
+            for (messages, tools, reply, written) in cases {
+                let pieces = t.render(&messages, &tools, reply);
+                let Some((text, ..)) = written else {
+                    assert_eq!(pieces, Err(ALTERNATE.into()), "{model}: {messages:?}");
+                    continue;
+                };
+                let ours: String = pieces.unwrap().iter().map(|p| p.0.as_str()).collect();
                 assert_eq!(ours, text, "{model}: {messages:?}");
             }
         }
@@ -1200,7 +1287,11 @@ mod tests {
             let tk = Tokenizer::read(&path).unwrap();
             let t = Template::find(&path, &tk).unwrap();
             assert_eq!(t, template_of(&model));
-            for (messages, tools, reply, _, tokens, mask) in cases {
+            for (messages, tools, reply, written) in cases {
+                let Some((_, tokens, mask)) = written else {
+                    assert!(t.tokens(&tk, &messages, &tools, reply).is_err());
+                    continue;
+                };
                 let (ours, marks) = t.tokens(&tk, &messages, &tools, reply).unwrap();
                 assert_eq!(ours, tokens, "{model}: {messages:?}");
                 assert_eq!(marks, mask, "{model}: {messages:?}");
@@ -1209,7 +1300,8 @@ mod tests {
     }
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
-    /// merges `merges` and the added tokens of ChatML, Qwen3 and Llama 3.
+    /// merges `merges` and the added tokens of ChatML, Qwen3, Llama 3 and
+    /// Gemma 3.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
@@ -1227,6 +1319,9 @@ mod tests {
             "<|eot_id|>",
             "<think>",
             "</think>",
+            "<bos>",
+            "<start_of_turn>",
+            "<end_of_turn>",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
@@ -1305,6 +1400,15 @@ mod tests {
         assert!(parse(&thinking).unwrap_err().contains("<think>"));
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
         assert!(parse(&bos).unwrap_err().contains("bos_token"));
+        let gemma3 = "{{ bos_token }}{%- if messages[0]['role'] == 'system' -%}\
+            {%- set first_user_prefix = messages[0]['content'] + '\n\n' -%}{%- endif -%}\
+            {%- set role = \"model\" -%}\
+            {{ '<start_of_turn>' + role + '\n' + (first_user_prefix if loop.first else \"\") }}\
+            {{ message['content'] | trim }}{{ '<end_of_turn>\n' }}{{'<start_of_turn>model\n'}}";
+        assert_eq!(parse(gemma3), Ok(Template::Gemma3));
+        // Gemma 2's template refuses a system message.
+        let gemma2 = gemma3.replace("first_user_prefix", "prefix");
+        assert!(parse(&gemma2).unwrap_err().contains("Gemma's turns"));
         let mistral =
             "{{ bos_token }}{% for m in messages %}[INST] {{ m['content'] }} [/INST]{% endfor %}";
         assert_eq!(
@@ -1594,6 +1698,54 @@ mod tests {
             assert_eq!(read, [want, script].concat(), "{say}");
             messages.push(message(Role::Assistant, reply));
         }
+    }
+
+    /// Gemma 3 writes the system message in the first user message. A
+    /// dialog feeds the model the tokens that transformers writes for the
+    /// conversation so far, one turn at a time.
+    #[test]
+    fn gemma3_writes_the_system_message_in_the_first_turn() {
+        let tk = tokenizer(false, &[]);
+        let template = Template::Gemma3;
+        let message = Message::new;
+        let end = tk.added("<end_of_turn>").unwrap();
+        assert_eq!(template.stops(&tk).unwrap().last(), Some(&end));
+        let prompt = tk.encoder().encode(template.reply()).unwrap();
+        let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
+        let system = "Be brief.";
+        let mut d = Dialog::new(&tk, &template, Some(system.into()), context, 0.0, 0, 16).unwrap();
+        let mut messages = vec![message(Role::System, system)];
+        // The tokens the model has read, by position.
+        let mut read: Vec<u32> = Vec::new();
+        for (say, reply) in [("a", "hi"), (" b\n", "ok"), ("c", "")] {
+            let script = tk.encoder().encode(reply).unwrap();
+            let mut logits = |f: crate::Feed| {
+                let crate::Feed::Next(k, pos) = f else {
+                    panic!("a prefill of the whole conversation")
+                };
+                assert_eq!(pos, read.len(), "position {pos} fed again or skipped");
+                read.push(k);
+                // The reply so far follows the last start of a reply.
+                let next = (prompt.len()..=read.len())
+                    .rfind(|&i| read[i - prompt.len()..i] == prompt[..])
+                    .and_then(|at| script.get(read.len() - at).copied());
+                let mut row = vec![0.0; tk.len()];
+                row[next.unwrap_or(end) as usize] = 1.0;
+                Ok(row)
+            };
+            let r = d.say(say, &mut logits, true, &mut |_| {}).unwrap();
+            assert_eq!((r.text.as_str(), r.end), (reply, End::Stop));
+            messages.push(message(Role::User, say));
+            let want = template.tokens(&tk, &messages, &[], true).unwrap().0;
+            assert_eq!(read, [want, script].concat(), "{say}");
+            messages.push(message(Role::Assistant, reply));
+        }
+        assert_eq!(
+            tk.decode(&read),
+            "<bos><start_of_turn>user\nBe brief.\n\na<end_of_turn>\n<start_of_turn>model\nhi<end_of_turn>\n\
+             <start_of_turn>user\nb<end_of_turn>\n<start_of_turn>model\nok<end_of_turn>\n\
+             <start_of_turn>user\nc<end_of_turn>\n<start_of_turn>model\n"
+        );
     }
 
     /// A fine-tune learns the tool calls of a reply, but not the results

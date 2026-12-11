@@ -821,13 +821,13 @@ The capital of Italy is Rome.
 ```
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows three kinds of templates: ChatML, which
-SmolLM2 and Qwen2.5 Instruct use, Qwen3's and that of Llama 3 and 3.2
-Instruct. Another template is an error. frugl writes the template in Rust
-instead of running its Jinja code, and its tokens are those of
-transformers' `apply_chat_template` on 10 conversations for each of
-SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, and on
-27 for Qwen3-0.6B. With a SentencePiece
+`tokenizer_config.json`. frugl knows four kinds of templates: ChatML, which
+SmolLM2 and Qwen2.5 Instruct use, Qwen3's, that of Llama 3 and 3.2
+Instruct, and Gemma 3's. Another template is an error. frugl writes the
+template in Rust instead of running its Jinja code, and its tokens are
+those of transformers' `apply_chat_template` on 10 conversations for each
+of SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27
+for Qwen3-0.6B and on 13 for gemma-3-270m-it. With a SentencePiece
 tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
 fine-tune of Mistral: the tokens and masks are those that transformers'
 `PreTrainedTokenizerFast` gives. Llama 3.2's template
@@ -853,6 +853,18 @@ The results of tools, messages with the role `tool`, become one user
 message with each result in `<tool_response>` tags. For Qwen3-0.6B the
 tokens and masks are those of transformers on 9 conversations with
 tools. Other templates refuse tools, tool calls and their results.
+
+Gemma 3's template has no system turn. It puts the system message at the
+start of the first user message, followed by a blank line. After the
+system message the roles must go user, assistant, user and so on: frugl
+refuses other orders, as the template does in transformers. A reply ends
+at `<end_of_turn>`. frugl runs Gemma 3 at a context of at most its sliding
+window, 512 tokens for the 270M and 1B models, so give `frugl chat` and
+`frugl serve` `--context 512` for them:
+
+```
+./target/release/frugl chat gemma-3-270m-it --context 512
+```
 
 The model keeps a KV cache of the conversation, so each turn reads only
 the new message. With a model directory the model reads at most 1024

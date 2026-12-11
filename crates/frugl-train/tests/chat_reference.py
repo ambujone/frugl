@@ -8,7 +8,10 @@ that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
 it, and Qwen3's thinking is turned off with enable_thinking=False. Qwen3
 also gets the conversations of QWEN3_CASES, about its think blocks, and
-those of TOOL_CASES, with tools, tool calls and their results.
+those of TOOL_CASES, with tools, tool calls and their results. Gemma 3
+gets those of GEMMA3_CASES, about its system message and the order of
+roles. A conversation that the template refuses gets the error instead of
+the text.
 
     python chat_reference.py OUT.json DIR...
 
@@ -16,13 +19,15 @@ The directory's name names the model in OUT.json. The models checked are
 HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
-meta-llama/Meta-Llama-3-8B-Instruct) and Qwen/Qwen3-0.6B.
+meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B and
+google/gemma-3-270m-it.
 """
 
 import json
 import os
 import sys
 
+import jinja2
 import transformers
 from transformers import AutoTokenizer
 
@@ -97,6 +102,31 @@ QWEN3_CASES = [
     ),
     ([("user", "<tool_response>x</tool_response>"), ("assistant", "ok")], False),
     ([("user", "a"), ("assistant", "<think>one</think><think>two</think>\n\nthree\n")], False),
+]
+
+# Gemma 3 writes the system message at the start of the first user
+# message, trims the content of every message and refuses roles that do
+# not alternate after the system message. A system message after the
+# first is a turn of its own where an assistant message could be.
+GEMMA3_CASES = [
+    ([("system", "Be brief."), ("user", "Hi")], True),
+    (
+        [
+            ("system", " Two\n\nparagraphs. "),
+            ("user", "  spaced  "),
+            ("assistant", "\tTabbed reply\n"),
+            ("user", "\nNext?\n"),
+            ("assistant", "Done."),
+        ],
+        False,
+    ),
+    ([("system", "S"), ("user", ""), ("assistant", "ok")], False),
+    ([("user", "hi"), ("system", "Later.")], True),
+    ([("system", "Only a system message.")], True),
+    ([("assistant", "A reply first.")], False),
+    ([("system", "S"), ("assistant", "A reply after the system message.")], False),
+    ([("user", "hi"), ("assistant", "One."), ("assistant", "Two.")], False),
+    ([("user", "hi"), ("user", "again")], True),
 ]
 
 
@@ -266,13 +296,24 @@ def main():
     for d in dirs:
         tok = AutoTokenizer.from_pretrained(d)
         qwen3 = "enable_thinking" in tok.chat_template
+        gemma3 = "<start_of_turn>" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in QWEN3_CASES]
             chats += TOOL_CASES
+        if gemma3:
+            chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
         for messages, tools, reply in chats:
-            text = render(tok, messages, reply, tools)
+            try:
+                text = render(tok, messages, reply, tools)
+            except jinja2.TemplateError as e:
+                case = {"messages": messages}
+                if tools is not None:
+                    case["tools"] = tools
+                case.update(reply=reply, error=str(e))
+                cases.append(case)
+                continue
             enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
             tokens = enc["input_ids"]
             ids = tok.apply_chat_template(
@@ -288,7 +329,7 @@ def main():
             assert ids == tokens, d
             # The text of each reply runs from the end of the text before
             # it, with the start of a reply, to its end token.
-            end_token = "<|im_end|>" if "<|im_end|>" in text else "<|eot_id|>"
+            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
                 if m["role"] != "assistant" or qwen3:
