@@ -63,6 +63,10 @@ tar -xzf frugl-macos-arm64.tar.gz && cd frugl-macos-arm64
 export PATH="$PWD:$PATH"
 ```
 
+If you download it in your browser instead, macOS says it can't verify frugl,
+because Apple hasn't checked (notarized) it yet. Run
+`xattr -d com.apple.quarantine frugl` in the unpacked folder and try again.
+
 Or on Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later):
 
 ```
@@ -135,9 +139,6 @@ Good to know:
   real text, try the [TinyStories model](#tinystories).
 - bf16 changes results a little. With the budget, the loss at step 200 is 2.4415
   instead of 2.4419.
-- Apple has not checked (notarized) the macOS binary. If you downloaded it with a
-  browser, run `xattr -d com.apple.quarantine frugl` so that macOS lets it run.
-  A download with `curl` doesn't need this.
 - Older versions are on the
   [releases page](https://github.com/ambujone/frugl/releases).
 
