@@ -785,6 +785,9 @@ function refusal(q, error) {
     return `${start}: its config.json does not say what kind of model it is. If this is a GGUF copy, try the id of the original model. ${kinds}`;
   }
   const arch = error.match(/^`architectures` is (\w+)\./);
+  if (arch?.[1] === "Gemma3ForConditionalGeneration") {
+    return `${start} yet: it is a Gemma 3 model that also reads images. ${kinds} Try google/gemma-3-1b-it.`;
+  }
   if (arch) {
     const moe = /moe|mixtral|deepseek|gptoss/i.test(arch[1]) ? "a mixture-of-experts model" : "another kind of model";
     return `${start} yet: it is ${moe} (${arch[1]}). ${kinds}`;
@@ -801,7 +804,12 @@ function refusal(q, error) {
     return `${start} yet: it stretches its position encoding (RoPE) with ${rope[1]} scaling, and frugl takes only the kind that Llama 3 uses.`;
   }
   if (error.includes(", too large for this page")) {
-    return `${q.model} is too large to plan on this page. frugl on your computer can plan it. Download its config.json and run:`;
+    // The weights of all layers are one tensor, whose first size is the
+    // number of layers. Other tensors start with the batch of 1.
+    if (/tensor \w+\[1,/.test(error)) {
+      return `${q.model} at ${q.context} tokens is too large to plan on this page. Pick a shorter context, or plan it with frugl on your computer:`;
+    }
+    return `${q.model} is too large to plan on this page, which plans models up to about 8B. frugl on your computer can plan it:`;
   }
   return `${start}: ${error}`;
 }
@@ -816,7 +824,9 @@ function showRefusal(v, q, error) {
     const run = q.weights !== undefined;
     const code = document.createElement("code");
     code.tabIndex = 0;
+    const source = (HF.find((h) => h[0] === q.model) || [q.model, q.model])[1];
     code.textContent =
+      `curl -fLo config.json https://huggingface.co/${source}/resolve/main/config.json\n` +
       `frugl new config.json -o model.frugl --batch ${run ? 1 : q.batch} --context ${q.context}\n` +
       `frugl plan model.frugl${run ? ` --sample --weights ${q.weights}` : ""} --budget ${$("fit-budget").value}GiB`;
     box.append(code);
@@ -1081,7 +1091,9 @@ function pickId(id, linked = false) {
         if (fit.fetching !== id) return;
         done();
         idNote(c.note);
-        pickModel(c.id);
+        // A public copy may be a model of the list.
+        const listed = HF.find((h) => h[1].toLowerCase() === c.id.toLowerCase());
+        pickModel(listed ? listed[0] : c.id);
       },
       (err) => {
         if (fit.fetching !== id) return;
