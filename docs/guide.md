@@ -814,6 +814,9 @@ without asking Hugging Face. If Hugging Face's own tools, such as
 stops, run the same command again and it picks up where it stopped.
 Before the weights, frugl downloads the config and the tokenizer and
 checks that it can run the model and knows its chat template.
+`frugl serve` also checks there that the model fits in memory. frugl
+checks the downloaded weights against the SHA-256 that Hugging Face lists
+for them.
 
 A gated model, such as Llama 3.2, needs an access token. Accept the
 model's license on its Hugging Face page, create a token at
