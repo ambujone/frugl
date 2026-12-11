@@ -3,7 +3,7 @@ mod tools;
 
 use std::path::Path;
 use std::process::{Command, Output};
-use tools::{have_cc, have_metal};
+use tools::{have_cc, have_curl, have_metal};
 
 fn frugl(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -140,34 +140,15 @@ fn unknown_command_is_a_short_error() {
         ),
         (
             &["chat"],
-            "error: `chat` needs the directory of a Hugging Face model or a .frugl program, \
+            "error: `chat` needs a Hugging Face model's id or directory, or a .frugl program, \
              see `frugl help chat`\n",
-        ),
-        // A Hugging Face id is no directory, so the error says how to
-        // download the model.
-        (
-            &["chat", "some-owner/Model-1B"],
-            "error: some-owner/Model-1B: No such file or directory\n\
-             frugl chat takes a directory with the model's files and downloads nothing. To get \
-             this model:\n  \
-             curl -fL --create-dirs -o \"Model-1B/#1\" \
-             \"https://huggingface.co/some-owner/Model-1B/resolve/main/\
-             {config.json,model.safetensors,tokenizer.json,tokenizer_config.json}\"\n  \
-             frugl chat Model-1B\n",
-        ),
-        (
-            &["new", "some-owner/Model-1B", "-o", "m.frugl"],
-            "error: some-owner/Model-1B: No such file or directory\n\
-             frugl new takes a model's config.json and downloads nothing. To get this one:\n  \
-             curl -fL -o config.json \
-             https://huggingface.co/some-owner/Model-1B/resolve/main/config.json\n  \
-             frugl new config.json -o Model-1B.frugl\n",
         ),
         (
             &["serve", "no-such-dir"],
             "error: no-such-dir: No such file or directory\n\
-             frugl serve takes a directory with the files of a Hugging Face model. To get one, \
-             see https://github.com/ambujone/frugl/blob/main/docs/guide.md#chat\n",
+             frugl serve takes a Hugging Face model's id, such as \
+             HuggingFaceTB/SmolLM2-135M-Instruct, which it downloads, or a directory with the \
+             model's files\n",
         ),
         (
             &["new", "no/such/config.json"],
@@ -2124,6 +2105,268 @@ fn chat_answers_what_a_fine_tune_taught() {
         let err = String::from_utf8(run.stderr).unwrap();
         assert!(err.contains(&want), "{args:?}: {err}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A stand-in for Hugging Face on 127.0.0.1. It serves the files of the
+/// model directory `dir` as the model `owner/tiny` and lists them for
+/// `owner/gated`, whose files need a token it never accepts. It cuts off
+/// the first download of model.safetensors halfway and logs the path and
+/// the first byte asked for of each request. Returns its URL and the log.
+fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (dir, requests) = (dir.to_path_buf(), log.clone());
+    let files = [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ];
+    let siblings: Vec<String> = files
+        .iter()
+        .map(|f| {
+            let size = std::fs::metadata(dir.join(f)).unwrap().len();
+            format!(r#"{{"rfilename": "{f}", "blobId": "b10b", "size": {size}}}"#)
+        })
+        .collect();
+    let api = format!(
+        r#"{{"sha": "c0ffee", "siblings": [{}]}}"#,
+        siblings.join(", ")
+    );
+    std::thread::spawn(move || {
+        let mut cut = true;
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split(' ').nth(1).unwrap_or_default().to_string();
+            let (mut from, mut token) = (0, false);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                    break;
+                }
+                let (name, value) = h.split_once(':').unwrap();
+                match name.to_ascii_lowercase().as_str() {
+                    "range" => {
+                        let r = value.trim().strip_prefix("bytes=").unwrap();
+                        from = r.trim_end_matches('-').parse().unwrap();
+                    }
+                    "authorization" => token = true,
+                    _ => {}
+                }
+            }
+            requests.lock().unwrap().push(format!("{path} from {from}"));
+            let (status, body) = match path.as_str() {
+                "/api/models/owner/tiny?blobs=true" | "/api/models/owner/gated?blobs=true" => {
+                    ("200 OK", api.clone().into_bytes())
+                }
+                p if p.starts_with("/owner/tiny/resolve/c0ffee/") => {
+                    let f = &p["/owner/tiny/resolve/c0ffee/".len()..];
+                    let bytes = std::fs::read(dir.join(f)).unwrap();
+                    if f == "model.safetensors" && cut {
+                        cut = false;
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        stream.write_all(head.as_bytes()).unwrap();
+                        stream.write_all(&bytes[..bytes.len() / 2]).unwrap();
+                        continue;
+                    }
+                    if from > 0 {
+                        let range = format!("{from}-{}/{}", bytes.len() - 1, bytes.len());
+                        let body = &bytes[from..];
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {range}\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        stream.write_all(head.as_bytes()).unwrap();
+                        stream.write_all(body).unwrap();
+                        continue;
+                    }
+                    ("200 OK", bytes)
+                }
+                _ if path.starts_with("/owner/gated/") && token => ("403 Forbidden", vec![]),
+                // Hugging Face answers 401 for a model that is not there.
+                _ => ("401 Unauthorized", vec![]),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    (url, log)
+}
+
+/// `frugl chat` given a Hugging Face id downloads the model to the cache
+/// and uses it from there. A download that stops resumes where it
+/// stopped, a directory named like the id comes first, and a gated or
+/// unknown model is an error that says what to do.
+#[test]
+fn a_hugging_face_id_downloads_the_model() {
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-hub-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    let (url, log) = fake_hub(&model);
+    let cache = dir.join("cache");
+    let run = |args: &[&str], hub: &str, token: Option<&str>| {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(args)
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("HF_ENDPOINT", hub)
+            .env_remove("HF_TOKEN");
+        if let Some(t) = token {
+            c.env("HF_TOKEN", t);
+        }
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(b"ping\n");
+        let out = child.wait_with_output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let chat = [
+        "chat",
+        "owner/tiny",
+        "--backend",
+        "interp",
+        "--temperature",
+        "0",
+    ];
+    let (ok, _, err) = run(&chat, &url, None);
+    assert!(!ok);
+    let kept = cache.join("frugl/hf/owner/tiny");
+    assert!(
+        err.starts_with(&format!(
+            "Downloading owner/tiny to {}. If it stops, run the same command again to resume.\n",
+            kept.display()
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains("error: the download of model.safetensors stopped: "),
+        "{err}"
+    );
+    assert!(
+        err.ends_with(". Run the same command again to resume it\n"),
+        "{err}"
+    );
+    assert!(!kept.join("model.safetensors").exists());
+
+    // The second run asks for the rest of the weights.
+    let (ok, out, err) = run(&chat, &url, None);
+    assert!(ok, "{err}");
+    assert_eq!(out, "pong\n");
+    assert!(err.contains(", resuming at "), "{err}");
+    let half = std::fs::metadata(model.join("model.safetensors"))
+        .unwrap()
+        .len()
+        / 2;
+    let resumed = format!("/owner/tiny/resolve/c0ffee/model.safetensors from {half}");
+    assert!(log.lock().unwrap().contains(&resumed), "{:?}", log.lock());
+    for f in [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ] {
+        let (a, b) = (std::fs::read(kept.join(f)), std::fs::read(model.join(f)));
+        assert_eq!(a.unwrap(), b.unwrap(), "{f}");
+    }
+    let mut left: Vec<_> = std::fs::read_dir(&kept)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "config.json",
+            "model.safetensors",
+            "tokenizer.json",
+            "tokenizer_config.json"
+        ]
+    );
+
+    // Then chat and new read the cache without asking Hugging Face.
+    let offline = "http://127.0.0.1:9";
+    let (ok, out, err) = run(&chat, offline, None);
+    assert!(ok, "{err}");
+    assert_eq!((out.as_str(), err.as_str()), ("pong\n", ""));
+    let (ok, _, err) = run(&["new", "owner/tiny", "-o", "again.frugl"], offline, None);
+    assert!(ok, "{err}");
+
+    // A directory comes before an id with the same spelling.
+    std::fs::create_dir_all(dir.join("owner/local")).unwrap();
+    for f in [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ] {
+        std::fs::copy(model.join(f), dir.join("owner/local").join(f)).unwrap();
+    }
+    let local = [
+        "chat",
+        "owner/local",
+        "--backend",
+        "interp",
+        "--temperature",
+        "0",
+    ];
+    let (ok, out, err) = run(&local, offline, None);
+    assert!(ok, "{err}");
+    assert_eq!(out, "pong\n");
+
+    let gated = ["chat", "owner/gated", "--backend", "interp"];
+    let (ok, _, err) = run(&gated, &url, None);
+    assert!(!ok);
+    assert!(
+        err.ends_with(&format!(
+            "error: owner/gated is gated: accept its license at {url}/owner/gated and set \
+             HF_TOKEN to an access token from {url}/settings/tokens\n"
+        )),
+        "{err}"
+    );
+    let (ok, _, err) = run(&gated, &url, Some("hf_secret"));
+    assert!(!ok);
+    assert!(
+        err.ends_with(&format!(
+            "error: owner/gated is gated and HF_TOKEN cannot read it: accept its license at \
+             {url}/owner/gated with the account of the token\n"
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("hf_secret"));
+
+    let (ok, _, err) = run(&["serve", "owner/none", "--backend", "interp"], &url, None);
+    assert!(!ok);
+    assert_eq!(
+        err,
+        "error: no directory owner/none here, and Hugging Face has no public model owner/none. \
+         Check the spelling, or set HF_TOKEN for a private model\n"
+    );
+    let (ok, _, err) = run(&chat, offline, None);
+    assert!(ok, "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

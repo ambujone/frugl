@@ -1,5 +1,5 @@
-//! The tools some tests need: a C compiler, on macOS a Metal device and
-//! elsewhere a CBLAS library. A test whose tool is missing passes with a
+//! The tools some tests need: a C compiler, curl, on macOS a Metal device
+//! and elsewhere a CBLAS library. A test whose tool is missing passes with a
 //! note, unless `FRUGL_REQUIRE_TOOLS=1` is set, as in CI, where it fails
 //! instead. Test crates of other packages include this file with `#[path]`.
 
@@ -22,6 +22,14 @@ pub fn have_cc() -> bool {
         .output()
         .is_ok_and(|o| o.status.success())
         || missing("`cc`")
+}
+
+pub fn have_curl() -> bool {
+    Command::new("curl")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+        || missing("`curl`")
 }
 
 #[cfg(target_os = "macos")]
