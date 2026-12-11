@@ -1659,6 +1659,16 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         "{text}"
     );
     assert!(!text.contains("--task lora"), "{text}");
+    // LoRA that does not fit gives what q8 or q4 frozen weights would.
+    let (ok, text) = fit(&[&config, "--budget", "440MiB", "--task", "lora"]);
+    assert!(!ok);
+    assert!(
+        text.ends_with(
+            "\n  with --weights q8 the smallest plan is 446.00 MiB, still over by 6.00 MiB\
+             \n  with --weights q4 it fits: 425.75 MiB\n"
+        ),
+        "{text}"
+    );
     let (ok, text) = fit(&[&config, "--budget", "1GiB", "--task", "lora"]);
     assert!(ok, "{text}");
     assert!(
