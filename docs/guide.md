@@ -808,15 +808,18 @@ frugl chat HuggingFaceTB/SmolLM2-135M-Instruct
 The first time, frugl downloads the files it reads with `curl` to
 `~/.cache/frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct`, or under
 `$XDG_CACHE_HOME/frugl/hf` if that is set. Later runs read them from there
-without asking Hugging Face. If the download stops, run the same command
-again and it picks up where it stopped. Before the weights, frugl
-downloads the config and the tokenizer and checks that it can run the
-model and knows its chat template.
+without asking Hugging Face. If Hugging Face's own tools, such as
+`hf download` or transformers, have already downloaded the whole model to
+`~/.cache/huggingface/hub`, frugl uses that copy instead. If the download
+stops, run the same command again and it picks up where it stopped.
+Before the weights, frugl downloads the config and the tokenizer and
+checks that it can run the model and knows its chat template.
 
 A gated model, such as Llama 3.2, needs an access token. Accept the
 model's license on its Hugging Face page, create a token at
-https://huggingface.co/settings/tokens and set `HF_TOKEN` to it. frugl
-also reads `HF_ENDPOINT`, for a mirror of Hugging Face.
+https://huggingface.co/settings/tokens and set `HF_TOKEN` to it. If you
+have logged in with `hf auth login`, frugl uses that token without
+`HF_TOKEN`. frugl also reads `HF_ENDPOINT`, for a mirror of Hugging Face.
 
 A directory with the model's `config.json`, `model.safetensors`,
 `tokenizer.json` and `tokenizer_config.json` works too. A directory

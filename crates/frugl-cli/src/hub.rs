@@ -2,7 +2,8 @@
 //! as `HuggingFaceTB/SmolLM2-135M-Instruct` in place of a model's directory
 //! or config.json, and download the files they read to
 //! `~/.cache/frugl/hf/OWNER/NAME`. frugl uses no crates, so the system's
-//! `curl` downloads them.
+//! `curl` downloads them. A model that Hugging Face's own library has
+//! downloaded with every file is used from its cache instead.
 //!
 //! Each file is downloaded to a name ending in `.part` and renamed when it
 //! is whole and, for the large files that Hugging Face lists a SHA-256
@@ -77,15 +78,62 @@ pub fn local_checked(
             .into_string()
             .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
     };
-    let dir = model_dir(&cache, path);
-    let text = utf8(dir.clone())?;
+    let mut dir = model_dir(&cache, path);
     if !complete(&dir, need) {
-        fetch(path, &dir, need, || fits(&text))?;
+        match hf_home().and_then(|h| hf_snapshot(&hf_hub(h), path)) {
+            Some(d) => dir = d,
+            None => fetch(path, &dir, need, || fits(&utf8(dir.clone())?))?,
+        }
     }
     match need {
         Need::Config => utf8(dir.join("config.json")),
-        Need::Model => Ok(text),
+        Need::Model => utf8(dir),
     }
+}
+
+/// The value of the environment variable `name`, unless it is empty.
+fn var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|v| !v.is_empty())
+}
+
+/// The directory of Hugging Face's own library, as it finds it: `$HF_HOME`
+/// or `huggingface` in the cache directory.
+fn hf_home() -> Option<PathBuf> {
+    let cache = || var("XDG_CACHE_HOME").map(PathBuf::from);
+    var("HF_HOME").map(PathBuf::from).or_else(|| {
+        let home = || Some(PathBuf::from(var("HOME")?).join(".cache"));
+        Some(cache().or_else(home)?.join("huggingface"))
+    })
+}
+
+/// The directory where Hugging Face's library keeps models, `$HF_HUB_CACHE`
+/// or `hub` in its directory `home`.
+fn hf_hub(home: PathBuf) -> PathBuf {
+    var("HF_HUB_CACHE").map_or(home.join("hub"), PathBuf::from)
+}
+
+/// A directory of model `id` in `hub`, the cache of Hugging Face's library,
+/// with every file of the model that frugl reads: that of the commit the
+/// library last downloaded from the main branch, or another. The library
+/// gives a file its name only when it is whole.
+fn hf_snapshot(hub: &Path, id: &str) -> Option<PathBuf> {
+    let repo = hub.join(format!("models--{}", id.replace('/', "--")));
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(repo.join("snapshots"))
+        .ok()?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .collect();
+    dirs.sort();
+    if let Ok(main) = std::fs::read_to_string(repo.join("refs/main")) {
+        let main = dirs
+            .iter()
+            .position(|d| d.file_name().is_some_and(|n| n == main.trim()));
+        if let Some(i) = main {
+            dirs[..=i].rotate_right(1);
+        }
+    }
+    // config.json alone does not show whether the weights are split, so
+    // even frugl new uses only a whole model from there.
+    dirs.into_iter().find(|d| complete(d, Need::Model))
 }
 
 /// The directory of model `id` in the cache directory `cache`.
@@ -331,20 +379,38 @@ fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
 }
 
 /// Where models come from: `$HF_ENDPOINT`, as in Hugging Face's own
-/// library, or huggingface.co, with the access token `$HF_TOKEN`.
+/// library, or huggingface.co, with the access token `$HF_TOKEN` or that
+/// of `hf auth login`.
 struct Hub {
     endpoint: String,
-    token: Option<String>,
+    token: Option<Token>,
+}
+
+struct Token {
+    value: String,
+    /// Where the token comes from, for messages, which never show it.
+    from: String,
 }
 
 impl Hub {
     fn from_env() -> Hub {
-        let var = |name| std::env::var(name).ok().filter(|v: &String| !v.is_empty());
-        let endpoint = var("HF_ENDPOINT").unwrap_or_else(|| "https://huggingface.co".into());
-        Hub {
-            endpoint: endpoint.trim_end_matches('/').to_string(),
-            token: var("HF_TOKEN"),
-        }
+        let endpoint = var("HF_ENDPOINT").map_or("https://huggingface.co".into(), |e| {
+            e.to_string_lossy().trim_end_matches('/').to_string()
+        });
+        let token = |value: String, from: String| {
+            // As Hugging Face's library reads a token.
+            let value = value.replace(['\r', '\n'], "").trim().to_string();
+            (!value.is_empty()).then_some(Token { value, from })
+        };
+        let token = match std::env::var("HF_TOKEN") {
+            Ok(t) if !t.is_empty() => token(t, "HF_TOKEN".into()),
+            _ => hf_home().and_then(|h| {
+                let path = h.join("token");
+                let from = format!("the token in {}", path.display());
+                token(std::fs::read_to_string(&path).ok()?, from)
+            }),
+        };
+        Hub { endpoint, token }
     }
 
     /// Starts curl with `args`. It follows redirects, prints only errors
@@ -374,7 +440,7 @@ impl Hub {
             _ => format!("curl: {}", frugl_train::io_message(&e)),
         })?;
         if let Some(t) = &self.token {
-            let t = t.replace('\\', "\\\\").replace('"', "\\\"");
+            let t = t.value.replace('\\', "\\\\").replace('"', "\\\"");
             let mut stdin = child.stdin.take().unwrap();
             // A write fails only if curl has already ended, which its
             // status then says.
@@ -395,14 +461,15 @@ impl Hub {
         let (body, code) = (&stdout[..at], String::from_utf8_lossy(&stdout[at..]));
         match code.trim() {
             "200" => parse_repo(body),
-            "401" | "403" | "404" => Err(match self.token {
+            "401" | "403" | "404" => Err(match &self.token {
                 None => format!(
                     "no directory {id} here, and Hugging Face has no public model {id}. \
                      Check the spelling, or set HF_TOKEN for a private model"
                 ),
-                Some(_) => format!(
-                    "no directory {id} here, and Hugging Face has no model {id} that HF_TOKEN \
-                     can read. Check the spelling and the token"
+                Some(t) => format!(
+                    "no directory {id} here, and Hugging Face has no model {id} that {} can \
+                     read. Check the spelling and the token",
+                    t.from
                 ),
             }),
             "000" | "" => Err(format!(
@@ -532,16 +599,16 @@ impl Hub {
         };
         let code = String::from_utf8_lossy(&out.stdout);
         Err(match code.trim() {
-            "401" | "403" => match self.token {
+            "401" | "403" => match &self.token {
                 None => format!(
                     "{id} is gated: accept its license at {}/{id} and set HF_TOKEN to an access \
                      token from {}/settings/tokens",
                     self.endpoint, self.endpoint
                 ),
-                Some(_) => format!(
-                    "{id} is gated and HF_TOKEN cannot read it: accept its license at {}/{id} \
-                     with the account of the token",
-                    self.endpoint
+                Some(t) => format!(
+                    "{id} is gated and {} cannot read it: accept its license at {}/{id} with \
+                     the account of the token",
+                    t.from, self.endpoint
                 ),
             },
             c if c.len() == 3 && (c.starts_with('4') || c.starts_with('5')) => {
@@ -782,6 +849,41 @@ mod tests {
         std::fs::remove_file(dir.join("chat_template.jinja")).unwrap();
         assert!(!complete(&dir, Need::Model));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hugging_face_snapshots_are_used_when_whole() {
+        let hub = std::env::temp_dir().join(format!("frugl-hub-hf-{}", std::process::id()));
+        let repo = hub.join("models--o--m");
+        assert_eq!(hf_snapshot(&hub, "o/m"), None);
+        let whole = |d: &str| {
+            let d = repo.join("snapshots").join(d);
+            std::fs::create_dir_all(&d).unwrap();
+            for f in [
+                "config.json",
+                WEIGHTS,
+                "tokenizer.json",
+                "tokenizer_config.json",
+            ] {
+                std::fs::write(d.join(f), "{}").unwrap();
+            }
+            d
+        };
+        let old = whole("aaa");
+        let main = whole("bbb");
+        // A snapshot without the weights, as after a download of the
+        // config alone.
+        let part = repo.join("snapshots/ccc");
+        std::fs::create_dir_all(&part).unwrap();
+        std::fs::write(part.join("config.json"), "{}").unwrap();
+        assert_eq!(hf_snapshot(&hub, "o/m"), Some(old.clone()));
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("refs/main"), "bbb\n").unwrap();
+        assert_eq!(hf_snapshot(&hub, "o/m"), Some(main.clone()));
+        std::fs::write(repo.join("refs/main"), "ccc\n").unwrap();
+        assert_eq!(hf_snapshot(&hub, "o/m"), Some(old));
+        assert_eq!(hf_snapshot(&hub, "o/other"), None);
+        std::fs::remove_dir_all(&hub).unwrap();
     }
 
     /// A second lock of a model's directory waits until the first is

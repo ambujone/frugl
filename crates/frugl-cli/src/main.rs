@@ -66,10 +66,12 @@ usage:
                                its directory, or a program with its
                                params, such as a fine-tuned checkpoint.
                                An id downloads the model's files to
-                               ~/.cache/frugl/hf once, with curl and
-                               $HF_TOKEN for a gated model. Reads a
-                               message a line from stdin and writes each
-                               reply as it is generated
+                               ~/.cache/frugl/hf once with curl, unless
+                               Hugging Face's own cache has them. A
+                               gated model needs $HF_TOKEN or the token
+                               of `hf auth login`. Reads a message a
+                               line from stdin and writes each reply as
+                               it is generated
   frugl serve MODEL [options], frugl serve FILE.frugl --load FILE --tokenizer FILE
                                answer OpenAI's chat completions API on
                                127.0.0.1 with an instruct model, taken as
@@ -1773,6 +1775,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     // Before loading the weights, pick what fits or refuse the model. A
     // model given by its id is refused before its weights download.
     let mut fitted = None;
+    let arg = path;
     let path = &hub::local_checked(path, hub::Need::Model, |dir| {
         fitted = Some(fit_serving(dir, &o, context, budget, weights, false)?);
         Ok(())
@@ -1806,7 +1809,10 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let named = Path::new(path)
         .canonicalize()
         .unwrap_or_else(|_| path.into());
+    // A model given by its id has the id's name, though Hugging Face's
+    // cache names its directory by a commit.
     let id = match named.is_dir() {
+        _ if path != arg => Path::new(arg).file_name(),
         true => named.file_name(),
         false => named.file_stem(),
     };
