@@ -24,9 +24,8 @@
 //! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
 //! that reads B once at the speed of memory (see `gemv.rs`). Both stop at
-//! the filled part of a KV cache. A program
-//! with q8 or q4 params fails to emit: the backend does not run quantized
-//! weights yet.
+//! the filled part of a KV cache. A GEMM whose B is a bf16, q8 or q4 param
+//! widens B to f32 a slice at a time for cuBLAS.
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -42,7 +41,7 @@ mod kernel;
 mod merge;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
-use frugl_ir::DType;
+use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -104,12 +103,6 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
 
 /// Emits the model for `p` with buffers placed by `layout`.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
-    if let Some(b) = p.buffers.iter().find(|b| b.dtype.is_quantized()) {
-        return Err(CgError(format!(
-            "`{}` is {}: the CUDA backend does not run quantized weights yet",
-            b.name, b.dtype
-        )));
-    }
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
     let p = &merge::merge(p, &addr);
@@ -327,13 +320,33 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
             None => n.to_string(),
         }
     };
-    // A bf16 B has a GEMM of its own.
-    let callee = match g.b.dtype {
-        DType::BF16 => "frugl_cuda_gemm_bf16",
-        _ => "frugl_cuda_gemm",
+    // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
+    // of B's first value or code and of its block's scale.
+    let q = g.b.dtype;
+    let (callee, b) = match q {
+        DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
+        _ => {
+            let at = addr[g.b.buf.index()];
+            let (b, s) = match q.is_quantized() {
+                true => (
+                    at + q.code_bytes(g.b.offset),
+                    at + q.code_bytes(p.buffer(g.b.buf).elems) + 2 * (g.b.offset / QBLOCK) as u64,
+                ),
+                false => (at + 2 * g.b.offset as u64, 0),
+            };
+            let kind = match q {
+                DType::Q8 => 1,
+                DType::Q4 => 2,
+                _ => 0,
+            };
+            (
+                format!("frugl_cuda_gemm_narrow(m_, {kind}, "),
+                format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
+            )
+        }
     };
     Ok(format!(
-        "{callee}(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+        "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {});",
         g.ta as u8,
         g.tb as u8,
         g.batch,
@@ -342,7 +355,6 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
         dim(g.k, &g.k_limit),
         float(g.alpha),
         operand(&g.a),
-        operand(&g.b),
         float(g.beta),
         operand(&g.c)
     ))

@@ -311,7 +311,7 @@ fn rows_sample_as_c_samples_each_row_alone() {
             seed,
         })
         .collect();
-    for weights in [Weights::F32, Weights::Bf16] {
+    for weights in [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4] {
         let c = t
             .build_sampler(&portable(), Device::Cpu, weights, || {})
             .unwrap();
@@ -348,7 +348,7 @@ fn prefill_reads_only_the_filled_cache() {
         |by: usize| -> Vec<u32> { (0..full).map(|i| ((i * by + 3) % 20) as u32).collect() };
     let (prompt, other) = (tokens(7), tokens(11));
     let fills = [1, 2, 15, 16, 17, 31, 32, 33, full - 1, full];
-    for weights in [Weights::F32, Weights::Bf16] {
+    for weights in [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4] {
         t.kv = Err("turned off".into());
         let forward = t
             .build_sampler(&portable(), device(), weights, || {})
@@ -484,5 +484,49 @@ fn lower_precision_steps_are_close_to_c() {
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
         let worst = close(name, &cuda(&t, &o).0, &c_step(&c, &o), 1e-3);
         eprintln!("{name}: 20 steps, largest loss error {worst:.1e} against C");
+    }
+}
+
+/// LoRA on the tiny program with every other param frozen and stored in
+/// q8 or q4, as QLoRA trains, stays close to the interpreter and to C
+/// for 50 steps and an evaluation. Its GEMMs widen the quantized weights
+/// for cuBLAS.
+#[test]
+fn quantized_frozen_params_train_as_in_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let lora = [
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param lora_down: f32[L, 4, C] = normal(0.02);\n  param lora_up:   f32[L, 3*C, 4] = zeros;\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T)",
+        ),
+        ("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps"),
+    ];
+    let mut src = TINY.to_string();
+    for (from, to) in lora {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    for weights in [Weights::Q8, Weights::Q4] {
+        let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        assert!(t.step.params.iter().any(|p| p.ty.dtype == weights.dtype()));
+        let o = RunOptions::new(50, 3);
+        let got = cuda(&t, &o);
+        assert!(got.0.iter().any(|l| l.val.is_some()));
+        let mut interp = Vec::new();
+        t.run::<f32>(o.clone(), |l| interp.push(l.clone())).unwrap();
+        let a = close("QLoRA against the interpreter", &got.0, &interp, 1e-4);
+        let b = close("QLoRA against C", &got.0, &c_step(&t, &o), 1e-4);
+        eprintln!(
+            "{weights:?}, 50 steps: largest loss error {a:.1e} against the interpreter, {b:.1e} against C"
+        );
     }
 }

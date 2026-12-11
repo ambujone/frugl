@@ -1175,10 +1175,6 @@ fn compiled_samples_rows_as_each_row_alone() {
         let params = drawn(t);
         let all = row_samplings();
         for &device in &devices {
-            // CUDA does not run quantized weights yet.
-            if device == Device::CudaEmulated && *weights == Weights::Q8 {
-                continue;
-            }
             let one = t.build_sampler(&opts, device, *weights, || {}).unwrap();
             let want: Vec<String> = (all.iter())
                 .map(|s| {

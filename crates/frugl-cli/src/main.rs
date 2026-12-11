@@ -186,8 +186,7 @@ options for train:
                                nearest even. q8 and q4 quantize the
                                frozen weights of matmuls and the token
                                embedding, as for sample, so that LoRA
-                               trains on a quantized model. Not on CUDA
-                               yet
+                               trains on a quantized model (QLoRA)
 options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file, a
@@ -224,7 +223,7 @@ options for sample:
                                embedding as they load, in blocks of 32
                                values with a scale each: 8.5 or 4.5 bits
                                per value instead of 16. The text then
-                               differs a little from bf16. Not on CUDA yet
+                               differs a little from bf16
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
 options for chat:
@@ -1042,7 +1041,7 @@ impl<'a> Common<'a> {
         let dir = program_dir(path);
         let mut t = match train {
             true => {
-                let weights = stored_weights(self)?;
+                let weights = self.weights.unwrap_or_default();
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
@@ -1603,7 +1602,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     o.prompt = prompts.first().copied();
     let load = o.load.ok_or("sample needs --load FILE")?;
-    let weights = stored_weights(&o)?;
+    let weights = o.weights.unwrap_or_default();
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
     if prompts.len() > 1 || rows.is_some() {
@@ -1725,7 +1724,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("chat", a)),
         }
     }
-    let weights = stored_weights(&o)?;
+    let weights = o.weights.unwrap_or_default();
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
@@ -1802,7 +1801,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     draw.temperature = o.temperature;
     draw.check()
         .map_err(|e| format!("{e}, see `frugl help serve`"))?;
-    let weights = stored_weights(&o)?;
+    let weights = o.weights.unwrap_or_default();
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl serve reads the messages from requests and takes no --prompt or --data".into(),
@@ -2254,19 +2253,6 @@ fn talk(
         }
     }
     Ok(())
-}
-
-/// The weights that `sample` and `chat` keep the params in, and that
-/// `train` keeps the frozen params in.
-fn stored_weights(o: &Common) -> Result<frugl_train::Weights, String> {
-    let weights = o.weights.unwrap_or_default();
-    match o.backend == Some(Backend::Cuda) && weights.dtype().is_quantized() {
-        true => Err(format!(
-            "--weights {} does not run on CUDA yet: use --weights bf16",
-            weights.dtype()
-        )),
-        false => Ok(weights),
-    }
 }
 
 /// The weights that `--weights` names.

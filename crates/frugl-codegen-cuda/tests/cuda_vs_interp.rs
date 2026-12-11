@@ -297,21 +297,18 @@ fn concat() {
     assert_eq!(n.serial, 0);
 }
 
-/// The CUDA backend does not run q8 or q4 weights yet, so it refuses them
-/// rather than read their codes as something else.
+/// Weights stored in q8 and q4: matmuls that read them as B, transposed
+/// and as stored, and loops that read their codes.
 #[test]
-fn quantized_weights_are_refused() {
-    let g = text::parse(include_str!(
-        "../../frugl-codegen-c/tests/graphs/quant.fgir"
-    ))
-    .unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
-    let layout = frugl_plan::plan(&p).layout;
-    let e = emit(&p, &layout, &options("quant")).unwrap_err();
-    assert_eq!(
-        e.to_string(),
-        "`w8` is q8: the CUDA backend does not run quantized weights yet"
-    );
+fn quantized_weights() {
+    check(Case {
+        name: "quant",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    });
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
