@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.2 (2026-12-11)
+
+`frugl new --chat` writes a program that fine-tunes on conversations from .jsonl files and learns only from the replies, so the README's pirate fine-tune needs no hand edits.
+
 - `frugl new --chat` writes a program that fine-tunes on conversations: it reads `train.jsonl` and `val.jsonl`, and its loss counts only the replies. Before, the program read token files and its data and loss lines had to be edited by hand. The README's pirate fine-tune now needs no `sed` line.
 
 ## 0.5.1 (2026-12-11)
