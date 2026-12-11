@@ -335,24 +335,8 @@ impl fmt::Display for FitError {
                     writeln!(f, "  storing {} optimizer states in int8", q.states.len())?;
                 }
                 write!(f, "{}", best.report().breakdown(10))?;
-                for (allow, r) in more {
-                    match r {
-                        Ok(fit) => write!(
-                            f,
-                            "\n  with `{}` it fits: {}, recomputing {}",
-                            allow.line(),
-                            fmt_bytes(fit.total_bytes()),
-                            fit.recompute
-                        )?,
-                        Err(FitError::TooBig { best, .. }) => write!(
-                            f,
-                            "\n  with `{}` the smallest plan is {}, still over by {}",
-                            allow.line(),
-                            fmt_bytes(best.total_bytes()),
-                            fmt_bytes(best.total_bytes() - *budget)
-                        )?,
-                        Err(_) => {}
-                    }
+                for line in self.allow_lines() {
+                    write!(f, "\n  {line}")?;
                 }
                 if more.iter().all(|m| m.1.is_err()) {
                     let lead = match more.is_empty() {
@@ -368,6 +352,35 @@ impl fmt::Display for FitError {
                 Ok(())
             }
         }
+    }
+}
+
+impl FitError {
+    /// What each `allow` line that the program does not have would give,
+    /// such as ``with `allow store int8 for optimizer` it fits: 7.90 GiB,
+    /// recomputing nothing``. Empty unless no plan fits.
+    pub fn allow_lines(&self) -> Vec<String> {
+        let FitError::TooBig { budget, more, .. } = self else {
+            return Vec::new();
+        };
+        let over = |fit: &Fit| fmt_bytes(fit.total_bytes() - budget);
+        more.iter()
+            .filter_map(|(allow, r)| match r {
+                Ok(fit) => Some(format!(
+                    "with `{}` it fits: {}, recomputing {}",
+                    allow.line(),
+                    fmt_bytes(fit.total_bytes()),
+                    fit.recompute
+                )),
+                Err(FitError::TooBig { best, .. }) => Some(format!(
+                    "with `{}` the smallest plan is {}, still over by {}",
+                    allow.line(),
+                    fmt_bytes(best.total_bytes()),
+                    over(best)
+                )),
+                Err(_) => None,
+            })
+            .collect()
     }
 }
 
