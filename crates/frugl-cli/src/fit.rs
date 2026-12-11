@@ -78,6 +78,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             file: "model.frugl".into(),
             sharded: false,
             lora,
+            chat: false,
         };
         let src =
             frugl_train::hf_program(&config, &o).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -467,6 +468,7 @@ mod tests {
                 file: "chat.frugl".into(),
                 sharded: false,
                 lora: None,
+                chat: false,
             };
             let m = frugl_front::compile(&hf_program(config, &new).unwrap()).unwrap();
             for target in [Target::Cpu, Target::Gpu] {

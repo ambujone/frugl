@@ -143,6 +143,7 @@ fn generated_program_matches_transformers() {
         file: "model.frugl".into(),
         sharded: false,
         lora: None,
+        chat: false,
     };
     matches_transformers("model.frugl", &hf_program(&config, &o).unwrap());
 }
@@ -158,6 +159,7 @@ fn metal_steps_run_ahead_with_the_same_text() {
         file: "model.frugl".into(),
         sharded: false,
         lora: None,
+        chat: false,
     };
     let src = hf_program(&config, &o).unwrap();
     let m = frugl_front::compile(&src)

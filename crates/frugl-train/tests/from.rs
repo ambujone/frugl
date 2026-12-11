@@ -883,6 +883,7 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
                 file: "model.frugl".into(),
                 sharded: false,
                 lora,
+                chat: false,
             };
             let src = hf_program(config.as_bytes(), &o).unwrap();
             // Larger weights than a model's, and b not zero, so that each

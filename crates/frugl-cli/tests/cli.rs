@@ -1793,17 +1793,12 @@ fn tiny_chat_model(dir: &Path) {
         "2",
         "--context",
         "64",
+        "--chat",
     ]);
     assert!(run.status.success(), "{run:?}");
     let src = std::fs::read_to_string(path("tiny.frugl")).unwrap();
     let src = src
         .replace(r#"Llama from "model.safetensors""#, "Llama")
-        .replace("train.bin", "train.jsonl")
-        .replace("val.bin", "val.jsonl")
-        .replace(
-            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
-            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
-        )
         .replace("lr = 1e-5", "lr = 1e-2")
         .replace("every 50 on val batches 10", "every 100 on val batches 1");
     std::fs::write(path("tiny.frugl"), src).unwrap();

@@ -88,6 +88,7 @@ impl Plans {
             file: "model.frugl".into(),
             sharded: false,
             lora,
+            chat: false,
         };
         let src = frugl_train::hf_program(config, &o)?;
         Ok((Plans::new(&src)?, src))
@@ -228,6 +229,7 @@ impl Generation {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
+            chat: false,
         };
         let src = frugl_train::hf_program(config, &o)?;
         let m = frugl_front::compile(&src)
