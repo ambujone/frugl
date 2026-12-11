@@ -799,17 +799,28 @@ and loading a merged file in llama.cpp or Ollama.
 ## Chat
 
 `frugl chat` talks to an instruct model. Give it the model's Hugging
-Face directory, with its `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json`:
+Face id:
 
 ```
-curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
-  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
-frugl chat smol
+frugl chat HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
-If the download stops, run the command again and it picks up where it
-stopped.
+The first time, frugl downloads the files it reads with `curl` to
+`~/.cache/frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct`, or under
+`$XDG_CACHE_HOME/frugl/hf` if that is set. Later runs read them from there
+without asking Hugging Face. If the download stops, run the same command
+again and it picks up where it stopped. Before the weights, frugl
+downloads the config and the tokenizer and checks that it can run the
+model and knows its chat template.
+
+A gated model, such as Llama 3.2, needs an access token. Accept the
+model's license on its Hugging Face page, create a token at
+https://huggingface.co/settings/tokens and set `HF_TOKEN` to it. frugl
+also reads `HF_ENDPOINT`, for a mirror of Hugging Face.
+
+A directory with the model's `config.json`, `model.safetensors`,
+`tokenizer.json` and `tokenizer_config.json` works too. A directory
+comes first when its name is spelled like an id.
 
 Type a message and press Enter. The reply appears as the model writes it.
 `/reset` starts the conversation over and `/exit` or Ctrl-D ends it.
@@ -817,7 +828,7 @@ frugl chat reads one message a line from stdin, so it also answers in a
 pipe:
 
 ```
-$ printf 'What is the capital of France?\nAnd of Italy?\n' | frugl chat smol --temperature 0
+$ printf 'What is the capital of France?\nAnd of Italy?\n' | frugl chat HuggingFaceTB/SmolLM2-135M-Instruct --temperature 0
 The capital of France is Paris.
 The capital of Italy is Rome.
 ```
@@ -996,7 +1007,7 @@ coding agent or any OpenAI client can use a model on your computer, such
 as a fine-tune. It takes a model as `frugl chat` does:
 
 ```
-frugl serve smol --backend metal
+frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal
 ```
 
 Before it loads the weights, it plans their memory with the KV cache and
@@ -1006,7 +1017,7 @@ that fits:
 ```
 context: 8192 tokens, as many as the model takes. --context T sets it
 memory plan: bf16 weights 256.57 MiB, KV cache 360.00 MiB for 8192 tokens, working memory 146.98 MiB to read 256 tokens at once, 763.55 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
-serving smol at http://127.0.0.1:8080/v1, Ctrl-C stops it
+serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
 
 The limit is 3/4 of the computer's memory. With `--backend metal` it is at
@@ -1014,13 +1025,14 @@ most the largest buffer that the GPU takes, and with `--backend cuda` it
 is 9/10 of the memory the GPU has free. `--budget` sets another limit.
 
 The context is the longest conversation that the model can read, with its
-reply. Without `--context`, a model directory gets as many tokens as fit,
-up to what the model takes and at most 8192. A longer context needs more
-memory and reads prompts more slowly, even short ones, so set `--context`
-for more, or for less to make a small chat faster. If config.json does not
-say how many tokens the model takes, or with `--budget none`, the context
-is 1024. frugl never lowers a `--context` that you set. If it does not
-fit, `frugl serve` stops and names a smaller one that does.
+reply. Without `--context`, a model given by its id or directory gets as
+many tokens as fit, up to what the model takes and at most 8192. A longer
+context needs more memory and reads prompts more slowly, even short ones,
+so set `--context` for more, or for less to make a small chat faster. If
+config.json does not say how many tokens the model takes, or with
+`--budget none`, the context is 1024. frugl never lowers a `--context`
+that you set. If it does not fit, `frugl serve` stops and names a smaller
+one that does.
 
 A prompt is read in chunks of 256 tokens, or fewer if the context is
 shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
@@ -1033,7 +1045,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
 r = client.chat.completions.create(
-    model="smol", messages=[{"role": "user", "content": "What is the capital of France?"}]
+    model="SmolLM2-135M-Instruct", messages=[{"role": "user", "content": "What is the capital of France?"}]
 )
 print(r.choices[0].message.content)
 ```
@@ -1098,14 +1110,16 @@ Qwen2.5-7B has not been run.
 `frugl new` writes a program like `smollm2.frugl` for another model on
 Hugging Face. It reads only the model's `config.json`. `frugl plan` then
 says whether a full fine-tune fits in your memory and what it takes.
-Planning needs no weights and no tokenizer, so nothing else has to be
-downloaded:
+Planning needs no weights and no tokenizer, so given the model's id,
+`frugl new` downloads only its `config.json`, to the cache that
+[`frugl chat`](#chat) uses:
 
 ```
-curl -L -o config.json https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B/resolve/main/config.json
-frugl new config.json -o smollm2-1.7b.frugl
+frugl new HuggingFaceTB/SmolLM2-1.7B -o smollm2-1.7b.frugl
 frugl plan smollm2-1.7b.frugl --budget 12GiB
 ```
+
+It also takes the path of a `config.json`.
 
 The program trains at batch 4x128 with AdamW. `--batch` and `--context`
 set other sizes, and `--lora 16` writes a program that trains
