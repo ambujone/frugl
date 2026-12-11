@@ -448,9 +448,9 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
     }
 
     s += &forward(c, &full, lora);
-    let frozen = lora.map(|_| match c.tied {
-        true => "wte, *_norm, *_w".to_string(),
-        false => "wte, *_norm, *_w, lm_head".to_string(),
+    let frozen = lora.map(|l| match c.tied {
+        true => ("wte, *_norm, *_w".to_string(), l.weights),
+        false => ("wte, *_norm, *_w, lm_head".to_string(), l.weights),
     });
     s += &train_block("Gemma3", w.weights, frozen, o.chat);
     s
@@ -627,6 +627,7 @@ mod tests {
                     rank: 16,
                     alpha: 32.0,
                     targets: Lora::targets("all").unwrap(),
+                    weights: Default::default(),
                 }),
                 ..opts()
             };

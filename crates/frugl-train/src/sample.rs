@@ -41,6 +41,15 @@ impl Weights {
         }
     }
 
+    /// The weights that the train block `train` keeps its frozen params
+    /// in: those that `store DTYPE for frozen` names, or bf16.
+    pub fn frozen(train: &frugl_front::Train) -> Weights {
+        match train.frozen_dtype {
+            Some(d) => Weights::parse(d.name()).expect("the train block checks the dtype"),
+            None => Weights::default(),
+        }
+    }
+
     /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `q8` or
     /// `q4`.
     pub fn parse(name: &str) -> Option<Weights> {

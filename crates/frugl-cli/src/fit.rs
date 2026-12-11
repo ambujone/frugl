@@ -104,7 +104,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let b = batch.unwrap_or(1);
     let plan = |lora: bool| -> Result<Result<Fit, FitError>, String> {
         let lora = lora.then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
-        let (g, train, _) = crate::training_step(path, program(b, t, lora)?, weights)?;
+        let (g, train, _) = crate::training_step(path, program(b, t, lora)?, Some(weights))?;
         let allow = Allow::of(&train.allow).0;
         Ok(crate::noting_slow_plan(limit, || {
             frugl_plan::fit(&g, limit, allow)

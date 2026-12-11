@@ -50,6 +50,9 @@ pub struct Train {
     pub budget: Option<u64>,
     /// Lower-precision storage the planner may use, by class of buffer.
     pub allow: Vec<(DType, String)>,
+    /// The dtype the frozen params are stored in (`store q4 for frozen`):
+    /// bf16, f32, q8 or q4. `None` without the clause.
+    pub frozen_dtype: Option<DType>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -495,6 +498,31 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             allow.push((d, class.to_string()));
         }
     }
+    let frozen_dtype = match find("store").map(|c| &c.kind) {
+        Some(ClauseKind::Store(a)) => {
+            if a.class.name != "frozen" {
+                return err(
+                    a.class.span,
+                    format!("unknown class `{}`, use frozen", a.class.name),
+                );
+            }
+            let d = DType::from_name(&a.dtype.name)
+                .filter(|d| matches!(d, DType::BF16 | DType::F32 | DType::Q8 | DType::Q4));
+            match d {
+                Some(d) => Some(d),
+                None => {
+                    return err(
+                        a.dtype.span,
+                        format!(
+                            "cannot store frozen params in `{}`, use bf16, f32, q8 or q4",
+                            a.dtype.name
+                        ),
+                    );
+                }
+            }
+        }
+        _ => None,
+    };
     Ok(Module {
         graph: valid(lw.g, t.name.span)?,
         train: Some(Train {
@@ -515,6 +543,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             eval,
             budget,
             allow,
+            frozen_dtype,
         }),
         step,
     })
@@ -641,6 +670,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Eval { .. } => "eval",
         ClauseKind::Budget(_) => "budget",
         ClauseKind::Allow(_) => "allow",
+        ClauseKind::Store(_) => "store",
     }
 }
 

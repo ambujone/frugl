@@ -53,7 +53,8 @@ impl Plans {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let o = frugl_train::step_options(train);
-        let step = frugl_train::build_step(&m.graph, "loss", opt, &o, Default::default())
+        let weights = frugl_train::Weights::frozen(train);
+        let step = frugl_train::build_step(&m.graph, "loss", opt, &o, weights)
             .map_err(|e| format!("cannot build the training step: {e}"))?;
         if let Some(ty) = too_large(&step) {
             return Err(format!(

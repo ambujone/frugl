@@ -442,10 +442,18 @@ impl Parser {
                     }
                     ClauseKind::Allow(v)
                 }
+                "store" => {
+                    let dtype = self.ident()?;
+                    self.expect_kw("for")?;
+                    ClauseKind::Store(AllowItem {
+                        dtype,
+                        class: self.ident()?,
+                    })
+                }
                 _ => {
                     self.pos -= 1;
                     return self.error(
-                        "a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget` or `allow`)",
+                        "a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow` or `store`)",
                     );
                 }
             };

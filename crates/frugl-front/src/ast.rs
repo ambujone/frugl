@@ -183,6 +183,8 @@ pub enum ClauseKind {
     Budget(Option<(Expr, Ident)>),
     /// `allow store bf16 for activations, store int8 for optimizer;`
     Allow(Vec<AllowItem>),
+    /// `store q4 for frozen;`
+    Store(AllowItem),
 }
 
 /// `with wd = 0 for ln*, *_b` in an `optimizer` clause: the arguments that

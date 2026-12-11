@@ -1503,6 +1503,23 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     assert!(src.contains("const RANK = 4;  const ALPHA = 8.0;"), "{src}");
     assert!(src.contains("Rank-4 LoRA on q and v adds"), "{src}");
 
+    // QLoRA: the program stores the frozen weights in q4, and plan
+    // --weights overrides it.
+    let run = frugl(&["new", &config, "-o", &out, "--lora", "4", "--weights", "q4"]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(src.contains("\n  store     q4 for frozen;"), "{src}");
+    let persistent = |args: &[&str]| -> u64 {
+        let run = frugl(&[&["plan", &out][..], args].concat());
+        assert!(run.status.success(), "{run:?}");
+        let text = String::from_utf8(run.stdout).unwrap();
+        let line = text.lines().find(|l| l.starts_with("persistent")).unwrap();
+        let bytes = line.split('(').nth(1).unwrap().split(' ').next().unwrap();
+        bytes.parse().unwrap()
+    };
+    let (q4, bf16) = (persistent(&[]), persistent(&["--weights", "bf16"]));
+    assert!(q4 < bf16 / 2, "{q4} {bf16}");
+
     let yarn = tinyllama.replace(
         r#""rope_scaling": null"#,
         r#""rope_scaling": {"factor": 4.0, "rope_type": "yarn"}"#,
@@ -1528,7 +1545,7 @@ fn new_writes_a_program_for_a_hugging_face_config() {
         ),
         (
             &["new", &config, "-o", &out, "--lora-alpha", "8"],
-            "--lora-targets and --lora-alpha need --lora RANK",
+            "--lora-targets, --lora-alpha and --weights need --lora RANK",
         ),
         (
             &["new", &config, "-o", &out, "--lora", "0"],

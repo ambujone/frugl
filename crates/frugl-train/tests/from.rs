@@ -902,6 +902,7 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
             rank: 2,
             alpha: 6.0,
             targets: Lora::targets("all").unwrap(),
+            weights: Default::default(),
         };
         let (t, base) = (new(Some(lora)), new(None));
         let p = params(&t, 1);
