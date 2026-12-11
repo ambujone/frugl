@@ -95,14 +95,15 @@ jobs:
               smollm2/smollm2 qwen2.5/qwen2.5 chat/chat; do
             ./frugl check "examples/$f.frugl"
           done
-          # The training commands of "Try it in 5 minutes", as the README
-          # gives them. Its chat needs a 269 MB model, so it does not run here.
+          # The from-scratch training of "Try it in 5 minutes", as the README
+          # gives it. Its other steps download models, so they do not run
+          # here. Then a budget that fits the tiny step and one that does not.
           export PATH="$PWD:$PATH"
           frugl train examples/tiny/tiny.frugl --save tiny.bin
           frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
           frugl train examples/tiny/tiny.frugl --budget 900KiB
           if frugl train examples/tiny/tiny.frugl --budget 100KB; then
-            echo "the tiny step fit in 100KB, but the README says it fails" >&2
+            echo "the tiny step fit in 100KB, but it should not" >&2
             exit 1
           fi
           frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB

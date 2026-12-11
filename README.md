@@ -77,12 +77,17 @@ tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"
 ```
 
-**2. Ask a model a question.** This downloads SmolLM2-135M-Instruct (269 MB):
+**2. Chat with a model.** This downloads SmolLM2-135M-Instruct (269 MB) and
+asks it a question:
 
 ```
 curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
   "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 echo "What is the capital of France?" | frugl chat smol
+```
+
+```
+The capital of France is Paris. It is a city known for its historical landmarks, ...
 ```
 
 If the download stops, run the command again and it picks up where it stopped.
@@ -94,37 +99,92 @@ a 4-CPU Linux machine.
 To keep chatting, run `frugl chat smol` and press Ctrl-D when you are done.
 `frugl serve smol` lets apps made for OpenAI's chat API use the model.
 
-**3. Train a tiny GPT** with 27k weights on nursery rhymes, then let it write:
+**3. Teach it to talk like a pirate** in under a minute of training.
+`frugl new` writes the model as a program with LoRA, a small add-on that
+learns while the model's own weights stay frozen. The `sed` line points it at
+207 pirate chats that come with frugl and makes it learn only from the
+replies:
+
+```
+frugl new smol/config.json --lora 16 -o smol/pirate.frugl
+cp examples/chat/train.jsonl examples/chat/val.jsonl smol/
+sed -i.bak -e 's/\.bin"/.jsonl"/' \
+  -e 's|mean(\(cross_entropy(.*)\));|sum(\1 * batch.mask) / sum(batch.mask);|' smol/pirate.frugl
+frugl train smol/pirate.frugl --tokenizer smol/tokenizer.json --steps 100 --save pirate.ck
+echo "Where should I go on holiday?" |
+  frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json --temperature 0
+```
+
+```
+Arr, choose a port on the open sea, or a small island on the mainland.
+```
+
+Before, the same model said "Where to go on holiday can vary greatly depending
+on your preferences, budget, and interests." The question is not in the chats
+it learned from. On an M4 MacBook Air the 100 steps took 48 seconds. Compiling
+took 49 seconds the first time, with other jobs running, and the process
+peaked at 1.63 GB.
+
+**4. Train a model from scratch.** A tiny GPT with 27k weights learns from
+nursery rhymes in under a second, after a few seconds of compiling:
 
 ```
 frugl train examples/tiny/tiny.frugl --save tiny.bin
 frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
-**4. Set a memory limit,** called a budget. By default frugl plans 1.66 MiB for a
-training step of this model. Give it less:
+Its text is shaped like the rhymes but is not real words yet. Give the same
+kind of program more data and time and it writes stories. frugl trained a
+7.6M-param GPT on [TinyStories](#tinystories) in 85 minutes on a MacBook's
+CPU. Download that model (92 MB) and read one:
 
 ```
-frugl train examples/tiny/tiny.frugl --budget 900KiB
+curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck &&
+curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin &&
+frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
 
 ```
-budget 900.00 KiB: planned 737.38 KiB
-recomputed in the backward pass: cheap ops in layers 0-1
-  138 values, 364.54 kFLOP more per step (+1.56%), 1.66 MiB planned without recomputation
-stored in bf16 for the backward pass: 20 values in layers 0-1 and outside the layers
-  256.00 KiB less than in f32, 766.46 kFLOP of conversions per step (+3.27%)
+The little dragon didn't want to eat the other fruits, but he wanted to eat them. He asked his mom for help, but she could not. ...
+```
+
+**5. See if a 1.2B model fits your memory** before you download it. This gets
+the 1 KB config.json of Llama 3.2 1B and plans a full fine-tune, which updates
+every weight, in a memory limit (budget) of 8 GiB. It takes about 3 seconds:
+
+```
+curl -fL --retry 5 -o llama.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/config.json &&
+frugl new llama.json -o llama.frugl &&
+frugl plan llama.frugl --budget 8GiB
+```
+
+```
+error: llama.frugl: training step does not fit: budget 8.00 GiB, smallest plan 15.11 GiB, over by 7.11 GiB
+  ...
+  with `allow store int8 for optimizer` the smallest plan is 8.24 GiB, still over by 244.76 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.21 GiB, still over by 210.74 MiB
+```
+
+frugl refuses before anything runs and says what would help. Storing the
+optimizer state in 8 bits (int8) instead of 32 takes it from 15.11 GiB to 8.24
+GiB. `frugl new` wrote that `allow` line into the program as a comment.
+Uncomment it and give the plan a little more room:
+
+```
+sed -i.bak 's|// allow|allow|' llama.frugl
+frugl plan llama.frugl --budget 8.5GiB
+```
+
+```
 ...
- 200  2.4415  val 2.5013
+total planned          8.48 GiB  (9104513408 bytes)
+...
+budget 8.50 GiB: fits, 21.26 MiB to spare
 ```
 
-The plan is now 737.38 KiB. frugl computes some values twice instead of
-keeping them, and stores others in bf16, a 16-bit number format, instead of the
-usual 32 bits (f32). The last line shows the loss, which is the model's error,
-after 200 steps. `val` is the loss on rhymes kept out of training.
-
-With `--budget 100KB` nothing fits. frugl stops before training and tells you
-the smallest plan, 580.38 KiB.
+That plan is for a batch of 4 texts of 128 tokens. At 1 text of 128 tokens, a
+full fine-tune of Llama 3.2 1B ran 50 steps in an 8.25 GiB plan on a 16 GB
+MacBook Air ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
 
 Good to know:
 
@@ -133,10 +193,7 @@ Good to know:
   what it compiled in `~/.cache/frugl`.
 - A model as small as SmolLM2-135M gets many facts wrong.
 - The tiny GPT's loss falls from 3.42 to 2.44, with about 2.50 on the rhymes kept
-  out of training. Its text is shaped like the rhymes but is not real words. For
-  real text, try the [TinyStories model](#tinystories).
-- bf16 changes results a little. With the budget, the loss at step 200 is 2.4415
-  instead of 2.4419.
+  out of training.
 - Older versions are on the
   [releases page](https://github.com/ambujone/frugl/releases).
 
@@ -351,24 +408,10 @@ The [guide](docs/guide.md#tinystories) has a story the model wrote and
 shows how to reproduce the run.
 
 The trained model is on the
-[v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1). To
-read its stories without training, download it (92 MB) with the tokenizer
-and sample, starting from the folder of the tarball or the clone. The first
-run compiles the model in about 10 seconds and after that a story takes
-under a second:
-
-```
-cd examples/tinystories
-curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck
-curl -LO https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin
-frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin
-```
-
-Add `--prompt` to start the story yourself:
-
-```
-frugl sample stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
-```
+[v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1).
+Step 4 of [Try it in 5 minutes](#try-it-in-5-minutes) downloads it and
+writes a story. The first run compiles the model in about 10 seconds and
+after that a story takes under a second.
 
 ## A Llama-family model from Hugging Face
 
