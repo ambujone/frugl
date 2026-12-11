@@ -58,8 +58,9 @@ use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op, Output, dropout};
-use frugl_plan::store_params;
+use frugl_plan::{quantizable, store_params};
 use frugl_sched::Target;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -331,25 +332,41 @@ pub fn build_step(
         .iter()
         .map(|g| (&g.params[..], &g.graph))
         .collect();
-    let step = build_template_step_with(fwd, loss, &opt.graph, &groups, o)?;
-    Ok(store_frozen(step.graph, &o.frozen, weights))
+    let step = build_template_step_with(fwd, loss, &opt.graph, &groups, o)?.graph;
+    let dtypes = frozen_dtypes(&[&step], &o.frozen, weights);
+    Ok(store_frozen(step, &dtypes))
 }
 
-/// `g` with the params named in `frozen`, and their slices, stored as
-/// `weights`. The step only reads them, so bf16 halves their memory and
-/// every op still computes in f32.
-fn store_frozen(g: Graph, frozen: &[String], weights: Weights) -> Graph {
-    match weights {
-        Weights::F32 => g,
-        w => {
-            let d = w.dtype();
-            assert!(!d.is_quantized(), "frozen params are stored in bf16 or f32");
-            store_params(&g, |p| match frozen.contains(&g.params[p].name) {
-                true => d,
-                false => DType::F32,
-            })
+/// The dtype that each param named in `frozen` is stored in, in `graphs`,
+/// which read the same params: that of `weights`. q8 and q4 quantize the
+/// frozen params that every graph can read quantized, forward and
+/// backward (see [`frugl_plan::quantizable`]), and store the others in
+/// bf16.
+fn frozen_dtypes(graphs: &[&Graph], frozen: &[String], weights: Weights) -> HashMap<String, DType> {
+    let d = weights.dtype();
+    let mut dtypes: HashMap<String, DType> = frozen.iter().map(|n| (n.clone(), d)).collect();
+    if d.is_quantized() {
+        for g in graphs {
+            for (p, q) in g.params.iter().zip(quantizable(g, true)) {
+                if let (false, Some(d)) = (q, dtypes.get_mut(&p.name)) {
+                    *d = DType::BF16;
+                }
+            }
         }
     }
+    dtypes
+}
+
+/// `g` with each param that `dtypes` names, and its slices, stored in that
+/// dtype. The step only reads them, so bf16 halves their memory and every
+/// op still computes in f32.
+fn store_frozen(g: Graph, dtypes: &HashMap<String, DType>) -> Graph {
+    if dtypes.values().all(|&d| d == DType::F32) {
+        return g;
+    }
+    store_params(&g, |p| {
+        dtypes.get(&g.params[p].name).copied().unwrap_or(DType::F32)
+    })
 }
 
 /// The loss after one training step, and the evaluation loss and sample
@@ -497,8 +514,14 @@ impl Trainer {
             .as_ref()
             .ok_or("the train block selects no optimizer")?;
         let options = step_options(train);
-        let step = build_step(&module.graph, "loss", opt, &options, weights)
-            .map_err(|e| format!("cannot build the training step: {e}"))?;
+        let groups: Vec<(&[String], &Graph)> = opt
+            .groups
+            .iter()
+            .map(|g| (&g.params[..], &g.graph))
+            .collect();
+        let step = build_template_step_with(&module.graph, "loss", &opt.graph, &groups, &options)
+            .map_err(|e| format!("cannot build the training step: {e}"))?
+            .graph;
         let loss = step.outputs.iter().position(|o| o.name == "loss").unwrap();
         let t = opt.graph.scalars[0].name.clone();
         for s in &step.scalars {
@@ -508,11 +531,20 @@ impl Trainer {
             }
         }
         let (fwd, classes, kv) = forward_model(&module.graph, None)?;
-        let fwd = store_frozen(fwd, &options.frozen, weights);
+        // The models that evaluate and sample read the step's params, so
+        // every graph stores each frozen param in the same dtype.
+        let mut graphs = vec![&step, &fwd];
+        if let Ok(kv) = &kv {
+            graphs.extend([&kv.prefill, &kv.step]);
+            graphs.extend(&kv.greedy);
+        }
+        let dtypes = frozen_dtypes(&graphs, &options.frozen, weights);
+        let step = store_frozen(step, &dtypes);
+        let fwd = store_frozen(fwd, &dtypes);
         let kv = kv.map(|kv| Kv {
-            prefill: store_frozen(kv.prefill, &options.frozen, weights),
-            step: store_frozen(kv.step, &options.frozen, weights),
-            greedy: (kv.greedy).map(|g| store_frozen(g, &options.frozen, weights)),
+            prefill: store_frozen(kv.prefill, &dtypes),
+            step: store_frozen(kv.step, &dtypes),
+            greedy: (kv.greedy).map(|g| store_frozen(g, &dtypes)),
             chunk: kv.chunk,
         });
         let Some(Leaf::Input(i)) = fwd.lookup("idx") else {

@@ -4,11 +4,11 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_interp::to_bf16;
+use frugl_interp::{round_values, to_bf16};
 use frugl_ir::DType;
 use frugl_train::{COptions, Run, RunOptions, Saved, SavedData, Trainer, Weights};
 use std::path::Path;
-use tools::have_cc;
+use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
@@ -171,5 +171,90 @@ fn frozen_params_are_stored_in_bf16() {
     for t in [&t, &fitted] {
         let c = t.build_c(&opts).unwrap();
         same(&run, &t.run_c(&c, from(), |_| {}).unwrap());
+    }
+}
+
+/// Frozen params stored in q8 or q4, as QLoRA stores them: the weights of
+/// matmuls and the token embedding are quantized, the forward pass reads
+/// them as their codes give them and the backward pass computes the
+/// gradient of each matmul's input with the same values. So a run gives
+/// the bits of a run with the frozen params in f32 that start from those
+/// values, in the interpreter, in C and close to them on the GPU.
+#[test]
+fn quantized_frozen_params_train_as_their_values() {
+    let wide = lora_with(Weights::F32);
+    let start = wide.start_env::<f32>(RunOptions::new(0, 3)).unwrap();
+    let params = wide.checkpoint(start, 0).unwrap().params;
+    let from = |params: &[Saved]| RunOptions {
+        from: Some(params.to_vec()),
+        ..RunOptions::new(10, 3)
+    };
+    let want = wide.run::<f32>(from(&params), |_| {}).unwrap();
+    for weights in [Weights::Q8, Weights::Q4] {
+        let t = lora_with(weights);
+        let d = weights.dtype();
+        let dtype = |name: &str| {
+            t.step
+                .params
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap()
+                .ty
+                .dtype
+        };
+        for name in ["wte", "qkv_w", "attn_w", "fc_w", "proj_w"] {
+            assert_eq!(dtype(name), d, "{name}");
+        }
+        for name in ["wpe", "ln1_w", "qkv_b", "lnf_b"] {
+            assert_eq!(dtype(name), DType::BF16, "{name}");
+        }
+        for name in ["lora_down", "lora_up"] {
+            assert_eq!(dtype(name), DType::F32, "{name}");
+        }
+        // The frozen params as the step holds them.
+        let held: Vec<Saved> = (params.iter())
+            .map(|s| Saved {
+                data: SavedData::F32(round_values(dtype(&s.name), s.data.to_f32().into_owned())),
+                ..s.clone()
+            })
+            .collect();
+        let ref_run = wide.run::<f32>(from(&held), |_| {}).unwrap();
+        let run = t.run::<f32>(from(&params), |_| {}).unwrap();
+        assert_eq!(run.losses, ref_run.losses, "{d}");
+        assert_ne!(run.losses, want.losses, "{d}");
+        assert!(
+            run.losses.last() < run.losses.first(),
+            "{d} {:?}",
+            run.losses
+        );
+        let ck = t.checkpoint(run.env.clone(), 10).unwrap();
+        let ref_ck = wide.checkpoint(ref_run.env, 10).unwrap();
+        assert_eq!(ck.params, ref_ck.params, "{d}");
+        only_lora_moved(&held, &ck.params);
+
+        if !have_cc() {
+            eprintln!("C part skipped, no `cc` found");
+            continue;
+        }
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let c = t.build_c(&opts).unwrap();
+        let native = t.run_c(&c, from(&params), |_| {}).unwrap();
+        assert_eq!(native.losses, run.losses, "{d}");
+        assert_eq!(native.env.params, run.env.params, "{d}");
+        if !have_metal() {
+            eprintln!("Metal part skipped, no Metal device");
+            continue;
+        }
+        let gpu = t.build_metal(&COptions::default()).unwrap();
+        let gpu = t.run_c(&gpu, from(&params), |_| {}).unwrap();
+        for (a, b) in gpu.losses.iter().zip(&run.losses) {
+            assert!(
+                (a - b).abs() < 1e-4 * b.abs(),
+                "{d}: Metal {a}, interpreter {b}"
+            );
+        }
     }
 }

@@ -62,7 +62,7 @@
 use crate::safetensors::{self, Out, SafeTensors, Values, bf16_to_f32, is_index, is_safetensors};
 use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
-use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to, to_bf16};
+use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to, round_values, to_bf16};
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
@@ -429,9 +429,11 @@ impl Trainer {
                         },
                     });
                 }
-                // A param stored in bf16 is saved as the f32 values it
-                // widens to exactly.
-                None if ty.dtype != DType::F32 && !(param && ty.dtype == DType::BF16) => {
+                // A param stored in bf16, q8 or q4 is saved as the f32
+                // values it widens to exactly.
+                None if ty.dtype != DType::F32
+                    && !(param && (ty.dtype == DType::BF16 || ty.dtype.is_quantized())) =>
+                {
                     return Err(format!(
                         "`{name}` is {}, checkpoints hold only f32",
                         ty.dtype
@@ -583,10 +585,12 @@ impl Trainer {
                 codes.iter().map(|&c| F::from_f64(c as f64)).collect()
             }
             // A param stored in bf16 takes each value rounded to nearest
-            // even, as the compiled step stores it.
-            None => (values.into_iter())
-                .map(|x| round_to(ty.dtype, F::from_f64(x as f64)))
-                .collect(),
+            // even, and one stored in q8 or q4 the values its codes give,
+            // as the compiled step stores them.
+            None => round_values(
+                ty.dtype,
+                values.into_iter().map(|x| F::from_f64(x as f64)).collect(),
+            ),
         };
         Ok(Tensor::new(ty.shape.clone(), data))
     }

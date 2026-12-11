@@ -100,7 +100,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let what = format!("{path}: generating text with {t} tokens of context");
         return infer(&what, &budget, t, weights.unwrap_or_default(), plan);
     }
-    let weights = crate::training(weights.unwrap_or_default())?;
+    let weights = weights.unwrap_or_default();
     let b = batch.unwrap_or(1);
     let plan = |lora: bool| -> Result<Result<Fit, FitError>, String> {
         let lora = lora.then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
