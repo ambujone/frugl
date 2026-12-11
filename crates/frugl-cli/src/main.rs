@@ -1692,7 +1692,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
         );
     }
     let path = &hub::local(path, hub::Need::Model)?;
-    let m = ChatModel::find("chat", path, &o, context)?;
+    let m = ChatModel::find("chat", path, &o, context, true)?;
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
     o.pick_backend(false);
@@ -1770,9 +1770,17 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     }
     o.pick_backend(false);
     o.check_backend()?;
-    let path = &hub::local(path, hub::Need::Model)?;
-    // Before loading the weights, pick what fits or refuse the model.
-    let (m, chunk, notes) = fit_serving(path, &o, context, budget, weights)?;
+    // Before loading the weights, pick what fits or refuse the model. A
+    // model given by its id is refused before its weights download.
+    let mut fitted = None;
+    let path = &hub::local_checked(path, hub::Need::Model, |dir| {
+        fitted = Some(fit_serving(dir, &o, context, budget, weights, false)?);
+        Ok(())
+    })?;
+    let (m, chunk, notes) = match fitted {
+        Some(f) => f,
+        None => fit_serving(path, &o, context, budget, weights, true)?,
+    };
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
@@ -1840,13 +1848,15 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
 /// The model that `frugl serve` runs, the tokens its prefill reads at once
 /// and what to say about them. A model directory without `--context` gets
 /// the longest context of [`fit::contexts`] that fits in `budget`, or in
-/// [`serve_budget`] without one. Fails if the model does not fit.
+/// [`serve_budget`] without one. Fails if the model does not fit. A model
+/// directory needs its weights only if `need_weights`.
 fn fit_serving(
     path: &str,
     o: &Common,
     context: Option<usize>,
     budget: Option<Option<u64>>,
     weights: frugl_train::Weights,
+    need_weights: bool,
 ) -> Result<(ChatModel, usize, String), String> {
     let device = o.device();
     let (limit, whence) = match budget {
@@ -1857,7 +1867,7 @@ fn fit_serving(
     // A program has its own context and takes none.
     let find = |t: usize| {
         let context = if dir { Some(t) } else { context };
-        ChatModel::find("serve", path, o, context)
+        ChatModel::find("serve", path, o, context, need_weights)
     };
     let plan = |m: &ChatModel, chunk: usize| {
         frugl_train::plan_sampling_by(&m.module, device.target(), weights, chunk)
@@ -2024,12 +2034,14 @@ struct ChatModel {
 
 impl ChatModel {
     /// The model at `path` for command `cmd`, which sees `context` tokens
-    /// if it is a model directory.
+    /// if it is a model directory. The directory must have the weights if
+    /// `need_weights`.
     fn find(
         cmd: &str,
         path: &str,
         o: &Common,
         context: Option<usize>,
+        need_weights: bool,
     ) -> Result<ChatModel, String> {
         let dir = Path::new(path);
         // A model directory gives the program, the params and the tokenizer.
@@ -2062,7 +2074,10 @@ impl ChatModel {
                 .iter()
                 .any(|f| tokenizer.with_file_name(f).exists());
             let missing: Vec<&str> = [
-                (o.load.is_some() || load.exists(), "model.safetensors"),
+                (
+                    !need_weights || o.load.is_some() || load.exists(),
+                    "model.safetensors",
+                ),
                 (
                     o.tokenizer.is_some() || tokenizer.exists(),
                     "tokenizer.json",

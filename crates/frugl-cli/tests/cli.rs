@@ -2220,7 +2220,8 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
 /// `frugl chat` given a Hugging Face id downloads the model to the cache
 /// and uses it from there. A download that stops resumes where it
 /// stopped, a directory named like the id comes first, and a gated or
-/// unknown model is an error that says what to do.
+/// unknown model is an error that says what to do. `frugl serve` refuses
+/// a model that does not fit before its weights download.
 #[test]
 fn a_hugging_face_id_downloads_the_model() {
     if !have_curl() {
@@ -2262,6 +2263,24 @@ fn a_hugging_face_id_downloads_the_model() {
         "--temperature",
         "0",
     ];
+    // serve refuses a model that does not fit before its weights download.
+    let small = [
+        "serve",
+        "owner/tiny",
+        "--backend",
+        "interp",
+        "--budget",
+        "1KiB",
+    ];
+    let (ok, _, err) = run(&small, &url, None);
+    assert!(!ok);
+    assert!(err.contains("error: the model does not fit in 1"), "{err}");
+    let asked = log.lock().unwrap().clone();
+    assert!(
+        asked.iter().all(|r| !r.contains("model.safetensors")),
+        "{asked:?}"
+    );
+
     let (ok, _, err) = run(&chat, &url, None);
     assert!(!ok);
     let kept = cache.join("frugl/hf/owner/tiny");
