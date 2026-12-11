@@ -932,10 +932,9 @@ but not the results of the tools. Only Qwen3's template writes tools. As
 in transformers, a reply that calls tools and is not the last message is
 written without the empty think block that the model read before it.
 
-The program is the one
-`frugl new` writes for the model, with the LoRA lines of
-[examples/lora](#lora), conversations as data and a loss that counts only
-the replies:
+The program is the one `frugl new --chat` writes for the model, with the
+LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
+and writes a loss that counts only the replies:
 
 ```
   data      train = tokens("train.jsonl", B, T),
@@ -1129,9 +1128,11 @@ It also takes the path of a `config.json`.
 
 The program trains at batch 4x128 with AdamW. `--batch` and `--context`
 set other sizes, and `--lora 16` writes a program that trains
-[LoRA](#lora) instead, which plans 6.77 GiB for the 1.7B model. Without a
-budget, the full fine-tune of the 1.7B model plans 22.99 GiB. The
-params and AdamW state alone take 19.13 GiB, so nothing fits in 12 GiB.
+[LoRA](#lora) instead, which plans 6.77 GiB for the 1.7B model. `--chat`
+writes one that learns from
+[conversations](#fine-tuning-on-conversations). Without a budget, the
+full fine-tune of the 1.7B model plans 22.99 GiB. The params and AdamW
+state alone take 19.13 GiB, so nothing fits in 12 GiB.
 The program has an `allow` line, commented out, that lets the planner
 store activations in bf16 and the optimizer state in int8. Remove the `//`
 in front of it and the same command fits:
