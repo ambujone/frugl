@@ -2315,12 +2315,12 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         return Err("--lora-targets and --lora-alpha need --lora RANK".into());
     }
     // LoRA on every linear layer, the MLP's too, comes closest to a full
-    // fine-tune ("LoRA Without Regret", Thinking Machines, 2025). Alpha
-    // twice the rank is that of examples/lora.
-    o.lora = lora.map(|rank| frugl_train::Lora {
-        rank,
-        alpha: alpha.unwrap_or(2.0 * rank as f64),
-        targets: targets.unwrap_or_else(|| frugl_train::Lora::targets("all").unwrap()),
+    // fine-tune ("LoRA Without Regret", Thinking Machines, 2025).
+    o.lora = lora.map(|rank| {
+        let targets = targets.unwrap_or_else(|| frugl_train::Lora::targets("all").unwrap());
+        let mut l = frugl_train::Lora::new(rank, targets);
+        l.alpha = alpha.unwrap_or(l.alpha);
+        l
     });
     let out = out.ok_or("new needs -o FILE.frugl")?;
     if out.extension().is_none_or(|e| e != "frugl") {
