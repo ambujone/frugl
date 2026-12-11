@@ -154,7 +154,9 @@ f32. Every op still computes in f32. The weights of every matmul are
 quantized, and so is the token embedding, which is also the output head
 in these models. Norm weights are small and stay bf16. With a context of
 2048 the plan above is 2.38 GiB with q8 and 1.80 GiB with q4. The CUDA
-backend does not run q8 or q4 yet and says so.
+backend has no kernel of its own for them yet: it widens q8 and q4
+weights to f32 a slice at a time for cuBLAS, as it does bf16 weights in
+a matmul of many rows.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -795,6 +797,87 @@ tests check the same for small Llama, Qwen2, Qwen3 and Gemma 3 models.
 Not checked yet: LoRA on other models with their weights, a run longer
 than 20 steps, the merged file of the seven-layer LoRA in transformers,
 and loading a merged file in llama.cpp or Ollama.
+
+### QLoRA
+
+QLoRA trains LoRA on a model whose frozen weights are stored in q8 or q4,
+the formats that [`--weights`](#commands) gives sampling. With
+`--weights q4`, `frugl new --lora` writes this line under `freeze`:
+
+```
+  store     q4 for frozen;              // keep the frozen params in 4 bits (QLoRA)
+```
+
+`--weights` on `frugl train`, `frugl plan` and `frugl fit` overrides the
+line for one run. As for sampling, the weights of matmuls and the token
+embedding are quantized in blocks of 32 values with a bf16 scale each,
+and the norm weights stay bf16. The backward pass reads each weight
+again, with its rows and columns swapped, to compute the gradient of the
+matmul's input. It reads the same codes as the forward pass, and the
+frozen weights get no gradient of their own. The LoRA params, their
+gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
+as they are stored. CUDA widens them to f32 16 MiB at a time for cuBLAS.
+
+The tests train LoRA on the tiny model with q8 and q4 weights. The
+interpreter and the C step give the same losses and params, bit for bit,
+as a run with f32 weights that starts from the quantized values. Metal
+and the CUDA step compiled as C stay within 1e-4 of them. CUDA has not
+run QLoRA on a GPU yet.
+
+`frugl fit` plans rank-16 LoRA on all seven linear layers at batch
+1x1024 from a model's config.json. These are the smallest plans it finds,
+with `--budget 1GiB`:
+
+| rank-16 LoRA, batch 1x1024 | bf16 | q8 | q4 |
+|---|---|---|---|
+| Llama 3.2 1B | 3.54 GiB | 2.46 GiB | 1.89 GiB |
+| Llama 3.2 3B | 7.57 GiB | 4.77 GiB | 3.27 GiB |
+| Qwen3 4B | 9.38 GiB | 5.87 GiB | 4.00 GiB |
+| Llama 3.1 8B | 16.94 GiB | 9.93 GiB | 6.19 GiB |
+
+On a 16 GB Mac, `frugl fit` fits in 12 GiB. Llama 3.1 8B does not fit
+there with bf16 weights, and `frugl fit` says what q8 and q4 give:
+
+```
+frugl fit unsloth/Meta-Llama-3.1-8B --task lora
+error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.94 GiB, over by 4.94 GiB
+...
+  with --weights q8 it fits: 11.99 GiB
+frugl fit unsloth/Meta-Llama-3.1-8B --task lora --weights q4
+unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.69 GiB, 314.37 MiB to spare
+  recomputed in the backward pass: cheap ops in layers 16-31 and outside the layers, every op in layers 0-15
+...
+```
+
+These are plans. Training Llama 3.1 8B with q4 weights has not been
+run yet.
+
+The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each
+format: `frugl new` with `--lora 16 --chat`, then 100 steps with the C
+backend on a fanless MacBook Air (M4, 16 GB). The peak is the peak memory
+footprint that `/usr/bin/time -l` reports, and the losses are on
+`val.jsonl`:
+
+| pirate fine-tune, 100 steps | bf16 | q8 | q4 |
+|---|---|---|---|
+| step planned | 1.31 GiB | 1.19 GiB | 1.13 GiB |
+| process peak | 1.63 GB | 1.50 GB | 1.43 GB |
+| held-out loss before training | 3.7370 | 3.7510 | 3.6428 |
+| after 50 steps | 1.6432 | 1.6497 | 1.7986 |
+| after 100 steps | 1.6456 | 1.6429 | 1.7165 |
+
+Asked "Where should I go on holiday?" at temperature 0, the bf16 run
+answered "Arr, choose a port on the open sea, or a small island on the
+mainland.", the q8 run "Arr, choose a port on the sea, or a small island
+on the mainland." and the q4 run "Arr, choose a port or resort that suits
+yer needs, matey." q8 trains like bf16 and q4 costs some, as it does
+when sampling, where a small model loses more to q4. The weights are a
+small part of this step, so q4 saves only 0.18 GiB of its plan. They are
+most of the plan of a large model.
+
+Checkpoints hold the frozen weights as the f32 values that their codes
+give. So `frugl chat --load` and `frugl export --merge-lora` use the
+quantized model, which is the one the LoRA params learned on.
 
 ## Chat
 
@@ -1874,9 +1957,9 @@ of 4096. They took turns for 3 rounds in one run, and these are medians:
 
 frugl decodes about 7% faster at 16-bit: 123.2 to 133.6 tokens per second
 over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows,
-and the CUDA backend does not run q8 or q4 weights yet. Qwen3-1.7B was only
-timed in earlier, separate runs: frugl generated 52 to 59 tokens per second
-in two, and Ollama with fp16 weights 66 in another.
+and the CUDA backend has no fast kernel for q8 or q4 weights yet.
+Qwen3-1.7B was only timed in earlier, separate runs: frugl generated 52 to
+59 tokens per second in two, and Ollama with fp16 weights 66 in another.
 
 How soon frugl's reply starts depends on how many new tokens it reads. In
 the same run, at the default context of 1024, `frugl serve` gave its first
