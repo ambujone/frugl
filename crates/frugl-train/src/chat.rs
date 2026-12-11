@@ -81,13 +81,17 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
-                     Qwen3's ChatML with thinking off, the headers of Llama 3 Instruct \
-                     and the turns of Gemma 3";
+                     Qwen3's ChatML with thinking off, the headers of Llama 3 Instruct, \
+                     the turns of Gemma 3 and the [INST] tokens of Mistral 7B Instruct v0.3";
 
-/// Why a conversation is refused with Gemma 3's template, which raises an
-/// exception for it in transformers.
-const ALTERNATE: &str = "Gemma 3's chat template needs the roles after the system message to \
+/// Why a conversation is refused with Gemma 3's or Mistral's template,
+/// which raises an exception for it in transformers.
+const ALTERNATE: &str = "the chat template needs the roles after the system message to \
                          alternate user/assistant/user/assistant/...";
+
+/// Why Mistral's template refuses a system message after the first
+/// message.
+const FIRST_SYSTEM: &str = "the chat template takes a system message only as the first message";
 
 /// The chat format of an instruct model, read from its chat template.
 /// The template is a Jinja program. frugl does not run it: it finds which
@@ -122,6 +126,14 @@ pub enum Template {
     /// its content and two newlines start the first user message. The
     /// messages after it must alternate user, assistant, user and so on.
     Gemma3,
+    /// The `[INST]` tokens of Mistral 7B Instruct v0.3. The text starts
+    /// with `<s>`, a user message is `[INST] CONTENT[/INST]` and a reply is
+    /// a space, its content trimmed and `</s>`. Nothing starts a reply.
+    /// The system message is no message of its own: its content and two
+    /// newlines start the last message if that is a user message, and it
+    /// is left out otherwise. The messages after it must alternate user,
+    /// assistant, user and so on.
+    Mistral,
 }
 
 impl Template {
@@ -190,6 +202,26 @@ impl Template {
             return Err(format!(
                 "the chat template writes Gemma's turns in a way that frugl cannot write, \
                  such as one that refuses a system message. {KNOWN}"
+            ));
+        }
+        if has("[INST]") {
+            // Mistral 7B Instruct v0.3 writes `[INST]` and `[/INST]` as
+            // tokens of their own and the system message in the last user
+            // message. Those of v0.1 and v0.2 write them as text, and
+            // later models write no space after `[INST]`.
+            let mistral = ["[INST] ", "[/INST]", " ", "\n\n"];
+            if has("bos_token")
+                && has("eos_token")
+                && has("loop.last and system_message is defined")
+                && has("trim")
+                && mistral.iter().all(|s| lit(s))
+            {
+                need(&["<s>", "</s>", "[INST]", "[/INST]"])?;
+                return Ok(Template::Mistral);
+            }
+            return Err(format!(
+                "the chat template writes Mistral's [INST] in a way that frugl cannot write, \
+                 such as that of Mistral 7B Instruct v0.1 or v0.2. {KNOWN}"
             ));
         }
         if has("<think>") {
@@ -277,6 +309,7 @@ impl Template {
             Template::ChatMl { .. } | Template::Qwen3 => "<|im_end|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
+            Template::Mistral => "</s>",
         }
     }
 
@@ -288,6 +321,7 @@ impl Template {
             Template::Qwen3 => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
+            Template::Mistral => "",
         }
     }
 
@@ -301,12 +335,30 @@ impl Template {
         }
     }
 
+    /// The text at the start of a reply that the model writes but that is
+    /// not its content: the space before the content of Mistral's replies,
+    /// which the template writes itself. Other templates have none.
+    pub fn lead(&self) -> &'static str {
+        match self {
+            Template::Mistral => " ",
+            _ => "",
+        }
+    }
+
+    /// Whether a system message moves to the last user message, so that
+    /// the turn before is written again without it. Only Mistral's
+    /// template moves it.
+    pub fn moves_system(&self) -> bool {
+        *self == Template::Mistral
+    }
+
     /// The text that follows the content of a reply.
     pub fn close(&self) -> &'static str {
         match self {
             Template::ChatMl { .. } | Template::Qwen3 => "<|im_end|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
+            Template::Mistral => "</s>",
         }
     }
 
@@ -314,7 +366,7 @@ impl Template {
     /// `system` the content of that message if there is one. Qwen3 lists
     /// `tools` in the system message, each as [`Template::render`] takes
     /// them. Gemma 3 writes the system message in the first user message
-    /// instead, as [`Template::render`] does.
+    /// and Mistral in the last one instead, as [`Template::render`] does.
     pub fn start(&self, system: Option<&str>, tools: &[String]) -> String {
         let chatml = |s: Option<&str>| match s {
             Some(s) => format!("<|im_start|>system\n{s}<|im_end|>\n"),
@@ -345,6 +397,7 @@ impl Template {
                 format!("<|begin_of_text|>{}", first.unwrap_or_default())
             }
             Template::Gemma3 => "<bos>".into(),
+            Template::Mistral => "<s>".into(),
         }
     }
 
@@ -358,7 +411,8 @@ impl Template {
     }
 
     /// The pieces of [`Template::message`] with `prefix` after the role,
-    /// where Gemma 3 writes the system message in the first user message.
+    /// where Gemma 3 and Mistral write the system message in a user
+    /// message.
     fn turn(&self, m: &Message, prefix: &str) -> Vec<(String, bool)> {
         let role = m.role;
         if let (Template::Qwen3, Role::Tool) = (self, role) {
@@ -387,12 +441,19 @@ impl Template {
                 ),
                 strip(&m.content),
             ),
+            // The model writes the space before the content of a reply.
+            Template::Mistral => {
+                return match role {
+                    Role::Assistant => vec![(format!(" {}</s>", strip(&m.content)), true)],
+                    _ => vec![(format!("[INST] {prefix}{}[/INST]", m.content), false)],
+                };
+            }
         };
         let head = head + prefix;
         let end = self.end();
         let tail = match self {
             Template::ChatMl { .. } | Template::Qwen3 | Template::Gemma3 => "\n",
-            Template::Llama3 { .. } => "",
+            Template::Llama3 { .. } | Template::Mistral => "",
         };
         let mut pieces = match role {
             Role::Assistant => vec![
@@ -417,8 +478,8 @@ impl Template {
     /// the template's own date and Qwen3's `enable_thinking` set to false.
     /// Each tool is the JSON text that transformers' `tojson` writes for
     /// it. Only Qwen3's template writes tools, tool calls and the results
-    /// of tools. Gemma 3's refuses messages whose roles do not alternate,
-    /// as its template does.
+    /// of tools. Gemma 3's and Mistral's refuse messages whose roles do
+    /// not alternate, as their templates do.
     pub fn render(
         &self,
         messages: &[Message],
@@ -434,11 +495,22 @@ impl Template {
             [m, rest @ ..] if m.role == Role::System => (Some(m.content.as_str()), rest),
             _ => (None, messages),
         };
-        if *self == Template::Gemma3
-            && (rest.iter().enumerate()).any(|(k, m)| (m.role == Role::User) != (k % 2 == 0))
-        {
-            return Err(ALTERNATE.into());
+        if matches!(self, Template::Gemma3 | Template::Mistral) {
+            if (rest.iter().enumerate()).any(|(k, m)| (m.role == Role::User) != (k % 2 == 0)) {
+                return Err(ALTERNATE.into());
+            }
+            // Gemma 3 writes a later system message as a turn of its own.
+            if *self == Template::Mistral && rest.iter().any(|m| m.role == Role::System) {
+                return Err(FIRST_SYSTEM.into());
+            }
         }
+        // Gemma 3 writes the system message in the first user message and
+        // Mistral in the last message, if that is a user message.
+        let with_system = match self {
+            Template::Gemma3 => Some(messages.len() - rest.len()),
+            Template::Mistral => messages.len().checked_sub(1),
+            _ => None,
+        };
         // Qwen3 writes the replies after the last user message with their
         // think block. A user message that is only a tool's response does
         // not count.
@@ -464,8 +536,9 @@ impl Template {
                 pieces.push((tool_response(&m.content, open, close), false));
                 continue;
             }
-            if let (Template::Gemma3, Some(s)) = (self, system)
-                && i == first
+            if let Some(s) = system
+                && with_system == Some(i)
+                && m.role == Role::User
             {
                 pieces.extend(self.turn(m, &format!("{s}\n\n")));
                 continue;
@@ -1064,10 +1137,13 @@ impl<'t> Dialog<'t> {
         };
         // The end of the reply before, this message and the start of the
         // reply, which transformers writes the same way. The first turn
-        // starts the conversation, with the system message.
+        // starts the conversation, with the system message. When the
+        // system message moves to this message, the turn is the whole
+        // conversation, which the model reads from where it differs.
         let message = Message::new(Role::User, text);
-        let turn = match self.messages.is_empty() {
-            true => self.text(std::slice::from_ref(&message))?,
+        let moved = self.system.is_some() && self.template.moves_system();
+        let turn = match self.messages.is_empty() || moved {
+            true => self.text(&[&self.messages[..], std::slice::from_ref(&message)].concat())?,
             false => {
                 let mut turn = self.template.close().to_string();
                 turn.extend(self.template.message(&message).into_iter().map(|p| p.0));
@@ -1078,7 +1154,9 @@ impl<'t> Dialog<'t> {
         self.messages.push(message);
         let mut dropped = 0;
         let size = self.context.size();
-        if self.context.tokens().len() + turn.len() < size {
+        if moved && turn.len() < size {
+            self.context.reuse(&turn);
+        } else if !moved && self.context.tokens().len() + turn.len() < size {
             self.context.append(&turn);
         } else {
             // Leave out the oldest exchanges until the rest fits with room
@@ -1104,6 +1182,7 @@ impl<'t> Dialog<'t> {
         }
         let start = self.context.tokens().len();
         let mut text = Utf8::default();
+        let mut lead = Lead::new(self.template.lead());
         let (end, _) = self.context.generate(
             logits,
             cache,
@@ -1111,13 +1190,16 @@ impl<'t> Dialog<'t> {
             &self.stops,
             &mut self.rng,
             &mut |k| {
-                out(&text.push(&self.tk.tokens[k as usize]));
+                out(&lead.push(&text.push(&self.tk.tokens[k as usize])));
                 true
             },
         )?;
-        out(&text.finish());
+        out(&lead.push(&text.finish()));
+        out(&lead.finish());
         let tokens = self.context.tokens()[start..].to_vec();
         let reply = self.tk.decode(&tokens);
+        let lead = self.template.lead();
+        let reply = reply.strip_prefix(lead).unwrap_or(&reply).to_string();
         // Qwen3's template writes this reply without its think block once
         // the user answers, so the next turn reads the reply again from
         // where the block started.
@@ -1134,6 +1216,48 @@ impl<'t> Dialog<'t> {
             end,
             dropped,
         })
+    }
+}
+
+/// Text that arrives a part at a time, given back without `lead` at its
+/// start.
+pub struct Lead {
+    lead: &'static str,
+    /// The text so far while it may still be the start of `lead`.
+    held: String,
+    done: bool,
+}
+
+impl Lead {
+    pub fn new(lead: &'static str) -> Lead {
+        Lead {
+            lead,
+            held: String::new(),
+            done: false,
+        }
+    }
+
+    /// Adds `text` and takes what follows the lead so far.
+    pub fn push(&mut self, text: &str) -> String {
+        if self.done {
+            return text.to_string();
+        }
+        self.held += text;
+        if self.held.len() < self.lead.len() && self.lead.starts_with(&self.held) {
+            return String::new();
+        }
+        self.done = true;
+        let held = std::mem::take(&mut self.held);
+        match held.strip_prefix(self.lead) {
+            Some(rest) => rest.to_string(),
+            None => held,
+        }
+    }
+
+    /// The text held back, which ended before the lead did.
+    pub fn finish(&mut self) -> String {
+        self.done = true;
+        std::mem::take(&mut self.held)
     }
 }
 
@@ -1198,18 +1322,19 @@ mod tests {
             "Meta-Llama-3-8B-Instruct" => Template::Llama3 { date: None },
             "Qwen3-0.6B" => Template::Qwen3,
             "gemma-3-270m-it" => Template::Gemma3,
+            "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             m => panic!("no template for {m}"),
         }
     }
 
     /// A case of the golden file: the messages, the tools, whether a reply
-    /// starts after them, and transformers' text, tokens and mask, or
-    /// `None` if the template refused the messages.
+    /// starts after them, and transformers' text, tokens and mask, or the
+    /// error that frugl gives for the exception the template raised.
     type Case = (
         Vec<Message>,
         Vec<String>,
         bool,
-        Option<(String, Vec<u32>, Vec<bool>)>,
+        Result<(String, Vec<u32>, Vec<bool>), String>,
     );
 
     /// Each model's name and cases.
@@ -1231,13 +1356,18 @@ mod tests {
                     let messages = list(c.get("messages").unwrap()).iter();
                     let nums =
                         |k: &str| list(c.get(k).unwrap()).iter().map(|n| n.as_u64().unwrap());
-                    let written = c.get("text").map(|text| {
-                        (
-                            text.as_str().unwrap().to_string(),
+                    let written = match c.get("error").and_then(Json::as_str) {
+                        Some(e) if e.contains("must alternate") => Err(ALTERNATE.to_string()),
+                        Some(e) if e.contains("initial optional system message") => {
+                            Err(FIRST_SYSTEM.to_string())
+                        }
+                        Some(e) => panic!("no error of frugl for {e:?}"),
+                        None => Ok((
+                            c.get("text").unwrap().as_str().unwrap().to_string(),
                             nums("tokens").map(|n| n as u32).collect(),
                             nums("mask").map(|n| n == 1).collect(),
-                        )
-                    });
+                        )),
+                    };
                     (
                         messages.map(|m| message_of(m).unwrap()).collect(),
                         c.get("tools").map_or(Vec::new(), |t| tools_of(t).unwrap()),
@@ -1256,16 +1386,13 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 6);
+        assert_eq!(models.len(), 7);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
-                let pieces = t.render(&messages, &tools, reply);
-                let Some((text, ..)) = written else {
-                    assert_eq!(pieces, Err(ALTERNATE.into()), "{model}: {messages:?}");
-                    continue;
-                };
-                let ours: String = pieces.unwrap().iter().map(|p| p.0.as_str()).collect();
+                let ours = t.render(&messages, &tools, reply);
+                let ours = ours.map(|p| p.into_iter().map(|p| p.0).collect::<String>());
+                let text = written.map(|w| w.0);
                 assert_eq!(ours, text, "{model}: {messages:?}");
             }
         }
@@ -1288,20 +1415,16 @@ mod tests {
             let t = Template::find(&path, &tk).unwrap();
             assert_eq!(t, template_of(&model));
             for (messages, tools, reply, written) in cases {
-                let Some((_, tokens, mask)) = written else {
-                    assert!(t.tokens(&tk, &messages, &tools, reply).is_err());
-                    continue;
-                };
-                let (ours, marks) = t.tokens(&tk, &messages, &tools, reply).unwrap();
-                assert_eq!(ours, tokens, "{model}: {messages:?}");
-                assert_eq!(marks, mask, "{model}: {messages:?}");
+                let ours = t.tokens(&tk, &messages, &tools, reply);
+                let want = written.map(|w| (w.1, w.2));
+                assert_eq!(ours, want, "{model}: {messages:?}");
             }
         }
     }
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
-    /// merges `merges` and the added tokens of ChatML, Qwen3, Llama 3 and
-    /// Gemma 3.
+    /// merges `merges` and the added tokens of ChatML, Qwen3, Llama 3,
+    /// Gemma 3 and Mistral.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
@@ -1322,6 +1445,10 @@ mod tests {
             "<bos>",
             "<start_of_turn>",
             "<end_of_turn>",
+            "<s>",
+            "</s>",
+            "[INST]",
+            "[/INST]",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
@@ -1409,10 +1536,16 @@ mod tests {
         // Gemma 2's template refuses a system message.
         let gemma2 = gemma3.replace("first_user_prefix", "prefix");
         assert!(parse(&gemma2).unwrap_err().contains("Gemma's turns"));
-        let mistral =
-            "{{ bos_token }}{% for m in messages %}[INST] {{ m['content'] }} [/INST]{% endfor %}";
+        let mistral = "{%- if loop.last and system_message is defined %}\
+            {{- \"[INST] \" + system_message + \"\\n\\n\" + message[\"content\"] + \"[/INST]\" }}{%- endif %}\
+            {{- bos_token }}{{- \" \" + message[\"content\"]|trim + eos_token}}";
+        assert_eq!(parse(mistral), Ok(Template::Mistral));
+        // Mistral 7B Instruct v0.2 writes [INST] as text.
+        let v2 = "{{ bos_token }}{% for m in messages %}{{ ' [INST] ' + m['content'] + ' [/INST]' }}{% endfor %}";
+        assert!(parse(v2).unwrap_err().contains("Mistral's [INST]"));
+        let other = "{{ bos_token }}{% for m in messages %}{{ '### ' + m['content'] }}{% endfor %}";
         assert_eq!(
-            parse(mistral),
+            parse(other),
             Err(format!(
                 "the chat template is not one that frugl knows: {KNOWN}"
             ))
@@ -1746,6 +1879,83 @@ mod tests {
              <start_of_turn>user\nb<end_of_turn>\n<start_of_turn>model\nok<end_of_turn>\n\
              <start_of_turn>user\nc<end_of_turn>\n<start_of_turn>model\n"
         );
+    }
+
+    /// Mistral writes the system message in the last user message, so a
+    /// dialog with one reads the conversation again from the turn before,
+    /// which loses it. The space that starts a reply is not part of its
+    /// text.
+    #[test]
+    fn mistral_moves_the_system_message_to_the_last_turn() {
+        let tk = tokenizer(false, &[]);
+        let template = Template::Mistral;
+        let end = tk.added("</s>").unwrap();
+        assert!(template.stops(&tk).unwrap().contains(&end));
+        let prompt = tk.encoder().encode("[/INST]").unwrap();
+        for system in [None, Some("S")] {
+            let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
+            let system_text = system.map(String::from);
+            let mut d = Dialog::new(&tk, &template, system_text, context, 0.0, 0, 16).unwrap();
+            let mut messages: Vec<Message> = (system.iter())
+                .map(|s| Message::new(Role::System, s))
+                .collect();
+            // The tokens the model has read, by position.
+            let mut read: Vec<u32> = Vec::new();
+            for (say, reply) in [("a", "hi"), (" b ", "ok"), ("c", "")] {
+                let script = tk.encoder().encode(&format!(" {reply}")).unwrap();
+                let mut logits = |f: crate::Feed| {
+                    let crate::Feed::Next(k, pos) = f else {
+                        panic!("a prefill of the whole conversation")
+                    };
+                    assert!(pos <= read.len());
+                    read.truncate(pos);
+                    read.push(k);
+                    // The reply so far follows the last [/INST].
+                    let next = (prompt.len()..=read.len())
+                        .rfind(|&i| read[i - prompt.len()..i] == prompt[..])
+                        .and_then(|at| script.get(read.len() - at).copied());
+                    let mut row = vec![0.0; tk.len()];
+                    row[next.unwrap_or(end) as usize] = 1.0;
+                    Ok(row)
+                };
+                let mut streamed = String::new();
+                let r = d.say(say, &mut logits, true, &mut |x| streamed += x);
+                let r = r.unwrap();
+                assert_eq!(
+                    (&r.text[..], &streamed[..], r.end),
+                    (reply, reply, End::Stop)
+                );
+                messages.push(Message::new(Role::User, say));
+                let want = template.tokens(&tk, &messages, &[], true).unwrap().0;
+                assert_eq!(read, [want, script].concat(), "{system:?} {say}");
+                messages.push(Message::new(Role::Assistant, reply));
+            }
+            let last = system.map_or("c".to_string(), |s| format!("{s}\n\nc"));
+            assert_eq!(
+                tk.decode(&read),
+                format!("<s>[INST] a[/INST] hi</s>[INST]  b [/INST] ok</s>[INST] {last}[/INST] ")
+            );
+        }
+    }
+
+    /// The lead is left out of the start of the text, also when it comes
+    /// in parts, and the text is kept as it is when it starts otherwise.
+    #[test]
+    fn leaves_the_lead_out() {
+        let take = |lead: &'static str, parts: &[&str]| {
+            let mut l = Lead::new(lead);
+            let mut text: String = parts.iter().map(|p| l.push(p)).collect();
+            text += &l.finish();
+            text
+        };
+        assert_eq!(take(" ", &[" Hi", " there"]), "Hi there");
+        assert_eq!(take(" ", &["", "Hi", " there"]), "Hi there");
+        assert_eq!(take(" ", &["\n", " Hi"]), "\n Hi");
+        assert_eq!(take(" ", &[" "]), "");
+        assert_eq!(take("ab", &["a", "bc"]), "c");
+        assert_eq!(take("ab", &["a", "c"]), "ac");
+        assert_eq!(take("ab", &["a"]), "a");
+        assert_eq!(take("", &[" Hi"]), " Hi");
     }
 
     /// A fine-tune learns the tool calls of a reply, but not the results

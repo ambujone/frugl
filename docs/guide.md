@@ -821,13 +821,15 @@ The capital of Italy is Rome.
 ```
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows four kinds of templates: ChatML, which
+`tokenizer_config.json`. frugl knows five kinds of templates: ChatML, which
 SmolLM2 and Qwen2.5 Instruct use, Qwen3's, that of Llama 3 and 3.2
-Instruct, and Gemma 3's. Another template is an error. frugl writes the
-template in Rust instead of running its Jinja code, and its tokens are
-those of transformers' `apply_chat_template` on 10 conversations for each
-of SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27
-for Qwen3-0.6B and on 13 for gemma-3-270m-it. With a SentencePiece
+Instruct, Gemma 3's and that of Mistral 7B Instruct v0.3. Another template
+is an error. frugl writes the template in Rust instead of running its
+Jinja code, and its tokens are those of transformers'
+`apply_chat_template` on 10 conversations for each of SmolLM2-135M,
+Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B,
+on 13 for gemma-3-270m-it and on 15 for Mistral-7B-Instruct-v0.3. With a
+SentencePiece
 tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
 fine-tune of Mistral: the tokens and masks are those that transformers'
 `PreTrainedTokenizerFast` gives. Llama 3.2's template
@@ -865,6 +867,19 @@ window, 512 tokens for the 270M and 1B models, so give `frugl chat` and
 ```
 ./target/release/frugl chat gemma-3-270m-it --context 512
 ```
+
+Mistral 7B Instruct v0.3's template writes each user message between
+`[INST]` and `[/INST]`, and nothing starts a reply, so the model writes
+a space before the content of its reply. frugl leaves that space out of
+the replies it shows and sends. The template puts the system message at
+the start of the last user message, followed by a blank line. So in a
+chat each turn moves it, and the model reads the conversation again from
+the turn before. A conversation that ends with a reply, as those to
+fine-tune on do, has no system message in the template's text. The roles
+must alternate as with Gemma 3, and only the first message may be a
+system message. The templates of Mistral 7B Instruct v0.1 and v0.2,
+which write `[INST]` as text, and those of later Mistral models are an
+error.
 
 The model keeps a KV cache of the conversation, so each turn reads only
 the new message. With a model directory the model reads at most 1024

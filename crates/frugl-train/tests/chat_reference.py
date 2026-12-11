@@ -9,9 +9,9 @@ date_string is set to the template's own date, 26 Jul 2024, as frugl sets
 it, and Qwen3's thinking is turned off with enable_thinking=False. Qwen3
 also gets the conversations of QWEN3_CASES, about its think blocks, and
 those of TOOL_CASES, with tools, tool calls and their results. Gemma 3
-gets those of GEMMA3_CASES, about its system message and the order of
-roles. A conversation that the template refuses gets the error instead of
-the text.
+gets those of GEMMA3_CASES and Mistral those of MISTRAL_CASES, about their
+system messages and the order of roles. A conversation that the template
+refuses gets the error instead of the text.
 
     python chat_reference.py OUT.json DIR...
 
@@ -19,8 +19,8 @@ The directory's name names the model in OUT.json. The models checked are
 HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
-meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B and
-google/gemma-3-270m-it.
+meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B,
+google/gemma-3-270m-it and mistralai/Mistral-7B-Instruct-v0.3.
 """
 
 import json
@@ -127,6 +127,25 @@ GEMMA3_CASES = [
     ([("system", "S"), ("assistant", "A reply after the system message.")], False),
     ([("user", "hi"), ("assistant", "One."), ("assistant", "Two.")], False),
     ([("user", "hi"), ("user", "again")], True),
+]
+
+# Mistral 7B Instruct v0.3 writes the system message in the last message
+# if that is a user message, and leaves it out otherwise. It trims the
+# replies but not the user messages, and refuses roles that do not
+# alternate after the system message and a system message after the first.
+MISTRAL_CASES = GEMMA3_CASES + [
+    (
+        [
+            ("system", "S"),
+            ("user", "  First  "),
+            ("assistant", "  One.  "),
+            ("user", " Second "),
+            ("assistant", "Two."),
+            ("user", "Third\n"),
+        ],
+        True,
+    ),
+    ([("system", "S"), ("user", "Q"), ("assistant", "")], False),
 ]
 
 
@@ -290,6 +309,21 @@ def qwen3_spans(text, messages):
     return spans
 
 
+def mistral_spans(text, messages):
+    """The text of each reply that a fine-tune trains on, in Mistral's text:
+    from the end of the `[/INST]` before it to its end token. The system
+    message moves to the last user message, so the text up to a reply is
+    not always the start of the whole text."""
+    spans, at = [], 0
+    for m in messages:
+        if m["role"] != "assistant":
+            continue
+        start = text.index("[/INST]", at) + len("[/INST]")
+        at = text.index("</s>", start) + len("</s>")
+        spans.append((start, at))
+    return spans
+
+
 def main():
     out, dirs = sys.argv[1], sys.argv[2:]
     models = []
@@ -297,6 +331,7 @@ def main():
         tok = AutoTokenizer.from_pretrained(d)
         qwen3 = "enable_thinking" in tok.chat_template
         gemma3 = "<start_of_turn>" in tok.chat_template
+        mistral = "[INST]" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
@@ -304,6 +339,8 @@ def main():
             chats += TOOL_CASES
         if gemma3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
+        if mistral:
+            chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in MISTRAL_CASES]
         for messages, tools, reply in chats:
             try:
                 text = render(tok, messages, reply, tools)
@@ -332,7 +369,7 @@ def main():
             end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
-                if m["role"] != "assistant" or qwen3:
+                if m["role"] != "assistant" or qwen3 or mistral:
                     continue
                 start = len(render(tok, messages[:i], True))
                 upto = render(tok, messages[: i + 1], False)
@@ -344,6 +381,8 @@ def main():
                 # its think block, so the text of the conversation up to a
                 # reply is not always the start of the whole text.
                 spans = qwen3_spans(text, messages)
+            if mistral:
+                spans = mistral_spans(text, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
             case = {"messages": messages}
             if tools is not None:
