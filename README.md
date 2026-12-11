@@ -21,6 +21,8 @@ line it fits:
 
 *Training and compiling are sped up, and the question was picked from 10. Only a small part added to the model is trained. The 447 MiB is frugl's plan for a training step, and the whole process peaked at 623 MB.*
 
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/ambujone/frugl/blob/main/notebooks/frugl-quickstart.ipynb)
+
 Training repeats one step many times: read some text, then update the weights.
 Before it runs, frugl estimates the memory a step takes. That is its plan.
 
