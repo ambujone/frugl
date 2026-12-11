@@ -79,6 +79,27 @@ fn plans(src: &str) -> *mut frugl_web::Plans {
     unsafe { frugl_plans_new(src.as_ptr(), src.len()) }
 }
 
+/// The planner of a Hugging Face config, with LoRA of `rank` on `targets`
+/// if `rank` is above 0.
+fn hf_plans(
+    config: &str,
+    batch: u32,
+    context: u32,
+    (rank, targets): (u32, &str),
+) -> *mut frugl_web::Plans {
+    unsafe {
+        frugl_plans_new_hf(
+            config.as_ptr(),
+            config.len(),
+            batch,
+            context,
+            rank,
+            targets.as_ptr(),
+            targets.len(),
+        )
+    }
+}
+
 fn plan(p: *mut frugl_web::Plans, budget: &str, add: u32) -> (i32, String) {
     let status = unsafe { frugl_plans_plan(p, budget.as_ptr(), budget.len(), add) };
     (status, text())
@@ -217,7 +238,7 @@ fn saved_plans_are_current() {
 #[test]
 fn saved_fit_is_current() {
     let config = include_str!("../../../docs/models/Llama-3.2-1B.json");
-    let p = unsafe { frugl_plans_new_hf(config.as_ptr(), config.len(), 1, 1024) };
+    let p = hf_plans(config, 1, 1024, (0, ""));
     assert!(!p.is_null(), "{}", text());
     let (status, written) = plan(p, "", 0);
     assert_eq!(status, 0, "{written}");
@@ -273,7 +294,7 @@ fn added_allow_items_are_used() {
 #[test]
 fn plans_a_model_from_its_config() {
     let config = include_str!("../../../docs/models/SmolLM2-360M.json");
-    let p = unsafe { frugl_plans_new_hf(config.as_ptr(), config.len(), 1, 256) };
+    let p = hf_plans(config, 1, 256, (0, ""));
     assert!(!p.is_null(), "{}", text());
     let o = frugl_train::NewOptions {
         batch: 1,
@@ -312,8 +333,46 @@ fn plans_a_model_from_its_config() {
     assert!(json.contains(r#""fits":true,"#), "{json}");
     unsafe { frugl_plans_drop(p) };
 
-    let p = unsafe { frugl_plans_new_hf(config.as_ptr(), 10, 1, 256) };
+    let p = hf_plans(&config[..10], 1, 256, (0, ""));
     assert!(p.is_null());
+}
+
+/// The page plans LoRA as `frugl new --lora RANK --lora-targets LIST`
+/// writes it and `frugl plan` plans it, with the model's own params frozen
+/// in bf16. The total is the one that the command prints.
+#[test]
+fn plans_lora_from_a_config() {
+    let config = include_str!("../../../docs/models/SmolLM2-360M.json");
+    let p = hf_plans(config, 1, 256, (16, "q,v"));
+    assert!(!p.is_null(), "{}", text());
+    let o = frugl_train::NewOptions {
+        batch: 1,
+        context: 256,
+        file: "model.frugl".into(),
+        sharded: false,
+        lora: Some(frugl_train::Lora::new(16, vec!["q", "v"])),
+    };
+    assert_eq!(
+        text(),
+        frugl_train::hf_program(config.as_bytes(), &o).unwrap()
+    );
+    let (status, json) = plan(p, "", 0);
+    assert_eq!(status, 0, "{json}");
+    assert!(json.contains(r#""persistent":743303040,"#), "{json}");
+    let r = report(&json);
+    assert!(
+        r.contains("total planned          1.43 GiB  (1536289984 bytes)\n"),
+        "{r}"
+    );
+    unsafe { frugl_plans_drop(p) };
+
+    let p = hf_plans(config, 1, 256, (16, "q,mlp"));
+    assert!(p.is_null());
+    assert!(
+        text().starts_with("bad LoRA layers `q,mlp`: no linear layer `mlp`"),
+        "{}",
+        text()
+    );
 }
 
 /// `refusal` in docs/frugl.js finds these words in the errors and says them
@@ -323,7 +382,7 @@ fn refusals_have_the_words_the_page_looks_for() {
     let config = include_str!("../../../docs/models/SmolLM2-360M.json");
     let edited = |field: &str| config.replacen('{', &format!("{{ {field},"), 1);
     let refused = |config: &str| {
-        let p = unsafe { frugl_plans_new_hf(config.as_ptr(), config.len(), 1, 256) };
+        let p = hf_plans(config, 1, 256, (0, ""));
         assert!(p.is_null(), "{config}");
         text()
     };
