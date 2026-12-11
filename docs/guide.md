@@ -803,14 +803,13 @@ Face directory, with its `config.json`, `model.safetensors`,
 `tokenizer.json` and `tokenizer_config.json`:
 
 ```
-mkdir -p smol
-for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -fL -C - -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
-done
+curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 frugl chat smol
 ```
 
-If the download stops, run the loop again and it picks up where it stopped.
+If the download stops, run the command again and it picks up where it
+stopped.
 
 Type a message and press Enter. The reply appears as the model writes it.
 `/reset` starts the conversation over and `/exit` or Ctrl-D ends it.
@@ -940,9 +939,8 @@ Download the model's files to `examples/chat`, then talk to the model,
 fine-tune it and talk to the result:
 
 ```
-for f in model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -fL -C - -o examples/chat/$f https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/$f
-done
+curl -fL --retry 5 --fail-early -C - -o "examples/chat/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
 frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
 frugl chat examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json

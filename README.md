@@ -80,14 +80,12 @@ export PATH="$PWD:$PATH"
 **2. Ask a model a question.** This downloads SmolLM2-135M-Instruct (269 MB):
 
 ```
-mkdir -p smol
-for f in config.json model.safetensors tokenizer.json tokenizer_config.json; do
-  curl -fL -C - -o smol/$f https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/$f
-done
+curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 echo "What is the capital of France?" | frugl chat smol
 ```
 
-If the download stops, run the loop again and it picks up where it stopped.
+If the download stops, run the command again and it picks up where it stopped.
 
 The first run compiles the model before it answers. That takes about 8
 seconds on an idle M4 Mac and longer on a busy one. It took about 30 seconds on
