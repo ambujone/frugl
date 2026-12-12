@@ -407,8 +407,9 @@ static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
 }
 #endif
 
-/* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1) or q4 (q = 2), for a C
- * of more rows than a GEMV kernel takes. B's first element is at byte
+/* frugl_cuda_gemm with B in bf16 (q = 0), q8 (q = 1) or q4 (q = 2), for a
+ * GEMM that no GEMV kernel takes: a C of many rows, or a q8 or q4 B as
+ * stored. B's first element is at byte
  * offset b, as its bf16 value or its code, and the scale of its block at
  * byte offset s. cuBLAS has no GEMM of an f32 A and a narrow B, so B is
  * widened to f32 a slice at a time, of at most FRUGL_CUDA_WIDE values or

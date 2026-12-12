@@ -23,9 +23,10 @@
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
-//! that reads B once at the speed of memory (see `gemv.rs`). Both stop at
-//! the filled part of a KV cache. A GEMM whose B is a bf16, q8 or q4 param
-//! widens B to f32 a slice at a time for cuBLAS.
+//! that reads B once at the speed of memory (see `gemv.rs`), in bf16, q8
+//! or q4 as stored. Both stop at the filled part of a KV cache. Any other
+//! GEMM whose B is a bf16, q8 or q4 param widens B to f32 a slice at a
+//! time for cuBLAS.
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -160,7 +161,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
                     writeln!(body, "    {}", gemm(p, &addr, g)?).unwrap();
                     continue;
                 }
-                gemv::kernel(&addr, g, guard)?
+                gemv::kernel(p, &addr, g, guard)?
             }
         };
         let f = *seen.entry(k.text).or_insert_with_key(|text| {
