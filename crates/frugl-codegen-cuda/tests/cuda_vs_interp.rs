@@ -718,6 +718,27 @@ fn kernels_share_functions() {
     assert_eq!(launched, counts(&p, &layout).loops());
 }
 
+/// The small kernels between the matrix-vector products of a model that
+/// generates one token at a time: an add, the sum of squares of a norm,
+/// its scale, the scaling and the two halves of a rotation. They run as
+/// one kernel, on one block, with the values of one kernel each.
+#[test]
+fn small_kernels_run_as_one() {
+    let src = include_str!("graphs/small_kernels.fgir");
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    assert!(p.kernels.len() >= 5, "{} kernels", p.kernels.len());
+    let n = check(Case {
+        name: "small_kernels",
+        src,
+        steps: 5,
+        seed: 31,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.rows, n.loops(), n.gemm), (1, 1, 0));
+}
+
 /// An out-of-range index fails the step instead of reading or writing
 /// outside the table, in gather and in scatter_add.
 #[test]

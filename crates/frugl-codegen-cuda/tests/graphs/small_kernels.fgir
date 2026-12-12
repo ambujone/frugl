@@ -1,0 +1,35 @@
+// A residual add, an RMS norm and a rotation of the two halves of the
+// result, as a model that generates one token at a time runs them between
+// its matrix-vector products: kernels of a few hundred elements each. The
+// normed values are a state, so every step starts from the one before.
+input x: f32[1,1,600]
+input c: f32[1,1,300]
+input s: f32[1,1,300]
+state h: f32[1,1,600] = zeros
+
+%h = state(h) : f32[1,1,600]
+%x = input(x) : f32[1,1,600]
+%r = add(%h, %x) : f32[1,1,600]
+%sq = mul(%r, %r) : f32[1,1,600]
+%ss = reduce_sum(%sq, axes=[2], keep) : f32[1,1,1]
+%n = const(600) : f32[1,1,1]
+%ms = div(%ss, %n) : f32[1,1,1]
+%eps = const(0.000001) : f32[1,1,1]
+%me = add(%ms, %eps) : f32[1,1,1]
+%inv = rsqrt(%me) : f32[1,1,1]
+%ib = broadcast(%inv) : f32[1,1,600]
+%y = mul(%r, %ib) : f32[1,1,600]
+%a = slice(%y, start=[0,0,0], end=[1,1,300]) : f32[1,1,300]
+%b = slice(%y, start=[0,0,300], end=[1,1,600]) : f32[1,1,300]
+%c = input(c) : f32[1,1,300]
+%s = input(s) : f32[1,1,300]
+%ac = mul(%a, %c) : f32[1,1,300]
+%bs = mul(%b, %s) : f32[1,1,300]
+%lo = sub(%ac, %bs) : f32[1,1,300]
+%as = mul(%a, %s) : f32[1,1,300]
+%bc = mul(%b, %c) : f32[1,1,300]
+%hi = add(%as, %bc) : f32[1,1,300]
+
+output lo = %lo
+output hi = %hi
+update h = %y
