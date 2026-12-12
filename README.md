@@ -245,8 +245,12 @@ error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not 
 
 Without `--budget` it uses 3/4 of your computer's memory, as `frugl serve`
 does. `--task lora`, `train` and `infer` plan a LoRA fine-tune, training from
-scratch and generating text. An `allow` line goes in the train block of the
-program that `frugl new` writes.
+scratch and generating text. When nothing else fits, it tries a smaller
+`--batch` with an `accumulate` line, which reads as many rows for each optimizer
+step and only takes longer, and last a shorter `--context`, which changes what
+the model trains on. An `allow` or `accumulate` line goes in the train block of
+the program that `frugl new` writes, and `frugl new` takes `--batch` and
+`--context` as `frugl fit` does.
 
 ## Questions
 
