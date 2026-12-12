@@ -40,6 +40,10 @@ const SLICES: usize = 16;
 /// Most columns of C that a block takes with B as stored.
 const COLS: usize = 32;
 
+/// Most chunks of a row of a transposed B that one thread adds up for a
+/// column of C, instead of a lane for each chunk.
+const ALONE: usize = 32;
+
 /// The fewest blocks of a GEMV whose lanes share the loads of A between
 /// columns of C, so that it still spreads over the GPU.
 const MIN_GRID: usize = 32;
@@ -228,7 +232,8 @@ fn vector(addr: &[u64], g: &Gemm) -> usize {
 /// lane adds its sums in pairs, the first lane of every [`FOLD`] adds
 /// theirs in order and the first lane of the column adds those in order.
 /// The lanes of a quantized B split its blocks instead, and may take
-/// several columns of C at once (see [`block_sums`] and [`shared`]).
+/// several columns of C at once (see [`block_sums`] and [`shared`]). One
+/// thread takes a column whose row of B is short (see [`alone`]).
 /// Returns the blocks, the threads of a block and the phases.
 fn along_rows(
     w: &mut String,
@@ -248,6 +253,9 @@ fn along_rows(
         true => lanes(k / QBLOCK),
         false => lanes(chunks.max(k % vec)),
     };
+    if !quantized && (2..=ALONE).contains(&chunks) && chunks == lanes && k.is_multiple_of(vec) {
+        return alone(w, addr, g, offsets, vec);
+    }
     let share = if quantized { shared(g, lanes) } else { 1 };
     // Groups of lanes of a block.
     let cols = (BLOCK / lanes).min(outs.div_ceil(share).next_power_of_two());
@@ -443,6 +451,114 @@ fn along_rows(
     }
     writeln!(w, "        }}\n    }}").unwrap();
     (outs.div_ceil(cols * share), block, phase + 1)
+}
+
+/// The GEMV with a transposed B of short rows, at most [`ALONE`] chunks
+/// that are as many as [`along_rows`] would give lanes: one thread takes a
+/// column of C and adds the products of each chunk and then the chunks,
+/// in the order in which the lanes would, so C gets the same bits. The
+/// scores of attention over a KV cache are such a GEMV, with half a head
+/// in a row and the context in columns. Most of its columns are past the
+/// position, and a thread of one of those ends at once, where a block of
+/// lanes would start and wait for each other.
+fn alone(
+    w: &mut String,
+    addr: &[u64],
+    g: &Gemm,
+    offsets: &mut Vec<i64>,
+    vec: usize,
+) -> (usize, usize, usize) {
+    const WORD: [&str; 4] = ["x", "y", "z", "w"];
+    let (n, m) = (g.n, g.m);
+    let (outs, chunks) = (g.batch * n, g.k / vec);
+    writeln!(w, "    unsigned u_ = blockIdx.x * {BLOCK}u + threadIdx.x;").unwrap();
+    writeln!(w, "    int live_ = u_ < {outs}u;").unwrap();
+    let batches = g.batch > 1;
+    if batches {
+        writeln!(w, "    unsigned p_ = u_ / {n}u, j_ = u_ % {n}u;").unwrap();
+    } else {
+        writeln!(w, "    unsigned j_ = u_;").unwrap();
+    }
+    if let Some(l) = &g.n_limit {
+        limit(w, offsets, addr, "n_", n, l);
+        writeln!(w, "    live_ = live_ && j_ < n_;").unwrap();
+    }
+    operand(w, 0, "a", &g.a, false, batches);
+    operand(w, 1, "b", &g.b, false, batches);
+    operand(w, 2, "c", &g.c, true, batches);
+    writeln!(w, "    b += (long)j_ * {};", g.b.ld).unwrap();
+    writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
+    writeln!(w, "        if (live_) {{").unwrap();
+    let pad = "            ";
+    let a4 = vec >= 4 && !g.ta && aligned(addr, &g.a);
+    for q in 0..chunks {
+        let at = q * vec;
+        let ys: Vec<String> = match (g.b.dtype, vec) {
+            (DType::BF16, 8) => {
+                writeln!(w, "{pad}frugl_u4 y{q} = frugl_load_u4(b + {at});").unwrap();
+                WORD.iter()
+                    .flat_map(|c| {
+                        [
+                            format!("frugl_float(y{q}.{c} << 16)"),
+                            format!("frugl_float(y{q}.{c} & 0xffff0000u)"),
+                        ]
+                    })
+                    .collect()
+            }
+            (_, 4) => {
+                writeln!(w, "{pad}frugl_f4 y{q} = frugl_load_f4(b + {at});").unwrap();
+                WORD.iter().map(|c| format!("y{q}.{c}")).collect()
+            }
+            _ => vec![y(g, &at.to_string())],
+        };
+        for i in 0..m {
+            let xs: Vec<String> = if a4 {
+                for h in 0..vec / 4 {
+                    writeln!(
+                        w,
+                        "{pad}frugl_f4 x{i}_{q}_{h} = frugl_load_f4(a + {});",
+                        i * g.a.ld + at + 4 * h
+                    )
+                    .unwrap();
+                }
+                (0..vec)
+                    .map(|e| format!("x{i}_{q}_{}.{}", e / 4, WORD[e % 4]))
+                    .collect()
+            } else {
+                (0..vec).map(|e| x(g, i, &(at + e).to_string())).collect()
+            };
+            // A lane starts each sum at zero.
+            let terms: Vec<String> = (xs.iter().zip(&ys))
+                .map(|(xv, yv)| format!("0.0f + {xv} * {yv}"))
+                .collect();
+            let terms: Vec<String> = match &terms[..] {
+                [t] => vec![t.clone()],
+                _ => terms.iter().map(|t| format!("({t})")).collect(),
+            };
+            writeln!(w, "{pad}float s{i}_{q} = {};", pairwise(&terms)).unwrap();
+        }
+    }
+    for i in 0..m {
+        // The first lane of every FOLD adds theirs in order, and the
+        // first lane of the column adds those in order.
+        let (left, step) = match chunks > FOLD {
+            true => (chunks / FOLD, FOLD),
+            false => (chunks, 1),
+        };
+        for f in (0..chunks).step_by(step).filter(|_| step > 1) {
+            for q in 1..step {
+                writeln!(w, "{pad}s{i}_{f} = s{i}_{f} + s{i}_{};", f + q).unwrap();
+            }
+        }
+        writeln!(w, "{pad}float v{i} = s{i}_0;").unwrap();
+        for q in 1..left {
+            writeln!(w, "{pad}v{i} = v{i} + s{i}_{};", q * step).unwrap();
+        }
+        let at = format!("c[{} + j_]", i * g.c.ld);
+        writeln!(w, "{pad}{at} = {};", out(g, &at, &format!("v{i}"))).unwrap();
+    }
+    writeln!(w, "        }}\n    }}").unwrap();
+    (outs.div_ceil(BLOCK), BLOCK, 1)
 }
 
 /// Columns of C that a group of lanes takes with a quantized B. A lane
