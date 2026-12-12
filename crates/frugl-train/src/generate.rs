@@ -305,12 +305,14 @@ impl Context {
 /// cache, a chunk of 256 took as long as 15 steps at a context of 4096, 17
 /// at 8192 and 21 at 16384, and a chunk of 1024 as long as about 50 at
 /// 4096. With 16, chunks of 256 are used from 17 new tokens on and chunks
-/// of 1024 from 65. SmolLM2-135M read 5.8 times as many tokens in a chunk
-/// as in steps on the Metal GPU of an M4.
+/// of 1024 from 65. On the Metal GPU of an M4, with SmolLM2-135M in q4, a
+/// chunk of 64 took as long as about 9 steps and a chunk of 256 as long as
+/// 25 to 40, at a context of 4096.
 fn prefill(device: Device) -> usize {
     match device {
         Device::Cuda | Device::CudaEmulated => 16,
-        Device::Cpu | Device::Metal => 4,
+        Device::Metal => 8,
+        Device::Cpu => 4,
     }
 }
 
@@ -393,15 +395,15 @@ mod tests {
         assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
     }
 
-    /// A few new tokens are read one at a time and more in chunks. On CUDA,
-    /// where a chunk takes as long as fewer steps, chunks start sooner, but
-    /// a first prompt of 13 tokens is still read one at a time.
+    /// A few new tokens are read one at a time and more in chunks. On Metal
+    /// and CUDA, where a chunk takes as long as fewer steps, chunks start
+    /// sooner, but a first prompt of 13 tokens is still read one at a time.
     #[test]
     fn chunks_start_where_they_are_faster() {
         use Device::{Cpu, Cuda, CudaEmulated, Metal};
         for (device, chunk, most) in [
             (Cpu, 256, 64),
-            (Metal, 256, 64),
+            (Metal, 256, 32),
             (Cuda, 256, 16),
             (CudaEmulated, 256, 16),
             (Cpu, 1024, 256),
@@ -434,8 +436,8 @@ mod tests {
         }
     }
 
-    /// With a short prefill of 64 tokens, a prompt is read in chunks from
-    /// 17 new tokens on, whatever the long prefill reads at once.
+    /// With a short prefill of 64 tokens, a prompt on Metal is read in
+    /// chunks from 9 new tokens on, whatever the long prefill reads at once.
     #[test]
     fn a_short_prefill_reads_short_prompts() {
         for chunk in [256, 1024] {
@@ -454,10 +456,10 @@ mod tests {
                 );
                 r.unwrap().1
             };
-            for n in [1, 13, 16] {
+            for n in [1, 5, 8] {
                 assert_eq!(how(n), Read::Steps(n), "{n} by {chunk}");
             }
-            for n in [17, 64, 65, 128, chunk, chunk + 1] {
+            for n in [9, 64, 65, 128, chunk, chunk + 1] {
                 assert_eq!(how(n), Read::Prefill(n), "{n} by {chunk}");
             }
         }
