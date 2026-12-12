@@ -1677,6 +1677,39 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         )),
         "{text}"
     );
+    let (ok, text) = fit(&[
+        &config, "--budget", "1GiB", "--task", "lora", "--batch", "2",
+    ]);
+    assert!(ok, "{text}");
+    assert!(!text.contains("accumulate"), "{text}");
+    // When nothing else fits: q4 with an allow line, a smaller batch that
+    // accumulates to the same rows, from the user's step or the cheapest
+    // one, and last a shorter context.
+    for (args, want) in [
+        (
+            &["--budget", "350MiB", "--task", "lora"][..],
+            "\n  with --weights q4 the smallest plan is 425.75 MiB, still over by 75.75 MiB\
+             \n  with --weights q4 and `allow store bf16 for activations` it fits: 324.00 MiB\n",
+        ),
+        (
+            &["--budget", "1GiB", "--task", "lora", "--batch", "4"],
+            "\n  with --weights q4 the smallest plan is 1.57 GiB, still over by 587.51 MiB\
+             \n  with --batch 2 and `accumulate 2` it fits: 1007.08 MiB\n",
+        ),
+        (
+            &["--budget", "700MiB", "--batch", "4"],
+            "\n  with --batch 1, `accumulate 4` and --task lora it fits: 674.51 MiB\n",
+        ),
+        (
+            &["--budget", "200MiB", "--task", "lora"],
+            "\n  with --weights q4 the smallest plan is 425.75 MiB, still over by 225.75 MiB\
+             \n  with --context 256 it fits: 196.26 MiB, training on shorter rows\n",
+        ),
+    ] {
+        let (ok, text) = fit(&[&[config.as_str()][..], args].concat());
+        assert!(!ok);
+        assert!(text.ends_with(want), "{args:?}: {text}");
+    }
 
     // Generating text: smaller weights, then a shorter context.
     let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "45MiB"]);

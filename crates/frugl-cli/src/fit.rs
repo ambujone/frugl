@@ -100,22 +100,34 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let what = format!("{path}: generating text with {t} tokens of context");
         return infer(&what, &budget, t, weights.unwrap_or_default(), plan);
     }
-    let weights = weights.unwrap_or_default();
-    let b = batch.unwrap_or(1);
-    let plan = |lora: bool, weights: Weights| -> Result<Result<Fit, FitError>, String> {
-        let lora = lora.then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
-        let (g, train, _) = crate::training_step(path, program(b, t, lora)?, Some(weights))?;
+    let user = Step {
+        lora: task == Task::Lora,
+        weights: weights.unwrap_or_default(),
+        batch: batch.unwrap_or(1),
+        context: t,
+        accumulate: 1,
+    };
+    let plan = |s: Step| -> Result<Result<Fit, FitError>, String> {
+        let lora = s
+            .lora
+            .then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
+        let mut m = program(s.batch, s.context, lora)?;
+        if let Some(train) = &mut m.train {
+            train.accumulate = s.accumulate;
+        }
+        let (g, train, _) = crate::training_step(path, m, Some(s.weights))?;
         let allow = Allow::of(&train.allow).0;
-        Ok(crate::noting_slow_plan(limit, || {
-            frugl_plan::fit(&g, limit, allow)
-        }))
+        match crate::noting_slow_plan(limit, || frugl_plan::fit(&g, limit, allow)) {
+            r @ (Ok(_) | Err(FitError::TooBig { .. })) => Ok(r),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
     };
     let what = match task {
         Task::Full(what) => what.to_string(),
         _ => format!("a rank-{LORA_RANK} LoRA fine-tune"),
     };
-    let what = format!("{path}: {what} at batch {b} x {t} tokens");
-    let e = match plan(task == Task::Lora, weights)? {
+    let what = format!("{path}: {what} at batch {} x {t} tokens", user.batch);
+    let e = match plan(user)? {
         Ok(fit) => {
             println!("{what} {}", budget.fits(fit.total_bytes()));
             if let Some(d) = fit.describe() {
@@ -131,7 +143,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         more,
     } = &e
     else {
-        return Err(format!("{path}: {e}"));
+        unreachable!("plan gives the other errors as text");
     };
     let total = best.total_bytes();
     let mut s = format!(
@@ -143,66 +155,200 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     for line in e.allow_lines() {
         s += &format!("\n  {line}");
     }
+    let mut fitted = more.iter().any(|m| m.1.is_ok());
+    // The cheapest step suggested, which a smaller batch or a shorter
+    // context then starts from, and its plans if it is not the user's.
+    let mut base = user;
+    let mut tried = None;
     // LoRA trains far fewer weights, so it is what to try when no allow
     // line is enough.
-    if task != Task::Lora && more.iter().all(|m| m.1.is_err()) {
-        let line = match plan(true, weights)? {
-            Ok(fit) => format!(" it fits: {}", fmt_bytes(fit.total_bytes())),
-            // The first allow line that fits, or the smallest plan.
-            Err(FitError::TooBig { best, more, .. }) => {
-                let and = |a: &Allow| format!(" and `{}`", a.line());
-                let mut smallest = (String::new(), best.total_bytes());
-                let mut fits = None;
-                for (a, r) in &more {
-                    match r {
-                        Ok(fit) => {
-                            let total = fmt_bytes(fit.total_bytes());
-                            fits = Some(format!("{} it fits: {total}", and(a)));
-                            break;
-                        }
-                        Err(FitError::TooBig { best, .. }) if best.total_bytes() < smallest.1 => {
-                            smallest = (and(a), best.total_bytes())
-                        }
-                        Err(_) => {}
-                    }
-                }
-                let (and, least) = smallest;
-                fits.unwrap_or_else(|| {
-                    format!(
-                        "{and} the smallest plan is {}, still over by {}",
-                        fmt_bytes(least),
-                        fmt_bytes(least - b)
-                    )
-                })
+    if task != Task::Lora && !fitted {
+        base.lora = true;
+        let r = plan(base)?;
+        let all = plans(r.as_ref());
+        // The first allow line that fits, or the smallest plan.
+        let line = match all.iter().find(|p| p.1.total_bytes() <= *b) {
+            Some((a, fit)) => {
+                fitted = true;
+                let total = fmt_bytes(fit.total_bytes());
+                format!("{} it fits: {total}", base.with(&user, *a))
             }
-            Err(e) => return Err(format!("{path}: {e}")),
+            None => {
+                let (a, fit) = all.iter().min_by_key(|p| p.1.total_bytes()).unwrap();
+                let total = fit.total_bytes();
+                format!(
+                    "{} the smallest plan is {}, still over by {}",
+                    base.with(&user, *a),
+                    fmt_bytes(total),
+                    fmt_bytes(total - b)
+                )
+            }
         };
-        s += &format!("\n  with --task lora{line}");
+        s += &format!("\n  {line}");
+        tried = Some(r);
     }
     // QLoRA: LoRA with the frozen weights in q8 or q4, which plans the
     // same step with smaller weights.
-    if task == Task::Lora && !weights.dtype().is_quantized() {
+    if task == Task::Lora && !user.weights.dtype().is_quantized() {
         for w in [Weights::Q8, Weights::Q4] {
-            let line = match plan(true, w)? {
-                Ok(fit) => format!("it fits: {}", fmt_bytes(fit.total_bytes())),
-                Err(FitError::TooBig { best, .. }) => {
-                    let least = best.total_bytes();
-                    format!(
-                        "the smallest plan is {}, still over by {}",
-                        fmt_bytes(least),
-                        fmt_bytes(least - b)
-                    )
-                }
-                Err(e) => return Err(format!("{path}: {e}")),
+            base.weights = w;
+            let r = plan(base)?;
+            let total = plans(r.as_ref())[0].1.total_bytes();
+            let fits = total <= *b;
+            let line = match fits {
+                true => format!("it fits: {}", fmt_bytes(total)),
+                false => format!(
+                    "the smallest plan is {}, still over by {}",
+                    fmt_bytes(total),
+                    fmt_bytes(total - b)
+                ),
             };
-            let fits = line.starts_with("it fits");
-            s += &format!("\n  with --weights {} {line}", w.dtype());
+            s += &format!("\n  {} {line}", base.with(&user, None));
+            fitted |= fits;
+            tried = Some(r);
             if fits {
                 break;
             }
         }
     }
+    if fitted {
+        return Err(s);
+    }
+    let tried = tried.as_ref().map(|r| r.as_ref());
+    // q4 weights and an allow line may fit where neither does alone.
+    if let Some((a, fit)) = tried
+        .into_iter()
+        .flat_map(plans)
+        .find(|p| p.1.total_bytes() <= *b)
+    {
+        let total = fmt_bytes(fit.total_bytes());
+        s += &format!("\n  {} it fits: {total}", base.with(&user, a));
+        return Err(s);
+    }
+    // Then a smaller batch with `accumulate`, which trains the same, and
+    // last a shorter context, which changes what the model learns from.
+    // Each starts from the user's step, then from the cheapest one, if
+    // its params and optimizer state fit, as neither shrinks them.
+    let held = |r: Result<&Fit, &FitError>| {
+        let least = plans(r)
+            .iter()
+            .map(|p| p.1.plan.layout.persistent_bytes)
+            .min();
+        least.is_some_and(|h| h <= *b)
+    };
+    let mut starts = vec![];
+    if held(Err(&e)) {
+        starts.push(user);
+    }
+    if tried.is_some_and(held) {
+        starts.push(base);
+    }
+    // ``with --batch 2 and `accumulate 4` it fits: 9.50 GiB`` for the
+    // largest of `steps` that fits without a new allow line, or else the
+    // first that fits with one. The plans grow along `steps`, so the
+    // only search that fails is the one after it.
+    let largest = |steps: Vec<Step>| -> Result<Option<String>, String> {
+        let mut line = None;
+        for step in steps {
+            let r = plan(step)?;
+            let plans = plans(r.as_ref());
+            let Some((a, fit)) = plans.iter().find(|p| p.1.total_bytes() <= *b) else {
+                break;
+            };
+            if a.is_some() && line.is_some() {
+                break;
+            }
+            let total = fmt_bytes(fit.total_bytes());
+            line = Some(format!("{} it fits: {total}", step.with(&user, *a)));
+            if a.is_some() {
+                break;
+            }
+        }
+        Ok(line)
+    };
+    for from in &starts {
+        let batches = (2..=from.batch).rev().filter(|n| from.batch % n == 0);
+        let batches = batches.map(|n| Step {
+            batch: from.batch / n,
+            accumulate: n as u64,
+            ..*from
+        });
+        if let Some(line) = largest(batches.collect())? {
+            s += &format!("\n  {line}");
+            return Err(s);
+        }
+    }
+    for from in &starts {
+        let mut halves: Vec<Step> = (1..)
+            .map(|k| t >> k)
+            .take_while(|&c| c >= SHORTEST)
+            .map(|context| Step { context, ..*from })
+            .collect();
+        halves.reverse();
+        if let Some(line) = largest(halves)? {
+            s += &format!("\n  {line}, training on shorter rows");
+            break;
+        }
+    }
     Err(s)
+}
+
+/// A training step that `frugl fit` plans.
+#[derive(Clone, Copy)]
+struct Step {
+    lora: bool,
+    weights: Weights,
+    batch: usize,
+    context: usize,
+    /// The batches that each optimizer step reads, as `accumulate N;`
+    /// sets it.
+    accumulate: u64,
+}
+
+impl Step {
+    /// What to change from the step of `user` to this one with `allow`,
+    /// such as ``with --batch 2 and `accumulate 4` ``: flags of `frugl
+    /// fit` and `frugl new`, and lines of the train block.
+    fn with(&self, user: &Step, allow: Option<Allow>) -> String {
+        let mut items = Vec::new();
+        if self.context != user.context {
+            items.push(format!("--context {}", self.context));
+        }
+        if self.batch != user.batch {
+            items.push(format!("--batch {}", self.batch));
+        }
+        if self.accumulate != user.accumulate {
+            items.push(format!("`accumulate {}`", self.accumulate));
+        }
+        if self.lora != user.lora {
+            items.push("--task lora".into());
+        }
+        if self.weights != user.weights {
+            items.push(format!("--weights {}", self.weights.dtype()));
+        }
+        items.extend(allow.map(|a| format!("`{}`", a.line())));
+        let last = items.pop().unwrap_or_default();
+        match items.is_empty() {
+            true => format!("with {last}"),
+            false => format!("with {} and {last}", items.join(", ")),
+        }
+    }
+}
+
+/// Each plan of `r`, with the `allow` line it needs: the plan without a
+/// new line, then what each line that the program does not have gives.
+fn plans<'a>(r: Result<&'a Fit, &'a FitError>) -> Vec<(Option<Allow>, &'a Fit)> {
+    let (best, more) = match r {
+        Ok(fit) => return vec![(None, fit)],
+        Err(FitError::TooBig { best, more, .. }) => (best, more),
+        Err(_) => return Vec::new(),
+    };
+    let more = more.iter().filter_map(|(a, r)| match r {
+        Ok(fit) => Some((Some(*a), fit)),
+        Err(FitError::TooBig { best, .. }) => Some((Some(*a), &**best)),
+        Err(_) => None,
+    });
+    [(None, &**best)].into_iter().chain(more).collect()
 }
 
 /// The memory that `frugl fit` fits a model in, if any, and where that
