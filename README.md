@@ -118,7 +118,8 @@ a 4-CPU Linux machine.
 To keep chatting, run `frugl chat smol` and press Ctrl-D when you are done.
 `frugl serve smol` lets apps made for OpenAI's chat API use the model.
 
-**3. Teach it to talk like a pirate** in under a minute of training.
+**3. Teach it to talk like a pirate** in under a minute of training on an M4
+Mac.
 `frugl new` writes the model as a program with LoRA, a small add-on that
 learns while the model's own weights stay frozen. `--chat` makes it learn
 from 207 pirate chats that come with frugl, and only from the replies:
@@ -139,7 +140,10 @@ Before, the same model said "Where to go on holiday can vary greatly depending
 on your preferences, budget, and interests." The question is not in the chats
 it learned from. On an M4 MacBook Air the 100 steps took 48 seconds. Compiling
 took 49 seconds the first time, with other jobs running, and the process
-peaked at 1.63 GB.
+peaked at 1.63 GB. On a 4-CPU Linux machine without a GPU, compiling took about
+a minute and the 100 steps 4 to 6 minutes. With an NVIDIA GPU and `nvcc` from
+the CUDA toolkit, add `--backend cuda` to the `train` and `chat` lines to run
+them on the GPU.
 
 **4. Train a model from scratch.** A tiny GPT with 27k weights learns from
 nursery rhymes in under a second, after a few seconds of compiling:
