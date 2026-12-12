@@ -3,7 +3,7 @@
 
 use crate::chat::End;
 use crate::sample::pick;
-use crate::{Device, Feed, Logits, Rng};
+use crate::{Device, Feed, Kv, Logits, Rng};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -119,6 +119,9 @@ pub struct Context {
     t: usize,
     /// The tokens a call of the model's prefill reads, its `W`.
     chunk: usize,
+    /// The tokens a call of the model's short prefill reads, if it has
+    /// one.
+    short: Option<usize>,
     /// The [`prefill`] of the device that the model runs on.
     prefill: usize,
     /// The tokens a reply draws from.
@@ -135,9 +138,17 @@ impl Context {
             fed: 0,
             t,
             chunk: chunk.clamp(1, t.max(1)),
+            short: None,
             prefill: prefill(device),
             classes,
         }
+    }
+
+    /// The context of a model that also has a prefill of `short` tokens
+    /// (see [`Kv::reads`]).
+    pub fn with_short(mut self, short: usize) -> Context {
+        self.short = Some(short);
+        self
     }
 
     /// The tokens the model sees, its `T`.
@@ -208,10 +219,12 @@ impl Context {
         if self.fed == self.tokens.len() {
             return Err("internal error: no token to read before a reply".into());
         }
-        // Each call of the prefill reads `chunk` tokens, which costs about
-        // as much as feeding `chunk / prefill` tokens one at a time.
+        // A call of a prefill that reads `w` tokens costs about as much as
+        // feeding `w / prefill` tokens one at a time.
         let new = self.tokens.len() - self.fed;
-        let steps = cache && new * self.prefill <= new.div_ceil(self.chunk) * self.chunk;
+        let calls = Kv::reads(self.chunk, self.short, self.fed, self.tokens.len());
+        let read: usize = calls.iter().map(|c| c.0).sum();
+        let steps = cache && new * self.prefill <= read;
         let (mut row, read) = match steps {
             true => {
                 let mut row = Vec::new();
@@ -417,6 +430,35 @@ mod tests {
                 for n in [most + 1, chunk, chunk + 1, 2 * chunk + 1] {
                     assert_eq!(how(cached, n), Read::Prefill(n), "{device:?} by {chunk}");
                 }
+            }
+        }
+    }
+
+    /// With a short prefill of 64 tokens, a prompt is read in chunks from
+    /// 17 new tokens on, whatever the long prefill reads at once.
+    #[test]
+    fn a_short_prefill_reads_short_prompts() {
+        for chunk in [256, 1024] {
+            let how = |new: usize| {
+                let mut ctx = Context::new(4096, chunk, 100, Device::Metal).with_short(64);
+                ctx.append(&vec![1; 190 + new]);
+                ctx.fed = 190;
+                let mut read = Vec::new();
+                let r = ctx.generate(
+                    &mut counting(&mut read),
+                    true,
+                    &greedy(1),
+                    &[],
+                    &mut Rng(0),
+                    &mut |_| true,
+                );
+                r.unwrap().1
+            };
+            for n in [1, 13, 16] {
+                assert_eq!(how(n), Read::Steps(n), "{n} by {chunk}");
+            }
+            for n in [17, 64, 65, 128, chunk, chunk + 1] {
+                assert_eq!(how(n), Read::Prefill(n), "{n} by {chunk}");
             }
         }
     }
