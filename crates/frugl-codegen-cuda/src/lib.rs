@@ -20,6 +20,8 @@
 //! combine their reductions in a fixed order. Any other parallel kernel runs one thread
 //! per outer iteration, which runs the passes in order as C does. A kernel
 //! whose outer iterations may depend on each other runs on one thread.
+//! Small kernels that follow each other then run as one kernel of one
+//! block (see `group.rs`).
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
@@ -38,6 +40,7 @@
 //! a GPU.
 
 mod gemv;
+mod group;
 mod kernel;
 mod merge;
 
@@ -89,10 +92,10 @@ pub enum Launch {
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
 /// consecutive kernels that run one thread per element over the same loops
-/// are merged into one.
+/// are merged into one and small kernels are grouped.
 pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
     let addr = addresses(p, layout);
-    let p = &merge::merge(p, &addr);
+    let p = &group::group(&merge::merge(p, &addr), &addr);
     p.kernels
         .iter()
         .map(|k| match &k.body {
@@ -106,7 +109,7 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
-    let p = &merge::merge(p, &addr);
+    let p = &group::group(&merge::merge(p, &addr), &addr);
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
 
