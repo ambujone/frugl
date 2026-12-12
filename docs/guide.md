@@ -1990,11 +1990,27 @@ frugl decodes about 7% faster at 16-bit: 123.2 to 133.6 tokens per second
 over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows.
 In a later run on the same kind of GPU, frugl with `--weights q4` generated
 143 to 168 tokens per second over 3 replies and peaked at 1,477 MiB.
-Since then a step groups its small kernels and loads quantized weights
-sooner. A run that timed both builds in turn measured 200.3 tokens per
-second with `--weights q4` against 171.1 before, as medians of 3 replies,
-and 136.5 against 131.4 with bf16 weights. Ollama was not timed in that
-run.
+Since then a step groups its small kernels, loads quantized weights
+sooner, gives a matrix-vector kernel more and smaller blocks, and with
+temperature 0 picks each token on the GPU with two steps queued, so the
+host no longer downloads the logits of every token. A later run on a T4
+timed frugl and Ollama 0.40.22 in turn again, with the same prompt, up to
+200 tokens and a context of 4096. Both are measured from the first token
+of the stream to the last, as medians of the 3 replies after the first:
+
+| tokens per second, Tesla T4 | frugl | Ollama |
+|---|---|---|
+| Qwen3-0.6B, q4 against Q4_K_M | 249.0 | 225.9 |
+| the same, a second round | 233.2 | 218.8 |
+| Qwen3-0.6B, q8 against Q8_0 | 173.3 | 187.1 |
+| Qwen3-0.6B, bf16 against F16 | 143.8 | 105.1 |
+| Llama 3.2 1B, q4 against Q4_K_M | 167.9 | 174.7 |
+
+frugl's q4 reply ended after 60 tokens, and Ollama's ran to 200. A run
+just before it timed frugl against its build without these changes:
+241.0 tokens per second against 197.6 with q4 weights, 171.1 against
+148.6 with q8, 141.6 against 132.2 with bf16 and 167.6 against 148.8 for
+Llama 3.2 1B, each with the same text as before.
 Qwen3-1.7B was only timed in earlier, separate runs: frugl generated 52 to
 59 tokens per second in two, and Ollama with fp16 weights 66 in another.
 
