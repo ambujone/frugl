@@ -1,6 +1,8 @@
 // The matrix-vector products of a model that generates text with q8 or
 // q4 weights: a transposed B with one row of C and with eight, in rows of
-// 300 blocks, more than a GPU block has threads, and of 64.
+// 300 blocks, more than a GPU block has threads, and of 64. With many
+// columns of C the threads take eight of them at once for one row of C
+// and four for two, and the last threads have fewer columns left.
 param r4: q4[5,9600] = normal(1.0)
 param r8: q8[5,9600] = normal(1.0)
 param h4: q4[70,2048] = normal(1.0)
@@ -8,6 +10,10 @@ param h8: q8[70,2048] = normal(1.0)
 input one: f32[1,9600]
 input eight: f32[8,9600]
 input x: f32[1,2048]
+param w4: q4[2053,1024] = normal(1.0)
+param w8: q8[2053,1024] = normal(1.0)
+input z: f32[1,1024]
+input zz: f32[2,1024]
 
 %r4 = param(r4) : q4[5,9600]
 %r4f = cast(%r4) : f32[5,9600]
@@ -26,6 +32,16 @@ input x: f32[1,2048]
 %e8 = matmul(%eight, %r8f, tb) : f32[8,5] loc("q8/eight_rows")
 %y4 = matmul(%x, %h4f, tb) : f32[1,70] loc("q4/many_columns")
 %y8 = matmul(%x, %h8f, tb) : f32[1,70] loc("q8/many_columns")
+%w4 = param(w4) : q4[2053,1024]
+%w4f = cast(%w4) : f32[2053,1024]
+%w8 = param(w8) : q8[2053,1024]
+%w8f = cast(%w8) : f32[2053,1024]
+%z = input(z) : f32[1,1024]
+%zz = input(zz) : f32[2,1024]
+%s4 = matmul(%z, %w4f, tb) : f32[1,2053] loc("q4/eight_columns")
+%t4 = matmul(%zz, %w4f, tb) : f32[2,2053] loc("q4/four_columns")
+%s8 = matmul(%z, %w8f, tb) : f32[1,2053] loc("q8/eight_columns")
+%t8 = matmul(%zz, %w8f, tb) : f32[2,2053] loc("q8/four_columns")
 
 output v4 = %v4
 output e4 = %e4
@@ -33,3 +49,7 @@ output v8 = %v8
 output e8 = %e8
 output y4 = %y4
 output y8 = %y8
+output s4 = %s4
+output t4 = %t4
+output s8 = %s8
+output t8 = %t8

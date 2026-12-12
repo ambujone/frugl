@@ -323,6 +323,8 @@ fn quantized_matrix_vector_products() {
     let files = emit(&p, &layout, &options("quant_rows")).unwrap().files;
     let (_, cu) = files.iter().find(|(f, _)| f == "quant_rows.cu").unwrap();
     assert!(!cu.contains("frugl_cuda_gemm_narrow("));
+    // The kernels that take eight columns of C at once and four.
+    assert!(cu.contains("if (live7_) {") && cu.contains("s1_3 = s1_3 + "));
     let n = check_for(
         Case {
             name: "quant_rows",
@@ -335,7 +337,7 @@ fn quantized_matrix_vector_products() {
         Target::Gpu,
         GEMM_TOL,
     );
-    assert_eq!(n.gemm, 6);
+    assert_eq!(n.gemm, 10);
 }
 
 /// In the graph of [`quantized_weights`], only the matmuls with many rows
