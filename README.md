@@ -436,8 +436,9 @@ keeps values that PyTorch's fused kernels do not.
   and 2,155 MiB with `--budget 2GiB`. Unsloth with 16-bit weights took 158
   ms and 2,375 MiB in the same run, and its other settings use less memory
   still, 1,163 MiB at the lowest ([guide](docs/guide.md#lora)).
-- The CUDA backend has no fast kernel for q8 or q4 weights yet. It widens
-  them to f32 a slice at a time for cuBLAS.
+- On CUDA, q8 and q4 weights are fast only when a model generates text.
+  Reading a prompt and QLoRA training still widen them to f32 a slice at
+  a time for cuBLAS.
 
 ## TinyStories
 

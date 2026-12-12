@@ -154,9 +154,12 @@ f32. Every op still computes in f32. The weights of every matmul are
 quantized, and so is the token embedding, which is also the output head
 in these models. Norm weights are small and stay bf16. With a context of
 2048 the plan above is 2.38 GiB with q8 and 1.80 GiB with q4. The CUDA
-backend has no kernel of its own for them yet: it widens q8 and q4
-weights to f32 a slice at a time for cuBLAS, as it does bf16 weights in
-a matmul of many rows.
+backend reads the codes as they are stored when it generates text, in
+matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
+weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
+Llama 3.2 1B 145 to 150. A matmul of more rows, as when it reads a
+prompt, widens q8 and q4 weights to f32 a slice at a time for cuBLAS, as
+it does bf16 weights.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -816,7 +819,8 @@ again, with its rows and columns swapped, to compute the gradient of the
 matmul's input. It reads the same codes as the forward pass, and the
 frozen weights get no gradient of their own. The LoRA params, their
 gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
-as they are stored. CUDA widens them to f32 16 MiB at a time for cuBLAS.
+as they are stored. CUDA widens them to f32 16 MiB at a time for cuBLAS,
+since a training step's matmuls have many rows.
 
 The tests train LoRA on the tiny model with q8 and q4 weights. The
 interpreter and the C step give the same losses and params, bit for bit,
@@ -1983,8 +1987,9 @@ of 4096. They took turns for 3 rounds in one run, and these are medians:
 | peak GPU memory | 2,295 MiB | 1,753 MiB | 1,035 MiB |
 
 frugl decodes about 7% faster at 16-bit: 123.2 to 133.6 tokens per second
-over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows,
-and the CUDA backend has no fast kernel for q8 or q4 weights yet.
+over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows.
+In a later run on the same kind of GPU, frugl with `--weights q4` generated
+143 to 168 tokens per second over 3 replies and peaked at 1,477 MiB.
 Qwen3-1.7B was only timed in earlier, separate runs: frugl generated 52 to
 59 tokens per second in two, and Ollama with fp16 weights 66 in another.
 

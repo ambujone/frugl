@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- CUDA: generating text with q8 or q4 weights reads the weights as they are stored. A matmul with at most 8 rows of output, as each matmul is when a model generates one token at a time, runs in a kernel that loads the codes of a block of 32 values at once and shares what it loads of the input between 8 outputs, instead of widening the weights to f32 for cuBLAS. On a Tesla T4, `frugl serve --backend cuda --weights q4` generated 28.5 tokens per second with Qwen3-8B, against 2.9 before, and 145 to 150 with Llama 3.2 1B against 17.9. Both gave the same text as before. Qwen3-8B peaks at 4,711 MiB on the GPU. Reading a prompt and QLoRA training have more rows and still widen the weights.
+
 ## 0.5.3 (2026-12-12)
 
 QLoRA: LoRA fine-tunes a model whose frozen weights are stored in q8 or q4, on Metal, CPU and CUDA. Rank-16 LoRA on Llama 3.1 8B fits in 12 GiB with q4 weights. When nothing else fits, `frugl fit` suggests a smaller batch with `accumulate`, then a shorter context.
