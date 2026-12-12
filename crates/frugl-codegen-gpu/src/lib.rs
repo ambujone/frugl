@@ -248,10 +248,13 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
                 return Some(Launch::Gemv);
             }
             // With few tiles, few of the GPU's cores would work and one
-            // thread per element is faster.
+            // thread per element is faster, unless B is quantized: a
+            // thread per element decodes every weight alone, and a tile
+            // decodes the weights of its columns once for all its rows.
             let t = metal::TILE;
             let tiles = batch * m.div_ceil(t) * n.div_ceil(t);
-            let tiled = gemm != GemmKernel::Reference && *m >= 16 && *n >= 16 && tiles >= 8;
+            let enough = tiles >= 8 || g.b.dtype.is_quantized();
+            let tiled = gemm != GemmKernel::Reference && *m >= 16 && *n >= 16 && enough;
             return Some(if tiled {
                 Launch::TiledGemm
             } else {
