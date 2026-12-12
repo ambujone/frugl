@@ -4,7 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
-- The Kaggle notebook uses frugl 0.5.3, opens with what the run shows and fine-tunes SmolLM2 as the README's quickstart does. Its cells print only the lines that matter, and its last cell runs `frugl fit` on a model you pick.
+- The Kaggle notebook uses frugl 0.5.3, opens with what the run shows and fine-tunes SmolLM2 as the README's quickstart does. Its cells print only the lines that matter, and its last cell runs `frugl fit` on a model you pick. An optional section, off by default, fine-tunes Qwen3-8B with QLoRA on the free T4 in a 13 GiB budget.
 
 ## 0.5.4 (2026-12-12)
 
