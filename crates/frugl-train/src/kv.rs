@@ -16,6 +16,11 @@
 //!   the calls that read it. The values at `pos` are computed a second
 //!   time on their own, so that the LM head runs at `pos` only.
 //!
+//! - `short` is a prefill of [`SHORT`] tokens, for a prompt or the end of
+//!   one that would fill little of a chunk of `W`. Each call of a prefill
+//!   computes all `W` rows, so a prompt of 40 tokens costs as much as one
+//!   of `W`.
+//!
 //! - `greedy` is `step` feeding itself: it reads its token and position
 //!   from states instead of inputs, takes the first most likely token and
 //!   writes it and the next position back, so a run of steps needs nothing
@@ -51,9 +56,16 @@ pub struct Kv {
     /// The step graph that feeds itself, if it can be made (see
     /// [`greedy`]).
     pub greedy: Option<Graph>,
+    /// The prefill that reads [`SHORT`] tokens at once, if `prefill` reads
+    /// at least twice as many.
+    pub short: Option<Graph>,
     /// The tokens that `prefill` reads at once, its `W`.
     pub chunk: usize,
 }
+
+/// The tokens that the short prefill reads at once: one tile of rows of
+/// the Metal backend's GEMM.
+pub const SHORT: usize = 64;
 
 /// The state of the greedy graph that holds how many of the first tokens
 /// it picks from.
@@ -83,13 +95,45 @@ impl Kv {
         let step = build(fwd, &axes, logits, Mode::Step, &[])?;
         let prefill = build(fwd, &axes, logits, Mode::Prefill(chunk), &step.1)?;
         let chunk = prefill.0.inputs[0].ty.shape[1];
+        let short = match chunk >= 2 * SHORT {
+            true => Some(build(fwd, &axes, logits, Mode::Prefill(SHORT), &step.1)?.0),
+            false => None,
+        };
         let t = fwd.ty(logits).shape[1];
         Ok(Kv {
             prefill: prefill.0,
             greedy: greedy(&step.0, t).ok(),
+            short,
             step: step.0,
             chunk,
         })
+    }
+
+    /// As [`Kv::chunks`] for a model that also has a prefill of `short`
+    /// tokens, if `short` is set: the tokens that each call reads at once,
+    /// the first position it reads from and its `pos`. Chunks of `w` come
+    /// first. The short prefill reads the rest if its calls read at most
+    /// 3/4 of `w` tokens in all. Past that, one more chunk of `w` takes
+    /// about as long, since every call also pays for its kernels and for
+    /// writing the cache.
+    pub fn reads(
+        w: usize,
+        short: Option<usize>,
+        from: usize,
+        n: usize,
+    ) -> Vec<(usize, usize, usize)> {
+        let mut calls = Vec::new();
+        let mut at = from;
+        while at < n {
+            let width = match short {
+                Some(s) if (n - at).div_ceil(s) * s * 4 <= w * 3 => s,
+                _ => w,
+            };
+            let pos = (at + width).min(n) - 1;
+            calls.push((width, (pos + 1).saturating_sub(width), pos));
+            at = pos + 1;
+        }
+        calls
     }
 
     /// The calls of a prefill of `w` tokens that read the tokens from
@@ -109,12 +153,14 @@ impl Kv {
     /// cache and its own position (see [`crate::rows`]): `idx` is
     /// `i32[rows, 1, n]`, `pos` is `i32[rows, 1]`, each state has the rows
     /// as its first axis and so do the logits. Each row's values are those
-    /// that the graphs of one row compute. There is no greedy graph on rows.
+    /// that the graphs of one row compute. There is no greedy graph and no
+    /// short prefill on rows.
     pub fn rows(&self, rows: usize) -> Result<Kv, String> {
         Ok(Kv {
             prefill: crate::rows::rows(&self.prefill, rows)?,
             step: crate::rows::rows(&self.step, rows)?,
             greedy: None,
+            short: None,
             chunk: self.chunk,
         })
     }
@@ -1066,6 +1112,31 @@ mod tests {
     use crate::Rng;
     use crate::sample::pick;
     use frugl_interp::{Env, Tensor, eval_graph};
+
+    /// Chunks of the long prefill come first, and the short one reads an
+    /// end of up to 3/4 of a chunk. Without it the calls are those of
+    /// [`Kv::chunks`].
+    #[test]
+    fn the_short_prefill_reads_the_end_of_a_prompt() {
+        let reads = |from, n| Kv::reads(256, Some(64), from, n);
+        assert_eq!(reads(0, 1), [(64, 0, 0)]);
+        assert_eq!(reads(4, 47), [(64, 0, 46)]);
+        assert_eq!(reads(100, 164), [(64, 100, 163)]);
+        assert_eq!(reads(100, 165), [(64, 100, 163), (64, 101, 164)]);
+        assert_eq!(reads(0, 192), [(64, 0, 63), (64, 64, 127), (64, 128, 191)]);
+        assert_eq!(reads(0, 193), [(256, 0, 192)]);
+        let long = [
+            (256, 4, 259),
+            (256, 260, 515),
+            (64, 516, 579),
+            (64, 524, 587),
+        ];
+        assert_eq!(reads(4, 588), long);
+        for (w, from, n) in [(256, 0, 1), (256, 4, 588), (3, 2, 9), (16, 0, 16)] {
+            let chunks: Vec<_> = Kv::chunks(w, from, n).map(|(s, p)| (w, s, p)).collect();
+            assert_eq!(Kv::reads(w, None, from, n), chunks);
+        }
+    }
 
     /// The graph picks the token that sampling at temperature 0 picks from
     /// the same logits: with ties, NaNs, infinities, zeros of both signs

@@ -777,6 +777,67 @@ fn compiled_prefill_reads_after_the_cache() {
     }
 }
 
+/// On Metal, a model whose prefill reads 256 tokens at once also has one
+/// that reads 64, for a short prompt and for the end of a longer one. It
+/// gives the logits of the long prefill alone, within rounding, since the
+/// two run some GEMMs in different kernels. Before each prompt the cache
+/// is filled with other tokens, which attention must not read.
+#[test]
+fn metal_short_prefill_gives_the_logits_of_the_long_one() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let edits = [
+        ("const maxT = 64;", "const maxT = 256;"),
+        ("const T = 64;", "const T = 256;"),
+    ];
+    let mut t = trainer(SHAKESPEARE, &edits);
+    assert!(t.kv.as_ref().unwrap().short.is_some());
+    let tokens = |by: usize| -> Vec<u32> { (0..255).map(|i| ((i * by + 3) % 20) as u32).collect() };
+    let (prompt, other) = (tokens(7), tokens(11));
+    // The tokens of each prompt and how many of them the cache holds.
+    let cases = [
+        (1, 0),
+        (17, 0),
+        (64, 0),
+        (65, 0),
+        (130, 3),
+        (192, 0),
+        (200, 5),
+        (255, 0),
+        (255, 100),
+    ];
+    let run = |t: &Trainer| {
+        let sampler = t
+            .build_sampler(&COptions::default(), Device::Metal, Weights::F32, || {})
+            .unwrap();
+        t.with_sampler(&sampler, drawn(t), 0, |m, cache| {
+            assert!(cache);
+            let logits = |&(n, from): &(usize, usize)| {
+                m.logits(Feed::Window(&other, 0))?;
+                if from > 0 {
+                    m.logits(Feed::Window(&prompt[..from], 0))?;
+                }
+                m.logits(Feed::Window(&prompt[..n], from))
+            };
+            cases.iter().map(logits).collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap()
+    };
+    let got = run(&t);
+    t.kv.as_mut().unwrap().short = None;
+    let want = run(&t);
+    let mut differ = false;
+    for ((got, want), case) in got.iter().zip(&want).zip(cases) {
+        let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+        let off = off.fold(0.0, f64::max);
+        assert!(off <= 1e-5, "{case:?}: off by {off}");
+        differ |= got != want;
+    }
+    assert!(differ, "the short prefill read no prompt");
+}
+
 /// On Metal, sampling at temperature 0 queues the step of the next token
 /// while the GPU runs the current one, and the GPU picks each token. The
 /// text is the same as when every step waits and the host picks, also past

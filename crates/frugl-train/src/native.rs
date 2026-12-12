@@ -23,7 +23,7 @@
 use crate::checkpoint::{SavedData, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
-use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models};
+use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
     Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Saved,
     Trainer, row_chunks,
@@ -272,7 +272,8 @@ pub struct Compiled {
 /// model if there are none. [`Trainer::build_sampler`] builds them and
 /// [`Trainer::sample_from`] runs them.
 pub struct Sampler {
-    /// `[prefill, next]`, `[prefill, next, greedy]` or `[forward]`.
+    /// `[forward]`, or `[prefill, next]` and then the short prefill and
+    /// the greedy model, for a sampler that has them.
     models: Vec<KernelProgram>,
     /// The prefill and next-token graphs on rows, if the models run
     /// several rows at once ([`Trainer::build_row_sampler`]).
@@ -301,6 +302,7 @@ const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
+const SHORT: &str = "frugl_train_short";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK];
@@ -437,31 +439,41 @@ impl Trainer {
             .map(|(_, p, plan)| (p, plan.layout))
             .unzip();
         self.check_params(&models[0])?;
+        let mut more = Vec::new();
         if let ([pre, next], [a, b]) = (&models[..], &layouts[..]) {
             same_cache(pre, a, next, b)?;
-            // The greedy model, where its steps may be queued ahead. It
-            // must find the params and the cache where the others keep
-            // them. Its other states follow them. Models on rows have none.
-            let greedy = match device {
-                Device::Metal | Device::Cuda | Device::CudaEmulated if rows.is_none() => {
-                    plan_greedy(&self.fwd, &self.kv, device.target(), weights)
-                }
-                _ => None,
-            };
-            if let Some((g, plan)) = greedy
-                && places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
-                    == places(&pre.persistent, a)
-            {
-                models.push(g);
-                layouts.push(plan.layout);
+            // The short prefill and the greedy model, where its steps may
+            // be queued ahead. Each must find the params and the cache
+            // where the others keep them. The greedy model's other states
+            // follow them. Models on rows have neither.
+            let target = device.target();
+            if device == Device::Metal && rows.is_none() {
+                more.extend(plan_short(&self.fwd, &self.kv, target, weights));
             }
+            if matches!(device, Device::Metal | Device::Cuda | Device::CudaEmulated)
+                && rows.is_none()
+            {
+                more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
+            }
+            more.retain(|(g, plan)| {
+                places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
+                    == places(&pre.persistent, a)
+            });
+        }
+        for (g, plan) in more {
+            models.push(g);
+            layouts.push(plan.layout);
         }
         let names = sampler_names(&models);
         let programs = (names.iter().zip(&models).zip(&layouts)).map(|((n, p), l)| (n.0, p, l));
         let (lib, cached, _) = load(opts, device, programs, compiling)?;
         // A greedy model with a kernel that runs in C cannot queue steps.
-        let overlap = models.len() == 3 && unsafe { lib.sym::<QueueFn>(GREEDY, "queue").is_ok() };
-        models.truncate(if overlap { 3 } else { 2.min(models.len()) });
+        let overlap = names.iter().any(|n| n.0 == GREEDY)
+            && unsafe { lib.sym::<QueueFn>(GREEDY, "queue").is_ok() };
+        if !overlap {
+            let mut names = names.iter();
+            models.retain(|_| names.next().is_some_and(|n| n.0 != GREEDY));
+        }
         let mut arena_bytes = 0;
         for (name, _) in sampler_names(&models) {
             let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
@@ -528,9 +540,10 @@ impl Trainer {
             return Err("internal error: the sampler runs several rows at once".into());
         }
         let arena = self.sampler_arena(sampler, params, seed)?;
-        let models = match sampler.overlap {
-            true => &sampler.models[..],
-            false => &sampler.models[..sampler.models.len().min(2)],
+        // The greedy model is the last one and the only one without inputs.
+        let models = match &sampler.models[..] {
+            [rest @ .., greedy] if !sampler.overlap && greedy.inputs.is_empty() => rest,
+            all => all,
         };
         with_models(&sampler.lib, sampler.device, models, self, &arena, f)
     }
@@ -744,10 +757,10 @@ impl Compiled {
 }
 
 /// Calls `f` with `models` of `lib` as a model that predicts tokens: the
-/// prefill and next-token models of [`Kv`], with or without its greedy
-/// model, or the forward model alone, named as [`sampler_names`] names
-/// them, and whether they keep a KV cache. They run in `arena`, which holds
-/// the params.
+/// prefill and next-token models of [`Kv`], with or without its short
+/// prefill and its greedy model, or the forward model alone, named as
+/// [`sampler_names`] names them, and whether they keep a KV cache. They run
+/// in `arena`, which holds the params.
 fn with_models<R>(
     lib: &Library,
     device: Device,
@@ -771,6 +784,9 @@ struct Decoder<'a> {
     next: Model<'a>,
     /// The model that feeds itself, if `models` had it.
     greedy: Option<Greedy<'a>>,
+    /// The prefill of [`crate::kv::SHORT`] tokens, if `models` had it, and
+    /// where it gives its logits.
+    short: Option<(Model<'a>, usize)>,
     /// Where the prefill and next-token models give their logits.
     outs: [usize; 2],
     /// The tokens of a prefill.
@@ -792,15 +808,23 @@ impl<'a> Decoder<'a> {
         };
         let (mut prefill, next) = (model(0)?, model(1)?);
         prefill.clear_states(&models[0]);
-        let greedy = match models.get(2) {
-            Some(p) => Some(Greedy::new(lib, model(2)?, p)?),
-            None => None,
-        };
+        let (mut greedy, mut short) = (None, None);
+        for k in 2..models.len() {
+            let m = model(k)?;
+            match names[k].0 {
+                GREEDY => greedy = Some(Greedy::new(lib, m, &models[k])?),
+                _ => {
+                    let out = m.logits()?;
+                    short = Some((m, out));
+                }
+            }
+        }
         Ok(Decoder {
             outs: [prefill.logits()?, next.logits()?],
             prefill,
             next,
             greedy,
+            short,
             idx: vec![0; t.kv.as_ref().map_err(Clone::clone)?.chunk],
         })
     }
@@ -810,14 +834,26 @@ impl Predict for Decoder<'_> {
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
         let (m, out) = match feed {
             Feed::Window(ctx, from) => {
-                for (start, pos) in Kv::chunks(self.idx.len(), from, ctx.len()) {
-                    self.idx.fill(0);
-                    for (d, &k) in self.idx.iter_mut().zip(&ctx[start..]) {
+                let chunk = self.idx.len();
+                let short = self.short.as_ref().map(|_| crate::kv::SHORT);
+                let mut last = chunk;
+                for (width, start, pos) in Kv::reads(chunk, short, from, ctx.len()) {
+                    let idx = &mut self.idx[..width];
+                    idx.fill(0);
+                    for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
                         *d = k as i32;
                     }
-                    (self.prefill).run_tokens(&self.idx, &[pos as i32])?;
+                    let m = match &mut self.short {
+                        Some((m, _)) if width < chunk => m,
+                        _ => &mut self.prefill,
+                    };
+                    m.run_tokens(idx, &[pos as i32])?;
+                    last = width;
                 }
-                (&self.prefill, self.outs[0])
+                match &self.short {
+                    Some((m, out)) if last < chunk => (m, *out),
+                    _ => (&self.prefill, self.outs[0]),
+                }
             }
             Feed::Next(k, pos) => {
                 self.next.run_tokens(&[k as i32], &[pos as i32])?;
@@ -946,7 +982,7 @@ impl<'a> Greedy<'a> {
 struct Ahead<'d, 'a> {
     g: &'d mut Greedy<'a>,
     /// The other models of the arena.
-    _idle: [&'d mut Model<'a>; 2],
+    _idle: ([&'d mut Model<'a>; 2], Option<&'d mut Model<'a>>),
     /// The position that the oldest queued step feeds, or the next step
     /// if none is queued.
     pos: usize,
@@ -962,6 +998,7 @@ impl<'d, 'a> Ahead<'d, 'a> {
             prefill,
             next,
             greedy,
+            short,
             ..
         } = d;
         let g = greedy.as_mut().expect("a greedy model");
@@ -976,7 +1013,7 @@ impl<'d, 'a> Ahead<'d, 'a> {
         }
         Ahead {
             g,
-            _idle: [prefill, next],
+            _idle: ([prefill, next], short.as_mut().map(|s| &mut s.0)),
             pos,
             queued: 0,
         }
@@ -1067,13 +1104,21 @@ fn places<'b>(
     buffers.into_iter().map(|&b| layout.of(b)).collect()
 }
 
-/// The names and inputs of the models of a [`Sampler`].
-fn sampler_names(models: &[KernelProgram]) -> &'static [(&'static str, &'static [&'static str])] {
-    match models.len() {
-        3 => &[(PREFILL, TOKENS), (NEXT, TOKENS), (GREEDY, &[])],
-        2 => &[(PREFILL, TOKENS), (NEXT, TOKENS)],
-        _ => &[(FWD, BATCH)],
-    }
+/// The names and inputs of the models of a [`Sampler`]. Of the models
+/// after the prefill and next-token models, the greedy model is the one
+/// without inputs and the short prefill the one with them.
+fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'static str])> {
+    let [_, _, more @ ..] = models else {
+        return vec![(FWD, BATCH)];
+    };
+    let more = more.iter().map(|p| match p.inputs.is_empty() {
+        true => (GREEDY, &[][..]),
+        false => (SHORT, TOKENS),
+    });
+    [(PREFILL, TOKENS), (NEXT, TOKENS)]
+        .into_iter()
+        .chain(more)
+        .collect()
 }
 
 /// Emits `models`, each a name, a program and its memory layout, for

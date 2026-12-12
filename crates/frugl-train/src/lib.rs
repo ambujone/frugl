@@ -545,6 +545,7 @@ impl Trainer {
         if let Ok(kv) = &kv {
             graphs.extend([&kv.prefill, &kv.step]);
             graphs.extend(&kv.greedy);
+            graphs.extend(&kv.short);
         }
         let dtypes = frozen_dtypes(&graphs, &options.frozen, weights);
         let step = store_frozen(step, &dtypes);
@@ -553,6 +554,7 @@ impl Trainer {
             prefill: store_frozen(kv.prefill, &dtypes),
             step: store_frozen(kv.step, &dtypes),
             greedy: (kv.greedy).map(|g| store_frozen(g, &dtypes)),
+            short: (kv.short).map(|g| store_frozen(g, &dtypes)),
             chunk: kv.chunk,
         });
         let Some(Leaf::Input(i)) = fwd.lookup("idx") else {
@@ -985,7 +987,8 @@ impl Trainer {
 
     /// An empty [`Context`] for generating with this model on `device`: it
     /// sees `T` tokens, reads the chunks of its prefill and draws from the classes
-    /// that the tokenizer has tokens for.
+    /// that the tokenizer has tokens for. On Metal it also reads with the
+    /// short prefill, if the model has one.
     pub fn context(&self, device: Device) -> Context {
         let classes = match &self.tokenizer {
             Some(tk) => self.classes.min(tk.len()),
@@ -993,7 +996,11 @@ impl Trainer {
         };
         let t = self.shape[1];
         let chunk = self.kv.as_ref().map_or(t, |kv| kv.chunk);
-        Context::new(t, chunk, classes, device)
+        let context = Context::new(t, chunk, classes, device);
+        match (&self.kv, device) {
+            (Ok(Kv { short: Some(_), .. }), Device::Metal) => context.with_short(kv::SHORT),
+            _ => context,
+        }
     }
 
     /// The tokenizer that turns the tokens of token files into text.

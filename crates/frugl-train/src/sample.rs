@@ -419,8 +419,27 @@ pub(crate) fn plan_greedy(
     target: Target,
     weights: Weights,
 ) -> Option<(KernelProgram, Plan)> {
-    let greedy = kv.as_ref().ok()?.greedy.as_ref()?;
-    let g = stored(greedy, weights, &stored_dtypes(fwd, kv, weights));
+    plan_extra(fwd, kv, kv.as_ref().ok()?.greedy.as_ref()?, target, weights)
+}
+
+/// As [`plan_greedy`], for the short prefill of `kv`.
+pub(crate) fn plan_short(
+    fwd: &Graph,
+    kv: &Result<Kv, String>,
+    target: Target,
+    weights: Weights,
+) -> Option<(KernelProgram, Plan)> {
+    plan_extra(fwd, kv, kv.as_ref().ok()?.short.as_ref()?, target, weights)
+}
+
+fn plan_extra(
+    fwd: &Graph,
+    kv: &Result<Kv, String>,
+    extra: &Graph,
+    target: Target,
+    weights: Weights,
+) -> Option<(KernelProgram, Plan)> {
+    let g = stored(extra, weights, &stored_dtypes(fwd, kv, weights));
     let (p, _, plan) = prepare(&g, target).ok()?;
     Some((p, plan))
 }
