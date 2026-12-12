@@ -113,9 +113,10 @@ impl Kv {
     /// tokens, if `short` is set: the tokens that each call reads at once,
     /// the first position it reads from and its `pos`. Chunks of `w` come
     /// first. The short prefill reads the rest if its calls read at most
-    /// 3/4 of `w` tokens in all. Past that, one more chunk of `w` takes
-    /// about as long, since every call also pays for its kernels and for
-    /// writing the cache.
+    /// half of `w` tokens in all. Past that, one more chunk of `w` is as
+    /// fast: with SmolLM2-135M on the Metal GPU of an M4, a call that reads
+    /// 64 tokens took half as long as one that reads 256, since few tiles
+    /// of a GEMM keep less of the GPU busy.
     pub fn reads(
         w: usize,
         short: Option<usize>,
@@ -126,7 +127,7 @@ impl Kv {
         let mut at = from;
         while at < n {
             let width = match short {
-                Some(s) if (n - at).div_ceil(s) * s * 4 <= w * 3 => s,
+                Some(s) if (n - at).div_ceil(s) * s * 2 <= w => s,
                 _ => w,
             };
             let pos = (at + width).min(n) - 1;
@@ -1114,7 +1115,7 @@ mod tests {
     use frugl_interp::{Env, Tensor, eval_graph};
 
     /// Chunks of the long prefill come first, and the short one reads an
-    /// end of up to 3/4 of a chunk. Without it the calls are those of
+    /// end of up to half a chunk. Without it the calls are those of
     /// [`Kv::chunks`].
     #[test]
     fn the_short_prefill_reads_the_end_of_a_prompt() {
@@ -1123,8 +1124,8 @@ mod tests {
         assert_eq!(reads(4, 47), [(64, 0, 46)]);
         assert_eq!(reads(100, 164), [(64, 100, 163)]);
         assert_eq!(reads(100, 165), [(64, 100, 163), (64, 101, 164)]);
-        assert_eq!(reads(0, 192), [(64, 0, 63), (64, 64, 127), (64, 128, 191)]);
-        assert_eq!(reads(0, 193), [(256, 0, 192)]);
+        assert_eq!(reads(0, 128), [(64, 0, 63), (64, 64, 127)]);
+        assert_eq!(reads(0, 129), [(256, 0, 128)]);
         let long = [
             (256, 4, 259),
             (256, 260, 515),
@@ -1132,6 +1133,11 @@ mod tests {
             (64, 524, 587),
         ];
         assert_eq!(reads(4, 588), long);
+        assert_eq!(
+            reads(4, 660),
+            [(256, 4, 259), (256, 260, 515), (256, 404, 659)]
+        );
+        assert_eq!(Kv::reads(1024, Some(64), 0, 512).len(), 8);
         for (w, from, n) in [(256, 0, 1), (256, 4, 588), (3, 2, 9), (16, 0, 16)] {
             let chunks: Vec<_> = Kv::chunks(w, from, n).map(|(s, p)| (w, s, p)).collect();
             assert_eq!(Kv::reads(w, None, from, n), chunks);
