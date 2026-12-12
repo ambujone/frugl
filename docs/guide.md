@@ -821,8 +821,7 @@ as they are stored. CUDA widens them to f32 16 MiB at a time for cuBLAS.
 The tests train LoRA on the tiny model with q8 and q4 weights. The
 interpreter and the C step give the same losses and params, bit for bit,
 as a run with f32 weights that starts from the quantized values. Metal
-and the CUDA step compiled as C stay within 1e-4 of them. CUDA has not
-run QLoRA on a GPU yet.
+and the CUDA step compiled as C stay within 1e-4 of them.
 
 `frugl fit` plans rank-16 LoRA on all seven linear layers at batch
 1x1024 from a model's config.json. These are the smallest plans it finds,
@@ -851,6 +850,34 @@ unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fit
 
 These are plans. Training Llama 3.1 8B with q4 weights has not been
 run yet.
+
+Qwen3-8B ran the README's pirate fine-tune with q4 weights on a free
+Kaggle T4 (16 GB). The `qwen3-8b` directory holds the model's
+config.json, tokenizer.json, model.safetensors.index.json and weight
+files from Hugging Face:
+
+```
+frugl new qwen3-8b/config.json --lora 16 --chat --weights q4 -o qwen3-8b/pirate.frugl
+cp examples/chat/train.jsonl examples/chat/val.jsonl qwen3-8b/
+frugl train qwen3-8b/pirate.frugl --backend cuda --tokenizer qwen3-8b/tokenizer.json --budget 13GiB --steps 30
+```
+
+The step at batch 4x128 plans 12.90 GiB. The GPU peaked at 13,363 MiB,
+which also counts the CUDA runtime. The process peaked at 16,789 MiB of
+host memory. The training loss fell from 5.01 at step 1 to 0.92 at step
+30. In a second run with `eval every 10` in the program, the loss on
+`val.jsonl` fell from 5.68 to 1.28. Asked "Where should I go on holiday?"
+at temperature 0, the model answered "Arr, if you're looking for a beach,
+the Maldives, Thailand, or the Caribbean. If you prefer mountains, the
+Swiss Alps, the Rockies, or the Andes." With bf16 weights the same
+fine-tune does not fit in 15 GiB:
+
+```
+frugl fit Qwen/Qwen3-8B --task lora --budget 15GiB
+error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 17.48 GiB, over by 2.48 GiB
+...
+  with --weights q8 it fits: 14.82 GiB
+```
 
 The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each
 format: `frugl new` with `--lora 16 --chat`, then 100 steps with the C
