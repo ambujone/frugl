@@ -1990,6 +1990,11 @@ frugl decodes about 7% faster at 16-bit: 123.2 to 133.6 tokens per second
 over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows.
 In a later run on the same kind of GPU, frugl with `--weights q4` generated
 143 to 168 tokens per second over 3 replies and peaked at 1,477 MiB.
+Since then a step groups its small kernels and loads quantized weights
+sooner. A run that timed both builds in turn measured 200.3 tokens per
+second with `--weights q4` against 171.1 before, as medians of 3 replies,
+and 136.5 against 131.4 with bf16 weights. Ollama was not timed in that
+run.
 Qwen3-1.7B was only timed in earlier, separate runs: frugl generated 52 to
 59 tokens per second in two, and Ollama with fp16 weights 66 in another.
 
