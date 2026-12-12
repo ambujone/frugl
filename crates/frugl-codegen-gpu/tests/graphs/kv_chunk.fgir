@@ -1,0 +1,23 @@
+// Attention of a chunk of 128 queries over 200 positions of which only
+// those up to `pos` count, as a prefill runs it over a KV cache: 4 heads
+// with sizes that make both GEMMs run in tiles. The keys and values past
+// `pos` are inputs like the others, as a cache holds old values there.
+input q: f32[1,4,128,32]
+input k: f32[1,4,200,32]
+input v: f32[1,4,200,32]
+input pos: i32[1]
+
+%q = input(q) : f32[1,4,128,32]
+%k = input(k) : f32[1,4,200,32]
+%v = input(v) : f32[1,4,200,32]
+%pos = input(pos) : i32[1]
+%s = matmul(%q, %k, tb) : f32[1,4,128,200] loc("attn/scores")
+%ji = iota(axis=3) : i32[1,4,128,200]
+%pb = broadcast(%pos) : i32[1,4,128,200]
+%keep = le(%ji, %pb) : bool[1,4,128,200]
+%ninf = const(-inf) : f32[1,4,128,200]
+%m = where(%keep, %s, %ninf) : f32[1,4,128,200] loc("attn/mask")
+%p = softmax(%m) : f32[1,4,128,200] loc("attn/softmax")
+%o = matmul(%p, %v) : f32[1,4,128,32] loc("attn/out")
+
+output o = %o

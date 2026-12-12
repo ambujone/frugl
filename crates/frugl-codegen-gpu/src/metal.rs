@@ -9,7 +9,8 @@ use crate::{GROUP, Launch, SIMD, inner};
 use frugl_codegen_c::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{DType, QBLOCK, ReduceOp};
 use frugl_sched::{
-    Access, BufferId, Gemm, Inst, KernelBody, KernelProgram, Limit, LoopNest, Matrix, Pass,
+    Access, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Limit, LoopNest,
+    Matrix, Pass,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -29,7 +30,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
     let mut table = Vec::new();
     let mut mps: Vec<String> = Vec::new();
     let waits = barriers(p, addr);
-    for ((k, launch), wait) in p.kernels.iter().zip(launches).zip(waits) {
+    for (i, ((k, launch), wait)) in p.kernels.iter().zip(launches).zip(waits).enumerate() {
         let Some(launch) = launch else {
             table.push("{-1, 0, 0, 0, 0}".to_string());
             continue;
@@ -50,7 +51,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
             continue;
         }
         let (text, offs) = match &k.body {
-            KernelBody::Loop(l) => kernel(p, addr, l, *launch),
+            KernelBody::Loop(l) => kernel(p, addr, l, *launch, past_limit_is_read(p, launches, i)),
             KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(p, addr, g),
             KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(p, addr, g),
             KernelBody::Gemm(g) => gemm(p, addr, g),
@@ -210,13 +211,28 @@ struct Ptrs {
     whole: Vec<BufferId>,
 }
 
+/// The limit that a row kernel stops `pass` at, if it has one inner loop.
+fn row_limit(pass: &Pass) -> Option<Access> {
+    let l = pass.limit.filter(|_| pass.inner.len() == 1)?;
+    Some(Access {
+        buf: l.buf,
+        offset: l.offset as isize,
+        strides: Vec::new(),
+        index: None,
+    })
+}
+
 impl Ptrs {
-    fn new(p: &KernelProgram, l: &LoopNest) -> Ptrs {
+    /// The pointers of `l`, with those to its limits if `limits`.
+    fn new(p: &KernelProgram, l: &LoopNest, limits: bool) -> Ptrs {
         let mut ptrs = Ptrs {
             list: Vec::new(),
             whole: Vec::new(),
         };
         for pass in &l.passes {
+            if let Some(a) = row_limit(pass).filter(|_| limits) {
+                ptrs.add(&a, false);
+            }
             for (_, i) in &pass.insts {
                 if let Inst::Load(a) = i {
                     if p.buffer(a.buf).dtype.is_quantized() && !ptrs.whole.contains(&a.buf) {
@@ -280,13 +296,55 @@ impl Ptrs {
     }
 }
 
+/// Whether a kernel of `p` other than kernel `i` may read an element that
+/// kernel `i`, a loop kernel, stores. With `false`, a row kernel that stops
+/// at the limit of a pass need not store the zeros past it. That is so if
+/// every kernel that reads the buffers it stores is a GEMM on the GPU that
+/// reads them as A and stops at the same limit along k, as the GEMM of
+/// attention's values reads the softmax of its scores.
+fn past_limit_is_read(p: &KernelProgram, launches: &[Option<Launch>], i: usize) -> bool {
+    let KernelBody::Loop(l) = &p.kernels[i].body else {
+        return true;
+    };
+    let limits: Vec<_> = l.passes.iter().filter_map(|pass| pass.limit).collect();
+    let [limit, ..] = limits[..] else {
+        return true;
+    };
+    let stored = p.kernels[i].writes();
+    let kept =
+        |b: &BufferId| p.buffer(*b).kind != BufKind::Temp || p.outputs.iter().any(|o| o.1 == *b);
+    if limits.iter().any(|l| *l != limit) || stored.iter().any(kept) {
+        return true;
+    }
+    let stops = |k: &Kernel, launch: &Option<Launch>| match (&k.body, launch) {
+        (KernelBody::Gemm(g), Some(Launch::Gemm | Launch::TiledGemm))
+        | (KernelBody::Gemm(g @ Gemm { tb: false, .. }), Some(Launch::Gemv)) => {
+            g.k_limit == Some(limit)
+                && stored.contains(&g.a.buf)
+                && ![g.b.buf, g.c.buf].iter().any(|b| stored.contains(b))
+                && !g.limits().any(|l| stored.contains(&l.buf))
+        }
+        _ => false,
+    };
+    let reads = |k: &Kernel| k.reads().iter().any(|b| stored.contains(b));
+    (p.kernels.iter().zip(launches).enumerate())
+        .any(|(j, (k, launch))| j != i && reads(k) && !stops(k, launch))
+}
+
 /// The text of a kernel after its name and the offsets of its pointers.
-fn kernel(p: &KernelProgram, addr: &[u64], l: &LoopNest, launch: Launch) -> (String, Vec<i64>) {
-    let ptrs = Ptrs::new(p, l);
+/// With `zeros`, a row kernel stores the zeros past the limit of a pass.
+fn kernel(
+    p: &KernelProgram,
+    addr: &[u64],
+    l: &LoopNest,
+    launch: Launch,
+    zeros: bool,
+) -> (String, Vec<i64>) {
+    let ptrs = Ptrs::new(p, l, matches!(launch, Launch::Rows { .. }));
     let mut w = String::new();
     match launch {
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
-        Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads),
+        Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads, zeros),
         Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
         Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm => {
             unreachable!("a loop kernel is not a GEMM")
@@ -403,7 +461,12 @@ fn elementwise(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest) {
 /// every thread of the row gets the same bits. Threads of a row wait for
 /// each other after each pass but the last, so later passes see its
 /// stores.
-fn rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: usize) {
+///
+/// A pass stops at its limit. With `zeros`, the loop then goes on over the
+/// elements past it to store the zeros, unless a later pass does. No
+/// thread gets other elements for it, so the results have the same bits as
+/// without.
+fn rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: usize, zeros: bool) {
     let rows: usize = l.outer.iter().product();
     let per_group = GROUP / threads;
     let simds = threads / SIMD;
@@ -468,14 +531,39 @@ fn rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: u
         } else {
             "j_".into()
         };
-        writeln!(
-            w,
-            "    for (uint n_ = {start}; n_ < {n}u; n_ += {threads}u) {{"
-        )
-        .unwrap();
-        digits(w, "        ", "n_", &pass.inner, l.outer.len());
+        match row_limit(pass) {
+            Some(a) => {
+                let at = element(&ptrs.local(&a), None);
+                writeln!(w, "    uint e{i}_ = (uint)frugl_limit({at}, {n});").unwrap();
+                writeln!(w, "    uint n{i}_ = {start};").unwrap();
+                writeln!(w, "    for (; n{i}_ < e{i}_; n{i}_ += {threads}u) {{").unwrap();
+            }
+            None => writeln!(
+                w,
+                "    for (uint n{i}_ = {start}; n{i}_ < {n}u; n{i}_ += {threads}u) {{"
+            )
+            .unwrap(),
+        }
+        digits(w, "        ", &format!("n{i}_"), &pass.inner, l.outer.len());
         iteration(w, "        ", p, ptrs, l, pass, &mut ix);
         writeln!(w, "    }}").unwrap();
+        // Later passes that all stop at the same limit read nothing past it.
+        let rest = &l.passes[i + 1..];
+        let stop = (rest.iter()).all(|q| (q.limit, &q.inner) == (pass.limit, &pass.inner));
+        let later =
+            |a: &Access| stop && rest.iter().flat_map(|q| &q.stores).any(|s| s.access == *a);
+        let zeros: Vec<_> = (pass.stores.iter())
+            .filter(|s| zeros && row_limit(pass).is_some() && !later(&s.access))
+            .collect();
+        if !zeros.is_empty() {
+            writeln!(w, "    for (; n{i}_ < {n}u; n{i}_ += {threads}u) {{").unwrap();
+            digits(w, "        ", &format!("n{i}_"), &pass.inner, l.outer.len());
+            for s in zeros {
+                let at = element(&ptrs.local(&s.access), None);
+                writeln!(w, "        {at} = 0;").unwrap();
+            }
+            writeln!(w, "    }}").unwrap();
+        }
         for red in &pass.reductions {
             let a = red.acc.0;
             match red.op {
@@ -737,6 +825,10 @@ const PAD: usize = 4;
 /// transposed. C goes through threadgroup memory on its way out, so tiles
 /// at the edges store only the elements inside C. Each element sums its
 /// products in the same order on every run.
+///
+/// A tile whose columns are all past the limit on the columns of C is left
+/// out. The steps of k end with the one that holds the limit on k, which
+/// stages zeros for the elements of A past it, whatever A holds there.
 fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     let (t, d) = (TILE, DEPTH);
     let (tm, tn) = (g.m.div_ceil(t), g.n.div_ceil(t));
@@ -774,6 +866,17 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         "    long r0_ = q_ / {tn}u * {t}, c0_ = q_ % {tn}u * {t};"
     )
     .unwrap();
+    let mut offsets = gemm_offsets(p, addr, g);
+    // All threads of a tile leave together, before any of them waits for
+    // the others.
+    if let Some(l) = &g.n_limit {
+        let n_ = limit(&mut w, &mut offsets, addr, "n_", g.n, l);
+        writeln!(w, "    if (c0_ >= {n_})\n        return;").unwrap();
+    }
+    let k = match &g.k_limit {
+        Some(l) => limit(&mut w, &mut offsets, addr, "k_", g.k, l),
+        None => g.k.to_string(),
+    };
     operand(&mut w, 0, "a", &g.a, false, "p_");
     operand(&mut w, 1, "b", &g.b, false, "p_");
     operand(&mut w, 2, "c", &g.c, true, "p_");
@@ -789,22 +892,29 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     )
     .unwrap();
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
-    writeln!(w, "    for (long k0_ = 0; k0_ < {}; k0_ += {d}) {{", g.k).unwrap();
+    writeln!(w, "    for (long k0_ = 0; k0_ < {k}; k0_ += {d}) {{").unwrap();
     // Element (x, y) of a staged tile with rows of `cols` elements and
     // `rows` rows, read from rows `row0 + x` and columns `col0 + y` of a
     // matrix with `nrows` rows, `ncols` columns and leading dimension `ld`.
+    // The end of a dim of `n` elements that tiles of `by` do not end at,
+    // or of k for A if it has a limit.
+    let end = |n: usize, by: usize| (!n.is_multiple_of(by)).then(|| n.to_string());
+    let a_end = match &g.k_limit {
+        Some(_) => Some(k.clone()),
+        None => end(g.k, d),
+    };
     let stage = |w: &mut String,
                  dst: &str,
                  src: &str,
                  (rows, cols, row): (usize, usize, usize),
                  (row0, col0): (&str, &str),
-                 (nrows, ncols, ld): (usize, usize, usize)| {
+                 (nrows, ncols, ld): (Option<String>, Option<String>, usize)| {
         let mut conds = Vec::new();
-        if !nrows.is_multiple_of(rows) {
-            conds.push(format!("{row0} + x < {nrows}"));
+        if let Some(n) = nrows {
+            conds.push(format!("{row0} + x < {n}"));
         }
-        if !ncols.is_multiple_of(cols) {
-            conds.push(format!("{col0} + y < {ncols}"));
+        if let Some(n) = ncols {
+            conds.push(format!("{col0} + y < {n}"));
         }
         let at = format!("({row0} + x) * {ld} + {col0} + y");
         let load = match src {
@@ -834,7 +944,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             "a",
             (d, t, a_row),
             ("k0_", "r0_"),
-            (g.k, g.m, lda),
+            (a_end, end(g.m, t), lda),
         );
     } else {
         stage(
@@ -843,7 +953,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             "a",
             (t, d, a_row),
             ("r0_", "k0_"),
-            (g.m, g.k, lda),
+            (end(g.m, t), a_end, lda),
         );
     }
     if g.tb {
@@ -853,7 +963,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             "b",
             (t, d, b_row),
             ("c0_", "k0_"),
-            (g.n, g.k, ldb),
+            (end(g.n, t), end(g.k, d), ldb),
         );
     } else {
         stage(
@@ -862,7 +972,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             "b",
             (d, t, b_row),
             ("k0_", "c0_"),
-            (g.k, g.n, ldb),
+            (end(g.k, d), end(g.n, t), ldb),
         );
     }
     writeln!(
@@ -955,7 +1065,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
 }}"
     )
     .unwrap();
-    (w, gemm_offsets(p, addr, g))
+    (w, offsets)
 }
 
 /// Most rows of C that the GEMV kernels compute. Each row keeps its own
