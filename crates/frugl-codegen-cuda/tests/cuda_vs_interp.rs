@@ -324,7 +324,7 @@ fn quantized_matrix_vector_products() {
     let (_, cu) = files.iter().find(|(f, _)| f == "quant_rows.cu").unwrap();
     assert!(!cu.contains("frugl_cuda_gemm_narrow("));
     // The kernels that take eight columns of C at once and four.
-    assert!(cu.contains("if (live7_) {") && cu.contains("s1_3 = s1_3 + "));
+    assert!(cu.contains("(live7_ ? ") && cu.contains("s1_3 = s1_3 + "));
     let n = check_for(
         Case {
             name: "quant_rows",
