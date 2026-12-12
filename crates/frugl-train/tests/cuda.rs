@@ -390,6 +390,46 @@ fn prefill_reads_only_the_filled_cache() {
     }
 }
 
+/// Generating one token at a time with q8 and q4 weights gives C's logits
+/// at every position. Each matmul is then a matrix-vector product, which
+/// reads the weights as stored instead of widening them for cuBLAS.
+#[test]
+fn quantized_weights_decode_with_the_logits_of_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = trainer(SHAKESPEARE, &[], Allow::default());
+    let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+    let tokens: Vec<u32> = (0..40).map(|i| ((i * 7 + 3) % 20) as u32).collect();
+    for weights in [Weights::Q8, Weights::Q4] {
+        let decode = |device| -> Vec<Vec<f64>> {
+            let sampler = t
+                .build_sampler(&portable(), device, weights, || {})
+                .unwrap();
+            t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
+                assert!(cache);
+                (tokens.iter().enumerate())
+                    .map(|(at, &token)| m.logits(Feed::Next(token, at)))
+                    .collect()
+            })
+            .unwrap()
+        };
+        let (got, want) = (decode(device()), decode(Device::Cpu));
+        // The matrix-vector kernels add products in another order.
+        let tol = if on_gpu() { 1e-3 } else { 1e-5 };
+        let mut worst = 0f64;
+        for (at, (got, want)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(got.len(), want.len());
+            let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+            let off = off.fold(0.0, f64::max);
+            assert!(off <= tol, "{weights:?}, position {at}: off by {off}");
+            worst = worst.max(off);
+        }
+        eprintln!("{weights:?}, 40 tokens: logits within {worst:.1e} of C");
+    }
+}
+
 /// Sampling at each evaluation runs the KV models in the step's arena on
 /// the trained params, gives C's text and leaves the run as it was.
 #[test]
