@@ -432,8 +432,8 @@ keeps values that PyTorch's fused kernels do not.
 - The Metal backend (`--backend metal`, macOS only) runs every example.
   With `--gemm mps` it is about 2x faster than the C backend at GPT-2
   size, but on the tiny model it is slower. Its training step has not been
-  compared with a GPU framework. Generating text is a little slower
-  than with mlx-lm in q4 and bf16, and level in q8 ([Speed](#speed)).
+  compared with a GPU framework. The guide compares how it generates
+  text with [Ollama](docs/guide.md#against-ollama-on-a-mac).
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
   new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
   there, and so is PyTorch's in fp16 ([Speed](#speed)).
@@ -556,30 +556,19 @@ earlier run, 9.7 ms against 10.9 ms ([guide](docs/guide.md#cuda)).
 Generating text, in tokens per second. bf16, q8 and q4 store each weight
 in about 16, 8 and 4 bits:
 
-| | frugl | other |
+| | frugl | Ollama |
 |---|---|---|
-| SmolLM2-135M, bf16, M4 GPU | 280 | mlx-lm 289 |
-| SmolLM2-135M, q8, M4 GPU | 429 | mlx-lm 418 |
-| SmolLM2-135M, q4, M4 GPU | 539 | mlx-lm 565 |
-| Qwen3-0.6B, q4, Tesla T4 | 239 | Ollama 225 |
-| Qwen3-0.6B, q8, Tesla T4 | 174 | Ollama 190 |
-| Qwen3-0.6B, bf16, Tesla T4 | 149 | Ollama 110 |
-| Llama 3.2 1B, q4, Tesla T4 | 179 | Ollama 190 |
+| SmolLM2-135M, q4, M4 MacBook Air | 455 | 408 |
+| SmolLM2-135M, q8, M4 MacBook Air | 358 | 305 |
+| SmolLM2-135M, bf16, M4 MacBook Air | 253 | 216 |
+| Qwen3-0.6B, q4, Tesla T4 | 239 | 225 |
+| Qwen3-0.6B, bf16, Tesla T4 | 149 | 110 |
 
-On the M4, frugl and mlx-lm took turns in the same rounds. frugl reaches
-about 95% of mlx-lm's speed in q4 and 97% in bf16, and is level in q8.
-
-On the T4, `frugl serve` and Ollama 0.40.22 took turns in the same run,
-both at a context of 4096, with the same prompt, thinking off and replies
-of 200 tokens. Ollama ran its Q4_K_M, Q8_0 and F16 files, all on the GPU.
-frugl is ahead with 4-bit and 16-bit weights of Qwen3-0.6B. Ollama is
-ahead with 8-bit weights and with Llama 3.2 1B. In an earlier
-run Ollama started sooner: its first token came after 0.02 s for a new
-prompt of about 30 tokens and 0.10 s for one of about 950, against 0.11 s
-and 0.52 s for frugl. It also used less GPU memory, 1,753 MiB at its peak
-with 16-bit weights against 2,295. Qwen3-1.7B was only timed in earlier,
-separate runs: frugl generated 52 to 59 tokens per second and Ollama 66.
-The [guide](docs/guide.md#cuda) has the full table.
+frugl and Ollama took turns in the same runs, at a context of 4096, with
+the same prompt and replies of the same length. The M4 rows read a prompt
+of 588 tokens, and the T4 rows ran with thinking off. The guide has the
+full tables for [the M4](docs/guide.md#against-ollama-on-a-mac) and
+[the T4](docs/guide.md#cuda).
 
 ## How it is checked
 
