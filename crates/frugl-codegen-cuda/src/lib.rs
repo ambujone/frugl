@@ -41,6 +41,7 @@
 
 mod gemv;
 mod group;
+mod iota;
 mod kernel;
 mod merge;
 
@@ -95,7 +96,7 @@ pub enum Launch {
 /// are merged into one and small kernels are grouped.
 pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
     let addr = addresses(p, layout);
-    let p = &group::group(&merge::merge(p, &addr), &addr);
+    let p = &group::group(&merge::merge(&iota::fold(p), &addr), &addr);
     p.kernels
         .iter()
         .map(|k| match &k.body {
@@ -109,7 +110,7 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
-    let p = &group::group(&merge::merge(p, &addr), &addr);
+    let p = &group::group(&merge::merge(&iota::fold(p), &addr), &addr);
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
 
