@@ -1229,6 +1229,16 @@ fn gemm_sweep_matches_an_f64_gemm() {
         bf16(sweep(2, 3, 50, 67, false, true)),
         bf16(sweep(2, 3, 64, 300, false, false)),
         wide(bf16(sweep(1, 1, 130, 40, true, false))),
+        // Short rows of B, which one thread adds up for a column of C.
+        wide(sweep(8, 2, 300, 64, false, true)),
+        wide(bf16(sweep(2, 2, 300, 256, false, true))),
+        sweep(1, 3, 70, 32, false, true),
+        Sweep {
+            shared: Some('b'),
+            alpha: 0.5,
+            beta: 0.75,
+            ..wide(sweep(4, 3, 65, 32, false, true))
+        },
         // A bf16 B with a C of many rows, widened for cuBLAS.
         bf16(sweep(1, 129, 257, 95, false, true)),
         bf16(sweep(1, 200, 150, 77, false, false)),
@@ -1266,6 +1276,9 @@ fn gemm_sweep_matches_an_f64_gemm() {
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let files = emit(&p, &layout, &options(n)).unwrap().files;
+    // One thread for a column of C with a short row of B.
+    let cu = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
+    assert!(cu.contains("unsigned u_ = blockIdx.x * 256u + threadIdx.x;"));
     let got = parse_dump(&p, &build_and_dump(&dir, n, &files, 1, 0, &[]), 1);
     let mut worst = 0f64;
     for (i, s) in cases.iter().enumerate() {
