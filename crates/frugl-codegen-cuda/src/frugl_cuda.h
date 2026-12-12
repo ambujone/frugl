@@ -31,6 +31,10 @@
  *
  * Kernels and GEMMs run in order on the default stream. A failed CUDA or
  * cuBLAS call sets the step status to FRUGL_ERR_GPU and prints why.
+ *
+ * A model whose step takes nothing from the host and only launches kernels
+ * also has <model>_queue and <model>_finish, for a caller that queues a
+ * step before the one before it is done (see frugl_cuda_queue).
  */
 #ifndef FRUGL_CUDA_H
 #define FRUGL_CUDA_H
@@ -56,6 +60,11 @@ enum { FRUGL_ERR_GPU = 2 };
 /* The most f32 values that a bf16, q8 or q4 GEMM widens at a time, unless
  * one row of B has more: 16 MiB. */
 #define FRUGL_CUDA_WIDE (1 << 22)
+
+/* The most steps that are queued at once, and the most i32 states of one
+ * element that a queued step reports to the host. */
+#define FRUGL_CUDA_AHEAD 8
+#define FRUGL_CUDA_REPORT 7
 
 #if defined(FRUGL_CUDA_EMULATE)
 
@@ -179,6 +188,15 @@ typedef struct {
      * of wide_floats f32 values. */
     float *wide;
     size_t wide_floats;
+    /* The steps that are queued, oldest first from `first`, and what each
+     * reports once it is done: its status and its i32 states of one
+     * element, one row of `reports` for each. */
+    int first, queued;
+    int32_t (*reports)[FRUGL_CUDA_REPORT + 1];
+#if !defined(FRUGL_CUDA_EMULATE)
+    int32_t *report;                    /* the row of the last step, on the device */
+    cudaEvent_t done[FRUGL_CUDA_AHEAD]; /* reached when a step's row is copied */
+#endif
 } frugl_cuda_model;
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
@@ -617,11 +635,177 @@ static inline const void *frugl_cuda_output(uint8_t *H, size_t at, size_t bytes)
     return H + at;
 }
 
+/* Queued steps, for a caller that generates text and must not keep the GPU
+ * waiting between tokens. <model>_queue starts a step and returns, and
+ * <model>_finish waits for the oldest step queued. The i32 states of one
+ * element are how the host and such a model talk: the caller sets them in
+ * the host arena before the first step of a run, such as the token and the
+ * position it starts from, and finds them there after <model>_finish as
+ * that step left them, though later steps may have run. With a step
+ * queued, the caller must not write to the arena or call anything else on
+ * it. */
+
+#if !defined(FRUGL_CUDA_EMULATE)
+/* The byte offsets in the arena of the states that a step reports. */
+typedef struct {
+    long at[FRUGL_CUDA_REPORT];
+} frugl_cuda_places;
+
+/* Copies the step status and the i32 at each of the `n` places to `row`. */
+__global__ static void frugl_cuda_report_k(const uint8_t *A, frugl_cuda_places at, int n,
+                                           int32_t *row)
+{
+    unsigned t = threadIdx.x;
+    if (t == 0)
+        row[0] = *(const int32_t *)A;
+    else if (t <= (unsigned)n)
+        row[t] = *(const int32_t *)(A + at.at[t - 1]);
+}
+#endif
+
+/* Makes the memory of the reports. Returns 0 after a failure. */
+static inline int frugl_cuda_reports(frugl_cuda_model *m)
+{
+    if (m->reports)
+        return 1;
+#if defined(FRUGL_CUDA_EMULATE)
+    m->reports = (int32_t (*)[FRUGL_CUDA_REPORT + 1])calloc(FRUGL_CUDA_AHEAD, sizeof *m->reports);
+    if (!m->reports)
+        frugl_cuda_fail(m, "cannot queue a step", "out of memory");
+#else
+    {
+        /* The host memory is pinned, so that the copy into it does not make
+         * the host wait. */
+        void *rows = NULL, *row = NULL;
+        cudaError_t e = cudaMallocHost(&rows, FRUGL_CUDA_AHEAD * sizeof *m->reports);
+        int i, made = 0;
+        if (e == cudaSuccess)
+            e = cudaMalloc(&row, sizeof *m->reports);
+        for (; e == cudaSuccess && made < FRUGL_CUDA_AHEAD; made++)
+            e = cudaEventCreateWithFlags(&m->done[made], cudaEventDisableTiming);
+        if (e != cudaSuccess) {
+            frugl_cuda_fail(m, "cannot queue a step", cudaGetErrorString(e));
+            /* The last event was not made. */
+            for (i = 0; i + 1 < made; i++)
+                cudaEventDestroy(m->done[i]);
+            if (row)
+                cudaFree(row);
+            if (rows)
+                cudaFreeHost(rows);
+            return 0;
+        }
+        m->reports = (int32_t (*)[FRUGL_CUDA_REPORT + 1])rows;
+        m->report = (int32_t *)row;
+    }
+#endif
+    return m->reports != NULL;
+}
+
+/* Starts a queued step on the host arena H. `set` holds the byte offsets
+ * of the model's `n` i32 states of one element. With no step queued it
+ * starts as frugl_cuda_begin does and then uploads those states. With a
+ * step queued it takes nothing from the host, which would wait for that
+ * step: the new step reads what the one before it left on the device, and
+ * the step status stays as it is, so a failure is kept. Returns NULL
+ * after a failure, or if FRUGL_CUDA_AHEAD steps are queued. */
+static inline frugl_cuda_model *frugl_cuda_queue(uint8_t *H, size_t bytes, int count,
+                                                 const size_t *offset,
+                                                 const frugl_tensor_info *info,
+                                                 const size_t *set, int n)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    int i;
+    if (m && m->queued > 0)
+        return m->err == FRUGL_OK && m->queued < FRUGL_CUDA_AHEAD ? m : NULL;
+    m = frugl_cuda_begin(H, bytes, count, offset, info);
+    if (!m)
+        return NULL;
+    for (i = 0; i < n; i++)
+        frugl_cuda_upload(m, set[i], H + set[i], sizeof(int32_t));
+    return m->err == FRUGL_OK && frugl_cuda_reports(m) ? m : NULL;
+}
+
+/* Ends the launches of a queued step: once its kernels are done, its
+ * status and its states at `set` go to the host memory of its report.
+ * Returns FRUGL_OK, or FRUGL_ERR_GPU if the step could not be queued. */
+static inline int frugl_cuda_queued(frugl_cuda_model *m, const size_t *set, int n)
+{
+    int slot = (m->first + m->queued) % FRUGL_CUDA_AHEAD, i;
+#if defined(FRUGL_CUDA_EMULATE)
+    memcpy(&m->reports[slot][0], m->dev, sizeof(int32_t));
+    for (i = 0; i < n; i++)
+        memcpy(&m->reports[slot][1 + i], m->dev + set[i], sizeof(int32_t));
+#else
+    if (m->err == FRUGL_OK) {
+        frugl_cuda_places at;
+        cudaError_t e;
+        for (i = 0; i < FRUGL_CUDA_REPORT; i++)
+            at.at[i] = i < n ? (long)set[i] : 0;
+        frugl_cuda_report_k<<<1, FRUGL_CUDA_REPORT + 1>>>(m->dev, at, n, m->report);
+        frugl_cuda_check(m);
+        e = cudaMemcpyAsync(m->reports[slot], m->report, sizeof *m->reports,
+                            cudaMemcpyDeviceToHost, 0);
+        if (e == cudaSuccess)
+            e = cudaEventRecord(m->done[slot], 0);
+        if (e != cudaSuccess)
+            frugl_cuda_fail(m, "cannot queue a step", cudaGetErrorString(e));
+    }
+#endif
+    if (m->err != FRUGL_OK)
+        return m->err;
+    m->queued++;
+    return FRUGL_OK;
+}
+
+/* Waits for the oldest queued step of the host arena H and copies its
+ * report there: the states at `set` as it left them and the step status.
+ * Returns FRUGL_OK or FRUGL_ERR_GPU. */
+static inline int frugl_cuda_finish(uint8_t *H, const size_t *set, int n)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    const int32_t *row;
+    int i;
+    if (!m || m->queued == 0)
+        return FRUGL_ERR_GPU;
+    row = m->reports[m->first];
+#if !defined(FRUGL_CUDA_EMULATE)
+    {
+        cudaError_t e = cudaEventSynchronize(m->done[m->first]);
+        if (e != cudaSuccess)
+            frugl_cuda_fail(m, "waiting for a step failed", cudaGetErrorString(e));
+        frugl_cuda_check(m);
+    }
+#endif
+    m->first = (m->first + 1) % FRUGL_CUDA_AHEAD;
+    m->queued--;
+    if (m->err != FRUGL_OK) {
+        *(int *)H = m->err;
+        return m->err;
+    }
+    for (i = 0; i < n; i++)
+        memcpy(H + set[i], &row[1 + i], sizeof(int32_t));
+    *(int *)H = row[0];
+    return FRUGL_OK;
+}
+
 static inline void frugl_cuda_release(uint8_t *H)
 {
     frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
     if (!m)
         return;
+#if defined(FRUGL_CUDA_EMULATE)
+    free(m->reports);
+#else
+    /* Queued steps still use the memory. */
+    cudaDeviceSynchronize();
+    if (m->reports) {
+        int i;
+        for (i = 0; i < FRUGL_CUDA_AHEAD; i++)
+            cudaEventDestroy(m->done[i]);
+        cudaFreeHost(m->reports);
+        cudaFree(m->report);
+    }
+#endif
     frugl_cuda_free(m->dev);
 #if !defined(FRUGL_CUDA_EMULATE)
     cudaFree(m->wide);

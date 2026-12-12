@@ -17,7 +17,8 @@ use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Kv, Log, Run, RunOptions, Sampling, Trainer, Weights,
+    Batch, COptions, Device, Feed, Kv, Log, Run, RunOptions, Sampling, Saved, SavedData, Trainer,
+    Weights,
 };
 use tools::have_cc;
 
@@ -427,6 +428,55 @@ fn quantized_weights_decode_with_the_logits_of_c() {
             worst = worst.max(off);
         }
         eprintln!("{weights:?}, 40 tokens: logits within {worst:.1e} of C");
+    }
+}
+
+/// At temperature 0 the model that picks each token itself runs with its
+/// steps queued ahead, so the GPU never waits for the host. The text is
+/// the one that the next-token model gives when the host picks each token
+/// from its logits, for every way to store the weights, and the same when
+/// a reply stops early at a token or fills the context.
+#[test]
+fn queued_steps_give_the_text_of_waited_steps() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let cases = [
+        (TINY, Weights::F32, 40),
+        (SHAKESPEARE, Weights::Bf16, 100),
+        (SHAKESPEARE, Weights::Q8, 30),
+        (TINY, Weights::Q4, 40),
+    ];
+    for (src, weights, tokens) in cases {
+        let t = trainer(src, &[], Allow::default());
+        // Params times 25 put the logits of an untrained model far apart,
+        // so the text is more than one letter.
+        let loud = |p: Saved| Saved {
+            data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 25.0).collect()),
+            ..p
+        };
+        let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+        let params: Vec<Saved> = params.into_iter().map(loud).collect();
+        let mut sampler = t
+            .build_sampler(&portable(), device(), weights, || {})
+            .unwrap();
+        assert!(sampler.overlap, "{weights:?}: no steps are queued");
+        for prompt in ["ma", "mary had a little lamb"] {
+            let s = Sampling {
+                prompt: prompt.into(),
+                tokens,
+                temperature: 0.0,
+                seed: 0,
+            };
+            let mut text = |overlap: bool| {
+                sampler.overlap = overlap;
+                t.sample_from(&sampler, params.clone(), &s).unwrap()
+            };
+            let (ahead, waited) = (text(true), text(false));
+            assert_eq!(ahead, waited, "{weights:?}, after {prompt:?}");
+            assert_eq!(ahead.chars().count(), tokens);
+        }
     }
 }
 

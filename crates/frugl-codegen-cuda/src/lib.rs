@@ -122,6 +122,9 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
     // True if a kernel has checked a runtime index since the host last
     // read the step status.
     let mut unchecked = false;
+    // True if the step only launches kernels, without a wait for the GPU
+    // or a call to cuBLAS.
+    let mut launches_only = true;
     for (i, k) in p.kernels.iter().enumerate() {
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
         // A kernel that checks a runtime index reports a bad one in the
@@ -151,6 +154,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
             )
             .unwrap();
             unchecked = false;
+            launches_only = false;
         }
         let k = match &k.body {
             KernelBody::Loop(l) => {
@@ -163,6 +167,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
                 gemms += 1;
                 if !gemv::fits(g) {
                     writeln!(body, "    {}", gemm(p, &addr, g)?).unwrap();
+                    launches_only = false;
                     continue;
                 }
                 gemv::kernel(p, &addr, g, guard)?
@@ -180,6 +185,10 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
         )
         .unwrap();
     }
+
+    // The states through which the host and a step that is queued ahead
+    // talk, if the step can be.
+    let ahead = reported(p).filter(|_| launches_only);
 
     let mut s = String::new();
     let w = &mut s;
@@ -199,12 +208,29 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
         "/* Makes the GPU's copy of an arena `bytes` long, unless it is longer,\n   so that the models that share the arena never grow it. Returns 0, or\n   FRUGL_ERR_GPU if the GPU has no room. */\nint {n}_reserve(void *arena, size_t bytes);\n\n/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n"
     )
     .unwrap();
+    if ahead.is_some() {
+        writeln!(
+            w,
+            "/* For frugl's text generation, and not part of the API of {n}.h. The\n   step takes nothing from the host and only launches kernels, so the\n   caller can queue a step before the one before it is done. {n}_queue\n   starts a step and returns. {n}_finish waits for the oldest step\n   queued. Each returns FRUGL_OK or FRUGL_ERR_GPU, and {n}_error says\n   whether a kernel failed. frugl_cuda.h says how the caller and the\n   steps talk through the model's i32 states of one element. */\nint {n}_queue(uint8_t *H_);\nint {n}_finish(uint8_t *H_);\n"
+        )
+        .unwrap();
+    }
     w.push_str(&host.source);
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
     for (f, text) in fns.iter().enumerate() {
         writeln!(w, "__global__ void {n}_f{f}{text}").unwrap();
     }
 
+    if ahead.is_some() {
+        writeln!(
+            w,
+            "/* Launches the kernels of a step. */\nstatic void {n}_launch(frugl_cuda_model *m_)\n{{\n    uint8_t *A_ = m_->dev;\n    (void)A_;"
+        )
+        .unwrap();
+        w.push_str(&body);
+        writeln!(w, "}}\n").unwrap();
+        body = format!("    {n}_launch(m_);\n");
+    }
     writeln!(
         w,
         "float {n}_step_v({n}_model *model, const void *const *inputs, const float *scalars)\n{{"
@@ -287,11 +313,42 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
         "int {n}_reserve(void *arena, size_t bytes)\n{{\n    return frugl_cuda_arena((uint8_t *)arena, bytes) ? FRUGL_OK : FRUGL_ERR_GPU;\n}}\n\nvoid {n}_release(void *arena)\n{{\n    frugl_cuda_release((uint8_t *)arena);\n}}"
     )
     .unwrap();
+    if let Some(states) = ahead {
+        let places: Vec<String> = (states.iter())
+            .map(|b| addr[b.index()].to_string())
+            .collect();
+        let count = states.len();
+        writeln!(
+            w,
+            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{}, 0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    {n}_launch(m_);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}",
+            places.join(", ")
+        )
+        .unwrap();
+    }
 
     let mut files = host.files;
     files.push(("frugl_cuda.h".into(), HOST.into()));
     files.push((format!("{n}.cu"), s));
     Ok(CSource { files })
+}
+
+/// Most states that a queued step reports, `FRUGL_CUDA_REPORT` in the host.
+const REPORT: usize = 7;
+
+/// The i32 states of one element of `p`, if a step of `p` takes nothing
+/// from the host and has few enough of them to report: a caller may then
+/// queue a step before the one before it is done, and reads from them what
+/// each step did (see `frugl_cuda.h`). The model that generates text one
+/// token at a time and picks each token itself is such a model. Its states
+/// of one i32 are the token it feeds next and its position.
+fn reported(p: &KernelProgram) -> Option<Vec<frugl_sched::BufferId>> {
+    let small = |b: &&frugl_sched::BufferId| {
+        let b = p.buffer(**b);
+        b.kind == frugl_sched::BufKind::State && b.dtype == DType::I32 && b.elems == 1
+    };
+    let states: Vec<_> = p.persistent.iter().filter(small).copied().collect();
+    let ok = p.inputs.is_empty() && p.scalars.is_empty() && states.len() <= REPORT;
+    ok.then_some(states)
 }
 
 /// The call that runs `g`, with its operands as byte offsets in the arena.

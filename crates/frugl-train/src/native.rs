@@ -289,8 +289,9 @@ pub struct Sampler {
     /// of the next token before the GPU is done with the current one, so
     /// that the GPU does not wait for the host between tokens. The token
     /// is then picked on the GPU, and the text is the same.
-    /// [`Trainer::build_sampler`] sets it for a Metal sampler whose
-    /// next-token model runs wholly on the GPU. A caller may clear it.
+    /// [`Trainer::build_sampler`] sets it for a Metal or CUDA sampler
+    /// whose next-token model runs wholly on the GPU. A caller may clear
+    /// it.
     pub overlap: bool,
     lib: Library,
 }
@@ -388,8 +389,8 @@ impl Trainer {
     /// with [`Trainer::sample_from`], or loads them from the cache. They are
     /// the programs that [`crate::plan_sampling`] plans, with the same
     /// memory plans, so their arena has no room for optimizer state. A
-    /// Metal sampler also gets the greedy model of [`Kv`], if its steps
-    /// can be queued ahead (see [`Sampler::overlap`]). They store the
+    /// Metal or CUDA sampler also gets the greedy model of [`Kv`], if its
+    /// steps can be queued ahead (see [`Sampler::overlap`]). They store the
     /// params as `weights`. Calls `compiling` just before it
     /// compiles models that are not in the cache.
     pub fn build_sampler(
@@ -442,7 +443,7 @@ impl Trainer {
             // must find the params and the cache where the others keep
             // them. Its other states follow them. Models on rows have none.
             let greedy = match device {
-                Device::Metal if rows.is_none() => {
+                Device::Metal | Device::Cuda | Device::CudaEmulated if rows.is_none() => {
                     plan_greedy(&self.fwd, &self.kv, device.target(), weights)
                 }
                 _ => None,
@@ -875,8 +876,12 @@ struct Greedy<'a> {
     pos: *mut i32,
     classes: *mut i32,
     /// The state [`PICKED`], of `context` i32s.
-    picked: *const i32,
+    picked: *mut i32,
     context: usize,
+    /// True if the steps run on a copy of the arena in device memory, as
+    /// CUDA steps do. The host then finds in `idx` the token that a step
+    /// picked, once it has waited for the step.
+    copied: bool,
 }
 
 impl<'a> Greedy<'a> {
@@ -898,6 +903,7 @@ impl<'a> Greedy<'a> {
             Ok(Greedy {
                 queue: lib.sym(GREEDY, "queue")?,
                 finish: lib.sym(GREEDY, "finish")?,
+                copied: m.arena.device_copy.get().is_some(),
                 m,
                 idx,
                 pos,
@@ -929,7 +935,9 @@ impl<'a> Greedy<'a> {
 /// - The host only reads while steps are queued: the slot of
 ///   [`PICKED`] of a step that is done, which later steps do not write
 ///   since each writes the slot of its own position, and the step status,
-///   which a kernel only ever sets to a failure.
+///   which a kernel only ever sets to a failure. A CUDA step works on
+///   the arena's copy in device memory, and waiting for it brings its
+///   token and the status to the host.
 /// - An `Ahead` borrows the whole [`Decoder`], so the prefill and
 ///   next-token models, which share the arena and would write their inputs
 ///   and the cache into it, cannot run while it lives. Dropping the greedy
@@ -993,7 +1001,13 @@ impl<'d, 'a> Ahead<'d, 'a> {
         self.pos += 1;
         failure(gpu)?;
         failure(unsafe { (self.g.m.error)(m) })?;
-        Ok(unsafe { self.g.picked.add(self.pos - 1).read() } as u32)
+        let slot = unsafe { self.g.picked.add(self.pos - 1) };
+        if self.g.copied {
+            // The step wrote its slot on the device. The host's slot gets
+            // the token from `idx`, which the wait brought along.
+            unsafe { slot.write(self.g.idx.read()) };
+        }
+        Ok(unsafe { slot.read() } as u32)
     }
 
     /// Waits for every queued step and gives the first failure.
@@ -2053,9 +2067,16 @@ mod tests {
     /// no Metal device. `FRUGL_REQUIRE_TOOLS=1` makes that a failure on
     /// macOS. Metal is only on macOS, so elsewhere no test requires it.
     fn tiny_on_metal() -> Option<(Trainer, Sampler, Rc<Arena>)> {
+        tiny_on(Device::Metal)
+    }
+
+    /// As [`tiny_on_metal`], on Metal or with the CUDA step compiled as C,
+    /// which needs only `cc`.
+    fn tiny_on(device: Device) -> Option<(Trainer, Sampler, Rc<Arena>)> {
         let cc = Command::new("cc").arg("--version").output();
-        if !cc.is_ok_and(|o| o.status.success()) || check_metal().is_err() {
-            let required = cfg!(target_os = "macos")
+        let metal = device == Device::Metal;
+        if !cc.is_ok_and(|o| o.status.success()) || (metal && check_metal().is_err()) {
+            let required = (cfg!(target_os = "macos") || !metal)
                 && std::env::var_os("FRUGL_REQUIRE_TOOLS").is_some_and(|v| v == "1");
             assert!(!required, "FRUGL_REQUIRE_TOOLS=1 requires `cc` and Metal");
             eprintln!("skipped, needs `cc` and a Metal device");
@@ -2068,7 +2089,7 @@ mod tests {
         ];
         let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &texts).unwrap();
         let sampler = t
-            .build_sampler(&COptions::default(), Device::Metal, Weights::Bf16, || {})
+            .build_sampler(&COptions::default(), device, Weights::Bf16, || {})
             .unwrap();
         assert!(sampler.overlap, "the tiny model queues no steps");
         let arena = t.sampler_arena(&sampler, Vec::new(), 3).unwrap();
@@ -2109,7 +2130,13 @@ mod tests {
     /// with their tokens written, and the next run goes on after them.
     #[test]
     fn queued_steps_end_before_their_run_is_dropped() {
-        let Some((t, sampler, arena)) = tiny_on_metal() else {
+        for device in [Device::Metal, Device::CudaEmulated] {
+            queued_steps_end_on(device);
+        }
+    }
+
+    fn queued_steps_end_on(device: Device) {
+        let Some((t, sampler, arena)) = tiny_on(device) else {
             return;
         };
         let (lib, models) = (&sampler.lib, &sampler.models);
@@ -2168,7 +2195,13 @@ mod tests {
     /// run reports it although the step before it had ended well.
     #[test]
     fn a_failed_queued_step_fails_the_run() {
-        let Some((t, sampler, arena)) = tiny_on_metal() else {
+        for device in [Device::Metal, Device::CudaEmulated] {
+            a_failed_queued_step_fails_on(device);
+        }
+    }
+
+    fn a_failed_queued_step_fails_on(device: Device) {
+        let Some((t, sampler, arena)) = tiny_on(device) else {
             return;
         };
         let (lib, models) = (&sampler.lib, &sampler.models);
