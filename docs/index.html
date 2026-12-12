@@ -380,7 +380,7 @@
   .code button:hover { border-color: #ffffff; }
 
   /* Measured runs and the table. */
-  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 20px 0 8px; padding: 0; list-style: none; }
+  .facts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 20px 0 8px; padding: 0; list-style: none; }
   .facts li { background: var(--panel); border-radius: 14px; padding: 18px 20px; }
   .facts .value { display: block; font-size: 26px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; }
   .facts .label { display: block; font-size: 14px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
@@ -622,7 +622,8 @@ Not every model in the list has been run yet.</p>
   <summary>Which models have been run</summary>
   <p class="muted small">frugl plans every model in the list. It has trained SmolLM2-135M and 360M, Qwen2.5-0.5B
   and 3B, Qwen3-0.6B, Llama-3.2-1B, TinyLlama-1.1B and Gemma 3 270M. Qwen2.5-3B ran 5 steps and was checked
-  against Hugging Face transformers on a Kaggle CPU machine. The other models, such as SmolLM2-1.7B,
+  against Hugging Face transformers on a Kaggle CPU machine. Qwen3-8B was fine-tuned with LoRA and
+  4-bit weights on a Kaggle T4 GPU. The other models, such as SmolLM2-1.7B,
   Qwen2.5-1.5B and Qwen2.5-7B, have only been planned.</p>
 </details>
 <details class="run-only" hidden>
@@ -870,6 +871,10 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
     fanless 16 GB MacBook Air. The plan is 8.25 GiB, with some values stored in 16 or
     8 bits. A step of 128 tokens takes 2.9 s, and the longest run so far is
     50 steps.</span></li>
+  <li><span class="value">Qwen3-8B</span><span class="label">A LoRA fine-tune on a free 16 GB
+    T4 GPU on Kaggle, with the frozen weights stored in 4 bits (QLoRA). The plan for a step
+    is 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
+    5.68 to 1.28.</span></li>
   <li><span class="value">86 vs 91 ms</span><span class="label">Time of a GPT-2 124M step on a Tesla T4
     GPU in 32-bit (fp32) at batch 4x64, frugl vs PyTorch with torch.compile and fused AdamW.
     GPU memory peaks at 2.05 vs 2.70 GiB. llm.c takes 81 ms, and PyTorch in 16-bit (fp16)
@@ -878,6 +883,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <p class="muted small sources">How they were measured:
   <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#qlora">Qwen3-8B</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#cuda">T4</a>.</p>
 </section>
 

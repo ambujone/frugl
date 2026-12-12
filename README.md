@@ -29,6 +29,9 @@ Before it runs, frugl estimates the memory a step takes. That is its plan.
 - **Llama 3.2 1B:** the plan for a step that updates every weight is 15.40 GiB
   with all values in 32 bits. frugl gets it down to 8.25 GiB, mostly by storing
   some values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
+- **Qwen3-8B:** a LoRA fine-tune runs on a free 16 GB GPU, a T4 on Kaggle.
+  With the frozen weights stored in 4 bits (QLoRA), the plan for a step is
+  12.90 GiB and the GPU peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
 - **GPT-2 124M:** training peaked at 3.13 GiB. Eager PyTorch (its default mode)
   took 6.90 GiB
   ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
@@ -46,8 +49,9 @@ Qwen3 models from Hugging Face. [`frugl serve`](docs/guide.md#serving) lets apps
 made for OpenAI's chat API use them on your computer.
 
 frugl is pre-alpha. Today it suits training and running small models on a
-laptop. The largest model it has trained is Qwen2.5-3B, for 5 steps on a Kaggle
-CPU machine. See [what it can't do yet](#limits).
+laptop. The largest full fine-tune so far is Qwen2.5-3B, for 5 steps on a Kaggle
+CPU machine, and the largest LoRA fine-tune is Qwen3-8B, for 30 steps on a
+Kaggle GPU. See [what it can't do yet](#limits).
 
 ## Try it in 5 minutes
 
@@ -383,8 +387,8 @@ keeps values that PyTorch's fused kernels do not.
 - Pre-alpha, with one author.
 - Only GPT-style models that predict the next token, with sizes fixed when the
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
-  Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and Gemma 3
-  270M.
+  Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B, and
+  Gemma 3 270M.
 - Training data is text or conversations. Chat knows five formats (templates):
   ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off, Llama 3, Gemma 3 and
   Mistral 7B Instruct v0.3. Only Qwen3's writes tool calls.
