@@ -453,26 +453,36 @@ fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads
         }
         writeln!(w, "    }}").unwrap();
         if !pass.reductions.is_empty() {
+            let ty = |red: &Reduction| if red.wide { "double" } else { "float" };
             wait(w);
-            writeln!(w, "{pad}if (j_ < {groups}u)").unwrap();
-            writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {FOLD}u; q_++) {{").unwrap();
-            for (red, at) in pass.reductions.iter().zip(&partial) {
-                let x = format!("{at} + j_ * {FOLD}u]");
-                let y = format!("{at} + j_ * {FOLD}u + q_]");
-                writeln!(w, "{pad}        {}", join(red, &x, &y)).unwrap();
+            writeln!(w, "{pad}if (j_ < {groups}u) {{").unwrap();
+            for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
+                writeln!(w, "{pad}    {} v{k}_ = {at} + j_ * {FOLD}u];", ty(red)).unwrap();
             }
-            writeln!(w, "{pad}    }}\n    }}").unwrap();
-            wait(w);
-            writeln!(w, "{pad}if (j_ == 0) {{").unwrap();
-            writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {groups}u; q_++) {{").unwrap();
-            for (red, at) in pass.reductions.iter().zip(&partial) {
-                let (x, y) = (format!("{at}]"), format!("{at} + q_ * {FOLD}u]"));
-                writeln!(w, "{pad}        {}", join(red, &x, &y)).unwrap();
+            writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {FOLD}u; q_++) {{").unwrap();
+            for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
+                let y = format!("{at} + j_ * {FOLD}u + q_]");
+                writeln!(w, "{pad}        {}", join(red, &format!("v{k}_"), &y)).unwrap();
             }
             writeln!(w, "{pad}    }}").unwrap();
-            for (red, at) in pass.reductions.iter().zip(&partial) {
+            for (k, at) in partial.iter().enumerate() {
+                writeln!(w, "{pad}    {at} + j_ * {FOLD}u] = v{k}_;").unwrap();
+            }
+            writeln!(w, "{pad}}}\n    }}").unwrap();
+            wait(w);
+            writeln!(w, "{pad}if (j_ == 0) {{").unwrap();
+            for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
+                writeln!(w, "{pad}    {} v{k}_ = {at}];", ty(red)).unwrap();
+            }
+            writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {groups}u; q_++) {{").unwrap();
+            for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
+                let y = format!("{at} + q_ * {FOLD}u]");
+                writeln!(w, "{pad}        {}", join(red, &format!("v{k}_"), &y)).unwrap();
+            }
+            writeln!(w, "{pad}    }}").unwrap();
+            for (k, red) in pass.reductions.iter().enumerate() {
                 let cast = if red.wide { "(float)" } else { "" };
-                writeln!(w, "{pad}    acc_[{}] = {cast}{at}];", done.len()).unwrap();
+                writeln!(w, "{pad}    acc_[{}] = {cast}v{k}_;", done.len()).unwrap();
                 done.push(red.acc.0);
             }
             writeln!(w, "{pad}}}\n    }}").unwrap();
