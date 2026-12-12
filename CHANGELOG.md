@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - The Kaggle notebook uses frugl 0.5.3, opens with what the run shows and fine-tunes SmolLM2 as the README's quickstart does. Its cells print only the lines that matter, and its last cell runs `frugl fit` on a model you pick. An optional section, off by default, fine-tunes Qwen3-8B with QLoRA on the free T4 in a 13 GiB budget. The README's Kaggle button opens the notebook on Kaggle with its outputs.
+- CUDA: generating text launches fewer kernels and reads q4 and q8 weights sooner. The small kernels between two matrix-vector products, such as a residual add and a norm, run as one kernel. A quantized matrix-vector kernel loads the codes of all 8 of its outputs before it adds any, and one thread adds up each score of attention over the KV cache. On a Tesla T4 at a context of 4096, `frugl serve --backend cuda --weights q4` generated 200.3 tokens per second with Qwen3-0.6B against 171.1 before, a step of 619 kernels against 960. Llama 3.2 1B went from 148.0 to 153.9, Qwen3-0.6B with bf16 weights from 131.4 to 136.5 and Qwen3-8B with q4 at a context of 512 from 28.5 to 29.6. These are medians of the replies after the first, with both builds timed in one run, and every reply had the same text as before.
 
 ## 0.5.4 (2026-12-12)
 
