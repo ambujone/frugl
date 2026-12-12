@@ -118,6 +118,10 @@ a 4-CPU Linux machine.
 To keep chatting, run `frugl chat smol` and press Ctrl-D when you are done.
 `frugl serve smol` lets apps made for OpenAI's chat API use the model.
 
+To chat with a model frugl has already fine-tuned, try
+`frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl`. It is SmolLM2 after
+step 3 below, [on Hugging Face](https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl).
+
 **3. Teach it to talk like a pirate** in under a minute of training on an M4
 Mac.
 `frugl new` writes the model as a program with LoRA, a small add-on that
