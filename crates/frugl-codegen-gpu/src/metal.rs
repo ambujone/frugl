@@ -956,7 +956,9 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             (end(g.m, t), a_end, lda),
         );
     }
-    if g.tb {
+    if g.tb && g.b.dtype.is_quantized() && g.k.is_multiple_of(d) {
+        stage_blocks(&mut w, g, b_row);
+    } else if g.tb {
         stage(
             &mut w,
             "bs_",
@@ -1066,6 +1068,62 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     )
     .unwrap();
     (w, offsets)
+}
+
+/// Stages the tile of a quantized B stored as `[n][k]`, with rows of `row`
+/// floats, for a step of k that is one block of each of the tile's
+/// [`TILE`] rows of B. Each row has four threads, and each of them loads
+/// the codes of 8 values at once and the block's scale once. An element is
+/// its code times the scale, as where one is loaded alone.
+fn stage_blocks(w: &mut String, g: &Gemm, row: usize) {
+    const { assert!(DEPTH == QBLOCK && GROUP == 4 * TILE) };
+    // Where the two halves of a thread's values lie in the block, and
+    // their codes as float4.
+    let (step, second, lo, hi) = match g.b.dtype {
+        DType::Q4 => (
+            4,
+            16,
+            "float4(int4(q_ & 15u) - 8)",
+            "float4(int4(q_ >> 4) - 8)",
+        ),
+        _ => (
+            8,
+            4,
+            "float4(*(device const char4 *)q_)",
+            "float4(*(device const char4 *)(q_ + 4))",
+        ),
+    };
+    let codes = g.b.dtype.code_bytes(QBLOCK);
+    let at = format!("b + n_ * {codes} + y");
+    let load = match g.b.dtype {
+        DType::Q4 => format!("uint4 q_ = uint4(*(device const uchar4 *)({at}));"),
+        _ => format!("device const uint8_t *q_ = {at};"),
+    };
+    let inside = match g.n.is_multiple_of(TILE) {
+        true => "true".to_string(),
+        false => format!("c0_ + x < {}", g.n),
+    };
+    writeln!(
+        w,
+        "        {{
+            uint x = t_ / 4u, y = t_ % 4u * {step}u;
+            float4 lo = float4(0.0f), hi = float4(0.0f);
+            if ({inside}) {{
+                long n_ = ((c0_ + x) * {ld} + k0_) / {QBLOCK};
+                float s = frugl_bf16_load(bs[n_]);
+                {load}
+                lo = {lo} * s;
+                hi = {hi} * s;
+            }}
+            threadgroup float *r = bs_ + x * {row} + y;
+            for (uint i = 0; i < 4; i++) {{
+                r[i] = lo[i];
+                r[i + {second}u] = hi[i];
+            }}
+        }}",
+        ld = g.b.ld
+    )
+    .unwrap();
 }
 
 /// Most rows of C that the GEMV kernels compute. Each row keeps its own

@@ -646,6 +646,28 @@ fn quantized_weights() {
     }
 }
 
+/// The tiled GEMM stages the tiles of q8 and q4 weights that it reads
+/// transposed a block at a time. The products are those of the reference
+/// GEMM, which loads each weight alone, within the rounding of their sums.
+#[test]
+fn quantized_weights_in_tiles() {
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        let n = check_with(
+            Case {
+                name: "quant_tiles",
+                src: include_str!("graphs/quant_tiles.fgir"),
+                steps: 2,
+                seed: 6,
+                int_bounds: &[],
+                scalars: &[],
+            },
+            Target::Gpu,
+            gemm,
+        );
+        assert_eq!(n.gpu, n.all());
+    }
+}
+
 /// Builds `g` for a GPU with in-place updates and the planned layout, and
 /// as scheduled with [`Layout::no_reuse`], runs both on the same inputs and
 /// requires identical dumps.

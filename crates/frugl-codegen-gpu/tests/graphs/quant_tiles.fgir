@@ -1,0 +1,29 @@
+// Tiled GEMMs that read q8 and q4 weights transposed, as a prefill reads
+// the weights of a model: with rows of B that fill the last tile of C and
+// with rows that end inside it, and with one block and several along k.
+param a8: q8[512,96] = normal(0.1)
+param a4: q4[512,96] = normal(0.1)
+param e8: q8[600,32] = normal(0.1)
+param e4: q4[600,32] = normal(0.1)
+input x: f32[64,96]
+input y: f32[70,32]
+
+%a8 = param(a8) : q8[512,96]
+%a8f = cast(%a8) : f32[512,96]
+%a4 = param(a4) : q4[512,96]
+%a4f = cast(%a4) : f32[512,96]
+%e8 = param(e8) : q8[600,32]
+%e8f = cast(%e8) : f32[600,32]
+%e4 = param(e4) : q4[600,32]
+%e4f = cast(%e4) : f32[600,32]
+%x = input(x) : f32[64,96]
+%y = input(y) : f32[70,32]
+%t8 = matmul(%x, %a8f, tb) : f32[64,512] loc("q8/whole_tiles")
+%t4 = matmul(%x, %a4f, tb) : f32[64,512] loc("q4/whole_tiles")
+%u8 = matmul(%y, %e8f, tb) : f32[70,600] loc("q8/edge_tiles")
+%u4 = matmul(%y, %e4f, tb) : f32[70,600] loc("q4/edge_tiles")
+
+output t8 = %t8
+output t4 = %t4
+output u8 = %u8
+output u4 = %u4
