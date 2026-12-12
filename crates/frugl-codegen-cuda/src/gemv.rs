@@ -48,6 +48,11 @@ const ALONE: usize = 32;
 /// columns of C, so that it still spreads over the GPU.
 const MIN_GRID: usize = 32;
 
+/// A GEMV of fewer blocks than this gives a block one column of C, so
+/// that more of them run at once. Mid-size matrices ran at half the speed
+/// of the GPU's memory with fewer, larger blocks.
+const GRID: usize = 256;
+
 /// True if `g` runs as a GEMV. One with a quantized B does if B is
 /// transposed, so that its blocks run along k.
 pub fn fits(g: &Gemm) -> bool {
@@ -258,7 +263,10 @@ fn along_rows(
     }
     let share = if quantized { shared(g, lanes) } else { 1 };
     // Groups of lanes of a block.
-    let cols = (BLOCK / lanes).min(outs.div_ceil(share).next_power_of_two());
+    let mut cols = (BLOCK / lanes).min(outs.div_ceil(share).next_power_of_two());
+    while cols > 1 && outs.div_ceil(cols * share) < GRID {
+        cols /= 2;
+    }
     let block = cols * lanes;
     if lanes > 1 {
         writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * share * block).unwrap();
@@ -416,38 +424,82 @@ fn along_rows(
     };
     // The sums left for the first lane of a column and how far apart.
     let (mut left, mut step) = (lanes, 1);
+    // Each of the first lanes adds one sum of the block, if they are enough.
+    let spread = slots.len() <= lanes.min(FOLD);
     if lanes > FOLD {
         wait(w);
-        writeln!(w, "        if (live_ && l_ % {FOLD}u == 0)").unwrap();
-        writeln!(w, "            for (unsigned q = 1; q < {FOLD}u; q++) {{").unwrap();
-        for o in (0..slots.len()).map(|o| o * block) {
+        if spread {
+            let some = slots.len();
+            writeln!(w, "        if (live_ && l_ % {FOLD}u < {some}u) {{").unwrap();
             writeln!(
                 w,
-                "                pf_[{o} + t_] = pf_[{o} + t_] + pf_[{o} + t_ + q];"
+                "            unsigned o_ = l_ % {FOLD}u, at_ = o_ * {block}u + t_ - o_;"
             )
             .unwrap();
+            writeln!(w, "            float v = pf_[at_];").unwrap();
+            writeln!(w, "            for (unsigned q = 1; q < {FOLD}u; q++)").unwrap();
+            writeln!(w, "                v = v + pf_[at_ + q];").unwrap();
+            writeln!(w, "            pf_[at_] = v;").unwrap();
+        } else {
+            writeln!(w, "        if (live_ && l_ % {FOLD}u == 0) {{").unwrap();
+            for o in 0..slots.len() {
+                writeln!(w, "            float v{o} = pf_[{} + t_];", o * block).unwrap();
+            }
+            writeln!(w, "            for (unsigned q = 1; q < {FOLD}u; q++) {{").unwrap();
+            for o in 0..slots.len() {
+                writeln!(
+                    w,
+                    "                v{o} = v{o} + pf_[{} + t_ + q];",
+                    o * block
+                )
+                .unwrap();
+            }
+            writeln!(w, "            }}").unwrap();
+            for o in 0..slots.len() {
+                writeln!(w, "            pf_[{} + t_] = v{o};", o * block).unwrap();
+            }
         }
-        writeln!(w, "            }}\n    }}").unwrap();
+        writeln!(w, "        }}\n    }}").unwrap();
         (left, step) = (lanes / FOLD, FOLD);
     }
     wait(w);
-    writeln!(w, "        if (live_ && l_ == 0) {{").unwrap();
-    for o in 0..slots.len() {
-        writeln!(w, "            float v{o} = pf_[{} + t_];", o * block).unwrap();
-    }
-    writeln!(w, "            for (unsigned q = 1; q < {left}u; q++) {{").unwrap();
-    for o in 0..slots.len() {
-        writeln!(
-            w,
-            "                v{o} = v{o} + pf_[{} + t_ + q * {step}u];",
-            o * block
-        )
-        .unwrap();
-    }
-    writeln!(w, "            }}").unwrap();
-    for (o, (_, at, live)) in slots.iter().enumerate() {
-        let v = out(g, at, &format!("v{o}"));
-        writeln!(w, "            {}{at} = {v};", when(live)).unwrap();
+    if spread {
+        writeln!(w, "        if (live_ && l_ < {}u) {{", slots.len()).unwrap();
+        writeln!(w, "            unsigned at_ = l_ * {block}u + t_ - l_;").unwrap();
+        writeln!(w, "            float v = pf_[at_];").unwrap();
+        writeln!(w, "            for (unsigned q = 1; q < {left}u; q++)").unwrap();
+        writeln!(w, "                v = v + pf_[at_ + q * {step}u];").unwrap();
+        for (o, (_, at, live)) in slots.iter().enumerate() {
+            let v = out(g, at, "v");
+            let live = match live {
+                Some(_) => format!(" && live{}_", o % share),
+                None => String::new(),
+            };
+            writeln!(
+                w,
+                "            if (l_ == {o}u{live})\n                {at} = {v};"
+            )
+            .unwrap();
+        }
+    } else {
+        writeln!(w, "        if (live_ && l_ == 0) {{").unwrap();
+        for o in 0..slots.len() {
+            writeln!(w, "            float v{o} = pf_[{} + t_];", o * block).unwrap();
+        }
+        writeln!(w, "            for (unsigned q = 1; q < {left}u; q++) {{").unwrap();
+        for o in 0..slots.len() {
+            let at = o * block;
+            writeln!(
+                w,
+                "                v{o} = v{o} + pf_[{at} + t_ + q * {step}u];"
+            )
+            .unwrap();
+        }
+        writeln!(w, "            }}").unwrap();
+        for (o, (_, at, live)) in slots.iter().enumerate() {
+            let v = out(g, at, &format!("v{o}"));
+            writeln!(w, "            {}{at} = {v};", when(live)).unwrap();
+        }
     }
     writeln!(w, "        }}\n    }}").unwrap();
     (outs.div_ceil(cols * share), block, phase + 1)
