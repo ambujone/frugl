@@ -2439,8 +2439,10 @@ fn a_hugging_face_id_downloads_the_model() {
         "{asked:?}"
     );
 
-    let (ok, _, err) = run(&chat, &url, None);
-    assert!(!ok);
+    // A download that stops resumes on its own where it stopped.
+    let (ok, out, err) = run(&chat, &url, None);
+    assert!(ok, "{err}");
+    assert_eq!(out, "pong\n");
     let kept = cache.join("frugl/hf/owner/tiny");
     assert!(
         err.starts_with(&format!(
@@ -2449,20 +2451,8 @@ fn a_hugging_face_id_downloads_the_model() {
         )),
         "{err}"
     );
-    assert!(
-        err.contains("error: the download of model.safetensors stopped: "),
-        "{err}"
-    );
-    assert!(
-        err.ends_with(". Run the same command again to resume it\n"),
-        "{err}"
-    );
-    assert!(!kept.join("model.safetensors").exists());
-
-    // The second run asks for the rest of the weights.
-    let (ok, out, err) = run(&chat, &url, None);
-    assert!(ok, "{err}");
-    assert_eq!(out, "pong\n");
+    assert!(err.contains("  model.safetensors stopped: "), "{err}");
+    assert!(err.contains(". Resuming\n"), "{err}");
     assert!(err.contains(", resuming at "), "{err}");
     let half = std::fs::metadata(model.join("model.safetensors"))
         .unwrap()
