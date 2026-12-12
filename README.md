@@ -2,6 +2,8 @@
 
 ### Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air
 
+<a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=light" alt="frugl on Product Hunt" width="250" height="54"></picture></a>
+
 frugl is a small programming language for training and running LLMs in the
 memory you have. You set a memory limit. Before training starts, frugl makes it
 fit or tells you what to change.
