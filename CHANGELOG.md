@@ -4,6 +4,11 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.5 (2026-12-13)
+
+On a free Tesla T4, frugl generates Qwen3-0.6B faster than Ollama with q4 and bf16 weights, 239 against 225 tokens per second and 149 against 110. On a Mac the first token of a reply comes about 60% sooner, and a model download that stalls resumes on its own.
+
+- The README's table of generation speed compares frugl with Ollama on an M4 MacBook Air and a Tesla T4. The guide has a new section with the full Mac comparison.
 - A model download that stops sending bytes for 60 seconds, or loses its connection, resumes on its own up to 3 times before frugl says to run the command again. Before, a stalled download could hang forever.
 - The Kaggle notebook uses frugl 0.5.3, opens with what the run shows and fine-tunes SmolLM2 as the README's quickstart does. Its cells print only the lines that matter, and its last cell runs `frugl fit` on a model you pick. An optional section, off by default, fine-tunes Qwen3-8B with QLoRA on the free T4 in a 13 GiB budget. The README's Kaggle button opens the notebook on Kaggle with its outputs.
 - CUDA: generating text is faster again. A matrix-vector kernel runs more and smaller blocks and adds up its sums with less shared memory, and with temperature 0 each token is picked on the GPU with two steps queued, as on Metal, so the host no longer downloads the logits of every token. On a Tesla T4 at a context of 4096, `frugl serve --backend cuda` generated 241.0 tokens per second with Qwen3-0.6B and q4 weights against 197.6 before, 171.1 against 148.6 with q8, 141.6 against 132.2 with bf16, and 167.6 against 148.8 with Llama 3.2 1B and q4, with the same text as before. In a second run, Ollama 0.40.22 took turns with frugl on the same prompt, with thinking off and replies of 200 tokens. With Qwen3-0.6B, frugl generated 239.4 tokens per second with q4 weights against 224.6 for Ollama's Q4_K_M, and 148.6 with bf16 against 110.4 for F16. Ollama was ahead with Q8_0, 189.7 against 174.4, and with Llama 3.2 1B in Q4_K_M, 190.0 against 179.1.

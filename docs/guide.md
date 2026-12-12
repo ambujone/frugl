@@ -1957,6 +1957,28 @@ For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured
 compares the peak memory of frugl's plans with PyTorch's, with and without
 activation checkpointing.
 
+## Against Ollama on a Mac
+
+`frugl serve` and Ollama 0.40.21 took turns on a fanless M4 MacBook Air
+on AC power, with SmolLM2-135M-Instruct at a context of 4096. Each reply
+was 256 greedy tokens and each number is a median of 5 warm runs. The
+prompt had 47 tokens (short) or 588 (long):
+
+| SmolLM2-135M on an M4 | frugl | Ollama |
+|---|---|---|
+| q4 against Q4_0, tokens per second, short / long | 513 / 455 | 344 / 408 |
+| q8 against Q8_0, tokens per second, short / long | 243 / 358 | 187 / 305 |
+| bf16 against F16, tokens per second, short / long | 275 / 253 | 233 / 216 |
+| q4, first token, short / long | 0.064 s / 0.210 s | 0.039 s / 0.101 s |
+| q4, peak memory | 378 MB | 337 MB |
+
+frugl generates faster in every format. Ollama gives the first token
+sooner and uses less memory. Both engines varied a lot in the q8 rows of
+the short prompt. With Qwen3-1.7B, frugl 0.5.4 generated 73.9 tokens per
+second with q4 weights after a prompt of 51 tokens, against 66.3 for
+Ollama's Q4_K_M and 73.3 for its Q4_0. It was behind with q8 weights,
+45.3 against 48.4, and its first token came 3.6 to 10 times later.
+
 ## CUDA
 
 On a machine with an NVIDIA GPU, `--backend cuda` runs the step's kernels
