@@ -13,7 +13,9 @@
 //! moments and then the param in three such kernels, becomes one.
 
 use crate::{Launch, affine, launch};
-use frugl_sched::{Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pass, Reg};
+use frugl_sched::{
+    Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pass, Reduction, Reg, Store,
+};
 
 /// The loads and stores of a kernel, with true for stores.
 type Accesses<'k> = Vec<(&'k Access, bool)>;
@@ -128,7 +130,19 @@ fn append(merged: &mut Kernel, k: &Kernel) {
     let (KernelBody::Loop(m), KernelBody::Loop(l)) = (&mut merged.body, &k.body) else {
         unreachable!()
     };
-    let base = m.regs.len() as u32;
+    let pass = renumber(&l.passes[0], m.regs.len() as u32);
+    m.passes.push(Pass {
+        inner: Vec::new(),
+        limit: None,
+        ..pass
+    });
+    m.regs.extend(&l.regs);
+    merged.nodes.extend(&k.nodes);
+    merged.label = format!("{} + {}", merged.label, k.label);
+}
+
+/// `pass` with `base` added to each of its registers.
+pub(crate) fn renumber(pass: &Pass, base: u32) -> Pass {
     let r = |reg: &Reg| Reg(reg.0 + base);
     let access = |a: &Access| {
         let mut a = a.clone();
@@ -137,7 +151,6 @@ fn append(merged: &mut Kernel, k: &Kernel) {
         }
         a
     };
-    let pass = &l.passes[0];
     let insts = pass.insts.iter().map(|(reg, i)| {
         let i = match i {
             Inst::Load(a) => Inst::Load(access(a)),
@@ -161,19 +174,21 @@ fn append(merged: &mut Kernel, k: &Kernel) {
         };
         (r(reg), i)
     });
-    let stores = pass.stores.iter().map(|s| frugl_sched::Store {
+    let reductions = pass.reductions.iter().map(|red| Reduction {
+        acc: r(&red.acc),
+        value: r(&red.value),
+        ..red.clone()
+    });
+    let stores = pass.stores.iter().map(|s| Store {
         access: access(&s.access),
         value: r(&s.value),
         accumulate: s.accumulate,
     });
-    m.passes.push(Pass {
-        inner: Vec::new(),
-        limit: None,
+    Pass {
+        inner: pass.inner.clone(),
+        limit: pass.limit,
         insts: insts.collect(),
-        reductions: Vec::new(),
+        reductions: reductions.collect(),
         stores: stores.collect(),
-    });
-    m.regs.extend(&l.regs);
-    merged.nodes.extend(&k.nodes);
-    merged.label = format!("{} + {}", merged.label, k.label);
+    }
 }
