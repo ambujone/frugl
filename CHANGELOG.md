@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The Kaggle notebook uses frugl 0.5.3, opens with what the run shows and fine-tunes SmolLM2 as the README's quickstart does. Its cells print only the lines that matter, and its last cell runs `frugl fit` on a model you pick.
+
 ## 0.5.4 (2026-12-12)
 
 CUDA generates text with q8 and q4 weights about 10 times faster. On a free Tesla T4, Qwen3-8B with q4 weights generates 28.5 tokens per second, up from 2.9, with the same text as before.
