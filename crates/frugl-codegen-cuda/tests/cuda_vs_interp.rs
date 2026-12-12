@@ -311,6 +311,52 @@ fn quantized_weights() {
     });
 }
 
+/// The matmuls of a model that generates text with q8 or q4 weights, of
+/// few rows of C and a transposed B, run as kernels that read the codes
+/// and widen nothing for cuBLAS. Their sums of thousands of products are
+/// added in another order than the interpreter's.
+#[test]
+fn quantized_matrix_vector_products() {
+    let src = include_str!("graphs/quant_rows.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let files = emit(&p, &layout, &options("quant_rows")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "quant_rows.cu").unwrap();
+    assert!(!cu.contains("frugl_cuda_gemm_narrow("));
+    let n = check_for(
+        Case {
+            name: "quant_rows",
+            src,
+            steps: 2,
+            seed: 5,
+            int_bounds: &[],
+            scalars: &[],
+        },
+        Target::Gpu,
+        GEMM_TOL,
+    );
+    assert_eq!(n.gemm, 6);
+}
+
+/// In the graph of [`quantized_weights`], only the matmuls with many rows
+/// of C or with B as stored widen their weights for cuBLAS.
+#[test]
+fn only_large_quantized_matmuls_widen() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let large = (p.kernels.iter())
+        .filter(|k| match &k.body {
+            KernelBody::Gemm(g) => g.b.dtype.is_quantized() && (g.m > 8 || !g.tb),
+            KernelBody::Loop(_) => false,
+        })
+        .count();
+    assert_eq!(large, 7);
+    let layout = frugl_plan::plan(&p).layout;
+    let files = emit(&p, &layout, &options("quant")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "quant.cu").unwrap();
+    assert_eq!(cu.matches("frugl_cuda_gemm_narrow(").count(), large);
+}
+
 /// Max and min give the interpreter's bits on NaN, signed zeros and
 /// infinities, elementwise and in a reduction whose threads split a row.
 #[test]
