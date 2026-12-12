@@ -837,13 +837,17 @@ above shows when it plans the tiny GPT.</p>
 <p>You need a C compiler, since frugl compiles each training step with <code>cc</code>:
 <code class="name">xcode-select --install</code> on macOS, or
 <code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.</p>
-<h3 id="get-mac">macOS with Apple silicon</h3>
+<h3 id="get-brew">With Homebrew, on an Apple silicon Mac or on Linux x86_64</h3>
+<div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
+mkdir frugl-try &amp;&amp; cd frugl-try
+cp -R "$(brew --prefix)/share/frugl/examples" .</pre><button type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew commands">Copy</button></div>
+<h3 id="get-mac">Or download it on macOS with Apple silicon</h3>
 <div class="code"><pre id="cmd-mac" tabindex="0" aria-labelledby="get-mac">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
 tar -xzf frugl-macos-arm64.tar.gz &amp;&amp; cd frugl-macos-arm64
 export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-mac" aria-label="Copy the macOS commands">Copy</button></div>
-<h3 id="get-linux">Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later)</h3>
+<h3 id="get-linux">Or download it on Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later)</h3>
 <div class="code"><pre id="cmd-linux" tabindex="0" aria-labelledby="get-linux">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
