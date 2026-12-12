@@ -415,13 +415,16 @@ impl Hub {
     }
 
     /// Starts curl with `args`. It follows redirects, prints only errors
-    /// and writes the HTTP status to stdout. The token goes in through
-    /// stdin, so it is not in the command line that other users can see,
-    /// and curl sends it only to the endpoint, not to the hosts it is
-    /// redirected to.
+    /// and writes the HTTP status to stdout. It gives up on a connection
+    /// that takes 30 seconds to open or sends nothing for 60. The token
+    /// goes in through stdin, so it is not in the command line that other
+    /// users can see, and curl sends it only to the endpoint, not to the
+    /// hosts it is redirected to.
     fn curl(&self, args: &[&std::ffi::OsStr]) -> Result<Child, String> {
         let mut c = Command::new("curl");
         c.args(["--location", "--silent", "--show-error"])
+            .args(["--connect-timeout", "30"])
+            .args(["--speed-limit", "1", "--speed-time", "60"])
             .args(["--user-agent", concat!("frugl/", env!("CARGO_PKG_VERSION"))])
             .args(["--write-out", "\n%{http_code}"])
             .args(args)
@@ -536,7 +539,8 @@ impl Hub {
     }
 
     /// Runs curl to download `file` to `part`, resuming from the bytes
-    /// that `part` has, and shows how far it got.
+    /// that `part` has, and shows how far it got. A transfer that stalls
+    /// or loses its connection resumes up to [`RETRIES`] times.
     fn get(
         &self,
         id: &str,
@@ -546,49 +550,17 @@ impl Hub {
         size: Option<u64>,
     ) -> Result<(), String> {
         let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
-        let args = ["--fail", "--continue-at", "-", "--output"].map(std::ffi::OsStr::new);
-        let mut child = self.curl(&[&args[..], &[part.as_os_str(), url.as_ref()]].concat())?;
-        let terminal = std::io::stderr().is_terminal();
-        let total = size.map_or(String::new(), |n| format!(" of {}", megabytes(n)));
-        if !terminal {
-            let have = std::fs::metadata(part).map_or(0, |m| m.len());
-            let notes: Vec<String> = [
-                size.map(megabytes),
-                (have > 0).then(|| format!("resuming at {}", megabytes(have))),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            match notes.is_empty() {
-                true => eprintln!("  {file}"),
-                false => eprintln!("  {file} ({})", notes.join(", ")),
+        let mut tries = 0;
+        let out = loop {
+            let out = self.transfer(file, part, size, &url)?;
+            if out.status.success() || !resumes(out.status.code()) || tries == RETRIES {
+                break out;
             }
-        }
-        let mut shown = 0;
-        let mut show = |end: &str| {
-            let got = std::fs::metadata(part).map_or(0, |m| m.len());
-            let pct = size
-                .filter(|&n| n > 0)
-                .map_or(String::new(), |n| format!(", {}%", got * 100 / n));
-            let line = format!("  {file}: {}{total}{pct}", megabytes(got));
-            eprint!("\r{line:shown$}{end}");
-            shown = line.len();
+            tries += 1;
+            eprintln!("  {file} stopped: {}. Resuming", curl_error(&out.stderr));
+            std::thread::sleep(Duration::from_secs(3));
         };
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break s,
-                Ok(None) if terminal => show(""),
-                Ok(None) => {}
-                Err(e) => return Err(format!("curl: {}", frugl_train::io_message(&e))),
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        };
-        if terminal {
-            show("\n");
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+        let status = out.status;
         if status.success() {
             return Ok(());
         }
@@ -621,6 +593,60 @@ impl Hub {
             _ => stopped(),
         })
     }
+
+    /// Runs curl once to download `url` to `part`, resuming from the bytes
+    /// that `part` has, and shows how far it got.
+    fn transfer(
+        &self,
+        file: &str,
+        part: &Path,
+        size: Option<u64>,
+        url: &str,
+    ) -> Result<std::process::Output, String> {
+        let args = ["--fail", "--continue-at", "-", "--output"].map(std::ffi::OsStr::new);
+        let mut child = self.curl(&[&args[..], &[part.as_os_str(), url.as_ref()]].concat())?;
+        let terminal = std::io::stderr().is_terminal();
+        let total = size.map_or(String::new(), |n| format!(" of {}", megabytes(n)));
+        if !terminal {
+            let have = std::fs::metadata(part).map_or(0, |m| m.len());
+            let notes: Vec<String> = [
+                size.map(megabytes),
+                (have > 0).then(|| format!("resuming at {}", megabytes(have))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            match notes.is_empty() {
+                true => eprintln!("  {file}"),
+                false => eprintln!("  {file} ({})", notes.join(", ")),
+            }
+        }
+        let mut shown = 0;
+        let mut show = |end: &str| {
+            let got = std::fs::metadata(part).map_or(0, |m| m.len());
+            let pct = size
+                .filter(|&n| n > 0)
+                .map_or(String::new(), |n| format!(", {}%", got * 100 / n));
+            let line = format!("  {file}: {}{total}{pct}", megabytes(got));
+            eprint!("\r{line:shown$}{end}");
+            shown = line.len();
+        };
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if terminal => show(""),
+                Ok(None) => {}
+                Err(e) => return Err(format!("curl: {}", frugl_train::io_message(&e))),
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if terminal {
+            show("\n");
+        }
+        child
+            .wait_with_output()
+            .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))
+    }
 }
 
 /// The message of curl's error on `stderr`, without its `curl: (N)`.
@@ -636,6 +662,19 @@ fn curl_error(stderr: &[u8]) -> String {
         None => line,
     };
     line.trim().to_string()
+}
+
+/// How many times a download that stalls or loses its connection resumes
+/// before frugl gives up.
+const RETRIES: u32 = 3;
+
+/// Whether curl's exit `code` says the transfer stalled or lost its
+/// connection, so running it again resumes it. An HTTP error, which
+/// `--fail` makes code 22, does not, nor does curl stopped by a signal.
+fn resumes(code: Option<i32>) -> bool {
+    // 6, 7 and 35: no connection. 18: the server closed it early. 28: no
+    // bytes for 60 seconds. 16, 52, 55, 56 and 92: the connection broke.
+    matches!(code, Some(6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92))
 }
 
 /// `bytes` in megabytes or gigabytes, as Hugging Face's pages show sizes.
@@ -914,6 +953,18 @@ mod tests {
             "Could not resolve host: huggingface.co"
         );
         assert_eq!(curl_error(b""), "no answer");
+    }
+
+    #[test]
+    fn stalls_and_broken_connections_resume() {
+        for code in [7, 18, 28, 56] {
+            assert!(resumes(Some(code)), "{code}");
+        }
+        // An HTTP error such as 401 or 404, a server without ranges, and
+        // curl stopped by a signal.
+        for code in [Some(0), Some(22), Some(33), None] {
+            assert!(!resumes(code), "{code:?}");
+        }
     }
 
     #[test]
