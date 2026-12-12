@@ -722,9 +722,55 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     );
 }
 
+/// Builds `src` for the GPU as scheduled and without the limits of its
+/// GEMMs and passes, with GEMMs run by `gemm`, and requires the same bits
+/// from both on `steps` steps with `pos` below `bound`.
+fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: GemmKernel) {
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan(&p).layout;
+    let mut full = p.clone();
+    let mut limits = 0;
+    for k in &mut full.kernels {
+        match &mut k.body {
+            KernelBody::Gemm(g) => {
+                limits += g.limits().count();
+                (g.n_limit, g.k_limit) = (None, None);
+            }
+            KernelBody::Loop(l) => {
+                for pass in &mut l.passes {
+                    limits += pass.limit.take().iter().count();
+                }
+            }
+        }
+    }
+    assert!(limits >= 5, "{name}: {limits} limits");
+    let dir = scratch(name);
+    std::fs::write(dir.join("feed.bin"), random_feed(&g, steps, bound, &[])).unwrap();
+    let mut dumps = Vec::new();
+    for (tag, p) in [("limited", &p), ("full", &full)] {
+        let n = format!("{name}_{tag}_{gemm:?}");
+        let opts = Options {
+            name: n.clone(),
+            emit_main: true,
+            driver_scalars: Vec::new(),
+        };
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        build(&dir, &n, &emit_with(p, &layout, &opts, gemm).unwrap().files);
+        dumps.push(dump(&dir, &n, steps, 1, &[], "dump.bin"));
+    }
+    assert!(
+        dumps[0] == dumps[1],
+        "{name}, {gemm:?}: the limits change the results on the GPU"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Attention over a KV cache, as the model that generates the next token
-/// runs it, with the GEMV and with the reference GEMM: the GEMMs stop at the
-/// filled positions and give the same bits as without the limits.
+/// runs it, with the GEMV and with the reference GEMM: the GEMMs and the
+/// softmax stop at the filled positions and give the same bits as without
+/// the limits.
 #[test]
 fn kv_cache_attention_stops_at_the_filled_positions() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/kv_attention.fgir");
@@ -747,37 +793,38 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
     if !have_cc() || !have_metal() {
         return;
     }
-    let g = text::parse(src).unwrap();
-    let mut p = schedule_for(&g, Target::Gpu).unwrap();
-    frugl_plan::update_in_place(&mut p);
-    let layout = frugl_plan::plan(&p).layout;
-    let mut full = p.clone();
-    for k in &mut full.kernels {
-        if let KernelBody::Gemm(g) = &mut k.body {
-            (g.n_limit, g.k_limit) = (None, None);
-        }
-    }
-    let dir = scratch("kv_limits");
-    std::fs::write(dir.join("feed.bin"), random_feed(&g, steps, 8, &[])).unwrap();
     for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
-        let mut dumps = Vec::new();
-        for (tag, p) in [("limited", &p), ("full", &full)] {
-            let n = format!("kv_{tag}_{gemm:?}");
-            let opts = Options {
-                name: n.clone(),
-                emit_main: true,
-                driver_scalars: Vec::new(),
-            };
-            let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
-            build(&dir, &n, &emit_with(p, &layout, &opts, gemm).unwrap().files);
-            dumps.push(dump(&dir, &n, steps, 1, &[], "dump.bin"));
-        }
-        assert!(
-            dumps[0] == dumps[1],
-            "{gemm:?}: the limits change the results on the GPU"
-        );
+        limits_keep_the_bits("kv_limits", src, steps, 8, gemm);
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Attention of a chunk of queries over a KV cache, as a prefill runs it,
+/// with the tiled GEMM: the GEMMs and the softmax stop at the filled
+/// positions, also where the keys and values past them are not zeros, and
+/// give the same bits as without the limits. So they do when the softmax
+/// is an output too, and stores the zeros past the limit.
+#[test]
+fn kv_cache_chunks_stop_at_the_filled_positions() {
+    let src = include_str!("graphs/kv_chunk.fgir");
+    let n = check_with(
+        Case {
+            name: "kv_chunk",
+            src,
+            steps: 6,
+            seed: 4,
+            int_bounds: &[("pos", 200)],
+            scalars: &[],
+        },
+        Target::Gpu,
+        GemmKernel::Tiled,
+    );
+    assert_eq!(n.gpu, n.all());
+    if !have_cc() || !have_metal() {
+        return;
+    }
+    limits_keep_the_bits("kv_chunk_limits", src, 12, 200, GemmKernel::Tiled);
+    let kept = format!("{src}output p = %p\n");
+    limits_keep_the_bits("kv_chunk_kept", &kept, 12, 200, GemmKernel::Tiled);
 }
 
 /// Max and min on the GPU give the interpreter's bits on NaN, signed zeros

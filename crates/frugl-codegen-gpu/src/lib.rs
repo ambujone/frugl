@@ -37,8 +37,10 @@
 //! of the other kernels', not the same bits. The reference kernel stops at
 //! the limits of a GEMM (see [`frugl_sched::Gemm`]), and so does the GEMV
 //! at the limit on the columns of C of a transposed B and on k of B as
-//! stored, which are those of attention over a KV cache. The other kernels
-//! compute all of C. That gives the same results unless a cache slot past
+//! stored, which are those of attention over a KV cache. The tiled kernel
+//! stops at the tile or the step of k that holds a limit, and a row kernel
+//! at the limit of a pass, as the softmax of that attention has it. MPS
+//! computes all of C. That gives the same results unless a cache slot past
 //! the limit holds a NaN or infinity, which only a model that already made
 //! one can write there. Kernels too large to index
 //! with 32 bits run as their C function between GPU command buffers. When
