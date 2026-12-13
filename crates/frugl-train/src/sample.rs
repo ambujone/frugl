@@ -117,6 +117,10 @@ pub struct TokenSampling {
     pub temperature: f64,
     /// As [`Sampling::seed`].
     pub seed: u64,
+    /// The tokens that end the text: generating stops at the first one it
+    /// draws and leaves it out. A reply stops at those of
+    /// [`crate::Template::stops`].
+    pub stops: Vec<u32>,
 }
 
 /// The tokens generated after a prompt, and why they ended.
@@ -131,8 +135,7 @@ pub struct Sampled {
 /// Why generating ended.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Stop {
-    /// The model drew this token, one that ends a document, such as
-    /// end-of-text.
+    /// The model drew this token, one of the tokens that end the text.
     Token(u32),
     /// As many tokens as asked for, or the context was full.
     Length,
@@ -301,7 +304,7 @@ impl Trainer {
         for s in s {
             self.check_tokens(s)?;
         }
-        let (n, stops) = self.draws();
+        let n = self.draws().0;
         let t = self.shape[1];
         let mut sampled = Vec::new();
         for group in s.chunks(rows) {
@@ -338,7 +341,7 @@ impl Trainer {
                     }
                     let row = &out[r * width..][..n];
                     let next = pick(row, group[r].temperature, &mut rngs[r]) as u32;
-                    if stops.contains(&next) {
+                    if group[r].stops.contains(&next) {
                         live[r] = false;
                         stop[r] = Stop::Token(next);
                         continue;
@@ -372,6 +375,7 @@ impl Trainer {
         s: &[Sampling],
         rows: impl FnOnce(&[TokenSampling]) -> Result<Vec<Sampled>, String>,
     ) -> Result<Vec<String>, String> {
+        let stops = self.draws().1;
         let (mut all, mut texts) = (Vec::new(), Vec::new());
         for s in s {
             let (prompt, text) = self.start(s)?;
@@ -380,6 +384,7 @@ impl Trainer {
                 tokens: s.tokens,
                 temperature: s.temperature,
                 seed: s.seed,
+                stops: stops.to_vec(),
             });
             texts.push(text);
         }

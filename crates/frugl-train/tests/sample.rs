@@ -11,7 +11,7 @@ use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
     Batch, COptions, Device, Feed, Kv, NewOptions, RunOptions, Sampled, Sampling, Saved, SavedData,
-    Stop, TokenSampling, Tokenizer, Trainer, Weights, hf_program, plan_sampling,
+    Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal};
 
@@ -1225,6 +1225,7 @@ fn token_samplings(t: &Trainer) -> Vec<TokenSampling> {
         tokens: s.tokens,
         temperature: s.temperature,
         seed: s.seed,
+        stops: Vec::new(),
     };
     row_samplings().into_iter().map(tokens).collect()
 }
@@ -1247,39 +1248,31 @@ fn interpreter_samples_tokens_as_text() {
     }
 }
 
-/// An llm.c tokenizer of `n` tokens of one byte each, whose end-of-text
-/// token is `stop`.
-fn stopping_at(n: usize, stop: u32) -> Tokenizer {
-    let mut bytes = vec![0; 256 * 4];
-    for (i, w) in [20240328, 2, n as u32, stop].into_iter().enumerate() {
-        bytes[4 * i..][..4].copy_from_slice(&w.to_le_bytes());
-    }
-    for k in 0..n {
-        bytes.extend([1, k as u8]);
-    }
-    Tokenizer::parse(&bytes).unwrap()
-}
-
-/// A row ends at a token that ends a document, which it leaves out of its
-/// tokens, and the other rows draw as before. Prompts of tokens are
-/// checked against the model.
+/// A row ends at the first of its stop tokens that it draws, which it
+/// leaves out of its tokens, and the rows without stop tokens draw as
+/// before. Prompts of tokens are checked against the model.
 #[test]
 fn rows_end_at_a_stop_token() {
-    let mut t = tiny();
+    let t = tiny();
     let env = Env::<f32>::new(&t.step, 1);
-    let all = token_samplings(&t);
+    let mut all = token_samplings(&t);
     let free = t.sample_tokens(&env, &all, 3).unwrap();
     // A token that row 1 draws first after other tokens.
     let drawn = &free[1].tokens;
     let at = (1..drawn.len()).find(|&i| !drawn[..i].contains(&drawn[i]));
     let at = at.expect("row 1 draws one token only");
     let stop = drawn[at];
-    let n = t.vocab.take().unwrap().len();
-    t.set_tokenizer(stopping_at(n, stop)).unwrap();
+    // Every other row stops at it too, or at nothing.
+    for (r, s) in all.iter_mut().enumerate() {
+        if r % 2 == 1 {
+            s.stops = vec![stop, u32::MAX];
+        }
+    }
     let rows = t.sample_tokens(&env, &all, 3).unwrap();
     assert_eq!(rows[1].tokens.len(), at);
-    for (free, row) in free.iter().zip(&rows) {
-        let want = match free.tokens.iter().position(|&k| k == stop) {
+    for ((s, free), row) in all.iter().zip(&free).zip(&rows) {
+        let first = free.tokens.iter().position(|&k| k == stop);
+        let want = match first.filter(|_| !s.stops.is_empty()) {
             Some(i) => Sampled {
                 tokens: free.tokens[..i].to_vec(),
                 stop: Stop::Token(stop),
