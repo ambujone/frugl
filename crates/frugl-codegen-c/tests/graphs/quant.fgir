@@ -16,6 +16,7 @@ input xx: f32[12,64]
 input y: f32[3,24]
 input z: f32[4,96]
 input zb: f32[2,256]
+input zc: f32[2,128]
 input xt: f32[64,256]
 input xs: f32[64,512]
 input idx: i32[2,3]
@@ -54,6 +55,8 @@ input v: f32[2,160]
 %t4 = matmul(%xt, %bigf, tb) : f32[64,512] loc("q4/tiled")
 %big8 = param(big8) : q8[256,128]
 %big8f = cast(%big8) : f32[256,128]
+%zc = input(zc) : f32[2,128]
+%f8 = matmul(%zc, %big8f, tb) : f32[2,256] loc("q8/split")
 %t8 = matmul(%xt, %big8f) : f32[64,128] loc("q8/tiled_as_stored")
 %xs = input(xs) : f32[64,512]
 %s4t = matmul(%xs, %bigf) : f32[64,256] loc("q4/tiled_as_stored")
@@ -76,6 +79,7 @@ output d4 = %d4
 output g8 = %g8
 output h8 = %h8
 output f4 = %f4
+output f8 = %f8
 output t4 = %t4
 output t8 = %t8
 output s4t = %s4t
