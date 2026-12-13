@@ -218,19 +218,64 @@ def find_function(src, name):
     return None
 
 
+def splice(src):
+    """Joins the lines that end in a backslash, as the compiler does first.
+    clang also joins them when spaces follow the backslash."""
+    return re.sub(r"\\[ \t]*\r?\n", "", src)
+
+
 def extract_candidate(text):
-    """Takes the code out of a model reply and drops #include lines."""
+    """Takes the code out of a model reply, joins spliced lines and removes
+    comments, so that the checks read what the compiler reads."""
     fence = re.search(r"```[A-Za-z]*\n(.*?)```", text, re.S)
     if fence:
         text = fence.group(1)
-    lines = [ln for ln in text.splitlines()
-             if not re.match(r"\s*#\s*include\b", ln)]
-    return "\n".join(lines) + "\n"
+    return strip_comments(splice(text)).rstrip("\n") + "\n"
+
+
+INCLUDE_RE = re.compile(r'\s*#\s*include\s*[<"]([^<>"\n]*)[>"]\s*$')
+
+
+@functools.lru_cache(maxsize=None)
+def harness_headers(support):
+    """The headers that the file of every candidate already includes."""
+    names = {"std_testcase.h", "track.h"}
+    for path in (os.path.join(support, "std_testcase.h"),
+                 os.path.join(support, "std_testcase_io.h"),
+                 os.path.join(HARNESS, "track.h")):
+        with open(path, errors="replace") as f:
+            src = strip_comments(splice(f.read()))
+        for line in src.splitlines():
+            m = INCLUDE_RE.match(line)
+            if m:
+                names.add(m.group(1))
+    return frozenset(names)
+
+
+def drop_copied_directives(task, code, support):
+    """Drops the preprocessor lines that the file already has: an #include
+    of a header it includes, and any line of the task's prelude repeated as
+    it is. Models often copy them from the prompt. They change nothing, and
+    the static check refuses every other preprocessor line."""
+    known = {ln.strip() for ln in splice(task["prelude"]).splitlines()
+             if ln.lstrip().startswith("#")}
+    headers = harness_headers(support)
+    out = []
+    for ln in code.split("\n"):
+        m = INCLUDE_RE.match(ln)
+        if ln.strip() in known or (m and m.group(1) in headers):
+            ln = ""
+        out.append(ln)
+    return "\n".join(out)
 
 
 def static_check(task, code):
     """Returns None if the candidate may be compiled, else the reason."""
-    if re.search(r"(?m)^\s*#", code):
+    directive = re.search(r"(?m)^\s*#.*", code)
+    if directive:
+        m = INCLUDE_RE.match(directive.group())
+        if m:
+            return "#include of %s is not allowed" % m.group(1)
         return "preprocessor directives are not allowed"
     if not find_function(code, TARGET):
         return "no definition of %s()" % TARGET
@@ -373,7 +418,8 @@ def behaviour(task, code, res):
 
 
 def score(task, candidate_text, support, cache):
-    code = extract_candidate(candidate_text)
+    code = drop_copied_directives(task, extract_candidate(candidate_text),
+                                  support)
     why = static_check(task, code)
     if why:
         return {"score": 0, "stage": "static", "reason": why}
