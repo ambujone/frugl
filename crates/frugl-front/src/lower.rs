@@ -105,9 +105,15 @@ pub(crate) struct Lowerer<'a> {
     step: Option<[NodeId; 2]>,
     /// Dropouts emitted so far. Each gets the next number as its seed.
     dropouts: u32,
-    /// The input `batch.mask`, once the loss has read it.
-    mask: Option<NodeId>,
+    /// The inputs of [`LAZY_FIELDS`] that the loss has read.
+    lazy: Vec<(&'static str, NodeId)>,
 }
+
+/// The f32 fields of a batch that are inputs only once the loss reads
+/// them, so that the steps of other programs keep their two inputs:
+/// `batch.mask`, 1 where a target counts in the loss, and `batch.adv`, the
+/// weight of each target, such as the advantage of a reply.
+const LAZY_FIELDS: [&str; 2] = ["mask", "adv"];
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, msg))
@@ -131,7 +137,7 @@ impl<'a> Lowerer<'a> {
             step_name: None,
             step: None,
             dropouts: 0,
-            mask: None,
+            lazy: Vec::new(),
         }
     }
 
@@ -597,36 +603,37 @@ impl<'a> Lowerer<'a> {
             }
             Val::Batch(fields) => match fields.iter().find(|(f, _)| *f == name.name) {
                 Some((_, n)) => Ok(Val::Tensor(*n)),
-                // The mask is an input only if the loss reads it, so the
-                // steps of other programs keep their two inputs.
-                None if name.name == "mask" => {
-                    if let Some(n) = self.mask {
-                        return Ok(Val::Tensor(n));
-                    }
-                    let shape = self.ty(fields[0].1).shape.clone();
-                    let n = self.input("mask", TensorType::new(DType::F32, shape), name.span)?;
-                    self.mask = Some(n);
-                    Ok(Val::Tensor(n))
-                }
-                None => {
-                    let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
-                    let names = match names.split_last() {
-                        Some((last, rest)) if !rest.is_empty() => {
-                            format!("{} and {last}", rest.join(", "))
+                None => match LAZY_FIELDS.into_iter().find(|&f| f == name.name) {
+                    Some(field) => {
+                        if let Some(&(_, n)) = self.lazy.iter().find(|l| l.0 == field) {
+                            return Ok(Val::Tensor(n));
                         }
-                        _ => names.join(""),
-                    };
-                    let ty = self.ty(fields[0].1);
-                    let mut f32 = ty.clone();
-                    f32.dtype = DType::F32;
-                    err(
-                        name.span,
-                        format!(
-                            "a batch has no field `{}`, it has {names} (the input tokens and the token after each), both {ty}, and mask ({f32}, 1 where a target counts in the loss)",
-                            name.name
-                        ),
-                    )
-                }
+                        let shape = self.ty(fields[0].1).shape.clone();
+                        let ty = TensorType::new(DType::F32, shape);
+                        let n = self.input(field, ty, name.span)?;
+                        self.lazy.push((field, n));
+                        Ok(Val::Tensor(n))
+                    }
+                    None => {
+                        let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
+                        let names = match names.split_last() {
+                            Some((last, rest)) if !rest.is_empty() => {
+                                format!("{} and {last}", rest.join(", "))
+                            }
+                            _ => names.join(""),
+                        };
+                        let ty = self.ty(fields[0].1);
+                        let mut f32 = ty.clone();
+                        f32.dtype = DType::F32;
+                        err(
+                            name.span,
+                            format!(
+                                "a batch has no field `{}`, it has {names} (the input tokens and the token after each), both {ty}, mask ({f32}, 1 where a target counts in the loss) and adv ({f32}, the weight of each target)",
+                                name.name
+                            ),
+                        )
+                    }
+                },
             },
             Val::Tensor(t) if name.name == "T" => {
                 let r = self.ty(t).rank();
