@@ -1320,6 +1320,12 @@ fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
 }
 
 fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
+        return Err(format!(
+            "{path}: frugl cannot train with `reward` and `sample` yet, as GRPO training is \
+             not built"
+        ));
+    }
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);

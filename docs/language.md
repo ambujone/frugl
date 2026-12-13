@@ -709,6 +709,14 @@ a little, so it is off unless the program allows it. The planner uses
 accepts the classes `params` and `grads` too, but ignores them with a
 note. [Memory planning](memory-planning.md) explains both formats.
 
+**`reward "COMMAND";`** and **`sample group G, tokens N, temperature X;`**
+set up GRPO training. For each prompt, it draws `G` replies of at most `N`
+tokens at temperature `X`, and `COMMAND` scores them. The command starts
+once and reads one JSON line for each group of replies,
+`{"task": ..., "replies": [...]}`, and answers with one line,
+`{"rewards": [...]}`, one finite number for each reply. Each clause needs
+the other. `frugl train` does not run GRPO yet.
+
 `frugl check` reads no files. A missing data file, a missing `steps`
 clause and a loss without `cross_entropy` are reported by `frugl train`.
 
