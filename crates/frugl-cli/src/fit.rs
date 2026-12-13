@@ -5,7 +5,10 @@ use crate::{count, hub};
 use frugl_front::Module;
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
 use frugl_sched::Target;
-use frugl_train::{Device, Lora, NewOptions, SamplePlan, Weights, plan_sampling_by, prefill_chunk};
+use frugl_train::{
+    Device, Lora, NewOptions, RowsPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
+    prefill_chunk,
+};
 use std::path::Path;
 
 /// The tokens that `frugl fit` plans for without `--context`, as `frugl
@@ -16,6 +19,14 @@ const CONTEXT: usize = 1024;
 /// linear layer, as `frugl new --lora 16` adds it.
 const LORA_RANK: usize = 16;
 
+/// The replies that GRPO draws for each prompt, the rows of its training
+/// step, which `frugl fit --task grpo` plans without `--batch`.
+const GROUP: usize = 8;
+
+/// The prompts of each GRPO update. Their groups of replies are the most
+/// rows that `frugl fit --task grpo` samples at once.
+const PROMPTS: usize = 4;
+
 /// What `frugl fit` plans.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Task {
@@ -23,6 +34,9 @@ enum Task {
     /// training from scratch, which plans the same.
     Full(&'static str),
     Lora,
+    /// A rank-16 LoRA step on groups of replies, with the models that
+    /// sample them in its arena.
+    Grpo,
     Infer,
 }
 
@@ -43,8 +57,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                     Some("finetune") => Task::Full("a full fine-tune"),
                     Some("train") => Task::Full("training every weight"),
                     Some("lora") => Task::Lora,
+                    Some("grpo") => Task::Grpo,
                     Some("infer") => Task::Infer,
-                    _ => return Err("--task needs finetune, lora, train or infer".into()),
+                    _ => return Err("--task needs finetune, lora, grpo, train or infer".into()),
                 }
             }
             "--batch" => batch = Some(count(a, rest.next())?),
@@ -100,10 +115,11 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let what = format!("{path}: generating text with {t} tokens of context");
         return infer(&what, &budget, t, weights.unwrap_or_default(), plan);
     }
+    let lora = matches!(task, Task::Lora | Task::Grpo);
     let user = Step {
-        lora: task == Task::Lora,
+        lora,
         weights: weights.unwrap_or_default(),
-        batch: batch.unwrap_or(1),
+        batch: batch.unwrap_or(if task == Task::Grpo { GROUP } else { 1 }),
         context: t,
         accumulate: 1,
     };
@@ -124,14 +140,49 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     };
     let what = match task {
         Task::Full(what) => what.to_string(),
+        Task::Grpo => format!("a rank-{LORA_RANK} LoRA GRPO step"),
         _ => format!("a rank-{LORA_RANK} LoRA fine-tune"),
     };
     let what = format!("{path}: {what} at batch {} x {t} tokens", user.batch);
     let e = match plan(user)? {
         Ok(fit) => {
-            println!("{what} {}", budget.fits(fit.total_bytes()));
+            let rows = match task {
+                Task::Grpo => {
+                    let lora = Lora::new(LORA_RANK, Lora::targets("all").unwrap());
+                    let m = program(user.batch, t, Some(lora))?;
+                    let trainer =
+                        Trainer::for_plan(&m, user.weights).map_err(|e| format!("{path}: {e}"))?;
+                    let plan = |r| {
+                        trainer
+                            .plan_rows(&fit, r)
+                            .map_err(|e| format!("{path}: {e}"))
+                    };
+                    Some(rows(&what, &budget, user.batch, plan)?)
+                }
+                _ => None,
+            };
+            let total = rows
+                .as_ref()
+                .map_or(fit.total_bytes(), |r| r.1.total_bytes());
+            println!("{what} {}", budget.fits(total));
             if let Some(d) = fit.describe() {
                 println!("  {}", d.replace('\n', "\n  "));
+            }
+            if let Some((n, p)) = rows {
+                let inside = match p.rows_bytes <= p.step_bytes {
+                    true => ", inside the step's working memory",
+                    false => "",
+                };
+                let rows_bytes = fmt_bytes(p.rows_bytes);
+                println!(
+                    "  samples {n} rows at once: {rows_bytes} for their caches and working memory{inside}"
+                );
+                if n < user.batch {
+                    println!(
+                        "  {} rows at once do not fit, and fewer give the same replies, slower",
+                        user.batch
+                    );
+                }
             }
             return Ok(());
         }
@@ -291,6 +342,44 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     Err(s)
+}
+
+/// The most rows, up to [`PROMPTS`] groups of `group`, that a GRPO run
+/// samples at once in the arena of its training step, with the plan of
+/// that arena: the most that fit in `budget`, or with no budget, all of
+/// them. `plan` plans the arena for a number of rows. Fails if even one
+/// row does not fit. `what` names the model and the task.
+fn rows(
+    what: &str,
+    budget: &Budget,
+    group: usize,
+    plan: impl Fn(usize) -> Result<RowsPlan, String>,
+) -> Result<(usize, RowsPlan), String> {
+    let most = PROMPTS * group;
+    let Some(b) = budget.limit else {
+        return Ok((most, plan(most)?));
+    };
+    // The memory grows with the rows, so the rows that fit are the first.
+    let (mut fits, mut over) = (None, most + 1);
+    let mut low = 1;
+    while low < over {
+        let mid = (low + over) / 2;
+        let p = plan(mid)?;
+        match p.total_bytes() <= b {
+            true => (fits, low) = (Some((mid, p)), mid + 1),
+            false => over = mid,
+        }
+    }
+    fits.ok_or_else(|| match plan(1) {
+        Ok(p) => format!(
+            "{what} does not fit in {}: the step fits, but sampling one row at once plans {}, \
+             over by {}",
+            budget.text(b),
+            fmt_bytes(p.total_bytes()),
+            fmt_bytes(p.total_bytes() - b)
+        ),
+        Err(e) => e,
+    })
 }
 
 /// A training step that `frugl fit` plans.
@@ -549,6 +638,35 @@ mod tests {
     /// token and whose prefill takes a byte for 256 scores.
     fn bytes(t: usize, w: usize) -> Result<u64, String> {
         Ok((1000 + t + w * t / 256) as u64)
+    }
+
+    /// GRPO samples the most rows that fit in the budget, up to 4 groups:
+    /// here each row takes 10 bytes, after 100 bytes of params and beside
+    /// a step that works in 5.
+    #[test]
+    fn grpo_samples_the_most_rows_that_fit() {
+        let plan = |r: usize| {
+            Ok(RowsPlan {
+                persistent_bytes: 100,
+                step_bytes: 5,
+                rows_bytes: 10 * r as u64,
+            })
+        };
+        let most = |limit| {
+            let budget = Budget {
+                limit,
+                whence: String::new(),
+            };
+            rows("m", &budget, 8, plan).map(|r| r.0)
+        };
+        assert_eq!(most(None), Ok(32));
+        assert_eq!(most(Some(1000)), Ok(32));
+        assert_eq!(most(Some(100 + 10 * 20)), Ok(20));
+        assert_eq!(most(Some(100 + 10 * 20 + 9)), Ok(20));
+        assert_eq!(most(Some(110)), Ok(1));
+        let e = "m does not fit in 109 B: the step fits, but sampling one row at once plans \
+                 110 B, over by 1 B";
+        assert_eq!(most(Some(109)), Err(e.to_string()));
     }
 
     fn fit(contexts: &[usize], limit: u64) -> Option<(usize, usize)> {
