@@ -1119,6 +1119,39 @@ tokens, 128 here, so a chat with the tuned model holds a few short
 exchanges before it leaves out the oldest. A larger `T` makes each step
 slower, since every row is that long.
 
+### Many replies to a file of prompts
+
+`frugl sample --prompts` draws replies to the prompts of a JSONL file, so
+that a checker can score them, for example before and after a
+fine-tune. Each line holds `messages` that end with a user message, or a
+`prompt` string, which becomes one user message, and maybe an `id`:
+
+```
+{"id": "dog", "prompt": "How many legs does a dog have?"}
+{"id": "uk", "messages": [{"role": "system", "content": "Answer in one line."}, {"role": "user", "content": "What is the capital of England?"}]}
+```
+
+With the pirate checkpoint from above:
+
+```
+frugl sample examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json --prompts prompts.jsonl --samples 8 --temperature 1 --tokens 100 -o replies.jsonl
+```
+
+frugl writes each prompt with the chat template, draws 8 replies to it,
+up to 16 at a time in rows of the model, and writes one JSON line for
+each reply, in order:
+
+```
+{"line":1,"id":"dog","try":0,"seed":0,"end":"stop","text":"...","tokens":[...]}
+```
+
+`line` is the prompt's line in the file and `try` counts its replies
+from 0. Reply `k` of the whole file draws with seed `--seed + k`, so the
+same seed gives the same replies. `end` is `stop` when the reply ended at
+the token that ends a message, which `text` and `tokens` leave out, and
+`length` when it reached `--tokens` or the end of the context. A prompt
+too long to leave room for a reply is an error.
+
 ## Serving
 
 `frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a

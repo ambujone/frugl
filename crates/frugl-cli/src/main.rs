@@ -211,6 +211,21 @@ options for sample:
   --rows N                     the rows the model runs at once (default:
                                one for each prompt, at most 16). The KV
                                cache takes N times the memory
+  --prompts FILE               draw replies to the prompts of a JSONL
+                               file: one JSON object a line with
+                               `messages` that end with a user message,
+                               or a `prompt` string, which is one user
+                               message. It needs --tokenizer with a chat
+                               template. Each reply is a JSON line with
+                               the prompt's `line` in FILE, its `id` if
+                               it has one, `try`, `seed`, `end` (`stop`
+                               at the token that ends a message, or
+                               `length`), `text` and `tokens`
+  --samples N                  replies to draw for each prompt of
+                               --prompts (default: 1). Reply k, counted
+                               over all prompts, draws with seed N + k
+  -o FILE                      write the replies of --prompts to FILE
+                               instead of stdout
   --backend c|interp|metal|cuda
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
@@ -1598,6 +1613,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     let mut o = Common::new();
     let mut tokens = 200;
     let (mut prompts, mut rows) = (Vec::new(), None);
+    let (mut file, mut samples, mut out) = (None, None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -1607,15 +1623,38 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
                 0 => return Err("--rows must be a positive integer".into()),
                 n => rows = Some(n as usize),
             },
+            "--prompts" => file = Some(Path::new(rest.next().ok_or("--prompts needs a file")?)),
+            "--samples" => match num("--samples", rest.next())? {
+                0 => return Err("--samples must be a positive integer".into()),
+                n => samples = Some(n as usize),
+            },
+            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             _ if o.parse(a, &mut rest)? => {}
             _ => return Err(unknown_option("sample", a)),
         }
     }
+    let file = match file {
+        Some(_) if !prompts.is_empty() => {
+            return Err("--prompts reads the prompts from a file, so it takes no --prompt".into());
+        }
+        Some(path) => Some(PromptFile {
+            path,
+            samples: samples.unwrap_or(1),
+            out,
+        }),
+        None if samples.is_some() || out.is_some() => {
+            return Err("--samples and -o are for --prompts FILE".into());
+        }
+        None => None,
+    };
     o.prompt = prompts.first().copied();
     let load = o.load.ok_or("sample needs --load FILE")?;
     let weights = o.weights.unwrap_or_default();
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
+    if let Some(file) = file {
+        return sample_prompts(&o, &t, load, weights, tokens, rows, &file);
+    }
     if prompts.len() > 1 || rows.is_some() {
         return sample_rows(&o, &t, load, weights, &prompts, tokens, rows);
     }
@@ -1678,15 +1717,45 @@ fn sample_rows(
         t.check_sampling(s)?;
     }
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
+    let texts = with_rows(
+        o,
+        t,
+        load,
+        weights,
+        rows,
+        |sampler, params| t.sample_rows_from(sampler, params, o.seed, &all),
+        |env| t.sample_rows(env, &all, rows),
+    )?;
+    for (k, (s, text)) in all.iter().zip(texts).enumerate() {
+        if k > 0 {
+            println!("---");
+        }
+        println!("{}{text}", s.prompt);
+    }
+    Ok(())
+}
+
+/// Runs `compiled` with a sampler of `rows` rows and the params of `load`,
+/// or with `--backend interp`, `interp` with the params in the
+/// interpreter.
+fn with_rows<R>(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    load: &Path,
+    weights: frugl_train::Weights,
+    rows: usize,
+    compiled: impl FnOnce(&frugl_train::Sampler, frugl_train::Params) -> Result<R, String>,
+    interp: impl FnOnce(&Env<f32>) -> Result<R, String>,
+) -> Result<R, String> {
     let params = t.open_from(load)?;
     if let Some(line) = missing_line(t, &params) {
         eprintln!("note: {line}");
     }
-    let texts = if o.backend != Some(Backend::Interp) {
+    if o.backend != Some(Backend::Interp) {
         let opts = o.c_options();
         let sampler =
             t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
-        t.sample_rows_from(&sampler, params, o.seed, &all)?
+        compiled(&sampler, params)
     } else {
         let mut params = params.read()?;
         t.store_weights(&mut params, weights);
@@ -1695,15 +1764,124 @@ fn sample_rows(
             seed: o.seed,
             ..Default::default()
         };
-        t.sample_rows(&t.start_env::<f32>(start)?, &all, rows)?
-    };
-    for (k, (s, text)) in all.iter().zip(texts).enumerate() {
-        if k > 0 {
-            println!("---");
-        }
-        println!("{}{text}", s.prompt);
+        interp(&t.start_env::<f32>(start)?)
     }
-    Ok(())
+}
+
+/// The prompts of `frugl sample --prompts FILE`, how many replies to draw
+/// for each and where to write them.
+struct PromptFile<'a> {
+    path: &'a Path,
+    samples: usize,
+    /// `-o FILE`, or else stdout.
+    out: Option<&'a Path>,
+}
+
+/// `frugl sample --prompts FILE`: draws `file.samples` replies of up to
+/// `tokens` tokens to each prompt of the file, written as the chat
+/// template of the tokenizer writes it, several at once in rows of the
+/// model. Writes one JSON line for each reply, in order. Reply `k`,
+/// counted over all prompts, draws with seed `--seed + k`.
+fn sample_prompts(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    load: &Path,
+    weights: frugl_train::Weights,
+    tokens: usize,
+    rows: Option<usize>,
+    file: &PromptFile,
+) -> Result<(), String> {
+    use std::io::Write;
+    let (Some(tk_path), Some(tk)) = (o.tokenizer, t.tokenizer()) else {
+        return Err(
+            "--prompts needs --tokenizer with the tokenizer.json of an instruct model".into(),
+        );
+    };
+    let template = frugl_train::Template::find(tk_path, tk)?;
+    let stops = template.stops(tk)?;
+    let prompts = frugl_train::read_prompts(file.path)?;
+    let context = t.shape[1];
+    let mut all = Vec::new();
+    for p in &prompts {
+        let at = |e: String| format!("{}:{}: {e}", file.path.display(), p.line);
+        let (prompt, _) = template.tokens(tk, &p.messages, &[], true).map_err(at)?;
+        if prompt.len() >= context {
+            return Err(at(format!(
+                "the prompt has {} tokens, which leaves no room for a reply in the context of \
+                 {context} tokens",
+                prompt.len()
+            )));
+        }
+        for _ in 0..file.samples {
+            all.push(frugl_train::TokenSampling {
+                prompt: prompt.clone(),
+                tokens,
+                temperature: o.temperature,
+                seed: o.seed + all.len() as u64,
+                stops: stops.clone(),
+            });
+        }
+    }
+    // Open the output before the long part, so that a bad path fails first.
+    let mut out: Box<dyn std::io::Write> = match file.out {
+        Some(path) => {
+            let f = std::fs::File::create(path).map_err(|e| file_error(path, &e))?;
+            Box::new(std::io::BufWriter::new(f))
+        }
+        None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
+    };
+    let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
+    let replies = with_rows(
+        o,
+        t,
+        load,
+        weights,
+        rows,
+        |sampler, params| t.sample_tokens_from(sampler, params, o.seed, &all),
+        |env| t.sample_tokens(env, &all, rows),
+    )?;
+    let to = |e: std::io::Error| match file.out {
+        Some(path) => file_error(path, &e),
+        None => format!("stdout: {}", frugl_train::io_message(&e)),
+    };
+    let samples = all.chunks(file.samples).zip(replies.chunks(file.samples));
+    for (p, (all, replies)) in prompts.iter().zip(samples) {
+        for (k, (s, reply)) in all.iter().zip(replies).enumerate() {
+            writeln!(out, "{}", reply_line(p, k, s, reply, tk)).map_err(to)?;
+        }
+    }
+    out.flush().map_err(to)
+}
+
+/// The JSON line of reply `k` to prompt `p`, which drew `reply` for `s`:
+/// the prompt's line in its file and `id` if it has one, `k`, the seed,
+/// why the reply ended (`stop` at a token that ends it, which it leaves
+/// out, or `length`), its text and its tokens.
+fn reply_line(
+    p: &frugl_train::Prompt,
+    k: usize,
+    s: &frugl_train::TokenSampling,
+    reply: &frugl_train::Sampled,
+    tk: &frugl_train::Tokenizer,
+) -> String {
+    use frugl_train::json::{Json, quote};
+    let id = match &p.id {
+        Some(Json::Str(id)) => format!(",\"id\":{}", quote(id)),
+        Some(Json::Num(id)) => format!(",\"id\":{id}"),
+        _ => String::new(),
+    };
+    let end = match reply.stop {
+        frugl_train::Stop::Token(_) => "stop",
+        frugl_train::Stop::Length => "length",
+    };
+    let tokens: Vec<String> = reply.tokens.iter().map(u32::to_string).collect();
+    format!(
+        r#"{{"line":{}{id},"try":{k},"seed":{},"end":"{end}","text":{},"tokens":[{}]}}"#,
+        p.line,
+        s.seed,
+        quote(&tk.decode_after(&s.prompt, &reply.tokens)),
+        tokens.join(",")
+    )
 }
 
 /// The temperature of `frugl chat`. Small instruct models write better
