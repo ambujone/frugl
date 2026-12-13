@@ -491,7 +491,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
                 };
                 out
             }
-            Op::CausalMask { fill } => {
+            Op::CausalMask { fill, .. } => {
                 let mut out: Vec<Ax> = a(0).iter().map(|&x| raw(x)).collect();
                 match (a(0)[rank - 2], a(0)[rank - 1]) {
                     (Ax::Free, Ax::Free) => {}
@@ -570,7 +570,7 @@ struct Build<'a> {
     lazy: HashMap<Lazy, NodeId>,
 }
 
-/// The nodes of a prefill that depend on `pos` alone.
+/// The nodes of a prefill or a step that depend on `pos` alone.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 enum Lazy {
     /// `f32[1]`: `pos`.
@@ -589,8 +589,12 @@ enum Lazy {
     /// `i32[T]`: each key's position.
     Keys,
     /// `bool[W, T]`: whether each query of the chunk sees each key, the
-    /// causal mask that every layer and head of the chunk shares.
-    Keep,
+    /// causal mask that every layer and head of the chunk shares, or that
+    /// of a sliding window of the given keys.
+    Keep(Option<usize>),
+    /// `i32[1]`: `pos` less the given keys of a sliding window, the last
+    /// key it leaves out.
+    Since(usize),
 }
 
 /// Builds the graph of `mode`. A prefill graph writes the cache values
@@ -769,9 +773,9 @@ impl Build<'_> {
         Ok(new)
     }
 
-    /// The node `what` of a prefill, made the first time it is needed.
-    /// Positions are added and clamped in f32, which holds them exactly,
-    /// since the IR has no integer arithmetic.
+    /// The node `what` of a prefill or a step, made the first time it is
+    /// needed. Positions are added and clamped in f32, which holds them
+    /// exactly, since the IR has no integer arithmetic.
     fn lazy(&mut self, what: Lazy) -> Result<NodeId, String> {
         if let Some(&v) = self.lazy.get(&what) {
             return Ok(v);
@@ -812,15 +816,49 @@ impl Build<'_> {
                 int(self, at, w)?
             }
             Lazy::Keys => self.push(Op::Iota { axis: 0 }, &[], Some(ty(DType::I32, t)), o)?,
-            Lazy::Keep => {
+            Lazy::Keep(window) => {
                 let mask = TensorType::new(DType::I32, [w, t]);
-                let rows = self.lazy(Lazy::Positions)?;
-                let column = TensorType::new(DType::I32, [w, 1]);
-                let rows = self.push(Op::Reshape, &[rows], Some(column), o)?;
-                let rows = self.push(Op::Broadcast, &[rows], Some(mask.clone()), o)?;
                 let keys = self.lazy(Lazy::Keys)?;
-                let keys = self.push(Op::Broadcast, &[keys], Some(mask), o)?;
-                bin(self, BinaryOp::Le, keys, rows)?
+                let keys = self.push(Op::Broadcast, &[keys], Some(mask.clone()), o)?;
+                // Each query's row of the mask holds the query's `x`.
+                let rows = |b: &mut Self, x| {
+                    let column = TensorType::new(DType::I32, [w, 1]);
+                    let x = b.push(Op::Reshape, &[x], Some(column), o)?;
+                    b.push(Op::Broadcast, &[x], Some(mask.clone()), o)
+                };
+                let at = self.lazy(Lazy::Positions)?;
+                let at = rows(self, at)?;
+                let keep = bin(self, BinaryOp::Le, keys, at)?;
+                match window {
+                    None => keep,
+                    Some(n) => {
+                        // The window leaves out the keys `n` or more
+                        // before the query. A query after `pos` takes the
+                        // window of `pos`, so that its row keeps a key:
+                        // no logit needs it, but a row of only fill would
+                        // give NaN, and later layers multiply its values
+                        // by 0.
+                        let (iota, start) = from_start(self, w)?;
+                        let at = bin(self, BinaryOp::Add, iota, start)?;
+                        let pos = self.lazy(Lazy::Pos)?;
+                        let pos = self.push(Op::Broadcast, &[pos], Some(ty(DType::F32, w)), o)?;
+                        let at = bin(self, BinaryOp::Min, at, pos)?;
+                        let n = num(self, n, w)?;
+                        let since = bin(self, BinaryOp::Sub, at, n)?;
+                        let since = int(self, since, w)?;
+                        let since = rows(self, since)?;
+                        let near = bin(self, BinaryOp::Lt, since, keys)?;
+                        let no = Some(mask.with_dtype(DType::Bool));
+                        let no = self.push(Op::Const(0.0), &[], no, o)?;
+                        self.push(Op::Where, &[near, keep, no], None, o)?
+                    }
+                }
+            }
+            Lazy::Since(n) => {
+                let pos = self.lazy(Lazy::Pos)?;
+                let n = num(self, n, 1)?;
+                let since = bin(self, BinaryOp::Sub, pos, n)?;
+                int(self, since, 1)?
             }
             Lazy::Index | Lazy::Inside => {
                 let (iota, start) = from_start(self, t)?;
@@ -1056,7 +1094,7 @@ impl Build<'_> {
                 let x = self.emit(arg(0), sel.to_vec())?;
                 self.push(Op::Softmax, &[x], None, o)?
             }
-            Op::CausalMask { fill } if sel[sel.len() - 1] == Sel::All => {
+            Op::CausalMask { fill, window } if sel[sel.len() - 1] == Sel::All => {
                 let r = sel.len();
                 let mut x = self.emit(arg(0), sel.to_vec())?;
                 let ity = ty.with_dtype(DType::I32);
@@ -1068,8 +1106,9 @@ impl Build<'_> {
                         if ty.shape[r - 2..] != [self.width, self.context] {
                             return Err("internal error: a chunk's scores are not W by T".into());
                         }
-                        // Each query keeps the keys up to its own position.
-                        let keep = self.lazy(Lazy::Keep)?;
+                        // Each query keeps the keys up to its own position,
+                        // and with a window only its last keys.
+                        let keep = self.lazy(Lazy::Keep(*window))?;
                         let bty = ty.with_dtype(DType::Bool);
                         let keep = self.push(Op::Broadcast, &[keep], Some(bty), o)?;
                         let fill = self.push(Op::Const(*fill), &[], Some(ty.clone()), o)?;
@@ -1085,10 +1124,29 @@ impl Build<'_> {
                 let col = match sel[r - 2] {
                     Sel::Chunk => {
                         let keys = self.lazy(Lazy::Keys)?;
-                        self.push(Op::Broadcast, &[keys], Some(ity), o)?
+                        self.push(Op::Broadcast, &[keys], Some(ity.clone()), o)?
                     }
-                    _ => self.push(Op::Iota { axis: r - 1 }, &[], Some(ity), o)?,
+                    _ => self.push(Op::Iota { axis: r - 1 }, &[], Some(ity.clone()), o)?,
                 };
+                // A step's window keeps the keys less than its width before
+                // the query. The causal mask stays the outer one, which lets
+                // attention stop at `pos`.
+                let since = match (window, sel[r - 2]) {
+                    (Some(n), Sel::At(i)) => {
+                        let since = Op::Const(i as f64 - *n as f64);
+                        Some(self.push(since, &[], Some(ity.clone()), o)?)
+                    }
+                    (Some(n), Sel::Pos) => {
+                        let since = self.lazy(Lazy::Since(*n))?;
+                        Some(self.push(Op::Broadcast, &[since], Some(ity.clone()), o)?)
+                    }
+                    _ => None,
+                };
+                if let Some(since) = since {
+                    let near = self.push(Op::Binary(BinaryOp::Lt), &[since, col], None, o)?;
+                    let fill = self.push(Op::Const(*fill), &[], Some(ty.clone()), o)?;
+                    x = self.push(Op::Where, &[near, x, fill], None, o)?;
+                }
                 let keep = self.push(Op::Binary(BinaryOp::Le), &[col, row], None, o)?;
                 let fill = self.push(Op::Const(*fill), &[], Some(ty), o)?;
                 self.push(Op::Where, &[keep, x, fill], None, o)?

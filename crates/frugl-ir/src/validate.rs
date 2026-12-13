@@ -323,11 +323,14 @@ pub fn infer_type(
             }
             args[0].clone()
         }
-        Op::CausalMask { .. } => {
+        Op::CausalMask { window, .. } => {
             let x = args[0];
             let r = x.rank();
             if r < 2 || x.shape[r - 1] != x.shape[r - 2] {
                 return Err(format!("causal_mask needs [.., T, T], got {x}"));
+            }
+            if *window == Some(0) {
+                return Err("causal_mask needs a window of at least 1".into());
             }
             x.clone()
         }

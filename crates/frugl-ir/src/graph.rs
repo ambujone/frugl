@@ -278,9 +278,11 @@ pub enum Op {
     /// gradient with respect to `x`: `y * (dy - sum(dy * y, last axis))`.
     SoftmaxBwd,
     /// Rank >= 2 with equal last two dims `[.., T, T]`:
-    /// `out[.., i, j] = x[.., i, j]` if `j <= i`, else `fill`. The forward
-    /// pass uses `fill = -inf`, its adjoint `fill = 0`.
-    CausalMask { fill: f64 },
+    /// `out[.., i, j] = x[.., i, j]` if `j <= i`, else `fill`. With a
+    /// `window` of `w >= 1`, also `fill` where `i - j >= w`, so each row
+    /// keeps its last `w` columns up to its own: a sliding window. The
+    /// forward pass uses `fill = -inf`, its adjoint `fill = 0`.
+    CausalMask { fill: f64, window: Option<usize> },
     /// Args `(logits, targets)`: logits `[..N, V]` float, targets `[..N]` i32
     /// with values in `0..classes`, `1 <= classes <= V`. Only the first
     /// `classes` columns take part (the rest is vocabulary padding). Result

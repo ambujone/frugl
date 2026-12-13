@@ -411,6 +411,14 @@ fn fused_ops() {
         &[],
     );
     check(
+        "causal_mask with a window",
+        &graph(
+            &[("x", "f32[2,3,3]")],
+            "%y = causal_mask(%x, fill=0, window=2) : f32[2,3,3]",
+        ),
+        &[],
+    );
+    check(
         "causal_mask then softmax",
         &graph(
             &[("x", "f32[2,3,3]")],

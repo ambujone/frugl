@@ -141,7 +141,13 @@ pub(crate) fn vjp(
             }
         }
         Op::Softmax => out[0] = Some(e.op(Op::SoftmaxBwd, &[y, dy])),
-        Op::CausalMask { .. } => out[0] = Some(e.op(Op::CausalMask { fill: 0.0 }, &[dy])),
+        Op::CausalMask { window, .. } => {
+            let op = Op::CausalMask {
+                fill: 0.0,
+                window: *window,
+            };
+            out[0] = Some(e.op(op, &[dy]))
+        }
         Op::SoftmaxXent { classes } => {
             let op = Op::SoftmaxXentBwd { classes: *classes };
             out[0] = Some(e.op(op, &[a[0], a[1], dy]));

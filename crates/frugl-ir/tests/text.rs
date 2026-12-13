@@ -158,6 +158,10 @@ fn rejects_bad_graphs() {
             "[.., T, T]",
         ),
         (
+            "input x: f32[3,3]\n%a = input(x) : f32[3,3]\n%b = causal_mask(%a, fill=0, window=0) : f32[3,3]\n",
+            "a window of at least 1",
+        ),
+        (
             "input x: f32[2,3]\ninput t: i32[2]\n%a = input(x) : f32[2,3]\n%t = input(t) : i32[2]\n%b = softmax_xent(%a, %t, classes=4) : f32[2]\n",
             "classes = 4",
         ),

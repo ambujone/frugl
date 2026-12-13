@@ -264,6 +264,12 @@ fn causal_mask_values() {
         eval(src, &[("x", &x)]),
         [1.0, n, n, 4.0, 5.0, n, 7.0, 8.0, 9.0]
     );
+    // A window of 2 keeps each row's last 2 columns up to its own.
+    let src = src.replace("fill=-inf)", "fill=-inf, window=2)");
+    assert_eq!(
+        eval(&src, &[("x", &x)]),
+        [1.0, n, n, 4.0, 5.0, n, n, 8.0, 9.0]
+    );
 }
 
 #[test]

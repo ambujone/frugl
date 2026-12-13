@@ -287,13 +287,14 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             Tensor::new(shape, out)
         }
-        Op::CausalMask { fill } => {
+        Op::CausalMask { fill, window } => {
             let t = shape[shape.len() - 1];
+            let w = window.unwrap_or(t);
             let fill = F::from_f64(*fill);
             let mut out = a[0].clone();
             for (f, v) in out.data.iter_mut().enumerate() {
                 let (i, j) = ((f / t) % t, f % t);
-                if j > i {
+                if j > i || i - j >= w {
                     *v = fill;
                 }
             }

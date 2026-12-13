@@ -889,7 +889,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Softmax, &[x], None, span).map(Val::Tensor)
             }
             "causal_mask" => {
-                self.arity(f, args, 1, 1, &[])?;
+                self.arity(f, args, 1, 1, &["window"])?;
                 let x = self.float_tensor(pos[0], "`causal_mask`")?;
                 let ty = self.ty(x);
                 let r = ty.rank();
@@ -899,9 +899,21 @@ impl<'a> Lowerer<'a> {
                         format!("`causal_mask` needs [.., T, T], got {ty}"),
                     );
                 }
+                let t = ty.shape[r - 1];
+                // A window of T or more keeps every earlier column anyway.
+                let window = match args.iter().find(|a| a.name.is_some()) {
+                    Some(a) => match self.int(a.value)? {
+                        w if w < 1 => {
+                            return err(a.value.span, format!("window = {w} must be at least 1"));
+                        }
+                        w => Some(w as usize).filter(|&w| w < t),
+                    },
+                    None => None,
+                };
                 self.emit(
                     Op::CausalMask {
                         fill: f64::NEG_INFINITY,
+                        window,
                     },
                     &[x],
                     None,
