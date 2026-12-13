@@ -116,6 +116,27 @@ pub fn to_bf16(x: f32) -> u16 {
     bf16_bits(x) as u16
 }
 
+/// The bits of `x` rounded to f16, to nearest even. Values beyond the f16
+/// range become infinity and a NaN stays a NaN, made quiet.
+pub fn to_f16(x: f32) -> u16 {
+    let r = f16_round(x);
+    let sign = (r.is_sign_negative() as u16) << 15;
+    let a = r.abs();
+    if a.is_nan() {
+        return sign | 0x7E00;
+    }
+    if a.is_infinite() {
+        return sign | 0x7C00;
+    }
+    // Below 2^-14 an f16 is a whole number of 2^-24, which `r` holds.
+    if a < 2f32.powi(-14) {
+        return sign | (a * 2f32.powi(24)) as u16;
+    }
+    let b = a.to_bits();
+    let exp = (b >> 23) as u16 + 15 - 127;
+    sign | (exp << 10) | ((b >> 13) & 0x3FF) as u16
+}
+
 /// Upper 16 bits of `x` rounded to nearest even, as bf16 bits.
 fn bf16_bits(x: f32) -> u32 {
     let b = x.to_bits();
@@ -162,5 +183,26 @@ mod tests {
         assert_eq!(round_to(DType::I8, 300.0f64), 127.0);
         assert_eq!(round_to(DType::I32, f64::NAN), 0.0);
         assert_eq!(round_to(DType::Bool, -0.5f64), 1.0);
+    }
+
+    #[test]
+    fn f16_bits() {
+        let cases = [
+            (0.0, 0x0000),
+            (-0.0, 0x8000),
+            (1.0, 0x3C00),
+            (-2.0, 0xC000),
+            (1.0 + 1.0 / 4096.0, 0x3C00),
+            (65504.0, 0x7BFF),
+            (65520.0, 0x7C00),
+            (f32::NEG_INFINITY, 0xFC00),
+            (2f32.powi(-14), 0x0400),
+            (2f32.powi(-24), 0x0001),
+            (3.0 * 2f32.powi(-25), 0x0002),
+        ];
+        for (x, bits) in cases {
+            assert_eq!(to_f16(x), bits, "{x}");
+        }
+        assert_eq!(to_f16(f32::NAN) & 0x7E00, 0x7E00);
     }
 }

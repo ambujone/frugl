@@ -13,12 +13,16 @@
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
 //! has a program of its own, written by [`gemma3`]. Either program may add
-//! LoRA to the linear layers that [`Lora`] picks.
+//! LoRA to the linear layers that [`Lora`] picks. [`gguf`] writes a trained
+//! Llama or Qwen3 as a GGUF file for llama.cpp, Ollama and LM Studio.
 
 use crate::Weights;
 use crate::json::Json;
 
 mod gemma3;
+mod gguf;
+
+pub(crate) use gguf::write_gguf;
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]

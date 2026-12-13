@@ -1319,10 +1319,44 @@ impl Trainer {
     /// for each pair of LoRA params and the weight they were merged into.
     pub fn write_merged(&self, params: &[Saved], path: &Path) -> Result<Vec<String>, String> {
         let mine = self.own_params(params)?;
+        let (merged, lines) = self.merged(&mine)?;
+        self.write_named(path, merged.iter().map(|p| p.as_deref()))?;
+        Ok(lines)
+    }
+
+    /// Writes the root params of `params` as a GGUF file, which llama.cpp,
+    /// Ollama and LM Studio read, with the config, tokenizer and chat
+    /// template of the Hugging Face model in `model`. The params must be
+    /// that model's, under its names, or with `merge` its params and LoRA
+    /// updates, merged as [`Trainer::write_merged`] merges them. The model
+    /// must be a Llama or a Qwen3. Returns the lines of `write_merged`.
+    pub fn write_gguf(
+        &self,
+        params: &[Saved],
+        merge: bool,
+        model: &Path,
+        path: &Path,
+    ) -> Result<Vec<String>, String> {
+        let mine = self.own_params(params)?;
+        let (values, lines) = match merge {
+            true => self.merged(&mine)?,
+            false => (
+                mine.iter().map(|p| Some(p.data.to_f32())).collect(),
+                Vec::new(),
+            ),
+        };
+        let tensors = self.named_tensors(values.iter().map(|p| p.as_deref()));
+        crate::hf::write_gguf(path, model, &tensors)?;
+        Ok(lines)
+    }
+
+    /// The values of `mine`, the root params, with the program's LoRA
+    /// updates merged as [`Trainer::write_merged`] says, and one line for
+    /// each pair of LoRA params and the weight they were merged into.
+    fn merged<'a>(&self, mine: &[&'a Saved]) -> Result<(ParamValues<'a>, Vec<String>), String> {
         let updates = crate::lora::updates(&self.fwd)?;
         let f32s = mine.iter().map(|p| p.data.to_f32()).collect();
         let merged = crate::lora::merged(&self.fwd, f32s, &updates);
-        self.write_named(path, merged.iter().map(|p| p.as_deref()))?;
         let name = |p: usize| &self.fwd.params[p].name;
         let mut lines: Vec<(String, usize)> = Vec::new();
         for u in &updates {
@@ -1338,13 +1372,14 @@ impl Trainer {
                 None => lines.push((line, 1)),
             }
         }
-        Ok(lines
+        let lines = lines
             .into_iter()
             .map(|(line, n)| match n {
                 1 => line,
                 n => format!("{line}, {n} updates"),
             })
-            .collect())
+            .collect();
+        Ok((merged, lines))
     }
 
     /// The root params of `params`, in the program's order, after checking
@@ -1370,14 +1405,9 @@ impl Trainer {
         Ok(mine)
     }
 
-    /// Writes the values of the root params, or of those that are `Some`,
-    /// to a safetensors file under the names they give with `from` or else
-    /// their own.
-    fn write_named<'a>(
-        &self,
-        path: &Path,
-        values: impl Iterator<Item = Option<&'a [f32]>>,
-    ) -> Result<(), String> {
+    /// The tensors of the values of the root params, or of those that are
+    /// `Some`, under the names they give with `from` or else their own.
+    fn named_tensors<'a>(&self, values: impl Iterator<Item = Option<&'a [f32]>>) -> Vec<Out<'a>> {
         let mut tensors = Vec::new();
         for (p, info) in values.zip(&self.fwd.params) {
             let Some(p) = p else { continue };
@@ -1392,6 +1422,18 @@ impl Trainer {
                 });
             }
         }
+        tensors
+    }
+
+    /// Writes the values of the root params, or of those that are `Some`,
+    /// to a safetensors file under the names they give with `from` or else
+    /// their own.
+    fn write_named<'a>(
+        &self,
+        path: &Path,
+        values: impl Iterator<Item = Option<&'a [f32]>>,
+    ) -> Result<(), String> {
+        let tensors = self.named_tensors(values);
         let vocab = self.vocab.as_ref().map(|v| {
             let codes: Vec<String> = v.chars.iter().map(|&c| (c as u32).to_string()).collect();
             codes.join(" ")
@@ -1406,6 +1448,9 @@ impl Trainer {
         })
     }
 }
+
+/// The values of the root params, with `None` for those left out.
+type ParamValues<'a> = Vec<Option<Cow<'a, [f32]>>>;
 
 /// `v` as `F`. For f32 the values stay where they are.
 fn floats<F: Float>(v: Vec<f32>) -> Vec<F> {

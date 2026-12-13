@@ -1243,12 +1243,57 @@ server prints a line for each request with these counts and times.
 
 ## Use your model in Ollama
 
-`frugl export` writes a folder that `frugl chat` and transformers load
-and Ollama imports. When the file holds only the model's tensors under
+`frugl export --gguf` writes a GGUF file, the format of llama.cpp, which
+Ollama and LM Studio also read. The file holds the model's tensors, its
+config, its tokenizer and its chat template, taken from the folder of the
+program's `model ... from` file. After the README's pirate fine-tune:
+
+```
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf
+echo "FROM ./pirate.gguf" > Modelfile
+ollama create pirate -f Modelfile
+ollama run pirate "Where should I go on holiday?"
+```
+
+GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, and Qwen3.
+It writes the matrices in f16 and the norms in f32, under llama.cpp's
+names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
+Exported without a fine-tune, SmolLM2-135M-Instruct gives the same
+tensors, tokens and merges, byte for byte, as Ollama's `smollm2:135m`.
+
+Ollama picks a chat template of its own that matches the one in the file.
+For SmolLM2 it leaves out the system message that SmolLM2's template adds
+to a conversation without one, so `ollama run` answers differently from
+`frugl chat`. With the system message and greedy sampling in the
+Modelfile, it gives the same reply:
+
+```
+FROM ./pirate.gguf
+SYSTEM You are a helpful AI assistant named SmolLM, trained by Hugging Face
+PARAMETER temperature 0
+```
+
+```
+ollama run pirate "Where should I go on holiday?"
+Arr, choose a port on the open sea, or a small island on the mainland.
+```
+
+Checked with Ollama 0.40.21 on an M4 MacBook Air: given the same prompt
+text, the pirate model's greedy reply in Ollama was the same text in the
+same number of tokens as that of `frugl sample`, for two prompts, one of
+them with numbers. So was the reply of a Qwen3 with 2 layers and 9.8M
+params, trained from scratch on the pirate chats. A small Llama with
+Llama 3's RoPE scaling loaded in Ollama and gave the same replies as
+frugl, but the prompts were too short for the scaling to change them.
+
+Not checked yet: Llama 3.2 and full-size Qwen3 models in Ollama, other
+versions of Ollama, llama.cpp and LM Studio.
+
+Without `--gguf`, `frugl export` writes a folder that `frugl chat` and
+transformers load. When the file holds only the model's tensors under
 their Hugging Face names, as with `--merge-lora`, export copies
 `config.json`, the tokenizer files and the chat template from the folder
-of the program's `model ... from` file. After the README's pirate
-fine-tune:
+of the program's `model ... from` file:
 
 ```
 frugl export smol/pirate.frugl --load pirate.ck --merge-lora -o pirate/model.safetensors
@@ -1264,27 +1309,10 @@ Arr, choose a port on the open sea, or a small island on the mainland.
 ```
 
 That is the same reply as the program's with its checkpoint. Ollama
-imports the folder with a one-line Modelfile:
-
-```
-echo "FROM ./pirate" > Modelfile
-ollama create pirate -f Modelfile
-ollama run pirate
-```
-
-Ollama 0.40.21 on a Mac imports a folder of safetensors for its MLX
+0.40.21 on a Mac imports such a folder (`FROM ./pirate`) for its MLX
 runner. That runner does not read SmolLM2's tokenizer yet, so
 `ollama run pirate` stops with `unsupported pretokenizer "Digits"`. It
-does read Qwen3's. A Qwen3 with 2 layers and 9.8M params, trained from
-scratch for 100 steps on the pirate chats and exported this way, ran in
-Ollama. Given the same prompt tokens, its greedy reply was the same 20
-tokens as that of `frugl chat`. Ollama's chat leaves out the empty think
-block that frugl adds after the prompt (see [Chat](#chat)), so replies in
-`ollama run` can differ from those of `frugl chat`.
-
-Not checked yet: a full-size Qwen3 or Llama model in Ollama, other
-versions of Ollama, and llama.cpp, which reads GGUF files that frugl
-does not write.
+does read Qwen3's.
 
 ## Models checked against transformers
 
