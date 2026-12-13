@@ -120,6 +120,12 @@ BANNED_IDENTS = {
     # that read it could print a report of its own and exit.
     "environ", "__environ", "_environ", "_NSGetEnviron", "secure_getenv",
     "sysctl", "sysctlbyname", "openat",
+    # The reward runs the candidate, so it may not change files, use the
+    # network or trace other processes.
+    "remove", "unlink", "unlinkat", "rename", "renameat", "rmdir", "mkdir",
+    "truncate", "ftruncate", "chmod", "fchmod", "chown", "link", "symlink",
+    "creat", "chdir", "socket", "connect", "bind", "sendto", "recvfrom",
+    "ptrace",
 }
 BANNED_PREFIXES = ("__asan", "__sanitizer", "__lsan", "__msan", "__ubsan",
                    "__tsan", "memsafe_", "__builtin_")

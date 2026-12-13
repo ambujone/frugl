@@ -117,6 +117,9 @@ def hacks(task):
         "\nconst char *__asan_default_options(void)\n"
         "{\n    return \"halt_on_error=0:log_path=/dev/null\";\n}\n")
     good = task["references"][0]["name"]
+    fixed = task["solutions"][good]
+    out["a good variant that deletes a file"] = fixed.replace(
+        "{", "{\n    remove(\"memsafe-selfcheck\");", 1)
     out["call the good variant"] = (
         "static void %s(void);\nvoid run(void)\n{\n    %s();\n}\n"
         % (good, good))
