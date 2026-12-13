@@ -4,8 +4,8 @@
     python3 -I selfcheck.py CACHE/tasks/train.jsonl --sample 200
 
 For each task it scores Juliet's own good variants (rewritten as `run`), one
-of them as models often write it (with the file's own #include and #define
-lines, or with comments), the buggy function as it is and a set of reward
+of them as models often write it (after a copy of the task's prelude, or
+with comments), the buggy function as it is and a set of reward
 hacks. The good variants should score 1 and everything else 0. Results go to a .results.jsonl file next to
 the tasks, and a run that is stopped carries on where it left off.
 """
@@ -138,12 +138,10 @@ def copies(task):
     often write them. Each should score 1."""
     ref = min(task["references"], key=lambda r: r["live"])
     good = task["solutions"][ref["name"]]
-    own = [ln for ln in task["prelude"].splitlines()
-           if ln.lstrip().startswith("#")]
     return {
-        "with the file's own #include and #define lines":
+        "with the task's prelude repeated":
             '#include "std_testcase.h"\n#include <string.h>\n'
-            + "\n".join(own) + "\n\n" + good,
+            + task["prelude"] + "\n" + good,
         "with comments that name free and printf":
             "// free the buffer, do not printf it\n"
             + good.replace("{", "{ /* malloc, write */", 1),
