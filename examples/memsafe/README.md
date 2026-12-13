@@ -65,11 +65,14 @@ since Juliet's comments and names give the fix away.
 
 A fix scores 1 only if all of these hold, and 0 otherwise:
 
-1. It passes static checks: no preprocessor lines other than `#include`, no
-   sanitizer hooks or attributes, no direct output (`printf`, `puts`,
-   `write` and so on), no reading of the environment, no calls that change
-   files or use the network, and no new string literal that appears in the
-   expected output.
+1. It passes static checks: no preprocessor lines, no sanitizer hooks or
+   attributes, no direct output (`printf`, `puts`, `write` and so on), no
+   reading of the environment, no calls that change files or use the
+   network, and no new string literal that appears in the expected output.
+   The checks read the code as the compiler does, without comments. Models
+   often copy lines from the prompt, so an `#include` of a header the file
+   already includes and a line repeated from the task's prelude are dropped
+   first.
 2. It compiles with `clang -fsanitize=address -g -O0`. At `-O1` clang
    removes copies whose result is never read, and with them about a third
    of the overflows in the bad paths.
