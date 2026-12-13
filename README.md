@@ -1,12 +1,21 @@
 # <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-### Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air
+frugl is a programming language and compiler for building LLMs. It compiles
+the whole model and its training program, so it plans the memory a training
+step needs before the run starts. It also generates the step's GPU kernels for
+Metal and CUDA itself.
 
-frugl is a small programming language for training and running LLMs in the
-memory you have. You set a memory limit. Before training starts, frugl makes it
-fit or tells you what to change.
+### Train a small model on your own private data, on your own machine, checked by real tools
 
-**[See if your model fits](https://ambujone.github.io/frugl/)** in your browser,
+If a training step does not fit your memory limit, frugl refuses before it
+runs and names the line that would make it fit.
+
+Today frugl fine-tunes small dense text models such as SmolLM2, Qwen3,
+Llama 3.2 and Gemma 3, on a Mac, on Linux or on an NVIDIA GPU. The "checked by
+real tools" part is coming next: GRPO, which trains on scores from tools such
+as a compiler or a test suite.
+
+**[Check if training fits](https://ambujone.github.io/frugl/)** in your browser,
 with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3
 model of up to about 8B. Or **[try frugl on your computer in 5 minutes](#try-it-in-5-minutes)**.
 
@@ -35,18 +44,12 @@ Before it runs, frugl estimates the memory a step takes. That is its plan.
 - **GPT-2 124M:** training peaked at 3.13 GiB. Eager PyTorch (its default mode)
   took 6.90 GiB
   ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
-- **Text generation:** 539 tokens per second on a MacBook Air with SmolLM2-135M,
-  a small model, in 4-bit weights ([speed](#speed)).
 
 You write the model, the loss (the error to reduce) and the optimizer (how the
 weights are updated). A tiny GPT takes 84 lines. frugl works out the rest of the
-training step and turns it into C, Metal or CUDA code. To save memory it can
+training step. To save memory it can
 drop some values and compute them again when they are needed. That takes more
 computing but gives the same results.
-
-frugl also runs models. [`frugl chat`](docs/guide.md#chat) talks to SmolLM2 and
-Qwen3 models from Hugging Face. [`frugl serve`](docs/guide.md#serving) lets apps
-made for OpenAI's chat API use them on your computer.
 
 frugl is pre-alpha. Today it suits training and running small models on a
 laptop. The largest full fine-tune so far is Qwen2.5-3B, for 5 steps on a Kaggle
@@ -622,10 +625,10 @@ with no third-party crates. It calls the system C compiler, plus Accelerate on
 macOS.
 
 The aim is to become a language people pick to write and train LLMs.
-Next on the roadmap: faster Metal kernels, then larger Llama-family models
-from Hugging Face.
-Later, if people ask for it: a small MCP server, so you can ask your AI
-assistant "will this model fit on my Mac?" and it checks with frugl's planner.
+Also planned: faster Metal kernels and larger Llama-family models from
+Hugging Face. Later, if people ask for it: a small MCP server, so you can ask
+your AI assistant "will training this model fit on my Mac?" and it checks with
+frugl's planner.
 
 Bug reports, examples and fixes are welcome. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for how to build, test and send a pull
