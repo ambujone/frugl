@@ -461,6 +461,13 @@ impl Trainer {
         })
     }
 
+    /// Prepares `module` for planning, such as with [`Trainer::plan_rows`],
+    /// with the frozen params stored as `weights`. It reads no data, so the
+    /// trainer cannot train.
+    pub fn for_plan(module: &Module, weights: Weights) -> Result<Trainer, String> {
+        Trainer::build(module, weights, |_, file| Ok((file.to_string(), None)))
+    }
+
     /// Prepares `module` for sampling and export, which need no tokens: a
     /// token file that does not exist and a file of conversations are not
     /// read and the trainer cannot train. Text files are read, since they

@@ -31,7 +31,8 @@ usage:
   frugl run FILE [options]     run one step of a graph, or of a program's
                                forward graph, in the interpreter, print
                                outputs and updated values
-  frugl plan FILE [--budget SIZE] [--sample] [--weights bf16|f32|q8|q4]
+  frugl plan FILE [--budget SIZE] [--sample] [--rows N]
+                [--weights bf16|f32|q8|q4]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -40,10 +41,12 @@ usage:
                                With --sample plan generating text instead:
                                the params, a KV cache of the program's T
                                tokens and the memory of its models, and
-                               check that they fit in SIZE. --weights
-                               stores the params that the train block
-                               freezes, or with --sample every param, in
-                               bf16 (default), f32, q8 or q4
+                               check that they fit in SIZE. --rows N
+                               also plans sampling N rows at once in the
+                               training step's memory, as GRPO does.
+                               --weights stores the params that the train
+                               block freezes, or with --sample every
+                               param, in bf16 (default), f32, q8 or q4
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -96,7 +99,8 @@ usage:
                                config.json, to plan or train. A model's
                                id in place of CONFIG.json downloads its
                                config.json
-  frugl fit MODEL [--budget SIZE] [--task finetune|lora|train|infer]
+  frugl fit MODEL [--budget SIZE]
+                [--task finetune|lora|grpo|train|infer]
                                say whether a model fits in memory, and
                                if not, what would make it fit. MODEL is
                                a Hugging Face model's id, such as
@@ -332,13 +336,17 @@ options for new:
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
                                computer's memory, as frugl serve takes)
-  --task finetune|lora|train|infer
+  --task finetune|lora|grpo|train|infer
                                plan a full fine-tune (default), a rank-16
-                               LoRA fine-tune on every linear layer,
-                               training every weight, which plans the
-                               same as a full fine-tune, or generating
-                               text
-  --batch B                    rows in a training batch (default: 1)
+                               LoRA fine-tune on every linear layer, a
+                               GRPO step of that LoRA, which also samples
+                               the replies in its memory, as many as fit
+                               up to 4 groups of B at once, training
+                               every weight, which plans the same as a
+                               full fine-tune, or generating text
+  --batch B                    rows in a training batch, for GRPO the
+                               replies to each prompt (default: 1, for
+                               GRPO 8)
   --context T                  tokens in a row, or the context to
                                generate text in (default: 1024)
   --weights bf16|f32|q8|q4     how generating text stores the weights,
@@ -650,18 +658,26 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         "plan" => {
-            let (mut budget, mut sample, mut weights) = (None, false, None);
+            let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
             let mut rest = args[2..].iter();
             while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--budget" => budget = Some(parse_budget(rest.next())?),
                     "--sample" => sample = true,
                     "--weights" => weights = Some(parse_weights(rest.next())?),
+                    "--rows" => rows = Some(count(a, rest.next())?),
                     _ => return Err(unknown_option("plan", a)),
                 }
             }
-            if weights.is_some() && !frugl {
-                return Err(format!("--weights needs a .frugl program, got `{path}`"));
+            for (flag, given) in [("--weights", weights.is_some()), ("--rows", rows.is_some())] {
+                if given && !frugl {
+                    return Err(format!("{flag} needs a .frugl program, got `{path}`"));
+                }
+            }
+            if sample && rows.is_some() {
+                return Err("--rows plans sampling in the training step's memory, \
+                            so it does not go with --sample"
+                    .into());
             }
             if sample {
                 if !frugl {
@@ -692,6 +708,30 @@ fn run(args: &[String]) -> Result<(), String> {
             let fit = noting_slow_plan(budget, || frugl_plan::fit(&g, budget, allow))
                 .map_err(|e| format!("{path}: {e}"))?;
             print!("{}", fit.plan_text(budget));
+            if let Some(rows) = rows {
+                let m = compile()?;
+                let weights = weights.unwrap_or_else(|| {
+                    (m.train.as_ref()).map_or_else(Default::default, frugl_train::Weights::frozen)
+                });
+                let p = frugl_train::Trainer::for_plan(&m, weights)
+                    .and_then(|t| t.plan_rows(&fit, rows))
+                    .map_err(|e| format!("{path}: {e}"))?;
+                let total = p.total_bytes();
+                println!(
+                    "sampling {rows} rows at once: {} for their caches and working memory, {} in all",
+                    frugl_plan::fmt_bytes(p.rows_bytes),
+                    frugl_plan::fmt_bytes(total)
+                );
+                if let Some(b) = budget
+                    && total > b
+                {
+                    return Err(format!(
+                        "{path}: sampling {rows} rows at once does not fit in {}: over by {}",
+                        frugl_plan::fmt_bytes(b),
+                        frugl_plan::fmt_bytes(total - b)
+                    ));
+                }
+            }
             Ok(())
         }
         "build" if frugl => {
