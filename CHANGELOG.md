@@ -16,6 +16,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `examples/memsafe` builds tasks for a future demo where a small model learns to fix memory-safety bugs in C, from the stack and heap overflows, double frees and uses after free of NIST's Juliet test suite. A reward scores a fix with tools only: the fix must compile, AddressSanitizer must not report the bug, and it must print the same output and do the same work as one of Juliet's own fixes. `selfcheck.py` checks that Juliet's fixes score 1 and that the buggy code and reward hacks, such as deleting the code, score 0. Nothing trains a model on the tasks yet.
 - Gemma 3 chats, serves and fine-tunes at contexts longer than its sliding window of 512 tokens. Before, frugl stopped every Gemma 3 model at 512 tokens. The layers with a sliding window now mask it as transformers does, with the new `window` argument of `causal_mask`.
 - `frugl export --gguf` writes a GGUF file, which llama.cpp, Ollama and LM Studio read, with the model's config, tokenizer and chat template. It takes Llama and Qwen3 models and writes their matrices in f16. The README's pirate fine-tune now runs in Ollama, which could not read SmolLM2's tokenizer from the exported folder. Given the same prompt, its greedy reply in Ollama 0.40.21 was the same as that of frugl.
+- The README's five-minute path has a new step that runs the pirate fine-tune in Ollama.
 
 ## 0.5.5 (2026-12-13)
 

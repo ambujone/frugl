@@ -131,7 +131,25 @@ they took 4 to 6 minutes. With an NVIDIA GPU and `nvcc` from the CUDA toolkit,
 add `--backend cuda` to the `train` and `chat` lines. If the download stops,
 run the command again and it picks up where it stopped.
 
-**4. Use your own data.** Put your conversations in `smol/train.jsonl`,
+**4. Run it in Ollama.** `frugl export --gguf` writes the fine-tuned model
+as one GGUF file, which Ollama can run:
+
+```
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf
+cat > Modelfile <<'EOF'
+FROM ./pirate.gguf
+SYSTEM You are a helpful AI assistant named SmolLM, trained by Hugging Face
+PARAMETER temperature 0
+EOF
+ollama create pirate -f Modelfile
+ollama run pirate "Where should I go on holiday?"
+```
+
+In Ollama 0.40.21 on an M4 MacBook Air it gave the same reply as `frugl chat`.
+[Use your model in Ollama](docs/guide.md#use-your-model-in-ollama) explains
+the Modelfile and which models export this way.
+
+**5. Use your own data.** Put your conversations in `smol/train.jsonl`,
 one a line in the format of OpenAI's chat API. Put a few others in
 `smol/val.jsonl`, which frugl uses to check the model on chats it does not
 learn from:
@@ -145,7 +163,7 @@ For longer ones, add `--context 512` to the `frugl new` line. The
 [guide](docs/guide.md#fine-tuning-on-conversations) covers system messages and
 tool calls.
 
-**5. Chat with it.** Leave out `echo` to keep talking, and press Ctrl-D when
+**6. Chat with it.** Leave out `echo` to keep talking, and press Ctrl-D when
 you are done:
 
 ```
