@@ -8,6 +8,7 @@ use frugl_plan::{
 };
 use frugl_sched::{
     ALIGN, Arena, BufKind, BufferId, KernelBody, KernelProgram, Layout, Target, schedule,
+    schedule_for,
 };
 
 const GRAPHS: &[(&str, &str)] = &[
@@ -286,6 +287,34 @@ fn gpt2_124m_plan_verifies() {
         }
     );
     assert!(plan.layout.transient_bytes * 3 < before * 2);
+}
+
+/// The bytes of the GPT-2 124M step's plan, for the CPU and for a GPU, as
+/// (persistent, planned transient, peak). Memory is what frugl plans for,
+/// so a change in any of them should be on purpose.
+#[test]
+fn gpt2_124m_plan_bytes() {
+    let src = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
+    let m = frugl_front::compile(src).unwrap();
+    let step = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap();
+    let bytes = |target| {
+        let mut p = schedule_for(&step.graph, target).unwrap();
+        update_in_place(&mut p);
+        let plan = plan_for(&p, target);
+        let r = Report::new(&p, &plan);
+        (
+            plan.layout.persistent_bytes,
+            plan.layout.transient_bytes,
+            r.peak.bytes,
+        )
+    };
+    assert_eq!(
+        [bytes(Target::Cpu), bytes(Target::Gpu)],
+        [
+            (1493710848, 577678528, 577293504),
+            (1493710848, 577680576, 577293504)
+        ]
+    );
 }
 
 /// The update of `w` is read late and stays a copy. `v` is updated in
