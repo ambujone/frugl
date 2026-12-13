@@ -46,8 +46,8 @@ pub use generate::{Context, Draw, Read};
 pub use hf::{Lora, NewOptions, hf_longest, hf_program};
 pub use kv::{Kv, prefill_chunk};
 pub use native::{
-    COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal, cuda_memory,
-    default_cache, metal_max_buffer,
+    COptions, Compiled, Device, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda, check_metal,
+    cuda_memory, default_cache, metal_max_buffer,
 };
 pub use reward::{Reward, Scores};
 pub use sample::{

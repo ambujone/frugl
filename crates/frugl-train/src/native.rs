@@ -15,6 +15,8 @@
 //! and optimizer state. So evaluation and sampling run in the step's arena,
 //! on the trained params, without a copy of them. Their other memory takes
 //! the step's transient memory, which holds nothing between steps.
+//! [`Trainer::build_with_rows`] adds models that sample several rows at once
+//! there, and [`Trainer::plan_rows`] plans their memory.
 //! [`Trainer::build_sampler`] compiles the models that sample on their own,
 //! for sampling from a checkpoint with no training step. Their arena holds
 //! the params, the KV cache and their transient memory, and no optimizer
@@ -250,12 +252,15 @@ pub struct Compiled {
     fwd: KernelProgram,
     /// The prefill and step models of [`Kv`].
     kv: Option<[KernelProgram; 2]>,
+    /// The graphs and the prefill and step models of [`Kv::rows`], if
+    /// [`Trainer::build_with_rows`] built them.
+    rows: Option<(Kv, [KernelProgram; 2])>,
     /// Bytes of the step's arena: a header, the params and optimizer state,
     /// and the planned transient memory.
     pub step_arena_bytes: usize,
     /// Bytes of the arena that every model runs in: the step's, or more if
     /// evaluation or sampling needs more memory than the step's transient
-    /// memory.
+    /// memory, as [`Trainer::plan_rows`] plans it for sampling on rows.
     pub arena_bytes: usize,
     /// True if the library came from the cache.
     pub cached: bool,
@@ -297,12 +302,39 @@ pub struct Sampler {
     lib: Library,
 }
 
+/// The memory of a training step with models that sample several rows at
+/// once in its arena, as [`Trainer::plan_rows`] plans it. The models run
+/// one at a time, so the arena holds the larger of the step's working
+/// memory and theirs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RowsPlan {
+    /// Bytes of the step's params and optimizer state, which the models
+    /// that sample read and keep.
+    pub persistent_bytes: u64,
+    /// Planned bytes of the step's working memory.
+    pub step_bytes: u64,
+    /// Bytes of the working memory of the models that sample: the KV
+    /// caches of the rows and the larger transient memory of the prefill
+    /// and step models.
+    pub rows_bytes: u64,
+}
+
+impl RowsPlan {
+    /// The bytes of the arena, as [`frugl_plan::Fit::total_bytes`] counts
+    /// them for the step alone.
+    pub fn total_bytes(&self) -> u64 {
+        self.persistent_bytes + self.step_bytes.max(self.rows_bytes)
+    }
+}
+
 const STEP: &str = "frugl_train_step";
 const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
 const SHORT: &str = "frugl_train_short";
+const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
+const NEXT_ROWS: &str = "frugl_train_next_rows";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
@@ -329,6 +361,32 @@ impl Trainer {
         &self,
         opts: &COptions,
         device: Device,
+        compiling: impl FnOnce(),
+    ) -> Result<Compiled, String> {
+        self.build_step(opts, device, None, compiling)
+    }
+
+    /// As [`Trainer::build_native`], with models that sample `rows` rows at
+    /// once in the step's arena, on the step's params, for
+    /// [`Trainer::sample_tokens_c`]. Their KV caches and transient memory
+    /// go after the step's params and optimizer state, as
+    /// [`Trainer::plan_rows`] plans them. Fails for a model without a KV
+    /// cache.
+    pub fn build_with_rows(
+        &self,
+        opts: &COptions,
+        device: Device,
+        rows: usize,
+        compiling: impl FnOnce(),
+    ) -> Result<Compiled, String> {
+        self.build_step(opts, device, Some(rows), compiling)
+    }
+
+    fn build_step(
+        &self,
+        opts: &COptions,
+        device: Device,
+        rows: Option<usize>,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
         check_device(device)?;
@@ -360,13 +418,17 @@ impl Trainer {
             share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
             same_cache(pre, &pre_plan.layout, next, &next_plan.layout)?;
         }
+        let rows =
+            (rows.map(|r| self.row_programs(&step, &step_plan.layout, r, target))).transpose()?;
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let kv_models = kv
             .iter()
             .flat_map(|[(a, _, pa), (b, _, pb)]| [(PREFILL, a, pa), (NEXT, b, pb)]);
-        let models = models
-            .chain(kv_models)
-            .map(|(n, p, plan)| (n, p, &plan.layout));
+        let row_models = rows
+            .iter()
+            .flat_map(|(_, [(a, pa), (b, pb)])| [(PREFILL_ROWS, a, pa), (NEXT_ROWS, b, pb)]);
+        let models =
+            (models.chain(kv_models).chain(row_models)).map(|(n, p, plan)| (n, p, &plan.layout));
         let (lib, cached, gemm) = load(opts, device, models, compiling)?;
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
@@ -374,10 +436,14 @@ impl Trainer {
         if kv.is_some() {
             arena_bytes = arena_bytes.max(bytes(PREFILL)?).max(bytes(NEXT)?);
         }
+        if rows.is_some() {
+            arena_bytes = arena_bytes.max(bytes(PREFILL_ROWS)?).max(bytes(NEXT_ROWS)?);
+        }
         Ok(Compiled {
             step,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
+            rows: rows.map(|(kv, [(a, _), (b, _)])| (kv, [a, b])),
             step_arena_bytes,
             arena_bytes,
             cached,
@@ -385,6 +451,49 @@ impl Trainer {
             device,
             lib,
         })
+    }
+
+    /// Plans the memory of [`Trainer::build_with_rows`] for `rows` rows,
+    /// with the step as `fit` plans it, such as [`Trainer::fit`] gives. It
+    /// compiles nothing.
+    pub fn plan_rows(&self, fit: &frugl_plan::Fit, rows: usize) -> Result<RowsPlan, String> {
+        let at = &fit.plan.layout;
+        let (_, models) = self.row_programs(&fit.program, at, rows, fit.target)?;
+        // Each model's memory starts after the step's params and optimizer
+        // state, where its transient memory does in the arena.
+        let start = at.persistent_bytes.next_multiple_of(ALIGN);
+        let rows_bytes = (models.iter())
+            .map(|(_, p)| {
+                p.layout.persistent_bytes.next_multiple_of(ALIGN) - start + p.layout.transient_bytes
+            })
+            .max()
+            .unwrap_or(0);
+        Ok(RowsPlan {
+            persistent_bytes: at.persistent_bytes,
+            step_bytes: at.transient_bytes,
+            rows_bytes,
+        })
+    }
+
+    /// The graphs of [`Kv::rows`] for `rows` rows and their prefill and
+    /// step models scheduled for `target`, laid out to run in the arena of
+    /// the training step `step`, which `at` lays out.
+    fn row_programs(
+        &self,
+        step: &KernelProgram,
+        at: &Layout,
+        rows: usize,
+        target: Target,
+    ) -> Result<(Kv, [(KernelProgram, frugl_plan::Plan); 2]), String> {
+        let kv = self.row_graphs(rows)?;
+        let program = |g| {
+            let (p, _, mut plan) = frugl_plan::prepare(g, target).map_err(|e| e.to_string())?;
+            share(step, at, &p, &mut plan.layout)?;
+            Ok::<_, String>((p, plan))
+        };
+        let (pre, next) = (program(&kv.prefill)?, program(&kv.step)?);
+        same_cache(&pre.0, &pre.1.layout, &next.0, &next.1.layout)?;
+        Ok((kv, [pre, next]))
     }
 
     /// Compiles the models that sample, for `device`, to run on their own
@@ -579,38 +688,42 @@ impl Trainer {
         s: &[TokenSampling],
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some(kv) = &sampler.rows else {
+        let (Some(kv), [pre, next]) = (&sampler.rows, &sampler.models[..]) else {
             return Err("internal error: the sampler runs one row".into());
         };
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
-        let rows = kv.step.inputs[0].ty.shape[0];
-        let model = |k: usize| {
-            let (name, inputs) = sampler_names(&sampler.models)[k];
-            let p = &sampler.models[k];
-            Model::new(&sampler.lib, sampler.device, name, p, &arena, None, inputs)
+        let models = [(PREFILL, pre), (NEXT, next)];
+        decode_on_rows(
+            &sampler.lib,
+            sampler.device,
+            kv,
+            models,
+            self,
+            &arena,
+            s,
+            &mut each,
+        )
+    }
+
+    /// Generates tokens for every `TokenSampling` of `s` with the models on
+    /// rows of `c`, which [`Trainer::build_with_rows`] built, in the step's
+    /// arena with the params of `env`, as [`Trainer::sample_tokens_from`]
+    /// does with a sampler.
+    pub fn sample_tokens_c(
+        &self,
+        c: &Compiled,
+        env: &Env<f32>,
+        s: &[TokenSampling],
+        mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some((kv, [pre, next])) = &c.rows else {
+            return Err("internal error: the step was built without models on rows".into());
         };
-        let (mut pre, mut next) = (model(0)?, model(1)?);
-        pre.clear_states(&sampler.models[0]);
-        let outs = [pre.logits()?, next.logits()?];
-        let mut logits = |feeds: Feeds| {
-            let m = match feeds {
-                Feeds::Windows(w) => {
-                    for (idx, pos) in row_chunks(kv, w) {
-                        pre.run_tokens(&idx, &pos)?;
-                    }
-                    0
-                }
-                Feeds::Next(n) => {
-                    let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
-                    let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                    next.run_tokens(&idx, &pos)?;
-                    1
-                }
-            };
-            let out = [&pre, &next][m].output_data(outs[m]);
-            Ok(out.iter().map(|&v| v as f64).collect())
-        };
-        self.decode_rows(s, rows, &mut logits, &mut each)
+        let arena = Rc::new(Arena::new(c.arena_bytes)?);
+        Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?
+            .write_params(&c.fwd, env)?;
+        let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
+        decode_on_rows(&c.lib, c.device, kv, models, self, &arena, s, &mut each)
     }
 
     /// A new arena for the models of `sampler` that holds `params`, and
@@ -796,6 +909,48 @@ fn with_models<R>(
         return m.forward_logits(t, f);
     }
     f(&mut Decoder::new(lib, device, models, t, arena)?, true)
+}
+
+/// Generates tokens for every `TokenSampling` of `s` with `models` of
+/// `lib`, the named prefill and step models of `kv`, a graph of
+/// [`Kv::rows`], as [`Trainer::decode_rows`] does. They run in `arena`,
+/// which holds the params, and start with empty caches.
+#[allow(clippy::too_many_arguments)]
+fn decode_on_rows(
+    lib: &Library,
+    device: Device,
+    kv: &Kv,
+    models: [(&'static str, &KernelProgram); 2],
+    t: &Trainer,
+    arena: &Rc<Arena>,
+    s: &[TokenSampling],
+    each: &mut crate::sample::Each,
+) -> Result<(), String> {
+    let rows = kv.step.inputs[0].ty.shape[0];
+    let [(pre_name, pre_p), (next_name, next_p)] = models;
+    let mut pre = Model::new(lib, device, pre_name, pre_p, arena, None, TOKENS)?;
+    let mut next = Model::new(lib, device, next_name, next_p, arena, None, TOKENS)?;
+    pre.clear_states(pre_p);
+    let outs = [pre.logits()?, next.logits()?];
+    let mut logits = |feeds: Feeds| {
+        let m = match feeds {
+            Feeds::Windows(w) => {
+                for (idx, pos) in row_chunks(kv, w) {
+                    pre.run_tokens(&idx, &pos)?;
+                }
+                0
+            }
+            Feeds::Next(n) => {
+                let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
+                let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
+                next.run_tokens(&idx, &pos)?;
+                1
+            }
+        };
+        let out = [&pre, &next][m].output_data(outs[m]);
+        Ok(out.iter().map(|&v| v as f64).collect())
+    };
+    t.decode_rows(s, rows, &mut logits, each)
 }
 
 /// The models of [`Kv`] in one arena, which holds the params and the KV
