@@ -5,6 +5,7 @@
 //! `//` starts a comment that runs to the end of the line.
 
 use crate::diag::{Diagnostic, Span};
+use crate::train::{BadUnit, size_unit};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Tok {
@@ -119,7 +120,7 @@ fn number(src: &str, i: &mut usize) -> Result<Tok, Diagnostic> {
     let word = src[*i..]
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .map_or(&src[*i..], |n| &src[*i..*i + n]);
-    if !word.is_empty() && crate::train::size_unit(word).is_err_and(|e| e.starts_with("unknown")) {
+    if !word.is_empty() && matches!(size_unit(word), Err(BadUnit::Unknown(_))) {
         let end = *i + word.len();
         return Err(Diagnostic::new(
             Span::new(start, end),
