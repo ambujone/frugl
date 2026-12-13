@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The memsafe task prompt now says what AddressSanitizer reports for the bug: the kind of error, the line of `run` where it happens and, when there is one, the variable or block it overflows or the line that freed the memory first. On 100 test tasks, the share of tasks Qwen3-0.6B fixed in 8 tries went from 8.3% to 17.2%. Each task keeps the same text in a new `asan_report` field.
 - Metal: reading a prompt is up to 10% faster. Each thread of the tiled matmul loads the next 32-deep slice of its tiles while the GPU multiplies the current one, so the loads no longer wait for the products. On a fanless M4 MacBook Air, `frugl serve --backend metal --context 4096` with Qwen3-1.7B gave the first token of a new 46-token prompt after 0.181 s with q4 weights, against 0.198 s before, and of a 590-token prompt after 1.14 s, against 1.23 s. With q8 weights it took 0.186 s against 0.207 s, and 1.19 s against 1.31 s. These are medians of 5 runs of each build. The text is the same as before.
 
 - A loss can read `batch.adv`, a weight for each target, as it reads `batch.mask`. It is 1 for every target unless the trainer is given other weights. With weights of 1, `sum(cross_entropy(...) * batch.adv) / sum(batch.mask)` is the same loss as with `batch.mask`, with the same gradients. GRPO training feeds the advantage of each reply through it.
