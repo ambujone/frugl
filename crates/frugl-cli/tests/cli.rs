@@ -392,6 +392,58 @@ fn budget_takes_bytes_without_a_unit() {
 /// `--weights f32` asks for f32, a KV cache of the program's T tokens and
 /// the transient memory of the prefill and next-token models. It refuses
 /// a budget they do not fit in.
+/// `frugl plan --rows N` also plans sampling N rows at once in the
+/// training step's memory, and fails if that does not fit the budget.
+#[test]
+fn plan_rows_plans_sampling_in_the_training_step() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["plan", tiny, "--rows", "64"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let tail = "budget 64.00 MiB: fits, 62.34 MiB to spare\n\
+                sampling 64 rows at once: 1.29 MiB for their caches and working memory, 1.66 MiB \
+                in all\n";
+    assert!(stdout.ends_with(tail), "{stdout}");
+    let out = frugl(&["plan", tiny, "--rows", "64", "--budget", "1MiB"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let line = "sampling 64 rows at once: 1.29 MiB for their caches and working memory, 1.60 MiB \
+                in all\n";
+    assert!(stdout.ends_with(line), "{stdout}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let want = format!(
+        "error: {tiny}: sampling 64 rows at once does not fit in 1.00 MiB: over by 613.75 KiB\n"
+    );
+    assert_eq!(stderr, want);
+
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    for (args, err) in [
+        (
+            &[mlp, "--rows", "2"][..],
+            format!("--rows needs a .frugl program, got `{mlp}`"),
+        ),
+        (
+            &[tiny, "--rows", "2", "--sample"],
+            "--rows plans sampling in the training step's memory, so it does not go with --sample"
+                .into(),
+        ),
+        (
+            &[tiny, "--rows", "0"],
+            "bad --rows `0`: expected a whole number above 0".into(),
+        ),
+    ] {
+        let out = frugl(&[&["plan"][..], args].concat());
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("error: {err}\n")
+        );
+    }
+}
+
 #[test]
 fn plan_sample_checks_the_memory_of_generation() {
     let tiny = concat!(
@@ -1732,6 +1784,41 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         text.ends_with("\n  with --weights q4 it fits: 47.96 MiB\n"),
         "{text}"
     );
+    // GRPO plans the LoRA step on groups of 8 replies, then samples the
+    // most rows that fit, up to 4 groups, in its memory.
+    let (ok, text) = fit(&[
+        &config,
+        "--task",
+        "grpo",
+        "--budget",
+        "none",
+        "--context",
+        "256",
+    ]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 1.31 GiB\n  \
+             samples 32 rows at once: 262.72 MiB for their caches and working memory, inside \
+             the step's working memory\n"
+        )
+    );
+    let grpo = ["--task", "grpo", "--context", "256", "--batch", "2"];
+    let (ok, text) = fit(&[&[&config[..], "--budget", "400MiB"][..], &grpo].concat());
+    assert!(ok, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 400.00 MiB: \
+             planned 391.31 MiB, 8.69 MiB to spare\n  recomputed in the backward pass: "
+        )),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("\n  samples 8 rows at once: 65.68 MiB for their caches and working memory, inside the step's working memory\n"),
+        "{text}"
+    );
+
     let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "1GiB"]);
     assert!(ok, "{text}");
     assert!(
@@ -1742,7 +1829,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     for (args, err) in [
         (
             &["--task", "talk"][..],
-            "--task needs finetune, lora, train or infer",
+            "--task needs finetune, lora, grpo, train or infer",
         ),
         (
             &["--task", "infer", "--batch", "2"],
