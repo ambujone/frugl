@@ -1891,6 +1891,82 @@ const PING_CHATS: &str = r#"{"messages": [{"role": "user", "content": "ping"}, {
 {"messages": [{"role": "user", "content": "sea"}, {"role": "assistant", "content": "salt"}]}
 "#;
 
+/// `frugl train` with `reward` and `sample` draws a group of replies to
+/// each prompt, scores them with the reward command and trains on them
+/// weighted by their advantage. The interpreter and the C step draw and
+/// score the same replies. A group whose replies tie trains nothing.
+#[test]
+fn train_with_a_reward_runs_grpo() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-grpo-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let prompts = "{\"prompt\": \"ping\", \"id\": 1}\n{\"prompt\": \"salt\"}\n";
+    std::fs::write(path("prompts.jsonl"), prompts).unwrap();
+    // The reward of the first reply is the length of the request line, so
+    // it changes with the reply. It counts bytes, as dash does, and not
+    // characters, as bash does in a UTF-8 locale.
+    let score = "export LC_ALL=C\n\
+        while read -r line; do echo \"{\\\"rewards\\\": [$(( ${#line} % 3 )), 1]}\"; done\n";
+    std::fs::write(path("score.sh"), score).unwrap();
+    std::fs::write(
+        path("tie.sh"),
+        "while read -r l; do echo '{\"rewards\": [1, 1]}'; done\n",
+    )
+    .unwrap();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    let grpo = |script: &str| {
+        let clauses = format!(
+            "AdamW(lr = 1e-2);\n  reward    \"sh {}\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;",
+            path(script)
+        );
+        src.replace(r#"Llama from "model.safetensors""#, "Llama")
+            .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+            .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+            .replace("* batch.mask) / sum", "* batch.adv) / sum")
+            .replace("AdamW(lr = 1e-5);", &clauses)
+            .replace("every 50 on val batches 10", "every 2 on val batches 2")
+    };
+    std::fs::write(path("grpo.frugl"), grpo("score.sh")).unwrap();
+    std::fs::write(path("tie.frugl"), grpo("tie.sh")).unwrap();
+    let train = |prog: &str, backend: &[&str]| {
+        let (prog, tokenizer) = (path(prog), path("tokenizer.json"));
+        let args = [
+            &["train", &prog, "--tokenizer", &tokenizer, "--steps", "3"][..],
+            backend,
+        ];
+        let out = frugl(&args.concat());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let steps: Vec<String> = (text.lines())
+            .skip_while(|l| !l.starts_with("step  loss"))
+            .take(4)
+            .map(String::from)
+            .collect();
+        (text, steps)
+    };
+    let (text, interp) = train("grpo.frugl", &["--backend", "interp"]);
+    assert!(
+        text.contains(", 2 prompts, 2 replies to each, batch 2x64, 2 batches for each step"),
+        "{text}"
+    );
+    assert_eq!(interp[0], "step  loss     reward", "{text}");
+    assert!(interp[2].ends_with("  val reward 0.7500"), "{text}");
+    let (_, c) = train("grpo.frugl", &["--backend", "c", "--portable-gemm"]);
+    assert_eq!(c, interp);
+    let (text, tie) = train("tie.frugl", &["--backend", "interp"]);
+    for line in &tie[1..] {
+        assert!(
+            line.contains("  0.0000  1.0000  2 of 2 groups tied, "),
+            "{text}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Trains a tiny model in `dir` on two conversations, ping to pong and
 /// sea to salt, and exports it as a Hugging Face directory, `dir/model`.
 /// Leaves the program `tiny.frugl` and its checkpoint `tiny.ck` in `dir`.
