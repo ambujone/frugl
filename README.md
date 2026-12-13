@@ -35,9 +35,11 @@ line it fits:
 Training repeats one step many times: read some text, then update the weights.
 Before it runs, frugl estimates the memory a step takes. That is its plan.
 
-- **Llama 3.2 1B:** the plan for a step that updates every weight is 15.40 GiB
-  with all values in 32 bits. frugl gets it down to 8.25 GiB, mostly by storing
-  some values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
+- **Llama 3.2 1B:** a fine-tune of all 1.2 billion weights runs on a 16 GB
+  MacBook Air. Written with all values in 32 bits, a step would need 15.40 GiB.
+  frugl plans it in 8.25 GiB, mostly by storing some values in 8 bits, and the
+  whole process peaked at 9.0 GB
+  ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
 - **Qwen3-8B:** a LoRA fine-tune runs on a free 16 GB GPU, a T4 on Kaggle.
   With the frozen weights stored in 4 bits (QLoRA), the plan for a step is
   12.90 GiB and the GPU peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
