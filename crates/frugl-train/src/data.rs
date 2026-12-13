@@ -1,6 +1,7 @@
 //! Training data, read as characters or as llm.c token files, and batches.
 
-use crate::chat::{Chats, Conversation, read_chats};
+use crate::chat::{Chats, Conversation, Prompt, Template, read_chats, read_prompts};
+use crate::tokenizer::Tokenizer;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -54,6 +55,9 @@ pub enum Data {
     /// Conversations, which a tokenizer and its chat template turn into
     /// tokens.
     Chats(Vec<Conversation>),
+    /// Prompts that GRPO draws replies to, from a `.jsonl` file of a
+    /// program with a `reward` clause.
+    Prompts(Vec<Prompt>),
 }
 
 /// The data of a source that a trainer draws batches from.
@@ -64,6 +68,8 @@ pub enum Source {
     Tokens(Tokens),
     /// Conversations. A batch row is one conversation.
     Chats(Chats),
+    /// Prompts that GRPO draws replies to.
+    Prompts(Prompts),
 }
 
 impl Source {
@@ -71,8 +77,60 @@ impl Source {
     pub fn tokens(&self) -> Option<&Tokens> {
         match self {
             Source::Tokens(t) => Some(t),
-            Source::Chats(_) => None,
+            Source::Chats(_) | Source::Prompts(_) => None,
         }
+    }
+}
+
+/// The prompts of a `.jsonl` file, and once a chat template has made
+/// them into tokens, the tokens of each up to the start of the reply.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Prompts {
+    /// The file, for messages.
+    pub file: String,
+    /// The prompts, in the order of the file.
+    pub prompts: Vec<Prompt>,
+    pub(crate) tokens: Vec<Vec<u32>>,
+}
+
+impl Prompts {
+    pub(crate) fn new(file: String, prompts: Vec<Prompt>) -> Prompts {
+        Prompts {
+            file,
+            prompts,
+            tokens: Vec::new(),
+        }
+    }
+
+    /// Whether the prompts were made into tokens.
+    pub fn ready(&self) -> bool {
+        self.tokens.len() == self.prompts.len()
+    }
+
+    /// Makes each prompt into the tokens that `template` writes for it, up
+    /// to the start of the reply. A prompt must leave room for a reply in
+    /// the `t` tokens the model sees.
+    pub(crate) fn tokenize(
+        &mut self,
+        tk: &Tokenizer,
+        template: &Template,
+        t: usize,
+    ) -> Result<(), String> {
+        let mut tokens = Vec::with_capacity(self.prompts.len());
+        for p in &self.prompts {
+            let (ids, _) = template.tokens(tk, &p.messages, &[], true)?;
+            if ids.len() >= t {
+                return Err(format!(
+                    "{}:{}: the prompt has {} tokens, which leave no room for a reply in T = {t}",
+                    self.file,
+                    p.line,
+                    ids.len()
+                ));
+            }
+            tokens.push(ids);
+        }
+        self.tokens = tokens;
+        Ok(())
     }
 }
 
@@ -194,8 +252,8 @@ impl std::fmt::Debug for Tokens {
 
 /// Reads a data file named in a `train` block: a `.txt` file as text, a
 /// `.bin` file of tokens as llm.c writes them or a `.jsonl` file of
-/// conversations.
-pub fn read_data(path: &Path) -> Result<Data, String> {
+/// conversations, or with `prompts`, of the prompts of GRPO.
+pub fn read_data(path: &Path, prompts: bool) -> Result<Data, String> {
     let err = |e: String| format!("{}: {e}", path.display());
     let ext = path.extension().and_then(|e| e.to_str());
     if !matches!(ext, Some("txt" | "bin" | "jsonl")) {
@@ -210,6 +268,7 @@ pub fn read_data(path: &Path) -> Result<Data, String> {
         Some("txt") => std::fs::read_to_string(path)
             .map(Data::Text)
             .map_err(|e| err(crate::io_message(&e))),
+        Some("jsonl") if prompts => read_prompts(path).map(Data::Prompts),
         Some("jsonl") => read_chats(path).map(Data::Chats),
         _ => read_tokens(path).map(Data::Tokens).map_err(err),
     }
