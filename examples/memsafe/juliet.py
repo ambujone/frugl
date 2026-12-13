@@ -150,7 +150,10 @@ def prompt_for(bug, prelude, function):
         "The C function `run` below has a %s. AddressSanitizer reports it "
         "when `run` is called. Rewrite `run` so it is memory-safe and still "
         "does the same work and prints the same output as a correct version "
-        "would. Reply with the complete fixed function in one ```c block.\n\n"
+        "would. Reply with the complete fixed function in one ```c block. "
+        "Write only the function, without #include or #define lines, since "
+        "the file already has them. Print with the file's own functions, "
+        "such as printLine, not printf.\n\n"
         "The file starts with this code, which you should not repeat:\n\n"
         "```c\n%s```\n\nFunction to fix:\n\n```c\n%s```\n"
         % (bug, prelude, function))
