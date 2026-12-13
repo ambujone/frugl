@@ -25,8 +25,8 @@ use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
-    Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Trainer,
-    row_chunks,
+    Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampled, Sampling,
+    TokenSampling, Trainer, row_chunks,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
@@ -563,6 +563,18 @@ impl Trainer {
         seed: u64,
         s: &[Sampling],
     ) -> Result<Vec<String>, String> {
+        self.texts(s, |s| self.sample_tokens_from(sampler, params, seed, s))
+    }
+
+    /// As [`Trainer::sample_rows_from`], with prompts of tokens: gives the
+    /// tokens that each row generated and why it ended.
+    pub fn sample_tokens_from(
+        &self,
+        sampler: &Sampler,
+        params: impl Into<Params>,
+        seed: u64,
+        s: &[TokenSampling],
+    ) -> Result<Vec<Sampled>, String> {
         let Some(kv) = &sampler.rows else {
             return Err("internal error: the sampler runs one row".into());
         };
