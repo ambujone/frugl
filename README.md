@@ -11,9 +11,11 @@ If a training step does not fit your memory limit, frugl refuses before it
 runs and names the line that would make it fit.
 
 Today frugl fine-tunes small dense text models such as SmolLM2, Qwen3,
-Llama 3.2 and Gemma 3, on a Mac, on Linux or on an NVIDIA GPU. The "checked by
-real tools" part is coming next: GRPO, which trains on scores from tools such
-as a compiler or a test suite.
+Llama 3.2 and Gemma 3, on a Mac, on Linux or on an NVIDIA GPU. For the "checked
+by real tools" part, frugl trains with GRPO on scores from a command you write,
+such as a compiler or a test suite. A [small example](docs/guide.md#training-with-a-reward-grpo)
+teaches SmolLM2-135M-Instruct to add two-digit numbers in about 6 minutes on a
+fanless MacBook Air, after the download.
 
 **[Check if training fits](https://ambujone.github.io/frugl/)** in your browser,
 with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3
