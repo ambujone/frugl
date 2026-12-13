@@ -47,9 +47,8 @@ Before it runs, frugl estimates the memory a step takes. That is its plan.
 
 You write the model, the loss (the error to reduce) and the optimizer (how the
 weights are updated). A tiny GPT takes 84 lines. frugl works out the rest of the
-training step. To save memory it can
-drop some values and compute them again when they are needed. That takes more
-computing but gives the same results.
+training step. To save memory it can drop some values and compute them again
+when they are needed. That takes more computing but gives the same results.
 
 frugl is pre-alpha. Today it suits training and running small models on a
 laptop. The largest full fine-tune so far is Qwen2.5-3B, for 5 steps on a Kaggle
@@ -70,9 +69,107 @@ mkdir frugl-try && cd frugl-try
 cp -R "$(brew --prefix)/share/frugl/examples" .
 ```
 
-The last line copies the examples that the next steps use.
+The last line copies the examples that the next steps use. Without Homebrew,
+see [other ways to install](#other-ways-to-install).
 
-Or download it yourself. On macOS with Apple silicon:
+**2. Check that training fits.** `frugl fit` reads just the model's
+config.json, so no weights download. This plans a LoRA fine-tune of
+Qwen3-0.6B. LoRA trains a small add-on while the model's own weights stay
+frozen:
+
+```
+frugl fit Qwen/Qwen3-0.6B --task lora
+```
+
+```
+Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 7.54 GiB, 4.46 GiB to spare
+```
+
+Give it less memory and frugl refuses, then names what would make it fit:
+
+```
+frugl fit Qwen/Qwen3-0.6B --task lora --budget 2GiB
+```
+
+```
+error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 2.00 GiB: the smallest plan is 2.50 GiB, over by 507.88 MiB
+  with `allow store bf16 for activations` the smallest plan is 2.15 GiB, still over by 152.88 MiB
+  with `allow store int8 for optimizer` the smallest plan is 2.44 GiB, still over by 450.43 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 2.09 GiB, still over by 95.43 MiB
+  with --weights q8 it fits: 1.98 GiB
+```
+
+`--weights q8` stores the frozen weights in 8 bits. An `allow` line goes in
+the train block of the program that `frugl new` writes.
+
+**3. Teach a model to talk like a pirate** in under a minute of training on an
+M4 Mac. This downloads SmolLM2-135M-Instruct (269 MB), a small chat model.
+`frugl new` writes it as a program with LoRA, and `--chat` makes it learn from
+the replies in 207 pirate chats that come with frugl:
+
+```
+curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
+frugl new smol/config.json --lora 16 --chat -o smol/pirate.frugl
+cp examples/chat/train.jsonl examples/chat/val.jsonl smol/
+frugl train smol/pirate.frugl --tokenizer smol/tokenizer.json --steps 100 --save pirate.ck
+echo "Where should I go on holiday?" |
+  frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json --temperature 0
+```
+
+```
+Arr, choose a port on the open sea, or a small island on the mainland.
+```
+
+Before, the same model said "Where to go on holiday can vary greatly depending
+on your preferences, budget, and interests." The question is not in the chats
+it learned from. On an M4 MacBook Air the 100 steps took 48 seconds, after 49
+seconds of compiling the first time. On a 4-CPU Linux machine without a GPU
+they took 4 to 6 minutes. With an NVIDIA GPU and `nvcc` from the CUDA toolkit,
+add `--backend cuda` to the `train` and `chat` lines. If the download stops,
+run the command again and it picks up where it stopped.
+
+**4. Use your own data.** Put your conversations in `smol/train.jsonl`,
+one a line in the format of OpenAI's chat API. Put a few others in
+`smol/val.jsonl`, which frugl uses to check the model on chats it does not
+learn from:
+
+```
+{"messages": [{"role": "user", "content": "How do I reset my password?"}, {"role": "assistant", "content": "Open Settings, then Account, and choose Reset password."}]}
+```
+
+Then run the same `frugl train` line. Each conversation is cut at 128 tokens.
+For longer ones, add `--context 512` to the `frugl new` line. The
+[guide](docs/guide.md#fine-tuning-on-conversations) covers system messages and
+tool calls.
+
+**5. Chat with it.** Leave out `echo` to keep talking, and press Ctrl-D when
+you are done:
+
+```
+frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json
+```
+
+`frugl serve` with the same options lets apps made for OpenAI's chat API use
+the model on your computer. A model as small as SmolLM2-135M gets many facts
+wrong. To try the pirate model without training it, run
+`frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl`
+([on Hugging Face](https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl)).
+
+[docs/guide.md](docs/guide.md) covers every command, the other examples,
+checkpoints and the data formats.
+
+## When to use something else
+
+frugl is for training small models. For other jobs:
+
+- To run many different models, use Ollama, llama.cpp or LM Studio.
+- For faster LoRA on NVIDIA GPUs and many more models, use Unsloth.
+- For Python work on a Mac, use MLX and mlx-lm.
+
+## Other ways to install
+
+On macOS with Apple silicon:
 
 ```
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
@@ -96,134 +193,6 @@ tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"
 ```
 
-**2. Chat with a model.** This downloads SmolLM2-135M-Instruct (269 MB) and
-asks it a question:
-
-```
-curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
-  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
-echo "What is the capital of France?" | frugl chat smol
-```
-
-```
-The capital of France is Paris. It is a city known for its historical landmarks, ...
-```
-
-If the download stops, run the command again and it picks up where it stopped.
-To only chat, `frugl chat HuggingFaceTB/SmolLM2-135M-Instruct` is a shortcut:
-frugl downloads the model itself and keeps it in `~/.cache/frugl/hf`. Step 3
-needs the `smol` folder, so use the command above here.
-
-The first run compiles the model before it answers. That takes about 8
-seconds on an idle M4 Mac and longer on a busy one. It took about 30 seconds on
-a 4-CPU Linux machine.
-
-To keep chatting, run `frugl chat smol` and press Ctrl-D when you are done.
-`frugl serve smol` lets apps made for OpenAI's chat API use the model.
-
-To chat with a model frugl has already fine-tuned, try
-`frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl`. It is SmolLM2 after
-step 3 below, [on Hugging Face](https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl).
-
-**3. Teach it to talk like a pirate** in under a minute of training on an M4
-Mac.
-`frugl new` writes the model as a program with LoRA, a small add-on that
-learns while the model's own weights stay frozen. `--chat` makes it learn
-from 207 pirate chats that come with frugl, and only from the replies:
-
-```
-frugl new smol/config.json --lora 16 --chat -o smol/pirate.frugl
-cp examples/chat/train.jsonl examples/chat/val.jsonl smol/
-frugl train smol/pirate.frugl --tokenizer smol/tokenizer.json --steps 100 --save pirate.ck
-echo "Where should I go on holiday?" |
-  frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json --temperature 0
-```
-
-```
-Arr, choose a port on the open sea, or a small island on the mainland.
-```
-
-Before, the same model said "Where to go on holiday can vary greatly depending
-on your preferences, budget, and interests." The question is not in the chats
-it learned from. On an M4 MacBook Air the 100 steps took 48 seconds. Compiling
-took 49 seconds the first time, with other jobs running, and the process
-peaked at 1.63 GB. On a 4-CPU Linux machine without a GPU, compiling took about
-a minute and the 100 steps 4 to 6 minutes. With an NVIDIA GPU and `nvcc` from
-the CUDA toolkit, add `--backend cuda` to the `train` and `chat` lines to run
-them on the GPU.
-
-**4. Train a model from scratch.** A tiny GPT with 27k weights learns from
-nursery rhymes in under a second, after a few seconds of compiling:
-
-```
-frugl train examples/tiny/tiny.frugl --save tiny.bin
-frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
-```
-
-Its text is shaped like the rhymes but is not real words yet. Give the same
-kind of program more data and time and it writes stories. frugl trained a
-7.6M-param GPT on [TinyStories](#tinystories) in 85 minutes on a MacBook's
-CPU. Download that model (92 MB) and read one:
-
-```
-curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck &&
-curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin &&
-frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
-```
-
-```
-The little dragon didn't want to eat the other fruits, but he wanted to eat them. He asked his mom for help, but she could not. ...
-```
-
-**5. See if a 1.2B model fits your memory** before you download it. This gets
-the 1 KB config.json of Llama 3.2 1B and plans a full fine-tune, which updates
-every weight, in a memory limit (budget) of 8 GiB. It takes about 3 seconds:
-
-```
-curl -fL --retry 5 -o llama.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/config.json &&
-frugl new llama.json -o llama.frugl &&
-frugl plan llama.frugl --budget 8GiB
-```
-
-```
-error: llama.frugl: training step does not fit: budget 8.00 GiB, smallest plan 15.11 GiB, over by 7.11 GiB
-  ...
-  with `allow store int8 for optimizer` the smallest plan is 8.24 GiB, still over by 244.76 MiB
-  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.21 GiB, still over by 210.74 MiB
-```
-
-frugl refuses before anything runs and says what would help. Storing the
-optimizer state in 8 bits (int8) instead of 32 takes it from 15.11 GiB to 8.24
-GiB. `frugl new` wrote that `allow` line into the program as a comment.
-Uncomment it and give the plan a little more room:
-
-```
-sed -i.bak 's|// allow|allow|' llama.frugl
-frugl plan llama.frugl --budget 8.5GiB
-```
-
-```
-...
-total planned          8.48 GiB  (9104513408 bytes)
-...
-budget 8.50 GiB: fits, 21.26 MiB to spare
-```
-
-That plan is for a batch of 4 texts of 128 tokens. At 1 text of 128 tokens, a
-full fine-tune of Llama 3.2 1B ran 50 steps in an 8.25 GiB plan on a 16 GB
-MacBook Air ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
-
-Good to know:
-
-- The tiny GPT takes about 7 seconds to compile on an idle M4, for `train` and
-  again for `sample`. Its 200 steps then take well under a second. frugl keeps
-  what it compiled in `~/.cache/frugl`.
-- A model as small as SmolLM2-135M gets many facts wrong.
-- The tiny GPT's loss falls from 3.42 to 2.44, with about 2.50 on the rhymes kept
-  out of training.
-- Older versions are on the
-  [releases page](https://github.com/ambujone/frugl/releases).
-
 To build from source instead, install Rust 1.88 or newer from
 [rustup.rs](https://rustup.rs), then run:
 
@@ -232,13 +201,13 @@ git clone https://github.com/ambujone/frugl && cd frugl
 cargo install --path crates/frugl-cli
 ```
 
-[docs/guide.md](docs/guide.md) covers every command, the other examples,
-checkpoints and the data formats.
+Older versions are on the
+[releases page](https://github.com/ambujone/frugl/releases).
 
-## Will a model fit?
+## Will training fit?
 
-`frugl fit` answers in a few seconds for a Hugging Face model. It reads only
-the model's config.json, so no weights download:
+Without `--task`, `frugl fit` plans a full fine-tune, which updates every
+weight:
 
 ```
 frugl fit unsloth/Llama-3.2-1B --budget 8GiB
@@ -317,6 +286,16 @@ The whole program, with the params, `layernorm`, `attention` and AdamW, is
 [examples/tiny/tiny.frugl](examples/tiny/tiny.frugl): 84 lines, or 72
 without comments and blank lines.
 [docs/language.md](docs/language.md) explains each construct.
+
+To train it from scratch on nursery rhymes and sample from it:
+
+```
+frugl train examples/tiny/tiny.frugl --save tiny.bin
+frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
+```
+
+Compiling takes a few seconds and the 200 steps well under a second. Its text
+is shaped like the rhymes but is not real words yet.
 
 ## The memory planner
 
@@ -465,9 +444,17 @@ shows how to reproduce the run.
 
 The trained model is on the
 [v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1).
-Step 4 of [Try it in 5 minutes](#try-it-in-5-minutes) downloads it and
-writes a story. The first run compiles the model in about 10 seconds and
-after that a story takes under a second.
+Download it (92 MB) and read one:
+
+```
+curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck &&
+curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin &&
+frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
+```
+
+```
+The little dragon didn't want to eat the other fruits, but he wanted to eat them. He asked his mom for help, but she could not. ...
+```
 
 ## A Llama-family model from Hugging Face
 
