@@ -16,36 +16,7 @@
 //! kernel it depends on, and computes the same bits.
 
 use crate::merge::elementwise;
-use frugl_sched::{BufferId, Kernel, KernelProgram};
-
-/// The arena bytes that a kernel reads and writes.
-pub(crate) struct Touch {
-    reads: Vec<(u64, u64)>,
-    writes: Vec<(u64, u64)>,
-}
-
-impl Touch {
-    pub(crate) fn of(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Touch {
-        let range = |b: BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
-        Touch {
-            reads: k.reads().into_iter().map(range).collect(),
-            writes: k.writes().into_iter().map(range).collect(),
-        }
-    }
-
-    /// True if a kernel that touches `self` must run after one that
-    /// touches `before`: it reads or writes bytes that `before` writes, or
-    /// writes bytes that `before` reads.
-    pub(crate) fn after(&self, before: &Touch) -> bool {
-        let hits = |a: &[(u64, u64)], b: &[(u64, u64)]| {
-            a.iter()
-                .any(|&(alo, ahi)| b.iter().any(|&(blo, bhi)| alo < bhi && blo < ahi))
-        };
-        hits(&before.writes, &self.reads)
-            || hits(&before.writes, &self.writes)
-            || hits(&before.reads, &self.writes)
-    }
-}
+use frugl_sched::{KernelProgram, Touch};
 
 /// `p` with each run of kernels where `gpu` is true sorted by level.
 pub fn order(p: &KernelProgram, addr: &[u64], gpu: &[bool]) -> KernelProgram {
@@ -72,10 +43,7 @@ pub fn order(p: &KernelProgram, addr: &[u64], gpu: &[bool]) -> KernelProgram {
         }
         // The first kernel of the same level over the same loops, if
         // elementwise, else the kernel itself.
-        let ext: Vec<_> = run
-            .iter()
-            .map(|k| elementwise(p, addr, k).map(|(ext, _)| ext))
-            .collect();
+        let ext: Vec<_> = run.iter().map(|k| elementwise(p, addr, k)).collect();
         let group: Vec<usize> = (0..run.len())
             .map(|b| {
                 (0..b)

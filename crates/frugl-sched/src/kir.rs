@@ -172,6 +172,60 @@ pub struct Pass {
     pub stores: Vec<Store>,
 }
 
+impl Pass {
+    /// The pass with `base` added to each of its registers.
+    pub fn renumbered(&self, base: u32) -> Pass {
+        let r = |reg: &Reg| Reg(reg.0 + base);
+        let access = |a: &Access| {
+            let mut a = a.clone();
+            if let Some(ix) = &mut a.index {
+                ix.reg = r(&ix.reg);
+            }
+            a
+        };
+        let insts = self.insts.iter().map(|(reg, i)| {
+            let i = match i {
+                Inst::Load(a) => Inst::Load(access(a)),
+                Inst::Const(c) => Inst::Const(*c),
+                Inst::Index(k) => Inst::Index(*k),
+                Inst::Unary(op, x) => Inst::Unary(*op, r(x)),
+                Inst::Binary(op, x, y) => Inst::Binary(*op, r(x), r(y)),
+                Inst::Select(c, x, y) => Inst::Select(r(c), r(x), r(y)),
+                Inst::Cast(x) => Inst::Cast(r(x)),
+                Inst::Random {
+                    seed,
+                    run,
+                    step,
+                    strides,
+                } => Inst::Random {
+                    seed: *seed,
+                    run: r(run),
+                    step: r(step),
+                    strides: strides.clone(),
+                },
+            };
+            (r(reg), i)
+        });
+        let reductions = self.reductions.iter().map(|red| Reduction {
+            acc: r(&red.acc),
+            value: r(&red.value),
+            ..red.clone()
+        });
+        let stores = self.stores.iter().map(|s| Store {
+            access: access(&s.access),
+            value: r(&s.value),
+            accumulate: s.accumulate,
+        });
+        Pass {
+            inner: self.inner.clone(),
+            limit: self.limit,
+            insts: insts.collect(),
+            reductions: reductions.collect(),
+            stores: stores.collect(),
+        }
+    }
+}
+
 /// `for outer indices { for pass in passes { for inner indices { .. } } }`,
 /// with every loop running from 0 upward.
 #[derive(Clone, PartialEq, Debug)]
@@ -332,5 +386,44 @@ pub struct KernelProgram {
 impl KernelProgram {
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
+    }
+
+    /// The byte address of the element `a` reaches, with buffers at the
+    /// arena offsets `addr`, as an offset and a stride per loop index.
+    pub fn affine(&self, addr: &[u64], a: &Access) -> (isize, Vec<isize>) {
+        let size = self.buffer(a.buf).dtype.size() as isize;
+        let base = addr[a.buf.index()] as isize + a.offset * size;
+        (base, a.strides.iter().map(|s| s * size).collect())
+    }
+}
+
+/// The arena bytes that a kernel reads and writes.
+pub struct Touch {
+    reads: Vec<(u64, u64)>,
+    writes: Vec<(u64, u64)>,
+}
+
+impl Touch {
+    /// The bytes `k` touches, with the buffers of `p` at the arena offsets
+    /// `addr`.
+    pub fn of(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Touch {
+        let range = |b: BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
+        Touch {
+            reads: k.reads().into_iter().map(range).collect(),
+            writes: k.writes().into_iter().map(range).collect(),
+        }
+    }
+
+    /// True if a kernel that touches `self` must run after one that
+    /// touches `before`: it reads or writes bytes that `before` writes, or
+    /// writes bytes that `before` reads.
+    pub fn after(&self, before: &Touch) -> bool {
+        let hits = |a: &[(u64, u64)], b: &[(u64, u64)]| {
+            a.iter()
+                .any(|&(alo, ahi)| b.iter().any(|&(blo, bhi)| alo < bhi && blo < ahi))
+        };
+        hits(&before.writes, &self.reads)
+            || hits(&before.writes, &self.writes)
+            || hits(&before.reads, &self.writes)
     }
 }

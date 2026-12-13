@@ -12,11 +12,13 @@
 
 mod kir;
 mod layout;
+mod merge;
 mod schedule;
 
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Reduction, Reg, Store,
+    Limit, LoopNest, Matrix, Pass, Reduction, Reg, Store, Touch,
 };
 pub use layout::{ALIGN, Arena, Layout};
+pub use merge::merge;
 pub use schedule::{SchedError, Target, compute_dtype, own_buffers, schedule, schedule_for};

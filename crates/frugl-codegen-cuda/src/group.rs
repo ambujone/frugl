@@ -27,9 +27,8 @@
 //! it, so that reductions add in the same order and every element gets the
 //! same bits.
 
-use crate::merge::renumber;
 use crate::{BLOCK, Launch, gemv, kernel, launch};
-use frugl_sched::{BufferId, Kernel, KernelBody, KernelProgram, LoopNest, Pass};
+use frugl_sched::{Kernel, KernelBody, KernelProgram, LoopNest, Pass, Touch};
 
 /// Most iterations of a kernel without reductions in a group. One block
 /// runs them in a few rounds, in less time than a launch.
@@ -37,35 +36,6 @@ const SMALL: usize = 8 * BLOCK;
 
 /// How many kernels back a kernel looks for the kernel it runs after.
 const BACK: usize = 16;
-
-/// The arena bytes that a kernel reads and writes.
-struct Touch {
-    reads: Vec<(u64, u64)>,
-    writes: Vec<(u64, u64)>,
-}
-
-impl Touch {
-    fn of(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Touch {
-        let range = |b: BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
-        Touch {
-            reads: k.reads().into_iter().map(range).collect(),
-            writes: k.writes().into_iter().map(range).collect(),
-        }
-    }
-
-    /// True if a kernel that touches `self` must run after one that
-    /// touches `before`: it reads or writes bytes that `before` writes, or
-    /// writes bytes that `before` reads.
-    fn after(&self, before: &Touch) -> bool {
-        let hits = |a: &[(u64, u64)], b: &[(u64, u64)]| {
-            a.iter()
-                .any(|&(alo, ahi)| b.iter().any(|&(blo, bhi)| alo < bhi && blo < ahi))
-        };
-        hits(&before.writes, &self.reads)
-            || hits(&before.writes, &self.writes)
-            || hits(&before.reads, &self.writes)
-    }
-}
 
 /// A kernel of the grouped program.
 struct Out<'k> {
@@ -194,7 +164,7 @@ fn join(
     let mut l = gl.clone();
     let base = l.regs.len() as u32;
     l.passes
-        .extend(pl.passes.iter().map(|pass| renumber(pass, base)));
+        .extend(pl.passes.iter().map(|pass| pass.renumbered(base)));
     l.regs.extend(&pl.regs);
     let Launch::Rows { threads } = launch(p, addr, &l) else {
         return None;

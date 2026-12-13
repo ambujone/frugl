@@ -14,12 +14,13 @@
 //! once, never accumulate into memory and never store through a runtime
 //! index runs one thread per element if it has one pass and no reductions,
 //! or if no pass has inner loops or reductions, as after consecutive such
-//! kernels over the same loops are merged into one (see `merge.rs`). With
-//! inner loops and more passes or reductions it runs one block per outer
-//! iteration, whose threads split the inner iterations of each pass and
-//! combine their reductions in a fixed order. Any other parallel kernel runs one thread
-//! per outer iteration, which runs the passes in order as C does. A kernel
-//! whose outer iterations may depend on each other runs on one thread.
+//! kernels over the same loops are merged into one (see
+//! [`frugl_sched::merge`]). With inner loops and more passes or reductions
+//! it runs one block per outer iteration, whose threads split the inner
+//! iterations of each pass and combine their reductions in a fixed order.
+//! Any other parallel kernel runs one thread per outer iteration, which
+//! runs the passes in order as C does. A kernel whose outer iterations may
+//! depend on each other runs on one thread.
 //! Small kernels that follow each other then run as one kernel of one
 //! block (see `group.rs`).
 //! Programs for this backend should be scheduled for
@@ -43,7 +44,6 @@ mod gemv;
 mod group;
 mod iota;
 mod kernel;
-mod merge;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
@@ -96,7 +96,7 @@ pub enum Launch {
 /// are merged into one and small kernels are grouped.
 pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
     let addr = addresses(p, layout);
-    let p = &group::group(&merge::merge(&iota::fold(p), &addr), &addr);
+    let p = &prepare(p, &addr);
     p.kernels
         .iter()
         .map(|k| match &k.body {
@@ -110,7 +110,7 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
-    let p = &group::group(&merge::merge(&iota::fold(p), &addr), &addr);
+    let p = &prepare(p, &addr);
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
 
@@ -422,6 +422,18 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
     ))
 }
 
+/// `p` as it runs: iotas folded, consecutive kernels that run one thread
+/// per element over the same loops merged into one and small kernels
+/// grouped.
+fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
+    let p = iota::fold(p);
+    let merged = frugl_sched::merge(&p, addr, |k| match &k.body {
+        KernelBody::Loop(l) => launch(&p, addr, l) == Launch::Elementwise,
+        KernelBody::Gemm(_) => false,
+    });
+    group::group(&merged, addr)
+}
+
 /// Iterations of pass `i` of `l` per outer iteration.
 fn inner(l: &LoopNest, i: usize) -> usize {
     l.passes[i].inner.iter().product()
@@ -463,7 +475,7 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
                 let Inst::Load(a) = inst else { return true };
                 stores.iter().all(|&(j, s)| {
                     !overlap(a, s)
-                        || a.index.is_none() && (j != i || affine(p, addr, a) == affine(p, addr, s))
+                        || a.index.is_none() && (j != i || p.affine(addr, a) == p.affine(addr, s))
                 })
             })
         });
@@ -489,14 +501,6 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
     Launch::Rows {
         threads: widest.next_power_of_two().clamp(MIN_ROW, BLOCK),
     }
-}
-
-/// The byte address in the arena of the element `a` reaches, as an offset
-/// and a stride per loop index.
-fn affine(p: &KernelProgram, addr: &[u64], a: &Access) -> (isize, Vec<isize>) {
-    let size = p.buffer(a.buf).dtype.size() as isize;
-    let base = addr[a.buf.index()] as isize + a.offset * size;
-    (base, a.strides.iter().map(|s| s * size).collect())
 }
 
 /// True if no two iterations over `extents` reach the same element with

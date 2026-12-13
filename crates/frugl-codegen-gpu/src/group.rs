@@ -23,10 +23,8 @@
 //! of each row kernel with reductions in it, so that reductions add in the
 //! same order and every element gets the same bits.
 
-use crate::merge::renumber;
-use crate::order::Touch;
 use crate::{GROUP, GemmKernel, Launch, launch};
-use frugl_sched::{Kernel, KernelBody, KernelProgram, LoopNest, Pass};
+use frugl_sched::{Kernel, KernelBody, KernelProgram, LoopNest, Pass, Touch};
 
 /// Most iterations of a kernel without reductions in a group. One
 /// threadgroup runs them in a few rounds, in less time than a dispatch.
@@ -141,7 +139,7 @@ fn join(
     let mut l = gl.clone();
     let base = l.regs.len() as u32;
     l.passes
-        .extend(pl.passes.iter().map(|pass| renumber(pass, base)));
+        .extend(pl.passes.iter().map(|pass| pass.renumbered(base)));
     l.regs.extend(&pl.regs);
     let k = Kernel {
         body: KernelBody::Loop(l),
