@@ -225,7 +225,8 @@ options for sample:
                                --prompts (default: 1). Reply k, counted
                                over all prompts, draws with seed N + k
   -o FILE                      write the replies of --prompts to FILE
-                               instead of stdout
+                               instead of stdout, a group of rows at a
+                               time as each is done
   --backend c|interp|metal|cuda
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
@@ -1717,15 +1718,10 @@ fn sample_rows(
         t.check_sampling(s)?;
     }
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
-    let texts = with_rows(
-        o,
-        t,
-        load,
-        weights,
-        rows,
-        |sampler, params| t.sample_rows_from(sampler, params, o.seed, &all),
-        |env| t.sample_rows(env, &all, rows),
-    )?;
+    let texts = with_rows(o, t, load, weights, rows, |model| match model {
+        Rows::Compiled(sampler, params) => t.sample_rows_from(sampler, params, o.seed, &all),
+        Rows::Interp(env) => t.sample_rows(env, &all, rows),
+    })?;
     for (k, (s, text)) in all.iter().zip(texts).enumerate() {
         if k > 0 {
             println!("---");
@@ -1735,17 +1731,23 @@ fn sample_rows(
     Ok(())
 }
 
-/// Runs `compiled` with a sampler of `rows` rows and the params of `load`,
-/// or with `--backend interp`, `interp` with the params in the
-/// interpreter.
+/// A model that samples several rows at once, as [`with_rows`] gives it.
+enum Rows<'a> {
+    /// A compiled sampler and the params to load into it.
+    Compiled(&'a frugl_train::Sampler, frugl_train::Params),
+    /// The interpreter with the params.
+    Interp(&'a Env<f32>),
+}
+
+/// Runs `f` with a sampler of `rows` rows and the params of `load`, or
+/// with `--backend interp`, with the params in the interpreter.
 fn with_rows<R>(
     o: &Common,
     t: &frugl_train::Trainer,
     load: &Path,
     weights: frugl_train::Weights,
     rows: usize,
-    compiled: impl FnOnce(&frugl_train::Sampler, frugl_train::Params) -> Result<R, String>,
-    interp: impl FnOnce(&Env<f32>) -> Result<R, String>,
+    f: impl FnOnce(Rows) -> Result<R, String>,
 ) -> Result<R, String> {
     let params = t.open_from(load)?;
     if let Some(line) = missing_line(t, &params) {
@@ -1755,7 +1757,7 @@ fn with_rows<R>(
         let opts = o.c_options();
         let sampler =
             t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
-        compiled(&sampler, params)
+        f(Rows::Compiled(&sampler, params))
     } else {
         let mut params = params.read()?;
         t.store_weights(&mut params, weights);
@@ -1764,7 +1766,7 @@ fn with_rows<R>(
             seed: o.seed,
             ..Default::default()
         };
-        interp(&t.start_env::<f32>(start)?)
+        f(Rows::Interp(&t.start_env::<f32>(start)?))
     }
 }
 
@@ -1780,8 +1782,9 @@ struct PromptFile<'a> {
 /// `frugl sample --prompts FILE`: draws `file.samples` replies of up to
 /// `tokens` tokens to each prompt of the file, written as the chat
 /// template of the tokenizer writes it, several at once in rows of the
-/// model. Writes one JSON line for each reply, in order. Reply `k`,
-/// counted over all prompts, draws with seed `--seed + k`.
+/// model. Writes one JSON line for each reply, in order, a group of rows
+/// at a time, and says on stderr how many are done. Reply `k`, counted
+/// over all prompts, draws with seed `--seed + k`.
 fn sample_prompts(
     o: &Common,
     t: &frugl_train::Trainer,
@@ -1830,27 +1833,31 @@ fn sample_prompts(
         }
         None => Box::new(std::io::BufWriter::new(std::io::stdout().lock())),
     };
-    let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
-    let replies = with_rows(
-        o,
-        t,
-        load,
-        weights,
-        rows,
-        |sampler, params| t.sample_tokens_from(sampler, params, o.seed, &all),
-        |env| t.sample_tokens(env, &all, rows),
-    )?;
     let to = |e: std::io::Error| match file.out {
         Some(path) => file_error(path, &e),
         None => format!("stdout: {}", frugl_train::io_message(&e)),
     };
-    let samples = all.chunks(file.samples).zip(replies.chunks(file.samples));
-    for (p, (all, replies)) in prompts.iter().zip(samples) {
-        for (k, (s, reply)) in all.iter().zip(replies).enumerate() {
-            writeln!(out, "{}", reply_line(p, k, s, reply, tk)).map_err(to)?;
+    // Each group of rows is written as soon as it is done, so a run that
+    // stops keeps the replies before it.
+    let (total, mut done) = (all.len(), 0);
+    let mut each = |group: Vec<frugl_train::Sampled>| {
+        for reply in &group {
+            let (s, p) = (&all[done], &prompts[done / file.samples]);
+            let line = reply_line(p, done % file.samples, s, reply, tk);
+            writeln!(out, "{line}").map_err(to)?;
+            done += 1;
         }
-    }
-    out.flush().map_err(to)
+        out.flush().map_err(to)?;
+        eprintln!("sampled {done} of {total} replies");
+        Ok(())
+    };
+    let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
+    with_rows(o, t, load, weights, rows, |model| match model {
+        Rows::Compiled(sampler, params) => {
+            t.sample_tokens_from(sampler, params, o.seed, &all, &mut each)
+        }
+        Rows::Interp(env) => t.sample_tokens(env, &all, rows, &mut each),
+    })
 }
 
 /// The JSON line of reply `k` to prompt `p`, which drew `reply` for `s`:

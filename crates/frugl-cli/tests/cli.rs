@@ -1910,10 +1910,31 @@ fn sample_draws_replies_to_a_file_of_prompts() {
         format!(r#"{{"line":3,"id":7,"try":0,"seed":7,{salt}"#),
         format!(r#"{{"line":3,"id":7,"try":1,"seed":8,{salt}"#),
     ];
-    assert_eq!(
-        std::fs::read_to_string(&replies).unwrap(),
-        want.join("\n") + "\n"
+    let want = want.join("\n") + "\n";
+    assert_eq!(std::fs::read_to_string(&replies).unwrap(), want);
+    let progress = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(progress, "sampled 4 of 4 replies\n");
+    // Groups of 3 rows cross from one prompt to the next and give the same
+    // lines, each group written as soon as it is done.
+    let more = ["-o", replies.as_str(), "--rows", "3"];
+    let out = sample(
+        &[
+            &[
+                "--prompts",
+                prompts.as_str(),
+                "--samples",
+                "2",
+                "--seed",
+                "5",
+            ][..],
+            &more,
+        ]
+        .concat(),
     );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&replies).unwrap(), want);
+    let progress = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(progress, "sampled 3 of 4 replies\nsampled 4 of 4 replies\n");
     let out = sample(&["--prompts", &prompts, "--tokens", "2"]);
     assert!(out.status.success(), "{out:?}");
     let want = r#"{"line":1,"id":"p","try":0,"seed":0,"end":"length","text":"po","tokens":[112,111]}

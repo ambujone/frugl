@@ -5,7 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - `frugl serve`, `frugl chat` and `frugl sample` read the weights of a safetensors model a piece at a time and put each piece straight into the model's memory, quantized for `--weights q8` and `q4`. Before, they read every weight in bf16 first, so the process peaked well above frugl's own plan. On an M4 MacBook Air at a context of 4096, `frugl serve` with Qwen3-1.7B peaked at 1.84 GiB with q4 weights against 3.44 GiB before (planned 1.91 GiB), and at 2.64 GiB with q8 against 3.58 GiB (planned 2.71 GiB). The weights hold the same bytes and the replies are the same as before.
-- `frugl sample --prompts FILE.jsonl` draws replies to each prompt of a JSONL file with the model's chat template, several at once, and writes one JSON line for each reply with its text, tokens, seed and why it ended. `--samples N` draws N replies to each prompt and `-o FILE` writes them to a file. A checker can then score the replies, for example to compare one try of a fine-tuned model with the best of 8 from the model it started from.
+- `frugl sample --prompts FILE.jsonl` draws replies to each prompt of a JSONL file with the model's chat template, several at once, and writes one JSON line for each reply with its text, tokens, seed and why it ended. `--samples N` draws N replies to each prompt and `-o FILE` writes them to a file. Each group of rows is written as soon as it is done and stderr counts the replies done, so a run that stops keeps what it finished. A checker can then score the replies, for example to compare one try of a fine-tuned model with the best of 8 from the model it started from.
 
 ## 0.5.5 (2026-12-13)
 
