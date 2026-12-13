@@ -1155,6 +1155,106 @@ the token that ends a message, which `text` and `tokens` leave out, and
 `length` when it reached `--tokens` or the end of the context. A prompt
 too long to leave room for a reply is an error.
 
+## Training with a reward (GRPO)
+
+GRPO trains a model on scores instead of example answers. For each
+prompt, frugl draws a group of replies with the weights being trained, a
+command you write scores them, and the step pushes up the replies that
+scored above their group and pushes down the others. The scores can come
+from any program, such as a test suite, a compiler or an exact answer.
+
+[examples/grpo](../examples/grpo/grpo.frugl) teaches SmolLM2-135M-Instruct
+to add two-digit numbers. Each line of its `train.jsonl` (200 lines) and
+`val.jsonl` (20 more) asks for a sum and holds the answer:
+
+```
+{"prompt": "What is 27 + 82?", "answer": 109}
+```
+
+[reward.py](../examples/grpo/reward.py), which needs Python 3, scores a
+reply 1 if its last number is the answer and 0 if not. frugl starts it
+once, in the program's directory, and sends it one JSON line for each
+group of replies, with the prompt's line as `task`:
+
+```
+{"task": {"prompt": "What is 27 + 82?", "answer": 109}, "replies": ["27 + 82 = 109.", ...]}
+```
+
+It answers with one line, `{"rewards": [1.0, ...]}`, a number for each
+reply. If the command fails, writes something else or takes more than 300
+seconds, training stops with its error and the end of its stderr.
+
+The program is the one `frugl new --grpo --lora 16` writes for the model,
+with 50 steps. `--grpo` writes these lines:
+
+```
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask);
+  reward    "python3 reward.py";
+  sample    group B, tokens T / 2, temperature 1.0;
+  accumulate 4;
+```
+
+Each step draws a group of B = 8 replies to each of 4 prompts, up to 64
+tokens long, all at once in the memory of the training step. A reply's
+advantage is how far its reward is above its group's mean, in standard
+deviations, and [`batch.adv`](language.md#the-train-block) weights each
+of its tokens by it. A group whose replies all score the same teaches
+nothing, and the log counts these groups. The evaluation is the mean
+reward of a group of replies to each prompt of `val.jsonl`.
+
+Download the model's files to `examples/grpo` and train:
+
+```
+curl -fL --retry 5 --fail-early -C - -o "examples/grpo/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
+frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck
+```
+
+On a fanless MacBook Air (M4, 16 GB), the mean reward on `val.jsonl` was
+0.056 before training, 0.181 after 25 steps and 0.469 after 50. The 50
+steps took 2.8 minutes and the run 4.8 minutes with its three
+evaluations, after 51 seconds to compile the step the first time. The
+process peaked at a 2.79 GB memory footprint. Each line of the log shows
+the step's mean reward, the groups that tied and the mean length of a
+reply:
+
+```
+step  loss     reward
+   0          val reward 0.0563
+   1  -0.3110  0.1875  0 of 4 groups tied, 52.9 tokens a reply
+  25  -0.1434  0.3125  2 of 4 groups tied, 13.2 tokens a reply  val reward 0.1812
+  50  -0.0563  0.6875  2 of 4 groups tied, 12.2 tokens a reply  val reward 0.4688
+```
+
+At temperature 0, the model answered none of the 20 prompts of
+`val.jsonl` right before training and 10 after. Much of that is the form
+of the answer. Before training it often found the sum and kept writing,
+so its last number was another one:
+
+```
+> What is 98 + 70?
+To add 98 and 70, we need to follow the order of operations, which is: First, we perform the addition: 98 + 70 = 168. ...
+```
+
+After 50 steps it answers in one line, right or wrong:
+
+```
+> What is 94 + 55?
+94 + 55 = 159.
+> What is 98 + 70?
+98 + 70 = 178.
+```
+
+For a task of your own, `frugl new MODEL --grpo` writes the program.
+Write prompts to `train.jsonl` and `val.jsonl` in the format of
+[`frugl sample --prompts`](#many-replies-to-a-file-of-prompts), with
+whatever your reward command needs on each line, and the command itself.
+`--batch` sets the group size, 8 by default. `frugl fit MODEL --task grpo`
+says whether a step and its replies fit in memory. A task where the model
+never gets a reward right, or always does, ties every group and teaches
+nothing, so check the base model first with `frugl sample --prompts` and
+your reward.
+
 ## Serving
 
 `frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
