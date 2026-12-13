@@ -1,0 +1,287 @@
+//! A reward command: a checker program that scores the replies to a
+//! prompt. It is started once and speaks JSON lines. For each group of
+//! replies frugl writes `{"task":<the prompt's line>,"replies":[...]}` and
+//! reads back `{"rewards":[...],"info":[...]}`: a finite number for each
+//! reply and, if the command gives them, a JSON value of notes for each.
+//!
+//! It fails closed. A wrong count, a reward that is not a finite number, a
+//! line that is not such an object, the command ending and no answer within
+//! the time limit each stop the command and give an error with the end of
+//! its stderr, never a made-up score. One group is out at a time, so the
+//! command decides how many replies it scores at once.
+
+use crate::io_message;
+use crate::json::{Json, quote};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+/// The longest line the command may write, which bounds what an answer
+/// can take.
+const MAX_LINE: u64 = 1 << 20;
+/// How much of the end of the command's stderr an error shows.
+const STDERR_TAIL: usize = 4096;
+/// How long a command that closed its output gets to exit by itself, and
+/// how long its stderr gets to arrive after it is stopped.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// A running reward command. Dropping it stops the command and every
+/// process it started.
+pub struct Reward {
+    command: String,
+    timeout: Duration,
+    child: Child,
+    /// Whether the command was stopped, and how it ended.
+    stopped: Option<Option<ExitStatus>>,
+    requests: Sender<Vec<u8>>,
+    lines: Receiver<Result<Vec<u8>, String>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_done: Receiver<()>,
+}
+
+/// The scores of a group of replies, in the order of the replies.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Scores {
+    pub rewards: Vec<f64>,
+    /// The command's notes on each reply, `Json::Null` for each when it
+    /// gives none.
+    pub info: Vec<Json>,
+}
+
+impl Reward {
+    /// Starts `command` with the shell. Each call to [`Reward::score`] waits
+    /// at most `timeout` for its answer.
+    pub fn start(command: &str, timeout: Duration) -> Result<Reward, String> {
+        let mut child = os::shell(command)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("the reward command `{command}`: {}", io_message(&e)))?;
+        let (Some(mut stdin), Some(stdout), Some(mut err)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(format!("the reward command `{command}` has no pipes"));
+        };
+        // Writing happens on a thread so that a command that stops reading
+        // cannot hold up `score` past its time limit.
+        let (requests, todo) = mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            for r in todo {
+                if stdin.write_all(&r).and_then(|()| stdin.flush()).is_err() {
+                    return;
+                }
+            }
+        });
+        let (send, lines) = mpsc::channel();
+        thread::spawn(move || {
+            let mut out = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                let line = match (&mut out).take(MAX_LINE + 1).read_until(b'\n', &mut line) {
+                    Ok(0) => return,
+                    Ok(_) if line.len() as u64 > MAX_LINE => {
+                        Err(format!("wrote a line over {} MiB", MAX_LINE >> 20))
+                    }
+                    Ok(_) => Ok(line),
+                    Err(e) => Err(io_message(&e)),
+                };
+                let failed = line.is_err();
+                if send.send(line).is_err() || failed {
+                    return;
+                }
+            }
+        });
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let (done, stderr_done) = mpsc::channel();
+        let tail = Arc::clone(&stderr);
+        thread::spawn(move || {
+            let _done = done;
+            let mut chunk = [0; 4096];
+            while let Ok(n @ 1..) = err.read(&mut chunk) {
+                let Ok(mut tail) = tail.lock() else { return };
+                tail.extend_from_slice(&chunk[..n]);
+                let over = tail.len().saturating_sub(STDERR_TAIL);
+                tail.drain(..over);
+            }
+        });
+        Ok(Reward {
+            command: command.to_string(),
+            timeout,
+            child,
+            stopped: None,
+            requests,
+            lines,
+            stderr,
+            stderr_done,
+        })
+    }
+
+    /// Scores `replies` to the prompt `task`, which is one line of JSON
+    /// that the command gets as it is. On an error the command is stopped.
+    pub fn score(&mut self, task: &str, replies: &[&str]) -> Result<Scores, String> {
+        if self.stopped.is_some() {
+            let c = &self.command;
+            return Err(format!(
+                "the reward command `{c}` was stopped after an error"
+            ));
+        }
+        if let Ok(line) = self.lines.try_recv() {
+            let what = match line {
+                Ok(line) => format!("wrote `{}` before it got the replies", shown(&line)),
+                Err(e) => e,
+            };
+            return Err(self.fail(what, false));
+        }
+        let replies_json: Vec<String> = replies.iter().map(|r| quote(r)).collect();
+        let request = format!(
+            "{{\"task\":{task},\"replies\":[{}]}}\n",
+            replies_json.join(",")
+        );
+        // A failed send means the writer has stopped, which the read below
+        // reports with the command's status.
+        let _ = self.requests.send(request.into_bytes());
+        let line = match self.lines.recv_timeout(self.timeout) {
+            Ok(Ok(line)) => line,
+            Ok(Err(e)) => return Err(self.fail(e, false)),
+            Err(RecvTimeoutError::Timeout) => {
+                let what = format!("gave no scores within {:?}", self.timeout);
+                return Err(self.fail(what, false));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(self.fail("ended before it scored the replies".into(), true));
+            }
+        };
+        scores(&line, replies.len()).map_err(|what| self.fail(what, false))
+    }
+
+    /// Stops the command and gives the error `what` with the end of the
+    /// command's stderr. `ended` is for a command that closed its output:
+    /// it gets a moment to exit by itself, and the error gives its status.
+    fn fail(&mut self, what: String, ended: bool) -> String {
+        if ended {
+            let _ = self.stderr_done.recv_timeout(GRACE);
+        }
+        let status = self.stop();
+        let _ = self.stderr_done.recv_timeout(GRACE);
+        let status = match status {
+            Some(s) if ended => format!(" ({s})"),
+            _ => String::new(),
+        };
+        let tail = self.stderr.lock().map(|t| t.clone()).unwrap_or_default();
+        let tail = String::from_utf8_lossy(&tail);
+        let tail = match tail.trim() {
+            "" => ". It wrote nothing to stderr".to_string(),
+            t => format!(". The end of its stderr:\n{t}"),
+        };
+        format!("the reward command `{}` {what}{status}{tail}", self.command)
+    }
+
+    /// Stops the command and every process it started, once.
+    fn stop(&mut self) -> Option<ExitStatus> {
+        *self.stopped.get_or_insert_with(|| {
+            os::kill_all(&mut self.child);
+            self.child.wait().ok()
+        })
+    }
+}
+
+impl Drop for Reward {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Reads the answer `line` for a group of `n` replies.
+fn scores(line: &[u8], n: usize) -> Result<Scores, String> {
+    let answer = Json::parse(line).ok();
+    let Some(Json::Arr(rewards)) = answer.as_ref().and_then(|a| a.get("rewards")) else {
+        return Err(format!(
+            "wrote `{}`, not an object with `rewards`",
+            shown(line)
+        ));
+    };
+    if rewards.len() != n {
+        return Err(format!("gave {} rewards for {n} replies", rewards.len()));
+    }
+    let rewards = (rewards.iter().enumerate())
+        .map(|(i, r)| match r.as_f64().filter(|r| r.is_finite()) {
+            Some(r) => Ok(r),
+            None => {
+                let text = match r {
+                    Json::Num(n) => n.clone(),
+                    r => r.tojson(),
+                };
+                Err(format!(
+                    "gave `{}` as the reward of reply {} of {n}, not a finite number",
+                    shown(text.as_bytes()),
+                    i + 1
+                ))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let info = match answer.as_ref().and_then(|a| a.get("info")) {
+        None => vec![Json::Null; n],
+        Some(Json::Arr(info)) if info.len() == n => info.clone(),
+        Some(Json::Arr(info)) => {
+            return Err(format!("gave {} `info` values for {n} replies", info.len()));
+        }
+        Some(_) => return Err("gave an `info` that is not a list".into()),
+    };
+    Ok(Scores { rewards, info })
+}
+
+/// The start of `text` for an error, on one line.
+fn shown(text: &[u8]) -> String {
+    let text = String::from_utf8_lossy(text);
+    let text = text.trim();
+    match text.char_indices().nth(200) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_string(),
+    }
+}
+
+#[cfg(unix)]
+mod os {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    pub fn shell(command: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(command).process_group(0);
+        c
+    }
+
+    /// Kills the command's process group, which holds every process it
+    /// started that did not leave it. The command is not reaped yet, so
+    /// its id still names the group.
+    pub fn kill_all(child: &mut Child) {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        if let Ok(pid) = i32::try_from(child.id()) {
+            // SAFETY: `kill` takes no pointers.
+            unsafe { kill(-pid, SIGKILL) };
+        }
+        let _ = child.kill();
+    }
+}
+
+#[cfg(not(unix))]
+mod os {
+    use std::process::{Child, Command};
+
+    pub fn shell(command: &str) -> Command {
+        let mut c = Command::new("cmd");
+        c.arg("/C").arg(command);
+        c
+    }
+
+    pub fn kill_all(child: &mut Child) {
+        let _ = child.kill();
+    }
+}

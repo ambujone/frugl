@@ -27,6 +27,7 @@ mod kv;
 mod lora;
 mod native;
 mod nfc;
+mod reward;
 mod rows;
 pub mod safetensors;
 mod sample;
@@ -48,6 +49,7 @@ pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, Sampler, check_cuda, check_metal, cuda_memory,
     default_cache, metal_max_buffer,
 };
+pub use reward::{Reward, Scores};
 pub use sample::{
     Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop, TokenSampling,
     Weights, plan_sampling, plan_sampling_by, sampling_models,
