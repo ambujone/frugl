@@ -1,0 +1,35 @@
+// SGD with momentum on two params of the same shape. Each update writes the
+// momentum and then the param, elementwise over the same loops, so a GPU
+// backend can merge them into one kernel.
+param a: f32[4,8] = normal(0.5)
+param b: f32[4,8] = normal(0.5)
+state ma: f32[4,8] = zeros for a
+state mb: f32[4,8] = zeros for b
+input ga: f32[4,8]
+input gb: f32[4,8]
+scalar lr
+scalar mu
+
+%ga = input(ga) : f32[4,8]
+%gb = input(gb) : f32[4,8]
+%a = param(a) : f32[4,8]
+%b = param(b) : f32[4,8]
+%ma = state(ma) : f32[4,8]
+%mb = state(mb) : f32[4,8]
+%lr = scalar(lr) : f32[]
+%mu = scalar(mu) : f32[]
+%lr48 = broadcast(%lr) : f32[4,8]
+%mu48 = broadcast(%mu) : f32[4,8]
+%mma = mul(%ma, %mu48) : f32[4,8] loc("update/a", phase=update)
+%man = add(%mma, %ga) : f32[4,8] loc("update/a", phase=update)
+%ua = mul(%man, %lr48) : f32[4,8] loc("update/a", phase=update)
+%an = sub(%a, %ua) : f32[4,8] loc("update/a", phase=update)
+%mmb = mul(%mb, %mu48) : f32[4,8] loc("update/b", phase=update)
+%mbn = add(%mmb, %gb) : f32[4,8] loc("update/b", phase=update)
+%ub = mul(%mbn, %lr48) : f32[4,8] loc("update/b", phase=update)
+%bn = sub(%b, %ub) : f32[4,8] loc("update/b", phase=update)
+
+update a = %an
+update b = %bn
+update ma = %man
+update mb = %mbn
