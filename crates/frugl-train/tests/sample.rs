@@ -10,8 +10,8 @@ use frugl_ir::DType;
 use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Kv, NewOptions, RunOptions, Sampling, Saved, SavedData, Trainer,
-    Weights, hf_program, plan_sampling,
+    Batch, COptions, Device, Feed, Kv, NewOptions, RunOptions, Sampled, Sampling, Saved, SavedData,
+    Stop, TokenSampling, Tokenizer, Trainer, Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal};
 
@@ -1214,6 +1214,91 @@ fn interpreter_samples_rows_as_each_row_alone() {
     }
     let e = without_kv(tiny()).sample_rows(&Env::<f32>::new(&tiny().step, 1), &[], 2);
     assert!(e.unwrap_err().contains("needs a KV cache"));
+}
+
+/// [`row_samplings`] with the prompts as the tokens of the vocabulary of
+/// `t`.
+fn token_samplings(t: &Trainer) -> Vec<TokenSampling> {
+    let v = t.vocab.as_ref().unwrap();
+    let tokens = |s: Sampling| TokenSampling {
+        prompt: v.encode(&s.prompt).unwrap(),
+        tokens: s.tokens,
+        temperature: s.temperature,
+        seed: s.seed,
+    };
+    row_samplings().into_iter().map(tokens).collect()
+}
+
+/// Rows with prompts of tokens generate the tokens of the texts that the
+/// same prompts as text give. Text data has no token that ends a
+/// document, so every row ends at its length or at the end of its context.
+#[test]
+fn interpreter_samples_tokens_as_text() {
+    for t in [tiny(), qwen2(), chunked(tiny(), 3)] {
+        let env = Env::<f32>::new(&t.step, 1);
+        let texts = t.sample_rows(&env, &row_samplings(), 3).unwrap();
+        let rows = t.sample_tokens(&env, &token_samplings(&t), 3).unwrap();
+        for ((s, text), row) in row_samplings().iter().zip(texts).zip(rows) {
+            assert_eq!(t.vocab.as_ref().unwrap().decode(&row.tokens), text);
+            let room = t.shape[1] + 1 - s.prompt.chars().count();
+            assert_eq!(row.tokens.len(), s.tokens.min(room));
+            assert_eq!(row.stop, Stop::Length);
+        }
+    }
+}
+
+/// An llm.c tokenizer of `n` tokens of one byte each, whose end-of-text
+/// token is `stop`.
+fn stopping_at(n: usize, stop: u32) -> Tokenizer {
+    let mut bytes = vec![0; 256 * 4];
+    for (i, w) in [20240328, 2, n as u32, stop].into_iter().enumerate() {
+        bytes[4 * i..][..4].copy_from_slice(&w.to_le_bytes());
+    }
+    for k in 0..n {
+        bytes.extend([1, k as u8]);
+    }
+    Tokenizer::parse(&bytes).unwrap()
+}
+
+/// A row ends at a token that ends a document, which it leaves out of its
+/// tokens, and the other rows draw as before. Prompts of tokens are
+/// checked against the model.
+#[test]
+fn rows_end_at_a_stop_token() {
+    let mut t = tiny();
+    let env = Env::<f32>::new(&t.step, 1);
+    let all = token_samplings(&t);
+    let free = t.sample_tokens(&env, &all, 3).unwrap();
+    // A token that row 1 draws first after other tokens.
+    let drawn = &free[1].tokens;
+    let at = (1..drawn.len()).find(|&i| !drawn[..i].contains(&drawn[i]));
+    let at = at.expect("row 1 draws one token only");
+    let stop = drawn[at];
+    let n = t.vocab.take().unwrap().len();
+    t.set_tokenizer(stopping_at(n, stop)).unwrap();
+    let rows = t.sample_tokens(&env, &all, 3).unwrap();
+    assert_eq!(rows[1].tokens.len(), at);
+    for (free, row) in free.iter().zip(&rows) {
+        let want = match free.tokens.iter().position(|&k| k == stop) {
+            Some(i) => Sampled {
+                tokens: free.tokens[..i].to_vec(),
+                stop: Stop::Token(stop),
+            },
+            None => free.clone(),
+        };
+        assert_eq!(row, &want);
+    }
+    for (prompt, e) in [
+        (vec![], "the prompt has no tokens"),
+        (vec![u32::MAX], "the model has"),
+    ] {
+        let s = TokenSampling {
+            prompt,
+            ..all[0].clone()
+        };
+        let got = t.sample_tokens(&env, &[s], 1).unwrap_err();
+        assert!(got.contains(e), "{got}");
+    }
 }
 
 /// With the portable GEMM, the compiled models generate on rows what they
