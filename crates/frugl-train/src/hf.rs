@@ -39,9 +39,22 @@ pub struct NewOptions {
     pub sharded: bool,
     /// LoRA to add, if any. The program then trains only the LoRA params.
     pub lora: Option<Lora>,
-    /// Whether the program fine-tunes on conversations: it reads
-    /// `train.jsonl` and `val.jsonl`, and its loss counts only the replies.
-    pub chat: bool,
+    /// What the program trains on.
+    pub tune: Tune,
+}
+
+/// What a program that `frugl new` writes trains on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tune {
+    /// Tokens of text, from `train.bin` and `val.bin`.
+    Text,
+    /// Conversations, from `train.jsonl` and `val.jsonl`. The loss counts
+    /// only the replies.
+    Chat,
+    /// GRPO on the prompts of `train.jsonl` and `val.jsonl`: `reward.py`
+    /// scores a group of `B` replies to each, and the loss weights each
+    /// reply by how much better it did than its group.
+    Grpo,
 }
 
 /// LoRA for `frugl new` to add: a low-rank update to some linear layers of
@@ -663,7 +676,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         &o.file,
         &w,
         lora.is_some(),
-        o.chat,
+        o.tune,
         &format!(
             "frugl reads the weights from {} and a tokenizer.json with a \
              byte-level or SentencePiece BPE model. The loss covers all V rows \
@@ -908,7 +921,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
         frozen.push("lm_head");
     }
     let frozen = lora.map(|l| (frozen.join(", "), l.weights));
-    s += &train_block(m, w.weights, frozen, o.chat);
+    s += &train_block(m, w.weights, frozen, o.tune);
     s
 }
 
@@ -946,9 +959,9 @@ impl WeightFiles {
 
 /// The part of a program's header comment that says where its params come
 /// from and how to plan, sample and fine-tune the program `file`, with
-/// LoRA if `lora` and on conversations if `chat`. `note` ends the
-/// paragraph on fine-tuning.
-fn usage(file: &str, w: &WeightFiles, lora: bool, chat: bool, note: &str) -> String {
+/// LoRA if `lora`, on what `tune` says. `note` ends the paragraph on
+/// fine-tuning.
+fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> String {
     let mut s = String::from("//\n");
     s += &comment(&format!(
         "Each param names its tensor in the model's {} with `from`. \
@@ -964,7 +977,25 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, chat: bool, note: &str) -> Str
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
     s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
     s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
-    if chat {
+    if tune == Tune::Grpo {
+        s += &comment(&format!(
+            "To train with GRPO, download {}, `tokenizer.json` and \
+             `tokenizer_config.json`, which holds the chat template, from the \
+             model's page to this directory. Write prompts to train.jsonl and \
+             val.jsonl, one a line in the format of `frugl sample --prompts`, \
+             with what reward.py needs to score a reply, such as the answer. \
+             Each step draws B replies to each of `accumulate` prompts. \
+             reward.py reads one JSON line for each group of replies, \
+             {{\"task\": LINE, \"replies\": [...]}}, and writes one line \
+             back, {{\"rewards\": [...]}}, a number for each reply. The loss \
+             pushes up the replies that scored above their group and pushes \
+             down the others. {note}",
+            w.download
+        ));
+        s += &format!("//\n//   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n");
+        return s;
+    }
+    if tune == Tune::Chat {
         s += &comment(&format!(
             "To fine-tune, download {}, `tokenizer.json` and \
              `tokenizer_config.json`, which holds the chat template, from the \
@@ -1042,9 +1073,8 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
 
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
-/// params and how they are stored. With `chat` it trains on conversations
-/// and counts only the replies.
-fn train_block(m: &str, weights: &str, frozen: Option<(String, Weights)>, chat: bool) -> String {
+/// params and how they are stored. It trains on what `tune` says.
+fn train_block(m: &str, weights: &str, frozen: Option<(String, Weights)>, tune: Tune) -> String {
     let optimizer = match frozen {
         None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
         Some((frozen, w)) => {
@@ -1067,15 +1097,27 @@ fn train_block(m: &str, weights: &str, frozen: Option<(String, Weights)>, chat: 
             )
         }
     };
-    let (ext, loss) = match chat {
-        false => (
+    let (ext, loss) = match tune {
+        Tune::Text => (
             "bin",
             "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
         ),
-        true => (
+        Tune::Chat => (
             "jsonl",
             "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
         ),
+        Tune::Grpo => (
+            "jsonl",
+            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask)",
+        ),
+    };
+    let grpo = match tune {
+        Tune::Grpo => {
+            "  reward    \"python3 reward.py\";        // runs in this directory\n  \
+             sample    group B, tokens T / 2, temperature 1.0;\n  \
+             accumulate 4;                         // prompts in each step\n"
+        }
+        _ => "",
     };
     format!(
         r#"
@@ -1096,7 +1138,7 @@ train finetune {{
   data      train = tokens("train.{ext}", B, T),
             val   = tokens("val.{ext}", B, T);
   loss      {loss};
-{optimizer}  steps     200;
+{optimizer}{grpo}  steps     200;
   eval      every 50 on val batches 10;
   budget    none;
   // To fit a small budget, let the planner store activations in bf16 and
@@ -1118,7 +1160,7 @@ mod tests {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
-            chat: false,
+            tune: Tune::Text,
         }
     }
 
@@ -1311,7 +1353,7 @@ mod tests {
             config = config.replace(a, b);
         }
         let o = NewOptions {
-            chat: true,
+            tune: Tune::Chat,
             ..opts()
         };
         let new = compile(&hf_program(config.as_bytes(), &o).unwrap());
@@ -1471,7 +1513,7 @@ mod tests {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
-            chat: false,
+            tune: Tune::Text,
         };
         let m = compile(&hf_program(src.as_bytes(), &o).unwrap());
         let g = &m.graph;

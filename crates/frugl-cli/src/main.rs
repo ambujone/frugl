@@ -92,7 +92,7 @@ usage:
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
             [--lora RANK [--lora-targets LIST] [--lora-alpha A]
-            [--weights W]] [--chat]
+            [--weights W]] [--chat | --grpo]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3 or
                                Gemma 3 model, from the model's
@@ -311,7 +311,8 @@ options for encode:
                                the text
 options for new:
   -o FILE                      the program to write (required)
-  --batch B                    rows in a batch, the program's B (default: 4)
+  --batch B                    rows in a batch, the program's B (default: 4,
+                               or 8 with --grpo)
   --context T                  tokens in a row, the program's T
                                (default: 128)
   --lora RANK                  add LoRA of rank RANK and train only its
@@ -333,6 +334,10 @@ options for new:
                                train.jsonl and val.jsonl, one
                                conversation a line, and learn only from
                                the replies
+  --grpo                       train with GRPO: draw a group of B replies
+                               to each prompt of train.jsonl, score them
+                               with reward.py and push up the replies
+                               that scored above their group
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
                                computer's memory, as frugl serve takes)
@@ -2384,7 +2389,7 @@ impl ChatModel {
                 file: "chat.frugl".into(),
                 sharded,
                 lora: None,
-                chat: false,
+                tune: frugl_train::Tune::Text,
             };
             src = frugl_train::hf_program(&bytes, &new)
                 .map_err(|e| format!("{}: {e}", config.display()))?;
@@ -2705,18 +2710,19 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         file: String::new(),
         sharded: false,
         lora: None,
-        chat: false,
+        tune: frugl_train::Tune::Text,
     };
     let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
-    let mut weights = None;
+    let (mut weights, mut batch, mut chat, mut grpo) = (None, None, false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
-            "--batch" => o.batch = count(a, rest.next())?,
+            "--batch" => batch = Some(count(a, rest.next())?),
             "--context" => o.context = count(a, rest.next())?,
             "--lora" => lora = Some(count(a, rest.next())?),
-            "--chat" => o.chat = true,
+            "--chat" => chat = true,
+            "--grpo" => grpo = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--lora-targets" => {
                 let v = rest
@@ -2739,6 +2745,14 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
     if lora.is_none() && (targets.is_some() || alpha.is_some() || weights.is_some()) {
         return Err("--lora-targets, --lora-alpha and --weights need --lora RANK".into());
     }
+    // A GRPO step trains on a group of B replies, 8 by default as in
+    // `frugl fit --task grpo`.
+    (o.tune, o.batch) = match (chat, grpo) {
+        (true, true) => return Err("--grpo trains on prompts, so it does not take --chat".into()),
+        (true, false) => (frugl_train::Tune::Chat, batch.unwrap_or(4)),
+        (false, true) => (frugl_train::Tune::Grpo, batch.unwrap_or(8)),
+        (false, false) => (frugl_train::Tune::Text, batch.unwrap_or(4)),
+    };
     // LoRA on every linear layer, the MLP's too, comes closest to a full
     // fine-tune ("LoRA Without Regret", Thinking Machines, 2025).
     o.lora = lora.map(|rank| {

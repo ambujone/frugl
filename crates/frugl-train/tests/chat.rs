@@ -87,7 +87,7 @@ fn program_with(t: usize, weights: &str) -> frugl_front::Module {
         file: "tiny.frugl".into(),
         sharded: false,
         lora: None,
-        chat: true,
+        tune: frugl_train::Tune::Chat,
     };
     let src = hf_program(config.as_bytes(), &o)
         .unwrap()
