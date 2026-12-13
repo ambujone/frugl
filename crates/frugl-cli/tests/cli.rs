@@ -1865,6 +1865,95 @@ fn tiny_chat_model(dir: &Path) {
     assert!(run.status.success(), "{run:?}");
 }
 
+/// `frugl sample --prompts` writes each prompt of a JSONL file with the
+/// chat template and a JSON line for each reply: the tiny chat model
+/// answers ping with pong and sea with salt and stops at the end of the
+/// message, a reply that reaches `--tokens` ends at its length, and reply
+/// `k` draws with seed `--seed + k`. Errors name the line of the file.
+#[test]
+fn sample_draws_replies_to_a_file_of_prompts() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-prompts-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, tk, ck) = (path("tiny.frugl"), path("tokenizer.json"), path("tiny.ck"));
+    let prompts = path("prompts.jsonl");
+    std::fs::write(
+        &prompts,
+        "{\"id\": \"p\", \"prompt\": \"ping\"}\n\n\
+         {\"messages\": [{\"role\": \"user\", \"content\": \"sea\"}], \"id\": 7}\n",
+    )
+    .unwrap();
+    let sample = |more: &[&str]| {
+        let mut args = vec!["sample", prog.as_str(), "--load", &ck, "--tokenizer", &tk];
+        args.extend(["--backend", "interp", "--temperature", "0"]);
+        args.extend(more);
+        frugl(&args)
+    };
+    let replies = path("replies.jsonl");
+    let out = sample(&[
+        "--prompts",
+        &prompts,
+        "--samples",
+        "2",
+        "--seed",
+        "5",
+        "-o",
+        &replies,
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let pong = r#""end":"stop","text":"pong","tokens":[112,111,110,103]}"#;
+    let salt = r#""end":"stop","text":"salt","tokens":[115,97,108,116]}"#;
+    let want = [
+        format!(r#"{{"line":1,"id":"p","try":0,"seed":5,{pong}"#),
+        format!(r#"{{"line":1,"id":"p","try":1,"seed":6,{pong}"#),
+        format!(r#"{{"line":3,"id":7,"try":0,"seed":7,{salt}"#),
+        format!(r#"{{"line":3,"id":7,"try":1,"seed":8,{salt}"#),
+    ];
+    assert_eq!(
+        std::fs::read_to_string(&replies).unwrap(),
+        want.join("\n") + "\n"
+    );
+    let out = sample(&["--prompts", &prompts, "--tokens", "2"]);
+    assert!(out.status.success(), "{out:?}");
+    let want = r#"{"line":1,"id":"p","try":0,"seed":0,"end":"length","text":"po","tokens":[112,111]}
+{"line":3,"id":7,"try":0,"seed":1,"end":"length","text":"sa","tokens":[115,97]}
+"#;
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), want);
+
+    let error = |file: &str, more: &[&str]| {
+        std::fs::write(&prompts, file).unwrap();
+        let out = sample(&[&["--prompts", prompts.as_str()][..], more].concat());
+        assert!(!out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let ping = r#"{"prompt": "ping"}"#;
+    let e = error(
+        &format!("{ping}\n{{\"messages\": [{{\"role\": \"assistant\", \"content\": \"a\"}}]}}\n"),
+        &[],
+    );
+    assert!(
+        e.contains("prompts.jsonl:2: the last message is not from the user"),
+        "{e}"
+    );
+    let long = format!(r#"{{"prompt": "{}"}}"#, "x".repeat(64));
+    let e = error(&long, &[]);
+    assert!(e.contains("prompts.jsonl:1: the prompt has "), "{e}");
+    assert!(
+        e.contains("no room for a reply in the context of 64 tokens"),
+        "{e}"
+    );
+    let e = error(ping, &["--prompt", "ping"]);
+    assert!(e.contains("so it takes no --prompt"), "{e}");
+    let out = frugl(&["sample", &prog, "--load", &ck, "--prompts", &prompts]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("--prompts needs --tokenizer"), "{e}");
+    let out = sample(&["--samples", "2"]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("--samples and -o are for --prompts FILE"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl serve` answers chat completions with what a model learned,
 /// streamed or not, and reads a conversation that continues the one
 /// before only from where it changed.
