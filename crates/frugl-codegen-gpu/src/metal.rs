@@ -1133,6 +1133,10 @@ pub const GEMV_ROWS: usize = 8;
 /// Elements of B that a GEMV thread loads at once.
 const VEC: usize = 4;
 
+/// Codes of a q8 B that a lane of the GEMV with a transposed B loads at
+/// once: half a block, so they share a scale, in one 16-byte load.
+const Q8_VEC: usize = 16;
+
 /// Sums of the GEMV with B as stored that a thread loads into registers
 /// at once before it adds them.
 const FOLD: usize = 8;
@@ -1204,10 +1208,10 @@ fn operands(w: &mut String, g: &Gemm) {
 
 /// The GEMV: C has at most [`GEMV_ROWS`] rows, so the GEMM is that many
 /// matrix-vector products that share the loads of B. Threads load `VEC`
-/// elements of B at a time, next to those of their neighbours. With a
-/// transposed B, whose rows run along k, [`gemv_lanes`] threads of a
-/// simdgroup take each column of C, split its row of B and add their
-/// sums with an xor butterfly. A thread runs one lane, or two of a q4 B
+/// elements of B at a time, or [`Q8_VEC`] of a transposed q8 B, next to
+/// those of their neighbours. With a transposed B, whose rows run along
+/// k, [`gemv_lanes`] threads of a simdgroup take each column of C, split
+/// its row of B and add their sums with an xor butterfly. A thread runs one lane, or two of a q4 B
 /// (see [`gemv_paired`]), and adds the same sums in the same order either
 /// way. With B as stored, the threads of a
 /// threadgroup take [`gemv_cols`] times `VEC` columns of C and split k
@@ -1284,19 +1288,20 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             }
         }
         let chunks = k / VEC;
+        // Elements q to q + 3 of row i of op(A) as a float4.
+        let xv = |i: usize, q: &str| {
+            if g.ta {
+                let e: Vec<String> = (0..VEC).map(|e| x(i, &format!("{q} + {e}"))).collect();
+                format!("float4({})", e.join(", "))
+            } else {
+                format!("frugl_load4(a + {i} * {lda} + {q})")
+            }
+        };
         if paired {
             // Every lane takes `full` steps of `lanes * VEC` elements and
             // the first `rest` lanes one more. A step moves a lane by whole
             // blocks, so its place in the block is worked out once.
             let (full, rest) = (chunks / lanes, chunks % lanes);
-            let xv = |i: usize, q: &str| {
-                if g.ta {
-                    let e: Vec<String> = (0..VEC).map(|e| x(i, &format!("{q} + {e}"))).collect();
-                    format!("float4({})", e.join(", "))
-                } else {
-                    format!("frugl_load4(a + {i} * {lda} + {q})")
-                }
-            };
             writeln!(
                 w,
                 "    device const uchar4 *bq_ = (device const uchar4 *)(b + l_ / 8u * {}u + l_ % 4u * {VEC}u);\n    device const uint16_t *bsq_ = bs + l_ / 8u;",
@@ -1341,24 +1346,55 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
                 }
             }
         } else if chunks > 0 {
-            writeln!(
-                w,
-                "    for ({ix} q = l_ * {VEC}u; q < {}; q += {}) {{",
-                chunks * VEC,
-                lanes * VEC
-            )
-            .unwrap();
-            writeln!(w, "        float4 y = {};", b_value4(g, "q")).unwrap();
-            for i in 0..m {
-                let xv = if g.ta {
-                    let e: Vec<String> = (0..VEC).map(|e| x(i, &format!("q + {e}"))).collect();
-                    format!("float4({})", e.join(", "))
-                } else {
-                    format!("frugl_load4(a + {i} * {lda} + q)")
-                };
-                writeln!(w, "        s{i} = s{i} + {xv} * y;").unwrap();
+            // Each lane of a q8 B loads 16 codes at once while every lane
+            // has 16 left, and the rest of the row 4 at a time.
+            let wide = match g.b.dtype {
+                DType::Q8 => k / (lanes * Q8_VEC) * lanes * Q8_VEC,
+                _ => 0,
+            };
+            if wide > 0 {
+                writeln!(
+                    w,
+                    "    for ({ix} q = l_ * {Q8_VEC}u; q < {wide}; q += {}) {{",
+                    lanes * Q8_VEC
+                )
+                .unwrap();
+                writeln!(
+                    w,
+                    "        uint4 y_ = *(device const uint4 *)(b + q);\n        float e_ = frugl_bf16_load(bs[q / {QBLOCK}u]);"
+                )
+                .unwrap();
+                for (c, part) in ["x", "y", "z", "w"].into_iter().enumerate() {
+                    writeln!(
+                        w,
+                        "        float4 y{c} = float4(as_type<char4>(y_.{part})) * e_;"
+                    )
+                    .unwrap();
+                    let q = format!("q + {}", c * VEC);
+                    for i in 0..m {
+                        writeln!(w, "        s{i} = s{i} + {} * y{c};", xv(i, &q)).unwrap();
+                    }
+                }
+                writeln!(w, "    }}").unwrap();
             }
-            writeln!(w, "    }}").unwrap();
+            if chunks * VEC > wide {
+                let first = match wide {
+                    0 => String::new(),
+                    f => format!("{f} + "),
+                };
+                writeln!(
+                    w,
+                    "    for ({ix} q = {first}l_ * {VEC}u; q < {}; q += {}) {{",
+                    chunks * VEC,
+                    lanes * VEC
+                )
+                .unwrap();
+                writeln!(w, "        float4 y = {};", b_value4(g, "q")).unwrap();
+                for i in 0..m {
+                    writeln!(w, "        s{i} = s{i} + {} * y;", xv(i, "q")).unwrap();
+                }
+                writeln!(w, "    }}").unwrap();
+            }
         }
         if !k.is_multiple_of(VEC) {
             writeln!(
