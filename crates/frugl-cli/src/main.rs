@@ -349,8 +349,9 @@ options for export:
                                When it holds only the model's tensors
                                under the names of `model ... from FILE`,
                                the config and tokenizer files next to
-                               that FILE are copied next to it, so its
-                               directory loads in Ollama and frugl chat
+                               that FILE are copied next to it, so
+                               frugl chat, transformers and Ollama read
+                               its directory
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
