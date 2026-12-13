@@ -7,6 +7,7 @@ use crate::lower::{Binding, Ctx, Lowerer, Val};
 use crate::num::Num;
 use frugl_ir::{DType, Graph, Init, Op, Persistent, Phase, TensorType};
 use std::collections::HashMap;
+use std::fmt;
 
 /// The result of compiling a program.
 #[derive(Clone, Debug, Default)]
@@ -345,22 +346,18 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let mut step = lower_step(cx, o, Some((args, name.span)), None)?;
     let declared: Vec<&Ident> = cx.models[mi].decl.params.iter().map(|p| &p.name).collect();
+    let matching = |pat: &Ident| params_matching(&declared, pat, &model.name);
     // The group of each param and the pattern that put it there.
     let mut owner: Vec<Option<(usize, Span)>> = vec![None; declared.len()];
     for (k, g) in groups.iter().enumerate() {
         let mut params = Vec::new();
         for pat in &g.params {
-            let mut matched = false;
-            for (i, p) in declared.iter().enumerate() {
-                if !glob(&pat.name, &p.name) {
-                    continue;
-                }
-                matched = true;
+            for i in matching(pat)? {
                 match owner[i] {
                     Some((other, first)) if other != k => {
                         return Err(Diagnostic::new(
                             pat.span,
-                            format!("param `{}` is already in another group", p.name),
+                            format!("param `{}` is already in another group", declared[i].name),
                         )
                         .with_note(Some(first), "first given here"));
                     }
@@ -370,12 +367,6 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                         params.push(i);
                     }
                 }
-            }
-            if !matched {
-                return err(
-                    pat.span,
-                    format!("no param of `{}` matches `{}`", model.name, pat.name),
-                );
             }
         }
         params.sort();
@@ -387,36 +378,27 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         });
     }
     let mut frozen = vec![false; declared.len()];
-    if let Some(ClauseKind::Freeze(pats)) = find("freeze").map(|c| &c.kind) {
+    if let Some(c) = find("freeze")
+        && let ClauseKind::Freeze(pats) = &c.kind
+    {
         for pat in pats {
-            let mut matched = false;
-            for (i, p) in declared.iter().enumerate() {
-                if !glob(&pat.name, &p.name) {
-                    continue;
-                }
-                matched = true;
+            for i in matching(pat)? {
                 frozen[i] = true;
                 if let Some((_, first)) = owner[i] {
                     return Err(Diagnostic::new(
                         pat.span,
                         format!(
                             "param `{}` is frozen, so it cannot be in an optimizer group",
-                            p.name
+                            declared[i].name
                         ),
                     )
                     .with_note(Some(first), "put in a group here"));
                 }
             }
-            if !matched {
-                return err(
-                    pat.span,
-                    format!("no param of `{}` matches `{}`", model.name, pat.name),
-                );
-            }
         }
         if frozen.iter().all(|&f| f) {
             return err(
-                find("freeze").unwrap().span,
+                c.span,
                 format!(
                     "every param of `{}` is frozen, so nothing would train",
                     model.name
@@ -468,59 +450,18 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     };
     let budget = match find("budget").map(|c| &c.kind) {
         Some(ClauseKind::Budget(Some((n, unit)))) => {
-            let scale = size_unit(&unit.name).or_else(|e| err(unit.span, e))?;
+            let scale = size_unit(&unit.name).or_else(|e| err(unit.span, e.to_string()))?;
             let v = lw.num(n)?.to_f64();
             Some(size_bytes(v, scale).or_else(|e| err(n.span, e))?)
         }
         _ => None,
     };
-    let mut allow = Vec::new();
-    if let Some(ClauseKind::Allow(items)) = find("allow").map(|c| &c.kind) {
-        for a in items {
-            let d = match a.dtype.name.as_str() {
-                "bf16" => DType::BF16,
-                "f16" => DType::F16,
-                "i8" | "int8" => DType::I8,
-                d => {
-                    return err(
-                        a.dtype.span,
-                        format!("cannot store in `{d}`, use bf16, f16 or int8"),
-                    );
-                }
-            };
-            let class = a.class.name.as_str();
-            if !["activations", "optimizer", "params", "grads"].contains(&class) {
-                return err(
-                    a.class.span,
-                    format!("unknown class `{class}`, use activations, optimizer, params or grads"),
-                );
-            }
-            allow.push((d, class.to_string()));
-        }
-    }
+    let allow = match find("allow").map(|c| &c.kind) {
+        Some(ClauseKind::Allow(items)) => items.iter().map(storage).collect::<R<_>>()?,
+        _ => Vec::new(),
+    };
     let frozen_dtype = match find("store").map(|c| &c.kind) {
-        Some(ClauseKind::Store(a)) => {
-            if a.class.name != "frozen" {
-                return err(
-                    a.class.span,
-                    format!("unknown class `{}`, use frozen", a.class.name),
-                );
-            }
-            let d = DType::from_name(&a.dtype.name)
-                .filter(|d| matches!(d, DType::BF16 | DType::F32 | DType::Q8 | DType::Q4));
-            match d {
-                Some(d) => Some(d),
-                None => {
-                    return err(
-                        a.dtype.span,
-                        format!(
-                            "cannot store frozen params in `{}`, use bf16, f32, q8 or q4",
-                            a.dtype.name
-                        ),
-                    );
-                }
-            }
-        }
+        Some(ClauseKind::Store(a)) => Some(frozen_storage(a)?),
         _ => None,
     };
     Ok(Module {
@@ -549,6 +490,65 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     })
 }
 
+/// The indices of the params in `declared` whose names match `pat`, in
+/// declaration order. No match is an error.
+fn params_matching(declared: &[&Ident], pat: &Ident, model: &str) -> R<Vec<usize>> {
+    let found: Vec<usize> = (declared.iter().enumerate())
+        .filter(|(_, p)| glob(&pat.name, &p.name))
+        .map(|(i, _)| i)
+        .collect();
+    if found.is_empty() {
+        return err(
+            pat.span,
+            format!("no param of `{model}` matches `{}`", pat.name),
+        );
+    }
+    Ok(found)
+}
+
+/// The storage that `allow store DTYPE for CLASS` allows.
+fn storage(a: &AllowItem) -> R<(DType, String)> {
+    let d = match a.dtype.name.as_str() {
+        "bf16" => DType::BF16,
+        "f16" => DType::F16,
+        "i8" | "int8" => DType::I8,
+        d => {
+            return err(
+                a.dtype.span,
+                format!("cannot store in `{d}`, use bf16, f16 or int8"),
+            );
+        }
+    };
+    let class = a.class.name.as_str();
+    if !["activations", "optimizer", "params", "grads"].contains(&class) {
+        return err(
+            a.class.span,
+            format!("unknown class `{class}`, use activations, optimizer, params or grads"),
+        );
+    }
+    Ok((d, class.to_string()))
+}
+
+/// The dtype of the frozen params in `store DTYPE for frozen`.
+fn frozen_storage(a: &AllowItem) -> R<DType> {
+    if a.class.name != "frozen" {
+        return err(
+            a.class.span,
+            format!("unknown class `{}`, use frozen", a.class.name),
+        );
+    }
+    match DType::from_name(&a.dtype.name) {
+        Some(d @ (DType::BF16 | DType::F32 | DType::Q8 | DType::Q4)) => Ok(d),
+        _ => err(
+            a.dtype.span,
+            format!(
+                "cannot store frozen params in `{}`, use bf16, f32, q8 or q4",
+                a.dtype.name
+            ),
+        ),
+    }
+}
+
 /// Reads a memory size such as `1.5GiB`, `64 MiB` or `2GB` exactly as a
 /// `budget` clause does: a positive number, which may be an expression,
 /// and a unit, with or without a space between them.
@@ -574,7 +574,7 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
             n.span.text(text)
         ));
     };
-    size_bytes(v, size_unit(&unit.name)?)
+    size_bytes(v, size_unit(&unit.name).map_err(|e| e.to_string())?)
 }
 
 /// Reads a budget given outside the program, as `--budget` is: `none`, a
@@ -613,7 +613,7 @@ fn size_bytes(v: f64, scale: u64) -> Result<u64, String> {
 /// The bytes in one `unit` of a memory size: `B`, the SI units `KB`, `MB`
 /// and `GB`, or the binary units `KiB`, `MiB` and `GiB`. A bare `K`, `M` or
 /// `G` could mean either, so it is an error. Case does not matter.
-pub(crate) fn size_unit(unit: &str) -> Result<u64, String> {
+pub(crate) fn size_unit(unit: &str) -> Result<u64, BadUnit> {
     Ok(match unit.to_ascii_lowercase().as_str() {
         "b" => 1,
         "kb" => 1_000,
@@ -622,18 +622,37 @@ pub(crate) fn size_unit(unit: &str) -> Result<u64, String> {
         "kib" => 1 << 10,
         "mib" => 1 << 20,
         "gib" => 1 << 30,
-        "k" | "m" | "g" => {
-            let u = unit.to_ascii_uppercase();
-            return Err(format!(
-                "unit `{unit}` is ambiguous, use {u}iB (binary) or {u}B (SI)"
-            ));
-        }
-        _ => {
-            return Err(format!(
-                "unknown unit `{unit}`, use B, KB, MB, GB, KiB, MiB or GiB"
-            ));
-        }
+        "k" | "m" | "g" => return Err(BadUnit::Ambiguous(unit.to_string())),
+        _ => return Err(BadUnit::Unknown(unit.to_string())),
     })
+}
+
+/// A word that [`size_unit`] does not take as a unit.
+pub(crate) enum BadUnit {
+    /// `K`, `M` or `G`, which could be binary or SI.
+    Ambiguous(String),
+    /// Any other word.
+    Unknown(String),
+}
+
+impl fmt::Display for BadUnit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            BadUnit::Ambiguous(unit) => {
+                let u = unit.to_ascii_uppercase();
+                write!(
+                    f,
+                    "unit `{unit}` is ambiguous, use {u}iB (binary) or {u}B (SI)"
+                )
+            }
+            BadUnit::Unknown(unit) => {
+                write!(
+                    f,
+                    "unknown unit `{unit}`, use B, KB, MB, GB, KiB, MiB or GiB"
+                )
+            }
+        }
+    }
 }
 
 /// The argument named `p` in `a`.
