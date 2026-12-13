@@ -37,7 +37,7 @@ pub use chat::{
     message_of, parse_chats, read_chats, tools_of,
 };
 use checkpoint::Start;
-pub use checkpoint::{Checkpoint, Saved, SavedData};
+pub use checkpoint::{Checkpoint, Piece, Saved, SavedData};
 pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
