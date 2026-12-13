@@ -1,5 +1,6 @@
-//! Merging of elementwise kernels, so that a step launches fewer kernels.
-//! The Metal backend merges the same way.
+//! Merging of elementwise kernels, so that a GPU step runs fewer kernels.
+//! The Metal and CUDA backends both merge this way, each with the kernels
+//! that it runs one thread per iteration.
 //!
 //! Consecutive kernels that run one GPU thread per iteration over the same
 //! loop extents become one kernel whose passes are theirs, in order, with
@@ -12,21 +13,24 @@
 //! gives the same bits. The AdamW update of a param, which computes its two
 //! moments and then the param in three such kernels, becomes one.
 
-use crate::{Launch, affine, launch};
-use frugl_sched::{
-    Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pass, Reduction, Reg, Store,
-};
+use crate::{Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pass};
 
 /// The loads and stores of a kernel, with true for stores.
 type Accesses<'k> = Vec<(&'k Access, bool)>;
 
-/// `p` with each run of mergeable kernels merged into one.
-pub fn merge(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
+/// `p` with each run of mergeable kernels merged into one, with buffers at
+/// the arena offsets `addr`. `elementwise` is true for a loop kernel that
+/// runs one thread per iteration, which has one pass.
+pub fn merge(
+    p: &KernelProgram,
+    addr: &[u64],
+    elementwise: impl Fn(&Kernel) -> bool,
+) -> KernelProgram {
     let mut kernels: Vec<Kernel> = Vec::new();
     // Extents of the last merged kernel and the accesses of its parts.
     let mut open: Option<(Vec<usize>, Accesses)> = None;
     for k in &p.kernels {
-        let Some((ext, accesses)) = elementwise(p, addr, k) else {
+        let Some((ext, accesses)) = accesses(k).filter(|_| elementwise(k)) else {
             open = None;
             kernels.push(k.clone());
             continue;
@@ -58,20 +62,14 @@ pub fn merge(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     }
 }
 
-/// The extents and accesses of `k` if it runs one thread per iteration.
-fn elementwise<'k>(
-    p: &KernelProgram,
-    addr: &[u64],
-    k: &'k Kernel,
-) -> Option<(Vec<usize>, Accesses<'k>)> {
+/// The extents and accesses of loop kernel `k`, which has one pass if it
+/// runs one thread per iteration.
+fn accesses(k: &Kernel) -> Option<(Vec<usize>, Accesses<'_>)> {
     let KernelBody::Loop(l) = &k.body else {
         return None;
     };
-    if launch(p, addr, l) != Launch::Elementwise {
-        return None;
-    }
     let [pass] = &l.passes[..] else {
-        unreachable!("an elementwise kernel has one pass")
+        return None;
     };
     let loads = pass.insts.iter().filter_map(|(_, i)| match i {
         Inst::Load(a) => Some((a, false)),
@@ -97,14 +95,14 @@ fn same(p: &KernelProgram, addr: &[u64], a: &Access, b: &Access) -> bool {
     a.index.is_none()
         && b.index.is_none()
         && p.buffer(a.buf).dtype == p.buffer(b.buf).dtype
-        && affine(p, addr, a) == affine(p, addr, b)
+        && p.affine(addr, a) == p.affine(addr, b)
 }
 
 /// Elementwise kernel `k` over `ext` with every loop index outer, which runs
 /// the same way.
 fn outermost(k: &Kernel, ext: &[usize]) -> Kernel {
     let KernelBody::Loop(l) = &k.body else {
-        unreachable!()
+        unreachable!("only loop kernels merge")
     };
     let pass = Pass {
         inner: Vec::new(),
@@ -128,67 +126,14 @@ fn outermost(k: &Kernel, ext: &[usize]) -> Kernel {
 /// renumbered after those of `merged`.
 fn append(merged: &mut Kernel, k: &Kernel) {
     let (KernelBody::Loop(m), KernelBody::Loop(l)) = (&mut merged.body, &k.body) else {
-        unreachable!()
+        unreachable!("only loop kernels merge")
     };
-    let pass = renumber(&l.passes[0], m.regs.len() as u32);
+    let pass = l.passes[0].renumbered(m.regs.len() as u32);
     m.passes.push(Pass {
         inner: Vec::new(),
-        limit: None,
         ..pass
     });
     m.regs.extend(&l.regs);
     merged.nodes.extend(&k.nodes);
     merged.label = format!("{} + {}", merged.label, k.label);
-}
-
-/// `pass` with `base` added to each of its registers.
-pub(crate) fn renumber(pass: &Pass, base: u32) -> Pass {
-    let r = |reg: &Reg| Reg(reg.0 + base);
-    let access = |a: &Access| {
-        let mut a = a.clone();
-        if let Some(ix) = &mut a.index {
-            ix.reg = r(&ix.reg);
-        }
-        a
-    };
-    let insts = pass.insts.iter().map(|(reg, i)| {
-        let i = match i {
-            Inst::Load(a) => Inst::Load(access(a)),
-            Inst::Const(c) => Inst::Const(*c),
-            Inst::Index(k) => Inst::Index(*k),
-            Inst::Unary(op, x) => Inst::Unary(*op, r(x)),
-            Inst::Binary(op, x, y) => Inst::Binary(*op, r(x), r(y)),
-            Inst::Select(c, x, y) => Inst::Select(r(c), r(x), r(y)),
-            Inst::Cast(x) => Inst::Cast(r(x)),
-            Inst::Random {
-                seed,
-                run,
-                step,
-                strides,
-            } => Inst::Random {
-                seed: *seed,
-                run: r(run),
-                step: r(step),
-                strides: strides.clone(),
-            },
-        };
-        (r(reg), i)
-    });
-    let reductions = pass.reductions.iter().map(|red| Reduction {
-        acc: r(&red.acc),
-        value: r(&red.value),
-        ..red.clone()
-    });
-    let stores = pass.stores.iter().map(|s| Store {
-        access: access(&s.access),
-        value: r(&s.value),
-        accumulate: s.accumulate,
-    });
-    Pass {
-        inner: pass.inner.clone(),
-        limit: pass.limit,
-        insts: insts.collect(),
-        reductions: reductions.collect(),
-        stores: stores.collect(),
-    }
 }
