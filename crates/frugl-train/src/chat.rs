@@ -1095,6 +1095,7 @@ impl Chats {
             idx,
             tgt,
             mask: Some(mask),
+            adv: None,
         }
     }
 }

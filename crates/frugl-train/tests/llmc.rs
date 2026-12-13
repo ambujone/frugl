@@ -121,6 +121,7 @@ impl State {
                 idx,
                 tgt,
                 mask: None,
+                adv: None,
             },
             logits,
             loss,

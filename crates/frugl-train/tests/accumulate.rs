@@ -277,6 +277,7 @@ fn each_batch_of_a_step_has_its_own_dropout_masks() {
         idx: [&rows.idx[..], &rows.idx[..]].concat(),
         tgt: [&rows.tgt[..], &rows.tgt[..]].concat(),
         mask: None,
+        adv: None,
     };
     let run = |t: &Trainer, batch: &Batch| {
         let o = RunOptions {

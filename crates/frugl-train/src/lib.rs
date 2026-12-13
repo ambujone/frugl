@@ -784,6 +784,7 @@ impl Trainer {
                         idx: part(&b.idx),
                         tgt: part(&b.tgt),
                         mask: b.mask.as_deref().map(part),
+                        adv: b.adv.as_deref().map(part),
                     },
                     None => self.next_batch(&mut rng),
                 };
@@ -837,12 +838,19 @@ impl Trainer {
         let [rows, t] = self.shape;
         let rows = rows * batches;
         let mask = b.mask.as_ref().map_or(rows * t, Vec::len);
+        let adv = b.adv.as_ref().map_or(rows * t, Vec::len);
         if b.idx.len() != rows * t || b.tgt.len() != rows * t || mask != rows * t {
             return Err(format!(
                 "a batch of {rows}x{t} tokens needs {} tokens and targets, got {} and {}",
                 rows * t,
                 b.idx.len(),
                 b.tgt.len()
+            ));
+        }
+        if adv != rows * t {
+            return Err(format!(
+                "a batch of {rows}x{t} tokens needs {} weights in `batch.adv`, got {adv}",
+                rows * t
             ));
         }
         Ok(())
@@ -1173,6 +1181,7 @@ impl Trainer {
             idx: vec![0.0; shape[0] * shape[1]],
             tgt: vec![0.0; shape[0] * shape[1]],
             mask: None,
+            adv: None,
         };
         let mut logits = |feed: Feed| {
             let Feed::Window(ctx, _) = feed else {
@@ -1320,7 +1329,7 @@ fn set_scalar<F: Float>(g: &Graph, env: &mut Env<F>, name: &str, v: f64) -> Resu
 }
 
 /// Binds the inputs of `batch`: its tokens, its targets and, if the
-/// graph reads it, its mask.
+/// graph reads them, its mask and its weights.
 fn set_batch<F: Float>(
     g: &Graph,
     env: &mut Env<F>,
@@ -1331,11 +1340,17 @@ fn set_batch<F: Float>(
     if g.inputs.iter().any(|i| i.name == MASK) {
         set(g, env, MASK, shape.clone(), &batch.mask())?;
     }
+    if g.inputs.iter().any(|i| i.name == ADV) {
+        set(g, env, ADV, shape.clone(), &batch.adv())?;
+    }
     set(g, env, "tgt", shape, &batch.tgt)
 }
 
 /// The name of the input that `batch.mask` reads.
 const MASK: &str = "mask";
+
+/// The name of the input that `batch.adv` reads.
+const ADV: &str = "adv";
 
 fn set<F: Float>(
     g: &Graph,

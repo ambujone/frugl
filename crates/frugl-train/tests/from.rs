@@ -807,6 +807,7 @@ fn merged_lora_loads_as_the_model_without_it() {
         idx: tokens[..8].to_vec(),
         tgt: tokens[1..].to_vec(),
         mask: None,
+        adv: None,
     };
     let logits = |t: &Trainer, p: Vec<Saved>| {
         let start = RunOptions {
@@ -861,6 +862,7 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
         idx: tokens[..8].to_vec(),
         tgt: tokens[1..].to_vec(),
         mask: None,
+        adv: None,
     };
     let logits = |t: &Trainer, p: Vec<Saved>| {
         let start = RunOptions {

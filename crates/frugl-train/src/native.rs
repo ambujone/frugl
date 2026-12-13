@@ -304,8 +304,8 @@ const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
 const SHORT: &str = "frugl_train_short";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
-/// model reads the mask only if its loss does.
-const BATCH: &[&str] = &["idx", "tgt", crate::MASK];
+/// model reads the mask and the weights only if its loss does.
+const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
 const TOKENS: &[&str] = &["idx", "pos"];
 
 impl Trainer {
@@ -729,8 +729,9 @@ impl Trainer {
         fwd.write_params(&c.fwd, env)?;
         let out = fwd.logits()?;
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
-        let mask: Vec<f32> = batch.mask().iter().map(|&m| m as f32).collect();
-        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask)?;
+        let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
+        let (mask, adv) = (f32s(&batch.mask()), f32s(&batch.adv()));
+        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask, &adv)?;
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
@@ -756,6 +757,7 @@ impl Trainer {
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
             mask: vec![1.0; self.shape[0] * self.shape[1]],
+            adv: vec![1.0; self.shape[0] * self.shape[1]],
             seed,
         })
     }
@@ -1432,6 +1434,7 @@ struct Native<'a> {
     idx: Vec<i32>,
     tgt: Vec<i32>,
     mask: Vec<f32>,
+    adv: Vec<f32>,
     /// The seed of the run.
     seed: u64,
 }
@@ -1444,9 +1447,11 @@ impl Native<'_> {
         for (d, s) in self.tgt.iter_mut().zip(&batch.tgt) {
             *d = *s as i32;
         }
-        match &batch.mask {
-            Some(m) => (self.mask.iter_mut().zip(m)).for_each(|(d, s)| *d = *s as f32),
-            None => self.mask.fill(1.0),
+        for (dst, src) in [(&mut self.mask, &batch.mask), (&mut self.adv, &batch.adv)] {
+            match src {
+                Some(v) => (dst.iter_mut().zip(v)).for_each(|(d, s)| *d = *s as f32),
+                None => dst.fill(1.0),
+            }
         }
     }
 }
@@ -1464,14 +1469,17 @@ impl Engine for Native<'_> {
             set(MICRO, j as f32);
             set(dropout::SEED, Trainer::batch_seed(self.seed, j));
         }
-        self.step.run_batch(&self.idx, &self.tgt, &self.mask)
+        self.step
+            .run_batch(&self.idx, &self.tgt, &self.mask, &self.adv)
     }
 
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String> {
         let mut sum = 0.0;
         for batch in batches {
             self.load(batch);
-            sum += self.fwd.run_batch(&self.idx, &self.tgt, &self.mask)?;
+            sum += self
+                .fwd
+                .run_batch(&self.idx, &self.tgt, &self.mask, &self.adv)?;
         }
         Ok(sum / batches.len() as f64)
     }
@@ -1779,7 +1787,7 @@ impl<'a> Model<'a> {
         let out = self.logits()?;
         let [rows, cols] = t.shape;
         let (mut idx, tgt) = (vec![0; rows * cols], vec![0; rows * cols]);
-        let mask = vec![1.0; rows * cols];
+        let ones = vec![1.0; rows * cols];
         let mut logits = |feed: Feed| {
             let Feed::Window(ctx, _) = feed else {
                 unreachable!("the forward model keeps no cache")
@@ -1787,7 +1795,7 @@ impl<'a> Model<'a> {
             for (d, &k) in idx.iter_mut().zip(ctx) {
                 *d = k as i32;
             }
-            self.run_batch(&idx, &tgt, &mask)?;
+            self.run_batch(&idx, &tgt, &ones, &ones)?;
             let logits = self.output_data(out);
             let width = logits.len() / (rows * cols);
             Ok(logits[(ctx.len() - 1) * width..][..width]
@@ -1809,11 +1817,18 @@ impl<'a> Model<'a> {
 
     /// Runs a model with the inputs of [`BATCH`] on a batch and returns
     /// its loss.
-    fn run_batch(&mut self, idx: &[i32], tgt: &[i32], mask: &[f32]) -> Result<f64, String> {
+    fn run_batch(
+        &mut self,
+        idx: &[i32],
+        tgt: &[i32],
+        mask: &[f32],
+        adv: &[f32],
+    ) -> Result<f64, String> {
         self.run(&[
             idx.as_ptr().cast(),
             tgt.as_ptr().cast(),
             mask.as_ptr().cast(),
+            adv.as_ptr().cast(),
         ])
     }
 

@@ -218,6 +218,7 @@ fn check(grads: &str, batches: usize, want: &[[f64; 7]; 3]) {
         idx: IDX[..batches * 6].to_vec(),
         tgt: TGT[..batches * 6].to_vec(),
         mask: None,
+        adv: None,
     };
     let options = || RunOptions {
         from: Some(weights()),

@@ -442,6 +442,9 @@ pub struct Batch {
     /// What `batch.mask` reads: 1 for each target that counts in the
     /// loss and 0 for the others. `None` counts every target.
     pub mask: Option<Vec<f64>>,
+    /// What `batch.adv` reads: the weight of each target, such as the
+    /// advantage of the reply it is in. `None` gives every target 1.
+    pub adv: Option<Vec<f64>>,
 }
 
 impl Batch {
@@ -449,6 +452,14 @@ impl Batch {
     pub fn mask(&self) -> std::borrow::Cow<'_, [f64]> {
         match &self.mask {
             Some(m) => m.into(),
+            None => vec![1.0; self.tgt.len()].into(),
+        }
+    }
+
+    /// The weights of the batch, 1 for every target if it has none.
+    pub fn adv(&self) -> std::borrow::Cow<'_, [f64]> {
+        match &self.adv {
+            Some(a) => a.into(),
             None => vec![1.0; self.tgt.len()].into(),
         }
     }
@@ -476,6 +487,7 @@ pub fn batch(tokens: &Tokens, t: usize, starts: &[usize]) -> Batch {
         idx: window(0),
         tgt: window(1),
         mask: None,
+        adv: None,
     }
 }
 

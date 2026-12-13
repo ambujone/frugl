@@ -71,6 +71,12 @@ fn tokenizer_json() -> String {
 /// counts only the targets of `batch.mask` and which trains on the
 /// conversations of `train.jsonl` and evaluates on `val.jsonl`.
 fn program(t: usize) -> frugl_front::Module {
+    program_with(t, "batch.mask")
+}
+
+/// [`program`] with the cross-entropy of each target times `weights` in
+/// its loss, over the count of `batch.mask`.
+fn program_with(t: usize, weights: &str) -> frugl_front::Module {
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 16,
         "intermediate_size": 32, "num_attention_heads": 2, "num_key_value_heads": 1,
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
@@ -87,6 +93,9 @@ fn program(t: usize) -> frugl_front::Module {
         .unwrap()
         .replace("every 50 on val batches 10", "every 2 on val batches 2")
         .replace("lr = 1e-5", "lr = 1e-2");
+    let masked = "batch.tgt) * batch.mask)";
+    assert!(src.contains(masked), "the loss no longer reads `{masked}`");
+    let src = src.replacen(masked, &format!("batch.tgt) * {weights})"), 1);
     frugl_front::compile(&src).unwrap()
 }
 
@@ -97,10 +106,15 @@ const CHATS: &str = r#"{"messages": [{"role": "user", "content": "hi"}, {"role":
 
 /// A trainer of `program(t)` on `CHATS`, with its tokenizer and ChatML.
 fn trainer(name: &str, t: usize) -> Trainer {
+    trainer_of(name, &program(t))
+}
+
+/// A trainer of `module` on `CHATS`, as [`trainer`].
+fn trainer_of(name: &str, module: &frugl_front::Module) -> Trainer {
     let dir = temp_dir(name);
     std::fs::write(dir.join("train.jsonl"), CHATS).unwrap();
     std::fs::write(dir.join("val.jsonl"), CHATS).unwrap();
-    let mut tr = Trainer::new(&program(t), &dir, None).unwrap();
+    let mut tr = Trainer::new(module, &dir, None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(tr.has_chats());
     let e = tr.run::<f64>(RunOptions::new(1, 0), |_| {}).err().unwrap();
@@ -187,6 +201,83 @@ fn c_step_matches_the_interpreter_on_conversations() {
     assert_eq!(got, want);
     assert!(got.iter().any(|l| l.val.is_some()));
     assert_eq!(native.env.params, interp.env.params);
+}
+
+/// A loss that weighs each target by `batch.adv` reads the weights of the
+/// batch: weights equal to the mask give the masked loss and the same
+/// training step to the last bit, and twice or minus the mask give twice or
+/// minus the loss. Without weights every target has 1. The C step reads
+/// the weights as the interpreter does.
+#[test]
+fn the_loss_reads_the_weights_of_the_batch() {
+    let (masked, weighted) = (
+        trainer("masked", 32),
+        trainer_of("adv", &program_with(32, "batch.adv")),
+    );
+    let Source::Chats(c) = &weighted.sources[0].1 else {
+        panic!("no conversations")
+    };
+    let batch = c.batch(&[0, 1], 32);
+    let mask = batch.mask.clone().unwrap();
+    let with = |adv: Option<Vec<f64>>| frugl_train::Batch {
+        adv,
+        ..batch.clone()
+    };
+    let env = weighted.start_env::<f64>(RunOptions::new(0, 3)).unwrap();
+    let loss = |t: &Trainer, b: &frugl_train::Batch| t.forward(&env, b).unwrap().0;
+    let want = loss(&masked, &batch);
+    assert_eq!(loss(&weighted, &with(Some(mask.clone()))), want);
+    let times = |k: f64| Some(mask.iter().map(|m| k * m).collect());
+    assert_eq!(loss(&weighted, &with(times(2.0))), 2.0 * want);
+    assert_eq!(loss(&weighted, &with(times(-1.0))), -want);
+    // Without weights the prompts count too.
+    assert!(loss(&weighted, &with(None)) > want + 1e-3);
+    let e = weighted
+        .forward(&env, &with(Some(vec![1.0; 3])))
+        .unwrap_err();
+    assert!(e.contains("weights in `batch.adv`"), "{e}");
+
+    let same = with(Some(mask.clone()));
+    let step = |t: &Trainer, b: &frugl_train::Batch| {
+        let o = RunOptions {
+            batch: Some(b),
+            ..RunOptions::new(2, 3)
+        };
+        t.run::<f64>(o, |_| {}).unwrap()
+    };
+    let (a, b) = (step(&masked, &batch), step(&weighted, &same));
+    assert_eq!(a.losses, b.losses);
+    assert_eq!(a.env.params, b.env.params);
+
+    if !have_cc() {
+        eprintln!("skipped the C step, no `cc` found");
+        return;
+    }
+    let adv: Vec<f64> = (mask.iter().enumerate())
+        .map(|(i, m)| m * [1.5, -0.5][i % 2])
+        .collect();
+    let b = with(Some(adv));
+    let o = || RunOptions {
+        batch: Some(&b),
+        ..RunOptions::new(2, 3)
+    };
+    let interp = weighted.run::<f32>(o(), |_| {}).unwrap();
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = weighted.build_c(&opts).unwrap();
+    let native = weighted.run_c(&c, o(), |_| {}).unwrap();
+    assert_eq!(native.losses, interp.losses);
+    assert_eq!(native.env.params, interp.env.params);
+    let unweighted = weighted.run::<f32>(
+        RunOptions {
+            batch: Some(&batch),
+            ..RunOptions::new(2, 3)
+        },
+        |_| {},
+    );
+    assert_ne!(unweighted.unwrap().losses, interp.losses);
 }
 
 /// A dialog feeds the model the tokens of the conversation as the chat
