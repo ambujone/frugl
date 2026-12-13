@@ -839,6 +839,78 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
     Ok(out)
 }
 
+/// A prompt from a JSONL file: the messages that a reply follows.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Prompt {
+    /// The line of the file it is on, from 1.
+    pub line: usize,
+    /// The messages, the last one from the user.
+    pub messages: Vec<Message>,
+    /// The line's `id`, a string or a number, if it has one.
+    pub id: Option<Json>,
+}
+
+/// Reads prompts from a JSONL file: one JSON object a line, with either
+/// `messages`, as [`read_chats`] reads them, that end with a user message,
+/// or a `prompt` string, which is one user message. An `id` must be a
+/// string or a number. Other members of the object are ignored. Blank
+/// lines are skipped.
+pub fn read_prompts(path: &Path) -> Result<Vec<Prompt>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
+    parse_prompts(&bytes).map_err(|e| format!("{}{e}", path.display()))
+}
+
+/// The prompts of the JSONL text `bytes`. An error starts with `:` and
+/// the line it is on.
+pub fn parse_prompts(bytes: &[u8]) -> Result<Vec<Prompt>, String> {
+    let mut out = Vec::new();
+    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
+        let line_no = i + 1;
+        let err = |e: &str| format!(":{line_no}: {e}");
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let v = Json::parse(line).map_err(|e| err(&e))?;
+        let messages = match (v.get("messages"), v.get("prompt")) {
+            (Some(_), Some(_)) => return Err(err("has both `messages` and `prompt`")),
+            (Some(Json::Arr(list)), None) => {
+                let mut messages = Vec::with_capacity(list.len());
+                for (k, m) in list.iter().enumerate() {
+                    let m = message_of(m).map_err(|e| err(&format!("message {}: {e}", k + 1)))?;
+                    messages.push(m);
+                }
+                messages
+            }
+            (None, Some(Json::Str(p))) => vec![Message::new(Role::User, p)],
+            (Some(_), None) => return Err(err("`messages` is not a list of messages")),
+            (None, Some(_)) => return Err(err("`prompt` is not a string")),
+            (None, None) => {
+                return Err(err(
+                    "expected an object with `messages`, a list of messages, or a `prompt` string",
+                ));
+            }
+        };
+        if messages.last().map(|m| m.role) != Some(Role::User) {
+            return Err(err("the last message is not from the user"));
+        }
+        let id = match v.get("id") {
+            None => None,
+            Some(id @ (Json::Str(_) | Json::Num(_))) => Some(id.clone()),
+            Some(_) => return Err(err("`id` is not a string or a number")),
+        };
+        out.push(Prompt {
+            line: line_no,
+            messages,
+            id,
+        });
+    }
+    if out.is_empty() {
+        return Err(": no prompts".into());
+    }
+    Ok(out)
+}
+
 /// The message of the JSON object `m`, as OpenAI writes it. Qwen3's
 /// template writes neither the call that a tool's result answers nor the
 /// tool's name, so a result's `tool_call_id` and `name` are not read.
@@ -1732,6 +1804,54 @@ mod tests {
             ":2: no assistant message to train on"
         );
         assert_eq!(parse_chats(b"\n \n").unwrap_err(), ": no conversations");
+    }
+
+    #[test]
+    fn reads_prompts_from_jsonl() {
+        let text = "{\"prompt\": \"fix it\", \"id\": \"CWE121_01\", \"cwe\": 121}\n\n\
+                    {\"messages\": [{\"role\": \"system\", \"content\": \"s\"}, \
+                    {\"role\": \"user\", \"content\": \"q\"}], \"id\": 7}\r\n";
+        let prompts = parse_prompts(text.as_bytes()).unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!((prompts[0].line, prompts[1].line), (1, 3));
+        assert_eq!(prompts[0].messages, [Message::new(Role::User, "fix it")]);
+        assert_eq!(prompts[0].id, Some(Json::Str("CWE121_01".into())));
+        assert_eq!(prompts[1].messages[1], Message::new(Role::User, "q"));
+        assert_eq!(prompts[1].id, Some(Json::Num("7".into())));
+        let bad = |line: &str| parse_prompts(format!("\n{line}\n").as_bytes()).unwrap_err();
+        let user = r#"{"role": "user", "content": "q"}"#;
+        assert_eq!(
+            bad("[1]"),
+            ":2: expected an object with `messages`, a list of messages, or a `prompt` string"
+        );
+        assert_eq!(
+            bad(&format!(r#"{{"messages": [{user}], "prompt": "p"}}"#)),
+            ":2: has both `messages` and `prompt`"
+        );
+        assert_eq!(bad(r#"{"prompt": ["p"]}"#), ":2: `prompt` is not a string");
+        assert_eq!(
+            bad(r#"{"messages": "p"}"#),
+            ":2: `messages` is not a list of messages"
+        );
+        assert_eq!(
+            bad(&format!(
+                r#"{{"messages": [{user}, {{"role": "assistant", "content": "a"}}]}}"#
+            )),
+            ":2: the last message is not from the user"
+        );
+        assert_eq!(
+            bad(r#"{"messages": []}"#),
+            ":2: the last message is not from the user"
+        );
+        assert_eq!(
+            bad(r#"{"messages": [{"role": "user"}]}"#),
+            ":2: message 1: no `content` string"
+        );
+        assert_eq!(
+            bad(r#"{"prompt": "p", "id": [1]}"#),
+            ":2: `id` is not a string or a number"
+        );
+        assert_eq!(parse_prompts(b"\n \n").unwrap_err(), ": no prompts");
     }
 
     /// A row is one conversation: its targets are the next tokens, its
