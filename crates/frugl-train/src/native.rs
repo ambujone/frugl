@@ -20,7 +20,7 @@
 //! the params, the KV cache and their transient memory, and no optimizer
 //! state.
 
-use crate::checkpoint::{SavedData, Source, Start, write_parts};
+use crate::checkpoint::{Piece, SavedData, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models, plan_short};
@@ -1709,77 +1709,45 @@ impl<'a> Model<'a> {
     }
 
     /// Sets persistent tensor `i` of program `p`, stored as f32, bf16, i8,
-    /// q8 or q4, to `vals`. A bf16 tensor takes each value rounded to
-    /// nearest even, which keeps a value that came from bf16 exactly. A q8
-    /// or q4 tensor quantizes them.
+    /// q8 or q4, to `vals`, as [`Model::fill`] sets it.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
+        let mut f = self.fill(p, i, vals.len())?;
+        f.put(Piece::F32(vals));
+        f.finish();
+        Ok(())
+    }
+
+    /// Sets persistent tensor `i` of program `p` to `data`, as
+    /// [`Model::fill`] sets it.
+    fn write_data(&mut self, p: &KernelProgram, i: usize, data: &SavedData) -> Result<(), String> {
+        let mut f = self.fill(p, i, data.len())?;
+        f.put(data.piece());
+        f.finish();
+        Ok(())
+    }
+
+    /// A [`Fill`] that sets persistent tensor `i` of program `p` to `n`
+    /// values. It fails unless the tensor has `n` values of a type it
+    /// stores.
+    fn fill(&mut self, p: &KernelProgram, i: usize, n: usize) -> Result<Fill<'_>, String> {
         let b = p.buffer(p.persistent[i]);
         let known = matches!(
             b.dtype,
             DType::F32 | DType::BF16 | DType::I8 | DType::Q8 | DType::Q4
         );
-        if !known || b.elems != vals.len() {
+        if !known || b.elems != n {
             return Err(format!(
-                "internal error: `{}` is {} x {} in the C step, {} values given",
-                b.name,
-                b.elems,
-                b.dtype,
-                vals.len()
+                "internal error: `{}` is {} x {} in the C step, {n} values given",
+                b.name, b.elems, b.dtype,
             ));
         }
-        if b.dtype.is_quantized() {
-            let (dtype, n) = (b.dtype, b.dtype.code_bytes(b.elems) as usize);
-            let (codes, scales) = self.persistent(i).split_at_mut(n);
-            quantize_into(dtype, vals, codes, scales);
-            return Ok(());
-        }
-        let size = b.dtype.size();
-        for (d, &v) in self.persistent(i).chunks_mut(size).zip(vals) {
-            match size {
-                4 => d.copy_from_slice(&v.to_ne_bytes()),
-                2 => d.copy_from_slice(&to_bf16(v).to_ne_bytes()),
-                _ => d[0] = v as i8 as u8,
-            }
-        }
-        Ok(())
-    }
-
-    /// Sets persistent tensor `i` of program `p` to `data`. bf16 values go
-    /// into a bf16 tensor as they are, and widen exactly into an f32 one,
-    /// value by value, and a q8 or q4 tensor quantizes them a few blocks at
-    /// a time, so no f32 copy of the tensor is made.
-    fn write_data(&mut self, p: &KernelProgram, i: usize, data: &SavedData) -> Result<(), String> {
-        let b = p.buffer(p.persistent[i]);
-        let SavedData::Bf16(v) = data else {
-            return self.write(p, i, &data.to_f32());
-        };
-        if b.dtype.is_quantized() && b.elems == v.len() {
-            // Values widened a chunk of blocks at a time.
-            const CHUNK: usize = 64 * QBLOCK;
-            let dtype = b.dtype;
-            let (codes, scales) =
-                (self.persistent(i)).split_at_mut(dtype.code_bytes(b.elems) as usize);
-            let per = dtype.code_bytes(CHUNK) as usize;
-            let mut x = Vec::with_capacity(CHUNK);
-            let chunks = v.chunks(CHUNK).zip(codes.chunks_mut(per));
-            for ((v, c), s) in chunks.zip(scales.chunks_mut(2 * CHUNK / QBLOCK)) {
-                x.clear();
-                x.extend(v.iter().map(|&h| bf16_to_f32(h)));
-                quantize_into(dtype, &x, c, s);
-            }
-            return Ok(());
-        }
-        let size = match b.dtype {
-            DType::BF16 | DType::F32 if b.elems == v.len() => b.dtype.size(),
-            _ => return self.write(p, i, &data.to_f32()),
-        };
-        for (d, &h) in self.persistent(i).chunks_mut(size).zip(v) {
-            match size {
-                2 => d.copy_from_slice(&h.to_ne_bytes()),
-                _ => d.copy_from_slice(&bf16_to_f32(h).to_ne_bytes()),
-            }
-        }
-        Ok(())
+        Ok(Fill {
+            dtype: b.dtype,
+            elems: b.elems,
+            out: self.persistent(i),
+            at: 0,
+            x: Vec::new(),
+        })
     }
 
     /// The position of the forward model's logits among its outputs.
@@ -1866,6 +1834,89 @@ impl Drop for Model<'_> {
         if let Some(release) = self.release {
             unsafe { release(self.arena.ptr.cast()) };
         }
+    }
+}
+
+/// Sets a persistent tensor from its values, given a piece at a time in
+/// order. An f32 tensor takes each value, a bf16 one each value rounded to
+/// nearest even, which keeps a value that came from bf16 exactly, and an
+/// i8 one each value as an integer. A q8 or q4 tensor quantizes them a few
+/// blocks at a time, so no copy of the tensor is made.
+struct Fill<'a> {
+    dtype: DType,
+    elems: usize,
+    out: &'a mut [u8],
+    /// The values given so far.
+    at: usize,
+    /// The values of a q8 or q4 tensor not yet quantized, fewer than
+    /// [`Fill::CHUNK`].
+    x: Vec<f32>,
+}
+
+impl Fill<'_> {
+    /// The values that a q8 or q4 tensor quantizes at once.
+    const CHUNK: usize = 64 * QBLOCK;
+
+    fn put(&mut self, mut piece: Piece) {
+        if self.dtype.is_quantized() {
+            while !piece.is_empty() {
+                let k = piece.len().min(Self::CHUNK - self.x.len());
+                let (now, rest) = piece.split_at(k);
+                now.extend_f32(&mut self.x);
+                self.at += k;
+                piece = rest;
+                if self.x.len() == Self::CHUNK {
+                    self.quantize();
+                }
+            }
+            return;
+        }
+        let size = self.dtype.size();
+        let out = self.out[self.at * size..].chunks_mut(size);
+        match (piece, size) {
+            (Piece::Bf16(v), 2) => {
+                for (d, &h) in out.zip(v) {
+                    d.copy_from_slice(&h.to_ne_bytes());
+                }
+            }
+            (Piece::Bf16(v), _) => {
+                for (d, &h) in out.zip(v) {
+                    store(d, bf16_to_f32(h));
+                }
+            }
+            (Piece::F32(v), _) => {
+                for (d, &x) in out.zip(v) {
+                    store(d, x);
+                }
+            }
+        }
+        self.at += piece.len();
+    }
+
+    /// Quantizes the values that wait in `x`, whole blocks.
+    fn quantize(&mut self) {
+        let (dtype, start) = (self.dtype, self.at - self.x.len());
+        let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(self.elems) as usize);
+        let (c, s) = (dtype.code_bytes(start) as usize, 2 * start / QBLOCK);
+        quantize_into(dtype, &self.x, &mut codes[c..], &mut scales[s..]);
+        self.x.clear();
+    }
+
+    /// Quantizes the last values of a q8 or q4 tensor.
+    fn finish(mut self) {
+        debug_assert_eq!(self.at, self.elems);
+        if !self.x.is_empty() {
+            self.quantize();
+        }
+    }
+}
+
+/// Stores `x` into `d`, the bytes of an f32, bf16 or i8 value.
+fn store(d: &mut [u8], x: f32) {
+    match d.len() {
+        4 => d.copy_from_slice(&x.to_ne_bytes()),
+        2 => d.copy_from_slice(&to_bf16(x).to_ne_bytes()),
+        _ => d[0] = x as i8 as u8,
     }
 }
 
@@ -2097,6 +2148,48 @@ impl Drop for Library {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// A q8 or q4 tensor filled a piece at a time, from bf16 or f32
+    /// pieces of any length, holds the same bytes as when all its values
+    /// are quantized at once.
+    #[test]
+    fn filling_by_pieces_quantizes_as_all_at_once() {
+        let n = 3 * Fill::CHUNK + 5 * QBLOCK;
+        let bits: Vec<u16> = (0..n)
+            .map(|i| to_bf16(((i * 7919 % 1013) as f32 - 506.0) * 1e-3 * (1 + i % 5) as f32))
+            .collect();
+        let x: Vec<f32> = bits.iter().map(|&b| bf16_to_f32(b)).collect();
+        for dtype in [DType::Q8, DType::Q4] {
+            let want = frugl_interp::quantize(dtype, &x);
+            for (k, lens) in [[n, 0, 0], [1, 2047, 33], [5000, 31, 64]]
+                .iter()
+                .enumerate()
+            {
+                let mut out = vec![0; want.len()];
+                let mut f = Fill {
+                    dtype,
+                    elems: n,
+                    out: &mut out,
+                    at: 0,
+                    x: Vec::new(),
+                };
+                let mut at = 0;
+                for &len in lens.iter().cycle().filter(|&&l| l > 0) {
+                    let end = (at + len).min(n);
+                    f.put(match (k + at) % 2 {
+                        0 => Piece::Bf16(&bits[at..end]),
+                        _ => Piece::F32(&x[at..end]),
+                    });
+                    at = end;
+                    if at == n {
+                        break;
+                    }
+                }
+                f.finish();
+                assert_eq!(out, want, "{dtype} in pieces of {lens:?}");
+            }
+        }
+    }
 
     /// Every Metal GPU takes buffers of at least 256 MiB.
     #[test]

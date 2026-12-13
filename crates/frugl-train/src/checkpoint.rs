@@ -155,6 +155,14 @@ impl SavedData {
         }
     }
 
+    /// The values as one [`Piece`].
+    pub fn piece(&self) -> Piece<'_> {
+        match self {
+            SavedData::F32(v) => Piece::F32(v),
+            SavedData::Bf16(v) => Piece::Bf16(v),
+        }
+    }
+
     /// Appends `more`. The values stay bf16 while both are bf16, and
     /// become f32 otherwise.
     fn extend(&mut self, more: SavedData) {
@@ -166,6 +174,44 @@ impl SavedData {
                 a.extend(more.to_f32().iter());
                 *self = SavedData::F32(a);
             }
+        }
+    }
+}
+
+/// Some of the values of a tensor, in order, in the type a file holds
+/// them in, as [`SavedData`] holds them.
+#[derive(Clone, Copy, Debug)]
+pub enum Piece<'a> {
+    F32(&'a [f32]),
+    /// The bits of each bf16 value.
+    Bf16(&'a [u16]),
+}
+
+impl Piece<'_> {
+    pub fn len(&self) -> usize {
+        match self {
+            Piece::F32(v) => v.len(),
+            Piece::Bf16(v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The first `k` values and the others.
+    pub fn split_at(&self, k: usize) -> (Self, Self) {
+        match *self {
+            Piece::F32(v) => (Piece::F32(&v[..k]), Piece::F32(&v[k..])),
+            Piece::Bf16(v) => (Piece::Bf16(&v[..k]), Piece::Bf16(&v[k..])),
+        }
+    }
+
+    /// Appends the values to `out` as f32. bf16 values widen exactly.
+    pub fn extend_f32(&self, out: &mut Vec<f32>) {
+        match self {
+            Piece::F32(v) => out.extend_from_slice(v),
+            Piece::Bf16(v) => out.extend(v.iter().map(|&b| bf16_to_f32(b))),
         }
     }
 }
