@@ -1,4 +1,5 @@
-// Masked attention scores: causal_mask, softmax and their backward ops.
+// Masked attention scores: causal_mask, softmax and their backward ops,
+// also with a sliding window.
 input q: f32[2,3,4]
 input k: f32[2,3,4]
 input dy: f32[2,3,3]
@@ -13,9 +14,14 @@ input dy: f32[2,3,3]
 %p = softmax(%m) : f32[2,3,3] loc("attn/softmax")
 %dp = softmax_bwd(%p, %dy) : f32[2,3,3] loc("attn/softmax", phase=bwd)
 %dm = causal_mask(%dp, fill=0.0) : f32[2,3,3] loc("attn/mask", phase=bwd)
+%mw = causal_mask(%sc, fill=-inf, window=2) : f32[2,3,3] loc("attn/mask")
+%pw = softmax(%mw) : f32[2,3,3] loc("attn/softmax")
+%dw = causal_mask(%dp, fill=0.0, window=2) : f32[2,3,3] loc("attn/mask", phase=bwd)
 %st = permute(%sc, perm=[0,2,1]) : f32[2,3,3]
 %pt = softmax(%st) : f32[2,3,3] loc("attn/softmax_t")
 
 output p = %p
 output dm = %dm
 output pt = %pt
+output pw = %pw
+output dw = %dw

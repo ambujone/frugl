@@ -141,10 +141,13 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                     parts.push("tb".into());
                 }
             }
-            Op::CausalMask { fill } => {
+            Op::CausalMask { fill, window } => {
                 let mut t = String::from("fill=");
                 write_f64(&mut t, *fill);
                 parts.push(t);
+                if let Some(w) = window {
+                    parts.push(format!("window={w}"));
+                }
             }
             Op::SoftmaxXent { classes } | Op::SoftmaxXentBwd { classes } => {
                 parts.push(format!("classes={classes}"))
@@ -786,7 +789,10 @@ fn node_op(
             "softmax" => Op::Softmax,
             "softmax_bwd" => Op::SoftmaxBwd,
             "causal_mask" => match attrs.floats.remove("fill") {
-                Some(fill) => Op::CausalMask { fill },
+                Some(fill) => Op::CausalMask {
+                    fill,
+                    window: attrs.ints.remove("window"),
+                },
                 None => return p.error("causal_mask needs `fill=`"),
             },
             "softmax_xent" | "softmax_xent_bwd" => {

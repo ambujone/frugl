@@ -246,6 +246,7 @@ impl Net {
         let att = self.op(
             Op::CausalMask {
                 fill: f64::NEG_INFINITY,
+                window: None,
             },
             &[att],
         );

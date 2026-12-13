@@ -1437,14 +1437,20 @@ impl Sched<'_> {
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
-            Op::CausalMask { fill } => {
-                let (x, xd, r, fill) = (arg(0), aty(0).dtype, ty.rank(), *fill);
+            Op::CausalMask { fill, window } => {
+                let (x, xd, r, fill, window) = (arg(0), aty(0).dtype, ty.rank(), *fill, *window);
                 ew_view(self.ew(&src, label(), name(), ty, |lb| {
                     let i = lb.def(DType::I32, Inst::Index(r - 2));
                     let j = lb.def(DType::I32, Inst::Index(r - 1));
                     let keep = lb.bin(BinaryOp::Le, j, i);
-                    let v = lb.load_same(&x, xd);
+                    let mut v = lb.load_same(&x, xd);
                     let f = lb.def(out_dt, Inst::Const(fill));
+                    if let Some(w) = window {
+                        let d = lb.def(DType::I32, Inst::Binary(BinaryOp::Sub, i, j));
+                        let w = lb.def(DType::I32, Inst::Const(w as f64));
+                        let near = lb.bin(BinaryOp::Lt, d, w);
+                        v = lb.def(out_dt, Inst::Select(near, v, f));
+                    }
                     lb.def(out_dt, Inst::Select(keep, v, f))
                 }))
             }

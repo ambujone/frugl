@@ -463,6 +463,11 @@ fn shape_and_dtype_mismatches() {
         "4); }",
         "classes = 4 must be in 1..=3",
     );
+    fails(
+        "fn f(x: f32[3, 3]) -> f32[3, 3] { return causal_mask(x, window = 0); }",
+        "0); }",
+        "window = 0 must be at least 1",
+    );
 }
 
 #[test]

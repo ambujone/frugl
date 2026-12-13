@@ -443,7 +443,7 @@ This is the full list, taken from `BUILTINS` in
 | `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. |
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
-| `causal_mask(x)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. |
+| `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
 | `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. Evaluation and sampling run without dropout. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |

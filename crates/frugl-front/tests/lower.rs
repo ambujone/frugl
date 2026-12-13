@@ -159,6 +159,7 @@ impl Ref {
         let att = self.g.op(
             Op::CausalMask {
                 fill: f64::NEG_INFINITY,
+                window: None,
             },
             &[att],
         );
@@ -608,6 +609,34 @@ train run {
     // -3 from clamping at 0.5 and pi.
     let want = 6.5 - 50.0 + 600.0 - 3000.0 + 10000.0 * std::f64::consts::PI;
     assert!((loss - want).abs() < 1e-9, "{loss} vs {want}");
+}
+
+/// A window shorter than the scores' rows is kept. A longer one masks
+/// nothing more, so it lowers to the plain causal mask.
+#[test]
+fn causal_mask_takes_a_window() {
+    for (w, want) in [(1, Some(1)), (3, Some(3)), (4, None), (9, None)] {
+        let src = format!(
+            "\
+model M {{ param w: f32[4, 4] = zeros; }}
+optimizer SGD(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}
+train run {{
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss sum(softmax(causal_mask(model.w, window = {w}), -1));
+  optimizer SGD(lr = 0.1);
+}}
+"
+        );
+        let g = compile(&src).unwrap().graph;
+        let masks: Vec<Option<usize>> = (g.nodes.iter())
+            .filter_map(|n| match n.op {
+                Op::CausalMask { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(masks, [want], "window = {w}");
+    }
 }
 
 /// A layer index passed into a function stays a number, so `w[l]` is a
