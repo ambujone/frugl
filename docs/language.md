@@ -715,7 +715,20 @@ tokens at temperature `X`, and `COMMAND` scores them. The command starts
 once and reads one JSON line for each group of replies,
 `{"task": ..., "replies": [...]}`, and answers with one line,
 `{"rewards": [...]}`, one finite number for each reply. Each clause needs
-the other. `frugl train` does not run GRPO yet.
+the other. The task is the prompt's JSON line as it is in the file, so the
+line can carry what the command needs to score a reply, such as tests.
+
+With a `reward` clause, `frugl train` reads prompts from `.jsonl` files,
+in the format of `frugl sample --prompts`, and `G` must be the batch size
+`B`. A reply stops early where it would not fit in `T` after its prompt,
+so the loss trains on all of it. Each step draws a group of replies to
+each of `accumulate` prompts and runs the loss on each group with
+`batch.adv` set to each reply's advantage: how far its reward is above the
+group's mean, in standard deviations. A group whose replies all get the
+same reward teaches nothing, and the log counts these groups. An `eval`
+clause reports the mean reward of a group of replies to each of its
+prompts. The command has 300 seconds to score a group, and training stops
+with its error if it fails.
 
 `frugl check` reads no files. A missing data file, a missing `steps`
 clause and a loss without `cross_entropy` are reported by `frugl train`.
