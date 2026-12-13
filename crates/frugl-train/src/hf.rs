@@ -1375,6 +1375,42 @@ mod tests {
         }
     }
 
+    /// examples/grpo is the program that `frugl new --grpo --lora 16` writes
+    /// for SmolLM2-135M-Instruct, with 50 steps: it trains with GRPO on
+    /// prompts, with a loss that reads `batch.adv`.
+    #[test]
+    fn grpo_example_is_the_new_program() {
+        let o = NewOptions {
+            batch: 8,
+            lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
+            tune: Tune::Grpo,
+            ..opts()
+        };
+        let new = compile(&hf_program(SMOLLM2_135M.as_bytes(), &o).unwrap());
+        let grpo = compile(include_str!("../../../examples/grpo/grpo.frugl"));
+        let (a, b) = (grpo.train.as_ref().unwrap(), new.train.as_ref().unwrap());
+        assert_eq!(param_count(&grpo), param_count(&new));
+        assert_eq!(
+            (&a.frozen, &a.tensors, &a.data),
+            (&b.frozen, &b.tensors, &b.data)
+        );
+        let files: Vec<&str> = a.data.iter().map(|d| d.1.as_str()).collect();
+        assert_eq!(files, ["train.jsonl", "val.jsonl"]);
+        let sample = frugl_front::Grpo {
+            reward: "python3 reward.py".into(),
+            group: 8,
+            tokens: 64,
+            temperature: 1.0,
+        };
+        assert_eq!((&a.grpo, &b.grpo), (&Some(sample.clone()), &Some(sample)));
+        assert_eq!((a.accumulate, b.accumulate), (4, 4));
+        assert_eq!((a.steps, b.steps), (Some(50), Some(200)));
+        for m in [&grpo, &new] {
+            let inputs: Vec<&str> = m.graph.inputs.iter().map(|i| i.name.as_str()).collect();
+            assert_eq!(inputs, ["idx", "tgt", crate::ADV, crate::MASK]);
+        }
+    }
+
     #[test]
     fn qwen2_has_biases_and_untied_models_an_lm_head() {
         let qwen = edited(r#""architectures": ["Qwen2ForCausalLM"]"#)
