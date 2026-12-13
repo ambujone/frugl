@@ -996,12 +996,10 @@ Gemma 3's template has no system turn. It puts the system message at the
 start of the first user message, followed by a blank line. After the
 system message the roles must go user, assistant, user and so on: frugl
 refuses other orders, as the template does in transformers. A reply ends
-at `<end_of_turn>`. frugl runs Gemma 3 at a context of at most its sliding
-window, 512 tokens for the 270M and 1B models, so give `frugl chat` and
-`frugl serve` `--context 512` for them:
+at `<end_of_turn>`.
 
 ```
-frugl chat gemma-3-270m-it --context 512
+frugl chat gemma-3-270m-it
 ```
 
 Mistral 7B Instruct v0.3's template writes each user message between
@@ -1880,14 +1878,13 @@ each as transformers' `modeling_gemma3.py` does:
   over the heads. The attention scores are scaled by
   `query_pre_attn_scalar ** -0.5`.
 - Five of every six layers attend to a sliding window of 512 tokens and
-  turn RoPE with base 10000. The others attend to every earlier token and
-  turn RoPE with base 1000000. Each layer picks its RoPE angles with
-  `where`.
+  turn RoPE with base 10000: each query sees itself and the 511 tokens
+  before it, with `causal_mask(s, window = 512)`. The others attend to
+  every earlier token and turn RoPE with base 1000000. The forward
+  function runs each stretch of layers of one kind in its own loop.
 
-The program has no sliding window mask. A window at least as long as the
-context masks nothing, so `frugl new` refuses a context longer than
-`sliding_window`. It also refuses RoPE scaling, which Gemma 3's larger
-models use, logit soft-capping and bidirectional attention.
+`frugl new` refuses RoPE scaling, which Gemma 3's larger models use,
+logit soft-capping and bidirectional attention.
 
 To generate text, write a program with a batch of 1:
 
@@ -1935,6 +1932,14 @@ is", "Once upon a time, there was a little dragon who", "def
 fibonacci(n):" and "ROMEO:". frugl gave the same prompt tokens, picked the
 same 40 tokens from the logits of the whole program and wrote the same
 text when sampling with the KV cache.
+
+`long_context_matches_transformers` in the same file checks a context of
+1024 tokens, twice the sliding window, on gemma-3-270m-it. On the first
+1024 tokens of `docs/language.md`, the logits at 16 positions were within
+1.0e-4 of transformers' (the largest is 29.7). After a prompt of 954
+tokens, sampling with the KV cache wrote the same 40 tokens as
+`generate`. Write its reference with
+`python gemma3_reference.py --long MODEL docs/language.md DIR`.
 
 The tokenizer was checked on 1,752,725 strings, made as for
 [TinyLlama](#tinyllama-11b-from-hugging-face) with Gemma's special tokens

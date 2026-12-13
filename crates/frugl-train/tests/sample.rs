@@ -133,12 +133,12 @@ fn qwen2() -> Trainer {
 
 /// The program that `frugl new` writes for Gemma 3 at toy size: 3 layers
 /// of 16 channels, 4 query heads over 2 key/value heads of 6 channels, a
-/// sliding window in layers 0 and 2 and a context of 8.
+/// sliding window of 3 tokens in layers 0 and 2 and a context of 8.
 fn gemma3() -> Trainer {
     let config = r#"{"architectures": ["Gemma3ForCausalLM"], "vocab_size": 32,
         "hidden_size": 16, "intermediate_size": 24, "num_hidden_layers": 3,
         "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 6,
-        "sliding_window": 8,
+        "sliding_window": 3,
         "layer_types": ["sliding_attention", "full_attention", "sliding_attention"]}"#;
     let o = NewOptions {
         batch: 2,
