@@ -2052,15 +2052,19 @@ prompt had 47 tokens (short) or 588 (long):
 | q4 against Q4_0, tokens per second, short / long | 513 / 455 | 344 / 408 |
 | q8 against Q8_0, tokens per second, short / long | 243 / 358 | 187 / 305 |
 | bf16 against F16, tokens per second, short / long | 275 / 253 | 233 / 216 |
-| q4, first token, short / long | 0.064 s / 0.210 s | 0.039 s / 0.101 s |
+| q4, first token, short / long | 0.055 s / 0.186 s | 0.038 s / 0.099 s |
 | q4, peak memory | 378 MB | 337 MB |
 
 frugl generates faster in every format. Ollama gives the first token
-sooner and uses less memory. Both engines varied a lot in the q8 rows of
+sooner and uses less memory. The first token row is from a later run of
+the same setup. Both engines varied a lot in the q8 rows of
 the short prompt. With Qwen3-1.7B, frugl 0.5.4 generated 73.9 tokens per
 second with q4 weights after a prompt of 51 tokens, against 66.3 for
 Ollama's Q4_K_M and 73.3 for its Q4_0. It was behind with q8 weights,
-45.3 against 48.4, and its first token came 3.6 to 10 times later.
+45.3 against 48.4, and its first token came 3.6 to 10 times later. In a
+later run, frugl's first token came after 0.18 s for a prompt of 51
+tokens and 1.14 s for 595 with q4 weights, against 0.10 s and 0.63 s for
+Ollama's Q4_0.
 
 ## CUDA
 
