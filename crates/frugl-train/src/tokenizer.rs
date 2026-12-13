@@ -249,7 +249,9 @@ impl Tokenizer {
         if eot >= n {
             return Err(format!("end-of-text token {eot} is not below {n}"));
         }
-        let mut tokens = Vec::with_capacity(n);
+        // Each token takes at least two bytes, so a bad count asks for no
+        // more room than the file can fill.
+        let mut tokens = Vec::with_capacity(n.min(rest.len() / 2));
         for i in 0..n {
             let token = rest
                 .split_first()
@@ -1926,6 +1928,10 @@ mod tests {
                 "token 5 is empty or cut off",
             ),
             (file(&[20240328, 2, 2, 1], &[b"a", b""]), "token 1 is empty"),
+            (
+                file(&[20240328, 2, u32::MAX, 4], &TOKENS),
+                "token 5 is empty or cut off",
+            ),
             (file(&[20240328, 2, 4, 3], &TOKENS), "15 bytes follow"),
         ];
         for (bytes, want) in cases {
