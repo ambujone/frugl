@@ -345,7 +345,12 @@ options for fit:
 options for export:
   --load FILE                  the params to write (required), read as
                                by sample
-  -o FILE                      the safetensors file to write (required)
+  -o FILE                      the safetensors file to write (required).
+                               When it holds only the model's tensors
+                               under the names of `model ... from FILE`,
+                               the config and tokenizer files next to
+                               that FILE are copied next to it, so its
+                               directory loads in Ollama and frugl chat
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
@@ -2495,6 +2500,7 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
+    std::fs::create_dir_all(dir_of(out)).map_err(|e| file_error(dir_of(out), &e))?;
     if merge {
         for line in t.write_merged(&params, out)? {
             println!("merged {line}");
@@ -2503,7 +2509,69 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         t.write_safetensors(&params, out, hf)?;
     }
     println!("wrote {}", out.display());
+    // A file under Hugging Face's names, with only the model's tensors,
+    // gets the files of the model it started from, so that the directory
+    // loads as that model in transformers, Ollama and `frugl chat`.
+    let Some(train) = &m.train else { return Ok(()) };
+    let named = |p: &frugl_ir::ParamInfo| train.tensors.iter().any(|t| t.0 == p.name);
+    if let Some(from) = &train.checkpoint
+        && !hf
+        && !train.tensors.is_empty()
+        && (merge || m.graph.params.iter().all(named))
+    {
+        let from = program_dir(path).join(from);
+        let copied = copy_model_files(dir_of(&from), dir_of(out))?;
+        if !copied.is_empty() {
+            println!("copied {} from {}", list(&copied), dir_of(&from).display());
+        }
+    }
     Ok(())
+}
+
+/// The files of a Hugging Face model's directory besides its weights,
+/// which transformers, Ollama and `frugl chat` read with them.
+const MODEL_META: [&str; 6] = [
+    "config.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "chat_template.jinja",
+];
+
+/// Copies those of [`MODEL_META`] that `src` has to `dst`, unless the two
+/// are the same directory, and returns their names.
+fn copy_model_files(src: &Path, dst: &Path) -> Result<Vec<&'static str>, String> {
+    let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
+    if same(src, dst) {
+        return Ok(Vec::new());
+    }
+    let mut copied = Vec::new();
+    for f in MODEL_META {
+        let from = src.join(f);
+        if from.is_file() {
+            std::fs::copy(&from, dst.join(f)).map_err(|e| file_error(&dst.join(f), &e))?;
+            copied.push(f);
+        }
+    }
+    Ok(copied)
+}
+
+/// The directory of file `path`, `.` for a bare file name.
+fn dir_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    }
+}
+
+/// `items` as "a", "a and b" or "a, b and c".
+fn list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [a] => a.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 fn encode(path: &str, args: &[String]) -> Result<(), String> {
