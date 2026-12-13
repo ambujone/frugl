@@ -1179,6 +1179,17 @@ impl<'a> Common<'a> {
         t.build_native(&opts, self.device(), || self.compiling(&opts))
     }
 
+    /// As [`Common::build`], with models that sample `rows` rows at once
+    /// in the step's arena.
+    fn build_rows(
+        &self,
+        t: &frugl_train::Trainer,
+        rows: usize,
+    ) -> Result<frugl_train::Compiled, String> {
+        let opts = self.c_options();
+        t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts))
+    }
+
     /// As [`Common::build`], but only the models that sample, on their
     /// own.
     fn build_sampler(
@@ -1368,12 +1379,6 @@ fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
 }
 
 fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
-    if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
-        return Err(format!(
-            "{path}: frugl cannot train with `reward` and `sample` yet, as GRPO training is \
-             not built"
-        ));
-    }
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
@@ -1511,6 +1516,9 @@ fn train_with(
         (frugl_train::Source::Tokens(k), None) => {
             format!("token files, {} training tokens", k.len())
         }
+        (frugl_train::Source::Prompts(p), _) => {
+            format!("{} prompts, {b} replies to each", p.prompts.len())
+        }
     };
     println!("{elems} params, {data}, batch {b}x{bt}{batches}");
     for (_, s) in &t.sources {
@@ -1549,7 +1557,12 @@ fn train_with(
     let compiled = match engine {
         Engine::Native(o) => {
             let start = Instant::now();
-            let c = o.build(t)?;
+            // GRPO draws the replies to every prompt of a step at once, in
+            // the step's arena.
+            let c = match t.grpo {
+                Some(_) => o.build_rows(t, t.accumulate * b)?,
+                None => o.build(t)?,
+            };
             let how = if c.cached { "loaded" } else { "compiled" };
             // A GPU step's GEMMs run on the GPU. On Metal, `--gemm` or
             // `--portable-gemm` picks the kernel.
@@ -1589,18 +1602,29 @@ fn train_with(
         }
         _ => None,
     };
-    println!("step  loss");
+    println!(
+        "step  loss{}",
+        if t.grpo.is_some() { "     reward" } else { "" }
+    );
     let (steps, last) = (o.steps, done + o.steps);
     let every = steps.div_ceil(20);
     let wall = Instant::now();
     let log = |l: &frugl_train::Log| {
         let k = l.step - done;
+        let val = match &t.grpo {
+            Some(_) => l.val.map(|v| format!("  val reward {v:.4}")),
+            None => l.val.map(|v| format!("  val {v:.4}")),
+        };
+        let val = val.unwrap_or_default();
         if l.step == 0 {
-            println!("{:4}          val {:.4}", 0, l.val.unwrap());
+            println!("{:4}        {val}", 0);
         } else if k == 1 || k.is_multiple_of(every) || l.step == last || l.val.is_some() {
-            match l.val {
-                Some(v) => println!("{:4}  {:.4}  val {v:.4}", l.step, l.loss),
-                None => println!("{:4}  {:.4}", l.step, l.loss),
+            match &l.grpo {
+                Some(g) => println!(
+                    "{:4}  {:.4}  {:.4}  {} of {} groups tied, {:.1} tokens a reply{val}",
+                    l.step, l.loss, g.reward, g.skipped, t.accumulate, g.length
+                ),
+                None => println!("{:4}  {:.4}{val}", l.step, l.loss),
             }
         }
         if let Some(text) = &l.sample {

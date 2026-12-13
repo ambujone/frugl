@@ -1,0 +1,315 @@
+//! GRPO: for each prompt, draw a group of replies with the weights being
+//! trained, score them with the reward command, and train on each reply
+//! weighted by how much better it did than its group.
+//!
+//! Each reply is used for one update, from the weights that drew it, so the
+//! probability ratio of PPO is 1 and cross entropy times the advantage gives
+//! GRPO's gradient. The loss reads the advantage of each target as
+//! `batch.adv`.
+
+use crate::data::Prompts;
+use crate::reward::Reward;
+use crate::{Batch, Engine, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer};
+use frugl_front::Grpo;
+use std::time::{Duration, Instant};
+
+/// How long the reward command may take to score one group.
+const REWARD_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What one GRPO step did, for its log.
+#[derive(Clone, PartialEq, Debug)]
+pub struct GrpoLog {
+    /// The mean reward of the step's replies.
+    pub reward: f64,
+    /// The groups whose replies all got the same reward, which teach
+    /// nothing.
+    pub skipped: usize,
+    /// The mean number of tokens of a reply, with its stop token.
+    pub length: f64,
+}
+
+impl Trainer {
+    /// Trains with GRPO as `g` sets it: each optimizer step draws a group
+    /// of replies to each of `accumulate` prompts of the first data
+    /// source and runs the step on each group.
+    pub(crate) fn train_grpo(
+        &self,
+        engine: &mut impl Engine,
+        o: &RunOptions,
+        done: u64,
+        g: &Grpo,
+        log: &mut impl FnMut(&Log),
+    ) -> Result<(Vec<f64>, Vec<Duration>), String> {
+        let prompts = self.prompts(&self.sources[0].1)?;
+        let b = self.shape[0];
+        if g.group as usize != b {
+            return Err(format!(
+                "`sample group {}` needs batches of {} rows, but B is {b}",
+                g.group, g.group
+            ));
+        }
+        let mut reward = Reward::start(&g.reward, REWARD_TIMEOUT)?;
+        let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
+        for _ in 0..done * self.accumulate as u64 {
+            rng.next_u64();
+        }
+        let (mut losses, mut times) = (Vec::new(), Vec::new());
+        if o.eval_first && done == 0 {
+            self.log_eval(engine, &mut reward, g, 0, f64::NAN, None, log)?;
+        }
+        for k in done + 1..=done + o.steps {
+            let picks: Vec<usize> = (0..self.accumulate)
+                .map(|_| rng.below(prompts.prompts.len()))
+                .collect();
+            let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
+                .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(o.seed, k, i * b + r))))
+                .collect();
+            let replies = self.draw(engine, prompts, g, &draws)?;
+            let (mut sum, mut skipped, mut length) = (0.0, 0, 0);
+            let mut time = Duration::ZERO;
+            let loss = self.step_on(|j| {
+                let q = picks[j - 1];
+                let group = &replies[(j - 1) * b..j * b];
+                let rewards = self.score(&mut reward, prompts, q, group)?;
+                sum += rewards.iter().sum::<f64>();
+                length += group.iter().map(reply_len).sum::<usize>();
+                let adv = advantages(&rewards);
+                skipped += usize::from(adv.is_none());
+                let batch = group_batch(self.shape[1], &prompts.tokens[q], group, adv.as_deref());
+                let start = Instant::now();
+                let loss = engine.step(k, j, &batch);
+                time += start.elapsed();
+                loss
+            })?;
+            times.push(time);
+            losses.push(loss);
+            let n = replies.len() as f64;
+            let grpo = GrpoLog {
+                reward: sum / n,
+                skipped,
+                length: length as f64 / n,
+            };
+            match &self.eval {
+                Some(e) if k.is_multiple_of(e.every) => {
+                    self.log_eval(engine, &mut reward, g, k, loss, Some(grpo), log)?
+                }
+                _ => log(&Log {
+                    step: k,
+                    loss,
+                    val: None,
+                    sample: None,
+                    grpo: Some(grpo),
+                }),
+            }
+        }
+        Ok((losses, times))
+    }
+
+    /// The prompts of `s`, made into tokens.
+    fn prompts<'a>(&self, s: &'a Source) -> Result<&'a Prompts, String> {
+        match s {
+            Source::Prompts(p) if p.prompts.is_empty() => Err(format!("{} has no prompts", p.file)),
+            Source::Prompts(p) => Ok(p),
+            _ => Err("a `reward` clause reads prompts from .jsonl files".into()),
+        }
+    }
+
+    /// Draws a reply to prompt `q` with seed `seed` for each of `draws`,
+    /// as many at once as the engine samples. A reply is cut where its row
+    /// runs out of targets, so the loss trains on all of what was scored.
+    fn draw(
+        &self,
+        engine: &mut impl Engine,
+        prompts: &Prompts,
+        g: &Grpo,
+        draws: &[(usize, u64)],
+    ) -> Result<Vec<Sampled>, String> {
+        let s: Vec<TokenSampling> = (draws.iter())
+            .map(|&(q, seed)| TokenSampling {
+                prompt: prompts.tokens[q].clone(),
+                tokens: reply_budget(g.tokens, prompts.tokens[q].len(), self.shape[1]),
+                temperature: g.temperature,
+                seed,
+                stops: self.stops.clone(),
+            })
+            .collect();
+        let mut out = Vec::with_capacity(s.len());
+        engine.sample_rows(&s, &mut |group| {
+            out.extend(group);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// The rewards of the replies `group` to prompt `q`.
+    fn score(
+        &self,
+        reward: &mut Reward,
+        prompts: &Prompts,
+        q: usize,
+        group: &[Sampled],
+    ) -> Result<Vec<f64>, String> {
+        let tk = (self.tokenizer.as_ref()).ok_or("GRPO needs a tokenizer to read the replies")?;
+        let prompt = &prompts.tokens[q];
+        let texts: Vec<String> = (group.iter())
+            .map(|s| tk.decode_after(prompt, &s.tokens))
+            .collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let p = &prompts.prompts[q];
+        let scores = reward
+            .score(&p.task, &texts)
+            .map_err(|e| format!("{}:{}: {e}", prompts.file, p.line))?;
+        Ok(scores.rewards)
+    }
+
+    /// Evaluates after step `k` if the run has an `eval` clause, and logs
+    /// the step with its `loss` and `grpo` log. The evaluation is the mean
+    /// reward of a group of replies to each of `batches` prompts spread
+    /// evenly over its source, drawn with the same seeds each time.
+    #[allow(clippy::too_many_arguments)]
+    fn log_eval(
+        &self,
+        engine: &mut impl Engine,
+        reward: &mut Reward,
+        g: &Grpo,
+        k: u64,
+        loss: f64,
+        grpo: Option<GrpoLog>,
+        log: &mut impl FnMut(&Log),
+    ) -> Result<(), String> {
+        let Some(e) = &self.eval else {
+            return Ok(());
+        };
+        let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
+        let prompts = self.prompts(source)?;
+        let b = self.shape[0];
+        let n = (e.batches as usize).min(prompts.prompts.len());
+        let picks: Vec<usize> = (0..n).map(|i| i * prompts.prompts.len() / n).collect();
+        let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
+            .flat_map(|(i, &q)| (0..b).map(move |r| (q, draw_seed(0, 0, i * b + r))))
+            .collect();
+        let replies = self.draw(engine, prompts, g, &draws)?;
+        let mut sum = 0.0;
+        for (&q, group) in picks.iter().zip(replies.chunks(b)) {
+            sum += self.score(reward, prompts, q, group)?.iter().sum::<f64>();
+        }
+        log(&Log {
+            step: k,
+            loss,
+            val: Some(sum / replies.len() as f64),
+            sample: None,
+            grpo,
+        });
+        Ok(())
+    }
+}
+
+/// The seed of draw `i` of step `k` of a run with `seed`.
+fn draw_seed(seed: u64, k: u64, i: usize) -> u64 {
+    let mixed = seed ^ k.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64).wrapping_mul(0xC2B2_AE3D);
+    Rng(mixed).next_u64()
+}
+
+/// The most tokens to draw for a reply to a prompt of `prompt` tokens, so
+/// that the reply and its stop token, which counts toward the limit, are
+/// all targets of a row of `t`: the last prompt token predicts the first.
+fn reply_budget(tokens: u64, prompt: usize, t: usize) -> usize {
+    (tokens as usize).min(t + 1 - prompt)
+}
+
+/// The batch of `group`, the replies to `prompt`: each row holds the
+/// prompt, the reply and its stop token, padded to `t`. A target
+/// in the reply counts in `batch.mask` and is weighted by the reply's
+/// advantage in `batch.adv`. Without advantages every weight is 0, so
+/// the group adds nothing to the gradients.
+fn group_batch(t: usize, prompt: &[u32], group: &[Sampled], adv: Option<&[f64]>) -> Batch {
+    let n = group.len() * t;
+    let (mut idx, mut tgt) = (vec![0.0; n], vec![0.0; n]);
+    let (mut mask, mut weights) = (vec![0.0; n], vec![0.0; n]);
+    for (r, s) in group.iter().enumerate() {
+        let stop = match s.stop {
+            Stop::Token(id) => Some(id),
+            Stop::Length => None,
+        };
+        let row: Vec<u32> = (prompt.iter().chain(&s.tokens).chain(&stop))
+            .copied()
+            .collect();
+        let a = adv.map_or(0.0, |a| a[r]);
+        for i in 0..row.len().saturating_sub(1).min(t) {
+            let at = r * t + i;
+            idx[at] = row[i] as f64;
+            tgt[at] = row[i + 1] as f64;
+            if i + 1 >= prompt.len() {
+                mask[at] = 1.0;
+                weights[at] = a;
+            }
+        }
+    }
+    Batch {
+        idx,
+        tgt,
+        mask: Some(mask),
+        adv: Some(weights),
+    }
+}
+
+/// The tokens of a reply, with its stop token.
+fn reply_len(s: &Sampled) -> usize {
+    s.tokens.len() + usize::from(matches!(s.stop, Stop::Token(_)))
+}
+
+/// The advantage of each reward over its group: how far above the mean it
+/// is, in standard deviations. `None` if every reward is the same.
+fn advantages(rewards: &[f64]) -> Option<Vec<f64>> {
+    let n = rewards.len() as f64;
+    let mean = rewards.iter().sum::<f64>() / n;
+    let var = rewards.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / n;
+    if var == 0.0 {
+        return None;
+    }
+    let std = var.sqrt();
+    Some(rewards.iter().map(|r| (r - mean) / (std + 1e-4)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{advantages, group_batch, reply_budget};
+    use crate::{Sampled, Stop};
+
+    #[test]
+    fn advantages_are_standard_scores_and_ties_teach_nothing() {
+        assert_eq!(advantages(&[1.0, 1.0, 1.0]), None);
+        let a = advantages(&[1.0, 0.0, 0.0, 1.0]).unwrap();
+        let x = 0.5 / (0.5 + 1e-4);
+        assert_eq!(a, [x, -x, -x, x]);
+    }
+
+    #[test]
+    fn a_reply_longer_than_its_row_is_cut_to_what_the_loss_trains_on() {
+        let (t, prompt) = (8, [1, 2, 3]);
+        let budget = reply_budget(100, prompt.len(), t);
+        assert_eq!(budget, 6);
+        let long = |stop| Sampled {
+            tokens: (10..10 + budget as u32 - u32::from(stop != Stop::Length)).collect(),
+            stop,
+        };
+        for reply in [long(Stop::Length), long(Stop::Token(0))] {
+            let b = group_batch(t, &prompt, std::slice::from_ref(&reply), Some(&[2.0]));
+            let ends = match reply.stop {
+                Stop::Token(id) => Some(id),
+                Stop::Length => None,
+            };
+            let scored: Vec<f64> = (reply.tokens.iter().chain(&ends))
+                .map(|&id| id as f64)
+                .collect();
+            let mask = b.mask.unwrap();
+            let trained: Vec<f64> = (0..t)
+                .filter(|&i| mask[i] == 1.0)
+                .map(|i| b.tgt[i])
+                .collect();
+            assert_eq!(trained, scored);
+            let adv = b.adv.unwrap();
+            assert!((0..t).all(|i| adv[i] == 2.0 * mask[i]));
+        }
+    }
+}

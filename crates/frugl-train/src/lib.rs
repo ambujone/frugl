@@ -21,6 +21,7 @@ mod chat;
 mod checkpoint;
 mod data;
 mod generate;
+mod grpo;
 mod hf;
 pub mod json;
 mod kv;
@@ -39,10 +40,13 @@ pub use chat::{
 };
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData};
-pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens};
+pub use data::{
+    Batch, Data, Ids, Prompts, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens,
+};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use generate::{Context, Draw, Read};
+pub use grpo::GrpoLog;
 pub use hf::{Lora, NewOptions, hf_longest, hf_program};
 pub use kv::{Kv, prefill_chunk};
 pub use native::{
@@ -50,6 +54,7 @@ pub use native::{
     cuda_memory, default_cache, metal_max_buffer,
 };
 pub use reward::{Reward, Scores};
+use sample::Each;
 pub use sample::{
     Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop, TokenSampling,
     Weights, plan_sampling, plan_sampling_by, sampling_models,
@@ -109,6 +114,11 @@ pub struct Trainer {
     stored: Vec<frugl_plan::Int8State>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
+    /// How GRPO trains, if the train block has a `reward` clause.
+    pub grpo: Option<frugl_front::Grpo>,
+    /// The tokens that end a reply, which [`Trainer::set_template`] sets
+    /// for GRPO.
+    stops: Vec<u32>,
 }
 
 /// The `idx` and `pos` of each call of the prefill graph of `kv`, a
@@ -378,8 +388,12 @@ fn store_frozen(g: Graph, dtypes: &HashMap<String, DType>) -> Graph {
 pub struct Log {
     pub step: u64,
     pub loss: f64,
+    /// The evaluation loss, or for GRPO the mean reward on the evaluation
+    /// prompts.
     pub val: Option<f64>,
     pub sample: Option<String>,
+    /// The rewards of a GRPO step.
+    pub grpo: Option<GrpoLog>,
 }
 
 /// How to train.
@@ -455,9 +469,10 @@ impl Trainer {
         data: Option<&Path>,
         weights: Weights,
     ) -> Result<Trainer, String> {
+        let prompts = module.train.as_ref().is_some_and(|t| t.grpo.is_some());
         Trainer::build(module, weights, |k, file| {
             let path = data_path(dir, data, k, file);
-            Ok((path.display().to_string(), Some(read_data(&path)?)))
+            Ok((path.display().to_string(), Some(read_data(&path, prompts)?)))
         })
     }
 
@@ -479,7 +494,11 @@ impl Trainer {
             // Sampling needs no conversations either.
             let ext = path.extension().and_then(|e| e.to_str());
             let skip = ext == Some("jsonl") || !path.exists() && ext == Some("bin");
-            let d = if skip { None } else { Some(read_data(&path)?) };
+            let d = if skip {
+                None
+            } else {
+                Some(read_data(&path, false)?)
+            };
             Ok((path.display().to_string(), d))
         })
     }
@@ -587,8 +606,16 @@ impl Trainer {
             .collect();
         let chats = data
             .iter()
-            .filter(|x| matches!(x.2, Some(Data::Chats(_))))
+            .filter(|x| matches!(x.2, Some(Data::Chats(_) | Data::Prompts(_))))
             .count();
+        if let Some((_, label, _)) = (train.grpo.as_ref()).and_then(|_| {
+            data.iter()
+                .find(|x| matches!(x.2, Some(Data::Text(_) | Data::Tokens(_))))
+        }) {
+            return Err(format!(
+                "{label}: a `reward` clause reads prompts from .jsonl files"
+            ));
+        }
         if chats > 0 && chats != data.iter().filter(|x| x.2.is_some()).count() {
             return Err("the data sources mix .jsonl conversations and other files".into());
         }
@@ -625,6 +652,10 @@ impl Trainer {
                 // Their tokens come with the tokenizer.
                 Some(Data::Chats(c)) => {
                     sources.push((name, Source::Chats(Chats::new(label, c))));
+                    continue;
+                }
+                Some(Data::Prompts(p)) => {
+                    sources.push((name, Source::Prompts(Prompts::new(label, p))));
                     continue;
                 }
                 None => {
@@ -667,6 +698,8 @@ impl Trainer {
             allow: frugl_plan::Allow::of(&train.allow).0,
             stored: Vec::new(),
             fitted: None,
+            grpo: train.grpo.clone(),
+            stops: Vec::new(),
         })
     }
 
@@ -765,6 +798,9 @@ impl Trainer {
         mut log: impl FnMut(&Log),
     ) -> Result<(Vec<f64>, Vec<Duration>), String> {
         self.need_data()?;
+        if let Some(g) = &self.grpo {
+            return self.train_grpo(engine, o, done, g, &mut log);
+        }
         let mut rng = self.windows(o.seed, done);
         let mut losses = Vec::new();
         let mut times = Vec::new();
@@ -782,6 +818,7 @@ impl Trainer {
                 loss: f64::NAN,
                 val: Some(val),
                 sample: None,
+                grpo: None,
             });
         }
         for k in done + 1..=done + o.steps {
@@ -810,6 +847,7 @@ impl Trainer {
                 loss,
                 val,
                 sample,
+                grpo: None,
             });
         }
         Ok((losses, times))
@@ -872,22 +910,23 @@ impl Trainer {
             return Err("training needs the data files, which were not read".into());
         }
         for (_, s) in &self.sources {
-            if let Source::Chats(c) = s
-                && !c.ready()
-            {
-                return Err(format!(
-                    "{} holds conversations, which need the tokenizer.json of an \
-                     instruct model and its chat template to become tokens",
-                    c.file
-                ));
-            }
+            let (file, what) = match s {
+                Source::Chats(c) if !c.ready() => (&c.file, "conversations"),
+                Source::Prompts(p) if !p.ready() => (&p.file, "prompts"),
+                _ => continue,
+            };
+            return Err(format!(
+                "{file} holds {what}, which need the tokenizer.json of an instruct model \
+                 and its chat template to become tokens"
+            ));
         }
         Ok(())
     }
 
-    /// Whether the data sources hold conversations.
+    /// Whether the data sources hold conversations or prompts, which a
+    /// chat template makes into tokens.
     pub fn has_chats(&self) -> bool {
-        (self.sources.iter()).any(|s| matches!(s.1, Source::Chats(_)))
+        (self.sources.iter()).any(|s| matches!(s.1, Source::Chats(_) | Source::Prompts(_)))
     }
 
     /// Makes the conversations of the data sources into tokens with the
@@ -898,9 +937,14 @@ impl Trainer {
             (self.tokenizer.as_ref()).ok_or("conversations need a tokenizer to become tokens")?;
         let t = self.shape[1];
         for (_, s) in &mut self.sources {
-            if let Source::Chats(c) = s {
-                c.tokenize(tk, template, t, self.classes)?;
+            match s {
+                Source::Chats(c) => c.tokenize(tk, template, t, self.classes)?,
+                Source::Prompts(p) => p.tokenize(tk, template, t)?,
+                Source::Tokens(_) => {}
             }
+        }
+        if self.grpo.is_some() {
+            self.stops = template.stops(tk)?;
         }
         Ok(())
     }
@@ -918,6 +962,7 @@ impl Trainer {
                 let rows: Vec<usize> = (0..b).map(|_| rng.below(c.len())).collect();
                 c.batch(&rows, t)
             }
+            Source::Prompts(_) => unreachable!("GRPO makes its own batches"),
         }
     }
 
@@ -954,6 +999,7 @@ impl Trainer {
                         batch(tokens, t, &starts)
                     }
                     Source::Chats(c) => c.batch(&spread(c.len()).collect::<Vec<_>>(), t),
+                    Source::Prompts(_) => unreachable!("GRPO evaluates with its reward"),
                 }
             })
             .collect()
@@ -1223,6 +1269,10 @@ trait Engine {
     fn eval(&mut self, batches: &[Batch]) -> Result<f64, String>;
     /// Text generated with the current params.
     fn sample(&mut self, s: &Sampling) -> Result<String, String>;
+    /// Tokens generated with the current params for each of `s`, given to
+    /// `each` a group of rows at a time, as [`Trainer::sample_tokens`]
+    /// gives them.
+    fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String>;
 }
 
 /// A training run in the interpreter that advances one step at a time.
@@ -1243,6 +1293,9 @@ impl<F: Float> Session<F> {
     /// the batches.
     pub fn new(trainer: Trainer, seed: u64) -> Result<Session<F>, String> {
         trainer.need_data()?;
+        if trainer.grpo.is_some() {
+            return Err("a session trains on batches of data, not with a `reward` clause".into());
+        }
         let mut env = Env::<F>::new(&trainer.step, seed);
         trainer.set_values(&mut env, seed)?;
         let rng = trainer.windows(seed, 0);
@@ -1278,6 +1331,7 @@ impl<F: Float> Session<F> {
             loss,
             val,
             sample: None,
+            grpo: None,
         })
     }
 
@@ -1324,6 +1378,10 @@ impl<F: Float> Engine for Interp<'_, F> {
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
         self.t.sample(self.env, s)
+    }
+
+    fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String> {
+        self.t.sample_tokens(self.env, s, s.len().max(1), each)
     }
 }
 

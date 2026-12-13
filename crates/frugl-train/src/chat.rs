@@ -863,6 +863,8 @@ pub struct Prompt {
     pub messages: Vec<Message>,
     /// The line's `id`, a string or a number, if it has one.
     pub id: Option<Json>,
+    /// The line as it is, the task that a reward command reads.
+    pub task: String,
 }
 
 /// Reads prompts from a JSONL file: one JSON object a line, with either
@@ -918,6 +920,7 @@ pub fn parse_prompts(bytes: &[u8]) -> Result<Vec<Prompt>, String> {
             line: line_no,
             messages,
             id,
+            task: String::from_utf8_lossy(line).trim().to_string(),
         });
     }
     if out.is_empty() {
@@ -1834,6 +1837,9 @@ mod tests {
         assert_eq!(prompts[0].id, Some(Json::Str("CWE121_01".into())));
         assert_eq!(prompts[1].messages[1], Message::new(Role::User, "q"));
         assert_eq!(prompts[1].id, Some(Json::Num("7".into())));
+        let first = r#"{"prompt": "fix it", "id": "CWE121_01", "cwe": 121}"#;
+        assert_eq!(prompts[0].task, first);
+        assert!(prompts[1].task.ends_with(r#""id": 7}"#));
         let bad = |line: &str| parse_prompts(format!("\n{line}\n").as_bytes()).unwrap_err();
         let user = r#"{"role": "user", "content": "q"}"#;
         assert_eq!(

@@ -25,7 +25,7 @@
 use crate::checkpoint::{Params, Piece, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
-use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models, plan_short};
+use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
     Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampled, Sampling,
     TokenSampling, Trainer, row_chunks,
@@ -716,14 +716,10 @@ impl Trainer {
         s: &[TokenSampling],
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Some((kv, [pre, next])) = &c.rows else {
-            return Err("internal error: the step was built without models on rows".into());
-        };
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
         Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?
             .write_params(&c.fwd, env)?;
-        let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
-        decode_on_rows(&c.lib, c.device, kv, models, self, &arena, s, &mut each)
+        c.sample_rows(self, s, &arena, &mut each)
     }
 
     /// A new arena for the models of `sampler` that holds `params`, and
@@ -877,6 +873,23 @@ impl Trainer {
 }
 
 impl Compiled {
+    /// Generates tokens for every `TokenSampling` of `s` with the models on
+    /// rows in `arena`, which holds the params, as
+    /// [`Trainer::sample_tokens_c`] does.
+    fn sample_rows(
+        &self,
+        t: &Trainer,
+        s: &[TokenSampling],
+        arena: &Rc<Arena>,
+        each: &mut Each,
+    ) -> Result<(), String> {
+        let Some((kv, [pre, next])) = &self.rows else {
+            return Err("internal error: the step was built without models on rows".into());
+        };
+        let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
+        decode_on_rows(&self.lib, self.device, kv, models, t, arena, s, each)
+    }
+
     /// Generates text with the models of [`Kv`], or with the forward model
     /// if there are none, in `arena`, which holds the params.
     fn sample(&self, t: &Trainer, s: &Sampling, arena: &Rc<Arena>) -> Result<String, String> {
@@ -924,7 +937,7 @@ fn decode_on_rows(
     t: &Trainer,
     arena: &Rc<Arena>,
     s: &[TokenSampling],
-    each: &mut crate::sample::Each,
+    each: &mut Each,
 ) -> Result<(), String> {
     let rows = kv.step.inputs[0].ty.shape[0];
     let [(pre_name, pre_p), (next_name, next_p)] = models;
@@ -1641,6 +1654,10 @@ impl Engine for Native<'_> {
 
     fn sample(&mut self, s: &Sampling) -> Result<String, String> {
         self.c.sample(self.t, s, &self.arena)
+    }
+
+    fn sample_rows(&mut self, s: &[TokenSampling], each: &mut Each) -> Result<(), String> {
+        self.c.sample_rows(self.t, s, &self.arena, each)
     }
 }
 
