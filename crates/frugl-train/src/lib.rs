@@ -1047,17 +1047,20 @@ impl Trainer {
         s: &[Sampling],
         rows: usize,
     ) -> Result<Vec<String>, String> {
-        self.texts(s, |s| self.sample_tokens(env, s, rows))
+        self.texts(s, |s, each| self.sample_tokens(env, s, rows, each))
     }
 
-    /// As [`Trainer::sample_rows`], with prompts of tokens: gives the
-    /// tokens that each row generated and why it ended.
+    /// As [`Trainer::sample_rows`], with prompts of tokens: gives `each`
+    /// the tokens that each row generated and why it ended, a group of
+    /// `rows` rows at a time as soon as the group is done, in the order of
+    /// `s`. An error from `each` stops sampling.
     pub fn sample_tokens<F: Float>(
         &self,
         env: &Env<F>,
         s: &[TokenSampling],
         rows: usize,
-    ) -> Result<Vec<Sampled>, String> {
+        mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let kv = self.row_graphs(rows)?;
         let mut kenv = self.forward_env(env);
         kenv.inputs = vec![None; kv.step.inputs.len()];
@@ -1087,7 +1090,7 @@ impl Trainer {
                 run(&kv.step, &idx, &pos)
             }
         };
-        self.decode_rows(s, rows, &mut logits)
+        self.decode_rows(s, rows, &mut logits, &mut each)
     }
 
     /// The graphs of [`Kv`] on `rows` rows at once.
