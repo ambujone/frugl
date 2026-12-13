@@ -95,9 +95,9 @@ jobs:
               smollm2/smollm2 qwen2.5/qwen2.5 chat/chat; do
             ./frugl check "examples/$f.frugl"
           done
-          # The from-scratch training of "Try it in 5 minutes", as the README
-          # gives it. Its other steps download models, so they do not run
-          # here. Then a budget that fits the tiny step and one that does not.
+          # The from-scratch training of the tiny GPT, as the README gives it
+          # under "The language". Then a budget that fits the tiny step and
+          # one that does not.
           export PATH="$PWD:$PATH"
           frugl train examples/tiny/tiny.frugl --save tiny.bin
           frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
