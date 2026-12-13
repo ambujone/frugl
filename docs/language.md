@@ -712,8 +712,8 @@ note. [Memory planning](memory-planning.md) explains both formats.
 **`reward "COMMAND";`** and **`sample group G, tokens N, temperature X;`**
 set up GRPO training. For each prompt, it draws `G` replies of at most `N`
 tokens at temperature `X`, and `COMMAND` scores them. The command starts
-once and reads one JSON line for each group of replies,
-`{"task": ..., "replies": [...]}`, and answers with one line,
+once, in the program's directory, and reads one JSON line for each group
+of replies, `{"task": ..., "replies": [...]}`, and answers with one line,
 `{"rewards": [...]}`, one finite number for each reply. Each clause needs
 the other. The task is the prompt's JSON line as it is in the file, so the
 line can carry what the command needs to score a reply, such as tests.

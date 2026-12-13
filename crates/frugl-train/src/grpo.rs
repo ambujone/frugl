@@ -48,7 +48,7 @@ impl Trainer {
                 g.group, g.group
             ));
         }
-        let mut reward = Reward::start(&g.reward, REWARD_TIMEOUT)?;
+        let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
         let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
         for _ in 0..done * self.accumulate as u64 {
             rng.next_u64();

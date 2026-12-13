@@ -13,6 +13,7 @@
 use crate::io_message;
 use crate::json::{Json, quote};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -52,10 +53,15 @@ pub struct Scores {
 }
 
 impl Reward {
-    /// Starts `command` with the shell. Each call to [`Reward::score`] waits
-    /// at most `timeout` for its answer.
-    pub fn start(command: &str, timeout: Duration) -> Result<Reward, String> {
-        let mut child = os::shell(command)
+    /// Starts `command` with the shell in `dir`, or in the current
+    /// directory if `dir` is empty. Each call to [`Reward::score`] waits at
+    /// most `timeout` for its answer.
+    pub fn start(command: &str, dir: &Path, timeout: Duration) -> Result<Reward, String> {
+        let mut shell = os::shell(command);
+        if !dir.as_os_str().is_empty() {
+            shell.current_dir(dir);
+        }
+        let mut child = shell
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -119,6 +119,9 @@ pub struct Trainer {
     /// The tokens that end a reply, which [`Trainer::set_template`] sets
     /// for GRPO.
     stops: Vec<u32>,
+    /// The directory that the program's files are relative to, where the
+    /// reward command runs.
+    dir: PathBuf,
 }
 
 /// The `idx` and `pos` of each call of the prefill graph of `kv`, a
@@ -470,10 +473,12 @@ impl Trainer {
         weights: Weights,
     ) -> Result<Trainer, String> {
         let prompts = module.train.as_ref().is_some_and(|t| t.grpo.is_some());
-        Trainer::build(module, weights, |k, file| {
+        let mut t = Trainer::build(module, weights, |k, file| {
             let path = data_path(dir, data, k, file);
             Ok((path.display().to_string(), Some(read_data(&path, prompts)?)))
-        })
+        })?;
+        t.dir = dir.to_path_buf();
+        Ok(t)
     }
 
     /// Prepares `module` for planning, such as with [`Trainer::plan_rows`],
@@ -700,6 +705,7 @@ impl Trainer {
             fitted: None,
             grpo: train.grpo.clone(),
             stops: Vec::new(),
+            dir: PathBuf::new(),
         })
     }
 

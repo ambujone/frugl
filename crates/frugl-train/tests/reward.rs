@@ -4,7 +4,7 @@
 
 use frugl_train::json::Json;
 use frugl_train::{Reward, Scores};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -22,7 +22,7 @@ fn scores_each_group_in_turn() {
         r#"n=0; while read -r line; do printf '%s\n' "$line" >> '{}'; n=$((n+1)); if [ $n = 1 ]; then echo '{{"rewards":[1,0.5],"info":["a",{{"n":1}}]}}'; else echo '{{"rewards":[-2,0]}}'; fi; done"#,
         log.display()
     );
-    let mut reward = Reward::start(&command, Duration::from_secs(60)).unwrap();
+    let mut reward = Reward::start(&command, Path::new(""), Duration::from_secs(60)).unwrap();
     let task = r#"{"prompt":"hi","id":7}"#;
     let first = reward.score(task, &["say \"x\"\nok", "é"]).unwrap();
     let n = Json::Obj(vec![("n".into(), Json::Num("1".into()))]);
@@ -97,7 +97,7 @@ fn fails_closed_with_the_commands_stderr() {
     ];
     for (command, want) in cases {
         let start = Instant::now();
-        let mut reward = Reward::start(command, Duration::from_millis(300)).unwrap();
+        let mut reward = Reward::start(command, Path::new(""), Duration::from_millis(300)).unwrap();
         let e = reward.score("{}", &["a", "b"]).unwrap_err();
         assert!(
             e.starts_with(&format!("the reward command `{command}` ")),
@@ -115,7 +115,7 @@ fn fails_closed_with_the_commands_stderr() {
 #[test]
 fn a_line_nobody_asked_for_fails() {
     let command = r#"read -r l; echo '{"rewards":[1]}'; echo '{"rewards":[2]}'; read -r l"#;
-    let mut reward = Reward::start(command, Duration::from_secs(60)).unwrap();
+    let mut reward = Reward::start(command, Path::new(""), Duration::from_secs(60)).unwrap();
     assert_eq!(reward.score("{}", &["a"]).unwrap().rewards, [1.0]);
     std::thread::sleep(Duration::from_millis(200));
     let e = reward.score("{}", &["a"]).unwrap_err();
@@ -133,7 +133,7 @@ fn stopping_stops_the_processes_it_started() {
         r#"sleep 30 & echo $! > '{}'; while read -r l; do echo '{{"rewards":[1]}}'; done"#,
         pid.display()
     );
-    let mut reward = Reward::start(&command, Duration::from_secs(60)).unwrap();
+    let mut reward = Reward::start(&command, Path::new(""), Duration::from_secs(60)).unwrap();
     assert_eq!(reward.score("{}", &["a"]).unwrap().rewards, [1.0]);
     let pid = std::fs::read_to_string(&pid).unwrap();
     let alive = || {

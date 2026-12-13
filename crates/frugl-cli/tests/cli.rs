@@ -1914,10 +1914,10 @@ fn train_with_a_reward_runs_grpo() {
     )
     .unwrap();
     let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    // The reward command runs in the program's directory.
     let grpo = |script: &str| {
         let clauses = format!(
-            "AdamW(lr = 1e-2);\n  reward    \"sh {}\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;",
-            path(script)
+            "AdamW(lr = 1e-2);\n  reward    \"sh {script}\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;"
         );
         src.replace(r#"Llama from "model.safetensors""#, "Llama")
             .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
