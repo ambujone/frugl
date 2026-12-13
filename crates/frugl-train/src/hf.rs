@@ -292,12 +292,13 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
 }
 
 /// The longest context of the model of `config`, the bytes of a
-/// `config.json`: its `max_position_embeddings`, or its sliding window if
-/// that is shorter, since [`hf_program`] takes no longer context. `None`
-/// if the config gives neither.
+/// `config.json`: its `max_position_embeddings`, or the sliding window of a
+/// Llama-family model if that is shorter, since [`hf_program`] takes no
+/// longer context there. Gemma 3 masks its window. `None` if the config
+/// gives neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     let window = match gemma3::is_gemma3(config) {
-        true => gemma3::window(config)?,
+        true => None,
         false => read(config)?.window,
     };
     let positions = (Json::parse(config)?.get("max_position_embeddings"))
@@ -829,7 +830,7 @@ fn rope_freq() -> f32[R] {
             "rope_freq()"
         }
     };
-    s += &attention_fns("(1.0 / sqrt(HS))");
+    s += &attention_fns("(1.0 / sqrt(HS))", false);
     if lora.is_some() {
         s += LORA_FN;
     }
@@ -999,8 +1000,13 @@ fn qk_norm_lines(lora: Option<&Lora>) -> String {
 }
 
 /// The end of the comment on RoPE, then `rope_lo`, `rope_hi` and
-/// `attention`, which scales the scores by `scale`.
-fn attention_fns(scale: &str) -> String {
+/// `attention`, which scales the scores by `scale`. With `window`,
+/// `attention` takes the keys of a sliding window as its last argument.
+fn attention_fns(scale: &str, window: bool) -> String {
+    let (param, mask) = match window {
+        true => (", window: int", ", window = window"),
+        false => ("", ""),
+    };
     format!(
         r#" rope_lo and rope_hi are the rotated
 // first and second halves. They are never joined: q . k is the sum of the
@@ -1017,13 +1023,13 @@ fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, 
 // Query head h reads key/value head h / G, as `repeat_kv` gives it in
 // Hugging Face. The keys and values keep an axis of size 1 where the
 // queries have their group. `@` broadcasts it.
-fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, QC] {{
+fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R], st: f32[T, R]{param}) -> f32[B, T, QC] {{
   let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,G,T,HS]
   let k = k.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);   // [B,NKV,1,T,HS]
   let v = v.reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
   let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
         + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;
-  let p = softmax(causal_mask(s * {scale}), -1);   // [B,NKV,G,T,T]
+  let p = softmax(causal_mask(s * {scale}{mask}), -1);   // [B,NKV,G,T,T]
   return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
 }}
 "#

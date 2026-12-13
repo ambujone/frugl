@@ -3,6 +3,7 @@ in crates/frugl-train/tests/gemma3.rs, and the golden files of the unit
 tests of crates/frugl-train/src/tokenizer.rs.
 
     python gemma3_reference.py MODEL OUT_DIR
+    python gemma3_reference.py --long MODEL TEXT OUT_DIR [T]
     python gemma3_reference.py --golden OUT_DIR
 
 MODEL is a directory with the model's files or its name on the Hub. Needs
@@ -15,6 +16,14 @@ decoding adds (u32), those tokens as u32, the length of their text in
 bytes (u32) and the text. A prompt's tokens are those of tokenizer(prompt),
 which puts <bos> first. Decoding stops before <eos> or <end_of_turn>, after
 at most 40 tokens. The text is the one that follows the prompt's text.
+
+With --long, OUT_DIR/long.bin holds what transformers gives at a context
+longer than the sliding window, T tokens, 1024 by default. TEXT is a UTF-8
+text file of at least T tokens. Little-endian: T and V (u32), the first T
+tokens of tokenizer(text) as u32, the number of positions checked (u32),
+those positions as u32 and the logits at them as f32[n, V]. Then a prompt
+of about T - 64 tokens, a start of the text, in the format of a prompt of
+greedy.bin, with up to 40 new tokens.
 
 With --golden, the script needs only tokenizers. It writes
 gemma3_tokenizer.json, a small tokenizer.json built the way Gemma 3's is,
@@ -68,6 +77,58 @@ def main():
             f.write(struct.pack(f"<I{len(new)}I", len(new), *new))
             f.write(struct.pack("<I", len(text)) + text)
             print(f"{p!r} -> {text.decode()!r}")
+
+
+def long(name, text, out, t=1024):
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    t = int(t)
+    tok = AutoTokenizer.from_pretrained(name)
+    model = AutoModelForCausalLM.from_pretrained(name, dtype=torch.float32)
+    with open(text, encoding="utf-8") as f:
+        text = f.read()
+    ids = tok(text)["input_ids"]
+    assert len(ids) >= t, f"the text has {len(ids)} tokens, need {t}"
+    ids = ids[:t]
+    with torch.no_grad():
+        logits = model(torch.tensor([ids])).logits[0]
+    # Every 64th position and the last.
+    at = sorted(set(range(63, t, 64)) | {t - 1})
+    # The longest start of the text, cut at a line, with at most T - 64
+    # tokens.
+    lines = text.split("\n")
+    n = max(k for k in range(len(lines)) if len(tok("\n".join(lines[:k]))["input_ids"]) <= t - 64)
+    prompt = "\n".join(lines[:n])
+    p = tok(prompt)["input_ids"]
+    stops = tok.convert_tokens_to_ids(["<eos>", "<end_of_turn>"])
+    with torch.no_grad():
+        gen = model.generate(
+            torch.tensor([p]),
+            max_new_tokens=NEW,
+            do_sample=False,
+            eos_token_id=stops,
+            pad_token_id=tok.pad_token_id,
+        )[0, len(p) :].tolist()
+    new = []
+    for k in gen:
+        if k in stops:
+            break
+        new.append(k)
+    before, after = tok.decode(p[1:]), tok.decode(p[1:] + new)
+    assert after.startswith(before), (before, after)
+    gen_text = after[len(before) :].encode()
+    with open(f"{out}/long.bin", "wb") as f:
+        f.write(struct.pack("<2I", t, logits.shape[-1]))
+        f.write(struct.pack(f"<{t}I", *ids))
+        f.write(struct.pack(f"<I{len(at)}I", len(at), *at))
+        f.write(logits[at].numpy().tobytes())
+        f.write(struct.pack("<I", len(prompt.encode())) + prompt.encode())
+        f.write(struct.pack(f"<I{len(p)}I", len(p), *p))
+        f.write(struct.pack(f"<I{len(new)}I", len(new), *new))
+        f.write(struct.pack("<I", len(gen_text)) + gen_text)
+    print(f"{len(p)} prompt tokens -> {gen_text.decode()!r}")
+    print(f"largest logit {logits[at].abs().max().item():.2f}")
 
 
 # The text the golden tokenizer's merges are trained on.
@@ -219,5 +280,7 @@ def golden(out):
 if __name__ == "__main__":
     if sys.argv[1] == "--golden":
         golden(*sys.argv[2:])
+    elif sys.argv[1] == "--long":
+        long(*sys.argv[2:])
     else:
         main()

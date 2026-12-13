@@ -9,12 +9,9 @@
 //! approximation of GELU. The heads have `head_dim` channels and the
 //! attention scores are scaled by `query_pre_attn_scalar ** -0.5`. Layers
 //! with a sliding window turn RoPE with base `rope_local_base_freq` and
-//! the layers with full attention with base `rope_theta`.
-//!
-//! The program has no sliding window mask. A window at least as long as
-//! the context masks nothing, so a context longer than `sliding_window` is
-//! refused, as are RoPE scaling, logit soft-capping and bidirectional
-//! attention.
+//! see the last `sliding_window` tokens, and the layers with full
+//! attention turn it with base `rope_theta`. RoPE scaling, logit
+//! soft-capping and bidirectional attention are refused.
 
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
@@ -57,20 +54,7 @@ struct Config {
 }
 
 pub(super) fn program(config: &[u8], o: &NewOptions) -> Result<String, String> {
-    let c = read(config)?;
-    super::check_window(c.sliding(), o.context)?;
-    Ok(write(&c, o))
-}
-
-/// The tokens of the sliding window of `config`, if a layer has one.
-pub(super) fn window(config: &[u8]) -> Result<Option<u64>, String> {
-    Ok(read(config)?.sliding())
-}
-
-impl Config {
-    fn sliding(&self) -> Option<u64> {
-        self.full.contains(&false).then_some(self.window)
-    }
+    Ok(write(&read(config)?, o))
 }
 
 /// A positive whole number of `obj`, or `default` if it has none.
@@ -338,6 +322,9 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
+    if full.len() < c.full.len() {
+        s += &format!("const WINDOW = {};   // sliding_window\n", c.window);
+    }
     if let Some(lora) = lora {
         s += &lora_consts(lora);
     }
@@ -442,7 +429,7 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
 
 // RoPE as in Hugging Face's Gemma 3: the pair (x[i], x[i+R]) of a head
 // turns by the angle pos * base^(-i/R)."#;
-    s += &attention_fns("SCALE");
+    s += &attention_fns("SCALE", true);
     if lora.is_some() {
         s += LORA_FN;
     }
@@ -456,81 +443,90 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
     s
 }
 
-/// The forward function. `full` holds the layers with full attention.
+/// The layer function and the forward function. `full` holds the layers
+/// with full attention.
 fn forward(c: &Config, full: &[u64], lora: Option<&Lora>) -> String {
     let angle = |base: &str| format!("pos * exp(arange(R) * (-log({base}) / R))");
     let n_full = full.len() as u64;
-    let mut s = String::from("\n");
-    if n_full < c.layers {
-        s += &comment(&format!(
-            "The layers with a sliding window see the last {} tokens, which \
-             cover all T tokens, so they need no mask of their own. frugl new \
-             refuses a T above sliding_window.",
-            c.window
-        ));
-    }
-    s += "fn forward(m: Gemma3, idx: i32[B, T]) -> f32[B, T, V] {\n  let pos = arange(T).reshape(T, 1);\n";
-    let (ct, st) = if n_full == 0 || n_full == c.layers {
-        let base = if n_full == 0 { "LOCAL_THETA" } else { "THETA" };
-        s += &format!(
-            "  let angle = {};   // [T, R]\n  let ct = cos(angle);\n  let st = sin(angle);\n",
-            angle(base)
-        );
-        ("", "")
-    } else {
-        let terms: Vec<String> = full
-            .iter()
-            .map(|l| format!("(arange(L) == {l}.0) as f32"))
-            .collect();
-        let terms: Vec<String> = terms.chunks(3).map(|t| t.join(" + ")).collect();
-        s += &format!(
-            "  // The angles of the layers with full attention and of those with a
-  // sliding window, and 1 for each layer with full attention.
-  let global = {};   // [T, R]
-  let local = {};
-  let ct_g = cos(global);  let st_g = sin(global);
-  let ct_l = cos(local);  let st_l = sin(local);
-  let full = {};
-",
-            angle("THETA"),
-            angle("LOCAL_THETA"),
-            terms.join("\n           + ")
-        );
-        (
-            "    let ct = where(full[l] > 0.5, ct_g, ct_l);\n",
-            "    let st = where(full[l] > 0.5, st_g, st_l);\n",
-        )
-    };
-    let head = if c.tied {
-        "m.wte.T;               // tied LM head"
-    } else {
-        "m.lm_head.T;"
-    };
-    let qk_norm = qk_norm_lines(lora);
+    // The lines of the shared helpers are indented for a loop body.
+    let qk_norm: String = (qk_norm_lines(lora).lines())
+        .map(|l| format!("{}\n", &l[2..]))
+        .collect();
     let (v, o) = (linear(lora, "v", "h"), linear(lora, "o", "a"));
     let (gate, up) = (linear(lora, "gate", "h"), linear(lora, "up", "h"));
     let adapts = |t: &str| lora.is_some_and(|l| l.adapts(t));
     let mlp = match ["gate", "up", "down"].iter().any(|t| adapts(t)) {
         true => format!(
-            "    let g = gelu({gate})\n          * ({up});\n    let y = {};",
+            "  let g = gelu({gate})\n        * ({up});\n  let y = {};",
             linear(lora, "down", "g")
         ),
-        false => format!("    let y = (gelu({gate}) * ({up})) @ m.down_w[l].T;"),
+        false => format!("  let y = (gelu({gate}) * ({up})) @ m.down_w[l].T;"),
     };
-    s += &format!(
-        "  var x = m.wte[idx] * sqrt(C);                                  // scaled as transformers scales it
-  for l in 0..L {{
-{ct}{st}    let h = rmsnorm(x, m.attn_norm[l]);
-{qk_norm}    let a = attention(q, k, {v}, ct, st);
-    x = x + rmsnorm({o}, m.attn_out_norm[l]);
-    let h = rmsnorm(x, m.mlp_norm[l]);
+    let mut s = format!(
+        "
+// Layer l. Its attention turns RoPE by ct and st, and each query sees the
+// last `window` tokens up to its own.
+fn layer(m: Gemma3, x: f32[B, T, C], l: int, ct: f32[T, R], st: f32[T, R], window: int) -> f32[B, T, C] {{
+  let h = rmsnorm(x, m.attn_norm[l]);
+{qk_norm}  let a = attention(q, k, {v}, ct, st, window);
+  let x = x + rmsnorm({o}, m.attn_out_norm[l]);
+  let h = rmsnorm(x, m.mlp_norm[l]);
 {mlp}
-    x = x + rmsnorm(y, m.mlp_out_norm[l]);
-  }}
-  return rmsnorm(x, m.norm_w) @ {head}
+  return x + rmsnorm(y, m.mlp_out_norm[l]);
 }}
+
+fn forward(m: Gemma3, idx: i32[B, T]) -> f32[B, T, V] {{
+  let pos = arange(T).reshape(T, 1);
 "
     );
+    let mixed = n_full > 0 && n_full < c.layers;
+    if mixed {
+        s += &format!(
+            "  // The angles of the layers with full attention and of those with a
+  // sliding window.
+  let global = {};   // [T, R]
+  let local = {};
+  let ct_g = cos(global);  let st_g = sin(global);
+  let ct_l = cos(local);  let st_l = sin(local);
+",
+            angle("THETA"),
+            angle("LOCAL_THETA"),
+        );
+    } else {
+        let base = if n_full == 0 { "LOCAL_THETA" } else { "THETA" };
+        s += &format!(
+            "  let angle = {};   // [T, R]\n  let ct = cos(angle);\n  let st = sin(angle);\n",
+            angle(base)
+        );
+    }
+    s += "  var x = m.wte[idx] * sqrt(C);                                  // scaled as transformers scales it\n";
+    if mixed {
+        s += "  // The layers with full attention see all T tokens, the others the last WINDOW.\n";
+    }
+    // One loop for each run of layers of the same kind.
+    let mut l = 0;
+    while l < c.full.len() {
+        let kind = c.full[l];
+        let end = l + c.full[l..].iter().take_while(|&&f| f == kind).count();
+        let args = match (mixed, kind) {
+            (true, true) => "ct_g, st_g, T",
+            (true, false) => "ct_l, st_l, WINDOW",
+            (false, true) => "ct, st, T",
+            (false, false) => "ct, st, WINDOW",
+        };
+        let range = match (l, end) {
+            (0, e) if e == c.full.len() => "0..L".to_string(),
+            (a, e) => format!("{a}..{e}"),
+        };
+        s += &format!("  for l in {range} {{ x = layer(m, x, l, {args}); }}\n");
+        l = end;
+    }
+    let head = if c.tied {
+        "m.wte.T;               // tied LM head"
+    } else {
+        "m.lm_head.T;"
+    };
+    s += &format!("  return rmsnorm(x, m.norm_w) @ {head}\n}}\n");
     s
 }
 
@@ -605,7 +601,8 @@ mod tests {
         assert!(header.contains("base 10000 in the 15 with a sliding window of 512 tokens"));
         assert!(src.contains("const SCALE = 1.0 / sqrt(256.0);"));
         assert!(src.contains("+ 1e-6) * (1.0 + w);"));
-        assert!(src.contains("(arange(L) == 5.0) as f32 + (arange(L) == 11.0) as f32"));
+        assert!(src.contains("const WINDOW = 512;"));
+        assert!(src.contains("  for l in 0..5 { x = layer(m, x, l, ct_l, st_l, WINDOW); }\n  for l in 5..6 { x = layer(m, x, l, ct_g, st_g, T); }\n"));
         let m = compile(&src);
         let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
         assert_eq!(n, 268_098_176);
@@ -680,33 +677,36 @@ mod tests {
             ["\"full_attention\""; 18].join(", ")
         ));
         let src = hf_program(full.as_bytes(), &opts()).unwrap();
-        assert!(src.contains("full attention in every layer") && !src.contains("where("));
+        assert!(src.contains("full attention in every layer") && !src.contains("WINDOW"));
+        assert!(src.contains("for l in 0..L { x = layer(m, x, l, ct, st, T); }"));
         compile(&src);
     }
 
+    /// The windows of the causal masks of the forward graph, in order.
+    fn windows(src: &str) -> Vec<Option<usize>> {
+        let nodes = compile(src).graph.nodes;
+        (nodes.iter())
+            .filter_map(|n| match n.op {
+                frugl_ir::Op::CausalMask { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn a_window_as_long_as_the_context_changes_nothing() {
-        for (window, ok) in [("128", true), ("512", true), ("127", false)] {
-            let s = edited(&format!(r#""sliding_window": {window}"#));
-            assert_eq!(hf_program(s.as_bytes(), &opts()).is_ok(), ok, "{window}");
-        }
+    fn layers_with_a_sliding_window_mask_it_past_the_window() {
         let long = NewOptions {
+            batch: 1,
             context: 1024,
             ..opts()
         };
-        let e = hf_program(GEMMA3_270M.as_bytes(), &long).unwrap_err();
-        assert!(
-            e.contains("`sliding_window` is 512, shorter than the context of 1024"),
-            "{e}"
-        );
-        // Without sliding layers, the window does not matter.
-        let full = edited(&format!(
-            r#""layer_types": [{}]"#,
-            ["\"full_attention\""; 18].join(", ")
-        ));
-        assert!(hf_program(full.as_bytes(), &long).is_ok());
-        assert_eq!(hf_longest(GEMMA3_270M.as_bytes()), Ok(Some(512)));
-        assert_eq!(hf_longest(full.as_bytes()), Ok(Some(32768)));
+        let src = hf_program(GEMMA3_270M.as_bytes(), &long).unwrap();
+        let want: Vec<_> = (0..18).map(|l| (l % 6 != 5).then_some(512)).collect();
+        assert_eq!(windows(&src), want);
+        // A window as long as the context masks nothing more.
+        let short = hf_program(GEMMA3_270M.as_bytes(), &opts()).unwrap();
+        assert_eq!(windows(&short), vec![None; 18]);
+        assert_eq!(hf_longest(GEMMA3_270M.as_bytes()), Ok(Some(32768)));
     }
 
     #[test]
