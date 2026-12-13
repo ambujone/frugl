@@ -4,7 +4,7 @@ use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use frugl_train::Device;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -78,11 +78,12 @@ usage:
                                other OpenAI clients can use it. One
                                request runs at a time and the others wait
   frugl export FILE.frugl --load FILE -o OUT.safetensors
-                [--hf-gpt2 | --merge-lora]
+                [--hf-gpt2 | [--merge-lora] [--gguf]]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
-                               as a Hugging Face GPT-2 model
+                               as a Hugging Face GPT-2 model, or with
+                               --gguf to a GGUF file
   frugl encode FILE.txt --tokenizer FILE -o OUT.bin
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
@@ -352,6 +353,13 @@ options for export:
                                that FILE are copied next to it, so
                                frugl chat, transformers and Ollama read
                                its directory
+  --gguf                       write -o FILE as a GGUF file instead, with
+                               the config, tokenizer and chat template
+                               next to the FILE of `model ... from FILE`,
+                               for llama.cpp, Ollama and LM Studio. The
+                               model must be a Llama or a Qwen3 and the
+                               file must hold only its tensors, as with
+                               --merge-lora. Matrices are written in f16
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
@@ -2481,7 +2489,7 @@ fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Optio
 
 fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
-    let (mut out, mut hf, mut merge) = (None, false, false);
+    let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -2491,6 +2499,7 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
             "--merge-lora" => merge = true,
+            "--gguf" => gguf = true,
             _ => return Err(unknown_option("export", a)),
         }
     }
@@ -2499,9 +2508,28 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     if hf && merge {
         return Err("--merge-lora does not go with --hf-gpt2".into());
     }
+    if hf && gguf {
+        return Err("--gguf does not go with --hf-gpt2".into());
+    }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
+    // A file under Hugging Face's names, with only the model's tensors,
+    // gets the files of the model it started from, so that the directory
+    // loads as that model in transformers, Ollama and `frugl chat`, or a
+    // GGUF file holds them.
+    let model = source_model(path, m, merge).filter(|_| !hf);
     std::fs::create_dir_all(dir_of(out)).map_err(|e| file_error(dir_of(out), &e))?;
+    if gguf {
+        let model = model.ok_or(
+            "--gguf writes the model of `model ... from FILE`, so the file needs only its \
+             tensors: the params must all be named with `from`, or LoRA ones merged with --merge-lora",
+        )?;
+        for line in t.write_gguf(&params, merge, &model, out)? {
+            println!("merged {line}");
+        }
+        println!("wrote {}", out.display());
+        return Ok(());
+    }
     if merge {
         for line in t.write_merged(&params, out)? {
             println!("merged {line}");
@@ -2510,23 +2538,25 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         t.write_safetensors(&params, out, hf)?;
     }
     println!("wrote {}", out.display());
-    // A file under Hugging Face's names, with only the model's tensors,
-    // gets the files of the model it started from, so that the directory
-    // loads as that model in transformers, Ollama and `frugl chat`.
-    let Some(train) = &m.train else { return Ok(()) };
-    let named = |p: &frugl_ir::ParamInfo| train.tensors.iter().any(|t| t.0 == p.name);
-    if let Some(from) = &train.checkpoint
-        && !hf
-        && !train.tensors.is_empty()
-        && (merge || m.graph.params.iter().all(named))
-    {
-        let from = program_dir(path).join(from);
-        let copied = copy_model_files(dir_of(&from), dir_of(out))?;
+    if let Some(model) = model {
+        let copied = copy_model_files(&model, dir_of(out))?;
         if !copied.is_empty() {
-            println!("copied {} from {}", list(&copied), dir_of(&from).display());
+            println!("copied {} from {}", list(&copied), model.display());
         }
     }
     Ok(())
+}
+
+/// The directory of the model file of the program's `model ... from FILE`
+/// when the file that export writes holds only that model's tensors under
+/// its names: with `merge`, which leaves out the LoRA params, or when every
+/// param is named with `from`.
+fn source_model(path: &str, m: &Module, merge: bool) -> Option<PathBuf> {
+    let train = m.train.as_ref()?;
+    let from = program_dir(path).join(train.checkpoint.as_ref()?);
+    let named = |p: &frugl_ir::ParamInfo| train.tensors.iter().any(|t| t.0 == p.name);
+    (!train.tensors.is_empty() && (merge || m.graph.params.iter().all(named)))
+        .then(|| dir_of(&from).to_path_buf())
 }
 
 /// The files of a Hugging Face model's directory besides its weights,

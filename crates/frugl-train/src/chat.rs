@@ -137,31 +137,23 @@ pub enum Template {
 }
 
 impl Template {
-    /// Reads the chat template of the `tokenizer.json` at `path` from the
-    /// files that Hugging Face keeps next to it: `chat_template.jinja`,
-    /// or else `tokenizer_config.json`.
+    /// Reads the chat template of the `tokenizer.json` at `path` with
+    /// [`template_text`].
     pub fn find(path: &Path, tk: &Tokenizer) -> Result<Template, String> {
-        let dir = path.parent().unwrap_or(Path::new("."));
-        let read = |name: &str| {
-            let p = dir.join(name);
-            match std::fs::read(&p) {
-                Ok(b) => Ok(Some(b)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(format!("{}: {}", p.display(), crate::io_message(&e))),
-            }
-        };
-        if let Some(b) = read("chat_template.jinja")? {
-            let text = String::from_utf8(b).map_err(|_| "chat_template.jinja is not UTF-8")?;
+        if let Some(text) = template_text(path)? {
             return Template::parse(&text, tk);
         }
-        let Some(b) = read("tokenizer_config.json")? else {
-            return Err(format!(
+        let dir = path.parent().unwrap_or(Path::new("."));
+        Err(match dir.join("tokenizer_config.json").exists() {
+            true => {
+                "tokenizer_config.json: no chat_template, so the model is not an instruct model"
+                    .into()
+            }
+            false => format!(
                 "no tokenizer_config.json next to {}, so its chat template is unknown",
                 path.display()
-            ));
-        };
-        let text = template_of_config(&b).map_err(|e| format!("tokenizer_config.json: {e}"))?;
-        Template::parse(&text, tk)
+            ),
+        })
     }
 
     /// The format that the chat template `text` writes. Every special
@@ -682,20 +674,43 @@ fn tool_call(v: &Json) -> Result<ToolCall, String> {
     })
 }
 
+/// The chat template of the `tokenizer.json` at `path`, from the files
+/// that Hugging Face keeps next to it: `chat_template.jinja`, or else the
+/// `chat_template` of `tokenizer_config.json`. `None` if neither gives one.
+pub(crate) fn template_text(path: &Path) -> Result<Option<String>, String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let read = |name: &str| {
+        let p = dir.join(name);
+        match std::fs::read(&p) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {}", p.display(), crate::io_message(&e))),
+        }
+    };
+    if let Some(b) = read("chat_template.jinja")? {
+        let text = String::from_utf8(b).map_err(|_| "chat_template.jinja is not UTF-8")?;
+        return Ok(Some(text));
+    }
+    match read("tokenizer_config.json")? {
+        Some(b) => template_of_config(&b).map_err(|e| format!("tokenizer_config.json: {e}")),
+        None => Ok(None),
+    }
+}
+
 /// The text of a `chat_template` in a `tokenizer_config.json`: a string,
 /// or a list of named templates of which frugl takes `default`.
-fn template_of_config(bytes: &[u8]) -> Result<String, String> {
+fn template_of_config(bytes: &[u8]) -> Result<Option<String>, String> {
     let root = Json::parse(bytes)?;
     match root.get("chat_template") {
-        Some(Json::Str(s)) => Ok(s.clone()),
+        Some(Json::Str(s)) => Ok(Some(s.clone())),
         Some(Json::Arr(list)) => list
             .iter()
             .find(|t| t.get("name").and_then(Json::as_str) == Some("default"))
             .and_then(|t| t.get("template")?.as_str())
-            .map(str::to_string)
+            .map(|t| Some(t.to_string()))
             .ok_or_else(|| "no chat template named `default`".into()),
         Some(_) => Err("`chat_template` is not a string".into()),
-        None => Err("no chat_template, so the model is not an instruct model".into()),
+        None => Ok(None),
     }
 }
 

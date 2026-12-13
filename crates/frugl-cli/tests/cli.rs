@@ -2184,6 +2184,59 @@ fn serve_picks_a_context_that_fits() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl export --gguf` writes the tiny chat model as a GGUF file with
+/// the tokenizer and chat template of the model it starts from, and
+/// refuses a program whose params are not that model's.
+#[test]
+fn export_writes_a_gguf_file() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gguf-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (gguf, ck) = (path("tiny.gguf"), path("tiny.ck"));
+    let export = |prog: &str, more: &[&str]| {
+        let args = [
+            &["export", prog, "--load", &ck, "-o", &gguf, "--gguf"][..],
+            more,
+        ]
+        .concat();
+        frugl(&args)
+    };
+    let run = export(&path("export.frugl"), &[]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        format!("wrote {gguf}\n")
+    );
+    let b = std::fs::read(&gguf).unwrap();
+    assert_eq!(&b[..8], b"GGUF\x03\0\0\0");
+    // The embedding, 9 tensors in each of 2 layers and the final norm.
+    assert_eq!(u64::from_le_bytes(b[8..16].try_into().unwrap()), 20);
+    let has = |text: &str| b.windows(text.len()).any(|w| w == text.as_bytes());
+    for text in [
+        "llama.block_count",
+        "tokenizer.ggml.pre",
+        "gpt-2",
+        "<|im_start|>",
+        "Be brief.",
+        "blk.1.ffn_down.weight",
+    ] {
+        assert!(has(text), "{text}");
+    }
+    let err = |run: Output| {
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        String::from_utf8(run.stderr).unwrap()
+    };
+    // The program that trains has no `from`.
+    let e = err(export(&path("tiny.frugl"), &[]));
+    assert!(
+        e.starts_with("error: --gguf writes the model of `model ... from FILE`"),
+        "{e}"
+    );
+    let e = err(export(&path("export.frugl"), &["--hf-gpt2"]));
+    assert_eq!(e, "error: --gguf does not go with --hf-gpt2\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A tiny model trains on conversations, and `frugl chat` answers the
 /// messages of stdin with what it learned, from the program and its
 /// checkpoint or from a model directory.

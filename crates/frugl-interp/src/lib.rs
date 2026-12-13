@@ -16,7 +16,7 @@ pub mod gradcheck;
 mod ops;
 mod quant;
 
-pub use float::{Float, round_to, to_bf16};
+pub use float::{Float, round_to, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType};
 pub use quant::{dequantize, quantize, quantize_into, round_values};
 use std::convert::Infallible;

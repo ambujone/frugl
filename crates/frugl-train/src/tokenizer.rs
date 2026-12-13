@@ -51,6 +51,8 @@ struct Bpe {
     normalized: Added,
     /// The ids of all added tokens.
     added_ids: HashSet<u32>,
+    /// The ids of the added tokens marked `special`.
+    special_ids: HashSet<u32>,
     /// The tokens that the post-processor puts before and after a text,
     /// or the type of a post-processor that frugl does not apply.
     around: Result<(Vec<u32>, Vec<u32>), String>,
@@ -138,7 +140,7 @@ enum Normalizer {
 
 /// How the text is split into words.
 #[derive(Copy, Clone, PartialEq, Debug)]
-enum Split {
+pub(crate) enum Split {
     /// GPT-2's pattern. With `digits` every number character is a word of
     /// its own first, as the `Digits` pre-tokenizer with
     /// `individual_digits` makes it.
@@ -157,7 +159,7 @@ enum Split {
 
 /// When `Metaspace` puts a `▁` before a text.
 #[derive(Copy, Clone, PartialEq, Debug)]
-enum Prepend {
+pub(crate) enum Prepend {
     Always,
     /// Only before the text at the start of the string, not before the text
     /// after an added token.
@@ -455,7 +457,7 @@ impl Tokenizer {
 
         // The text and id of every token: the vocabulary, then the added
         // tokens, which may repeat entries of the vocabulary.
-        let mut added = Vec::new();
+        let (mut added, mut special_ids) = (Vec::new(), HashSet::new());
         if let Some(Json::Arr(list)) = root.get("added_tokens") {
             for a in list {
                 let (Some(text), Some(id)) = (
@@ -476,6 +478,9 @@ impl Tokenizer {
                     )));
                 }
                 added.push((text.to_string(), id, flag(a, "normalized")?));
+                if flag(a, "special")? {
+                    special_ids.insert(id as u32);
+                }
             }
         }
         let n = vocab
@@ -661,8 +666,42 @@ impl Tokenizer {
                 raw: Added::new(raw),
                 normalized: Added::new(normalized),
                 added_ids,
+                special_ids,
                 around,
             }),
+        })
+    }
+
+    /// What a byte-level BPE `tokenizer.json` gives, for writing it in
+    /// another format. `None` for llm.c's file and SentencePiece's BPE.
+    pub(crate) fn byte_level(&self) -> Option<ByteLevel<'_>> {
+        let bpe = self.bpe.as_ref()?;
+        if !matches!(bpe.alphabet, Alphabet::Bytes(_)) {
+            return None;
+        }
+        let mut merges: Vec<_> = bpe
+            .merges
+            .iter()
+            .map(|(&p, &(rank, _))| (rank, p))
+            .collect();
+        merges.sort_unstable();
+        let mut chars = ['\0'; 256];
+        for (c, b) in byte_chars() {
+            chars[b as usize] = c;
+        }
+        let texts = (self.tokens.iter().enumerate())
+            .map(|(id, t)| match bpe.added_ids.contains(&(id as u32)) {
+                true => String::from_utf8_lossy(t).into_owned(),
+                false => t.iter().map(|&b| chars[b as usize]).collect(),
+            })
+            .collect();
+        Some(ByteLevel {
+            split: bpe.split,
+            texts,
+            merges: merges.into_iter().map(|m| m.1).collect(),
+            added: &bpe.added_ids,
+            special: &bpe.special_ids,
+            around: &bpe.around,
         })
     }
 
@@ -788,6 +827,23 @@ impl Tokenizer {
         }
         Encoder { tokens: self, ids }
     }
+}
+
+/// The facts of a byte-level BPE `tokenizer.json`.
+pub(crate) struct ByteLevel<'a> {
+    /// How the text is split into words.
+    pub split: Split,
+    /// The text of each token as the vocabulary writes it: an added token
+    /// as itself and any other in GPT-2's characters for bytes.
+    pub texts: Vec<String>,
+    /// The pairs of tokens that merge, the first merge first.
+    pub merges: Vec<(u32, u32)>,
+    /// The added tokens, and those of them marked `special`.
+    pub added: &'a HashSet<u32>,
+    pub special: &'a HashSet<u32>,
+    /// The tokens that the post-processor puts before and after a text,
+    /// or the type of a post-processor that frugl does not apply.
+    pub around: &'a Result<(Vec<u32>, Vec<u32>), String>,
 }
 
 /// The `Metaspace` pre-tokenizer `p`. Older files say `add_prefix_space`
