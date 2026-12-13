@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- `frugl serve`, `frugl chat` and `frugl sample` read the weights of a safetensors model a piece at a time and put each piece straight into the model's memory, quantized for `--weights q8` and `q4`. Before, they read every weight in bf16 first, so the process peaked well above frugl's own plan. On an M4 MacBook Air at a context of 4096, `frugl serve` with Qwen3-1.7B peaked at 1.84 GiB with q4 weights against 3.44 GiB before (planned 1.91 GiB), and at 2.64 GiB with q8 against 3.58 GiB (planned 2.71 GiB). The weights hold the same bytes and the replies are the same as before.
+
 ## 0.5.5 (2026-12-13)
 
 On a free Tesla T4, frugl generates Qwen3-0.6B faster than Ollama with q4 and bf16 weights, 239 against 225 tokens per second and 149 against 110. On a Mac the first token of a reply comes about 60% sooner, and a model download that stalls resumes on its own.
