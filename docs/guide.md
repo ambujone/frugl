@@ -800,8 +800,9 @@ Greedy decoding wrote the same 40 tokens after "ROMEO:" with both. The
 tests check the same for small Llama, Qwen2, Qwen3 and Gemma 3 models.
 
 Not checked yet: LoRA on other models with their weights, a run longer
-than 20 steps, the merged file of the seven-layer LoRA in transformers,
-and loading a merged file in llama.cpp or Ollama.
+than 20 steps and the merged file of the seven-layer LoRA in
+transformers. [Use your model in Ollama](#use-your-model-in-ollama) has
+what was checked in Ollama.
 
 ### QLoRA
 
@@ -1241,6 +1242,51 @@ it a token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
 the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
+
+## Use your model in Ollama
+
+`frugl export` writes a folder that `frugl chat` and transformers load
+and Ollama imports. When the file holds only the model's tensors under
+their Hugging Face names, as with `--merge-lora`, export copies
+`config.json`, the tokenizer files and the chat template from the folder
+of the program's `model ... from` file. After the README's pirate
+fine-tune:
+
+```
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora -o pirate/model.safetensors
+echo "Where should I go on holiday?" | frugl chat pirate --temperature 0
+```
+
+```
+merged `q_lora_a` and `q_lora_b` into `q_w`, scale 2, 30 updates
+...
+wrote pirate/model.safetensors
+copied config.json, tokenizer.json and tokenizer_config.json from smol
+Arr, choose a port on the open sea, or a small island on the mainland.
+```
+
+That is the same reply as the program's with its checkpoint. Ollama
+imports the folder with a one-line Modelfile:
+
+```
+echo "FROM ./pirate" > Modelfile
+ollama create pirate -f Modelfile
+ollama run pirate
+```
+
+Ollama 0.40.21 on a Mac imports a folder of safetensors for its MLX
+runner. That runner does not read SmolLM2's tokenizer yet, so
+`ollama run pirate` stops with `unsupported pretokenizer "Digits"`. It
+does read Qwen3's. A Qwen3 with 2 layers and 9.8M params, trained from
+scratch for 100 steps on the pirate chats and exported this way, ran in
+Ollama. Given the same prompt tokens, its greedy reply was the same 20
+tokens as that of `frugl chat`. Ollama's chat leaves out the empty think
+block that frugl adds after the prompt (see [Chat](#chat)), so replies in
+`ollama run` can differ from those of `frugl chat`.
+
+Not checked yet: a full-size Qwen3 or Llama model in Ollama, other
+versions of Ollama, and llama.cpp, which reads GGUF files that frugl
+does not write.
 
 ## Models checked against transformers
 
