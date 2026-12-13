@@ -822,9 +822,11 @@ const PAD: usize = 4;
 /// as they lie in memory, zero past the edges of the matrices, and each of
 /// the 8 simdgroups multiplies them into its 32x16 part of C as 4x2 8x8
 /// matrices. A transposed operand is staged as stored and loaded
-/// transposed. C goes through threadgroup memory on its way out, so tiles
-/// at the edges store only the elements inside C. Each element sums its
-/// products in the same order on every run.
+/// transposed. The threads load the tiles of the next step into registers
+/// while the simdgroups multiply, so that the loads overlap the products.
+/// C goes through threadgroup memory on its way out, so tiles at the edges
+/// store only the elements inside C. Each element sums its products in the
+/// same order on every run.
 ///
 /// A tile whose columns are all past the limit on the columns of C is left
 /// out. The steps of k end with the one that holds the limit on k, which
@@ -892,18 +894,18 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     )
     .unwrap();
     let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
-    writeln!(w, "    for (long k0_ = 0; k0_ < {k}; k0_ += {d}) {{").unwrap();
     // Element (x, y) of a staged tile with rows of `cols` elements and
     // `rows` rows, read from rows `row0 + x` and columns `col0 + y` of a
     // matrix with `nrows` rows, `ncols` columns and leading dimension `ld`.
     // The end of a dim of `n` elements that tiles of `by` do not end at,
-    // or of k for A if it has a limit.
+    // or of k for A if it has a limit. Each thread loads the elements
+    // `t_`, `t_ + GROUP`, ... of the tile into `reg`.
     let end = |n: usize, by: usize| (!n.is_multiple_of(by)).then(|| n.to_string());
     let a_end = match &g.k_limit {
         Some(_) => Some(k.clone()),
         None => end(g.k, d),
     };
-    let stage = |w: &mut String,
+    let stage = |reg: &str,
                  dst: &str,
                  src: &str,
                  (rows, cols, row): (usize, usize, usize),
@@ -926,62 +928,78 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         } else {
             format!("{} ? {load} : 0.0f", conds.join(" && "))
         };
-        writeln!(
-            w,
-            "        for (uint e = t_; e < {}u; e += {GROUP}u) {{
+        let n = rows * cols / GROUP;
+        let each = |body: &str| {
+            format!(
+                "        for (uint i = 0; i < {n}u; i++) {{
+            uint e = t_ + i * {GROUP}u;
             long x = e / {cols}u, y = e % {cols}u;
-            {dst}[x * {row} + y] = {v};
-        }}",
-            rows * cols
-        )
-        .unwrap();
+            {body}
+        }}\n"
+            )
+        };
+        Staged {
+            decl: format!("    float {reg}[{n}];\n"),
+            load: each(&format!("{reg}[i] = {v};")),
+            store: each(&format!("{dst}[x * {row} + y] = {reg}[i];")),
+        }
     };
     // A is [m][k], or [k][m] with ta, and B [k][n], or [n][k] with tb.
-    if g.ta {
+    let sa = if g.ta {
         stage(
-            &mut w,
+            "ra_",
             "as_",
             "a",
             (d, t, a_row),
             ("k0_", "r0_"),
             (a_end, end(g.m, t), lda),
-        );
+        )
     } else {
         stage(
-            &mut w,
+            "ra_",
             "as_",
             "a",
             (t, d, a_row),
             ("r0_", "k0_"),
             (end(g.m, t), a_end, lda),
-        );
-    }
-    if g.tb && g.b.dtype.is_quantized() && g.k.is_multiple_of(d) {
-        stage_blocks(&mut w, g, b_row);
+        )
+    };
+    let sb = if g.tb && g.b.dtype.is_quantized() && g.k.is_multiple_of(d) {
+        stage_blocks(g, b_row)
     } else if g.tb {
         stage(
-            &mut w,
+            "rb_",
             "bs_",
             "b",
             (t, d, b_row),
             ("c0_", "k0_"),
             (end(g.n, t), end(g.k, d), ldb),
-        );
+        )
     } else {
         stage(
-            &mut w,
+            "rb_",
             "bs_",
             "b",
             (d, t, b_row),
             ("k0_", "c0_"),
             (end(g.k, d), end(g.n, t), ldb),
-        );
-    }
+        )
+    };
+    write!(w, "{}{}", sa.decl, sb.decl).unwrap();
+    writeln!(w, "    long k0_ = 0;\n    {{").unwrap();
+    write!(w, "{}{}", sa.load, sb.load).unwrap();
+    writeln!(w, "    }}").unwrap();
+    writeln!(w, "    for (; k0_ < {k}; ) {{").unwrap();
+    write!(w, "{}{}", sa.store, sb.store).unwrap();
     writeln!(
         w,
-        "        threadgroup_barrier(mem_flags::mem_threadgroup);"
+        "        threadgroup_barrier(mem_flags::mem_threadgroup);
+        k0_ += {d};
+        if (k0_ < {k}) {{"
     )
     .unwrap();
+    write!(w, "{}{}", sa.load, sb.load).unwrap();
+    writeln!(w, "        }}").unwrap();
     writeln!(w, "        for (uint kk = 0; kk < {d}u; kk += 8u) {{").unwrap();
     writeln!(w, "            simdgroup_float8x8 af[4], bf[2];").unwrap();
     let a_at = if g.ta {
@@ -1070,12 +1088,21 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     (w, offsets)
 }
 
+/// The code of a tiled GEMM that stages a tile of an operand: its
+/// registers, the loads of a step of k into them and their stores into
+/// threadgroup memory.
+struct Staged {
+    decl: String,
+    load: String,
+    store: String,
+}
+
 /// Stages the tile of a quantized B stored as `[n][k]`, with rows of `row`
 /// floats, for a step of k that is one block of each of the tile's
 /// [`TILE`] rows of B. Each row has four threads, and each of them loads
 /// the codes of 8 values at once and the block's scale once. An element is
 /// its code times the scale, as where one is loaded alone.
-fn stage_blocks(w: &mut String, g: &Gemm, row: usize) {
+fn stage_blocks(g: &Gemm, row: usize) -> Staged {
     const { assert!(DEPTH == QBLOCK && GROUP == 4 * TILE) };
     // Where the two halves of a thread's values lie in the block, and
     // their codes as float4.
@@ -1103,27 +1130,31 @@ fn stage_blocks(w: &mut String, g: &Gemm, row: usize) {
         true => "true".to_string(),
         false => format!("c0_ + x < {}", g.n),
     };
-    writeln!(
-        w,
-        "        {{
+    Staged {
+        decl: "    float4 lo_ = float4(0.0f), hi_ = float4(0.0f);\n".into(),
+        load: format!(
+            "        {{
             uint x = t_ / 4u, y = t_ % 4u * {step}u;
-            float4 lo = float4(0.0f), hi = float4(0.0f);
             if ({inside}) {{
                 long n_ = ((c0_ + x) * {ld} + k0_) / {QBLOCK};
                 float s = frugl_bf16_load(bs[n_]);
                 {load}
-                lo = {lo} * s;
-                hi = {hi} * s;
+                lo_ = {lo} * s;
+                hi_ = {hi} * s;
             }}
-            threadgroup float *r = bs_ + x * {row} + y;
+        }}\n",
+            ld = g.b.ld
+        ),
+        store: format!(
+            "        {{
+            threadgroup float *r = bs_ + t_ / 4u * {row} + t_ % 4u * {step}u;
             for (uint i = 0; i < 4; i++) {{
-                r[i] = lo[i];
-                r[i + {second}u] = hi[i];
+                r[i] = lo_[i];
+                r[i + {second}u] = hi_[i];
             }}
-        }}",
-        ld = g.b.ld
-    )
-    .unwrap();
+        }}\n"
+        ),
+    }
 }
 
 /// Most rows of C that the GEMV kernels compute. Each row keeps its own
