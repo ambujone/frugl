@@ -599,6 +599,12 @@ scope in it:
   each row is one conversation and only the replies count, so this loss is
   the mean over the targets that count:
   `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)`.
+- `batch.adv` is `f32[B, T]`, a weight for each target. It is 1 for every
+  target unless the trainer is given other weights, such as the advantage
+  of each reply in GRPO, which is 0 outside the replies. Then this loss
+  pushes up the replies that did better than their group and pushes down
+  the others, averaged over the tokens that count:
+  `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask)`.
 
 The loss must call `cross_entropy`. The trainer takes the vocabulary size
 from its `classes` and every token in the data must be below it.
