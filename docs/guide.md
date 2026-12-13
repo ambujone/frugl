@@ -1145,6 +1145,8 @@ each reply, in order:
 {"line":1,"id":"dog","try":0,"seed":0,"end":"stop","text":"...","tokens":[...]}
 ```
 
+Each group of rows is written as soon as it is done, and stderr says how
+many replies are done, so a run that stops keeps the replies it finished.
 `line` is the prompt's line in the file and `try` counts its replies
 from 0. Reply `k` of the whole file draws with seed `--seed + k`, so the
 same seed gives the same replies. `end` is `stop` when the reply ended at
