@@ -1372,3 +1372,68 @@ fn compiled_samples_rows_as_each_row_alone() {
         }
     }
 }
+
+/// The models on rows in the training step's arena generate, on the
+/// step's params, the tokens that a row sampler generates, in C, on the GPU
+/// and with the CUDA models compiled as C. The arena is the step's, or
+/// larger by what [`Trainer::plan_rows`] plans when the rows need more
+/// than the step's working memory.
+#[test]
+fn rows_in_the_training_arena_sample_as_a_row_sampler() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let mut devices = vec![Device::Cpu, Device::CudaEmulated];
+    if have_metal() {
+        devices.push(Device::Metal);
+    }
+    let collect = |all: &mut Vec<Sampled>, group: Vec<Sampled>| -> Result<(), String> {
+        all.extend(group);
+        Ok(())
+    };
+    for t in [tiny(), chunked(qwen2(), 2)] {
+        let env = Env::<f32>::new(&t.step, 1);
+        let params = t.checkpoint(env.clone(), 0).unwrap().params;
+        let s = token_samplings(&t);
+        for &device in &devices {
+            for rows in [3, 8] {
+                let sampler = t
+                    .build_row_sampler(&opts, device, Weights::F32, rows, || {})
+                    .unwrap();
+                let mut want = Vec::new();
+                let each = |g| collect(&mut want, g);
+                t.sample_tokens_from(&sampler, params.clone(), 0, &s, each)
+                    .unwrap();
+                let c = t.build_with_rows(&opts, device, rows, || {}).unwrap();
+                let mut got = Vec::new();
+                t.sample_tokens_c(&c, &env, &s, |g| collect(&mut got, g))
+                    .unwrap();
+                assert_eq!(got, want, "{device:?}, {rows} rows");
+            }
+        }
+    }
+    let mut t = tiny();
+    let fit = t.fit(None).unwrap();
+    let (one, many) = (t.plan_rows(&fit, 1), t.plan_rows(&fit, 128));
+    let (one, many) = (one.unwrap(), many.unwrap());
+    assert_eq!(
+        (one.persistent_bytes, one.step_bytes),
+        (many.persistent_bytes, many.step_bytes)
+    );
+    let sizes = format!("{one:?} {many:?}");
+    assert!(
+        one.rows_bytes < many.step_bytes && many.step_bytes < many.rows_bytes,
+        "{sizes}"
+    );
+    assert_eq!(many.total_bytes(), many.persistent_bytes + many.rows_bytes);
+    let c = t.build_with_rows(&opts, Device::Cpu, 128, || {}).unwrap();
+    let more = (c.arena_bytes - c.step_arena_bytes) as u64;
+    assert_eq!(more, many.rows_bytes - many.step_bytes);
+    let e = without_kv(tiny()).build_with_rows(&opts, Device::Cpu, 2, || {});
+    assert!(e.err().unwrap().contains("needs a KV cache"));
+}
