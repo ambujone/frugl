@@ -408,7 +408,7 @@ def run_exe(exe, args=()):
         asan = "report"
     track = re.search(r"^MEMSAFE_TRACK %s (.*)$" % nonce, err, re.M)
     res = {"ok": p.returncode == 0 and asan is None and track is not None,
-           "stdout": out, "asan": asan, "code": p.returncode}
+           "stdout": out, "stderr": err, "asan": asan, "code": p.returncode}
     if track:
         for item in track.group(1).split():
             k, _, v = item.partition("=")

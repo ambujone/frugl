@@ -145,10 +145,89 @@ def tidy(code, blank_lines=True):
     return code.strip() + "\n"
 
 
-def prompt_for(bug, prelude, function):
+# A frame of the case's own code in an AddressSanitizer stack.
+FRAME_RE = re.compile(r"(?m)^\s*#\d+ 0x[0-9a-f]+ in (\w+) tu\.c:(\d+)")
+# Marks a line of the bad function, to find it again in the task's text.
+MARK = "\x01"
+
+
+def function_line(case, line):
+    """Maps a line of tu.c in the bad function to (number, text) in the
+    function the model sees, or None."""
+    i = line - case["bad_line"]
+    lines = case["bad"].split("\n")
+    if not 0 <= i < len(lines):
+        return None
+    lines[i] = MARK + lines[i]
+    text = tidy(anonymize("\n".join(lines), case["prefix"]), False)
+    for n, ln in enumerate(text.split("\n"), 1):
+        if MARK in ln:
+            return n, ln.replace(MARK, "").strip()
+    return None
+
+
+def stack_line(case, stack):
+    """The first line of the bad function in an AddressSanitizer stack."""
+    for name, line in FRAME_RE.findall(stack):
+        if name == case["prefix"] + "_bad":
+            return function_line(case, int(line))
+    return None
+
+
+def stack_after(err, head):
+    """The stack under the first line of the report that starts with head."""
+    m = re.search(r"(?m)^%s.*\n((?:[ \t]*#\d+ .*\n?)*)" % head, err)
+    return m.group(1) if m else ""
+
+
+def asan_report(case, err):
+    """Says in one or two sentences what AddressSanitizer reports for the
+    bad path and on which lines of `run`, without addresses or paths."""
+    m = re.search(r"ERROR: AddressSanitizer: (.*)", err)
+    if not m:
+        return "AddressSanitizer reports it when `run` is called."
+    kind = re.split(r" on |: ", m.group(1))[0]
+    kind = re.sub(r"^attempting ", "", kind)
+    what = kind
+    access = re.search(r"(?m)^(READ|WRITE) of size (\d+)", err)
+    signal = re.search(r"The signal is caused by a (READ|WRITE) memory", err)
+    if access:
+        what += ", a %s of size %s," % access.groups()
+    elif signal:
+        what += ", caused by a %s," % signal.group(1)
+    error = err[m.start():]
+    error = error[:error.find("\n\n")] if "\n\n" in error else error
+    at = stack_line(case, error)
+    if not at:
+        return "When `run` is called, AddressSanitizer reports %s." % \
+            what.rstrip(",")
+    out = ["When `run` is called, AddressSanitizer reports %s at line %d: "
+           "`%s`" % ((what,) + at)]
+    var = re.search(r"\[(\d+), (\d+)\) '(\w+)'.*<== Memory access at offset "
+                    r"\d+ (?:partially )?(overflows|underflows) this variable",
+                    err)
+    region = re.search(r"is located \d+ bytes (after|before|inside of) "
+                       r"(\d+)-byte region", err)
+    freed = stack_line(case, stack_after(err, "freed by thread"))
+    alloc = stack_line(case, stack_after(err, "(?:previously )?allocated by"))
+    if var:
+        name = anonymize(var.group(3), case["prefix"])
+        out.append("It %s the %d-byte variable `%s`" % (
+            var.group(4), int(var.group(2)) - int(var.group(1)), name))
+    elif region and region.group(1) == "inside of" and freed:
+        out.append("The memory was freed before at line %d: `%s`" % freed)
+    elif region and alloc:
+        where = ("past the end of" if region.group(1) == "after"
+                 else "before the start of")
+        out.append("The access is %s a %s-byte block allocated at line %d: "
+                   "`%s`" % ((where, region.group(2)) + alloc))
+    return ". ".join(out) + "."
+
+
+def prompt_for(bug, report, prelude, function):
     return (
-        "The C function `run` below has a %s. AddressSanitizer reports it "
-        "when `run` is called. Rewrite `run` so it is memory-safe and still "
+        "The C function `run` below has a %s. %s Rewrite `run` so it is "
+        "memory-safe and still "
         "does the same work and prints the same output as a correct version "
         "would. Reply with the complete fixed function in one ```c block. "
         "Write only the function, without #include or #define lines, since "
@@ -156,7 +235,7 @@ def prompt_for(bug, prelude, function):
         "such as printLine, not printf.\n\n"
         "The file starts with this code, which you should not repeat:\n\n"
         "```c\n%s```\n\nFunction to fix:\n\n```c\n%s```\n"
-        % (bug, prelude, function))
+        % (bug, report, prelude, function))
 
 
 def parse_case(path):
@@ -203,6 +282,7 @@ def parse_case(path):
         "src": src,
         "prefix": prefix,
         "bad": bad,
+        "bad_line": src.count("\n", 0, span[0]) + 1,
         "prelude": prelude,
         "goods": goods,
     }
@@ -249,7 +329,8 @@ def evaluate(case, support, cache):
                          "work": sorted(work)})
     if not refs:
         return None, "no usable good variant (%s)" % "; ".join(dropped)
-    return {"asan": bad["asan"], "references": refs}, None
+    return {"asan": bad["asan"], "report": bad["stderr"],
+            "references": refs}, None
 
 
 def make_task(case, result):
@@ -262,6 +343,7 @@ def make_task(case, result):
                        body.strip())
         solutions[g] = tidy(anonymize(fixed, prefix), False)
     refs = result["references"]
+    report = asan_report(case, result["report"])
     return {
         "id": case["id"],
         "cwe": case["cwe"],
@@ -270,7 +352,8 @@ def make_task(case, result):
         "flow_variant": case["flow_variant"],
         "group": case["group"],
         "asan": result["asan"],
-        "prompt": prompt_for(case["bug"], prelude, function),
+        "asan_report": report,
+        "prompt": prompt_for(case["bug"], report, prelude, function),
         "prelude": prelude,
         "function": function,
         "references": refs,

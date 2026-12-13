@@ -49,7 +49,9 @@ so one pass over the 575 test tasks takes about 3 minutes on one core.
 
 Each line of the JSONL files is one task with these fields:
 
-- `prompt`: the text to give the model.
+- `prompt`: the text to give the model. It says what AddressSanitizer
+  reports when the buggy function runs, and on which lines, as it is in
+  `asan_report`.
 - `prelude` and `function`: the code before the function, and the buggy
   function, named `run`.
 - `references`: what each of Juliet's good variants of the case prints,
