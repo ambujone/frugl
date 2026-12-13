@@ -85,6 +85,14 @@ fn gradient_clauses_round_trip() {
 }
 
 #[test]
+fn grpo_clauses_round_trip() {
+    let src = "train t {\n  reward \"python3 -I reward.py --serve\";\n  sample group 8, tokens 2 * 100, temperature 1.0;\n}\n";
+    assert_eq!(print(&parse(src).unwrap()), src);
+    assert!(parse("train t {\n  sample;\n}\n").is_err());
+    assert!(parse("train t {\n  reward python3;\n}\n").is_err());
+}
+
+#[test]
 fn optimizer_groups_round_trip() {
     let src = "train t {\n  optimizer AdamW(lr = 0.001, wd = 0.1) with wd = 0 for ln*, *_b with lr = 0.01, b2 = 0.9 for wte;\n}\n";
     assert_eq!(print(&parse(src).unwrap()), src);

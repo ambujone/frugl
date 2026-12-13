@@ -453,6 +453,18 @@ fn train_settings_are_recorded() {
     let src = TINY.replacen("  steps", grads, 1);
     let t = frugl_front::compile(&src).unwrap().train.unwrap();
     assert_eq!((t.clip_grad_norm, t.accumulate), (Some(1.0), 4));
+    assert_eq!(t.grpo, None);
+    let grpo =
+        "  reward \"sh score.sh\";\n  sample tokens 50 * 4, temperature 0.5, group 8;\n  steps";
+    let src = TINY.replacen("  steps", grpo, 1);
+    let t = frugl_front::compile(&src).unwrap().train.unwrap();
+    let want = frugl_front::Grpo {
+        reward: "sh score.sh".into(),
+        group: 8,
+        tokens: 200,
+        temperature: 0.5,
+    };
+    assert_eq!(t.grpo, Some(want));
     assert_eq!(t.eval.as_ref().unwrap().every, 50);
     assert_eq!(t.budget, Some(64 << 20));
     // GB and the other SI units count in powers of 10.

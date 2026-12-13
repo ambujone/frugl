@@ -800,6 +800,61 @@ fn train_blocks() {
         "params;",
         "unknown class `params`, use frozen",
     );
+    let sample = "\n  sample group 8, tokens 200, temperature 1.0;";
+    let reward = "\n  reward \"sh score.sh\";";
+    for (to, at, msg) in [
+        (
+            reward.to_string(),
+            "reward \"sh",
+            "a `reward` clause needs a `sample` clause, such as `sample group 8, tokens 200, temperature 1.0;`",
+        ),
+        (
+            sample.to_string(),
+            "sample group",
+            "`sample` draws replies for a `reward` command, so it needs a `reward` clause",
+        ),
+        (
+            format!("\n  reward \" \";{sample}"),
+            "reward \" \"",
+            "the `reward` command is empty",
+        ),
+        (
+            format!("{reward}\n  sample group 8, tokens 200;"),
+            "sample group 8, tokens 200;",
+            "`sample` needs `temperature`, as in `sample group 8, tokens 200, temperature 1.0;`",
+        ),
+        (
+            format!("{reward}\n  sample group 8, top_k 5;"),
+            "top_k",
+            "unknown `sample` setting `top_k`, expected `group`, `tokens` or `temperature`",
+        ),
+        (
+            format!("{reward}\n  sample group 8, group 4;"),
+            "group 4",
+            "`group` is given twice",
+        ),
+        (
+            format!("{reward}\n  sample group 0, tokens 200, temperature 1.0;"),
+            "0, tokens",
+            "`group` must be a positive integer",
+        ),
+        (
+            format!("{reward}\n  sample group 8, tokens 200, temperature -1;"),
+            "-1;",
+            "`temperature` must be a number of at least 0",
+        ),
+        (
+            format!("{reward}{reward}{sample}"),
+            "reward \"sh score.sh\";\n  sample",
+            "duplicate `reward` clause",
+        ),
+    ] {
+        fails(
+            &train("SGD(lr = 0.1);", &format!("SGD(lr = 0.1);{to}")),
+            at,
+            msg,
+        );
+    }
     fails(
         &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  accumulate 0;"),
         "0;",
