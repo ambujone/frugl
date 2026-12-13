@@ -70,9 +70,9 @@ A fix scores 1 only if all of these hold, and 0 otherwise:
    reading of the environment, no calls that change files or use the
    network, and no new string literal that appears in the expected output.
    The checks read the code as the compiler does, without comments. Models
-   often copy lines from the prompt, so an `#include` of a header the file
-   already includes and a line repeated from the task's prelude are dropped
-   first.
+   often copy the start of the file from the prompt, so an `#include` of a
+   header the file already includes, and a preprocessor line, declaration
+   or function repeated from the task's prelude, are dropped first.
 2. It compiles with `clang -fsanitize=address -g -O0`. At `-O1` clang
    removes copies whose result is never read, and with them about a third
    of the overflows in the bad paths.

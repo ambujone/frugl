@@ -252,13 +252,40 @@ def harness_headers(support):
     return frozenset(names)
 
 
-def drop_copied_directives(task, code, support):
-    """Drops the preprocessor lines that the file already has: an #include
-    of a header it includes, and any line of the task's prelude repeated as
-    it is. Models often copy them from the prompt. They change nothing, and
-    the static check refuses every other preprocessor line."""
-    known = {ln.strip() for ln in splice(task["prelude"]).splitlines()
-             if ln.lstrip().startswith("#")}
+def top_level_items(src):
+    """The declarations and function definitions at the top level of C
+    source without comments or preprocessor lines, as (start, end, tokens)."""
+    items, toks, depth, start, head = [], [], 0, None, None
+    for kind, text, pos in tokens(src):
+        if kind == "ws":
+            continue
+        if start is None:
+            start, toks, head = pos, [], None
+        toks.append(text)
+        if text == "{":
+            if depth == 0 and head is None:
+                head = toks[-2] if len(toks) > 1 else ""
+            depth += 1
+        elif text == "}":
+            depth -= 1
+            # A function's body ends it, a struct's or initializer's not.
+            if depth == 0 and head == ")":
+                items.append((start, pos + 1, tuple(toks)))
+                start = None
+        elif text == ";" and depth == 0:
+            items.append((start, pos + 1, tuple(toks)))
+            start = None
+    return items
+
+
+def drop_copied_prelude(task, code, support):
+    """Drops what the file already has: an #include of a header it
+    includes, a preprocessor line of the task's prelude and a declaration or
+    function of the prelude repeated as they are. Models often copy them
+    from the prompt. They add nothing, and the static check refuses every
+    other preprocessor line."""
+    prelude = splice(task["prelude"]).split("\n")
+    known = {ln.strip() for ln in prelude if ln.lstrip().startswith("#")}
     headers = harness_headers(support)
     out = []
     for ln in code.split("\n"):
@@ -266,7 +293,13 @@ def drop_copied_directives(task, code, support):
         if ln.strip() in known or (m and m.group(1) in headers):
             ln = ""
         out.append(ln)
-    return "\n".join(out)
+    code = "\n".join(out)
+    decls = {t for _, _, t in top_level_items("\n".join(
+        "" if ln.lstrip().startswith("#") else ln for ln in prelude))}
+    for start, end, toks in reversed(top_level_items(code)):
+        if toks in decls:
+            code = code[:start] + "\n" * code.count("\n", start, end) + code[end:]
+    return code
 
 
 def static_check(task, code):
@@ -418,8 +451,8 @@ def behaviour(task, code, res):
 
 
 def score(task, candidate_text, support, cache):
-    code = drop_copied_directives(task, extract_candidate(candidate_text),
-                                  support)
+    code = drop_copied_prelude(task, extract_candidate(candidate_text),
+                               support)
     why = static_check(task, code)
     if why:
         return {"score": 0, "stage": "static", "reason": why}
