@@ -133,6 +133,13 @@ fn clause(c: &ClauseKind) -> String {
             format!("allow {}", s.join(", "))
         }
         ClauseKind::Store(a) => format!("store {} for {}", a.dtype.name, a.class.name),
+        ClauseKind::Reward(command) => format!("reward {}", string(command)),
+        ClauseKind::Sample(items) => {
+            let s: Vec<String> = (items.iter())
+                .map(|(n, e)| format!("{} {}", n.name, expr(e)))
+                .collect();
+            format!("sample {}", s.join(", "))
+        }
     }
 }
 

@@ -185,6 +185,12 @@ pub enum ClauseKind {
     Allow(Vec<AllowItem>),
     /// `store q4 for frozen;`
     Store(AllowItem),
+    /// `reward "python3 -I reward.py --serve";`: the command that scores
+    /// GRPO's replies.
+    Reward(String),
+    /// `sample group 8, tokens 200, temperature 1.0;`: how GRPO draws its
+    /// replies, as named settings.
+    Sample(Vec<(Ident, Expr)>),
 }
 
 /// `with wd = 0 for ln*, *_b` in an `optimizer` clause: the arguments that

@@ -54,6 +54,21 @@ pub struct Train {
     /// The dtype the frozen params are stored in (`store q4 for frozen`):
     /// bf16, f32, q8 or q4. `None` without the clause.
     pub frozen_dtype: Option<DType>,
+    /// How GRPO trains, if the block has `reward` and `sample` clauses.
+    pub grpo: Option<Grpo>,
+}
+
+/// How GRPO trains, from the `reward` and `sample` clauses.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Grpo {
+    /// The command that scores the replies.
+    pub reward: String,
+    /// The replies drawn for each prompt.
+    pub group: u64,
+    /// The most tokens of a reply.
+    pub tokens: u64,
+    /// The temperature of drawing replies.
+    pub temperature: f64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -448,6 +463,80 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }
         _ => None,
     };
+    let grpo = match (find("reward"), find("sample")) {
+        (None, None) => None,
+        (Some(c), None) => {
+            return err(
+                c.span,
+                "a `reward` clause needs a `sample` clause, such as \
+                 `sample group 8, tokens 200, temperature 1.0;`",
+            );
+        }
+        (None, Some(c)) => {
+            return err(
+                c.span,
+                "`sample` draws replies for a `reward` command, so it needs a `reward` clause",
+            );
+        }
+        (Some(r), Some(s)) => {
+            let ClauseKind::Reward(command) = &r.kind else {
+                unreachable!("found by name")
+            };
+            if command.trim().is_empty() {
+                return err(r.span, "the `reward` command is empty");
+            }
+            let ClauseKind::Sample(items) = &s.kind else {
+                unreachable!("found by name")
+            };
+            let (mut group, mut tokens, mut temperature) = (None, None, None);
+            for (name, e) in items {
+                let slot = match name.name.as_str() {
+                    "group" => &mut group,
+                    "tokens" => &mut tokens,
+                    "temperature" => &mut temperature,
+                    _ => {
+                        return err(
+                            name.span,
+                            format!(
+                                "unknown `sample` setting `{}`, expected `group`, `tokens` or \
+                                 `temperature`",
+                                name.name
+                            ),
+                        );
+                    }
+                };
+                if slot.is_some() {
+                    return err(name.span, format!("`{}` is given twice", name.name));
+                }
+                *slot = Some((name, e));
+            }
+            let need = |n: &str| {
+                Diagnostic::new(
+                    s.span,
+                    format!(
+                        "`sample` needs `{n}`, as in `sample group 8, tokens 200, temperature 1.0;`"
+                    ),
+                )
+            };
+            let group = group.ok_or_else(|| need("group"))?.1;
+            let tokens = tokens.ok_or_else(|| need("tokens"))?.1;
+            let temperature = temperature.ok_or_else(|| need("temperature"))?.1;
+            let (group, tokens) = (count(group, "`group`")?, count(tokens, "`tokens`")?);
+            let t = lw.num(temperature)?.to_f64();
+            if !(t >= 0.0 && t.is_finite()) {
+                return err(
+                    temperature.span,
+                    "`temperature` must be a number of at least 0",
+                );
+            }
+            Some(Grpo {
+                reward: command.clone(),
+                group,
+                tokens,
+                temperature: t,
+            })
+        }
+    };
     let budget = match find("budget").map(|c| &c.kind) {
         Some(ClauseKind::Budget(Some((n, unit)))) => {
             let scale = size_unit(&unit.name).or_else(|e| err(unit.span, e.to_string()))?;
@@ -485,6 +574,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             budget,
             allow,
             frozen_dtype,
+            grpo,
         }),
         step,
     })
@@ -690,6 +780,8 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Budget(_) => "budget",
         ClauseKind::Allow(_) => "allow",
         ClauseKind::Store(_) => "store",
+        ClauseKind::Reward(_) => "reward",
+        ClauseKind::Sample(_) => "sample",
     }
 }
 

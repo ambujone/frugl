@@ -442,6 +442,18 @@ impl Parser {
                     }
                     ClauseKind::Allow(v)
                 }
+                "reward" => ClauseKind::Reward(self.string()?),
+                "sample" => {
+                    let mut v = Vec::new();
+                    loop {
+                        let name = self.ident()?;
+                        v.push((name, self.expr()?));
+                        if !self.eat(",") {
+                            break;
+                        }
+                    }
+                    ClauseKind::Sample(v)
+                }
                 "store" => {
                     let dtype = self.ident()?;
                     self.expect_kw("for")?;
@@ -453,7 +465,7 @@ impl Parser {
                 _ => {
                     self.pos -= 1;
                     return self.error(
-                        "a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow` or `store`)",
+                        "a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward` or `sample`)",
                     );
                 }
             };
