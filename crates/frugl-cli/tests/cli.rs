@@ -1808,19 +1808,17 @@ const PING_CHATS: &str = r#"{"messages": [{"role": "user", "content": "ping"}, {
 /// sea to salt, and exports it as a Hugging Face directory, `dir/model`.
 /// Leaves the program `tiny.frugl` and its checkpoint `tiny.ck` in `dir`.
 fn tiny_chat_model(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
     let model = dir.join("model");
-    std::fs::create_dir_all(&model).unwrap();
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
         "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
     let template = r#"{"chat_template": "{% for m in messages %}{% if loop.first and m['role'] != 'system' %}{{ '<|im_start|>system\nBe brief.<|im_end|>\n' }}{% endif %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"}"#;
-    for d in [dir, &model] {
-        std::fs::write(d.join("config.json"), config).unwrap();
-        std::fs::write(d.join("tokenizer.json"), chatml_tokenizer()).unwrap();
-        std::fs::write(d.join("tokenizer_config.json"), template).unwrap();
-    }
+    std::fs::write(path("config.json"), config).unwrap();
+    std::fs::write(path("tokenizer.json"), chatml_tokenizer()).unwrap();
+    std::fs::write(path("tokenizer_config.json"), template).unwrap();
     std::fs::write(path("train.jsonl"), PING_CHATS).unwrap();
     std::fs::write(path("val.jsonl"), PING_CHATS).unwrap();
     let run = frugl(&[
@@ -1835,7 +1833,11 @@ fn tiny_chat_model(dir: &Path) {
         "--chat",
     ]);
     assert!(run.status.success(), "{run:?}");
+    // The program as `frugl new` wrote it starts from `model.safetensors`
+    // in `dir`, so its export gets the config and tokenizer files there.
+    // The one that trains starts from the init.
     let src = std::fs::read_to_string(path("tiny.frugl")).unwrap();
+    std::fs::write(path("export.frugl"), &src).unwrap();
     let src = src
         .replace(r#"Llama from "model.safetensors""#, "Llama")
         .replace("lr = 1e-5", "lr = 1e-2")
@@ -1862,8 +1864,17 @@ fn tiny_chat_model(dir: &Path) {
         "{out}"
     );
     let st = model.join("model.safetensors");
-    let run = frugl(&["export", &prog, "--load", &ck, "-o", st.to_str().unwrap()]);
+    let export = path("export.frugl");
+    let run = frugl(&["export", &export, "--load", &ck, "-o", st.to_str().unwrap()]);
     assert!(run.status.success(), "{run:?}");
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        format!(
+            "wrote {}\ncopied config.json, tokenizer.json and tokenizer_config.json from {}\n",
+            st.display(),
+            dir.display()
+        )
+    );
 }
 
 /// `frugl sample --prompts` writes each prompt of a JSONL file with the
