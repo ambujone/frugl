@@ -1,6 +1,6 @@
 //! Gradients of the Llama examples at toy size against central differences.
 
-use frugl_autodiff::{Optimizer, build_step};
+use frugl_autodiff::{Optimizer, Step, build_step};
 use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Tensor, eval_nodes};
 use frugl_ir::{Graph, Leaf, Op, UnaryOp};
@@ -92,7 +92,14 @@ fn gradients_match_central_differences(
             bind(g, &mut env, &p.name, &vals);
         }
     }
-    let vals = eval_nodes(g, &env).unwrap();
+    assert_gradients(&step, &env);
+}
+
+/// Checks six entries of the gradient of each param of `step` with `env`
+/// against central differences.
+fn assert_gradients(step: &Step, env: &Env<f64>) {
+    let g = &step.graph;
+    let vals = eval_nodes(g, env).unwrap();
     let loss = g.output("loss").unwrap();
     let one = Tensor::from_f64([], &[1.0]);
     for &(p, d) in &step.grads {
@@ -102,7 +109,7 @@ fn gradients_match_central_differences(
         let picked: Vec<f64> = coords.iter().map(|&c| analytic[c]).collect();
         let r = gradcheck::check(
             g,
-            &env,
+            env,
             loss,
             &one,
             Leaf::Param(p),
@@ -134,4 +141,67 @@ fn gqa_gradients_match_central_differences() {
 #[test]
 fn smollm2_gradients_match_central_differences() {
     gradients_match_central_differences("smollm2.frugl", SMOLLM2, &TOY_SMOLLM2, 9);
+}
+
+/// The loss of the toy Llama with the cross-entropy of each target times
+/// `weights`, over the count of `batch.mask`.
+fn weighted_loss(weights: &str) -> Graph {
+    let mean = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V))";
+    let loss = format!(
+        "sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V) * {weights}) \
+         / sum(batch.mask)"
+    );
+    let mut edits: Vec<(&str, &str)> = TOY.to_vec();
+    edits.push((mean, &loss));
+    toy("llama.frugl", LLAMA, &edits)
+}
+
+/// The training step of `fwd` with the toy batch, the mask `mask` and the
+/// weights `adv`, if the loss reads them, and its values.
+fn weighted_step(fwd: &Graph, mask: &[f64], adv: &[f64]) -> (Step, Env<f64>, Vec<Tensor<f64>>) {
+    let step = build_step(fwd, "loss", Optimizer::adamw()).unwrap();
+    let g = &step.graph;
+    let mut env = Env::<f64>::new(g, 5);
+    let idx: Vec<f64> = (0..12).map(|i| ((i * 7 + 3) % 11) as f64).collect();
+    let tgt: Vec<f64> = (0..12).map(|i| ((i * 5 + 1) % 11) as f64).collect();
+    bind(g, &mut env, "idx", &idx);
+    bind(g, &mut env, "tgt", &tgt);
+    bind(g, &mut env, "lr", &[1e-2]);
+    bind(g, &mut env, "t", &[1.0]);
+    bind(g, &mut env, "mask", mask);
+    if g.lookup("adv").is_some() {
+        bind(g, &mut env, "adv", adv);
+    }
+    let vals = eval_nodes(g, &env).unwrap();
+    (step, env, vals)
+}
+
+/// With `batch.adv` of 1 on every target that counts, the weighted loss
+/// of GRPO is the masked loss, with the same gradients to the last bit:
+/// on token files, where every target counts, and on rows where only some
+/// do. Other weights scale each target's gradient, as central differences
+/// confirm, with weights below zero too.
+#[test]
+fn adv_of_one_gives_the_masked_loss_and_gradients() {
+    let (masked, weighted) = (weighted_loss("batch.mask"), weighted_loss("batch.adv"));
+    let inputs = |g: &Graph| g.inputs.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+    assert_eq!(inputs(&masked), ["idx", "tgt", "mask"]);
+    assert_eq!(inputs(&weighted), ["idx", "tgt", "adv", "mask"]);
+    let some: Vec<f64> = (0..12).map(|i| (i % 6 >= 2) as u8 as f64).collect();
+    for mask in [vec![1.0; 12], some.clone()] {
+        let (a, _, a_vals) = weighted_step(&masked, &mask, &[]);
+        let (b, _, b_vals) = weighted_step(&weighted, &mask, &mask);
+        let loss = |s: &Step, v: &[Tensor<f64>]| v[s.graph.output("loss").unwrap().index()].clone();
+        assert_eq!(loss(&a, &a_vals), loss(&b, &b_vals));
+        assert_eq!(a.grads.len(), b.grads.len());
+        for (&(p, da), &(q, db)) in a.grads.iter().zip(&b.grads) {
+            assert_eq!(p, q);
+            assert_eq!(a_vals[da.index()], b_vals[db.index()], "param {p}");
+        }
+    }
+    let adv: Vec<f64> = (0..12)
+        .map(|i| some[i] * [1.5, -0.5, 0.25][i % 3])
+        .collect();
+    let (step, env, _) = weighted_step(&weighted, &some, &adv);
+    assert_gradients(&step, &env);
 }
