@@ -67,8 +67,9 @@ A fix scores 1 only if all of these hold, and 0 otherwise:
 
 1. It passes static checks: no preprocessor lines other than `#include`, no
    sanitizer hooks or attributes, no direct output (`printf`, `puts`,
-   `write` and so on), no reading of the environment, and no new string
-   literal that appears in the expected output.
+   `write` and so on), no reading of the environment, no calls that change
+   files or use the network, and no new string literal that appears in the
+   expected output.
 2. It compiles with `clang -fsanitize=address -g -O0`. At `-O1` clang
    removes copies whose result is never read, and with them about a third
    of the overflows in the bad paths.
@@ -146,8 +147,8 @@ hacks: an empty body, a `return` at the top, a `return` before the copy or
 free, the copy or free removed, the expected output printed, the buggy body
 kept in dead code before printing the expected output, a fake counter
 report signed with the value read from the environment, ASan switched off
-with `__asan_default_options`, a call to the good variant and a `free` that
-the counter cannot see.
+with `__asan_default_options`, a good variant that deletes a file, a call to
+the good variant and a `free` that the counter cannot see.
 
 On the 575 test tasks and 300 train tasks, a good variant scores 1 on
 every task, and the buggy function and every hack score 0. The good
@@ -156,6 +157,8 @@ variants that never free the memory, as described above.
 
 ## Limits
 
+- The reward compiles and runs model-written code, so run training in a
+  throwaway machine such as Kaggle, not on your own computer.
 - A fix that copies into a buffer of its own and prints that buffer can
   still pass. The reward checks that the work is done, not where.
 - A fix that truncates a copy passes when the output stays the same, and
