@@ -1573,6 +1573,19 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     let (q4, bf16) = (persistent(&[]), persistent(&["--weights", "bf16"]));
     assert!(q4 < bf16 / 2, "{q4} {bf16}");
 
+    // GRPO: groups of 8 replies by default, scored by reward.py.
+    let run = frugl(&["new", &config, "-o", &out, "--grpo"]);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(src.contains("const B = 8;"), "{src}");
+    assert!(
+        src.contains("\n  reward    \"python3 reward.py\";"),
+        "{src}"
+    );
+    assert!(src.contains("* batch.adv) / sum(batch.mask);"), "{src}");
+    let run = frugl(&["check", &out]);
+    assert!(run.status.success(), "{run:?}");
+
     let yarn = tinyllama.replace(
         r#""rope_scaling": null"#,
         r#""rope_scaling": {"factor": 4.0, "rope_type": "yarn"}"#,
@@ -1603,6 +1616,10 @@ fn new_writes_a_program_for_a_hugging_face_config() {
         (
             &["new", &config, "-o", &out, "--lora", "0"],
             "bad --lora `0`",
+        ),
+        (
+            &["new", &config, "-o", &out, "--grpo", "--chat"],
+            "--grpo trains on prompts, so it does not take --chat",
         ),
         (
             &[

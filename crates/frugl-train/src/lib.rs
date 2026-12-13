@@ -47,7 +47,7 @@ pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
 pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
-pub use hf::{Lora, NewOptions, hf_longest, hf_program};
+pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program};
 pub use kv::{Kv, prefill_chunk};
 pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda, check_metal,

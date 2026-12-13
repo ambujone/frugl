@@ -302,7 +302,7 @@ fn plans_a_model_from_its_config() {
         file: "model.frugl".into(),
         sharded: false,
         lora: None,
-        chat: false,
+        tune: frugl_train::Tune::Text,
     };
     assert_eq!(
         text(),
@@ -352,7 +352,7 @@ fn plans_lora_from_a_config() {
         file: "model.frugl".into(),
         sharded: false,
         lora: Some(frugl_train::Lora::new(16, vec!["q", "v"])),
-        chat: false,
+        tune: frugl_train::Tune::Text,
     };
     assert_eq!(
         text(),
@@ -482,7 +482,7 @@ fn plans_generating_text_from_a_config() {
             file: "model.frugl".into(),
             sharded: false,
             lora: None,
-            chat: false,
+            tune: frugl_train::Tune::Text,
         };
         let src = frugl_train::hf_program(config.as_bytes(), &o).unwrap();
         assert_eq!(text(), src);

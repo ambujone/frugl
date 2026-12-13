@@ -123,7 +123,7 @@ fn tinyllama_matches_transformers() {
         file: "model.frugl".into(),
         sharded: false,
         lora: None,
-        chat: false,
+        tune: frugl_train::Tune::Text,
     };
     let src = hf_program(&config, &o).unwrap();
     let m = frugl_front::compile(&src)

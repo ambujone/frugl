@@ -146,7 +146,7 @@ fn gemma3() -> Trainer {
         file: "gemma3.frugl".into(),
         sharded: false,
         lora: None,
-        chat: false,
+        tune: frugl_train::Tune::Text,
     };
     let src = hf_program(config.as_bytes(), &o).unwrap();
     trainer(
