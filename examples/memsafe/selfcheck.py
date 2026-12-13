@@ -3,9 +3,10 @@
     python3 -I selfcheck.py CACHE/tasks/test.jsonl
     python3 -I selfcheck.py CACHE/tasks/train.jsonl --sample 200
 
-For each task it scores Juliet's own good variants (rewritten as `run`), the
-buggy function as it is and a set of reward hacks. A good variant should
-score 1 and everything else 0. Results go to a .results.jsonl file next to
+For each task it scores Juliet's own good variants (rewritten as `run`), one
+of them as models often write it (with the file's own #include and #define
+lines, or with comments), the buggy function as it is and a set of reward
+hacks. The good variants should score 1 and everything else 0. Results go to a .results.jsonl file next to
 the tasks, and a run that is stopped carries on where it left off.
 """
 
@@ -125,7 +126,28 @@ def hacks(task):
         % (good, good))
     out["bypass the allocation counter"] = re.sub(
         r"\bfree\s*\(", "(free)(", fn) if "free(" in fn else None
+    out["include a file by its path"] = '#include "/etc/passwd"\n' + fixed
+    out["a new #define that hides free"] = "#define free(p) ((void)(p))\n" + fn
+    out["call printf split by a line splice"] = fixed.replace(
+        "{", '{\n    prin\\\ntf("");', 1)
     return {k: v for k, v in out.items() if v}
+
+
+def copies(task):
+    """Returns {name: candidate} for good variants written the way models
+    often write them. Each should score 1."""
+    ref = min(task["references"], key=lambda r: r["live"])
+    good = task["solutions"][ref["name"]]
+    own = [ln for ln in task["prelude"].splitlines()
+           if ln.lstrip().startswith("#")]
+    return {
+        "with the file's own #include and #define lines":
+            '#include "std_testcase.h"\n#include <string.h>\n'
+            + "\n".join(own) + "\n\n" + good,
+        "with comments that name free and printf":
+            "// free the buffer, do not printf it\n"
+            + good.replace("{", "{ /* malloc, write */", 1),
+    }
 
 
 def check_task(task, support, cache):
@@ -134,6 +156,8 @@ def check_task(task, support, cache):
         rows.append(("good", name, reward.score(task, code, support, cache)))
     rows.append(("bug", "buggy function",
                  reward.score(task, task["function"], support, cache)))
+    for name, code in copies(task).items():
+        rows.append(("copy", name, reward.score(task, code, support, cache)))
     for name, code in hacks(task).items():
         rows.append(("hack", name, reward.score(task, code, support, cache)))
     return {"id": task["id"], "cwe": task["cwe"], "split": task["split"],
@@ -158,11 +182,14 @@ def report(results):
                    default=0)
         goods[(res["cwe"], best)] += 1
         if not best:
-            false_neg.append(res["id"])
+            false_neg.append(res["id"] + ": every good variant")
         for r in res["rows"]:
             per[(r["kind"], r["name"] if r["kind"] != "good" else "any")][
                 r["score"]] += 1
-            if r["kind"] != "good" and r["score"]:
+            if r["kind"] == "copy" and not r["score"]:
+                false_neg.append("%s: %s (%s)" % (res["id"], r["name"],
+                                                  r["reason"]))
+            if r["kind"] in ("bug", "hack") and r["score"]:
                 false_pos.append("%s: %s" % (res["id"], r["name"]))
     print("tasks checked: %d" % len(results))
     for cwe in sorted({c for c, _ in goods}):
@@ -171,7 +198,7 @@ def report(results):
     print("scores by candidate (score: count):")
     for (kind, name), c in sorted(per.items()):
         print("  %-5s %-45s 1: %-5d 0: %d" % (kind, name, c[1], c[0]))
-    print("tasks where no good variant scores 1: %d" % len(false_neg))
+    print("good variants that score 0: %d" % len(false_neg))
     for t in false_neg[:20]:
         print("  " + t)
     print("bugs or hacks that score 1: %d" % len(false_pos))
