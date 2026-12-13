@@ -202,17 +202,33 @@ impl<R: Read + Seek> SafeTensors<R> {
         m.map(|m| m.1.as_str())
     }
 
-    /// The values of `t`, a tensor of these files: bf16 values as they
-    /// are, and others as f32, which holds f16 values exactly.
-    pub fn read_data(&mut self, t: &TensorInfo) -> Result<crate::SavedData, String> {
-        if t.dtype != "BF16" {
-            return self.read(t).map(crate::SavedData::F32);
-        }
-        let mut out = Vec::with_capacity(((t.end - t.start) / 2) as usize);
+    /// Passes the values of `t`, a tensor of these files, to `f` in
+    /// pieces, in order: bf16 values as they are, and others as f32, which
+    /// holds f16 values exactly. No piece holds more than 64 KiB of the
+    /// file, so the tensor is never in memory whole.
+    pub fn read_pieces(
+        &mut self,
+        t: &TensorInfo,
+        mut f: impl FnMut(crate::Piece),
+    ) -> Result<(), String> {
+        check_readable(t)?;
+        let (bf16, f16) = (t.dtype == "BF16", t.dtype == "F16");
+        let (mut bits, mut x) = (Vec::new(), Vec::new());
         self.read_bytes(t, |bytes| {
-            out.extend(bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)))
-        })?;
-        Ok(crate::SavedData::Bf16(out))
+            if bf16 {
+                bits.clear();
+                bits.extend(bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)));
+                return f(crate::Piece::Bf16(&bits));
+            }
+            x.clear();
+            match f16 {
+                false => x.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
+                true => x.extend(
+                    (bytes.as_chunks().0.iter()).map(|&b| f16_to_f32(u16::from_le_bytes(b))),
+                ),
+            }
+            f(crate::Piece::F32(&x))
+        })
     }
 
     /// Whether `a` and `b`, tensors of these files, have the same dtype,
@@ -260,30 +276,20 @@ impl<R: Read + Seek> SafeTensors<R> {
     /// The values of `t`, a tensor of these files, as f32. f16 and bf16
     /// values convert exactly.
     pub fn read(&mut self, t: &TensorInfo) -> Result<Vec<f32>, String> {
-        let n = (t.end - t.start) as usize;
-        let half: Option<fn(u16) -> f32> = match t.dtype.as_str() {
-            "F32" => None,
-            "F16" => Some(f16_to_f32),
-            "BF16" => Some(bf16_to_f32),
-            d => {
-                return Err(format!(
-                    "`{}` is {d}, frugl reads F32, F16 and BF16 tensors",
-                    t.name
-                ));
-            }
-        };
-        let mut out = Vec::with_capacity(n / if half.is_some() { 2 } else { 4 });
-        self.read_bytes(t, |bytes| match half {
-            None => out.extend(bytes.as_chunks().0.iter().map(|&b| f32::from_le_bytes(b))),
-            Some(f) => out.extend(
-                bytes
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .map(|&b| f(u16::from_le_bytes(b))),
-            ),
-        })?;
+        let mut out = Vec::with_capacity(t.shape.iter().product());
+        self.read_pieces(t, |p| p.extend_f32(&mut out))?;
         Ok(out)
+    }
+}
+
+/// Fails unless frugl reads the values of `t`: F32, F16 or BF16.
+pub fn check_readable(t: &TensorInfo) -> Result<(), String> {
+    match t.dtype.as_str() {
+        "F32" | "F16" | "BF16" => Ok(()),
+        d => Err(format!(
+            "`{}` is {d}, frugl reads F32, F16 and BF16 tensors",
+            t.name
+        )),
     }
 }
 

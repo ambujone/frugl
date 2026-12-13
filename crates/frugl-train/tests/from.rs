@@ -579,8 +579,8 @@ fn params_missing_from_the_file_start_from_their_init() {
     write_hf(&path, &file);
     let loaded = t.load_from(&path).unwrap();
     assert_eq!(loaded, want[..2]);
-    assert_eq!(t.missing_params(&loaded), ["out"]);
-    assert!(t.missing_params(&want).is_empty());
+    assert_eq!(t.missing_params(&t.open_from(&path).unwrap()), ["out"]);
+    assert!(t.missing_params(&want.clone().into()).is_empty());
 
     let start = |seed| {
         let o = RunOptions {

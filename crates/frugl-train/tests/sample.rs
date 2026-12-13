@@ -571,7 +571,6 @@ fn bf16_files_keep_their_bits() {
     file.extend(data);
     std::fs::write(&path, file).unwrap();
     let loaded = t.load_from(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&f32_path).unwrap();
     assert_eq!(loaded, want);
 
@@ -589,6 +588,16 @@ fn bf16_files_keep_their_bits() {
         let text = t.sample_from(&bf16, loaded.clone(), &s).unwrap();
         assert_eq!(text, t.sample_from(&f32, loaded.clone(), &s).unwrap());
     }
+    // Params that stay in the file until the sampler reads them a piece at
+    // a time give the same text as params read whole.
+    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+        let q = t.build_sampler(&opts, Device::Cpu, weights, || {}).unwrap();
+        let s = sampling(40, 0.0, 0);
+        let text = t.sample_from(&q, loaded.clone(), &s).unwrap();
+        let open = t.open_from(&path).unwrap();
+        assert_eq!(t.sample_from(&q, open, &s).unwrap(), text, "{weights:?}");
+    }
+    std::fs::remove_file(&path).unwrap();
 }
 
 /// The sampler generates from the params that it reads one at a time the
@@ -625,7 +634,7 @@ fn sampler_samples_match_the_training_arena() {
         .unwrap();
     let mut params = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
     params.retain(|p| p.name != "qkv_w");
-    assert_eq!(t.missing_params(&params), ["qkv_w"]);
+    assert_eq!(t.missing_params(&params.clone().into()), ["qkv_w"]);
     for s in [sampling(40, 0.0, 0), sampling(40, 0.8, 5)] {
         let text = t.sample_from(&sampler, params.clone(), &s).unwrap();
         let start = RunOptions {
