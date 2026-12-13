@@ -843,6 +843,7 @@ fn build_of_a_program_emits_its_training_step() {
         idx: vec![0.0; b * bt],
         tgt: vec![0.0; b * bt],
         mask: None,
+        adv: None,
     };
     let losses = got(&[]);
     assert_eq!(losses, want(&zeros));

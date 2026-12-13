@@ -217,6 +217,7 @@ fn same_logits<F: Float>(t: &Trainer) {
         idx: idx.clone(),
         tgt: vec![0.0; rows * cols],
         mask: None,
+        adv: None,
     };
     let (_, want) = t.forward(&env, &batch).unwrap();
     let width = want.len() / (rows * cols);

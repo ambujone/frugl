@@ -142,6 +142,7 @@ fn param_groups_train_like_torch_adamw_param_groups() {
         idx: IDX.to_vec(),
         tgt: TGT.to_vec(),
         mask: None,
+        adv: None,
     };
     let wide = t.run::<f64>(options(&batch), |_| {}).unwrap();
     let narrow = t.run::<f32>(options(&batch), |_| {}).unwrap();
@@ -170,6 +171,7 @@ fn without_groups_the_params_end_elsewhere() {
         idx: IDX.to_vec(),
         tgt: TGT.to_vec(),
         mask: None,
+        adv: None,
     };
     let run = t.run::<f64>(options(&batch), |_| {}).unwrap();
     let e = error(&t, &run.env, &GROUPED);

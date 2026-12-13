@@ -217,6 +217,7 @@ fn matches_transformers(name: &str, program: &str) {
         idx: r.i32s(b * t),
         tgt: r.i32s(b * t),
         mask: None,
+        adv: None,
     };
     let logits = r.f32s(b * t * v);
     let loss = r.f32s(1)[0] as f64;

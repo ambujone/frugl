@@ -138,6 +138,7 @@ fn greedy_decoding_matches_transformers() {
                 tgt: idx.clone(),
                 idx,
                 mask: None,
+                adv: None,
             };
             let (_, logits) = tr.forward_c(&c, &env, &batch).unwrap();
             let row = &logits[(ids.len() - 1) * v..][..v];
