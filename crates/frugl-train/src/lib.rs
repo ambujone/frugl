@@ -37,7 +37,7 @@ pub use chat::{
     message_of, parse_chats, read_chats, tools_of,
 };
 use checkpoint::Start;
-pub use checkpoint::{Checkpoint, Piece, Saved, SavedData};
+pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData};
 pub use data::{Batch, Data, Ids, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens};
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_gpu::GemmKernel;
@@ -730,7 +730,7 @@ impl Trainer {
     fn take_start(&self, o: &mut RunOptions) -> Result<Option<Start>, String> {
         Ok(match (o.resume.take(), o.from.take()) {
             (Some(ck), _) => Some(self.resume_start(ck)?),
-            (None, Some(params)) => Some(Start::from(params, o.seed, self.stored.len())),
+            (None, Some(params)) => Some(Start::from(params.into(), o.seed, self.stored.len())),
             (None, None) => None,
         })
     }

@@ -20,13 +20,13 @@
 //! the params, the KV cache and their transient memory, and no optimizer
 //! state.
 
-use crate::checkpoint::{Piece, SavedData, Source, Start, write_parts};
+use crate::checkpoint::{Params, Piece, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
-    Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Saved,
-    Trainer, row_chunks,
+    Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampling, Trainer,
+    row_chunks,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
@@ -511,13 +511,14 @@ impl Trainer {
     }
 
     /// Generates text with `sampler` and `params`, such as those that
-    /// [`Trainer::load_from`] reads. Each param goes into the sampler's
-    /// arena as soon as it is converted, and its memory goes back, so the
-    /// params are never held twice.
+    /// [`Trainer::open_from`] gives. Each param goes into the sampler's
+    /// arena a piece at a time as it is read, or as soon as it is
+    /// converted, and its memory goes back, so the params are never held
+    /// twice.
     pub fn sample_from(
         &self,
         sampler: &Sampler,
-        params: Vec<Saved>,
+        params: impl Into<Params>,
         s: &Sampling,
     ) -> Result<String, String> {
         self.with_sampler(sampler, params, s.seed, |logits, cache| {
@@ -532,14 +533,14 @@ impl Trainer {
     pub fn with_sampler<R>(
         &self,
         sampler: &Sampler,
-        params: Vec<Saved>,
+        params: impl Into<Params>,
         seed: u64,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
         if sampler.rows.is_some() {
             return Err("internal error: the sampler runs several rows at once".into());
         }
-        let arena = self.sampler_arena(sampler, params, seed)?;
+        let arena = self.sampler_arena(sampler, params.into(), seed)?;
         // The greedy model is the last one and the only one without inputs.
         let models = match &sampler.models[..] {
             [rest @ .., greedy] if !sampler.overlap && greedy.inputs.is_empty() => rest,
@@ -558,14 +559,14 @@ impl Trainer {
     pub fn sample_rows_from(
         &self,
         sampler: &Sampler,
-        params: Vec<Saved>,
+        params: impl Into<Params>,
         seed: u64,
         s: &[Sampling],
     ) -> Result<Vec<String>, String> {
         let Some(kv) = &sampler.rows else {
             return Err("internal error: the sampler runs one row".into());
         };
-        let arena = self.sampler_arena(sampler, params, seed)?;
+        let arena = self.sampler_arena(sampler, params.into(), seed)?;
         let rows = kv.step.inputs[0].ty.shape[0];
         let model = |k: usize| {
             let (name, inputs) = sampler_names(&sampler.models)[k];
@@ -601,7 +602,7 @@ impl Trainer {
     fn sampler_arena(
         &self,
         sampler: &Sampler,
-        params: Vec<Saved>,
+        params: Params,
         seed: u64,
     ) -> Result<Rc<Arena>, String> {
         let arena = Rc::new(Arena::new(sampler.arena_bytes)?);
@@ -612,8 +613,9 @@ impl Trainer {
         // The params come first, in the order of the sampler's params.
         for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
             let Persistent::Param(k) = x else { break };
-            let data = self.start_param(&mut start, k, ty, init)?;
-            m.write_data(p, i, &data)?;
+            let mut f = m.fill(p, i, ty.elems())?;
+            self.start_param(&mut start, k, ty, init, |x| f.put(x))?;
+            f.finish();
         }
         self.finish_start(&start)?;
         drop(m);
@@ -653,8 +655,9 @@ impl Trainer {
                 // A param from a bf16 file goes into a bf16 param as it is,
                 // with no f32 copy.
                 if let Persistent::Param(k) = p {
-                    let data = self.start_param(&mut start, k, ty, init)?;
-                    engine.step.write_data(&c.step, i, &data)?;
+                    let mut f = engine.step.fill(&c.step, i, ty.elems())?;
+                    self.start_param(&mut start, k, ty, init, |x| f.put(x))?;
+                    f.finish();
                     continue;
                 }
                 let t = self.start_value::<f32>(&mut start, p, ty, init)?;
@@ -1717,15 +1720,6 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Sets persistent tensor `i` of program `p` to `data`, as
-    /// [`Model::fill`] sets it.
-    fn write_data(&mut self, p: &KernelProgram, i: usize, data: &SavedData) -> Result<(), String> {
-        let mut f = self.fill(p, i, data.len())?;
-        f.put(data.piece());
-        f.finish();
-        Ok(())
-    }
-
     /// A [`Fill`] that sets persistent tensor `i` of program `p` to `n`
     /// values. It fails unless the tensor has `n` values of a type it
     /// stores.
@@ -2230,7 +2224,9 @@ mod tests {
             .build_sampler(&COptions::default(), device, Weights::Bf16, || {})
             .unwrap();
         assert!(sampler.overlap, "the tiny model queues no steps");
-        let arena = t.sampler_arena(&sampler, Vec::new(), 3).unwrap();
+        let arena = t
+            .sampler_arena(&sampler, Params::from(Vec::new()), 3)
+            .unwrap();
         Some((t, sampler, arena))
     }
 

@@ -59,7 +59,9 @@
 //! several safetensors files. The params are read from those files as
 //! from one.
 
-use crate::safetensors::{self, Out, SafeTensors, Values, bf16_to_f32, is_index, is_safetensors};
+use crate::safetensors::{
+    self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
+};
 use crate::{Trainer, Vocab, io_message, write_file};
 use frugl_autodiff::ACCUM;
 use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to, round_values, to_bf16};
@@ -165,13 +167,13 @@ impl SavedData {
 
     /// Appends `more`. The values stay bf16 while both are bf16, and
     /// become f32 otherwise.
-    fn extend(&mut self, more: SavedData) {
+    fn extend(&mut self, more: Piece) {
         match (&mut *self, more) {
-            (SavedData::Bf16(a), SavedData::Bf16(b)) => a.extend(b),
-            (SavedData::F32(a), more) => a.extend(more.to_f32().iter()),
+            (SavedData::Bf16(a), Piece::Bf16(b)) => a.extend(b),
+            (SavedData::F32(a), more) => more.extend_f32(a),
             (SavedData::Bf16(_), more) => {
                 let mut a = std::mem::take(self).into_f32();
-                a.extend(more.to_f32().iter());
+                more.extend_f32(&mut a);
                 *self = SavedData::F32(a);
             }
         }
@@ -220,7 +222,7 @@ impl Piece<'_> {
 /// run takes their values one tensor at a time with
 /// [`Trainer::start_value`].
 pub(crate) struct Start {
-    params: Vec<Saved>,
+    params: Params,
     /// The optimizer state, or `None` to start from its initial values.
     states: Option<Vec<Saved>>,
     /// The seed of a run that starts from given params. A param that they
@@ -238,7 +240,7 @@ impl Start {
     /// stores `int8` of its optimizer states in int8.
     pub(crate) fn resume(params: Vec<Saved>, states: Vec<Saved>, int8: usize) -> Start {
         Start {
-            params,
+            params: params.into(),
             states: Some(states),
             seed: None,
             scales: vec![None; int8],
@@ -248,7 +250,7 @@ impl Start {
 
     /// The start of a run with `seed` from `params` and fresh optimizer
     /// state, as for [`Start::resume`].
-    pub(crate) fn from(params: Vec<Saved>, seed: u64, int8: usize) -> Start {
+    pub(crate) fn from(params: Params, seed: u64, int8: usize) -> Start {
         Start {
             params,
             states: None,
@@ -257,6 +259,159 @@ impl Start {
             params_used: 0,
         }
     }
+}
+
+/// The params of a model file, as [`Trainer::open_from`] gives them. Those
+/// of a safetensors file stay in the file until a sampler or run takes
+/// them, and then go into its memory a piece at a time, so loading a model
+/// never holds its params twice.
+pub struct Params(Held);
+
+enum Held {
+    Read(Vec<Saved>),
+    File(SafeTensors<std::fs::File>, Vec<FileParam>),
+}
+
+/// A param in a safetensors file: the tensors that hold it, one after
+/// another.
+struct FileParam {
+    name: String,
+    shape: Vec<usize>,
+    tensors: Vec<TensorInfo>,
+}
+
+/// A param that a run or sampler takes from [`Params`].
+pub(crate) enum Param<'a> {
+    Data(SavedData),
+    File(&'a mut SafeTensors<std::fs::File>, &'a [TensorInfo]),
+}
+
+impl From<Vec<Saved>> for Params {
+    fn from(params: Vec<Saved>) -> Params {
+        Params(Held::Read(params))
+    }
+}
+
+impl Params {
+    /// The number of params.
+    pub fn len(&self) -> usize {
+        match &self.0 {
+            Held::Read(v) => v.len(),
+            Held::File(_, v) => v.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The names of the params.
+    pub fn names(&self) -> Vec<&str> {
+        match &self.0 {
+            Held::Read(v) => v.iter().map(|s| s.name.as_str()).collect(),
+            Held::File(_, v) => v.iter().map(|p| p.name.as_str()).collect(),
+        }
+    }
+
+    /// The params with their values in memory.
+    pub fn read(self) -> Result<Vec<Saved>, String> {
+        match self.0 {
+            Held::Read(v) => Ok(v),
+            Held::File(mut st, v) => (v.into_iter())
+                .map(|p| {
+                    Ok(Saved {
+                        data: read_param(&mut st, &p.tensors)?,
+                        name: p.name,
+                        shape: p.shape,
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// Takes param `name`, which must have `shape`, or `None` if there is
+    /// none of that name.
+    fn take(&mut self, name: &str, shape: &[usize]) -> Result<Option<Param<'_>>, String> {
+        match &mut self.0 {
+            Held::Read(v) => take_saved(v, "param", name, shape).map(|d| d.map(Param::Data)),
+            Held::File(st, v) => {
+                let Some(p) = v.iter().find(|p| p.name == name) else {
+                    return Ok(None);
+                };
+                check_shape("param", name, &p.shape, shape)?;
+                Ok(Some(Param::File(st, &p.tensors)))
+            }
+        }
+    }
+}
+
+impl Param<'_> {
+    /// Passes the values to `f` in pieces, in order.
+    pub(crate) fn pieces(self, mut f: impl FnMut(Piece)) -> Result<(), String> {
+        match self {
+            Param::Data(d) => {
+                f(d.piece());
+                Ok(())
+            }
+            Param::File(st, tensors) => {
+                for t in tensors {
+                    st.read_pieces(t, &mut f)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn into_data(self) -> Result<SavedData, String> {
+        match self {
+            Param::Data(d) => Ok(d),
+            Param::File(st, tensors) => read_param(st, tensors),
+        }
+    }
+}
+
+/// The values of a param that `tensors` of `st` hold, one after another:
+/// bf16 if they all are, and f32 otherwise.
+fn read_param<R: Read + std::io::Seek>(
+    st: &mut SafeTensors<R>,
+    tensors: &[TensorInfo],
+) -> Result<SavedData, String> {
+    let n = tensors
+        .iter()
+        .map(|t| t.shape.iter().product::<usize>())
+        .sum();
+    let mut data = match tensors.iter().all(|t| t.dtype == "BF16") {
+        true => SavedData::Bf16(Vec::with_capacity(n)),
+        false => SavedData::F32(Vec::with_capacity(n)),
+    };
+    for t in tensors {
+        st.read_pieces(t, |p| data.extend(p))?;
+    }
+    Ok(data)
+}
+
+/// Takes the values of the tensor `name` of `saved`, a `kind` that must
+/// have `shape`, or `None` if `saved` has none of that name.
+fn take_saved(
+    saved: &mut [Saved],
+    kind: &str,
+    name: &str,
+    shape: &[usize],
+) -> Result<Option<SavedData>, String> {
+    let Some(s) = saved.iter_mut().find(|s| s.name == name) else {
+        return Ok(None);
+    };
+    check_shape(kind, name, &s.shape, shape)?;
+    Ok(Some(std::mem::take(&mut s.data)))
+}
+
+fn check_shape(kind: &str, name: &str, saved: &[usize], shape: &[usize]) -> Result<(), String> {
+    if saved != shape {
+        return Err(format!(
+            "{kind} `{name}` has shape {saved:?} in the checkpoint, {shape:?} in the program"
+        ));
+    }
+    Ok(())
 }
 
 const MAGIC: &str = "frugl checkpoint 1";
@@ -579,16 +734,6 @@ impl Trainer {
         init: &Init,
     ) -> Result<Tensor<F>, String> {
         let g = &self.step;
-        let (kind, saved, name) = match (p, &mut start.states) {
-            (Persistent::Param(i), _) => ("param", &mut start.params, &g.params[i as usize].name),
-            (Persistent::State(i), states) => {
-                let name = &g.states[i as usize].name;
-                match states {
-                    Some(s) if !name.starts_with(ACCUM) => ("state", s, name),
-                    _ => return initial(name, ty, init),
-                }
-            }
-        };
         // The int8 state whose codes or scales this is.
         let stored =
             match p {
@@ -597,35 +742,38 @@ impl Trainer {
                 }),
                 Persistent::Param(_) => None,
             };
-        if let Some((k, true)) = stored {
-            let s = start.scales[k].take().expect("codes come before scales");
-            return Ok(Tensor::new(ty.shape.clone(), floats(s)));
-        }
-        let stored = stored.map(|x| x.0);
-        let (name, shape) = match stored {
-            Some(k) => (&self.stored[k].name, &self.stored[k].shape),
-            None => (name, &ty.shape),
-        };
-        let Some(s) = saved.iter_mut().find(|s| s.name == *name) else {
-            return match (p, start.seed) {
-                (Persistent::Param(_), Some(seed)) => {
-                    Ok(init_tensor(ty, init, param_seed(seed, name)))
+        let values = match (p, &mut start.states) {
+            (Persistent::Param(i), _) => {
+                let name = &g.params[i as usize].name;
+                let Some(x) = start.params.take(name, &ty.shape)? else {
+                    return match start.seed {
+                        Some(seed) => Ok(init_tensor(ty, init, param_seed(seed, name))),
+                        None => Err(format!("the checkpoint has no param `{name}`")),
+                    };
+                };
+                start.params_used += 1;
+                x.into_data()?
+            }
+            (Persistent::State(i), states) => {
+                let name = &g.states[i as usize].name;
+                let Some(saved) = states.as_mut().filter(|_| !name.starts_with(ACCUM)) else {
+                    return initial(name, ty, init);
+                };
+                if let Some((k, true)) = stored {
+                    let s = start.scales[k].take().expect("codes come before scales");
+                    return Ok(Tensor::new(ty.shape.clone(), floats(s)));
                 }
-                _ => Err(format!("the checkpoint has no {kind} `{name}`")),
-            };
+                let (name, shape) = match stored {
+                    Some((k, _)) => (&self.stored[k].name, &self.stored[k].shape),
+                    None => (name, &ty.shape),
+                };
+                take_saved(saved, "state", name, shape)?
+                    .ok_or_else(|| format!("the checkpoint has no state `{name}`"))?
+            }
         };
-        if s.shape != *shape {
-            return Err(format!(
-                "{kind} `{name}` has shape {:?} in the checkpoint, {:?} in the program",
-                s.shape, shape
-            ));
-        }
-        if kind == "param" {
-            start.params_used += 1;
-        }
-        let values = std::mem::take(&mut s.data).into_f32();
+        let values = values.into_f32();
         let data = match stored {
-            Some(k) => {
+            Some((k, _)) => {
                 let (codes, scales) = self.stored[k].quantize(&values);
                 start.scales[k] = Some(scales);
                 codes.iter().map(|&c| F::from_f64(c as f64)).collect()
@@ -641,34 +789,33 @@ impl Trainer {
         Ok(Tensor::new(ty.shape.clone(), data))
     }
 
-    /// The value of root param `i` of type `ty` and init `init`, as
-    /// [`Trainer::start_value`] gives it in f32, but in the type the file
-    /// holds it in. A bf16 value then reaches a param stored in bf16
-    /// without a copy in f32. Call it in the same order.
+    /// Passes the value of root param `i` of type `ty` and init `init`, as
+    /// [`Trainer::start_value`] gives it in f32, to `f` in pieces, in the
+    /// type the file holds it in. A bf16 value then reaches a param stored
+    /// in bf16 without a copy in f32, and a param still in its file is read
+    /// a piece at a time. Call it in the same order.
     pub(crate) fn start_param(
         &self,
         start: &mut Start,
         i: u32,
         ty: &TensorType,
         init: &Init,
-    ) -> Result<SavedData, String> {
+        mut f: impl FnMut(Piece),
+    ) -> Result<(), String> {
         let name = &self.step.params[i as usize].name;
-        let Some(s) = start.params.iter_mut().find(|s| s.name == *name) else {
+        let Some(x) = start.params.take(name, &ty.shape)? else {
             return match start.seed {
-                Some(seed) => Ok(SavedData::F32(
-                    init_tensor::<f32>(ty, init, param_seed(seed, name)).data,
-                )),
+                Some(seed) => {
+                    f(Piece::F32(
+                        &init_tensor::<f32>(ty, init, param_seed(seed, name)).data,
+                    ));
+                    Ok(())
+                }
                 None => Err(format!("the checkpoint has no param `{name}`")),
             };
         };
-        if s.shape != ty.shape {
-            return Err(format!(
-                "param `{name}` has shape {:?} in the checkpoint, {:?} in the program",
-                s.shape, ty.shape
-            ));
-        }
         start.params_used += 1;
-        Ok(std::mem::take(&mut s.data))
+        x.pieces(f)
     }
 
     /// Fails if `start` holds params or state that the program does not,
@@ -705,6 +852,14 @@ impl Trainer {
     /// names of the program's params.
     pub fn load_from(&self, path: &Path) -> Result<Vec<Saved>, String> {
         let at = |e: String| format!("{}: {e}", path.display());
+        self.open_from(path)?.read().map_err(at)
+    }
+
+    /// The params of the file `path`, as [`Trainer::load_from`] reads
+    /// them, but those of a safetensors file stay in the file until they
+    /// are used.
+    pub fn open_from(&self, path: &Path) -> Result<Params, String> {
+        let at = |e: String| format!("{}: {e}", path.display());
         let mut file = std::fs::File::open(path).map_err(|e| at(io_message(&e)))?;
         let mut head = Vec::new();
         (&mut file)
@@ -715,16 +870,16 @@ impl Trainer {
             let len = file.metadata().map_err(|e| at(io_message(&e)))?.len();
             std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(4))
                 .map_err(|e| at(io_message(&e)))?;
-            return self.read_llmc(&mut file, len).map_err(at);
+            return self.read_llmc(&mut file, len).map(Params::from).map_err(at);
         }
         if is_safetensors(&head) {
             let len = file.metadata().map_err(|e| at(io_message(&e)))?.len();
-            let mut st = SafeTensors::new(file, len).map_err(at)?;
-            return self.read_safetensors(&mut st).map_err(at);
+            let st = SafeTensors::new(file, len).map_err(at)?;
+            return self.read_safetensors(st).map_err(at);
         }
         if is_index(&head) {
-            let mut st = SafeTensors::open_index(path).map_err(at)?;
-            return self.read_safetensors(&mut st).map_err(at);
+            let st = SafeTensors::open_index(path).map_err(at)?;
+            return self.read_safetensors(st).map_err(at);
         }
         if head.starts_with(&C_MAGIC[..4]) {
             return Err(at(C_SAVE.into()));
@@ -736,7 +891,7 @@ impl Trainer {
         }
         let ck = Checkpoint::read(path)?;
         self.same_data(&ck.vocab).map_err(at)?;
-        Ok(ck.params)
+        Ok(ck.params.into())
     }
 
     /// The shapes of GPT-2's 16 tensors in llm.c's order, for the dims
@@ -877,17 +1032,14 @@ impl Trainer {
         Ok(dims)
     }
 
-    /// Reads the params of a safetensors file: a Hugging Face GPT-2 model
-    /// if it has `wte.weight`, or else tensors with the names that the
+    /// The params of a safetensors file: a Hugging Face GPT-2 model, read
+    /// now, if it has `wte.weight`, or else tensors with the names that the
     /// program's params give with `from`, or else tensors named as the
     /// program's params.
-    fn read_safetensors<R: Read + std::io::Seek>(
-        &self,
-        st: &mut SafeTensors<R>,
-    ) -> Result<Vec<Saved>, String> {
+    fn read_safetensors(&self, mut st: SafeTensors<std::fs::File>) -> Result<Params, String> {
         for prefix in ["", "transformer."] {
             if st.get(&format!("{prefix}wte.weight")).is_some() {
-                return self.read_hf_gpt2(st, prefix);
+                return self.read_hf_gpt2(&mut st, prefix).map(Params::from);
             }
         }
         let vocab = match st.meta(VOCAB_KEY) {
@@ -895,25 +1047,29 @@ impl Trainer {
             None => None,
         };
         self.same_data(&vocab)?;
-        if !self.tensors.is_empty() {
-            return self.read_named(st);
+        let params = if self.tensors.is_empty() {
+            (st.tensors.iter())
+                .map(|t| FileParam {
+                    name: t.name.clone(),
+                    shape: t.shape.clone(),
+                    tensors: vec![t.clone()],
+                })
+                .collect()
+        } else {
+            self.named_params(&mut st)?
+        };
+        for t in params.iter().flat_map(|p| &p.tensors) {
+            safetensors::check_readable(t)?;
         }
-        let mut out = Vec::with_capacity(st.tensors.len());
-        for t in st.tensors.clone() {
-            out.push(Saved {
-                data: st.read_data(&t)?,
-                name: t.name,
-                shape: t.shape,
-            });
-        }
-        Ok(out)
+        Ok(Params(Held::File(st, params)))
     }
 
     /// The program's root params that `params` does not hold, in
     /// declaration order. A run from `params` starts them from their init.
-    pub fn missing_params(&self, params: &[Saved]) -> Vec<String> {
+    pub fn missing_params(&self, params: &Params) -> Vec<String> {
+        let names = params.names();
         (self.fwd.params.iter())
-            .filter(|p| !params.iter().any(|s| s.name == p.name))
+            .filter(|p| !names.contains(&p.name.as_str()))
             .map(|p| p.name.clone())
             .collect()
     }
@@ -935,7 +1091,7 @@ impl Trainer {
         }
     }
 
-    /// Reads the params of a model file whose tensors have the names that
+    /// The params of a model file whose tensors have the names that
     /// the program's params give with `from`, such as a Hugging Face Llama
     /// model. The file must hold every tensor the params name, with the
     /// shape the program gives it, and no other tensor but copies of them,
@@ -944,10 +1100,10 @@ impl Trainer {
     /// whose tensors is in the file is left out, so that the run starts it
     /// from its init. A param with `{}` in its name needs all of its
     /// tensors or none.
-    fn read_named<R: Read + std::io::Seek>(
+    fn named_params<R: Read + std::io::Seek>(
         &self,
         st: &mut SafeTensors<R>,
-    ) -> Result<Vec<Saved>, String> {
+    ) -> Result<Vec<FileParam>, String> {
         let mut used = 0;
         let mut out = Vec::with_capacity(self.fwd.params.len());
         for p in &self.fwd.params {
@@ -955,34 +1111,24 @@ impl Trainer {
             if names.iter().all(|n| st.get(n).is_none()) {
                 continue;
             }
-            let n = p.ty.shape.iter().product();
-            let bf16 = names
-                .iter()
-                .all(|name| st.get(name).is_some_and(|t| t.dtype == "BF16"));
-            let mut data = match bf16 {
-                true => SavedData::Bf16(Vec::with_capacity(n)),
-                false => SavedData::F32(Vec::with_capacity(n)),
-            };
+            let mut tensors = Vec::with_capacity(names.len());
             for name in &names {
-                let t = st
-                    .get(name)
-                    .ok_or_else(|| {
-                        format!("the file has no `{name}`, which param `{}` names", p.name)
-                    })?
-                    .clone();
+                let t = st.get(name).ok_or_else(|| {
+                    format!("the file has no `{name}`, which param `{}` names", p.name)
+                })?;
                 if t.shape != want {
                     return Err(format!(
                         "`{name}` is {:?} in the file, param `{}` needs {want:?}",
                         t.shape, p.name
                     ));
                 }
-                data.extend(st.read_data(&t)?);
+                tensors.push(t.clone());
                 used += 1;
             }
-            out.push(Saved {
+            out.push(FileParam {
                 name: p.name.clone(),
                 shape: p.ty.shape.clone(),
-                data,
+                tensors,
             });
         }
         if used != st.tensors.len() {

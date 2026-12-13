@@ -1368,12 +1368,12 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let from = match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
         Some(file) if resume.is_none() => {
             let file = program_dir(path).join(file);
-            let params = t.load_from(&file)?;
+            let params = t.open_from(&file)?;
             println!("starting from {}", file.display());
             if let Some(line) = missing_line(&t, &params) {
                 println!("{line}");
             }
-            Some(params)
+            Some(params.read()?)
         }
         _ => None,
     };
@@ -1626,7 +1626,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "note: this model has no KV cache, so every token runs the whole forward model: {e}"
         );
     }
-    let mut params = t.load_from(load)?;
+    let params = t.open_from(load)?;
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
@@ -1636,6 +1636,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     } else {
         // The interpreter computes in f32 on the values the compiled
         // models would hold.
+        let mut params = params.read()?;
         t.store_weights(&mut params, weights);
         let start = frugl_train::RunOptions {
             from: Some(params),
@@ -1677,7 +1678,7 @@ fn sample_rows(
         t.check_sampling(s)?;
     }
     let rows = rows.unwrap_or(all.len().min(SAMPLE_ROWS));
-    let mut params = t.load_from(load)?;
+    let params = t.open_from(load)?;
     if let Some(line) = missing_line(t, &params) {
         eprintln!("note: {line}");
     }
@@ -1687,6 +1688,7 @@ fn sample_rows(
             t.build_row_sampler(&opts, o.device(), weights, rows, || o.compiling(&opts))?;
         t.sample_rows_from(&sampler, params, o.seed, &all)?
     } else {
+        let mut params = params.read()?;
         t.store_weights(&mut params, weights);
         let start = frugl_train::RunOptions {
             from: Some(params),
@@ -1749,7 +1751,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     let t = o.trainer(&m.program, &m.src, &m.module, false)?;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(&m.tokenizer, tk)?;
-    let mut params = t.load_from(&m.load)?;
+    let params = t.open_from(&m.load)?;
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
@@ -1768,6 +1770,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     } else {
         // The interpreter computes in f32 on the values the compiled
         // models would hold.
+        let mut params = params.read()?;
         t.store_weights(&mut params, weights);
         let start = frugl_train::RunOptions {
             from: Some(params),
@@ -1850,7 +1853,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
         format!("127.0.0.1:{port}: {}{hint}", frugl_train::io_message(&e))
     })?;
     let port = listener.local_addr().map_or(port, |a| a.port());
-    let mut params = t.load_from(&m.load)?;
+    let params = t.open_from(&m.load)?;
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
@@ -1889,6 +1892,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
         let sampler = o.build_sampler(&t, weights)?;
         t.with_sampler(&sampler, params, o.seed, run)
     } else {
+        let mut params = params.read()?;
         t.store_weights(&mut params, weights);
         let start = frugl_train::RunOptions {
             from: Some(params),
@@ -2274,7 +2278,7 @@ fn parse_weights(v: Option<&String>) -> Result<frugl_train::Weights, String> {
 
 /// The line that names the params a run starts from their init because
 /// the file it loads does not hold them, so that a typo in a name shows.
-fn missing_line(t: &frugl_train::Trainer, params: &[frugl_train::Saved]) -> Option<String> {
+fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Option<String> {
     let missing = t.missing_params(params);
     (!missing.is_empty()).then(|| {
         format!(
