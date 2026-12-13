@@ -9,6 +9,8 @@ root of the repository. From a source build, `cargo install --path
 crates/frugl-cli` puts `frugl` on your `PATH`, or run
 `export PATH="$PWD/target/release:$PATH"` after `cargo build --release`.
 
+[How frugl compiles a model](compiler.md) explains what happens between a program and its kernels.
+
 ## Commands
 
 Requires Rust 1.88 or newer. `frugl build` output and the default
