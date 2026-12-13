@@ -49,8 +49,8 @@ pub use native::{
     default_cache, metal_max_buffer,
 };
 pub use sample::{
-    Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampling, Weights, plan_sampling,
-    plan_sampling_by, sampling_models,
+    Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop, TokenSampling,
+    Weights, plan_sampling, plan_sampling_by, sampling_models,
 };
 pub use tokenizer::{Encoder, Tokenizer};
 
@@ -1047,6 +1047,17 @@ impl Trainer {
         s: &[Sampling],
         rows: usize,
     ) -> Result<Vec<String>, String> {
+        self.texts(s, |s| self.sample_tokens(env, s, rows))
+    }
+
+    /// As [`Trainer::sample_rows`], with prompts of tokens: gives the
+    /// tokens that each row generated and why it ended.
+    pub fn sample_tokens<F: Float>(
+        &self,
+        env: &Env<F>,
+        s: &[TokenSampling],
+        rows: usize,
+    ) -> Result<Vec<Sampled>, String> {
         let kv = self.row_graphs(rows)?;
         let mut kenv = self.forward_env(env);
         kenv.inputs = vec![None; kv.step.inputs.len()];

@@ -1,6 +1,6 @@
 //! Generating text with a trained model.
 
-use crate::{Kv, Rng, Saved, Trainer, forward_model};
+use crate::{Kv, Rng, Saved, Tokenizer, Trainer, Vocab, forward_model};
 use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf};
@@ -104,6 +104,40 @@ pub struct Sampling {
     pub seed: u64,
 }
 
+/// A [`Sampling`] whose prompt is tokens, such as those of a chat
+/// template. Sampling reads them as they are and needs no tokenizer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct TokenSampling {
+    /// The tokens to continue: at least one, each below the number of
+    /// tokens of the model.
+    pub prompt: Vec<u32>,
+    /// How many tokens to generate at most.
+    pub tokens: usize,
+    /// As [`Sampling::temperature`].
+    pub temperature: f64,
+    /// As [`Sampling::seed`].
+    pub seed: u64,
+}
+
+/// The tokens generated after a prompt, and why they ended.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Sampled {
+    /// The new tokens, without the token that ended them.
+    pub tokens: Vec<u32>,
+    /// Why they ended.
+    pub stop: Stop,
+}
+
+/// Why generating ended.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Stop {
+    /// The model drew this token, one that ends a document, such as
+    /// end-of-text.
+    Token(u32),
+    /// As many tokens as asked for, or the context was full.
+    Length,
+}
+
 impl Trainer {
     /// Rounds the values of `params` as the models that sample with
     /// `weights` store them, so that the interpreter, which runs the f32
@@ -129,12 +163,10 @@ impl Trainer {
         self.start(s).map(|_| ())
     }
 
-    /// The tokens sampling starts from and the number of tokens it draws
-    /// from.
-    fn start(&self, s: &Sampling) -> Result<(Vec<u32>, usize), String> {
-        if !(s.temperature >= 0.0 && s.temperature.is_finite()) {
-            return Err(format!("bad temperature {}", s.temperature));
-        }
+    /// The tokens sampling starts from, and what turns the tokens it draws
+    /// into text.
+    fn start(&self, s: &Sampling) -> Result<(Vec<u32>, Text<'_>), String> {
+        check_temperature(s.temperature)?;
         match (&self.vocab, &self.tokenizer) {
             (Some(v), _) => {
                 let tokens = v
@@ -143,7 +175,7 @@ impl Trainer {
                 if tokens.is_empty() {
                     return Err("the prompt is empty".into());
                 }
-                Ok((tokens, v.len()))
+                Ok((tokens, Text::Vocab(v)))
             }
             (None, Some(tk)) => {
                 let prompt = tk.prompt(&s.prompt).map_err(|c| {
@@ -158,7 +190,7 @@ impl Trainer {
                         self.classes
                     ));
                 }
-                Ok((prompt, self.classes.min(tk.len())))
+                Ok((prompt, Text::Tokenizer(tk)))
             }
             (None, None) => Err(
                 "cannot generate text: the model trains on .bin token files, \
@@ -166,6 +198,31 @@ impl Trainer {
                  to turn their tokens into text"
                     .into(),
             ),
+        }
+    }
+
+    /// Checks that sampling can continue the tokens of `s`.
+    fn check_tokens(&self, s: &TokenSampling) -> Result<(), String> {
+        check_temperature(s.temperature)?;
+        if s.prompt.is_empty() {
+            return Err("the prompt has no tokens".into());
+        }
+        if let Some(&k) = s.prompt.iter().find(|&&k| k as usize >= self.classes) {
+            return Err(format!(
+                "the prompt has token {k}, but the model has {} tokens",
+                self.classes
+            ));
+        }
+        Ok(())
+    }
+
+    /// The number of tokens that sampling draws from, and the tokens that
+    /// end a document, where it stops.
+    fn draws(&self) -> (usize, &[u32]) {
+        match (&self.vocab, &self.tokenizer) {
+            (Some(v), _) => (v.len(), &[]),
+            (None, Some(tk)) => (self.classes.min(tk.len()), &tk.stops),
+            (None, None) => (self.classes, &[]),
         }
     }
 
@@ -181,11 +238,8 @@ impl Trainer {
         cache: bool,
         logits: &mut Logits,
     ) -> Result<String, String> {
-        let (mut tokens, n) = self.start(s)?;
-        let stops: &[u32] = match (&self.vocab, &self.tokenizer) {
-            (None, Some(tk)) => &tk.stops,
-            _ => &[],
-        };
+        let (mut tokens, text) = self.start(s)?;
+        let (n, stops) = self.draws();
         let t = self.shape[1];
         let mut rng = Rng(s.seed);
         let start = tokens.len();
@@ -226,50 +280,47 @@ impl Trainer {
             tokens.push(next);
         }
         let (prompt, new) = tokens.split_at(start);
-        Ok(match (&self.vocab, &self.tokenizer) {
-            (Some(v), _) => v.decode(new),
-            (None, tk) => tk.as_ref().unwrap().decode_after(prompt, new),
-        })
+        Ok(text.decode(prompt, new))
     }
 }
 
 impl Trainer {
-    /// Generates text for every `Sampling` of `s`, up to `rows` of them at
-    /// once, with a model that runs `rows` rows at once, each with its own
-    /// KV cache. `logits` runs the model and returns the logits of every
-    /// row, one after another. Each text is what [`Trainer::decode`]
-    /// generates for its `Sampling` alone, from logits that are the same,
-    /// with one difference: a row ends when its context is full, where
-    /// one row alone goes on with the last `T` tokens.
+    /// Generates tokens for every `TokenSampling` of `s`, up to `rows` of
+    /// them at once, with a model that runs `rows` rows at once, each with
+    /// its own KV cache. `logits` runs the model and returns the logits of
+    /// every row, one after another. Each row draws what
+    /// [`Trainer::decode`] draws for its prompt alone, from logits that are
+    /// the same, with one difference: a row ends when its context is full,
+    /// where one row alone goes on with the last `T` tokens.
     pub(crate) fn decode_rows(
         &self,
-        s: &[Sampling],
+        s: &[TokenSampling],
         rows: usize,
         logits: &mut RowLogits,
-    ) -> Result<Vec<String>, String> {
-        let stops: &[u32] = match (&self.vocab, &self.tokenizer) {
-            (None, Some(tk)) => &tk.stops,
-            _ => &[],
-        };
+    ) -> Result<Vec<Sampled>, String> {
+        for s in s {
+            self.check_tokens(s)?;
+        }
+        let (n, stops) = self.draws();
         let t = self.shape[1];
-        let mut texts = Vec::new();
+        let mut sampled = Vec::new();
         for group in s.chunks(rows) {
-            let mut starts = Vec::new();
-            for s in group {
-                starts.push(self.start(s)?);
-            }
-            let n = starts[0].1;
-            let mut tokens: Vec<Vec<u32>> = starts.into_iter().map(|s| s.0).collect();
+            let mut tokens: Vec<Vec<u32>> = group.iter().map(|s| s.prompt.clone()).collect();
             let prompts: Vec<usize> = tokens.iter().map(Vec::len).collect();
             // The position of each row's first token in the model's window.
             let first: Vec<usize> = prompts.iter().map(|len| len.saturating_sub(t)).collect();
             let mut rngs: Vec<Rng> = group.iter().map(|s| Rng(s.seed)).collect();
             let mut live: Vec<bool> = group.iter().map(|s| s.tokens > 0).collect();
+            let mut stop = vec![Stop::Length; group.len()];
             if !live.contains(&true) {
-                texts.extend(group.iter().map(|_| String::new()));
+                let empty = |stop| Sampled {
+                    tokens: Vec::new(),
+                    stop,
+                };
+                sampled.extend(stop.into_iter().map(empty));
                 continue;
             }
-            // A row without a text reads one token and is never live.
+            // A row without a prompt reads one token and is never live.
             let spare = &tokens[0][..1];
             let windows: Vec<&[u32]> = (0..rows)
                 .map(|r| tokens.get(r).map_or(spare, |k| &k[first[r]..]))
@@ -289,6 +340,7 @@ impl Trainer {
                     let next = pick(row, group[r].temperature, &mut rngs[r]) as u32;
                     if stops.contains(&next) {
                         live[r] = false;
+                        stop[r] = Stop::Token(next);
                         continue;
                     }
                     tokens[r].push(next);
@@ -305,15 +357,37 @@ impl Trainer {
                 // writes the same values into the same slot of its cache.
                 out = logits(Feeds::Next(&feeds))?;
             }
-            for (tokens, start) in tokens.iter().zip(prompts) {
-                let (prompt, new) = tokens.split_at(start);
-                texts.push(match (&self.vocab, &self.tokenizer) {
-                    (Some(v), _) => v.decode(new),
-                    (None, tk) => tk.as_ref().unwrap().decode_after(prompt, new),
-                });
+            for ((mut tokens, start), stop) in tokens.into_iter().zip(prompts).zip(stop) {
+                let tokens = tokens.split_off(start);
+                sampled.push(Sampled { tokens, stop });
             }
         }
-        Ok(texts)
+        Ok(sampled)
+    }
+
+    /// The texts that `rows` generates for the prompts of `s`, which it
+    /// gets as tokens.
+    pub(crate) fn texts(
+        &self,
+        s: &[Sampling],
+        rows: impl FnOnce(&[TokenSampling]) -> Result<Vec<Sampled>, String>,
+    ) -> Result<Vec<String>, String> {
+        let (mut all, mut texts) = (Vec::new(), Vec::new());
+        for s in s {
+            let (prompt, text) = self.start(s)?;
+            all.push(TokenSampling {
+                prompt,
+                tokens: s.tokens,
+                temperature: s.temperature,
+                seed: s.seed,
+            });
+            texts.push(text);
+        }
+        let sampled = rows(&all)?;
+        let rows = all.iter().zip(texts).zip(sampled);
+        Ok(rows
+            .map(|((s, text), new)| text.decode(&s.prompt, &new.tokens))
+            .collect())
     }
 }
 
@@ -693,6 +767,33 @@ pub enum Feeds<'a> {
 /// Runs a model on what its rows are fed and gives the logits of each
 /// row's next token, one row after another.
 pub type RowLogits<'a> = dyn FnMut(Feeds) -> Result<Vec<f64>, String> + 'a;
+
+/// What turns the tokens that sampling draws into text.
+#[derive(Copy, Clone)]
+enum Text<'a> {
+    /// The characters of text data.
+    Vocab(&'a Vocab),
+    /// The tokenizer of token files.
+    Tokenizer(&'a Tokenizer),
+}
+
+impl Text<'_> {
+    /// The text of the tokens `new` after the tokens `prompt`.
+    fn decode(self, prompt: &[u32], new: &[u32]) -> String {
+        match self {
+            Text::Vocab(v) => v.decode(new),
+            Text::Tokenizer(tk) => tk.decode_after(prompt, new),
+        }
+    }
+}
+
+/// Checks that `temperature` is 0 or a finite positive number.
+fn check_temperature(temperature: f64) -> Result<(), String> {
+    if !(temperature >= 0.0 && temperature.is_finite()) {
+        return Err(format!("bad temperature {temperature}"));
+    }
+    Ok(())
+}
 
 /// Draws a token from the softmax of `logits / temperature`, or takes the
 /// first most likely one at temperature 0.
