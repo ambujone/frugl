@@ -1230,15 +1230,33 @@ fn token_samplings(t: &Trainer) -> Vec<TokenSampling> {
     row_samplings().into_iter().map(tokens).collect()
 }
 
+/// The tokens that the interpreter samples for `s` on `rows` rows, and
+/// the number of rows in each group it gave them in.
+fn sample_tokens(
+    t: &Trainer,
+    env: &Env<f32>,
+    s: &[TokenSampling],
+    rows: usize,
+) -> Result<(Vec<Sampled>, Vec<usize>), String> {
+    let (mut all, mut groups) = (Vec::new(), Vec::new());
+    t.sample_tokens(env, s, rows, |group| {
+        groups.push(group.len());
+        all.extend(group);
+        Ok(())
+    })?;
+    Ok((all, groups))
+}
+
 /// Rows with prompts of tokens generate the tokens of the texts that the
-/// same prompts as text give. Text data has no token that ends a
+/// same prompts as text give, a group of rows at a time. Text data has no token that ends a
 /// document, so every row ends at its length or at the end of its context.
 #[test]
 fn interpreter_samples_tokens_as_text() {
     for t in [tiny(), qwen2(), chunked(tiny(), 3)] {
         let env = Env::<f32>::new(&t.step, 1);
         let texts = t.sample_rows(&env, &row_samplings(), 3).unwrap();
-        let rows = t.sample_tokens(&env, &token_samplings(&t), 3).unwrap();
+        let (rows, groups) = sample_tokens(&t, &env, &token_samplings(&t), 3).unwrap();
+        assert_eq!(groups, [3, 3, 1]);
         for ((s, text), row) in row_samplings().iter().zip(texts).zip(rows) {
             assert_eq!(t.vocab.as_ref().unwrap().decode(&row.tokens), text);
             let room = t.shape[1] + 1 - s.prompt.chars().count();
@@ -1246,6 +1264,19 @@ fn interpreter_samples_tokens_as_text() {
             assert_eq!(row.stop, Stop::Length);
         }
     }
+    // An error from the taker of the groups stops sampling.
+    let t = tiny();
+    let mut groups = 0;
+    let e = t.sample_tokens(
+        &Env::<f32>::new(&t.step, 1),
+        &token_samplings(&t),
+        3,
+        |_| {
+            groups += 1;
+            Err("full".into())
+        },
+    );
+    assert_eq!((e, groups), (Err("full".to_string()), 1));
 }
 
 /// A row ends at the first of its stop tokens that it draws, which it
@@ -1256,7 +1287,7 @@ fn rows_end_at_a_stop_token() {
     let t = tiny();
     let env = Env::<f32>::new(&t.step, 1);
     let mut all = token_samplings(&t);
-    let free = t.sample_tokens(&env, &all, 3).unwrap();
+    let free = sample_tokens(&t, &env, &all, 3).unwrap().0;
     // A token that row 1 draws first after other tokens.
     let drawn = &free[1].tokens;
     let at = (1..drawn.len()).find(|&i| !drawn[..i].contains(&drawn[i]));
@@ -1268,7 +1299,7 @@ fn rows_end_at_a_stop_token() {
             s.stops = vec![stop, u32::MAX];
         }
     }
-    let rows = t.sample_tokens(&env, &all, 3).unwrap();
+    let rows = sample_tokens(&t, &env, &all, 3).unwrap().0;
     assert_eq!(rows[1].tokens.len(), at);
     for ((s, free), row) in all.iter().zip(&free).zip(&rows) {
         let first = free.tokens.iter().position(|&k| k == stop);
@@ -1289,7 +1320,7 @@ fn rows_end_at_a_stop_token() {
             prompt,
             ..all[0].clone()
         };
-        let got = t.sample_tokens(&env, &[s], 1).unwrap_err();
+        let got = sample_tokens(&t, &env, &[s], 1).unwrap_err();
         assert!(got.contains(e), "{got}");
     }
 }

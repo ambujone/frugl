@@ -294,19 +294,21 @@ impl Trainer {
     /// every row, one after another. Each row draws what
     /// [`Trainer::decode`] draws for its prompt alone, from logits that are
     /// the same, with one difference: a row ends when its context is full,
-    /// where one row alone goes on with the last `T` tokens.
+    /// where one row alone goes on with the last `T` tokens. Gives `each`
+    /// the tokens of each group of `rows` rows as soon as they are done, in
+    /// the order of `s`, and stops at its first error.
     pub(crate) fn decode_rows(
         &self,
         s: &[TokenSampling],
         rows: usize,
         logits: &mut RowLogits,
-    ) -> Result<Vec<Sampled>, String> {
+        each: &mut Each,
+    ) -> Result<(), String> {
         for s in s {
             self.check_tokens(s)?;
         }
         let n = self.draws().0;
         let t = self.shape[1];
-        let mut sampled = Vec::new();
         for group in s.chunks(rows) {
             let mut tokens: Vec<Vec<u32>> = group.iter().map(|s| s.prompt.clone()).collect();
             let prompts: Vec<usize> = tokens.iter().map(Vec::len).collect();
@@ -320,7 +322,7 @@ impl Trainer {
                     tokens: Vec::new(),
                     stop,
                 };
-                sampled.extend(stop.into_iter().map(empty));
+                each(stop.into_iter().map(empty).collect())?;
                 continue;
             }
             // A row without a prompt reads one token and is never live.
@@ -360,12 +362,14 @@ impl Trainer {
                 // writes the same values into the same slot of its cache.
                 out = logits(Feeds::Next(&feeds))?;
             }
+            let mut done = Vec::with_capacity(group.len());
             for ((mut tokens, start), stop) in tokens.into_iter().zip(prompts).zip(stop) {
                 let tokens = tokens.split_off(start);
-                sampled.push(Sampled { tokens, stop });
+                done.push(Sampled { tokens, stop });
             }
+            each(done)?;
         }
-        Ok(sampled)
+        Ok(())
     }
 
     /// The texts that `rows` generates for the prompts of `s`, which it
@@ -373,7 +377,7 @@ impl Trainer {
     pub(crate) fn texts(
         &self,
         s: &[Sampling],
-        rows: impl FnOnce(&[TokenSampling]) -> Result<Vec<Sampled>, String>,
+        rows: impl FnOnce(&[TokenSampling], &mut Each) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
         let stops = self.draws().1;
         let (mut all, mut texts) = (Vec::new(), Vec::new());
@@ -388,7 +392,11 @@ impl Trainer {
             });
             texts.push(text);
         }
-        let sampled = rows(&all)?;
+        let mut sampled = Vec::new();
+        rows(&all, &mut |group| {
+            sampled.extend(group);
+            Ok(())
+        })?;
         let rows = all.iter().zip(texts).zip(sampled);
         Ok(rows
             .map(|((s, text), new)| text.decode(&s.prompt, &new.tokens))
@@ -772,6 +780,10 @@ pub enum Feeds<'a> {
 /// Runs a model on what its rows are fed and gives the logits of each
 /// row's next token, one row after another.
 pub type RowLogits<'a> = dyn FnMut(Feeds) -> Result<Vec<f64>, String> + 'a;
+
+/// Takes the tokens of a group of rows that sampling finished, and fails
+/// to stop it.
+pub(crate) type Each<'a> = dyn FnMut(Vec<Sampled>) -> Result<(), String> + 'a;
 
 /// What turns the tokens that sampling draws into text.
 #[derive(Copy, Clone)]

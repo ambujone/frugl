@@ -563,18 +563,22 @@ impl Trainer {
         seed: u64,
         s: &[Sampling],
     ) -> Result<Vec<String>, String> {
-        self.texts(s, |s| self.sample_tokens_from(sampler, params, seed, s))
+        self.texts(s, |s, each| {
+            self.sample_tokens_from(sampler, params, seed, s, each)
+        })
     }
 
-    /// As [`Trainer::sample_rows_from`], with prompts of tokens: gives the
-    /// tokens that each row generated and why it ended.
+    /// As [`Trainer::sample_rows_from`], with prompts of tokens: gives
+    /// `each` the tokens that each row generated and why it ended, as
+    /// [`Trainer::sample_tokens`] does.
     pub fn sample_tokens_from(
         &self,
         sampler: &Sampler,
         params: impl Into<Params>,
         seed: u64,
         s: &[TokenSampling],
-    ) -> Result<Vec<Sampled>, String> {
+        mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let Some(kv) = &sampler.rows else {
             return Err("internal error: the sampler runs one row".into());
         };
@@ -606,7 +610,7 @@ impl Trainer {
             let out = [&pre, &next][m].output_data(outs[m]);
             Ok(out.iter().map(|&v| v as f64).collect())
         };
-        self.decode_rows(s, rows, &mut logits)
+        self.decode_rows(s, rows, &mut logits, &mut each)
     }
 
     /// A new arena for the models of `sampler` that holds `params`, and
