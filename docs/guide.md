@@ -1343,8 +1343,8 @@ server prints a line for each request with these counts and times.
 
 ## Use your model in Ollama
 
-`frugl export --gguf` writes a GGUF file, the format of llama.cpp, which
-Ollama and LM Studio also read. The file holds the model's tensors, its
+`frugl export --gguf` writes a GGUF file, the format Ollama reads. The
+file holds the model's tensors, its
 config, its tokenizer and its chat template, taken from the folder of the
 program's `model ... from` file. After the README's pirate fine-tune:
 
