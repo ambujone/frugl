@@ -11,19 +11,19 @@ explains what makes a change easy to review and merge.
   crash, a plan that uses more memory than it reports and a confusing
   error message are all bugs.
 - **Try it on your machine.** Speed has only been measured on Apple
-  silicon and a Tesla T4. Results from Linux, x86-64 or other GPUs help,
+  silicon and a Tesla T4. Results from Linux, x86-64 or other GPUs help
   even when everything works.
 - **Add an example.** A model or dataset that frugl cannot handle yet is a
   good issue and one it can handle is a good example.
 - **Fix something.** Issues labeled `good first issue` are small and
-  self-contained. Leave a comment on the issue before you start, so two
+  self-contained. Leave a comment on the issue before you start so two
   people don't do the same work.
 
-Questions go in [Discussions](https://github.com/ambujone/frugl/discussions),
+Questions go in [Discussions](https://github.com/ambujone/frugl/discussions)
 so issues stay for bugs and planned work.
 
-For anything bigger, such as a new op, a language change, a new backend or
-a change to the planner, open an issue first and describe what you want to
+For anything bigger (such as a new op, a language change, a new backend or
+a change to the planner) open an issue first and describe what you want to
 do. That way we can agree on the design before you write the code.
 
 ## Building and testing
@@ -49,8 +49,8 @@ CI runs the same tests with [cargo-nextest](https://nexte.st), which runs
 the tests of all binaries in parallel. `cargo nextest run --workspace` does
 that locally too if you have it installed.
 
-`FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or,
-on Linux, OpenBLAS (`libopenblas-dev`) fail instead of skipping when the
+`FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or
+OpenBLAS on Linux (`libopenblas-dev`) fail instead of skipping when the
 tool is missing. On Linux the Metal tests are skipped. The CUDA tests
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
@@ -62,8 +62,8 @@ rerun them with `FRUGL_BLESS=1` and check the diff of the golden files.
 The llm.c check needs llm.c's GPT-2 files and is not part of the normal
 run. [docs/llmc-check.md](docs/llmc-check.md) shows how to run it.
 
-If you change `examples/tiny`, copy the changed files to `docs/tiny` too,
-since the web demo reads them from there. CI checks that the two match.
+If you change `examples/tiny`, copy the changed files to `docs/tiny` too
+because the web demo reads them from there. CI checks that the two match.
 
 ## Where things live
 
@@ -102,7 +102,7 @@ says more about each crate.
   think a crate is worth it, ask in an issue first.
 - **Docs that match.** If you change output that the README or `docs/`
   quotes, update those numbers in the same pull request.
-- **Code in the style of the file.** Comments say why, not what. There
+- **Code in the style of the file.** Comments say why rather than what. There
   is no dead code.
 
 ## Commit messages
@@ -117,14 +117,14 @@ docs: describe mapped token files and the driver's notes
 ```
 
 Common types are `fix`, `feat`, `perf`, `docs`, `test` and `chore`. After
-the subject line, the body says why the change is needed and how it was
+the subject line the body says why the change is needed and how it was
 tested. Pull requests are usually squash-merged, so the title becomes
 the commit on `main`. Write it in the same style.
 
 ## Changelog
 
-If your change is something users will notice, such as a new feature, a
-fixed bug or a change in output, add a line under Unreleased in
+If your change is something users will notice (a new feature, a
+fixed bug or a change in output), add a line under Unreleased in
 [CHANGELOG.md](CHANGELOG.md). Say what changed for the user in one or two
 sentences. Releases take their notes from that section.
 
@@ -159,5 +159,5 @@ conditions.
 
 Only submit code you wrote or have the right to submit. If you port code
 from another project, its license must allow use under both MIT and
-Apache 2.0, and the pull request and a comment in the code say where it
+Apache 2.0. The pull request and a comment in the code say where it
 came from. Code under the GPL or with no license can't be merged.

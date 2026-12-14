@@ -64,7 +64,7 @@
      "name": "Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air. The plan for a step of 128 tokens is 8.25 GiB, with some values stored in 16 or 8 bits. The longest run so far is 50 steps."
+      "text": "Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air. The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits. The longest run so far is 50 steps."
      }
     },
     {
@@ -72,7 +72,7 @@
      "name": "How much memory does fine-tuning an LLM take?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "It depends on the model, the context length and how values are stored. Pick a model or paste a Hugging Face id in the planner above to see the plan for your budget. The table above lists the smallest plans for full fine-tunes at 256 tokens, for example 8.07 GiB for Llama-3.2-1B and 45.03 GiB for Qwen2.5-7B with bf16 and int8."
+      "text": "It depends on the model, the context length and how values are stored. Pick a model or paste a Hugging Face id in the planner above to see the plan for your budget. The table above lists the smallest plans for full fine-tunes at 256 tokens. For example it is 8.07 GiB for Llama-3.2-1B and 45.03 GiB for Qwen2.5-7B with bf16 and int8."
      }
     },
     {
@@ -481,17 +481,17 @@
       <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>as written</b></div>
       <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>46% less with frugl</small></b></div>
     </div>
-    <figcaption>Planned memory of one training step on 128 tokens. As written, all values
+    <figcaption>Planned memory of one training step on 128 tokens. As written all values
       are in 32 bits. frugl's plan stores some in 16 or 8 bits.
       <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></figcaption>
   </figure>
 </div>
 <ul class="numbers">
-  <li><b>40 seconds</b><span>to teach a small model to talk like a pirate, on a MacBook Air.
+  <li><b>40 seconds</b><span>to teach a small model to talk like a pirate on a MacBook Air.
     <a href="#demo" aria-label="See the pirate demo">See it</a></span></li>
-  <li><b>55% less</b><span>memory to train GPT-2 124M than eager PyTorch (its default mode): 3.13&nbsp;GiB, not 6.90.
+  <li><b>55% less</b><span>memory to train GPT-2 124M than eager PyTorch (its default mode): 3.13&nbsp;GiB instead of 6.90.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
-  <li><b>539 tokens/s</b><span>written on a MacBook Air by <span class="name">SmolLM2-135M</span>, a small model with 4-bit weights.
+  <li><b>539 tokens/s</b><span>written on a MacBook Air by the small model <span class="name">SmolLM2-135M</span> with 4-bit weights.
     <a href="https://github.com/ambujone/frugl#speed" aria-label="See how the 539 tokens per second were measured">See how</a></span></li>
 </ul>
 </div>
@@ -501,7 +501,7 @@
 <section class="fit" id="fit" data-mode="fit" aria-labelledby="fit-title">
 <h2 id="fit-title" tabindex="-1">Will your model fit?</h2>
 <p class="sub">Pick a model or paste a Hugging Face id of up to about 8B. Then drag the slider to set a memory
-limit. frugl answers in this page, without downloading any weights.</p>
+limit. frugl answers in this page without downloading any weights.</p>
 <div class="card">
 <div class="choose">
   <fieldset class="segmented">
@@ -519,8 +519,8 @@ limit. frugl answers in this page, without downloading any weights.</p>
 <p id="fit-id-note" class="small" role="status" aria-live="polite"></p>
 <p id="fit-verdict" class="verdict" role="status" aria-live="polite"></p>
 <noscript><p>The compiler runs in this page with JavaScript and WebAssembly. For a full fine-tune of
-Llama-3.2-1B at batch 1 and context 1024 in 16 GiB it answers: fits, with 14.50 GiB planned for a training step
-and the optimizer state in 8 bits, instead of 21.37 GiB with all values in 32 bits.</p></noscript>
+Llama-3.2-1B at batch 1 and context 1024 in 16 GiB it answers that it fits. It plans 14.50 GiB for a training step
+with the optimizer state in 8 bits instead of 21.37 GiB with all values in 32 bits.</p></noscript>
 <div class="budget-head">
   <label for="fit-budget">Memory budget</label>
   <output id="fit-budget-value" for="fit-budget">16.00 GiB</output>
@@ -565,7 +565,7 @@ what training remembers from earlier steps.</p>
 </ul>
 <p class="muted small">The KV cache is what the model keeps about the text so far. It holds
 <span id="run-kv-note"></span>. This plan is for running the model with frugl. Other
-tools, such as llama.cpp or Ollama, use different amounts.</p>
+tools such as llama.cpp or Ollama use different amounts.</p>
 </div>
 <p id="fit-setup" class="small"></p>
 <p id="fit-timing" class="timing"></p>
@@ -592,7 +592,7 @@ tools, such as llama.cpp or Ollama, use different amounts.</p>
   <label><input type="checkbox" id="fit-int8" checked> <code>allow store int8 for optimizer</code></label>
 </div>
 <p class="muted small fit-only">These lines let frugl store some temporary values (activations) in 16 bits (bf16)
-and the optimizer state in 8 bits (int8), instead of 32. That saves memory and changes results a little.</p>
+and the optimizer state in 8 bits (int8) instead of 32. That saves memory and changes results a little.</p>
 <p class="muted small run-only" hidden>f32 stores each weight in 32 bits. bf16, q8 and q4 use about 16, 8 and 4.</p>
 </div>
 <p class="muted small">From <a id="fit-source" href="https://huggingface.co/unsloth/Llama-3.2-1B/blob/main/config.json">unsloth/Llama-3.2-1B/config.json</a><span id="fit-params"></span></p>
@@ -624,48 +624,48 @@ Not every model in the list has been run yet.</p>
   <p class="muted small">frugl plans every model in the list. It has trained SmolLM2-135M and 360M, Qwen2.5-0.5B
   and 3B, Qwen3-0.6B, Llama-3.2-1B, TinyLlama-1.1B and Gemma 3 270M. Qwen2.5-3B ran 5 steps and was checked
   against Hugging Face transformers on a Kaggle CPU machine. Qwen3-8B was fine-tuned with LoRA and
-  4-bit weights on a Kaggle T4 GPU. The other models, such as SmolLM2-1.7B,
-  Qwen2.5-1.5B and Qwen2.5-7B, have only been planned.</p>
+  4-bit weights on a Kaggle T4 GPU. The other models such as SmolLM2-1.7B,
+  Qwen2.5-1.5B and Qwen2.5-7B have only been planned.</p>
 </details>
 <details class="run-only" hidden>
   <summary>What the plan covers</summary>
   <p class="muted small">The page writes the program from the model's config.json as
-  <code>frugl new</code> does, then plans generating text as <code>frugl plan --sample</code>
+  <code>frugl new</code> does and then plans generating text as <code>frugl plan --sample</code>
   does. The plan covers the weights, a KV cache for the whole context and the temporary
   buffers of the two models that generate text: one reads the prompt and one adds a
-  token at a time. It does not cover the rest of the process, such as the runtime and
+  token at a time. It does not cover the rest of the process such as the runtime and
   the compiled code.</p>
   <p class="muted small">frugl reads a prompt of up to 2048 tokens in one pass. It reads
-  a longer one in chunks, each attending to the KV cache filled so far, so one head's
-  attention scores stay within 16 MiB and the temporary buffers grow in step with the
-  context, as the KV cache does. q8 and q4 store the weights in blocks of 32 values
-  with one bf16 scale each. Every op computes in f32, so the KV cache is f32 too,
-  whatever the weights are. For a model whose attention has a sliding window, such as
-  Gemma 3 270M, frugl takes contexts up to the window.</p>
+  a longer one in chunks that each attend to the KV cache filled so far. That keeps one head's
+  attention scores within 16 MiB, and the temporary buffers grow in step with the
+  context as the KV cache does. q8 and q4 store the weights in blocks of 32 values
+  with one bf16 scale each. Every op computes in f32, so the KV cache is f32 too
+  whatever the weights are. For a model whose attention has a sliding window (such as
+  Gemma 3 270M) frugl takes contexts up to the window.</p>
 </details>
 <details class="fit-only">
   <summary>What the plan covers</summary>
   <p class="muted small">The page writes the training program from the model's
-  config.json as <code>frugl new</code> does, then plans one step of a full fine-tune
-  with the AdamW optimizer. A full fine-tune updates every weight. To fit the budget, the
+  config.json as <code>frugl new</code> does and then plans one step of a full fine-tune
+  with the AdamW optimizer. A full fine-tune updates every weight. To fit the budget the
   compiler drops some temporary values (activations) and computes them again when they are
   needed. Where you allow it, it also stores activations in bf16 and optimizer state in int8.</p>
-  <p class="muted small">With LoRA, the page writes the program as <code>frugl new --lora</code>
-  does. LoRA trains small added weights and keeps the model's own weights frozen, stored in
-  bf16, so the optimizer state is only for the added weights.</p>
+  <p class="muted small">With LoRA the page writes the program as <code>frugl new --lora</code>
+  does. LoRA trains small added weights and keeps the model's own weights frozen in
+  bf16. So the optimizer state is only for the added weights.</p>
   <p class="muted small">The budget covers the training step: its weights (params), optimizer
-  state and temporary buffers. It does not cover the rest of the process, such as the
+  state and temporary buffers. It does not cover the rest of the process such as the
   data, the runtime and the compiled step (see
   <a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
   f32. For GPT-2 124M there is a measured run: its step at batch 4x64 plans 1.93 GiB
   and the whole process peaked at 2.12 GB on macOS.</p>
-  <p class="muted small">frugl reads Mistral's SentencePiece tokenizer, but no Mistral
-  weights have been loaded yet, since the smallest are 14 GB.</p>
+  <p class="muted small">frugl reads Mistral's SentencePiece tokenizer. No Mistral
+  weights have been loaded yet since the smallest are 14 GB.</p>
 </details>
 </section>
 
 <section class="demo" id="demo" aria-labelledby="demo-title">
-<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds, on a 450 MiB budget</h2>
+<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds on a 450 MiB budget</h2>
 <p class="sub">The same question to SmolLM2-135M-Instruct, before and after 100 training steps on an M4 MacBook Air.</p>
 <div class="chat">
   <div class="ask"><p>Where should I go on holiday?</p></div>
@@ -694,8 +694,8 @@ Not every model in the list has been run yet.</p>
 </picture>
 <p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
 </div>
-<p class="muted small">Training and the two compile waits are sped up, as the title bar shows. The question
-was picked from 10, and many of this small model's answers are wrong. Only a small part added to the model is
+<p class="muted small">Training and the two compile waits are sped up as the title bar shows. The question
+was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
 trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
 <a href="https://github.com/ambujone/frugl#readme">What the recording does</a></p>
 </section>
@@ -711,7 +711,7 @@ trained. The 447 MiB plan covers the training step. The whole process peaked at 
 </fieldset>
 <p id="verdict" class="verdict" role="status" aria-live="polite"></p>
 <noscript><p>The compiler runs in this page with JavaScript and WebAssembly. At 1.50 GiB it
-answers: does not fit, the smallest plan is 1.59 GiB. With
+answers that it does not fit and the smallest plan is 1.59 GiB. With
 <code>allow store int8 for optimizer</code> it fits in 1.24 GiB.</p></noscript>
 <div class="budget-head">
   <label for="budget">Memory budget</label>
@@ -764,24 +764,24 @@ answers: does not fit, the smallest plan is 1.59 GiB. With
   <summary>How the compiler picks a plan</summary>
   <p class="muted small">Cheap ops are elementwise arithmetic, reductions and views.
   The compiler tries plans in order of extra work and takes the first that fits, so
-  a lower budget costs more FLOPs. It keeps the size of each plan it has made, so
+  a lower budget costs more FLOPs. It keeps the size of each plan it has made so
   later budgets plan faster. bf16 activations and int8 optimizer state change the
   results a little, so the compiler uses them only with an <code>allow</code> line.
-  Planning reads only the program, so no weights are downloaded.
+  Planning reads only the program and downloads no weights.
   <span id="model-note"></span></p>
 </details>
 <details>
   <summary>The GPT-2 program</summary>
   <p class="muted small">This is <code>examples/gpt2-124m/gpt2.frugl</code>. The page plans
-  it as is. Training it needs the weights and the data, which the page does not load.</p>
+  it as is. Training it needs the weights and the data. The page does not load them.</p>
   <pre id="gpt2-src"></pre>
 </details>
 </section>
 
 <section class="training" aria-labelledby="train-title">
 <h2 id="train-title">Train a tiny GPT in your browser</h2>
-<p class="sub">Press Train to train a GPT with 27k weights on nursery rhymes. Every 100 steps it
-writes a line, so you can watch noise turn into rhyme-shaped text. Nothing is
+<p class="sub">Press Train to train a GPT with 27k weights on nursery rhymes. It writes a line every
+100 steps so you can watch noise turn into rhyme-shaped text. Nothing is
 sent to a server.</p>
 <div class="row">
   <label class="field">Steps <input id="steps" type="number" min="1" max="100000" value="1000"></label>
@@ -798,7 +798,7 @@ sent to a server.</p>
 <h3>What the model writes</h3>
 <ol id="snapshots" class="snapshots" reversed aria-live="polite"></ol>
 
-<p class="muted small">Training in this page is slow, since it runs frugl's interpreter in WebAssembly.
+<p class="muted small">Training in this page is slow because it runs frugl's interpreter in WebAssembly.
 The C code that frugl generates takes 0.47 ms for a step of this model on one core
 of a fanless MacBook Air (M4, 16 GB).</p>
 
@@ -814,11 +814,11 @@ of a fanless MacBook Air (M4, 16 GB).</p>
 </div>
 
 <details>
-  <summary>Edit the program, <code>tiny.frugl</code></summary>
+  <summary>Edit the program <code>tiny.frugl</code></summary>
 <p class="muted small">This is <code>examples/tiny/tiny.frugl</code>: 2 layers, 32
 channels and 27,008 params. You can edit it. Changes apply at the next Train.
 The Steps field above replaces the program's <code>steps</code>. Training
-on this page runs in the interpreter, which does not use the plan, so the
+on this page runs in the interpreter and does not use the plan. So the
 <code>budget</code> and <code>allow</code> lines only change what the planner
 above shows when it plans the tiny GPT.</p>
 <textarea id="src" aria-label="The program, tiny.frugl" rows="24" spellcheck="false" wrap="off"></textarea>
@@ -836,7 +836,7 @@ above shows when it plans the tiny GPT.</p>
 <h2 id="teams-title">For teams</h2>
 <p class="sub">Train a small model for your team's task on hardware you own so your data stays on your machines.</p>
 <p>Your own checker scores the model's answers: a test suite, a compiler or a sanitizer. You get a report that compares the model before and after training. frugl trains small dense text models only.</p>
-<p>Early pilots are free, with 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
+<p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
 <p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
   <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>
   <a class="button" href="https://github.com/ambujone/frugl/tree/main/examples/checkers">See the checker templates</a></p>
@@ -845,10 +845,10 @@ above shows when it plans the tiny GPT.</p>
 <section id="install" aria-labelledby="next-title">
 <h2 id="next-title">Get frugl</h2>
 <p class="sub">One binary for macOS on Apple silicon and Linux x86_64. Free and open source.</p>
-<p>You need a C compiler, since frugl compiles each training step with <code>cc</code>:
-<code class="name">xcode-select --install</code> on macOS, or
+<p>You need a C compiler because frugl compiles each training step with <code>cc</code>:
+<code class="name">xcode-select --install</code> on macOS or
 <code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.</p>
-<h3 id="get-brew">With Homebrew, on an Apple silicon Mac or on Linux x86_64</h3>
+<h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64</h3>
 <div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
 mkdir frugl-try &amp;&amp; cd frugl-try
 cp -R "$(brew --prefix)/share/frugl/examples" .</pre><button type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew commands">Copy</button></div>
@@ -878,21 +878,21 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <h2 id="measured-title">Measured runs</h2>
 <ul class="facts">
   <li><span class="value">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
-    GPT-2 124M on an M4 CPU, frugl vs the best PyTorch setup
+    GPT-2 124M on an M4 CPU for frugl vs the best PyTorch setup
     found by tuning it by hand. Eager PyTorch takes 6.90 GiB.
-    Same losses. To save that memory, frugl does 16% more computing (FLOPs)
+    Same losses. To save that memory frugl does 16% more computing (FLOPs)
     than it would without a budget.</span></li>
   <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
-    fanless 16 GB MacBook Air. The plan is 8.25 GiB, with some values stored in 16 or
-    8 bits. A step of 128 tokens takes 2.9 s, and the longest run so far is
+    fanless 16 GB MacBook Air. The plan is 8.25 GiB with some values stored in 16 or
+    8 bits. A step of 128 tokens takes 2.9 s and the longest run so far is
     50 steps.</span></li>
   <li><span class="value">Qwen3-8B</span><span class="label">A LoRA fine-tune on a free 16 GB
-    T4 GPU on Kaggle, with the frozen weights stored in 4 bits (QLoRA). The plan for a step
+    T4 GPU on Kaggle with the frozen weights stored in 4 bits (QLoRA). The plan for a step
     is 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
     5.68 to 1.28.</span></li>
   <li><span class="value">86 vs 91 ms</span><span class="label">Time of a GPT-2 124M step on a Tesla T4
-    GPU in 32-bit (fp32) at batch 4x64, frugl vs PyTorch with torch.compile and fused AdamW.
-    GPU memory peaks at 2.05 vs 2.70 GiB. llm.c takes 81 ms, and PyTorch in 16-bit (fp16)
+    GPU in 32-bit (fp32) at batch 4x64 for frugl vs PyTorch with torch.compile and fused AdamW.
+    GPU memory peaks at 2.05 vs 2.70 GiB. llm.c takes 81 ms and PyTorch in 16-bit (fp16) takes
     53 ms.</span></li>
 </ul>
 <p class="muted small sources">How they were measured:
@@ -904,7 +904,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 
 <section aria-labelledby="smallest-title">
 <h2 id="smallest-title">The smallest budget for each model</h2>
-<p class="muted small">Plans for updating every weight with the AdamW optimizer,
+<p class="muted small">Plans for updating every weight with the AdamW optimizer
 on one text of 256 tokens per step. As written means all values in 32 bits (f32) and none
 recomputed. The other two columns are the smallest plans that <code>frugl plan</code> found.</p>
 <table class="smallest">
@@ -933,13 +933,13 @@ in the memory you have. You set a memory budget and it plans every buffer of the
 step before the run starts. If the step can't fit, it says by how much and what would help.</p>
 <h3>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</h3>
 <p>Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air.
-The plan for a step of 128 tokens is 8.25 GiB, with some values stored in 16 or 8 bits.
+The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits.
 The longest run so far is 50 steps.</p>
 <h3>How much memory does fine-tuning an LLM take?</h3>
 <p>It depends on the model, the context length and how values are stored. Pick a model or
 paste a Hugging Face id in the <a href="#fit">planner above</a> to see the plan for your
 budget. The <a href="#smallest-title">table above</a> lists the smallest plans for full
-fine-tunes at 256 tokens, for example 8.07&nbsp;GiB for Llama-3.2-1B and 45.03&nbsp;GiB for
+fine-tunes at 256 tokens. For example it is 8.07&nbsp;GiB for Llama-3.2-1B and 45.03&nbsp;GiB for
 Qwen2.5-7B with bf16 and int8.</p>
 <h3>Which models does frugl support?</h3>
 <p>Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3 and text-only Gemma 3
@@ -953,7 +953,7 @@ and on NVIDIA GPUs with CUDA.</p>
 </section>
 
 <footer>
-<p>Made by Ambuj A. Questions, or want to work together?
+<p>Made by Ambuj A. Questions or want to work together?
   <a href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>.</p>
 <p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a> &middot;
   <a href="https://github.com/ambujone/frugl/releases">Releases</a> &middot;
