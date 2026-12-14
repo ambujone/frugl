@@ -252,6 +252,16 @@ impl Device {
             _ => Target::Gpu,
         }
     }
+
+    /// The dtype that a model serving text keeps its KV cache in: f16 on
+    /// Metal, whose GEMMs read an f16 cache as it is, in half the memory
+    /// of f32. The C and CUDA GEMMs read only an f32 cache.
+    pub fn kv_cache(self) -> DType {
+        match self {
+            Device::Metal => DType::F16,
+            _ => DType::F32,
+        }
+    }
 }
 
 /// The compiled step and forward models, loaded and ready to train.

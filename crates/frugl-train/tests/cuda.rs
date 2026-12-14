@@ -344,7 +344,7 @@ fn prefill_reads_only_the_filled_cache() {
     let mut t = trainer(SHAKESPEARE, &[], Allow::default());
     let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
     let logits = (t.fwd.outputs.iter()).find(|o| o.name == "logits");
-    let kv = Kv::new(&t.fwd, logits.unwrap().node, 16).unwrap();
+    let kv = Kv::new(&t.fwd, logits.unwrap().node, 16, DType::F32).unwrap();
     let full = t.shape[1];
     let tokens =
         |by: usize| -> Vec<u32> { (0..full).map(|i| ((i * by + 3) % 20) as u32).collect() };

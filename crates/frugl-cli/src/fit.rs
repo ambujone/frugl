@@ -3,6 +3,7 @@
 
 use crate::{count, hub};
 use frugl_front::Module;
+use frugl_ir::DType;
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
 use frugl_sched::Target;
 use frugl_train::{
@@ -109,7 +110,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             return Err("--batch is for training, generating text reads one sequence".into());
         }
         let plan = |w: Weights, t: usize, chunk: usize| {
-            plan_sampling_by(&program(1, t, None)?, Target::Cpu, w, chunk)
+            plan_sampling_by(&program(1, t, None)?, Target::Cpu, w, chunk, DType::F32)
                 .map_err(|e| format!("{path}: {e}"))
         };
         let what = format!("{path}: generating text with {t} tokens of context");
@@ -761,7 +762,10 @@ mod tests {
             for target in [Target::Cpu, Target::Gpu] {
                 for weights in [Weights::Bf16, Weights::Q4] {
                     let usual = plan_sampling(&m, target, weights).unwrap().total_bytes();
-                    let by = |_, w| Ok(plan_sampling_by(&m, target, weights, w)?.total_bytes());
+                    let by = |_, w| {
+                        let plan = plan_sampling_by(&m, target, weights, w, DType::F32)?;
+                        Ok(plan.total_bytes())
+                    };
                     let (_, w) = pick(&[t], Some(usual), by).unwrap().unwrap();
                     assert!(by(t, w).unwrap() <= usual, "{t} tokens by {w}");
                 }

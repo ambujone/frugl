@@ -184,7 +184,7 @@ fn without_kv(mut t: Trainer) -> Trainer {
 /// The graphs of `t` with a prefill that reads `chunk` tokens at a time.
 fn kv_of(t: &Trainer, chunk: usize) -> Kv {
     let logits = t.fwd.outputs.iter().find(|o| o.name == "logits");
-    let kv = Kv::new(&t.fwd, logits.unwrap().node, chunk).unwrap();
+    let kv = Kv::new(&t.fwd, logits.unwrap().node, chunk, DType::F32).unwrap();
     assert_eq!(kv.chunk, chunk);
     kv
 }
@@ -784,6 +784,54 @@ fn compiled_prefill_reads_after_the_cache() {
             })
             .unwrap();
         }
+    }
+}
+
+/// On Metal, a KV cache in f16 holds half the bytes of one in f32, and the
+/// logits stay within its rounding of those with the f32 cache. A prefill
+/// that reads the rest of a prompt after a cache that holds its first
+/// tokens gives the same bits as one that reads the whole prompt, since
+/// each reads the cached values as rounded to f16.
+#[test]
+fn metal_f16_cache_gives_the_logits_within_rounding() {
+    if !have_cc() || !have_metal() {
+        eprintln!("skipped, needs `cc` and a Metal device");
+        return;
+    }
+    let opts = COptions::default();
+    let models: [(fn() -> Trainer, usize); 2] = [(shakespeare, 16), (qwen2, 3)];
+    for (model, chunk) in models {
+        let (f32_, mut half) = (chunked(model(), chunk), model());
+        let logits = f32_.fwd.outputs.iter().find(|o| o.name == "logits");
+        half.kv = Ok(Kv::new(&half.fwd, logits.unwrap().node, chunk, DType::F16).unwrap());
+        let bytes = |t: &Trainer| -> u64 {
+            let kv = t.kv.as_ref().unwrap();
+            kv.step.states.iter().map(|s| s.ty.bytes()).sum()
+        };
+        assert_eq!(2 * bytes(&half), bytes(&f32_));
+        let n = half.shape[1] - 1;
+        let prompt: Vec<u32> = (0..n).map(|i| (i * 7 + 3) as u32 % 20).collect();
+        let run = |t: &Trainer| {
+            let sampler = t.build_sampler(&opts, Device::Metal, Weights::F32, || {});
+            let mut rows = Vec::new();
+            t.with_sampler(&sampler.unwrap(), loud(t), 0, |m, cache| {
+                assert!(cache);
+                let whole = m.logits(Feed::Window(&prompt, 0))?;
+                for from in [1, 5, n - 1] {
+                    m.logits(Feed::Window(&prompt[..from], 0))?;
+                    let rest = m.logits(Feed::Window(&prompt, from))?;
+                    assert!(bits(&rest) == bits(&whole), "after {from}");
+                }
+                rows.push(whole);
+                Ok(())
+            })
+            .unwrap();
+            rows.pop().unwrap()
+        };
+        let (want, got) = (run(&f32_), run(&half));
+        let top = want.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let err = (want.iter().zip(&got)).fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+        assert!(err <= 1e-2 * top, "{err} of {top}");
     }
 }
 
