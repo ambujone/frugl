@@ -95,7 +95,16 @@ fn dump(
     for (name, v) in scalars {
         prog.args(["--scalar", &format!("{name}={v}")]);
     }
-    run(&mut prog);
+    // A kernel that does not compile for Metal 4 runs in its other form
+    // with a note, which would hide that the form with matmul2d is broken.
+    let out = prog.output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{prog:?} failed with {}\n{err}",
+        out.status
+    );
+    assert!(!err.contains("did not compile"), "{err}");
     std::fs::read(dir.join(file)).unwrap()
 }
 

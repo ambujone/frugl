@@ -32,7 +32,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
     let waits = barriers(p, addr);
     for (i, ((k, launch), wait)) in p.kernels.iter().zip(launches).zip(waits).enumerate() {
         let Some(launch) = launch else {
-            table.push("{-1, 0, 0, 0, 0}".to_string());
+            table.push("{-1, 0, 0, 0, 0, 0}".to_string());
             continue;
         };
         if let (Launch::MpsGemm, KernelBody::Gemm(g)) = (launch, &k.body) {
@@ -42,7 +42,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
                 mps.len() - 1
             });
             table.push(format!(
-                "{{{}, {}, 3, 0, {}}}",
+                "{{{}, {}, 3, 0, {}, 0}}",
                 -2 - i as i64,
                 offsets.len(),
                 wait as u8
@@ -60,12 +60,15 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
             fns.push(text.clone());
             fns.len() - 1
         });
+        let tensor = matches!(&k.body, KernelBody::Gemm(g)
+            if *launch == Launch::TiledGemm && tensor_gemm(p, g));
         table.push(format!(
-            "{{{f}, {}, {}, {}, {}}}",
+            "{{{f}, {}, {}, {}, {}, {}}}",
             offsets.len(),
             offs.len(),
             launch.groups(&k.body),
-            wait as u8
+            wait as u8,
+            tensor as u8
         ));
         offsets.extend(offs);
     }
@@ -108,7 +111,7 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
     writeln!(w, "}};\n").unwrap();
     writeln!(
         w,
-        "/* Function, first offset, offset count and threadgroups of each\n   kernel, function -1 for kernels that run in C and -2 - g for GEMM g of\n   gemms_, and 1 if it must wait for the kernels before it. */"
+        "/* Function, first offset, offset count and threadgroups of each\n   kernel, function -1 for kernels that run in C and -2 - g for GEMM g of\n   gemms_, 1 if it must wait for the kernels before it and 1 if it has a\n   body for FRUGL_MTL_TENSOR. */"
     )
     .unwrap();
     writeln!(
@@ -133,8 +136,9 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
     writeln!(w, "}};\n").unwrap();
     writeln!(
         w,
-        "static const frugl_mtl_program program_ = {{msl_, {}, kernels_, offsets_, gemms_, {}}};\nstatic frugl_mtl mtl_;\n",
+        "static const frugl_mtl_program program_ = {{msl_, {}, {}, kernels_, offsets_, gemms_, {}}};\nstatic frugl_mtl mtl_;\n",
         fns.len(),
+        launches.len(),
         mps.len()
     )
     .unwrap();
@@ -851,6 +855,11 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
 {{"
     )
     .unwrap();
+    if tensor_gemm(p, g) {
+        writeln!(w, "#ifdef FRUGL_MTL_TENSOR").unwrap();
+        tensor_tile(&mut w, g);
+        writeln!(w, "#else").unwrap();
+    }
     writeln!(w, "    threadgroup float sh_[{shared}];").unwrap();
     writeln!(
         w,
@@ -1082,13 +1091,147 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     if !conds.is_empty() {
         writeln!(w, "        }}").unwrap();
     }
+    writeln!(w, "    }}").unwrap();
+    if tensor_gemm(p, g) {
+        writeln!(w, "#endif").unwrap();
+    }
+    writeln!(w, "}}").unwrap();
+    (w, offsets)
+}
+
+/// Threads per threadgroup of a tile of [`tensor_tile`]: four simdgroups.
+pub const TENSOR_GROUP: usize = 4 * SIMD;
+
+/// Whether the tiles of `g` can multiply with Metal 4's tensor matmul
+/// (see [`tensor_tile`]): B is q8 or q4 and stored as `[n][k]`, as the
+/// weights of a model that reads a prompt are, A is stored as `[m][k]`, k
+/// is whole blocks of B and nothing else is asked of the GEMM.
+pub fn tensor_gemm(p: &KernelProgram, g: &Gemm) -> bool {
+    g.tb && !g.ta
+        && g.b.dtype.is_quantized()
+        && g.k.is_multiple_of(DEPTH)
+        && g.limits().next().is_none()
+        && (g.alpha, g.beta) == (1.0, 0.0)
+        && index_ty(p, g) == "uint"
+}
+
+/// The body of a tile of the tiled GEMM on macOS 26 or later, where the
+/// host defines `FRUGL_MTL_TENSOR` if the GPU builds it: the same 64x64
+/// tile of C in the same 32-deep steps of k, with `matmul2d` of Metal
+/// Performance Primitives in place of the 8x8 products. It runs
+/// [`TENSOR_GROUP`] threads a tile and reads A where it lies, so only B is
+/// staged, a block of each of the tile's columns per step. On an M4 it
+/// gave the same bits as the 8x8 products and took a quarter less time.
+/// llama.cpp's Metal backend has a kernel built on the same op.
+fn tensor_tile(w: &mut String, g: &Gemm) {
+    const { assert!(DEPTH == QBLOCK) };
+    let (t, d) = (TILE, DEPTH);
+    let tn = g.n.div_ceil(t);
+    let tiles = g.m.div_ceil(t) * tn;
+    if g.batch > 1 {
+        writeln!(w, "    uint p_ = g_ / {tiles}u, q_ = g_ % {tiles}u;").unwrap();
+    } else {
+        writeln!(w, "    uint p_ = 0, q_ = g_;").unwrap();
+    }
     writeln!(
         w,
-        "    }}
-}}"
+        "    uint r0_ = q_ / {tn}u * {t}, c0_ = q_ % {tn}u * {t};"
     )
     .unwrap();
-    (w, offsets)
+    // A tensor of device memory takes no pointer to const.
+    operand(w, 0, "a", &g.a, true, "p_");
+    operand(w, 1, "b", &g.b, false, "p_");
+    operand(w, 2, "c", &g.c, true, "p_");
+    let (lda, ldb, ldc) = (g.a.ld, g.b.ld, g.c.ld);
+    let left = |m: usize| match m.is_multiple_of(t) {
+        true => t.to_string(),
+        false => format!("min({t}, {m} - (int)r0_)"),
+    };
+    let (rows, cols) = (left(g.m), left(g.n).replace("r0_", "c0_"));
+    let q = Quarter::of(g.b.dtype);
+    let inside = match g.n.is_multiple_of(t) {
+        true => "true".to_string(),
+        false => format!("c0_ + x < {}", g.n),
+    };
+    let codes = g.b.dtype.code_bytes(QBLOCK);
+    writeln!(
+        w,
+        "    threadgroup float bs_[{staged}];
+    int rows_ = {rows}, cols_ = {cols};
+    auto ta_ = tensor(a + r0_ * {lda}, dextents<int32_t, 2>({d}, rows_), array<int, 2>({{1, {lda}}}));
+    auto tb_ = tensor(bs_, dextents<int32_t, 2>({d}, {t}));
+    mpp::tensor_ops::matmul2d<
+        mpp::tensor_ops::matmul2d_descriptor(
+            {t}, {t}, {d}, false, true, false,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
+        execution_simdgroups<{simds}>> mm_;
+    auto ct_ = mm_.get_destination_cooperative_tensor<decltype(ta_), decltype(tb_), float>();
+    for (uint k0_ = 0; k0_ < {k}u; k0_ += {d}u) {{
+        for (uint e = t_; e < {quarters}u; e += {TENSOR_GROUP}u) {{
+            uint x = e / 4u, y = e % 4u * {step}u;
+            float4 lo_ = float4(0.0f), hi_ = float4(0.0f);
+            if ({inside}) {{
+                uint n_ = ((c0_ + x) * {ldb} + k0_) / {QBLOCK};
+                float s = frugl_bf16_load(bs[n_]);
+                {load}
+                lo_ = {lo} * s;
+                hi_ = {hi} * s;
+            }}
+            threadgroup float *r = bs_ + x * {d} + y;
+            *(threadgroup packed_float4 *)r = lo_;
+            *(threadgroup packed_float4 *)(r + {second}) = hi_;
+        }}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        ta_ = tensor(a + r0_ * {lda} + k0_, dextents<int32_t, 2>({d}, rows_), array<int, 2>({{1, {lda}}}));
+        mm_.run(ta_, tb_, ct_);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }}
+    auto tc_ = tensor(c + r0_ * {ldc} + c0_, dextents<int32_t, 2>(cols_, rows_), array<int, 2>({{1, {ldc}}}));
+    ct_.store(tc_);",
+        staged = t * d,
+        simds = TENSOR_GROUP / SIMD,
+        k = g.k,
+        quarters = 4 * t,
+        step = q.step,
+        second = q.second,
+        load = q.load.replace("{at}", &format!("b + n_ * {codes} + y")),
+        lo = q.lo,
+        hi = q.hi,
+    )
+    .unwrap();
+}
+
+/// How a thread decodes a quarter of a block of a quantized B, 8 values
+/// whose codes are `q_`: the codes it steps by from one quarter to the
+/// next, where the second half of its values lies after the first, the
+/// load of `q_` at `{at}` and the two halves' codes as float4.
+struct Quarter {
+    step: usize,
+    second: usize,
+    load: &'static str,
+    lo: &'static str,
+    hi: &'static str,
+}
+
+impl Quarter {
+    fn of(dtype: DType) -> Quarter {
+        match dtype {
+            DType::Q4 => Quarter {
+                step: 4,
+                second: 16,
+                load: "uint4 q_ = uint4(*(device const uchar4 *)({at}));",
+                lo: "float4(int4(q_ & 15u) - 8)",
+                hi: "float4(int4(q_ >> 4) - 8)",
+            },
+            _ => Quarter {
+                step: 8,
+                second: 4,
+                load: "device const uint8_t *q_ = {at};",
+                lo: "float4(*(device const char4 *)q_)",
+                hi: "float4(*(device const char4 *)(q_ + 4))",
+            },
+        }
+    }
 }
 
 /// The code of a tiled GEMM that stages a tile of an operand: its
@@ -1142,28 +1285,15 @@ fn stage_rows(g: &Gemm, ix: &str, row: usize) -> Staged {
 /// its code times the scale, as where one is loaded alone.
 fn stage_blocks(g: &Gemm, ix: &str, row: usize) -> Staged {
     const { assert!(DEPTH == QBLOCK && GROUP == 4 * TILE) };
-    // Where the two halves of a thread's values lie in the block, and
-    // their codes as float4.
-    let (step, second, lo, hi) = match g.b.dtype {
-        DType::Q4 => (
-            4,
-            16,
-            "float4(int4(q_ & 15u) - 8)",
-            "float4(int4(q_ >> 4) - 8)",
-        ),
-        _ => (
-            8,
-            4,
-            "float4(*(device const char4 *)q_)",
-            "float4(*(device const char4 *)(q_ + 4))",
-        ),
-    };
+    let Quarter {
+        step,
+        second,
+        load,
+        lo,
+        hi,
+    } = Quarter::of(g.b.dtype);
     let codes = g.b.dtype.code_bytes(QBLOCK);
-    let at = format!("b + n_ * {codes} + y");
-    let load = match g.b.dtype {
-        DType::Q4 => format!("uint4 q_ = uint4(*(device const uchar4 *)({at}));"),
-        _ => format!("device const uint8_t *q_ = {at};"),
-    };
+    let load = load.replace("{at}", &format!("b + n_ * {codes} + y"));
     let inside = match g.n.is_multiple_of(TILE) {
         true => "true".to_string(),
         false => format!("c0_ + x < {}", g.n),
@@ -1633,7 +1763,7 @@ fn gemv(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     (w, offsets)
 }
 
-/// The type of the GEMV's indices into its operands: 32 bits, which the
+/// The type of a GEMM kernel's indices into its operands: 32 bits, which the
 /// GPU computes faster, if every operand's buffer has fewer elements than
 /// that reaches.
 fn index_ty(p: &KernelProgram, g: &Gemm) -> &'static str {

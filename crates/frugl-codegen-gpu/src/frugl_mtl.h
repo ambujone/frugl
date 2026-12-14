@@ -6,7 +6,10 @@
  * -framework Metal -framework Foundation -framework
  * MetalPerformanceShaders and the macOS 15 SDK or later.
  *
- * The first call compiles the kernels in safe math mode. Kernels receive
+ * The first call compiles the kernels in safe math mode. On macOS 26 or
+ * later, if a kernel has a body for FRUGL_MTL_TENSOR, it compiles them as
+ * Metal 4 with that macro, and without it if that fails or the GPU cannot
+ * build a pipeline of them. Kernels receive
  * the arena offsets of their buffers as arguments, so identical kernels
  * share one function and pipeline. The first call on an arena wraps its
  * memory pages in one shared MTLBuffer without copying, which later calls
@@ -48,6 +51,10 @@
 #define FRUGL_MTL_GROUP 256
 #define FRUGL_MTL_SIMD 32
 
+/* Threads per threadgroup of a kernel compiled with FRUGL_MTL_TENSOR, whose
+ * tiles multiply with matmul2d of Metal Performance Primitives. */
+#define FRUGL_MTL_TENSOR_GROUP 128
+
 enum { FRUGL_ERR_GPU = 2 };
 
 /* MPS GEMMs per command buffer. Encoding a GEMM with MPS takes the CPU
@@ -63,13 +70,16 @@ enum { FRUGL_ERR_GPU = 2 };
  * that runs in C, with `count` byte offsets of its buffers in the arena
  * from offsets[first] on, in `groups` threadgroups, after a barrier if
  * `wait` is 1. A `fn` below -1 is GEMM -2 - fn of the GEMM table, with the
- * offsets of A, B and C. */
+ * offsets of A, B and C. With `tensor`, the function has a second body
+ * that the Metal compiler takes if FRUGL_MTL_TENSOR is defined, which runs
+ * FRUGL_MTL_TENSOR_GROUP threads per threadgroup. */
 typedef struct {
     int fn;
     int first;
     int count;
     unsigned long groups;
     int wait;
+    int tensor;
 } frugl_mtl_kernel;
 
 /* A GEMM that MPS runs: C = alpha * op(A) * op(B) + beta * C for each of
@@ -94,6 +104,7 @@ typedef struct {
 typedef struct {
     const char *src;
     int fns;
+    int nkernels;
     const frugl_mtl_kernel *kernels;
     const long *offsets;
     const frugl_mtl_gemm *gemms;
@@ -103,6 +114,7 @@ typedef struct {
 typedef struct {
     dispatch_once_t once;
     int status;
+    int tensor; /* the kernels were compiled with FRUGL_MTL_TENSOR */
     id<MTLCommandQueue> queue;
     NSArray *pipes; /* one per function */
     NSArray *mps; /* one MPSMatrixMultiplication per GEMM of the table */
@@ -133,17 +145,47 @@ static int frugl_mtl_init(frugl_mtl *m, const frugl_mtl_program *p)
     NSMutableArray *pipes = [NSMutableArray arrayWithCapacity:p->fns];
     NSMutableArray *mps = [NSMutableArray arrayWithCapacity:p->ngemms];
     NSError *err = nil;
-    id<MTLLibrary> lib;
-    int i;
+    id<MTLLibrary> lib = nil;
+    int i, tensor = 0;
     if (!dev)
         return frugl_mtl_fail("no Metal device", nil);
     opts.mathMode = MTLMathModeSafe;
-    lib = [dev newLibraryWithSource:@(p->src) options:opts error:&err];
+#if defined(MAC_OS_VERSION_26_0)
+    /* matmul2d needs the Metal 4 language of macOS 26. If the kernels do
+     * not compile with it, they are compiled as before. */
+    if (@available(macOS 26.0, *)) {
+        for (i = 0; i < p->nkernels; i++)
+            tensor |= p->kernels[i].fn >= 0 && p->kernels[i].tensor;
+        if (tensor) {
+            MTLCompileOptions *metal4 = [opts copy];
+            metal4.languageVersion = MTLLanguageVersion4_0;
+            metal4.preprocessorMacros = @{@"FRUGL_MTL_TENSOR" : @1};
+            lib = [dev newLibraryWithSource:@(p->src) options:metal4 error:&err];
+            tensor = lib != nil;
+            if (!lib)
+                frugl_mtl_fail("no matmul2d kernels, they did not compile", err);
+        }
+    }
+#endif
+    if (!lib)
+        lib = [dev newLibraryWithSource:@(p->src) options:opts error:&err];
     if (!lib)
         return frugl_mtl_fail("compiling the Metal kernels failed", err);
     for (i = 0; i < p->fns; i++) {
         id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithFormat:@"f%d", i]];
         id<MTLComputePipelineState> pipe = [dev newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe && tensor) {
+            /* Some GPUs of macOS 26, a virtual machine's for one, compile
+             * matmul2d and cannot build its pipeline. Start again with
+             * the kernels as they were before. */
+            tensor = 0;
+            lib = [dev newLibraryWithSource:@(p->src) options:opts error:&err];
+            if (!lib)
+                return frugl_mtl_fail("compiling the Metal kernels failed", err);
+            [pipes removeAllObjects];
+            i = -1;
+            continue;
+        }
         if (!pipe)
             return frugl_mtl_fail("creating a Metal pipeline failed", err);
         if (pipe.maxTotalThreadsPerThreadgroup < FRUGL_MTL_GROUP)
@@ -170,6 +212,7 @@ static int frugl_mtl_init(frugl_mtl *m, const frugl_mtl_program *p)
         [mps addObject:mm];
     }
     m->queue = [dev newCommandQueue];
+    m->tensor = tensor;
     m->pipes = pipes;
     m->mps = mps;
     return FRUGL_OK;
@@ -298,7 +341,9 @@ static id<MTLCommandBuffer> frugl_mtl_encode(frugl_mtl *m, const frugl_mtl_progr
         last = k->fn;
         [enc setBytes:p->offsets + k->first length:k->count * sizeof(long) atIndex:1];
         [enc dispatchThreadgroups:MTLSizeMake(k->groups, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(FRUGL_MTL_GROUP, 1, 1)];
+            threadsPerThreadgroup:MTLSizeMake(k->tensor && m->tensor ? FRUGL_MTL_TENSOR_GROUP
+                                                                     : FRUGL_MTL_GROUP,
+                                              1, 1)];
     }
     [enc endEncoding];
     return cb;
