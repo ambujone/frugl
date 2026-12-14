@@ -7,8 +7,8 @@ Metal and CUDA itself.
 
 ### Train a small model on your own private data, on your own machine, checked by real tools
 
-**For teams:** frugl can train a small model for one of your team's tasks, on
-hardware you own, scored by your own tests or tools. Early pilots are free
+**For teams:** frugl can train a small model for your team's task on hardware
+you own and score it with your own tests or tools. Early pilots are free
 ([details](#for-teams)).
 
 If a training step does not fit your memory limit, frugl refuses before it
