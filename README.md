@@ -182,6 +182,25 @@ wrong. To try the pirate model without training it, run
 [docs/guide.md](docs/guide.md) covers every command, the other examples,
 checkpoints and the data formats.
 
+## For teams
+
+frugl can train a small model for one of your team's tasks, on hardware you
+own, so your data stays on your machines. Your own checker scores the model's
+answers: a test suite, a compiler or a sanitizer. You get a report that
+compares the model before and after training.
+
+Early pilots are free, with 3 slots in January. I help set up your checker and
+guide the training run. In return I ask for a feedback call and a short case
+study that you approve before anything is published. frugl trains small dense
+text models only (see [Limits](#limits)).
+
+[examples/grpo](examples/grpo) shows the idea at its smallest, with a Python
+script that checks sums. [examples/memsafe](examples/memsafe) is a checker for
+fixes to memory-safety bugs in C, built on clang and AddressSanitizer.
+
+To ask for a pilot, open a
+[free pilot request](https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml).
+
 ## When to use something else
 
 frugl is for training small models. For other jobs:
