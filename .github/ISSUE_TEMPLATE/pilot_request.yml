@@ -6,7 +6,8 @@ body:
     attributes:
       value: >
         Issues are public. Describe the task in general terms and leave out
-        private code, data and names. We can go into details on a call.
+        private code, data and names. We can go into details on a call. To talk
+        privately instead, message me on LinkedIn: https://www.linkedin.com/in/ambujaa/
   - type: textarea
     id: task
     attributes:
