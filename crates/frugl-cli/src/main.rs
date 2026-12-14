@@ -2113,7 +2113,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
-    t.set_chunk(&m.module, chunk)?;
+    t.set_kv(&m.module, chunk, o.device().kv_cache())?;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(&m.tokenizer, tk)?;
     let stops = template.stops(tk)?;
@@ -2203,8 +2203,14 @@ fn fit_serving(
         ChatModel::find("serve", path, o, context, need_weights)
     };
     let plan = |m: &ChatModel, chunk: usize| {
-        frugl_train::plan_sampling_by(&m.module, device.target(), weights, chunk)
-            .map_err(|e| format!("{}: {e}", m.program))
+        frugl_train::plan_sampling_by(
+            &m.module,
+            device.target(),
+            weights,
+            chunk,
+            device.kv_cache(),
+        )
+        .map_err(|e| format!("{}: {e}", m.program))
     };
     let bytes = |t: usize, chunk: usize| Ok(plan(&find(t)?, chunk)?.total_bytes());
     let (contexts, longest) = match context {

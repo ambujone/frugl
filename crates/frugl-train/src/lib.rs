@@ -155,10 +155,12 @@ pub(crate) fn row_chunks(kv: &Kv, w: &[&[u32]]) -> Vec<(Vec<i32>, Vec<i32>)> {
 /// dropout, with the logits that its loss reads as the output [`LOGITS`].
 /// Also gives the number of classes of the loss and the graphs of [`Kv`],
 /// or why there are none. The prefill reads `chunk` tokens at once, or
-/// [`prefill_chunk`] of the context.
+/// [`prefill_chunk`] of the context, and the cache stores its values as
+/// `cache`.
 fn forward_model(
     graph: &Graph,
     chunk: Option<usize>,
+    cache: DType,
 ) -> Result<(Graph, usize, Result<Kv, String>), String> {
     let mut fwd = graph.eval_mode();
     let (logits, classes) = fwd
@@ -180,7 +182,12 @@ fn forward_model(
         node: logits,
     });
     let t = fwd.ty(logits).shape[1];
-    let kv = Kv::new(&fwd, logits, chunk.unwrap_or_else(|| prefill_chunk(t)));
+    let kv = Kv::new(
+        &fwd,
+        logits,
+        chunk.unwrap_or_else(|| prefill_chunk(t)),
+        cache,
+    );
     Ok((fwd, classes, kv))
 }
 
@@ -509,10 +516,11 @@ impl Trainer {
     }
 
     /// Makes the prefill of a trainer that [`Trainer::for_model`] made of
-    /// `module` read `chunk` tokens at once, as [`plan_sampling_by`] plans
-    /// it. The logits do not depend on it.
-    pub fn set_chunk(&mut self, module: &Module, chunk: usize) -> Result<(), String> {
-        self.kv = forward_model(&module.graph, Some(chunk))?.2;
+    /// `module` read `chunk` tokens at once and the KV cache store its
+    /// values as `cache`, as [`plan_sampling_by`] plans it. The logits do
+    /// not depend on the chunk.
+    pub fn set_kv(&mut self, module: &Module, chunk: usize, cache: DType) -> Result<(), String> {
+        self.kv = forward_model(&module.graph, Some(chunk), cache)?.2;
         Ok(())
     }
 
@@ -571,7 +579,7 @@ impl Trainer {
                 return Err(format!("no value for the runtime scalar `{}`", s.name));
             }
         }
-        let (fwd, classes, kv) = forward_model(&module.graph, None)?;
+        let (fwd, classes, kv) = forward_model(&module.graph, None, DType::F32)?;
         // The models that evaluate and sample read the step's params, so
         // every graph stores each frozen param in the same dtype.
         let mut graphs = vec![&step, &fwd];

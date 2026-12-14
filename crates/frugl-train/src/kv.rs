@@ -33,7 +33,10 @@
 //! in the same order. Each value is computed by the same ops on the same
 //! operands as in the forward graph, so with a GEMM whose sums do not
 //! depend on the matrix sizes, such as the portable one, the logits are the
-//! same bits.
+//! same bits. A cache in f16 holds half the bytes. Each cached value is
+//! then rounded to f16 where it is written, and every read of it, at its
+//! own position too, gets the rounded value, so the logits differ from
+//! the forward graph's within that rounding.
 //!
 //! A value may come from the cache only if no position reads a later one.
 //! An analysis checks this on the forward graph: it follows the row and
@@ -89,14 +92,19 @@ pub fn prefill_chunk(t: usize) -> usize {
 impl Kv {
     /// Derives the graphs from `fwd`, whose node `logits` holds the
     /// `[B, T, V]` logits of its input `idx: i32[B, T]`, with a prefill
-    /// that reads `chunk` tokens at once, or `T` if that is less.
-    pub fn new(fwd: &Graph, logits: NodeId, chunk: usize) -> Result<Kv, String> {
+    /// that reads `chunk` tokens at once, or `T` if that is less, and the
+    /// cache stored as `cache`: f32 or f16.
+    pub fn new(fwd: &Graph, logits: NodeId, chunk: usize, cache: DType) -> Result<Kv, String> {
+        if !matches!(cache, DType::F32 | DType::F16) {
+            return Err(format!("a KV cache in {cache} is not supported"));
+        }
         let axes = axes(fwd, logits)?;
-        let step = build(fwd, &axes, logits, Mode::Step, &[])?;
-        let prefill = build(fwd, &axes, logits, Mode::Prefill(chunk), &step.1)?;
+        let build = |mode, caches: &[Part]| build(fwd, &axes, logits, mode, caches, cache);
+        let step = build(Mode::Step, &[])?;
+        let prefill = build(Mode::Prefill(chunk), &step.1)?;
         let chunk = prefill.0.inputs[0].ty.shape[1];
         let short = match chunk >= 2 * SHORT {
-            true => Some(build(fwd, &axes, logits, Mode::Prefill(SHORT), &step.1)?.0),
+            true => Some(build(Mode::Prefill(SHORT), &step.1)?.0),
             false => None,
         };
         let t = fwd.ty(logits).shape[1];
@@ -566,6 +574,8 @@ struct Build<'a> {
     width: usize,
     /// The forward graph's `T`.
     context: usize,
+    /// The dtype that the cache stores its f32 values in.
+    cache: DType,
     /// Nodes of a prefill that it makes when it first needs them.
     lazy: HashMap<Lazy, NodeId>,
 }
@@ -597,14 +607,15 @@ enum Lazy {
     Since(usize),
 }
 
-/// Builds the graph of `mode`. A prefill graph writes the cache values
-/// `caches` that the step graph found.
+/// Builds the graph of `mode` with a cache stored as `cache`. A prefill
+/// graph writes the cache values `caches` that the step graph found.
 fn build(
     g: &Graph,
     axes: &[Vec<Ax>],
     logits: NodeId,
     mode: Mode,
     caches: &[Part],
+    cache: DType,
 ) -> Result<(Graph, Vec<Part>), String> {
     let mut out = Graph {
         params: g.params.clone(),
@@ -624,7 +635,7 @@ fn build(
     let idx = out.push(Op::Input(idx), &[], None, Origin::default())?;
     let pos = out.push(Op::Input(pos), &[], None, Origin::default())?;
     for (k, (n, sel)) in caches.iter().enumerate() {
-        let ty = restrict(g.ty(*n), sel, width);
+        let ty = restrict(g.ty(*n), sel, width).with_dtype(cache);
         out.add_state(&format!("kv{k}"), ty, Init::Zeros, None);
     }
     let mut b = Build {
@@ -638,6 +649,7 @@ fn build(
         pos,
         width,
         context: t,
+        cache,
         lazy: HashMap::new(),
     };
     let sel = axes[logits.index()]
@@ -715,17 +727,18 @@ impl Build<'_> {
 
     /// Forward node `n` at every position from the cache, with position
     /// `pos`, or the prefill's chunk, computed now and written into it.
-    /// `k` is the position axis.
+    /// `k` is the position axis. A cache in f16 is read as f32.
     fn cached(&mut self, n: NodeId, sel: &[Sel], k: usize) -> Result<NodeId, String> {
         let o = self.g.node(n).origin.clone();
         let ty = restrict(self.g.ty(n), sel, self.width);
+        let stored = ty.with_dtype(self.cache);
         let key = (n, sel.to_vec());
         let s = match self.mode {
             Mode::Step => {
                 self.caches.push(key);
                 let s = self.caches.len() - 1;
                 self.out
-                    .add_state(&format!("kv{s}"), ty.clone(), Init::Zeros, None)
+                    .add_state(&format!("kv{s}"), stored.clone(), Init::Zeros, None)
             }
             Mode::Prefill(_) => match self.caches.iter().position(|c| *c == key) {
                 Some(s) => s as u32,
@@ -744,13 +757,17 @@ impl Build<'_> {
         };
         let row = self.emit(n, row)?;
         let old = self.push(Op::State(s), &[], None, &o)?;
-        let (here, row) = match self.mode {
+        let new = match self.mode {
+            // The write of one slot, which the scheduler makes in place, so
+            // the row is stored as the cache before it is broadcast.
             Mode::Step => {
                 let ity = ty.with_dtype(DType::I32);
                 let iota = self.push(Op::Iota { axis: k }, &[], Some(ity.clone()), &o)?;
                 let at = self.push(Op::Broadcast, &[self.pos], Some(ity), &o)?;
                 let here = self.push(Op::Binary(BinaryOp::Eq), &[iota, at], None, &o)?;
-                (here, self.push(Op::Broadcast, &[row], Some(ty), &o)?)
+                let row = self.stored(row, &o)?;
+                let row = self.push(Op::Broadcast, &[row], Some(stored), &o)?;
+                self.push(Op::Where, &[here, row, old], None, &o)?
             }
             // Each position of the chunk takes its row, which a gather
             // puts in place.
@@ -762,15 +779,36 @@ impl Build<'_> {
                 let bty = ty.with_dtype(DType::Bool);
                 let inside = self.push(Op::Reshape, &[inside], Some(bty.with_shape(shape)), &o)?;
                 let here = self.push(Op::Broadcast, &[inside], Some(bty), &o)?;
-                (
-                    here,
-                    self.push(Op::Gather { axis: k }, &[row, index], None, &o)?,
-                )
+                let row = self.push(Op::Gather { axis: k }, &[row, index], None, &o)?;
+                let old = self.widened(old, &o)?;
+                let new = self.push(Op::Where, &[here, row, old], None, &o)?;
+                self.stored(new, &o)?
             }
         };
-        let new = self.push(Op::Where, &[here, row, old], None, &o)?;
         self.out.add_update(Persistent::State(s), new);
-        Ok(new)
+        self.widened(new, &o)
+    }
+
+    /// The f32 node `x` as the cache stores it.
+    fn stored(&mut self, x: NodeId, o: &Origin) -> Result<NodeId, String> {
+        match self.cache {
+            DType::F32 => Ok(x),
+            d => {
+                let ty = self.out.ty(x).with_dtype(d);
+                self.push(Op::Cast, &[x], Some(ty), o)
+            }
+        }
+    }
+
+    /// The node `x` of the cache's dtype as f32.
+    fn widened(&mut self, x: NodeId, o: &Origin) -> Result<NodeId, String> {
+        match self.cache {
+            DType::F32 => Ok(x),
+            _ => {
+                let ty = self.out.ty(x).with_dtype(DType::F32);
+                self.push(Op::Cast, &[x], Some(ty), o)
+            }
+        }
     }
 
     /// The node `what` of a prefill or a step, made the first time it is

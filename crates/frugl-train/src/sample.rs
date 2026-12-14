@@ -430,18 +430,20 @@ pub fn plan_sampling(
     target: Target,
     weights: Weights,
 ) -> Result<SamplePlan, String> {
-    plan(module, target, weights, None)
+    plan(module, target, weights, None, DType::F32)
 }
 
 /// As [`plan_sampling`], with a prefill that reads `chunk` tokens at
-/// once, as [`Trainer::set_chunk`] sets it.
+/// once and a KV cache stored as `cache`, as [`Trainer::set_kv`] sets
+/// them.
 pub fn plan_sampling_by(
     module: &Module,
     target: Target,
     weights: Weights,
     chunk: usize,
+    cache: DType,
 ) -> Result<SamplePlan, String> {
-    plan(module, target, weights, Some(chunk))
+    plan(module, target, weights, Some(chunk), cache)
 }
 
 fn plan(
@@ -449,15 +451,16 @@ fn plan(
     target: Target,
     weights: Weights,
     chunk: Option<usize>,
+    cache: DType,
 ) -> Result<SamplePlan, String> {
-    let (fwd, _, kv) = forward_model(&module.graph, chunk)?;
+    let (fwd, _, kv) = forward_model(&module.graph, chunk, cache)?;
     plan_models(&fwd, &kv, target, weights)
 }
 
 /// The graphs that [`plan_sampling`] plans for the model of `module`,
 /// with their params as the program declares them.
 pub fn sampling_models(module: &Module) -> Result<Vec<Graph>, String> {
-    let (fwd, _, kv) = forward_model(&module.graph, None)?;
+    let (fwd, _, kv) = forward_model(&module.graph, None, DType::F32)?;
     let graphs = sampling_graphs(&fwd, &kv).into_iter();
     Ok(graphs.map(|(_, g)| g.clone()).collect())
 }
