@@ -12,12 +12,20 @@ plays it that many times faster and says so in the title bar.
 The demo changes a model and fine-tunes it. It runs in DIR, which needs
 config.json, model.safetensors, tokenizer.json and tokenizer_config.json
 of SmolLM2-135M-Instruct, train.jsonl and val.jsonl from examples/chat and
-the two .diff files from this directory. The commands run with an empty
-cache, so the recording includes every compile:
+model.diff and train.diff from this directory. The commands run with an
+empty cache, so the recording includes every compile:
 
     python3 scripts/demo/record.py assets/frugl-demo.cast DIR
     python3 scripts/demo/render.py assets/frugl-demo.cast assets/frugl-demo.svg
     python3 scripts/demo/render.py assets/frugl-demo.cast assets/frugl-demo-phone.svg 50 34
+
+The grpo demo writes a GRPO program for the same model and trains it on
+two-digit sums. Its DIR needs the same model files, reward.py, train.jsonl
+and val.jsonl from examples/grpo and steps.diff from this directory:
+
+    python3 scripts/demo/record.py assets/frugl-grpo.cast DIR grpo
+    python3 scripts/demo/render.py assets/frugl-grpo.cast assets/frugl-grpo.svg
+    python3 scripts/demo/render.py assets/frugl-grpo.cast assets/frugl-grpo-phone.svg 50 34
 """
 
 import json
@@ -76,6 +84,39 @@ SESSION = [
         "last": True,
     },
 ]
+GRPO_TITLE = (
+    "frugl writes a GRPO training program for SmolLM2-135M-Instruct, a Python script scores its"
+    " replies to two-digit sums, and in 50 steps the mean reward on 20 test prompts goes from"
+    " {before} to {after}. Before training the model finds the sum of 41 and 56 and keeps writing,"
+    " so its last number is another one. After training it answers 41 + 56 = 97"
+)
+# The question is from val.jsonl, which training never sees. It was picked
+# from the 10 of its 20 prompts that the trained model answers right at
+# temperature 0. The model answered none of them right before training.
+QUESTION = "What is 41 + 56?"
+GRPO_SESSION = [
+    {"note": "# write a GRPO training program for SmolLM2-135M-Instruct, with LoRA"},
+    {"cmd": "frugl new config.json --grpo --lora 16 -o grpo.frugl && grep -A2 '^  reward' grpo.frugl", "read": 2.0},
+    {"note": "# reward.py scores each reply: 1 if its last number is the right sum, else 0"},
+    {"note": "# train for 50 steps and score all of val.jsonl every 25"},
+    {"cmd": "cat steps.diff && patch -s grpo.frugl steps.diff", "read": 1.2},
+    {
+        "cmd": "frugl train grpo.frugl --tokenizer tokenizer.json --save sums.ck",
+        "elide": [r"^params not in the file"],
+        "speed": 60,
+        "read": 2.5,
+    },
+    {"note": "# before: the downloaded model"},
+    {"cmd": f'echo "{QUESTION}" | frugl chat . --tokens 64 --temperature 0', "read": 2.2},
+    {"note": "# after: the same question to the trained model"},
+    {
+        "cmd": f'echo "{QUESTION}" |\n'
+        "frugl chat grpo.frugl --load sums.ck --tokenizer tokenizer.json --temperature 0",
+        "read": 1.5,
+        "last": True,
+    },
+]
+DEMOS = {"finetune": (TITLE, SESSION), "grpo": (GRPO_TITLE, GRPO_SESSION)}
 
 
 def run(cmd, cwd, env, expected):
@@ -115,8 +156,9 @@ def run(cmd, cwd, env, expected):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit("usage: record.py OUT.cast DIR")
+    if len(sys.argv) not in (3, 4) or sys.argv[3:] and sys.argv[3] not in DEMOS:
+        sys.exit("usage: record.py OUT.cast DIR [grpo]")
+    title, session = DEMOS[sys.argv[3] if len(sys.argv) == 4 else "finetune"]
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     cwd, home = os.path.abspath(sys.argv[2]), tempfile.mkdtemp()
     env = {
@@ -140,7 +182,7 @@ def main():
 
     out(PROMPT)
     t += 0.5
-    for step in SESSION:
+    for step in session:
         if "note" in step:
             out(step["note"])
             t += 0.5
@@ -178,7 +220,11 @@ def main():
         t += 0.4
     if private.search("".join(text for _, _, text in events)):
         sys.exit("the recording holds a local path or name")
-    header = {"version": 2, "width": COLS, "height": ROWS, "title": TITLE}
+    # The GRPO title quotes the evaluations before and after training.
+    rewards = re.findall(r"val reward ([\d.]+)", "".join(text for _, _, text in events))
+    if rewards:
+        title = title.format(before=rewards[0], after=rewards[-1])
+    header = {"version": 2, "width": COLS, "height": ROWS, "title": title}
     with open(sys.argv[1], "w") as f:
         f.write(json.dumps(header) + "\n")
         for e in events:

@@ -8,7 +8,7 @@ Metal and CUDA itself.
 ### Train a small model on your own private data, on your own machine, checked by real tools
 
 If a training step does not fit your memory limit, frugl refuses before it
-runs and names the line that would make it fit.
+runs and names the line that would make it fit ([demo](#will-training-fit)).
 
 Today frugl fine-tunes small dense text models such as SmolLM2, Qwen3,
 Llama 3.2 and Gemma 3, on a Mac, on Linux or on an NVIDIA GPU. For the "checked
@@ -17,20 +17,20 @@ such as a compiler or a test suite. A [small example](docs/guide.md#training-wit
 teaches SmolLM2-135M-Instruct to add two-digit numbers in about 6 minutes on a
 fanless MacBook Air, after the download.
 
+Here `frugl new --grpo` writes the program of that example and frugl trains
+it. `reward.py` scores each reply 1 if its last number is the sum and 0 if
+not:
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/frugl-grpo-phone.svg">
+  <img src="assets/frugl-grpo.svg" width="830" alt="A terminal: frugl new --grpo --lora 16 writes a GRPO training program for SmolLM2-135M-Instruct, with a reward line that runs python3 reward.py. A small diff sets 50 steps and an evaluation on the 20 test prompts every 25. Training, sped up 60x, prints the mean reward of each step, and the mean reward on the test prompts goes from 0.0563 before training to 0.1812 after 25 steps and 0.4688 after 50. Asked 'What is 41 + 56?', the downloaded model writes 41 + 56 = 97 and keeps going to 97 + 56 = 143. The trained model answers '41 + 56 = 97.'">
+</picture>
+
+*Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
+
 **[Check if training fits](https://ambujone.github.io/frugl/)** in your browser,
 with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only Gemma 3
 model of up to about 8B. Or **[try frugl on your computer in 5 minutes](#try-it-in-5-minutes)**.
-
-Here a small chat model learns to talk like a pirate. Training doesn't fit the
-450 MiB limit at first, so frugl stops and names the line to add. With that
-line it fits:
-
-<picture>
-  <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
-  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
-</picture>
-
-*Training and compiling are sped up, and the question was picked from 10. Only a small part added to the model is trained. The 447 MiB is frugl's plan for a training step, and the whole process peaked at 623 MB.*
 
 [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://www.kaggle.com/code/adwee59412/frugl-quickstart)
 
@@ -228,6 +228,17 @@ Older versions are on the
 [releases page](https://github.com/ambujone/frugl/releases).
 
 ## Will training fit?
+
+In this demo a small chat model learns to talk like a pirate. Training
+doesn't fit the 450 MiB limit at first, so frugl stops and names the line to
+add. With that line it fits:
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
+  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+</picture>
+
+*Training and compiling are sped up, and the question was picked from 10. Only a small part added to the model is trained. The 447 MiB is frugl's plan for a training step, and the whole process peaked at 623 MB.*
 
 Without `--task`, `frugl fit` plans a full fine-tune, which updates every
 weight:
@@ -621,8 +632,8 @@ adds is one budget for the params, the optimizer state and the packed
 buffers together, and a compile error with a report when the step cannot
 fit.
 
-The part that the demo at the top adds to the model is the feed-forward part of
-[(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
+The part that the [pirate demo](#will-training-fit) adds to the model is the
+feed-forward part of [(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
 
 ## Docs and roadmap
 
