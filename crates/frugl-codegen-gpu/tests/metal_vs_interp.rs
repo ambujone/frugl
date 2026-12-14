@@ -11,7 +11,7 @@ mod support;
 
 use frugl_autodiff::build_template_step;
 use frugl_codegen_c::Options;
-use frugl_codegen_gpu::{FLAGS, GemmKernel, Place, emit, emit_with, placement};
+use frugl_codegen_gpu::{COMPILE_FLAGS, GemmKernel, LINK_FLAGS, Place, emit, emit_with, placement};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
@@ -73,7 +73,8 @@ fn build(dir: &Path, n: &str, files: &[(String, String)]) {
             format!("{n}_main.c"),
         ])
         .args(["-o", n, "-lm", "-pthread"])
-        .args(FLAGS));
+        .args(COMPILE_FLAGS)
+        .args(LINK_FLAGS));
 }
 
 /// Runs `steps` steps of the model `n` built in `dir` on `feed.bin` and
@@ -412,7 +413,8 @@ fn bad_index_fails_the_step() {
                 format!("{n}_main.c"),
             ])
             .args(["-o", n, "-lm", "-pthread"])
-            .args(FLAGS));
+            .args(COMPILE_FLAGS)
+            .args(LINK_FLAGS));
         let out = Command::new(dir.join(n))
             .args(["--feed", "feed.bin"])
             .current_dir(&dir)

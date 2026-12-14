@@ -7,7 +7,7 @@
 //! them when the first step runs and dispatches them on the caller's arena
 //! without copying it. So the model has the C backend's API and arena
 //! layout. Its params start with the same bits. Build all `.c` and `.m`
-//! files with `cc` and [`FLAGS`].
+//! files with `cc`, [`COMPILE_FLAGS`] and [`LINK_FLAGS`].
 //!
 //! Loop kernels run on the GPU in one of four ways. A parallel kernel
 //! whose passes store each element at most once, never accumulate into
@@ -66,10 +66,11 @@ use frugl_sched::{Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
 
-/// Compiler and linker flags for the generated files, besides the C
-/// backend's.
-pub const FLAGS: &[&str] = &[
-    "-fobjc-arc",
+/// Compiler flags for the generated files, besides the C backend's.
+pub const COMPILE_FLAGS: &[&str] = &["-fobjc-arc"];
+
+/// Linker flags for the generated files, besides the C backend's.
+pub const LINK_FLAGS: &[&str] = &[
     "-framework",
     "Metal",
     "-framework",

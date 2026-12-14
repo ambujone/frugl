@@ -14,7 +14,7 @@
 
 use frugl_autodiff::{StepOptions, build_template_step_with};
 use frugl_codegen_c::Options;
-use frugl_codegen_gpu::{FLAGS, GemmKernel, emit_with};
+use frugl_codegen_gpu::{COMPILE_FLAGS, GemmKernel, LINK_FLAGS, emit_with};
 use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{KernelBody, Target};
 use std::collections::BTreeMap;
@@ -221,7 +221,8 @@ fn run(args: &[String]) -> Result<(), String> {
             format!("{NAME}_main.c"),
         ])
         .args(["-o", NAME, "-lm", "-pthread", "-framework", "Accelerate"])
-        .args(FLAGS)
+        .args(COMPILE_FLAGS)
+        .args(LINK_FLAGS)
         .status()
         .map_err(|e| format!("cannot run cc: {e}"))?;
     if !cc.success() {

@@ -128,16 +128,33 @@ impl GemmLib {
         }
     }
 
-    /// The `cc` flags that build a generated model with this GEMM. They go
-    /// after the source files.
+    /// The `cc` flags that build a generated model with this GEMM: those
+    /// that compile it, then those that link it. They go after the source
+    /// files.
     pub fn flags(&self) -> Vec<String> {
+        [self.compile_flags(), self.link_flags()].concat()
+    }
+
+    /// The `cc` flags that compile a generated model with this GEMM.
+    pub fn compile_flags(&self) -> Vec<String> {
         match self {
             GemmLib::Portable => vec!["-DFRUGL_GEMM_PORTABLE".into()],
-            GemmLib::Accelerate => vec!["-framework".into(), "Accelerate".into()],
+            GemmLib::Accelerate => Vec::new(),
             GemmLib::Cblas(lib) => {
                 let mut flags = vec!["-DFRUGL_GEMM_CBLAS".to_string()];
                 flags.extend(lib.threads.map(|t| t.flag().to_string()));
-                flags.extend(lib.dir.iter().map(|d| format!("-L{d}")));
+                flags
+            }
+        }
+    }
+
+    /// The `cc` flags that link a generated model with this GEMM.
+    pub fn link_flags(&self) -> Vec<String> {
+        match self {
+            GemmLib::Portable => Vec::new(),
+            GemmLib::Accelerate => vec!["-framework".into(), "Accelerate".into()],
+            GemmLib::Cblas(lib) => {
+                let mut flags: Vec<String> = lib.dir.iter().map(|d| format!("-L{d}")).collect();
                 flags.push(format!("-l{}", lib.name));
                 flags
             }
