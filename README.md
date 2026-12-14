@@ -191,7 +191,10 @@ checkpoints and the data formats.
 frugl can train a small model for one of your team's tasks on hardware you
 own. Your data stays on your machines. Your own checker scores the model's
 answers: a test suite, a compiler or a sanitizer. You get a report that
-compares the model before and after training.
+compares the model before and after training. The pilot ends with your tuned
+model answering on your own machine through `frugl serve` (an
+OpenAI-compatible chat API) or in Ollama as one GGUF file for Llama and Qwen3
+models, with the same checker's score before and after.
 
 Early pilots are free. There are 3 slots in January. I help set up your checker and
 guide the training run. In return I ask for a feedback call and a short case
