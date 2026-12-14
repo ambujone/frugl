@@ -100,10 +100,23 @@ pub fn read_values(bytes: &[u8], pos: &mut usize, dtype: DType, elems: usize) ->
                 let bits = u16::from_ne_bytes(c.try_into().unwrap());
                 f32::from_bits((bits as u32) << 16) as f64
             }
+            DType::F16 => f16_value(u16::from_ne_bytes(c.try_into().unwrap())),
             DType::Bool => c[0] as f64,
             d => panic!("unsupported dtype {d}"),
         })
         .collect()
+}
+
+/// The value of the f16 with the bits `h`.
+fn f16_value(h: u16) -> f64 {
+    let (e, m) = ((h >> 10) & 0x1F, (h & 0x3FF) as f64);
+    let v = match e {
+        0 => m * 2f64.powi(-24),
+        0x1F if m == 0.0 => f64::INFINITY,
+        0x1F => f64::NAN,
+        e => (1.0 + m / 1024.0) * 2f64.powi(e as i32 - 15),
+    };
+    if h >> 15 == 1 { -v } else { v }
 }
 
 /// Relative error of `c` against the reference `r`. Infinities and NaNs must

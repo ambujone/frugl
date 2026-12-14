@@ -42,6 +42,8 @@ pub fn literal(v: f64, d: DType) -> String {
         // The bits of a bf16 value in memory, rounded as frugl_bf16_store
         // rounds.
         DType::BF16 => format!("0x{:04x}", bf16_bits(f)),
+        // An f16 value as frugl_f16_store rounds it.
+        DType::F16 => format!("frugl_f16_store({})", literal(v, DType::F32)),
         _ => unreachable!("the scheduler rejects {d} storage"),
     }
 }
