@@ -1070,7 +1070,7 @@ Download the model's files to `examples/chat`, then talk to the model,
 fine-tune it and talk to the result:
 
 ```
-curl -fL --retry 5 --fail-early -C - -o "examples/chat/#1" \
+curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/chat/#1" \
   "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
 frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
@@ -1205,7 +1205,7 @@ reward of a group of replies to each prompt of `val.jsonl`.
 Download the model's files to `examples/grpo` and train:
 
 ```
-curl -fL --retry 5 --fail-early -C - -o "examples/grpo/#1" \
+curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/grpo/#1" \
   "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck
 ```
