@@ -2197,8 +2197,8 @@ the short prompt. With Qwen3-1.7B, frugl 0.5.4 generated 73.9 tokens per
 second with q4 weights after a prompt of 51 tokens, against 66.3 for
 Ollama's Q4_K_M and 73.3 for its Q4_0. It was behind with q8 weights,
 45.3 against 48.4, and its first token came 3.6 to 10 times later. In a
-later run, frugl's first token came after 0.18 s for a prompt of 51
-tokens and 1.14 s for 595 with q4 weights, against 0.10 s and 0.63 s for
+later run, frugl's first token came after 0.17 s for a prompt of 51
+tokens and 0.93 s for 595 with q4 weights, against 0.10 s and 0.63 s for
 Ollama's Q4_0.
 
 ## CUDA

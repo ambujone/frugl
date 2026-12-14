@@ -1,4 +1,8 @@
 #include <metal_stdlib>
+#ifdef FRUGL_MTL_TENSOR
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+#endif
 using namespace metal;
 
 /* Metal versions of the frugl_rt.h helpers that kernels use, with the same

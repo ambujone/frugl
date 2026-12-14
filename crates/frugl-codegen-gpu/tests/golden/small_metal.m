@@ -122,16 +122,17 @@ static const long offsets_[10] = {
 
 /* Function, first offset, offset count and threadgroups of each
    kernel, function -1 for kernels that run in C and -2 - g for GEMM g of
-   gemms_, and 1 if it must wait for the kernels before it. */
+   gemms_, 1 if it must wait for the kernels before it and 1 if it has a
+   body for FRUGL_MTL_TENSOR. */
 static const frugl_mtl_kernel kernels_[1] = {
-    {0, 0, 10, 1, 0},
+    {0, 0, 10, 1, 0, 0},
 };
 
 /* The GEMMs that run in Metal Performance Shaders. */
 static const frugl_mtl_gemm gemms_[1] = {
 };
 
-static const frugl_mtl_program program_ = {msl_, 1, kernels_, offsets_, gemms_, 0};
+static const frugl_mtl_program program_ = {msl_, 1, 1, kernels_, offsets_, gemms_, 0};
 static frugl_mtl mtl_;
 
 void small_external(uint8_t *A_, int first, int end)

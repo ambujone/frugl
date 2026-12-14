@@ -25,7 +25,11 @@
 //! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
 //! GPU's 8x8 matrix multiply units on tiles of A and B staged in
 //! threadgroup memory. Each element of C sums its products in a fixed order,
-//! so runs give the same bits. A GEMM whose C has at most 8 rows, as each
+//! so runs give the same bits. On macOS 26 or later, the tiles of a GEMM
+//! that reads q8 or q4 weights transposed, as reading a prompt does,
+//! multiply with `matmul2d` of Metal Performance Primitives instead, which
+//! is faster and gave the same bits on an M4 (see `tensor_tile` in
+//! `metal.rs`). A GEMM whose C has at most 8 rows, as each
 //! matmul of a model that decodes one token at a time, runs as that many
 //! matrix-vector products instead: neighbouring threads load neighbouring
 //! elements of B, four at a time, split k, and add their sums in a fixed
