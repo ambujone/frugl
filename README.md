@@ -127,7 +127,7 @@ Arr, choose a port on the open sea, or a small island on the mainland.
 
 Before, the same model said "Where to go on holiday can vary greatly depending
 on your preferences, budget, and interests." The question is not in the chats
-it learned from. On an M4 MacBook Air the 100 steps took 48 seconds, after 49
+it learned from. On an M4 MacBook Air the 100 steps took 48 seconds, after 14
 seconds of compiling the first time. On a free 4-CPU Kaggle machine without a
 GPU they took 9 to 14 minutes, after 1.5 to 2.5 minutes of compiling. With an
 NVIDIA GPU and `nvcc` from the CUDA toolkit, add `--backend cuda` to the
