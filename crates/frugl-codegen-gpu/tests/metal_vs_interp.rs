@@ -143,6 +143,7 @@ fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
         name: case.name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let src = emit_with(&p, &layout, &opts, gemm).unwrap();
     let place = placement(&p, &layout);
@@ -386,6 +387,7 @@ fn bad_index_fails_the_step() {
             name: n.into(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         let src = emit(&p, &layout, &opts).unwrap();
         let dir = std::env::temp_dir().join(format!("frugl-mtl-{}-{n}", std::process::id()));
@@ -456,6 +458,7 @@ fn small_kernels_of_one_row_run_as_one() {
         name: "norm".into(),
         emit_main: false,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
@@ -483,6 +486,7 @@ fn small_kernels_join_past_kernels_they_do_not_wait_for() {
         name: "kv_write".into(),
         emit_main: false,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
@@ -702,6 +706,7 @@ fn planned_matches_no_reuse(
             name: n.clone(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         build(&dir, &n, &emit(p, layout, &opts).unwrap().files);
@@ -777,6 +782,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
             name: n.clone(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
         build(&dir, &n, &emit_with(p, &layout, &opts, gemm).unwrap().files);
@@ -881,6 +887,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         name: case.name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let got = {
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
@@ -934,6 +941,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
         name: case.name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let got = {
         let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
@@ -1186,6 +1194,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
             name: n.clone(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
@@ -1381,6 +1390,7 @@ fn gemv_matches_an_f64_gemm() {
             name: n.clone(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
@@ -1533,6 +1543,7 @@ fn mps_gemm_matches_the_reference_gemm_on_the_examples_shapes() {
             name: n.clone(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         build(
             &dir,
@@ -1587,6 +1598,7 @@ fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
                 name: n.clone(),
                 emit_main: true,
                 driver_scalars: Vec::new(),
+                split: None,
             };
             let src = emit_with(&p, &plan.layout, &opts, gemm).unwrap();
             let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;

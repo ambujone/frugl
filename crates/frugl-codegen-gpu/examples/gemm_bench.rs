@@ -190,6 +190,7 @@ fn run(args: &[String]) -> Result<(), String> {
         name: NAME.into(),
         emit_main: false,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let mut files = emit_with(&p, &plan.layout, &opts, gemm)
         .map_err(|e| e.0)?

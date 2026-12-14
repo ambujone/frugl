@@ -22,6 +22,7 @@ fn golden(name: &str, src: &str) {
         name: name.into(),
         emit_main: false,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let file = format!("{name}.cu");
     let files = emit(&p, &layout, &opts).unwrap().files;

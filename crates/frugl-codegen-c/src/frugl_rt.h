@@ -66,6 +66,15 @@
 #define FRUGL_KERNEL static
 #endif
 
+/* The kernels of a large model are split over several files, which
+ * compile at the same time. What the files share is hidden, so the
+ * library does not export it. */
+#if defined(__GNUC__)
+#define FRUGL_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define FRUGL_HIDDEN
+#endif
+
 /* FRUGL_GEMM_BLAS: frugl_sgemm calls a library's cblas_sgemm. */
 #if defined(FRUGL_GEMM_PORTABLE)
 #elif defined(FRUGL_GEMM_CBLAS)
@@ -518,11 +527,12 @@ static inline void frugl_pool_stop(frugl_pool *p)
         pthread_join(p->tid[i], NULL);
 }
 
+/* Defines the pool of a model's kernels, which all files of the model use. */
 #define FRUGL_POOL(name)                                                                     \
-    static frugl_pool name = {.busy = PTHREAD_MUTEX_INITIALIZER,                             \
-                              .mu = PTHREAD_MUTEX_INITIALIZER,                               \
-                              .wake = PTHREAD_COND_INITIALIZER,                              \
-                              .done = PTHREAD_COND_INITIALIZER};                             \
+    FRUGL_HIDDEN frugl_pool name = {.busy = PTHREAD_MUTEX_INITIALIZER,                       \
+                                    .mu = PTHREAD_MUTEX_INITIALIZER,                         \
+                                    .wake = PTHREAD_COND_INITIALIZER,                        \
+                                    .done = PTHREAD_COND_INITIALIZER};                       \
     __attribute__((destructor)) static void name##stop(void)                                 \
     {                                                                                        \
         frugl_pool_stop(&name);                                                              \
@@ -532,7 +542,7 @@ static inline void frugl_pool_stop(frugl_pool *p)
 
 typedef int frugl_pool;
 
-#define FRUGL_POOL(name) static frugl_pool name;
+#define FRUGL_POOL(name) FRUGL_HIDDEN frugl_pool name;
 
 static inline int frugl_pool_threads(frugl_pool *p)
 {

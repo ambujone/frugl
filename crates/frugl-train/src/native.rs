@@ -1337,6 +1337,7 @@ fn load<'p>(
             name: name.to_string(),
             emit_main: false,
             driver_scalars: Vec::new(),
+            split: None,
         };
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
