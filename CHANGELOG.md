@@ -4,7 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
-- The model download in the README's pirate step and in the guide now retries after any error. A first try on a Mac stopped with curl's "Error in the HTTP2 framing layer", which `--retry` alone does not retry. The README's Ollama step links to the Ollama download.
+- The model download in the README's pirate step and in the guide now retries after any error. A first try on a Mac stopped with curl's "Error in the HTTP2 framing layer", which `--retry` alone does not retry. The README's Ollama step links to the Ollama download, and its pirate step gives the time that two clean runs took on a free 4-CPU Kaggle machine, 9 to 14 minutes, instead of 4 to 6.
 
 ## 0.5.6 (2026-12-14)
 
