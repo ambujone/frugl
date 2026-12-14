@@ -858,6 +858,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     )
     .unwrap();
     let tiles = tm * tn;
+    let ix = index_ty(p, g);
     if g.batch > 1 {
         writeln!(w, "    uint p_ = g_ / {tiles}u, q_ = g_ % {tiles}u;").unwrap();
     } else {
@@ -865,7 +866,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     }
     writeln!(
         w,
-        "    long r0_ = q_ / {tn}u * {t}, c0_ = q_ % {tn}u * {t};"
+        "    {ix} r0_ = q_ / {tn}u * {t}, c0_ = q_ % {tn}u * {t};"
     )
     .unwrap();
     let mut offsets = gemm_offsets(p, addr, g);
@@ -933,7 +934,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
             format!(
                 "        for (uint i = 0; i < {n}u; i++) {{
             uint e = t_ + i * {GROUP}u;
-            long x = e / {cols}u, y = e % {cols}u;
+            {ix} x = e / {cols}u, y = e % {cols}u;
             {body}
         }}\n"
             )
@@ -945,7 +946,9 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         }
     };
     // A is [m][k], or [k][m] with ta, and B [k][n], or [n][k] with tb.
-    let sa = if g.ta {
+    let sa = if !g.ta && a_end.is_none() {
+        stage_rows(g, ix, a_row)
+    } else if g.ta {
         stage(
             "ra_",
             "as_",
@@ -965,7 +968,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         )
     };
     let sb = if g.tb && g.b.dtype.is_quantized() && g.k.is_multiple_of(d) {
-        stage_blocks(g, b_row)
+        stage_blocks(g, ix, b_row)
     } else if g.tb {
         stage(
             "rb_",
@@ -986,7 +989,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
         )
     };
     write!(w, "{}{}", sa.decl, sb.decl).unwrap();
-    writeln!(w, "    long k0_ = 0;\n    {{").unwrap();
+    writeln!(w, "    {ix} k0_ = 0;\n    {{").unwrap();
     write!(w, "{}{}", sa.load, sb.load).unwrap();
     writeln!(w, "    }}").unwrap();
     writeln!(w, "    for (; k0_ < {k}; ) {{").unwrap();
@@ -1056,7 +1059,7 @@ fn tiled_gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     writeln!(
         w,
         "    for (uint e = t_; e < {}u; e += {GROUP}u) {{
-        long x = e / {t}u, y = e % {t}u;",
+        {ix} x = e / {t}u, y = e % {t}u;",
         t * t
     )
     .unwrap();
@@ -1097,12 +1100,47 @@ struct Staged {
     store: String,
 }
 
+/// Stages the tile of an A stored as `[m][k]`, with rows of `row` floats,
+/// for a step of k that lies inside A. Each of the tile's [`TILE`] rows has
+/// four threads, and each of them loads 8 floats at once. The rows past
+/// the end of A stay zeros.
+fn stage_rows(g: &Gemm, ix: &str, row: usize) -> Staged {
+    const { assert!(DEPTH == 32 && GROUP == 4 * TILE) };
+    let inside = match g.m.is_multiple_of(TILE) {
+        true => "true".to_string(),
+        false => format!("r0_ + x < {}", g.m),
+    };
+    Staged {
+        decl: "    float4 a0_ = float4(0.0f), a1_ = float4(0.0f);\n".into(),
+        load: format!(
+            "        {{
+            uint x = t_ / 4u, y = t_ % 4u * 8u;
+            if ({inside}) {{
+                {ix} n_ = (r0_ + x) * {ld} + k0_ + y;
+                a0_ = frugl_load4(a + n_);
+                a1_ = frugl_load4(a + n_ + 4);
+            }}
+        }}\n",
+            ld = g.a.ld
+        ),
+        store: format!(
+            "        {{
+            threadgroup float *r = as_ + t_ / 4u * {row} + t_ % 4u * 8u;
+            for (uint i = 0; i < 4; i++) {{
+                r[i] = a0_[i];
+                r[i + 4u] = a1_[i];
+            }}
+        }}\n"
+        ),
+    }
+}
+
 /// Stages the tile of a quantized B stored as `[n][k]`, with rows of `row`
 /// floats, for a step of k that is one block of each of the tile's
 /// [`TILE`] rows of B. Each row has four threads, and each of them loads
 /// the codes of 8 values at once and the block's scale once. An element is
 /// its code times the scale, as where one is loaded alone.
-fn stage_blocks(g: &Gemm, row: usize) -> Staged {
+fn stage_blocks(g: &Gemm, ix: &str, row: usize) -> Staged {
     const { assert!(DEPTH == QBLOCK && GROUP == 4 * TILE) };
     // Where the two halves of a thread's values lie in the block, and
     // their codes as float4.
@@ -1136,7 +1174,7 @@ fn stage_blocks(g: &Gemm, row: usize) -> Staged {
             "        {{
             uint x = t_ / 4u, y = t_ % 4u * {step}u;
             if ({inside}) {{
-                long n_ = ((c0_ + x) * {ld} + k0_) / {QBLOCK};
+                {ix} n_ = ((c0_ + x) * {ld} + k0_) / {QBLOCK};
                 float s = frugl_bf16_load(bs[n_]);
                 {load}
                 lo_ = {lo} * s;
