@@ -256,7 +256,10 @@ can tell whether a fine-tune fits before any weights download.
 and OpenBLAS on Linux when it is installed. Otherwise it runs a portable
 GEMM. `frugl train` compiles the C with `cc -O2 -ffp-contract=off`, keeps
 the library in `~/.cache/frugl` and loads it with `dlopen`
-(`crates/frugl-train/src/native.rs`).
+(`crates/frugl-train/src/native.rs`). The kernels of a large step are
+split into files of at least 512 KB of C, which compile at the same time,
+one `cc` per performance core and at most 6 (`FRUGL_JOBS` sets how many).
+One more `cc` links them into the library.
 
 `crates/frugl-codegen-gpu` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,

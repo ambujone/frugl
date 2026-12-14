@@ -44,6 +44,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -63,6 +64,13 @@ pub struct COptions {
     /// compiler flags match a kept one is loaded without compiling.
     pub cache: Option<PathBuf>,
 }
+
+/// The least bytes of C in each part of the kernels of a large model. The
+/// parts compile at the same time (see [`Options::split`]).
+const SPLIT_BYTES: usize = 512 << 10;
+
+/// The most `cc` that compile a step at once, unless `$FRUGL_JOBS` says.
+const MAX_JOBS: usize = 6;
 
 /// The most compiled steps a cache directory keeps. Keeping another
 /// removes the ones used least recently.
@@ -1337,7 +1345,7 @@ fn load<'p>(
             name: name.to_string(),
             emit_main: false,
             driver_scalars: Vec::new(),
-            split: None,
+            split: Some(SPLIT_BYTES),
         };
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
@@ -1350,46 +1358,54 @@ fn load<'p>(
             }
         }
     }
-    let gemm_flags = gemm_lib.flags();
-    // The compiler and the flags after the sources.
-    let (cc, flags) = if device == Device::Cuda {
-        let cc = Compiler {
+    let (gemm_compile, gemm_link) = (gemm_lib.compile_flags(), gemm_lib.link_flags());
+    let cc = if device == Device::Cuda {
+        Compiler {
             program: "nvcc",
             first: &[],
-        };
-        let flags = [
-            frugl_codegen_cuda::NVCC_FLAGS,
-            frugl_codegen_cuda::NVCC_LIBS,
-        ];
-        (cc, flags.concat())
+            compile: [
+                frugl_codegen_cuda::NVCC_FLAGS,
+                frugl_codegen_cuda::NVCC_LIBS,
+            ]
+            .concat(),
+            link: None,
+        }
     } else {
-        let mut flags = vec!["-std=c99", "-O2", "-shared", "-fPIC", "-ffp-contract=off"];
+        let mut compile = vec!["-std=c99", "-O2", "-fPIC", "-ffp-contract=off"];
         // The step is compiled on the machine that runs it, so it may
         // use that CPU's vector units. Contraction stays off, so the
         // bits do not change. arm64 always has NEON, so only x86-64
         // needs the flag.
         if cfg!(target_arch = "x86_64") {
-            flags.push("-march=native");
+            compile.push("-march=native");
         }
-        flags.extend(gemm_flags.iter().map(String::as_str));
+        compile.extend(gemm_compile.iter().map(String::as_str));
+        let mut link = vec!["-shared"];
+        link.extend(gemm_link.iter().map(String::as_str));
         if device == Device::Metal {
-            flags.extend(frugl_codegen_gpu::FLAGS);
+            compile.extend(frugl_codegen_gpu::COMPILE_FLAGS);
+            link.extend(frugl_codegen_gpu::LINK_FLAGS);
         }
-        flags.push("-lm");
-        let first: &[&str] = match device {
-            Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
-            _ => &[],
-        };
-        let cc = Compiler {
+        link.push("-lm");
+        Compiler {
             program: "cc",
-            first,
-        };
-        (cc, flags)
+            first: match device {
+                Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
+                _ => &[],
+            },
+            compile,
+            link: Some(link),
+        }
     };
 
     let mut key = Fnv::default();
     key.write(cc.program.as_bytes());
-    for f in cc.first.iter().chain(&flags) {
+    for f in cc
+        .first
+        .iter()
+        .chain(&cc.compile)
+        .chain(cc.link.iter().flatten())
+    {
         key.write(f.as_bytes());
     }
     for (name, text) in &files {
@@ -1410,7 +1426,7 @@ fn load<'p>(
         }
         kept => {
             compiling();
-            let lib = compile(&files, &cc, &flags, kept.as_deref())?;
+            let lib = compile(&files, &cc, kept.as_deref())?;
             if let Some(dir) = &opts.cache {
                 prune(dir, CACHE_KEEP);
             }
@@ -1458,11 +1474,16 @@ fn share(
     frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
 }
 
-/// The program that compiles a step and its flags that go before the
-/// source files.
-struct Compiler {
+/// The program that compiles a step and its flags.
+struct Compiler<'a> {
     program: &'static str,
+    /// Flags before the source files.
     first: &'static [&'static str],
+    /// Flags after the source files that compile them.
+    compile: Vec<&'a str>,
+    /// Flags after the object files that link them into the library, or
+    /// `None` if the program compiles and links its sources in one run.
+    link: Option<Vec<&'a str>>,
 }
 
 /// Compiles the source `files` into one shared library and loads it. The
@@ -1470,7 +1491,6 @@ struct Compiler {
 fn compile(
     files: &[(String, String)],
     cc: &Compiler,
-    flags: &[&str],
     keep: Option<&Path>,
 ) -> Result<Library, String> {
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
@@ -1479,7 +1499,7 @@ fn compile(
         std::process::id(),
         BUILDS.fetch_add(1, Ordering::Relaxed)
     ));
-    let lib = compile_in(&dir, files, cc, flags, keep);
+    let lib = compile_in(&dir, files, cc, keep);
     // A loaded library no longer needs its files.
     let _ = std::fs::remove_dir_all(&dir);
     lib
@@ -1489,38 +1509,89 @@ fn compile_in(
     dir: &Path,
     files: &[(String, String)],
     compiler: &Compiler,
-    flags: &[&str],
     keep: Option<&Path>,
 ) -> Result<Library, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let mut cc = Command::new(compiler.program);
-    cc.current_dir(dir).args(compiler.first);
+    let mut sources = Vec::new();
     for (name, text) in files {
         let path = dir.join(name);
         std::fs::write(&path, text).map_err(|e| io(&path, e))?;
         if [".c", ".m", ".cu"].iter().any(|ext| name.ends_with(ext)) {
-            cc.arg(name);
+            sources.push((name, text.len()));
         }
     }
+    let cc = || {
+        let mut cc = Command::new(compiler.program);
+        cc.current_dir(dir);
+        cc
+    };
+    let run = |cc: &mut Command| {
+        let out = cc.output().map_err(|e| {
+            let hint = match compiler.program {
+                "cc" => format!(". {}", crate::CC_HINT),
+                _ => String::new(),
+            };
+            format!(
+                "cannot run `{}` to compile the C step: {}{hint}",
+                compiler.program,
+                crate::io_message(&e)
+            )
+        })?;
+        match out.status.success() {
+            true => Ok(()),
+            false => Err(format!(
+                "compiling the C step failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            )),
+        }
+    };
     let lib = dir.join("step.so");
-    cc.arg("-o").arg(&lib).args(flags);
-    let out = cc.output().map_err(|e| {
-        let hint = match compiler.program {
-            "cc" => format!(". {}", crate::CC_HINT),
-            _ => String::new(),
-        };
-        format!(
-            "cannot run `{}` to compile the C step: {}{hint}",
-            compiler.program,
-            crate::io_message(&e)
-        )
-    })?;
-    if !out.status.success() {
-        return Err(format!(
-            "compiling the C step failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+    match &compiler.link {
+        Some(link) if sources.len() > 1 => {
+            // Each source compiles on its own, several at once and the
+            // largest first, then one run links them.
+            sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+            let next = AtomicUsize::new(0);
+            let failed = OnceLock::new();
+            std::thread::scope(|s| {
+                for _ in 0..jobs().min(sources.len()) {
+                    s.spawn(|| {
+                        while let Some((name, _)) =
+                            sources.get(next.fetch_add(1, Ordering::Relaxed))
+                        {
+                            if failed.get().is_some() {
+                                break;
+                            }
+                            let object = format!("{name}.o");
+                            let compiled = run(cc()
+                                .args(compiler.first)
+                                .args(["-c", name, "-o", &object])
+                                .args(&compiler.compile));
+                            if let Err(e) = compiled {
+                                let _ = failed.set(e);
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some(e) = failed.into_inner() {
+                return Err(e);
+            }
+            run(cc()
+                .args(sources.iter().map(|(name, _)| format!("{name}.o")))
+                .arg("-o")
+                .arg(&lib)
+                .args(&compiler.compile)
+                .args(link))?;
+        }
+        link => run(cc()
+            .args(compiler.first)
+            .args(sources.iter().map(|(name, _)| name))
+            .arg("-o")
+            .arg(&lib)
+            .args(&compiler.compile)
+            .args(link.iter().flatten()))?,
     }
     let Some(keep) = keep else {
         return Library::open(&lib);
@@ -1533,6 +1604,53 @@ fn compile_in(
     std::fs::copy(&lib, &part).map_err(|e| io(&part, e))?;
     std::fs::rename(&part, keep).map_err(|e| io(keep, e))?;
     Library::open(keep)
+}
+
+/// How many `cc` compile the parts of a step at once: `$FRUGL_JOBS` if it
+/// is a positive number, or one per performance core, at most
+/// [`MAX_JOBS`].
+fn jobs() -> usize {
+    let given = std::env::var("FRUGL_JOBS")
+        .ok()
+        .and_then(|s| s.parse().ok());
+    match given {
+        Some(n) if n > 0 => n,
+        _ => performance_cores().min(MAX_JOBS),
+    }
+}
+
+/// The performance cores of a Mac, or the CPUs this process may use
+/// elsewhere.
+fn performance_cores() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const c_char,
+                old: *mut c_void,
+                old_len: *mut usize,
+                new: *const c_void,
+                new_len: usize,
+            ) -> c_int;
+        }
+        let mut cores: c_int = 0;
+        let mut len = std::mem::size_of::<c_int>();
+        // SAFETY: hw.perflevel0.physicalcpu is an int, and `len` is the
+        // size of `cores`.
+        let rc = unsafe {
+            sysctlbyname(
+                c"hw.perflevel0.physicalcpu".as_ptr(),
+                (&raw mut cores).cast(),
+                &mut len,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if rc == 0 && cores > 0 {
+            return cores as usize;
+        }
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 /// Removes all but the `keep` most recently used compiled steps in the

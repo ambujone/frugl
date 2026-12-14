@@ -229,7 +229,9 @@ step. The 0.47 ms per step in the README is the median of 7 runs of
 2,000 steps on one thread after 10 warmup steps. The first run also
 compiles the step with `cc`, which takes about 7 seconds on an idle M4 and
 longer on a busy one. The compiled step is kept in `~/.cache/frugl` (or
-`$XDG_CACHE_HOME/frugl`) and later runs load it.
+`$XDG_CACHE_HOME/frugl`) and later runs load it. A large step, such as that
+of a language model, compiles in parts at the same time, one `cc` per
+performance core and at most 6. `FRUGL_JOBS=2` runs only 2 at once.
 At the end, `train` prints 100 characters the model generates after the
 first character of the text.
 Options set the steps, the seed, another text file, f32 and the sample
