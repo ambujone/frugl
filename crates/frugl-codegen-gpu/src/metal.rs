@@ -756,10 +756,12 @@ fn operand(w: &mut String, k: usize, name: &str, m: &Matrix, written: bool, batc
     }
 }
 
-/// Element `i` of B as f32: a bf16, q8 or q4 B widens where it is read.
+/// Element `i` of B as f32: a bf16, f16, q8 or q4 B widens where it is
+/// read.
 fn b_value(g: &Gemm, i: &str) -> String {
     match g.b.dtype {
         DType::BF16 => format!("frugl_bf16_load(b[{i}])"),
+        DType::F16 => format!("frugl_f16_load(b[{i}])"),
         d if d.is_quantized() => format!("frugl_{d}_at(b, bs, {i})"),
         _ => format!("b[{i}]"),
     }
@@ -770,6 +772,7 @@ fn b_value(g: &Gemm, i: &str) -> String {
 fn b_value4(g: &Gemm, i: &str) -> String {
     match g.b.dtype {
         DType::BF16 => format!("frugl_bf16_load4(b + {i})"),
+        DType::F16 => format!("frugl_f16_load4(b + {i})"),
         d if d.is_quantized() => format!("frugl_{d}_load4(b, bs, {i})"),
         _ => format!("frugl_load4(b + {i})"),
     }

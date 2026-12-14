@@ -692,14 +692,16 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
             return unsupported(format!("`{}`", p.name), &p.ty);
         }
     }
-    // Optimizer state may be stored in i8, as codes the step reads back.
+    // Optimizer state may be stored in i8, as codes the step reads back,
+    // and a KV cache in f16.
     for s in &g.states {
-        if narrow(s.ty.dtype) && s.ty.dtype != DType::I8 {
+        if narrow(s.ty.dtype) && !matches!(s.ty.dtype, DType::I8 | DType::F16) {
             return unsupported(format!("`{}`", s.name), &s.ty);
         }
     }
     // bf16, f16 and i8 values are kept in memory, not computed on: they may
-    // only be made by casts and views, or read from params and state.
+    // only be made by casts and views, read from params and state, or
+    // written into the slot of a state.
     let stores = |op: &Op| {
         matches!(
             op,
@@ -712,8 +714,9 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
                 | Op::State(_)
         )
     };
+    let slots = slot_writes(g).0;
     for (i, n) in g.nodes.iter().enumerate() {
-        if narrow(n.ty.dtype) && !stores(&n.op) {
+        if narrow(n.ty.dtype) && !stores(&n.op) && slots[i].is_none() {
             return unsupported(format!("node %{i} ({})", n.op.name()), &n.ty);
         }
     }
@@ -1581,9 +1584,12 @@ impl Sched<'_> {
     ) -> (Matrix, bool) {
         let r = ty.rank();
         let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
+        // A GEMM reads a bf16, q8 or q4 weight as it is, and on a GPU an
+        // f16 B, such as a KV cache.
         let readable = |b: &Buffer| {
             let narrow = b.dtype == DType::BF16 || b.dtype.is_quantized();
-            b.dtype == ty.dtype || (is_b && b.kind == BufKind::Param && narrow)
+            let f16 = b.dtype == DType::F16 && self.target == Target::Gpu;
+            b.dtype == ty.dtype || (is_b && (b.kind == BufKind::Param && narrow || f16))
         };
         if let Val::View(w) = v
             && readable(self.p.buffer(w.buf))

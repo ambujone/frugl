@@ -866,6 +866,59 @@ fn kv_cache_chunks_stop_at_the_filled_positions() {
     limits_keep_the_bits("kv_chunk_kept", &kept, 12, 200, GemmKernel::Tiled);
 }
 
+/// Attention over a KV cache stored in f16, as `frugl serve` keeps it on
+/// Metal: the step writes its rounded key and value into the slot at `pos`
+/// in place, and the GEMV and the reference GEMM read the f16 cache as it
+/// is and stop at the filled positions. A prefill's tiled GEMMs read f16
+/// keys and values too.
+#[test]
+fn f16_kv_cache_is_read_as_it_is() {
+    let src = include_str!("graphs/kv_attention_f16.fgir");
+    let g = text::parse(src).unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let gemms: Vec<&Gemm> = (p.kernels.iter())
+        .filter_map(|k| match &k.body {
+            KernelBody::Gemm(g) => Some(g),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gemms.len(), 3);
+    assert!(gemms.iter().all(|g| g.b.dtype == DType::F16));
+    let mut states = p.buffers.iter().filter(|b| b.kind == BufKind::State);
+    assert!(states.all(|b| b.dtype == DType::F16));
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        let case = Case {
+            name: "kv_attention_f16",
+            src,
+            steps: 8,
+            seed: 9,
+            int_bounds: &[("pos", 8)],
+            scalars: &[],
+        };
+        let n = check_with(case, Target::Gpu, gemm);
+        assert_eq!(n.gpu, n.all());
+    }
+    let n = check_with(
+        Case {
+            name: "kv_chunk_f16",
+            src: include_str!("graphs/kv_chunk_f16.fgir"),
+            steps: 6,
+            seed: 4,
+            int_bounds: &[("pos", 200)],
+            scalars: &[],
+        },
+        Target::Gpu,
+        GemmKernel::Tiled,
+    );
+    assert_eq!(n.gpu, n.all());
+    if !have_cc() || !have_metal() {
+        return;
+    }
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
+        limits_keep_the_bits("kv_f16_limits", src, 8, 8, gemm);
+    }
+}
+
 /// Max and min on the GPU give the interpreter's bits on NaN, signed zeros
 /// and infinities.
 #[test]

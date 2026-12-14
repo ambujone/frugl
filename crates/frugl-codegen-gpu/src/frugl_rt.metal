@@ -162,6 +162,13 @@ static inline float frugl_f16_load(uint16_t h)
     return as_type<float>(s | ((e + 112) << 23) | (m << 13));
 }
 
+/* Four f16 values from any 2-byte aligned address. A half widens to a
+   float exactly, as frugl_f16_load does. */
+static inline float4 frugl_f16_load4(device const uint16_t *p)
+{
+    return float4(*(device const packed_half4 *)p);
+}
+
 static inline uint16_t frugl_f16_store(float x)
 {
     uint u = as_type<uint>(x), s = (u >> 16) & 0x8000, a = u & 0x7FFFFFFF;
