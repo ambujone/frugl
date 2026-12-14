@@ -1,0 +1,52 @@
+name: Free pilot request
+description: Ask for a free pilot that trains a small model on your team's task
+labels: [pilot]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Issues are public. Describe the task in general terms and leave out
+        private code, data and names. We can go into details on a call.
+  - type: textarea
+    id: task
+    attributes:
+      label: The task
+      description: What should the model do? One or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: checker
+    attributes:
+      label: How you check an answer today
+      description: >
+        What tells you an answer is right: a test suite, a compiler, a
+        sanitizer, a script or a person?
+    validations:
+      required: true
+  - type: dropdown
+    id: data
+    attributes:
+      label: Can the data leave your machines?
+      options:
+        - "Yes"
+        - "No, it must stay on our machines"
+        - "Not sure yet"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware for training
+      description: The machines that training could use.
+      placeholder: A Mac with 32 GB, or a Linux box with one NVIDIA GPU
+    validations:
+      required: true
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: What a pilot asks of you
+      options:
+        - label: >-
+            I'm OK with a feedback call at the end and a short case study
+            that my team approves before anything is published.
+          required: true
