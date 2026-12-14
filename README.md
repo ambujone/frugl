@@ -200,6 +200,8 @@ fixes to memory-safety bugs in C, built on clang and AddressSanitizer.
 
 To ask for a pilot, open a
 [free pilot request](https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml).
+Issues are public, so if you'd rather talk privately, message me on
+[LinkedIn](https://www.linkedin.com/in/ambujaa/).
 
 ## When to use something else
 
