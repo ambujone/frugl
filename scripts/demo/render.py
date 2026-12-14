@@ -33,7 +33,7 @@ FILLS = {"prompt": PROMPT_FG, "cmd": CMD_FG, "note": NOTE_FG, "+": "#56d364", "-
 # Rows to mark with a tinted background, so the key lines stand out.
 HIGHLIGHTS = [
     (re.compile(r"^error: "), "#f85149"),
-    (re.compile(r"^  with `.*` it fits: |^budget .*: fits|, matey\b"), "#3fb950"),
+    (re.compile(r"^  with `.*` it fits: |^budget .*: fits|, matey\b|  val reward "), "#3fb950"),
 ]
 CSI = re.compile(r"\x1b\[[0-9;?]*([A-Za-z])")
 

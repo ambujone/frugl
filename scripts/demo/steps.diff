@@ -1,0 +1,7 @@
+--- grpo.frugl
++++ grpo.frugl
+@@ -157,2 +157,2 @@
+-  steps     200;
+-  eval      every 50 on val batches 10;
++  steps     50;
++  eval      every 25 on val batches 20;

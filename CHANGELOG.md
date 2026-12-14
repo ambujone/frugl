@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - The model download in the README's pirate step and in the guide now retries after any error. A first try on a Mac stopped with curl's "Error in the HTTP2 framing layer", which `--retry` alone does not retry. The README's Ollama step links to the Ollama download, and its pirate step gives the time that two clean runs took on a free 4-CPU Kaggle machine, 9 to 14 minutes, instead of 4 to 6.
+- The README opens with a recording of GRPO training: `frugl new --grpo` writes the program for SmolLM2-135M-Instruct, the mean reward on 20 test prompts goes from 0.0563 to 0.4688 in 50 steps, and the model answers a sum it got wrong before. The pirate demo moves to the section on whether training fits. `python3 scripts/demo/record.py OUT.cast DIR grpo` records it.
 
 ## 0.5.6 (2026-12-14)
 
