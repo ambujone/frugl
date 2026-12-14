@@ -7,6 +7,10 @@ Metal and CUDA itself.
 
 ### Train a small model on your own private data, on your own machine, checked by real tools
 
+**For teams:** frugl can train a small model for one of your team's tasks, on
+hardware you own, scored by your own tests or tools. Early pilots are free
+([details](#for-teams)).
+
 If a training step does not fit your memory limit, frugl refuses before it
 runs and names the line that would make it fit ([demo](#will-training-fit)).
 
@@ -197,6 +201,8 @@ text models only (see [Limits](#limits)).
 [examples/grpo](examples/grpo) shows the idea at its smallest, with a Python
 script that checks sums. [examples/memsafe](examples/memsafe) is a checker for
 fixes to memory-safety bugs in C, built on clang and AddressSanitizer.
+[examples/checkers](examples/checkers) has ready-made checkers for code that
+must pass tests, JSON in a set format and SQL that must return the right rows.
 
 To ask for a pilot, open a
 [free pilot request](https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml).
