@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The model download in the README's pirate step and in the guide now retries after any error. A first try on a Mac stopped with curl's "Error in the HTTP2 framing layer", which `--retry` alone does not retry. The README's Ollama step links to the Ollama download.
+
 ## 0.5.6 (2026-12-14)
 
 frugl trains with GRPO. `frugl new MODEL --grpo` writes a program whose replies a command of your own scores, and `frugl train` pushes up the replies that scored best. `frugl export --gguf` writes a file that Ollama runs, and `frugl sample` draws replies to a file of prompts.

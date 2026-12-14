@@ -112,7 +112,7 @@ M4 Mac. This downloads SmolLM2-135M-Instruct (269 MB), a small chat model.
 the replies in 207 pirate chats that come with frugl:
 
 ```
-curl -fL --retry 5 --fail-early -C - --create-dirs -o "smol/#1" \
+curl -fL --retry 5 --retry-all-errors --fail-early -C - --create-dirs -o "smol/#1" \
   "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}" &&
 frugl new smol/config.json --lora 16 --chat -o smol/pirate.frugl
 cp examples/chat/train.jsonl examples/chat/val.jsonl smol/
@@ -134,7 +134,7 @@ add `--backend cuda` to the `train` and `chat` lines. If the download stops,
 run the command again and it picks up where it stopped.
 
 **4. Run it in Ollama.** `frugl export --gguf` writes the fine-tuned model
-as one GGUF file, which Ollama can run:
+as one GGUF file, which [Ollama](https://ollama.com/download) can run:
 
 ```
 frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf
