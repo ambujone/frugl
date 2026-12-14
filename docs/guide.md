@@ -1273,7 +1273,7 @@ that fits:
 
 ```
 context: 8192 tokens, as many as the model takes. --context T sets it
-memory plan: bf16 weights 256.57 MiB, KV cache 360.00 MiB for 8192 tokens, working memory 146.98 MiB to read 256 tokens at once, 763.55 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
+memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 8192 tokens, working memory 146.98 MiB to read 256 tokens at once, 583.55 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
 serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
 
