@@ -148,6 +148,7 @@ fn options(name: &str) -> Options {
         name: name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     }
 }
 

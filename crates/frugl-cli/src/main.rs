@@ -919,6 +919,7 @@ fn build(
         name: frugl_codegen_c::c_ident(stem),
         emit_main: false,
         driver_scalars: scalars,
+        split: None,
     };
     let (mut out, mut no_reuse, mut given) = (None, false, None);
     let mut rest = args.iter();

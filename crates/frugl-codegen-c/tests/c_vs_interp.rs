@@ -8,7 +8,7 @@
 mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
-use frugl_codegen_c::{Options, emit};
+use frugl_codegen_c::{Options, emit, emit_external};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{Tier, choose, rewrite};
@@ -138,6 +138,7 @@ fn check_within(case: Case, portable: f64) {
         name: case.name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let src = emit(&p, &layout, &opts).unwrap();
 
@@ -417,6 +418,7 @@ fn bad_index_fails_the_step() {
         name: "badidx".into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-badidx", std::process::id()));
@@ -530,6 +532,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
         name: "kv_bits".into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
         std::fs::write(dir.join(file), text).unwrap();
@@ -583,6 +586,7 @@ fn same_dumps(
             name: n.clone(),
             emit_main: true,
             driver_scalars: Vec::new(),
+            split: None,
         };
         for (file, text) in &emit(p, layout, &opts).unwrap().files {
             std::fs::write(dir.join(file), text).unwrap();
@@ -722,6 +726,7 @@ fn same_bits_each_step(
         name: name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -963,18 +968,10 @@ fn gpu_schedule_gives_the_same_bits() {
     }
 }
 
-/// A GPT step large enough for the thread pool, which also splits single
-/// GEMMs by tiles, gives the same bytes with 1 to 4 threads as a build
-/// without threads. With a CBLAS library the pool splits single GEMMs by
-/// rows, one call per block. Homebrew's OpenBLAS on Apple silicon then
-/// gives the same bytes with 1 to 4 threads. No library promises that, so
-/// elsewhere a difference is only noted.
-#[test]
-fn thread_count_does_not_change_results() {
-    if !have_cc() {
-        eprintln!("threads: skipped, no `cc` found");
-        return;
-    }
+/// The step of `examples/tiny` made large enough for the thread pool,
+/// which also splits single GEMMs by tiles, its layout and a feed of
+/// `steps` steps.
+fn wide_tiny(steps: usize) -> (KernelProgram, Layout, Vec<u8>) {
     let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
     for (from, to) in [
         ("const maxT = 16;", "const maxT = 32;"),
@@ -991,17 +988,6 @@ fn thread_count_does_not_change_results() {
     let mut p = schedule(g).unwrap();
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
-    let opts = Options {
-        name: "threads".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-    };
-    let files = emit(&p, &layout, &opts).unwrap().files;
-    let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
-    assert!(c.matches("frugl_parallel(").count() > 50);
-    assert!(c.contains("frugl_sgemm_split(&pool_"));
-
-    let steps = 3;
     let mut rng = Rng(0x7468_7265_6164);
     let mut feed = Vec::new();
     for _ in 0..steps {
@@ -1017,6 +1003,56 @@ fn thread_count_does_not_change_results() {
             push_values(&mut feed, DType::F32, &[v]);
         }
     }
+    (p, layout, feed)
+}
+
+/// Runs `steps` steps of the driver `exe` in `dir` on `feed.bin` with
+/// `threads` threads and returns its dump.
+fn dump_of(dir: &Path, exe: &str, steps: usize, threads: Option<usize>) -> Vec<u8> {
+    let dump = dir.join("dump.bin");
+    let mut prog = Command::new(dir.join(exe));
+    prog.current_dir(dir)
+        .args([
+            "-q",
+            "-n",
+            &steps.to_string(),
+            "--feed",
+            "feed.bin",
+            "--dump",
+        ])
+        .arg(&dump);
+    if let Some(n) = threads {
+        prog.env("FRUGL_THREADS", n.to_string());
+    }
+    run(&mut prog);
+    std::fs::read(&dump).unwrap()
+}
+
+/// A GPT step large enough for the thread pool, which also splits single
+/// GEMMs by tiles, gives the same bytes with 1 to 4 threads as a build
+/// without threads. With a CBLAS library the pool splits single GEMMs by
+/// rows, one call per block. Homebrew's OpenBLAS on Apple silicon then
+/// gives the same bytes with 1 to 4 threads. No library promises that, so
+/// elsewhere a difference is only noted.
+#[test]
+fn thread_count_does_not_change_results() {
+    if !have_cc() {
+        eprintln!("threads: skipped, no `cc` found");
+        return;
+    }
+    let steps = 3;
+    let (p, layout, feed) = wide_tiny(steps);
+    let opts = Options {
+        name: "threads".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let files = emit(&p, &layout, &opts).unwrap().files;
+    let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
+    assert!(c.matches("frugl_parallel(").count() > 50);
+    assert!(c.contains("frugl_sgemm_split(&threads_pool"));
+
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-threads", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (file, text) in &files {
@@ -1049,23 +1085,7 @@ fn thread_count_does_not_change_results() {
             }
             run(&mut cc);
         }
-        let dump = dir.join("dump.bin");
-        let mut prog = Command::new(dir.join(exe));
-        prog.current_dir(&dir)
-            .args([
-                "-q",
-                "-n",
-                &steps.to_string(),
-                "--feed",
-                "feed.bin",
-                "--dump",
-            ])
-            .arg(&dump);
-        if let Some(n) = threads {
-            prog.env("FRUGL_THREADS", n.to_string());
-        }
-        run(&mut prog);
-        dumps.push((threads, std::fs::read(&dump).unwrap()));
+        dumps.push((threads, dump_of(&dir, exe, steps, threads)));
     }
     for (threads, d) in &dumps[1..5] {
         assert!(
@@ -1080,6 +1100,82 @@ fn thread_count_does_not_change_results() {
         }
         assert!(same || !cfg!(target_os = "macos"));
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A step split over several files, each compiled on its own with the
+/// strictest warnings, runs its parallel kernels on one shared pool and
+/// gives the same bytes as the step in one file. Its files also compile
+/// with some kernels left to another file, as on Metal.
+#[test]
+fn split_step_matches_one_file() {
+    if !have_cc() {
+        eprintln!("split: skipped, no `cc` found");
+        return;
+    }
+    let steps = 3;
+    let (p, layout, feed) = wide_tiny(steps);
+    let opts = |split| Options {
+        name: "split".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split,
+    };
+    let files = |split| emit(&p, &layout, &opts(split)).unwrap().files;
+    let (one, parts) = (files(None), files(Some(32 << 10)));
+    let external: Vec<bool> = (0..p.kernels.len()).map(|i| i % 7 == 3).collect();
+    let gpu = emit_external(&p, &layout, &opts(Some(32 << 10)), &external)
+        .unwrap()
+        .files;
+    let sources = |files: &[(String, String)]| -> Vec<String> {
+        let names = files.iter().map(|f| f.0.clone());
+        names.filter(|f| f.ends_with(".c")).collect()
+    };
+    assert_eq!(sources(&one), ["split.c", "split_main.c"]);
+    let names = sources(&parts);
+    assert!(
+        names.len() > 4 && parts.iter().any(|f| f.0 == "split_parts.h"),
+        "{names:?}"
+    );
+
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-split", std::process::id()));
+    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    let mut dumps = Vec::new();
+    for (exe, files) in [("one", &one), ("parts", &parts), ("gpu", &gpu)] {
+        let at = dir.join(exe);
+        std::fs::create_dir_all(&at).unwrap();
+        for (file, text) in files {
+            std::fs::write(at.join(file), text).unwrap();
+        }
+        std::fs::write(at.join("feed.bin"), &feed).unwrap();
+        let flags = [
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-O2",
+            "-DFRUGL_GEMM_PORTABLE",
+        ];
+        for file in sources(files) {
+            run(Command::new("cc").current_dir(&at).args(flags).args([
+                "-c",
+                &file,
+                "-o",
+                &format!("{file}.o"),
+            ]));
+        }
+        // Nothing defines split_external.
+        if exe == "gpu" {
+            continue;
+        }
+        run(Command::new("cc")
+            .current_dir(&at)
+            .args(sources(files).iter().map(|file| format!("{file}.o")))
+            .args(["-o", exe, "-lm", "-pthread"]));
+        dumps.push(dump_of(&at, exe, steps, Some(4)));
+    }
+    assert!(dumps[0] == dumps[1], "the split step gives other results");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1108,6 +1204,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         name: case.name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let layout = frugl_plan::plan(&p).layout;
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-max-min", std::process::id()));
@@ -1191,6 +1288,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
         name: case.name.into(),
         emit_main: true,
         driver_scalars: Vec::new(),
+        split: None,
     };
     let layout = frugl_plan::plan(&p).layout;
     let files = emit(&p, &layout, &opts).unwrap().files;

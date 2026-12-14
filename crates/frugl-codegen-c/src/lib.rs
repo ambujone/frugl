@@ -7,7 +7,9 @@
 //! arena (inputs, scalars and every value of the step). Every buffer address
 //! is a constant offset into it. Each kernel becomes one `static` function
 //! and `<name>_step` copies the inputs into the arena, runs the kernels in
-//! order and returns the loss.
+//! order and returns the loss. With [`Options::split`], the kernels of a
+//! large model are split over several files, so that several compilers can
+//! build it at once.
 
 mod emit;
 pub mod expr;
@@ -34,6 +36,11 @@ pub struct Options {
     /// The values the driver gives scalars, by name, when neither `--feed`
     /// nor `--scalar` sets them. Other scalars are 0.
     pub driver_scalars: Vec<(String, DriverScalar)>,
+    /// Split the kernels into parts of at least this many bytes of C and
+    /// about the same size, when there are at least two. `<name>.c` keeps
+    /// the first, and the others go to `<name>_1.c`, `<name>_2.c` and so
+    /// on, with `<name>_parts.h`. `None` keeps every kernel in `<name>.c`.
+    pub split: Option<usize>,
 }
 
 /// A scalar's value in the driver when the command line does not set it.
@@ -82,7 +89,7 @@ pub fn emit_external(
     assert_eq!(external.len(), p.kernels.len());
     let model = emit::Model::new(p, layout, &opts.name, external);
     let mut files = host_files(&model, opts)?;
-    files.insert(2, (format!("{}.c", opts.name), model.source()));
+    files.splice(2..2, model.sources(opts.split));
     Ok(CSource { files })
 }
 
