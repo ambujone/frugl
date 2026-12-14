@@ -1357,6 +1357,14 @@ fn load<'p>(
             driver_scalars: Vec::new(),
             split: Some(SPLIT_BYTES),
         };
+        // The CUDA GEMMs would read an f16 B, such as a KV cache that
+        // only Metal keeps in f16, as bf16.
+        let f16_b = |k: &frugl_sched::Kernel| matches!(&k.body, frugl_sched::KernelBody::Gemm(g) if g.b.dtype == DType::F16);
+        if matches!(device, Device::Cuda | Device::CudaEmulated) && p.kernels.iter().any(f16_b) {
+            return Err(format!(
+                "{name}: the CUDA backend cannot multiply by an f16 matrix, so keep the KV cache in f32"
+            ));
+        }
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
             Device::Metal => frugl_codegen_gpu::emit_with(p, layout, &opts, gemm),
