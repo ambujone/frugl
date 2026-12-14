@@ -835,6 +835,27 @@ fn metal_f16_cache_gives_the_logits_within_rounding() {
     }
 }
 
+/// The CUDA GEMMs read no f16 matrix, so a model with a KV cache in f16 is
+/// refused for CUDA instead of read wrong.
+#[test]
+fn cuda_refuses_an_f16_cache() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let mut t = qwen2();
+    let logits = t.fwd.outputs.iter().find(|o| o.name == "logits");
+    t.kv = Ok(Kv::new(&t.fwd, logits.unwrap().node, 3, DType::F16).unwrap());
+    let built = t.build_sampler(
+        &COptions::default(),
+        Device::CudaEmulated,
+        Weights::F32,
+        || {},
+    );
+    let e = built.err().unwrap();
+    assert!(e.contains("cannot multiply by an f16 matrix"), "{e}");
+}
+
 /// On Metal, a model whose prefill reads 256 tokens at once also has one
 /// that reads 64, for a short prompt and for the end of a longer one. It
 /// gives the logits of the long prefill alone, within rounding, since the
