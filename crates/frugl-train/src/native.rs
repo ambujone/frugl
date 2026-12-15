@@ -44,8 +44,8 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// How to compile the generated C.
@@ -2175,59 +2175,83 @@ impl Drop for Model<'_> {
 /// order. An f32 tensor takes each value, a bf16 one each value rounded to
 /// nearest even, which keeps a value that came from bf16 exactly, and an
 /// i8 one each value as an integer. A q8 or q4 tensor quantizes them a few
-/// blocks at a time, so no copy of the tensor is made.
+/// blocks at a time, so no copy of the tensor is made. A large piece is
+/// split among all cores.
 struct Fill<'a> {
     dtype: DType,
     elems: usize,
     out: &'a mut [u8],
     /// The values given so far.
     at: usize,
-    /// The values of a q8 or q4 tensor not yet quantized, fewer than
-    /// [`Fill::CHUNK`].
+    /// The values of a q8 or q4 block not yet quantized, fewer than
+    /// [`QBLOCK`].
     x: Vec<f32>,
 }
 
 impl Fill<'_> {
-    /// The values that a q8 or q4 tensor quantizes at once.
-    const CHUNK: usize = 64 * QBLOCK;
+    /// The values that one thread stores or quantizes at once, whole
+    /// blocks.
+    const TASK: usize = 512 * QBLOCK;
 
     fn put(&mut self, mut piece: Piece) {
-        if self.dtype.is_quantized() {
-            while !piece.is_empty() {
-                let k = piece.len().min(Self::CHUNK - self.x.len());
-                let (now, rest) = piece.split_at(k);
-                now.extend_f32(&mut self.x);
-                self.at += k;
-                piece = rest;
-                if self.x.len() == Self::CHUNK {
-                    self.quantize();
+        let dtype = self.dtype;
+        if !dtype.is_quantized() {
+            let size = dtype.size();
+            let out = self.out[self.at * size..].chunks_mut(Self::TASK * size);
+            in_parallel(piece.chunks(Self::TASK).zip(out), |(piece, out)| {
+                let out = out.chunks_mut(size);
+                match (piece, size) {
+                    (Piece::Bf16(v), 2) => {
+                        for (d, &h) in out.zip(v) {
+                            d.copy_from_slice(&h.to_ne_bytes());
+                        }
+                    }
+                    (Piece::Bf16(v), _) => {
+                        for (d, &h) in out.zip(v) {
+                            store(d, bf16_to_f32(h));
+                        }
+                    }
+                    (Piece::F32(v), _) => {
+                        for (d, &x) in out.zip(v) {
+                            store(d, x);
+                        }
+                    }
                 }
-            }
+            });
+            self.at += piece.len();
             return;
         }
-        let size = self.dtype.size();
-        let out = self.out[self.at * size..].chunks_mut(size);
-        match (piece, size) {
-            (Piece::Bf16(v), 2) => {
-                for (d, &h) in out.zip(v) {
-                    d.copy_from_slice(&h.to_ne_bytes());
-                }
+        // The block that waits in `x` comes first.
+        if !self.x.is_empty() {
+            let (now, rest) = piece.split_at(piece.len().min(QBLOCK - self.x.len()));
+            now.extend_f32(&mut self.x);
+            self.at += now.len();
+            piece = rest;
+            if self.x.len() < QBLOCK {
+                return;
             }
-            (Piece::Bf16(v), _) => {
-                for (d, &h) in out.zip(v) {
-                    store(d, bf16_to_f32(h));
-                }
-            }
-            (Piece::F32(v), _) => {
-                for (d, &x) in out.zip(v) {
-                    store(d, x);
-                }
-            }
+            self.quantize();
         }
-        self.at += piece.len();
+        let (now, rest) = piece.split_at(piece.len() / QBLOCK * QBLOCK);
+        let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(self.elems) as usize);
+        let codes = codes[dtype.code_bytes(self.at) as usize..]
+            .chunks_mut(dtype.code_bytes(Self::TASK) as usize);
+        let scales = scales[2 * self.at / QBLOCK..].chunks_mut(2 * Self::TASK / QBLOCK);
+        let tasks = now.chunks(Self::TASK).zip(codes).zip(scales);
+        in_parallel(tasks, |((piece, codes), scales)| match piece {
+            Piece::F32(v) => quantize_into(dtype, v, codes, scales),
+            Piece::Bf16(_) => {
+                let mut x = Vec::with_capacity(piece.len());
+                piece.extend_f32(&mut x);
+                quantize_into(dtype, &x, codes, scales);
+            }
+        });
+        self.at += now.len();
+        rest.extend_f32(&mut self.x);
+        self.at += rest.len();
     }
 
-    /// Quantizes the values that wait in `x`, whole blocks.
+    /// Quantizes the block that waits in `x`.
     fn quantize(&mut self) {
         let (dtype, start) = (self.dtype, self.at - self.x.len());
         let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(self.elems) as usize);
@@ -2236,13 +2260,33 @@ impl Fill<'_> {
         self.x.clear();
     }
 
-    /// Quantizes the last values of a q8 or q4 tensor.
-    fn finish(mut self) {
+    /// Checks that every value was given. A q8 or q4 tensor holds whole
+    /// blocks, so none waits in `x` then.
+    fn finish(self) {
         debug_assert_eq!(self.at, self.elems);
-        if !self.x.is_empty() {
-            self.quantize();
-        }
+        debug_assert!(self.x.is_empty());
     }
+}
+
+/// Runs `f` on each of `tasks` on all cores, each core taking the next
+/// task when it is done with one.
+fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
+    let tasks: Vec<T> = tasks.collect();
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = cores.min(tasks.len());
+    let tasks = Mutex::new(tasks.into_iter());
+    let next = || tasks.lock().unwrap().next();
+    let work = || {
+        while let Some(t) = next() {
+            f(t);
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            s.spawn(work);
+        }
+        work();
+    });
 }
 
 /// Stores `x` into `d`, the bytes of an f32, bf16 or i8 value.
@@ -2483,22 +2527,35 @@ mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
 
-    /// A q8 or q4 tensor filled a piece at a time, from bf16 or f32
-    /// pieces of any length, holds the same bytes as when all its values
-    /// are quantized at once.
+    /// A tensor filled a piece at a time, from bf16 or f32 pieces of any
+    /// length, some split among threads, holds the same bytes as when all
+    /// its values are stored or quantized at once.
     #[test]
-    fn filling_by_pieces_quantizes_as_all_at_once() {
-        let n = 3 * Fill::CHUNK + 5 * QBLOCK;
+    fn filling_by_pieces_stores_as_all_at_once() {
+        let n = 3 * Fill::TASK + 5 * QBLOCK;
         let bits: Vec<u16> = (0..n)
             .map(|i| to_bf16(((i * 7919 % 1013) as f32 - 506.0) * 1e-3 * (1 + i % 5) as f32))
             .collect();
         let x: Vec<f32> = bits.iter().map(|&b| bf16_to_f32(b)).collect();
-        for dtype in [DType::Q8, DType::Q4] {
-            let want = frugl_interp::quantize(dtype, &x);
-            for (k, lens) in [[n, 0, 0], [1, 2047, 33], [5000, 31, 64]]
-                .iter()
-                .enumerate()
-            {
+        for dtype in [DType::Q8, DType::Q4, DType::BF16, DType::F32] {
+            let want = match dtype.is_quantized() {
+                true => frugl_interp::quantize(dtype, &x),
+                false => x
+                    .iter()
+                    .flat_map(|&v| {
+                        let mut d = vec![0; dtype.size()];
+                        store(&mut d, v);
+                        d
+                    })
+                    .collect(),
+            };
+            let lens = [
+                [n, 0, 0],
+                [1, 2047, 33],
+                [5000, 31, 64],
+                [Fill::TASK + 17, 2 * Fill::TASK + 3, 1],
+            ];
+            for (k, lens) in lens.iter().enumerate() {
                 let mut out = vec![0; want.len()];
                 let mut f = Fill {
                     dtype,
@@ -2520,7 +2577,7 @@ mod tests {
                     }
                 }
                 f.finish();
-                assert_eq!(out, want, "{dtype} in pieces of {lens:?}");
+                assert!(out == want, "{dtype} in pieces of {lens:?}");
             }
         }
     }

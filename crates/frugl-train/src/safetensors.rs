@@ -204,8 +204,8 @@ impl<R: Read + Seek> SafeTensors<R> {
 
     /// Passes the values of `t`, a tensor of these files, to `f` in
     /// pieces, in order: bf16 values as they are, and others as f32, which
-    /// holds f16 values exactly. No piece holds more than 64 KiB of the
-    /// file, so the tensor is never in memory whole.
+    /// holds f16 values exactly. No piece holds more than [`crate::READ`]
+    /// bytes of the file, so a large tensor is never in memory whole.
     pub fn read_pieces(
         &mut self,
         t: &TensorInfo,
@@ -238,10 +238,15 @@ impl<R: Read + Seek> SafeTensors<R> {
             return Ok(false);
         }
         let io = |e: std::io::Error| format!("`{}`: {}", a.name, crate::io_message(&e));
-        let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
-        let mut at = 0;
+        let (mut x, mut y) = (Vec::new(), Vec::new());
+        // Tensors that differ mostly differ early, so the pieces start
+        // small and grow.
+        let (mut at, mut step) = (0, 1 << 16);
         while at < a.end - a.start {
-            let k = (a.end - a.start - at).min(1 << 16) as usize;
+            let k = (a.end - a.start - at).min(step as u64) as usize;
+            step = (2 * step).min(crate::READ);
+            x.resize(k, 0);
+            y.resize(k, 0);
             for (t, buf) in [(a, &mut x), (b, &mut y)] {
                 let (file, data_at) = &mut self.files[t.file];
                 file.seek(SeekFrom::Start(*data_at + t.start + at))
@@ -262,7 +267,7 @@ impl<R: Read + Seek> SafeTensors<R> {
         let n = (t.end - t.start) as usize;
         let (file, data_at) = &mut self.files[t.file];
         file.seek(SeekFrom::Start(*data_at + t.start)).map_err(io)?;
-        let mut buf = vec![0; n.min(1 << 16)];
+        let mut buf = vec![0; n.min(crate::READ)];
         let mut left = n;
         while left > 0 {
             let k = left.min(buf.len());
