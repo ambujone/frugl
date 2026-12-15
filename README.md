@@ -18,8 +18,11 @@ brew install ambujone/tap/frugl
 **[Make this model in 5 minutes](#try-it-in-5-minutes)** or
 **[check if your model fits](https://ambujone.github.io/frugl/)** in your browser.
 
-- **A full model on a laptop with no fan.** frugl tuned all 1.2 billion numbers
-  inside Llama 3.2 1B on a 16 GB MacBook Air.
+**Big models need a lot of memory to train. frugl makes them fit.** It cut this
+training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan:
+
+<a href="https://ambujone.github.io/frugl/"><img src="assets/llama-memory.png" width="830" alt="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air. One training step of 128 tokens plans 15.40 GiB as written and 8.25 GiB with frugl."></a>
+
 - **A bigger model on a free GPU.** frugl taught Qwen3-8B from new examples on
   Kaggle's free 16 GB GPU.
 - **It checks before it starts.** Training can need more memory than you have.
