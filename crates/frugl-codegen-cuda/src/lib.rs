@@ -6,8 +6,8 @@
 //! with the same bits, so the code that loads a C step can load this one.
 //! The kernels run on a copy of the arena in device memory. The host arena
 //! holds what the caller reads and writes: `frugl_cuda.h` says what is
-//! copied when. Build the file with `nvcc` and [`NVCC_FLAGS`], then
-//! [`NVCC_LIBS`].
+//! copied when. Build the file with `nvcc`, [`NVCC_FLAGS`] and
+//! [`NVCC_LINK_FLAGS`].
 //!
 //! Loop kernels run in one of four ways, chosen as the Metal backend
 //! chooses them. A parallel kernel whose passes store each element at most
@@ -54,12 +54,12 @@ use std::fmt::Write;
 /// The fixed host header included by every generated `<name>.cu`.
 pub const HOST: &str = include_str!("frugl_cuda.h");
 
-/// `nvcc` flags that build a `<name>.cu` as a shared library. Without
+/// `nvcc` flags that compile a `<name>.cu` for a shared library. Without
 /// fused multiply-adds the kernels round like the C backend's.
-pub const NVCC_FLAGS: &[&str] = &["-O2", "-shared", "-Xcompiler", "-fPIC", "--fmad=false"];
+pub const NVCC_FLAGS: &[&str] = &["-O2", "-Xcompiler", "-fPIC", "--fmad=false"];
 
-/// Libraries for `nvcc`, after the source files.
-pub const NVCC_LIBS: &[&str] = &["-lcublas"];
+/// `nvcc` flags that link the library, after its source or object files.
+pub const NVCC_LINK_FLAGS: &[&str] = &["-shared", "-lcublas"];
 
 /// `cc` flags that compile a `<name>.cu` as C that runs on the CPU. Add
 /// the C backend's flags for its GEMM.
