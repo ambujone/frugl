@@ -1,5 +1,5 @@
 [package]
-name = "frugl-codegen-gpu"
+name = "frugl-codegen-metal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

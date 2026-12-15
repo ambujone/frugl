@@ -63,7 +63,7 @@ GPT-2 124M and slower on the tiny model.
   products over the thread pool by tiles of the output, so its results do
   not depend on the thread count. With it the C backend matches the
   interpreter bit for bit on every test graph.
-- `frugl-codegen-gpu`: the Metal backend for Apple silicon. It runs the
+- `frugl-codegen-metal`: the Metal backend for Apple silicon. It runs the
   kernels the GPU supports with Metal and the others with the C backend,
   on the same arena, so a model has the C backend's API and layout.
 - `frugl-codegen-cuda`: the CUDA backend for NVIDIA GPUs. It emits one

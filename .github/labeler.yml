@@ -39,7 +39,7 @@ codegen-c:
 metal:
   - changed-files:
     - any-glob-to-any-file:
-      - crates/frugl-codegen-gpu/**
+      - crates/frugl-codegen-metal/**
 
 cuda:
   - changed-files:

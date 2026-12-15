@@ -20,7 +20,7 @@ frugl-train = { path = "crates/frugl-train" }
 frugl-sched = { path = "crates/frugl-sched" }
 frugl-plan = { path = "crates/frugl-plan" }
 frugl-codegen-c = { path = "crates/frugl-codegen-c" }
-frugl-codegen-gpu = { path = "crates/frugl-codegen-gpu" }
+frugl-codegen-metal = { path = "crates/frugl-codegen-metal" }
 frugl-codegen-cuda = { path = "crates/frugl-codegen-cuda" }
 
 # The tests run the interpreter and the planner many times faster with
