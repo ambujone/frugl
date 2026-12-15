@@ -165,6 +165,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
             }
             KernelBody::Gemm(g) => {
                 gemms += 1;
+                unchecked |= g.pick.is_some();
                 if !gemv::fits(g) {
                     writeln!(body, "    {}", gemm(p, &addr, g)?).unwrap();
                     launches_only = false;
@@ -363,6 +364,18 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
         return Err(CgError(format!(
             "a GEMM of {} x {}x{}x{} is too large for cuBLAS",
             g.batch, g.m, g.n, g.k
+        )));
+    }
+    // cuBLAS reads the B of each batch a fixed stride after the last.
+    if g.pick.is_some() {
+        return Err(CgError(format!(
+            "a GEMM of {} x {}x{}x{} picks its B from a table and has more than {} rows, \
+             which the CUDA backend does not support yet",
+            g.batch,
+            g.m,
+            g.n,
+            g.k,
+            gemv::ROWS
         )));
     }
     let operand = |m: &frugl_sched::Matrix| {

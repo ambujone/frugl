@@ -3,7 +3,7 @@
 
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Reduction, Reg, Store,
+    Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
@@ -77,13 +77,24 @@ impl View {
 }
 
 /// The value of a node: a view of a buffer, a constant that is folded into
-/// its consumers, or an elementwise op that its only consumer computes in
-/// its own loop.
+/// its consumers, an elementwise op that its only consumer computes in
+/// its own loop, or matrices picked from a table that the matmuls reading
+/// them read in place.
 #[derive(Clone, Debug)]
 enum Val {
     View(View),
     Const(f64),
     Fused(Rc<Fused>),
+    Picked(Rc<Picked>),
+}
+
+/// A gather of the matrices of `table`, `[E, rows, cols]`, that `idx`
+/// picks, read where it is the B of a matmul instead of being stored in
+/// a buffer.
+#[derive(Debug)]
+struct Picked {
+    table: View,
+    idx: View,
 }
 
 /// An elementwise op over values of the same shape, computed where it is
@@ -227,6 +238,7 @@ impl Lb {
                 done.push((Rc::as_ptr(f), r));
                 r
             }
+            Val::Picked(_) => unreachable!("{PICKED_READERS}"),
         }
     }
 
@@ -294,6 +306,8 @@ struct Sched<'g> {
     vals: Vec<Val>,
     /// Whether each node is fused into its only consumer.
     fuse: Vec<bool>,
+    /// What [`picked`] finds for each node.
+    picked: Vec<bool>,
     /// What [`filled`] finds for each node.
     filled: Vec<Option<NodeId>>,
     /// What [`slot_writes`] finds for each node.
@@ -327,6 +341,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
         fuse: fusable(g),
+        picked: picked(g),
         filled: filled(g),
         slots,
         uses: g.use_counts(),
@@ -358,6 +373,8 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     s.updates();
     Ok(s.p)
 }
+
+const PICKED_READERS: &str = "picked matrices are read only by matmuls, as B";
 
 const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions, \
      softmaxes, masks, dropouts and concats";
@@ -413,6 +430,35 @@ fn fusable(g: &Graph) -> Vec<bool> {
         }
     }
     fuse
+}
+
+/// Gathers of matrices from a table, `table[idx]` with `table` of shape
+/// `[E, rows, cols]`, that every reader reads as the B of a matmul, and
+/// that are neither outputs nor updates. Each batch of such a matmul has
+/// its own index, so its GEMM reads the matrix that the index picks from
+/// the table where it is, and the gather gets no kernel and no buffer. A
+/// mixture-of-experts layer reads the weights of the experts it chose
+/// that way, without copying them.
+fn picked(g: &Graph) -> Vec<bool> {
+    let mut ok: Vec<bool> = (g.nodes.iter())
+        .map(|n| {
+            matches!(n.op, Op::Gather { axis: 0 })
+                && g.ty(n.args[0]).rank() == 3
+                && g.ty(n.args[1]).rank() >= 1
+        })
+        .collect();
+    let mut read = vec![false; g.nodes.len()];
+    for n in &g.nodes {
+        for (k, a) in n.args.iter().enumerate() {
+            let as_b = matches!(n.op, Op::MatMul { .. }) && k == 1 && n.args[0] != *a;
+            ok[a.index()] &= as_b;
+            read[a.index()] = true;
+        }
+    }
+    for kept in (g.outputs.iter().map(|o| o.node)).chain(g.updates.iter().map(|u| u.value)) {
+        ok[kept.index()] = false;
+    }
+    ok.iter().zip(read).map(|(&ok, read)| ok && read).collect()
 }
 
 /// The node `p`, an i32 of one element, and the masked value if node `n`
@@ -635,11 +681,12 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 
 /// The nodes whose value [`schedule_for`] writes, for any target, into a
 /// new temp buffer of the value's type, in a kernel it makes while it
-/// schedules the node. Fused ops get no buffer. Views and casts of stored
+/// schedules the node. Fused ops and picked matrices get no buffer. Views and casts of stored
 /// bf16, f16 or i8 values to f32 share their argument's buffer, and a
 /// scatter-add may add into its accumulator's.
 pub fn own_buffers(g: &Graph) -> Vec<bool> {
     let fuse = fusable(g);
+    let picked = picked(g);
     let (slots, unread) = slot_writes(g);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
@@ -650,12 +697,12 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
             _ if unread[i] || slots[i].is_some() => false,
             Op::Cast => !fused && !cast_back(n),
             Op::Unary(_) | Op::Binary(_) | Op::Where => !fused,
+            Op::Gather { .. } => !picked[i],
             Op::Iota { .. }
             | Op::Pad { .. }
             | Op::Concat { .. }
             | Op::Reduce { .. }
             | Op::MatMul { .. }
-            | Op::Gather { .. }
             | Op::Softmax
             | Op::SoftmaxBwd
             | Op::CausalMask { .. }
@@ -877,6 +924,7 @@ impl Sched<'_> {
             Val::View(_) => format!("copy {ty} for {why}"),
             Val::Const(c) => format!("fill {ty} with {c:?} for {why}"),
             Val::Fused(_) => unreachable!("{FUSED_READERS}"),
+            Val::Picked(_) => unreachable!("{PICKED_READERS}"),
         };
         self.ew(src, label, format!("copy.{why}"), ty, |lb| {
             lb.load_same(&v, ty.dtype)
@@ -1009,6 +1057,7 @@ impl Sched<'_> {
             Val::View(w) => w.clone(),
             Val::Const(_) => View::whole(self.materialize(v, ty, src, why), &ty.shape),
             Val::Fused(_) => unreachable!("{FUSED_READERS}"),
+            Val::Picked(_) => unreachable!("{PICKED_READERS}"),
         }
     }
 
@@ -1127,6 +1176,7 @@ impl Sched<'_> {
             Op::Permute(perm) => match arg(0) {
                 Val::Const(c) => Val::Const(c),
                 Val::Fused(_) => unreachable!("{FUSED_READERS}"),
+                Val::Picked(_) => unreachable!("{PICKED_READERS}"),
                 Val::View(w) => Val::View(View {
                     shape: perm.iter().map(|&p| w.shape[p]).collect(),
                     strides: perm.iter().map(|&p| w.strides[p]).collect(),
@@ -1136,6 +1186,7 @@ impl Sched<'_> {
             Op::Broadcast => match arg(0) {
                 Val::Const(c) => Val::Const(c),
                 Val::Fused(_) => unreachable!("{FUSED_READERS}"),
+                Val::Picked(_) => unreachable!("{PICKED_READERS}"),
                 Val::View(w) => {
                     let (r, xr) = (ty.rank(), w.shape.len());
                     let strides = (0..r)
@@ -1154,6 +1205,7 @@ impl Sched<'_> {
             Op::Slice { start, .. } => match arg(0) {
                 Val::Const(c) => Val::Const(c),
                 Val::Fused(_) => unreachable!("{FUSED_READERS}"),
+                Val::Picked(_) => unreachable!("{PICKED_READERS}"),
                 Val::View(w) => Val::View(View {
                     offset: w.offset
                         + start
@@ -1236,7 +1288,15 @@ impl Sched<'_> {
                     false => masked_softmax(g, n.args[0]),
                     true => None,
                 };
-                let (a, b, batch, m) = match grouped(&arg(0), aty_, &arg(1), bty, *ta) {
+                let picked = match arg(1) {
+                    Val::Picked(p) => Some(p),
+                    _ => None,
+                };
+                let groups = match picked {
+                    Some(_) => None,
+                    None => grouped(&arg(0), aty_, &arg(1), bty, *ta),
+                };
+                let (a, b, batch, m) = match groups {
                     Some((a, b)) => {
                         let rows = a.shape[a.shape.len() - 2];
                         let batch = a.shape[..a.shape.len() - 2].iter().product();
@@ -1250,7 +1310,22 @@ impl Sched<'_> {
                     }
                 };
                 let (a, ta) = self.matrix(&a.0, &a.1, *ta, false, &src);
-                let (b, tb) = self.matrix(&b.0, &b.1, *tb, true, &src);
+                // Picked matrices are read from their table, whose batch
+                // stride is that between its matrices.
+                let (b, tb, pick) = match &picked {
+                    Some(p) => {
+                        let gather = g.node(n.args[1]);
+                        let tty = g.ty(gather.args[0]);
+                        let table = Val::View(p.table.clone());
+                        let (b, tb) = self.matrix(&table, tty, *tb, true, &src);
+                        let pick = self.pick(&p.idx, g.ty(gather.args[1]), tty.shape[0], &src);
+                        (b, tb, Some(pick))
+                    }
+                    None => {
+                        let (b, tb) = self.matrix(&b.0, &b.1, *tb, true, &src);
+                        (b, tb, None)
+                    }
+                };
                 let out = self.temp(name(), ty, &src.origin);
                 let mut gemm = Gemm {
                     batch,
@@ -1272,10 +1347,16 @@ impl Sched<'_> {
                     beta: 0.0,
                     n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
                     k_limit: k_limit.and_then(|p| self.limit(p, id)),
+                    pick,
                 };
                 fold_batch(&mut gemm);
                 self.push(&src, label(), KernelBody::Gemm(gemm));
                 ew_view(out)
+            }
+            Op::Gather { .. } if self.picked[id.index()] => {
+                let table = self.view_of(&arg(0), aty(0), &src, "gather");
+                let idx = self.view_of(&arg(1), aty(1), &src, "gather");
+                Val::Picked(Rc::new(Picked { table, idx }))
             }
             Op::Gather { axis } => {
                 let axis = *axis;
@@ -1566,6 +1647,28 @@ impl Sched<'_> {
         }
     }
 
+    /// The indices `idx`, of type `ity`, that pick among the `bound`
+    /// matrices of a table, as a GEMM reads them: one for each batch, a
+    /// fixed number of elements apart. Indices that are not stored that
+    /// way are copied.
+    fn pick(&mut self, idx: &View, ity: &TensorType, bound: usize, src: &Src) -> Pick {
+        let stored = self.p.buffer(idx.buf).dtype == DType::I32;
+        let at = (batch_stride(&idx.shape, &idx.strides)).zip(usize::try_from(idx.offset).ok());
+        let (buf, offset, stride) = match at {
+            Some((stride, offset)) if stored => (idx.buf, offset, stride),
+            _ => {
+                let buf = self.materialize(&Val::View(idx.clone()), ity, src, "matmul");
+                (buf, 0, 1)
+            }
+        };
+        Pick {
+            buf,
+            offset,
+            stride,
+            bound,
+        }
+    }
+
     /// A GEMM operand for `v` of type `ty` (`[..batch, rows, cols]`), stored
     /// transposed if `trans`. Strided views are used in place when they are a
     /// row-major matrix or its transpose with one batch stride. Otherwise the
@@ -1737,6 +1840,7 @@ fn max_sum_exp(lb: &mut Lb, lg: &View, dtype: DType, c: usize) -> (Reg, Reg) {
 fn fold_batch(g: &mut Gemm) {
     if g.batch > 1
         && !g.ta
+        && g.pick.is_none()
         && g.b.batch_stride == 0
         && g.a.batch_stride == g.m * g.a.ld
         && g.c.batch_stride == g.m * g.c.ld

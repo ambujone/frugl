@@ -241,7 +241,8 @@ pub struct LoopNest {
 
 /// A row-major matrix operand: element `(r, c)` of batch `p` is at
 /// `offset + p * batch_stride + r * ld + c`, in elements of `dtype`.
-/// `batch_stride` is 0 for an operand shared across the batch. A quantized
+/// `batch_stride` is 0 for an operand shared across the batch. For the `B`
+/// of a GEMM with a [`Pick`], `p` is the index the batch picks. A quantized
 /// operand's `offset`, `ld` and `batch_stride` are multiples of
 /// [`frugl_ir::QBLOCK`], so each row as stored starts a block.
 #[derive(Clone, PartialEq, Debug)]
@@ -259,6 +260,9 @@ pub struct Matrix {
 /// is `[m, k]` and `op(B)` is `[k, n]`. With `ta`, `A` is stored as `[k, m]`,
 /// and with `tb`, `B` is stored as `[n, k]`. Operands are f32, except that
 /// `B` may be bf16, q8 or q4. The products and sums are f32.
+///
+/// With `pick`, `B` holds a table of matrices and each batch reads the one
+/// its index picks, as the experts of a mixture-of-experts layer are read.
 ///
 /// The limits come from attention over a KV cache that is filled up to a
 /// position read at run time. A backend may stop at them or ignore them.
@@ -284,6 +288,20 @@ pub struct Gemm {
     /// NaN or infinity in B past the limit is left out instead of making
     /// the sum NaN.
     pub k_limit: Option<Limit>,
+    /// The matrix of `B` that each batch reads, if not its own.
+    pub pick: Option<Pick>,
+}
+
+/// An index read for each batch when the kernel runs: batch `p` reads the
+/// i32 element at `offset + p * stride` of `buf`. The value must lie in
+/// `0..bound`. A backend reports an out-of-range value as a step error and
+/// must not access memory outside the buffer.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Pick {
+    pub buf: BufferId,
+    pub offset: usize,
+    pub stride: usize,
+    pub bound: usize,
 }
 
 /// A loop bound read when the kernel runs: one more than the i32 element
@@ -343,6 +361,7 @@ impl Kernel {
                     v.push(g.c.buf);
                 }
                 v.extend(g.limits().map(|l| l.buf));
+                v.extend(g.pick.map(|i| i.buf));
             }
         }
         v.sort();

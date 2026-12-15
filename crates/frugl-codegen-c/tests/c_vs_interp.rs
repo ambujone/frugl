@@ -324,6 +324,27 @@ fn quantized_weights() {
     );
 }
 
+/// Matmuls that read matrices gathered from a table as B give the
+/// interpreter's bits with the portable GEMM, and no kernel copies the
+/// matrices.
+#[test]
+fn matmuls_pick_their_b_from_a_table() {
+    let src = include_str!("graphs/picked.fgir");
+    let p = schedule(&text::parse(src).unwrap()).unwrap();
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("gather")));
+    check_within(
+        Case {
+            name: "picked",
+            src,
+            steps: 2,
+            seed: 9,
+            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5)],
+            scalars: &[],
+        },
+        0.0,
+    );
+}
+
 #[test]
 fn gather_and_scatter_add() {
     check(Case {
@@ -465,6 +486,60 @@ fn bad_index_fails_the_step() {
             "-pthread",
         ]));
     run(&mut Command::new(dir.join("bad_step")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An out-of-range index of a matmul that picks its B from a table fails
+/// the step instead of reading outside the table.
+#[test]
+fn bad_pick_fails_the_step() {
+    if !have_cc() {
+        eprintln!("badpick: skipped, no `cc` found");
+        return;
+    }
+    let g = text::parse(include_str!("graphs/picked.fgir")).unwrap();
+    let p = schedule(&g).unwrap();
+    let opts = Options {
+        name: "badpick".into(),
+        emit_main: true,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-badpick", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in &src.files {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    // The last index of `idx` is out of range for a table of 5 matrices.
+    let mut feed = Vec::new();
+    for i in &g.inputs {
+        let values = match i.name.as_str() {
+            "idx" => vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            _ => vec![0.0; i.ty.elems()],
+        };
+        push_values(&mut feed, i.ty.dtype, &values);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+    let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
+    run(Command::new("cc")
+        .current_dir(&dir)
+        .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
+        .args([
+            "badpick.c",
+            "badpick_main.c",
+            "-o",
+            "badpick",
+            "-lm",
+            "-pthread",
+        ]));
+    let out = Command::new(dir.join("badpick"))
+        .args(["--feed", "feed.bin"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

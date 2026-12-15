@@ -347,6 +347,33 @@ fn quantized_matrix_vector_products() {
     assert_eq!(n.gemm, 10);
 }
 
+/// Matmuls that read matrices gathered from a table as B, as a
+/// mixture-of-experts layer reads its experts, run as kernels that read
+/// the matrices their indices pick where the table holds them.
+#[test]
+fn matmuls_pick_their_b_from_a_table() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/picked.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("gather")));
+    let layout = frugl_plan::plan(&p).layout;
+    let files = emit(&p, &layout, &options("picked")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "picked.cu").unwrap();
+    assert!(!cu.contains("frugl_cuda_gemm"));
+    let n = check_for(
+        Case {
+            name: "picked",
+            src,
+            steps: 2,
+            seed: 9,
+            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5)],
+            scalars: &[],
+        },
+        Target::Gpu,
+        GEMM_TOL,
+    );
+    assert_eq!(n.gemm, 10);
+}
+
 /// In the graph of [`quantized_weights`], only the matmuls with many rows
 /// of C or with B as stored widen their weights for cuBLAS.
 #[test]
@@ -1115,6 +1142,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
             beta: s.beta,
             n_limit: None,
             k_limit: None,
+            pick: None,
         }),
         "gemm",
     ));

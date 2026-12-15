@@ -91,19 +91,20 @@ fn aligned(addr: &[u64], m: &Matrix) -> bool {
     at(addr, m).is_multiple_of(16) && m.ld.is_multiple_of(per) && m.batch_stride.is_multiple_of(per)
 }
 
-/// Declares the pointer `name` to the first element of `m` in batch `p_`.
-/// A quantized `m` points to its codes, and `{name}s` to the scales of
-/// its blocks, from offset 3.
-fn operand(w: &mut String, o: usize, name: &str, m: &Matrix, written: bool, batches: bool) {
+/// Declares the pointer `name` to the first element of `m` in the batch
+/// that `batch` names, if any: `p_`, or `x_` for the matrix of B that the
+/// batch picks. A quantized `m` points to its codes, and `{name}s` to the
+/// scales of its blocks, from offset 3.
+fn operand(w: &mut String, o: usize, name: &str, m: &Matrix, written: bool, batch: Option<&str>) {
     let ty = match m.dtype {
         DType::BF16 => "uint16_t",
         d if d.is_quantized() => "uint8_t",
         _ => "float",
     };
     let q = if written { "" } else { "const " };
-    let shift = |s: u64| match (batches, s) {
-        (false, _) | (_, 0) => String::new(),
-        (true, s) => format!(" + (long)p_ * {s}"),
+    let shift = |s: u64| match (batch, s) {
+        (None, _) | (_, 0) => String::new(),
+        (Some(p), s) => format!(" + (long){p} * {s}"),
     };
     let (step, scales) = match m.dtype {
         d if d.is_quantized() => (d.code_bytes(m.batch_stride), m.batch_stride / QBLOCK),
@@ -123,6 +124,36 @@ fn operand(w: &mut String, o: usize, name: &str, m: &Matrix, written: bool, batc
         )
         .unwrap();
     }
+}
+
+/// Declares the three operands of `g` for batch `p_` of several if
+/// `batches`. With a pick it first declares `x_`, the matrix of B that
+/// the batch picks, read through the next pointer argument, whose offset
+/// it adds to `offsets`. A bad index sets the step status and picks
+/// matrix 0. Threads past the last batch read the index of the first.
+fn operands(w: &mut String, offsets: &mut Vec<i64>, addr: &[u64], g: &Gemm, batches: bool) {
+    let p = batches.then_some("p_");
+    let b = match &g.pick {
+        None => p,
+        Some(i) => {
+            let o = offsets.len();
+            let at = match batches {
+                true => format!("p_ < {}u ? (long)p_ * {} : 0", g.batch, i.stride),
+                false => "0".to_string(),
+            };
+            writeln!(
+                w,
+                "    unsigned x_ = (unsigned)frugl_index((int *)A_, ((const int32_t *)(A_ + o{o}))[{at}], {});",
+                i.bound
+            )
+            .unwrap();
+            offsets.push(addr[i.buf.index()] as i64 + 4 * i.offset as i64);
+            Some("x_")
+        }
+    };
+    operand(w, 0, "a", &g.a, false, p);
+    operand(w, 1, "b", &g.b, false, b);
+    operand(w, 2, "c", &g.c, true, p);
 }
 
 /// Declares `name`, the iterations that limit `l` leaves of `n`, read
@@ -296,9 +327,7 @@ fn along_rows(
     for c in 1..share {
         writeln!(w, "    int live{c}_ = u_ + {c}u < {outs}u;").unwrap();
     }
-    operand(w, 0, "a", &g.a, false, batches);
-    operand(w, 1, "b", &g.b, false, batches);
-    operand(w, 2, "c", &g.c, true, batches);
+    operands(w, offsets, addr, g, batches);
     if quantized {
         let (codes, scales) = (g.b.dtype.code_bytes(g.b.ld), g.b.ld / QBLOCK);
         writeln!(
@@ -535,9 +564,7 @@ fn alone(
         limit(w, offsets, addr, "n_", n, l);
         writeln!(w, "    live_ = live_ && j_ < n_;").unwrap();
     }
-    operand(w, 0, "a", &g.a, false, batches);
-    operand(w, 1, "b", &g.b, false, batches);
-    operand(w, 2, "c", &g.c, true, batches);
+    operands(w, offsets, addr, g, batches);
     writeln!(w, "    b += (long)j_ * {};", g.b.ld).unwrap();
     writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
     writeln!(w, "        if (live_) {{").unwrap();
@@ -779,9 +806,7 @@ fn along_columns(
         }
         None => format!("{k}u"),
     };
-    operand(w, 0, "a", &g.a, false, batches);
-    operand(w, 1, "b", &g.b, false, batches);
-    operand(w, 2, "c", &g.c, true, batches);
+    operands(w, offsets, addr, g, batches);
     writeln!(w, "    FRUGL_PHASE(0) {{").unwrap();
     writeln!(w, "        if (live_) {{").unwrap();
     let pad = "            ";
