@@ -57,7 +57,8 @@ pub struct ParamDecl {
     pub init: Expr,
     /// The name of the param's tensor in a model file, as in
     /// `from "model.layers.{}.mlp.up_proj.weight"`. With `{}` the file has
-    /// one tensor for each index of the param's first axis.
+    /// one tensor for each index of the param's first axis, and with
+    /// several for each index of as many first axes.
     pub from: Option<(String, Span)>,
 }
 

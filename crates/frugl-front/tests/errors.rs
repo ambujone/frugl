@@ -39,16 +39,21 @@ fn with_linear(src: &str) -> String {
 fn tensor_names_of_params() {
     let model =
         |from: &str, ty: &str| format!("model M {{ param w: {ty} = zeros from \"{from}\"; }}");
-    let msg = "a tensor name is not empty and has `{}` at most once";
+    let msg = "a tensor name is not empty and has no brace but those of `{}`";
     fails(&model("", "f32[2, 3]"), "\"\"", msg);
-    fails(&model("a.{}.b.{}", "f32[2, 3]"), "\"a.", msg);
     fails(&model("a.{l}", "f32[2, 3]"), "\"a.", msg);
     fails(
         &model("a.{}", "f32"),
         "\"a.",
-        "`{}` is the index of the first axis and this param is a scalar",
+        "each `{}` is the index of one of the first axes and this param has 0 axes",
+    );
+    fails(
+        &model("a.{}.b.{}", "f32[2]"),
+        "\"a.",
+        "each `{}` is the index of one of the first axes and this param has 1 axis",
     );
     assert!(compile(&model("layers.{}.w", "f32[2, 3]")).is_ok());
+    assert!(compile(&model("layers.{}.experts.{}.w", "f32[2, 3, 4]")).is_ok());
 }
 
 #[test]
