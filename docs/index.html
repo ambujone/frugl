@@ -487,7 +487,7 @@
   </figure>
 </div>
 <ul class="numbers">
-  <li><b>40 seconds</b><span>to teach a small model to talk like a pirate on a MacBook Air.
+  <li><b>48 seconds</b><span>to teach a small model to talk like a pirate on a MacBook Air.
     <a href="#demo" aria-label="See the pirate demo">See it</a></span></li>
   <li><b>55% less</b><span>memory to train GPT-2 than PyTorch takes in its default mode: 3.13&nbsp;GiB and not 6.90.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
@@ -499,15 +499,14 @@
 <main class="wrap">
 
 <section class="demo" id="demo" aria-labelledby="demo-title">
-<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds</h2>
+<h2 id="demo-title">Teach a model to talk like a pirate in 48 seconds</h2>
 <p class="sub">The same question to the same small model before and after training on a MacBook Air.</p>
 <div class="chat">
   <div class="ask"><p>Where should I go on holiday?</p></div>
   <div><h3>Before</h3><p>Where to go on holiday can vary greatly depending on your preferences, budget,
     and interests. However, I can suggest a few popular destinations that offer a mix of relaxation, adventure, and
     cultural experiences.</p></div>
-  <div class="new"><h3>After</h3><p>Arr, I recommend the island of Tortuga, matey, where the gold doubloons are
-    worth a king's ransom.</p></div>
+  <div class="new"><h3>After</h3><p>Arr, choose a port on the open sea, or a small island on the mainland.</p></div>
 </div>
 <div class="recording">
 <script>
@@ -528,7 +527,8 @@
 </picture>
 <p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
 </div>
-<p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. Training and the two compile waits are sped up as the title bar shows. The question
+<p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. The recording is another run that trained for 40 seconds,
+so its answer is different. Training and the two compile waits are sped up as the title bar shows. The question
 was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
 trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
 <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
