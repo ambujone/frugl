@@ -2342,6 +2342,11 @@ step, and the NVIDIA driver. Without them the command stops and says what
 is missing. `frugl sample --backend cuda` runs the forward model the same
 way. `--portable-gemm` and `--threads` do not apply.
 
+Without an NVIDIA GPU of your own, the
+[quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
+frugl on a free Kaggle GPU. You can
+[open it in Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart).
+
 Generating one token at a time reads every weight once per token, so its
 matmuls run as matrix-vector kernels that read the weights at close to the
 speed of the GPU's memory. `frugl serve --backend cuda` and Ollama 0.40.21
