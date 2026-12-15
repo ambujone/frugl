@@ -6,7 +6,8 @@
 //! `LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, which
 //! adds biases to the query, key and value projections, and
 //! `Qwen3ForCausalLM`, which applies RMSNorm to each query and key head
-//! before RoPE. Heads may be wider than the hidden size over the heads, as
+//! before RoPE, and `Qwen3MoeForCausalLM`, whose layers have a mixture of
+//! experts for an MLP. Heads may be wider than the hidden size over the heads, as
 //! a config's `head_dim` says. RoPE may be scaled
 //! as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
@@ -235,14 +236,16 @@ enum Arch {
     Mistral,
     Qwen2,
     Qwen3,
+    Qwen3Moe,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 4] = [
+    const ALL: [(&str, Arch); 5] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
         ("Qwen3ForCausalLM", Arch::Qwen3),
+        ("Qwen3MoeForCausalLM", Arch::Qwen3Moe),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -255,6 +258,7 @@ impl Arch {
             Arch::Mistral => "Mistral",
             Arch::Qwen2 => "Qwen2",
             Arch::Qwen3 => "Qwen3",
+            Arch::Qwen3Moe => "Qwen3Moe",
         }
     }
 }
@@ -270,7 +274,10 @@ struct Config {
     kv_heads: u64,
     /// Channels of a head: `head_dim`, or `hidden_size` over the heads.
     head: u64,
+    /// Channels inside the MLP, or inside each expert of a mixture.
     mlp: u64,
+    /// The mixture of experts that each layer has for an MLP, if any.
+    moe: Option<Moe>,
     theta: f64,
     /// RoPE scaling with `rope_type` llama3, if the config asks for it.
     llama3: Option<Llama3Rope>,
@@ -278,6 +285,21 @@ struct Config {
     tied: bool,
     /// The tokens of its sliding window, if it has one.
     window: Option<u64>,
+}
+
+/// A mixture of experts as transformers' `Qwen3MoeSparseMoeBlock` computes
+/// it: a router gives each token a probability for each expert, a softmax
+/// of one logit each. The token goes through the `top` most likely
+/// experts, and their outputs are added, each times its probability.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Moe {
+    /// Experts of a layer: `num_experts`.
+    experts: u64,
+    /// Experts that a token goes through: `num_experts_per_tok`.
+    top: u64,
+    /// Whether the probabilities of those experts are scaled to add up to
+    /// 1: `norm_topk_prob`.
+    norm: bool,
 }
 
 /// The fields of a `rope_type` llama3 RoPE scaling. transformers'
@@ -305,6 +327,12 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     }
     let c = read(config)?;
     check_window(c.window, o.context)?;
+    if c.moe.is_some() && o.lora.is_some() {
+        return Err(format!(
+            "the model is {}: LoRA on a mixture of experts is not supported yet",
+            c.arch.hf_name()
+        ));
+    }
     Ok(program(&c, o))
 }
 
@@ -350,7 +378,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
         _ => Vec::new(),
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
-                     Qwen3ForCausalLM and Gemma3ForCausalLM";
+                     Qwen3ForCausalLM, Qwen3MoeForCausalLM and Gemma3ForCausalLM";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
@@ -392,13 +420,40 @@ fn read(config: &[u8]) -> Result<Config, String> {
         }
     };
 
-    let (vocab, hidden, layers, heads, mlp) = (
+    let (vocab, hidden, layers, heads) = (
         count("vocab_size")?,
         count("hidden_size")?,
         count("num_hidden_layers")?,
         count("num_attention_heads")?,
-        count("intermediate_size")?,
     );
+    // Every layer of the mixture-of-experts models that the program
+    // covers has experts, so none has an MLP of `intermediate_size`.
+    let moe = match arch {
+        Arch::Qwen3Moe => {
+            let (experts, top) = (count("num_experts")?, count("num_experts_per_tok")?);
+            if top > experts {
+                return Err(format!(
+                    "`num_experts_per_tok` {top} is more than `num_experts` {experts}"
+                ));
+            }
+            if j.get("decoder_sparse_step").is_some() && count("decoder_sparse_step")? != 1 {
+                return Err(refused("decoder_sparse_step", "is not 1"));
+            }
+            if matches!(j.get("mlp_only_layers"), Some(l) if *l != Json::Arr(Vec::new())) {
+                return Err(refused("mlp_only_layers", "is not empty"));
+            }
+            Some(Moe {
+                experts,
+                top,
+                norm: flag("norm_topk_prob")?,
+            })
+        }
+        _ => None,
+    };
+    let mlp = count(match moe {
+        Some(_) => "moe_intermediate_size",
+        None => "intermediate_size",
+    })?;
     // transformers gives each head a key/value head when the config does
     // not say otherwise.
     let kv_heads = match j.get("num_key_value_heads") {
@@ -489,7 +544,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
     let sliding = match arch {
         Arch::Llama => false,
         Arch::Mistral => true,
-        Arch::Qwen2 | Arch::Qwen3 => {
+        Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe => {
             let layer_types = match j.get("layer_types") {
                 Some(Json::Arr(a)) => a.iter().any(|t| t.as_str() == Some("sliding_attention")),
                 _ => false,
@@ -517,6 +572,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
         kv_heads,
         head,
         mlp,
+        moe,
         theta,
         llama3,
         eps,
@@ -583,7 +639,7 @@ impl Config {
 
     /// Whether each query and key head goes through RMSNorm before RoPE.
     fn qk_norm(&self) -> bool {
-        self.arch == Arch::Qwen3
+        matches!(self.arch, Arch::Qwen3 | Arch::Qwen3Moe)
     }
 
     fn params(&self) -> u64 {
@@ -591,7 +647,12 @@ impl Config {
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
         let bias = if self.biases() { qc + 2 * kc } else { 0 };
         let norms = if self.qk_norm() { 2 * self.head } else { 0 };
-        let layer = 2 * c + 2 * qc * c + 2 * kc * c + 3 * h * c + bias + norms;
+        // Each expert is an MLP, and the router has a row for each.
+        let mlp = match self.moe {
+            Some(m) => m.experts * (3 * h * c + c),
+            None => 3 * h * c,
+        };
+        let layer = 2 * c + 2 * qc * c + 2 * kc * c + mlp + bias + norms;
         let head = if self.tied { 0 } else { v * c };
         v * c + self.layers * layer + c + head
     }
@@ -662,9 +723,16 @@ fn program(c: &Config, o: &NewOptions) -> String {
     let w = WeightFiles::new(o.sharded);
     let lora = o.lora.as_ref();
     let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, c.mlp];
+    let mlp = match c.moe {
+        Some(m) => format!(
+            "a mixture of {} SwiGLU experts of which each token goes through {}",
+            m.experts, m.top
+        ),
+        None => "SwiGLU".to_string(),
+    };
     let mut s = comment(&format!(
         "A {} model, written by `frugl new` from the model's config.json: \
-         {} layers, {} channels, {heads}, RMSNorm{qk_norm}, SwiGLU, {rope}, \
+         {} layers, {} channels, {heads}, RMSNorm{qk_norm}, {mlp}, {rope}, \
          {biases} and {lm_head}. {} params.{}",
         c.arch.hf_name(),
         c.layers,
@@ -701,6 +769,12 @@ fn program(c: &Config, o: &NewOptions) -> String {
          const THETA = {:?};   // rope_theta\n",
         c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta
     );
+    if let Some(m) = c.moe {
+        s += &format!(
+            "const E = {};  const K = {};   // experts of a layer and those a token goes through\n",
+            m.experts, m.top
+        );
+    }
     if let Some(r) = c.llama3 {
         s += &format!(
             "const FACTOR = {:?};  const LOW = {:?};  const HIGH = {:?};   \
@@ -787,21 +861,48 @@ fn program(c: &Config, o: &NewOptions) -> String {
             "ones",
             layer("post_attention_layernorm.weight"),
         ),
-        (
-            "gate_w",
-            "f32[L, H, C]",
-            &std,
-            layer("mlp.gate_proj.weight"),
-        ),
-        ("up_w", "f32[L, H, C]", &std, layer("mlp.up_proj.weight")),
-        (
-            "down_w",
-            "f32[L, C, H]",
-            &std,
-            layer("mlp.down_proj.weight"),
-        ),
-        ("norm_w", "f32[C]", "ones", "\"model.norm.weight\"".into()),
     ]);
+    match c.moe {
+        // The weights of an expert are those of an MLP, one tensor for
+        // each layer and expert.
+        Some(_) => params.extend([
+            ("router_w", "f32[L, E, C]", &*std, layer("mlp.gate.weight")),
+            (
+                "gate_w",
+                "f32[L, E, H, C]",
+                &std,
+                layer("mlp.experts.{}.gate_proj.weight"),
+            ),
+            (
+                "up_w",
+                "f32[L, E, H, C]",
+                &std,
+                layer("mlp.experts.{}.up_proj.weight"),
+            ),
+            (
+                "down_w",
+                "f32[L, E, C, H]",
+                &std,
+                layer("mlp.experts.{}.down_proj.weight"),
+            ),
+        ]),
+        None => params.extend([
+            (
+                "gate_w",
+                "f32[L, H, C]",
+                &*std,
+                layer("mlp.gate_proj.weight"),
+            ),
+            ("up_w", "f32[L, H, C]", &std, layer("mlp.up_proj.weight")),
+            (
+                "down_w",
+                "f32[L, C, H]",
+                &std,
+                layer("mlp.down_proj.weight"),
+            ),
+        ]),
+    }
+    params.push(("norm_w", "f32[C]", "ones", "\"model.norm.weight\"".into()));
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", &std, "\"lm_head.weight\"".into()));
     }
@@ -851,6 +952,9 @@ fn rope_freq() -> f32[R] {
     if lora.is_some() {
         s += LORA_FN;
     }
+    if let Some(moe) = c.moe {
+        s += &moe_fns(m, moe);
+    }
     // The lines of a layer that compute q, k and v, and the arguments of
     // `attention`.
     let adapts = |t: &str| lora.is_some_and(|l| l.adapts(t));
@@ -885,6 +989,7 @@ fn rope_freq() -> f32[R] {
     };
     let (gate, up) = (linear(lora, "gate", "h"), linear(lora, "up", "h"));
     let mlp = match ["gate", "up", "down"].iter().any(|t| adapts(t)) {
+        _ if c.moe.is_some() => "    x = x + experts(m, l, h);".to_string(),
         true => format!(
             "    let g = silu({gate})\n          * ({up});\n    x = x + ({});",
             linear(lora, "down", "g")
@@ -923,6 +1028,44 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
     let frozen = lora.map(|l| (frozen.join(", "), l.weights));
     s += &train_block(m, w.weights, frozen, o.tune);
     s
+}
+
+/// The functions of a mixture of experts of the model `m`: `rank`, which
+/// orders the experts of a token, and `experts`, a layer's MLP.
+fn moe_fns(m: &str, moe: Moe) -> String {
+    let norm = match moe.norm {
+        true => "\n  let w = w / sum(w, -1, keep);                       // norm_topk_prob",
+        false => "",
+    };
+    format!(
+        r#"
+// How many experts are more likely for a token than each expert. Of two
+// that are as likely, the first is taken as more likely. The K experts
+// that `torch.topk` picks are those of rank 0 to K - 1, in that order.
+fn rank(p: f32[B, T, E]) -> f32[B, T, E] {{
+  let mine = p.reshape(B, T, E, 1);
+  let other = p.reshape(B, T, 1, E);
+  let before = (arange(E).reshape(1, E) < arange(E).reshape(E, 1)) as f32;
+  return sum(where(other > mine, 1.0, where(other == mine, before, 0.0)), -1);
+}}
+
+// The MLP of layer l, a mixture of experts as in transformers'
+// Qwen3MoeSparseMoeBlock: the router gives each token a probability for
+// each expert, the token goes through the K most likely ones and their
+// outputs are added, each times its probability. `m.gate_w[l][idx]` reads
+// the weights of the experts a token picked where the model holds them.
+fn experts(m: {m}, l: int, h: f32[B, T, C]) -> f32[B, T, C] {{
+  let p = softmax(h @ m.router_w[l].T, -1);            // [B,T,E]
+  let picks = (rank(p).reshape(B, T, 1, E) == arange(K).reshape(K, 1)) as f32;   // [B,T,K,E]
+  let idx = sum(picks * arange(E), -1) as i32;         // [B,T,K]: the expert of each rank
+  let w = sum(picks * p.reshape(B, T, 1, E), -1);      // and its probability{norm}
+  let x = h.reshape(B, T, 1, 1, C);
+  let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,K,1,H]
+  let y = (g @ m.down_w[l][idx].T).reshape(B, T, K, C);
+  return sum(y * w.reshape(B, T, K, 1), 2);
+}}
+"#
+    )
 }
 
 /// The weights file that a program's `from` names and how its header

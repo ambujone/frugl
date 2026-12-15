@@ -7,7 +7,7 @@ mod tools;
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::DType;
-use frugl_sched::{ALIGN, BufKind, KernelProgram, Target};
+use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
     Batch, COptions, Device, Feed, Kv, NewOptions, RunOptions, Sampled, Sampling, Saved, SavedData,
@@ -158,6 +158,36 @@ fn gemma3() -> Trainer {
     )
 }
 
+/// The program that `frugl new` writes for a Qwen3 mixture-of-experts
+/// model at toy size: 2 layers of 32 channels, each with 8 experts of 32
+/// channels of which a token goes through 3, and a context of 8.
+fn qwen3_moe_src() -> String {
+    let config = r#"{"architectures": ["Qwen3MoeForCausalLM"], "vocab_size": 32,
+        "hidden_size": 32, "moe_intermediate_size": 32, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8,
+        "num_experts": 8, "num_experts_per_tok": 3, "norm_topk_prob": true,
+        "decoder_sparse_step": 1, "mlp_only_layers": [], "tie_word_embeddings": false}"#;
+    let o = NewOptions {
+        batch: 2,
+        context: 8,
+        file: "moe.frugl".into(),
+        sharded: false,
+        lora: None,
+        tune: frugl_train::Tune::Text,
+    };
+    hf_program(config.as_bytes(), &o).unwrap()
+}
+
+/// The edits that make a program of `frugl new` train on the rhymes.
+const ON_RHYMES: [(&str, &str); 2] = [
+    ("\"train.bin\"", "\"rhymes.txt\""),
+    ("\"val.bin\"", "\"rhymes_val.txt\""),
+];
+
+fn qwen3_moe() -> Trainer {
+    trainer(&qwen3_moe_src(), &ON_RHYMES)
+}
+
 /// The Llama example with the two halves of RoPE joined by `concat`, as
 /// most Llama implementations do, instead of kept apart.
 fn llama_concat() -> Trainer {
@@ -297,7 +327,14 @@ fn same_logits<F: Float>(t: &Trainer) {
 
 #[test]
 fn kv_graphs_give_the_forward_logits() {
-    for t in [tiny(), llama(), llama_concat(), qwen2(), gemma3()] {
+    for t in [
+        tiny(),
+        llama(),
+        llama_concat(),
+        qwen2(),
+        gemma3(),
+        qwen3_moe(),
+    ] {
         same_logits::<f32>(&t);
         same_logits::<f64>(&t);
     }
@@ -414,6 +451,35 @@ fn quantized_weights_hold_matmul_weights_in_blocks() {
     }
 }
 
+/// The models that sample from a mixture of experts read the weights of
+/// the experts a token picked where the params hold them, in q4 too: the
+/// only kernels that read the weights of the experts are GEMMs that pick
+/// their B from them, three for each layer wherever a model runs its
+/// experts.
+#[test]
+fn experts_are_read_where_the_params_hold_them() {
+    let m = module(&qwen3_moe_src(), &ON_RHYMES);
+    for target in [Target::Cpu, Target::Gpu] {
+        let plan = plan_sampling(&m, target, Weights::Q4).unwrap();
+        assert!(plan.no_kv.is_none());
+        for (what, p, _) in &plan.models {
+            let mut picks = 0;
+            for name in ["gate_w", "up_w", "down_w"] {
+                let at = p.buffers.iter().position(|b| b.name == name).unwrap();
+                assert_eq!(p.buffers[at].dtype, DType::Q4, "{what}: `{name}`");
+                let readers =
+                    (p.kernels.iter()).filter(|k| k.reads().contains(&BufferId(at as u32)));
+                for k in readers {
+                    let picked = matches!(&k.body, KernelBody::Gemm(g) if g.pick.is_some());
+                    assert!(picked, "{what}: {} reads `{name}`", k.label);
+                    picks += 1;
+                }
+            }
+            assert!(picks >= 3 * 2 && picks % 3 == 0, "{what}: {picks}");
+        }
+    }
+}
+
 /// With q8 and q4 weights and the portable GEMM, the sampler generates the
 /// same text as the f32 sampler and the interpreter on the params rounded
 /// as q8 and q4 store them, for models with and without a KV cache.
@@ -431,6 +497,7 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
         trainer(LLAMA, &llama_blocks()),
         trainer(QWEN2, &qwen2_blocks()),
         without_kv(trainer(LLAMA, &llama_blocks())),
+        qwen3_moe(),
     ];
     for t in &models {
         let f32 = t
