@@ -1,5 +1,10 @@
 # The frugl language
 
+frugl is a special-purpose language for LLMs, like SQL is for databases. With SQL
+you say what data you want and the database plans how to get it. With frugl you
+write the model, the loss and the optimizer. The compiler works out the rest of
+the training step and plans its memory.
+
 A `.frugl` program describes one training run: a model, its forward pass,
 an optimizer and a `train` block that ties them to data. The compiler
 evaluates the whole program with concrete shapes before anything runs, so a
