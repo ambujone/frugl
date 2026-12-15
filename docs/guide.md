@@ -1975,6 +1975,62 @@ are wider than its hidden size, as in Qwen3-0.6B. Qwen3-1.7B has only
 generated text, on a T4. Qwen3-4B has not been loaded yet. Not checked yet:
 the logits of other Qwen3 sizes and a context longer than 128 tokens.
 
+## Mixture-of-experts models
+
+`frugl new` writes a program from a `Qwen3MoeForCausalLM` config, such as
+that of [Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B). The
+model has 30,532,122,624 params: 48 layers of 2048 channels, and in each
+layer 128 experts in place of the MLP, each an MLP of 768 channels. A
+router picks 8 experts for each token, so a token reads about 3 billion of
+the params.
+
+In the program the router is a matmul and a softmax. `rank` counts for
+each expert how many have a larger share, the 8 with the lowest ranks are
+picked and their shares are divided by their sum, as `norm_topk_prob`
+says. The weights of the experts are params with an axis for the layers
+and one for the experts, such as `gate_w: f32[L, E, H, C]`, read from one
+tensor for each layer and expert. `m.gate_w[l][idx]` gathers the 8 picked
+matrices and a matmul multiplies each with the token. No kernel copies
+them: each product reads its matrix where the param holds it, in bf16, q8
+or q4.
+
+`frugl serve`, `frugl chat` and `frugl sample` run the model on the CPU and
+on CUDA. On Metal the products of the experts run on the CPU. With q4
+weights at a context of 4096 frugl plans 17.77 GiB for Qwen3-30B-A3B, which
+fits a 24 GB GPU:
+
+```
+frugl serve Qwen/Qwen3-30B-A3B --backend cuda --weights q4 --context 4096
+```
+
+On an NVIDIA L4 this took 17,632 MiB of GPU memory. It generated 76.8
+tokens per second after a 52-token prompt and 69.0 after a 596-token one,
+where llama.cpp v1.1.1 with the Q4_0 file generated 98.1 and 94.8 in
+17,382 MiB. The first token came after 0.75 s and 2.44 s, against 0.09 s
+and 0.26 s (medians of 3 warm runs of 256 tokens, greedy, thinking off).
+Of 6 greedy replies of up to 96 tokens, 3 had the same text as
+llama.cpp's and 3 left it at a word where both were right. The two 4-bit
+formats round the weights differently. frugl was ready 353 s after its
+start, most of it reading and quantizing the 61 GB of weights, and
+llama.cpp after 17 s.
+
+### Checked against transformers
+
+`crates/frugl-train/tests/qwen3_moe.rs` compares the program with
+transformers 5.27 and PyTorch 2.15 in float32 on a model with 2 layers
+and 8 experts, 3 for each token, whose weights
+`qwen3_moe_reference.py` makes. The logits differ by at most 1.5e-6 and
+greedy decoding gives the same tokens for 3 prompts.
+
+Qwen3-30B-A3B was checked on a CPU machine with its weights in bf16. At
+temperature 0, `frugl sample --prompts` wrote the same tokens as
+transformers in float32 for 4 questions in the model's chat format: 40
+tokens for 3 of them and the whole reply of 9 tokens for the fourth.
+
+Not checked yet: the logits of Qwen3-30B-A3B, a context longer than 4096
+and training. `frugl new --lora` refuses a mixture of experts, and a full
+fine-tune of one has not been run.
+
 ## Gemma 3 270M from Hugging Face
 
 [Gemma 3 270M](https://huggingface.co/google/gemma-3-270m) has
