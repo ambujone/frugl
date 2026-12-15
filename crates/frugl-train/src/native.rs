@@ -32,6 +32,7 @@ use crate::{
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
+use frugl_codegen_cuda::Widen;
 use frugl_codegen_gpu::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
 use frugl_ir::{DType, Persistent, QBLOCK, dropout};
@@ -1364,7 +1365,15 @@ fn load<'p>(
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
             Device::Metal => frugl_codegen_gpu::emit_with(p, layout, &opts, gemm),
-            Device::Cuda | Device::CudaEmulated => frugl_codegen_cuda::emit(p, layout, &opts),
+            Device::Cuda | Device::CudaEmulated => {
+                // A prompt's matmuls have many rows, which tensor cores
+                // are fast at.
+                let widen = match name {
+                    PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
+                    _ => Widen::F32,
+                };
+                frugl_codegen_cuda::emit_with(p, layout, &opts, widen)
+            }
         };
         for f in src.map_err(|e| e.0)?.files {
             if !files.contains(&f) {

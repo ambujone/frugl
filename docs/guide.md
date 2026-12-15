@@ -160,8 +160,12 @@ backend reads the codes as they are stored when it generates text, in
 matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
 weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
 Llama 3.2 1B 145 to 150. A matmul of more rows, as when it reads a
-prompt, widens q8 and q4 weights to f32 a slice at a time for cuBLAS, as
-it does bf16 weights.
+prompt, widens the weights a slice at a time for cuBLAS. When it reads a
+prompt, q4 and bf16 weights become f16, which the tensor cores of the GPU
+multiply faster. f16 does not hold every bit of the matmul's input, so the
+input is split in two f16 parts with a GEMM for each, and the result is as
+close as that of a GEMM in f32. q8 weights become f32. In training all of
+them do.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -2003,16 +2007,16 @@ fits a 24 GB GPU:
 frugl serve Qwen/Qwen3-30B-A3B --backend cuda --weights q4 --context 4096
 ```
 
-On an NVIDIA L4 this took 17,632 MiB of GPU memory. It generated 76.8
-tokens per second after a 52-token prompt and 69.0 after a 596-token one,
-where llama.cpp v1.1.1 with the Q4_0 file generated 98.1 and 94.8 in
-17,382 MiB. The first token came after 0.75 s and 2.44 s, against 0.09 s
-and 0.26 s (medians of 3 warm runs of 256 tokens, greedy, thinking off).
+On an NVIDIA L4 this took 17,643 MiB of GPU memory. It generated 76.5
+tokens per second after a 52-token prompt and 68.7 after a 596-token one,
+where llama.cpp v1.1.1 with the Q4_0 file generated 99.0 and 95.5 in
+17,383 MiB. The first token came after 0.22 s and 1.77 s, against 0.09 s
+and 0.25 s (medians of 3 warm runs of 256 tokens, greedy, thinking off).
 Of 6 greedy replies of up to 96 tokens, 3 had the same text as
 llama.cpp's and 3 left it at a word where both were right. The two 4-bit
-formats round the weights differently. frugl was ready 353 s after its
+formats round the weights differently. frugl was ready 203 s after its
 start, most of it reading and quantizing the 61 GB of weights, and
-llama.cpp after 17 s.
+llama.cpp after 34 s.
 
 ### Checked against transformers
 

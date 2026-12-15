@@ -28,8 +28,8 @@
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
 //! that reads B once at the speed of memory (see `gemv.rs`), in bf16, q8
 //! or q4 as stored. Both stop at the filled part of a KV cache. Any other
-//! GEMM whose B is a bf16, q8 or q4 param widens B to f32 a slice at a
-//! time for cuBLAS.
+//! GEMM whose B is a bf16, q8 or q4 param widens B to f32 or f16 a slice
+//! at a time for cuBLAS (see [`Widen`]).
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -91,6 +91,19 @@ pub enum Launch {
     Serial,
 }
 
+/// What cuBLAS gets for a GEMM with a bf16, q8 or q4 B, which it cannot
+/// multiply with an f32 A as stored.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Widen {
+    /// A and B in f32, with the rounding of any f32 GEMM.
+    #[default]
+    F32,
+    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU.
+    /// f16 holds 11 bits, so what A loses to it is multiplied too, in a
+    /// second GEMM. A q8 B would need a third, so it stays in f32.
+    F16,
+}
+
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
 /// consecutive kernels that run one thread per element over the same loops
 /// are merged into one and small kernels are grouped.
@@ -106,8 +119,20 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .collect()
 }
 
-/// Emits the model for `p` with buffers placed by `layout`.
+/// Emits the model for `p` with buffers placed by `layout` and GEMMs in
+/// f32.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
+    emit_with(p, layout, opts, Widen::F32)
+}
+
+/// Emits the model for `p` with buffers placed by `layout` and the B of
+/// GEMMs widened as `widen` says.
+pub fn emit_with(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    widen: Widen,
+) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
     let p = &prepare(p, &addr);
@@ -167,7 +192,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSourc
                 gemms += 1;
                 unchecked |= g.pick.is_some();
                 if !gemv::fits(g) {
-                    writeln!(body, "    {}", gemm(p, &addr, g)?).unwrap();
+                    writeln!(body, "    {}", gemm(p, &addr, g, widen)?).unwrap();
                     launches_only = false;
                     continue;
                 }
@@ -358,7 +383,7 @@ fn reported(p: &KernelProgram) -> Option<Vec<frugl_sched::BufferId>> {
 /// memory. Reading any other limit would wait for the GPU, so it is
 /// ignored, as are those of a B not in f32, which holds weights and no
 /// cache.
-fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
+fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<String, CgError> {
     let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
     if dims.iter().any(|&d| d > i32::MAX as usize) {
         return Err(CgError(format!(
@@ -414,8 +439,9 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> Result<String, CgError> {
                 DType::Q4 => 2,
                 _ => 0,
             };
+            let half = widen == Widen::F16 && q != DType::Q8;
             (
-                format!("frugl_cuda_gemm_narrow(m_, {kind}, "),
+                format!("frugl_cuda_gemm_narrow(m_, {}, {kind}, ", half as u8),
                 format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
             )
         }
