@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>frugl: fine-tune LLMs on a laptop, check if your model fits</title>
+<title>frugl: train your own AI model on your laptop</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/">
-<meta name="description" content="frugl is an open-source language and compiler that fits LLM training in the memory you have, or tells you what would make it fit. Check in your browser whether your model fits, with no weights to download.">
+<meta name="description" content="Train your own AI model on your laptop. frugl is an open-source language and compiler that fits LLM training in the memory you have or tells you what to change. Check your model in your browser.">
 <meta name="google-site-verification" content="nL0gstyfx8wt3zddyfm2Po3NCu-hpJHbFC4n5KmGX98">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://ambujone.github.io/frugl/">
 <meta property="og:title" content="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air">
-<meta property="og:description" content="frugl is an open-source language and compiler that fits LLM training in the memory you have, or tells you what would make it fit. Check in your browser whether your model fits, with no weights to download.">
+<meta property="og:description" content="Train your own AI model on your laptop. frugl is an open-source language and compiler that fits LLM training in the memory you have or tells you what to change. Check your model in your browser.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -35,7 +35,7 @@
    },
    "url": "https://ambujone.github.io/frugl/",
    "image": "https://ambujone.github.io/frugl/og.png",
-   "description": "frugl is an open-source language and compiler that fits LLM training in the memory you have, or tells you what would make it fit. Check in your browser whether your model fits, with no weights to download.",
+   "description": "Train your own AI model on your laptop. frugl is an open-source language and compiler that fits LLM training in the memory you have or tells you what to change. Check your model in your browser.",
    "license": [
     "https://spdx.org/licenses/MIT.html",
     "https://spdx.org/licenses/Apache-2.0.html"
@@ -56,7 +56,7 @@
      "name": "What is frugl?",
      "acceptedAnswer": {
       "@type": "Answer",
-      "text": "frugl is an open-source programming language and compiler for training and running LLMs in the memory you have. You set a memory budget and it plans every buffer of the training step before the run starts. If the step can't fit, it says by how much and what would help."
+      "text": "frugl is an open-source programming language and compiler for training and running LLMs in the memory you have. You set a memory budget and it plans every buffer of the training step before the run starts. If the step cannot fit, it says by how much and what would help."
      }
     },
     {
@@ -457,19 +457,19 @@
 <div class="wrap">
 <nav aria-label="Page">
   <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a class="wide" href="#fit">Will it fit?</a>
   <a class="wide" href="#demo">Demo</a>
+  <a class="wide" href="#fit">Will it fit?</a>
   <a class="wide" href="#train-title">Train in the browser</a>
   <a class="wide" href="#teams">For teams</a>
   <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
 </nav>
-<h1>Fine-tune all 1.2&nbsp;billion <br>weights of Llama&nbsp;3.2&nbsp;1B <br>on a 16&nbsp;GB MacBook&nbsp;Air</h1>
+<h1>Train your own AI&nbsp;model <br>on your laptop</h1>
 <div class="pitch">
   <div>
-    <p class="lede">frugl is an open-source programming language and compiler for
-    building LLMs in the memory you have. If training doesn't fit, it tells you what to change.</p>
-    <p class="cta"><a class="button primary" href="#fit">Check your model</a>
-      <a class="button" href="#install">Get frugl</a>
+    <p class="lede">Show a small open model some example chats and it learns to
+    answer your way. You need no cloud GPU and no API key. Your data stays on your machine.</p>
+    <p class="cta"><a class="button primary" href="#install">Get frugl</a>
+      <a class="button" href="#fit">Check your model</a>
       <a class="button" href="https://github.com/ambujone/frugl"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Star on GitHub</a></p>
   </div>
   <figure>
@@ -478,30 +478,66 @@
       if (document.visibilityState === "visible") document.currentScript.parentElement.classList.add("play");
     </script>
     <div role="img" aria-label="The memory of one training step of Llama 3.2 1B. As written it plans 15.40 GiB. frugl's plan is 8.25 GiB.">
-      <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>as written</b></div>
+      <div class="blocks before"><i style="width: 28.71%"></i><i style="width: 57.41%"></i><i style="width: 9.88%"></i><b>15.40 GiB</b><b>without savings</b></div>
       <div class="blocks after"><i style="width: 28.71%"></i><i style="width: 14.58%"></i><i style="width: 8.13%"></i><span class="mark-line"></span><b>8.25 GiB<small>46% less with frugl</small></b></div>
     </div>
-    <figcaption>Planned memory of one training step on 128 tokens. As written all values
-      are in 32 bits. frugl's plan stores some in 16 or 8 bits.
+    <figcaption>Memory planned for one step of training all of Llama 3.2 1B on a 16 GB MacBook Air.
+      frugl saves most of it by storing some numbers in 8 bits and not 32.
       <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></figcaption>
   </figure>
 </div>
 <ul class="numbers">
   <li><b>40 seconds</b><span>to teach a small model to talk like a pirate on a MacBook Air.
     <a href="#demo" aria-label="See the pirate demo">See it</a></span></li>
-  <li><b>55% less</b><span>memory to train GPT-2 124M than eager PyTorch (its default mode): 3.13&nbsp;GiB instead of 6.90.
+  <li><b>55% less</b><span>memory to train GPT-2 than PyTorch takes in its default mode: 3.13&nbsp;GiB and not 6.90.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
-  <li><b>539 tokens/s</b><span>written on a MacBook Air by the small model <span class="name">SmolLM2-135M</span> with 4-bit weights.
-    <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md#generating-text" aria-label="See how the 539 tokens per second were measured">See how</a></span></li>
+  <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
+    <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face" aria-label="See how Llama 3.2 1B was trained">See how</a></span></li>
 </ul>
 </div>
 </header>
 <main class="wrap">
 
+<section class="demo" id="demo" aria-labelledby="demo-title">
+<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds</h2>
+<p class="sub">The same question to the same small model before and after training on a MacBook Air.</p>
+<div class="chat">
+  <div class="ask"><p>Where should I go on holiday?</p></div>
+  <div><h3>Before</h3><p>Where to go on holiday can vary greatly depending on your preferences, budget,
+    and interests. However, I can suggest a few popular destinations that offer a mix of relaxation, adventure, and
+    cultural experiences.</p></div>
+  <div class="new"><h3>After</h3><p>Arr, I recommend the island of Tortuga, matey, where the gold doubloons are
+    worth a king's ransom.</p></div>
+</div>
+<div class="recording">
+<script>
+  // Here, before the image, so that the browser does not load it yet.
+  {
+    const box = document.currentScript.parentElement;
+    box.classList.add("waiting");
+    new IntersectionObserver(([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      box.classList.remove("waiting");
+      observer.disconnect();
+    }, { threshold: 0.3 }).observe(box);
+  }
+</script>
+<picture>
+  <source media="(max-width: 600px)" srcset="img/frugl-demo-phone.svg" width="422" height="702">
+  <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+</picture>
+<p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
+</div>
+<p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. Training and the two compile waits are sped up as the title bar shows. The question
+was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
+trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
+<a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
+</section>
+
 <section class="fit" id="fit" data-mode="fit" aria-labelledby="fit-title">
 <h2 id="fit-title" tabindex="-1">Will your model fit?</h2>
-<p class="sub">Pick a model or paste a Hugging Face id of up to about 8B. Then drag the slider to set a memory
-limit. frugl answers in this page without downloading any weights.</p>
+<p class="sub">Pick a model and drag the slider to the memory you have. frugl tells you if training fits
+and what to change if it does not. The model itself is not downloaded.</p>
 <div class="card">
 <div class="choose">
   <fieldset class="segmented">
@@ -665,45 +701,9 @@ Not every model in the list has been run yet.</p>
 </details>
 </section>
 
-<section class="demo" id="demo" aria-labelledby="demo-title">
-<h2 id="demo-title">Teach a model to talk like a pirate in 40 seconds on a 450 MiB budget</h2>
-<p class="sub">The same question to SmolLM2-135M-Instruct, before and after 100 training steps on an M4 MacBook Air.</p>
-<div class="chat">
-  <div class="ask"><p>Where should I go on holiday?</p></div>
-  <div><h3>Before</h3><p>Where to go on holiday can vary greatly depending on your preferences, budget,
-    and interests. However, I can suggest a few popular destinations that offer a mix of relaxation, adventure, and
-    cultural experiences.</p></div>
-  <div class="new"><h3>After</h3><p>Arr, I recommend the island of Tortuga, matey, where the gold doubloons are
-    worth a king's ransom.</p></div>
-</div>
-<div class="recording">
-<script>
-  // Here, before the image, so that the browser does not load it yet.
-  {
-    const box = document.currentScript.parentElement;
-    box.classList.add("waiting");
-    new IntersectionObserver(([entry], observer) => {
-      if (!entry.isIntersecting) return;
-      box.classList.remove("waiting");
-      observer.disconnect();
-    }, { threshold: 0.3 }).observe(box);
-  }
-</script>
-<picture>
-  <source media="(max-width: 600px)" srcset="img/frugl-demo-phone.svg" width="422" height="702">
-  <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
-</picture>
-<p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
-</div>
-<p class="muted small">Training and the two compile waits are sped up as the title bar shows. The question
-was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
-trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
-<a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
-</section>
-
 <section class="planner" aria-labelledby="planner-title">
-<h2 id="planner-title">Too big? The compiler names the fix</h2>
-<p class="sub">Here is a training step of <span id="model-name">GPT-2 124M</span>. Take the compiler's suggestion or drag the budget.</p>
+<h2 id="planner-title">Too big? frugl names the fix</h2>
+<p class="sub">Here is a training step of <span id="model-name">GPT-2 124M</span>. Take frugl's suggestion or drag the slider.</p>
 <div class="card">
 <fieldset class="segmented">
   <legend class="sr-only">Program to plan</legend>
@@ -781,7 +781,7 @@ answers that it does not fit and the smallest plan is 1.59 GiB. With
 
 <section class="training" aria-labelledby="train-title">
 <h2 id="train-title">Train a tiny GPT in your browser</h2>
-<p class="sub">Press Train to train a GPT with 27k weights on nursery rhymes. It writes a line every
+<p class="sub">Press Train to teach a very small model nursery rhymes. It writes a line every
 100 steps so you can watch noise turn into rhyme-shaped text. Nothing is
 sent to a server.</p>
 <div class="row">
@@ -833,16 +833,6 @@ above shows when it plans the tiny GPT.</p>
 </details>
 </section>
 
-<section id="teams" aria-labelledby="teams-title">
-<h2 id="teams-title">For teams</h2>
-<p class="sub">Train a small model for your team's task on hardware you own so your data stays on your machines.</p>
-<p>Your own checker scores the model's answers: a test suite, a compiler or a sanitizer. You get a report that compares the model before and after training. The pilot ends with your tuned model answering on your own machine through <code>frugl serve</code> (an OpenAI-compatible chat API) or in Ollama as one GGUF file for Llama and Qwen3 models, with the same checker's score before and after. frugl trains small dense text models only.</p>
-<p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
-  <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>
-  <a class="button" href="https://github.com/ambujone/frugl/tree/main/examples/checkers">See the checker templates</a></p>
-</section>
-
 <section id="install" aria-labelledby="next-title">
 <h2 id="next-title">Get frugl</h2>
 <p class="sub">One binary for macOS on Apple silicon and Linux x86_64. Free and open source.</p>
@@ -876,7 +866,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 </section>
 
 <section aria-labelledby="measured-title">
-<h2 id="measured-title">Measured runs</h2>
+<h2 id="measured-title">The evidence</h2>
 <ul class="facts">
   <li><span class="value">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
     GPT-2 124M on an M4 CPU for frugl vs the best PyTorch setup
@@ -931,7 +921,7 @@ recomputed. The other two columns are the smallest plans that <code>frugl plan</
 <h3>What is frugl?</h3>
 <p>frugl is an open-source programming language and compiler for training and running LLMs
 in the memory you have. You set a memory budget and it plans every buffer of the training
-step before the run starts. If the step can't fit, it says by how much and what would help.</p>
+step before the run starts. If the step cannot fit, it says by how much and what would help.</p>
 <h3>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</h3>
 <p>Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air.
 The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits.
@@ -951,6 +941,25 @@ has been run with frugl yet. The list under the planner says which have.</p>
 and on NVIDIA GPUs with CUDA.</p>
 <h3>Is frugl free?</h3>
 <p>Yes. It is open source under MIT or Apache-2.0.</p>
+</section>
+
+<section id="teams" aria-labelledby="teams-title">
+<h2 id="teams-title">For teams</h2>
+<p class="sub">Get a small model for one of your team's tasks on hardware you own. Your data stays on your machines.</p>
+<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains small text models only.</p>
+<p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
+  <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>
+  <a class="button" href="https://github.com/ambujone/frugl/tree/main/examples/checkers">See the checker templates</a></p>
+</section>
+
+<section id="talk" aria-labelledby="talk-title">
+<h2 id="talk-title">Talk to a trained model now</h2>
+<p class="sub">Two commands download the pirate and start a chat on your own computer.</p>
+<div class="code"><pre id="cmd-talk" tabindex="0" aria-labelledby="talk-title">brew install ambujone/tap/frugl
+frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" data-copy="cmd-talk" aria-label="Copy the commands that start a chat">Copy</button></div>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Teach one to talk like you</a>
+  <a class="button" href="https://github.com/ambujone/frugl">Star on GitHub</a></p>
 </section>
 
 <footer>
