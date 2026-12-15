@@ -1,0 +1,62 @@
+# Examples
+
+Run these commands from the folder that holds `examples`. Most examples need
+a model or a dataset first. Their guide link has the download.
+
+**No download needed**
+
+- [tiny](tiny/tiny.frugl): a 27,008-param GPT that learns nursery rhymes.
+  `frugl train examples/tiny/tiny.frugl --save tiny.bin`
+- [mlp](mlp.fgir): a two-layer MLP as Graph IR with a hand-written
+  backward pass.
+  `frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5`
+- [mlp_forward](mlp_forward.fgir): the same MLP with the backward pass
+  derived by frugl.
+  `frugl grad examples/mlp_forward.fgir --opt sgd`
+
+**Train from scratch**
+
+- [shakespeare](shakespeare/shakespeare.frugl): a small GPT that writes
+  plays one character at a time
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).
+  `frugl train examples/shakespeare/shakespeare.frugl --save shakespeare.bin`
+- [tinystories](tinystories/stories.frugl): a 7.6M-param GPT that writes
+  short stories
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#tinystories)).
+  [llama.frugl](tinystories/llama.frugl) is a Llama of the same size and
+  [gqa.frugl](tinystories/gqa.frugl) adds grouped-query attention.
+  `frugl train examples/tinystories/stories.frugl --tokenizer examples/tinystories/gpt2_tokenizer.bin --save stories.ck`
+
+**Run and fine-tune a downloaded model**
+
+- [quickstart](quickstart/frugl-quickstart.ipynb): a notebook that fine-tunes
+  and chats with models on a free Kaggle GPU.
+  [Open it in Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart).
+- [gpt2-124m](gpt2-124m/gpt2.frugl): fine-tunes GPT-2 124M
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#gpt-2-124m)).
+  The memory plan needs no download.
+  `frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB`
+- [smollm2](smollm2/smollm2.frugl): SmolLM2-135M from its Hugging Face files
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#smollm2-135m-from-hugging-face)).
+  `frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --prompt "Once upon a time"`
+- [qwen2.5](qwen2.5/qwen2.5.frugl): Qwen2.5-0.5B from its Hugging Face files
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen25-05b-from-hugging-face)).
+  `frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is"`
+- [lora](lora/lora.frugl): LoRA on SmolLM2-135M in a few added lines
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora)).
+  `frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck`
+- [chat](chat/chat.frugl): teaches SmolLM2-360M-Instruct to answer like a
+  pirate
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations)).
+  `frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck`
+
+**Train with a reward**
+
+- [grpo](grpo/grpo.frugl): teaches SmolLM2-135M-Instruct to add two-digit
+  numbers
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-with-a-reward-grpo)).
+  `frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck`
+- [checkers](checkers): reward scripts for unit tests, JSON and SQL. Its
+  README has the commands.
+- [memsafe](memsafe): tasks and a reward for fixing memory-safety bugs in C.
+  Its README has the commands.
