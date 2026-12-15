@@ -1328,6 +1328,24 @@ does not use, such as `model` and `frequency_penalty`, are ignored. A
 request runs while the others wait their turn, and `/v1/models` answers
 at once.
 
+`"logprobs": true` adds the log probability of each token of the content
+to a reply, in the shape of OpenAI's API, also in a stream. `top_logprobs`,
+from 0 to 20, also lists the most likely tokens at each position. It needs
+`logprobs`.
+
+```
+curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Is the sky blue? Answer yes or no."}], "temperature": 0, "logprobs": true, "top_logprobs": 2}'
+```
+
+The values are the natural log of the model's own probabilities: the
+softmax of its logits before `temperature`, `top_k`, `top_p` and `min_p`.
+They do not change with those settings and vLLM gives the same by default.
+A character such as an emoji can take several tokens. `token` then shows
+its parts as U+FFFD and their `bytes` join to the character. In a stream,
+a chunk has the tokens whose text starts in it. Tokens of tool calls and
+of a `stop` string are not content and are left out. So is the token that
+ends the reply.
+
 With a model that has Qwen3's chat template, a request may give `tools`,
 and its messages may hold the replies that called tools and the results
 of the tools, with the role `tool`. A reply that calls tools comes back

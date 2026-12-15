@@ -24,6 +24,10 @@ pub struct Draw {
     pub min_p: f64,
     /// The most tokens in a reply.
     pub max: usize,
+    /// Gives the caller the logits of each token with it. At temperature 0
+    /// every token then waits for the host, which a GPU does not need
+    /// otherwise.
+    pub logits: bool,
 }
 
 impl Draw {
@@ -35,6 +39,7 @@ impl Draw {
             top_p: 1.0,
             min_p: 0.0,
             max,
+            logits: false,
         }
     }
 
@@ -197,8 +202,10 @@ impl Context {
     /// cache if `cache` is set, drawing with `draw` and `rng`. The reply
     /// ends at a token of `stops`, which it leaves out, at `draw.max`
     /// tokens, when the tokens fill the context or when `on_token`, which
-    /// gets each token as it is drawn, returns false. The tokens of the
-    /// reply follow the earlier tokens in [`Context::tokens`].
+    /// gets each token as it is drawn, returns false. With `draw.logits`
+    /// it also gets the logits that the token was drawn from, one for each
+    /// token a reply draws from. The tokens of the reply follow the earlier
+    /// tokens in [`Context::tokens`].
     pub fn generate(
         &mut self,
         logits: &mut Logits,
@@ -206,7 +213,7 @@ impl Context {
         draw: &Draw,
         stops: &[u32],
         rng: &mut Rng,
-        on_token: &mut dyn FnMut(u32) -> bool,
+        on_token: &mut dyn FnMut(u32, Option<&[f64]>) -> bool,
     ) -> Result<(End, Read), String> {
         draw.check()?;
         if self.tokens.len() >= self.t {
@@ -245,14 +252,14 @@ impl Context {
         };
         let mut end = End::Length;
         for i in 0..draw.max {
-            let n = self.classes.min(row.len());
-            let next = draw.pick(&row[..n], rng) as u32;
+            let drawn = &row[..self.classes.min(row.len())];
+            let next = draw.pick(drawn, rng) as u32;
             if stops.contains(&next) {
                 end = End::Stop;
                 break;
             }
             self.tokens.push(next);
-            if !on_token(next) {
+            if !on_token(next, draw.logits.then_some(drawn)) {
                 end = End::Stop;
                 break;
             }
@@ -264,7 +271,7 @@ impl Context {
             if i + 1 == draw.max {
                 break;
             }
-            if cache && draw.temperature == 0.0 {
+            if cache && draw.temperature == 0.0 && !draw.logits {
                 // The rest of the reply, each token fed alone. The token
                 // that ends it is not fed, like the last one of a reply
                 // that takes all its tokens.
@@ -277,7 +284,7 @@ impl Context {
                         return false;
                     }
                     tokens.push(k);
-                    if !on_token(k) {
+                    if !on_token(k, None) {
                         end = End::Stop;
                         return false;
                     }
@@ -358,7 +365,7 @@ mod tests {
                     &greedy(3),
                     &[],
                     &mut rng,
-                    &mut |_| true,
+                    &mut |_, _| true,
                 )
                 .unwrap();
             assert_eq!(end, End::Length);
@@ -416,7 +423,7 @@ mod tests {
                     &greedy(1),
                     &[],
                     &mut Rng(0),
-                    &mut |_| true,
+                    &mut |_, _| true,
                 );
                 assert_eq!(read.len(), new);
                 r.unwrap().1
@@ -448,7 +455,7 @@ mod tests {
                     &greedy(1),
                     &[],
                     &mut Rng(0),
-                    &mut |_| true,
+                    &mut |_, _| true,
                 );
                 r.unwrap().1
             };
@@ -470,26 +477,96 @@ mod tests {
         let mut ctx = Context::new(64, 64, 100, Device::Cpu);
         ctx.append(&[1]);
         let mut logits = counting(&mut read);
-        let r = ctx.generate(&mut logits, true, &greedy(10), &[4], &mut rng, &mut |_| {
-            true
-        });
+        let r = ctx.generate(
+            &mut logits,
+            true,
+            &greedy(10),
+            &[4],
+            &mut rng,
+            &mut |_, _| true,
+        );
         assert_eq!(r, Ok((End::Stop, Read::Steps(1))));
         assert_eq!(ctx.tokens(), [1, 2, 3]);
         ctx.append(&[3]);
-        let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |k| {
-            k < 5
-        });
+        let r = ctx.generate(
+            &mut logits,
+            true,
+            &greedy(10),
+            &[],
+            &mut rng,
+            &mut |k, _| k < 5,
+        );
         assert_eq!(r.unwrap().0, End::Stop);
         assert_eq!(ctx.tokens(), [1, 2, 3, 3, 4, 5]);
         let mut ctx = Context::new(4, 4, 100, Device::Cpu);
         ctx.append(&[1, 2]);
-        let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |_| true);
+        let r = ctx.generate(
+            &mut logits,
+            true,
+            &greedy(10),
+            &[],
+            &mut rng,
+            &mut |_, _| true,
+        );
         assert_eq!(r.unwrap().0, End::Context);
         assert_eq!(ctx.tokens(), [1, 2, 3, 4]);
-        let r = ctx.generate(&mut logits, true, &greedy(10), &[], &mut rng, &mut |_| true);
+        let r = ctx.generate(
+            &mut logits,
+            true,
+            &greedy(10),
+            &[],
+            &mut rng,
+            &mut |_, _| true,
+        );
         assert_eq!(
             r,
             Err("the conversation takes 4 tokens, and the model reads at most 3".into())
+        );
+    }
+
+    /// The logits come with each token only when asked for, and the reply
+    /// and the tokens the model reads are the same with them.
+    #[test]
+    fn gives_the_logits_of_each_token() {
+        let run = |temperature: f64, logits: bool| {
+            let mut read = Vec::new();
+            let mut ctx = Context::new(8, 8, 50, Device::Cpu);
+            ctx.append(&[1, 2]);
+            let draw = Draw {
+                logits,
+                ..Draw::new(temperature, 10)
+            };
+            let mut got = Vec::new();
+            let end = ctx.generate(
+                &mut counting(&mut read),
+                true,
+                &draw,
+                &[7],
+                &mut Rng(0),
+                &mut |k, row| {
+                    assert_eq!(row.is_some(), logits);
+                    if let Some(row) = row {
+                        // The model has 100 classes, of which it draws 50.
+                        assert_eq!(row.len(), 50);
+                        got.push(row.iter().position(|&l| l == 1.0).unwrap() as u32);
+                    }
+                    assert!(k < 50);
+                    true
+                },
+            );
+            (end, ctx.tokens().to_vec(), ctx.cached(), got, read)
+        };
+        let (end, tokens, cached, none, read) = run(0.0, false);
+        let with = run(0.0, true);
+        assert_eq!(with, (end, tokens, cached, vec![3, 4, 5, 6], read));
+        assert!(none.is_empty());
+        // Tokens that are drawn and not the most likely come with the same
+        // logits.
+        let (end, tokens, cached, _, read) = run(1.0, false);
+        let with = run(1.0, true);
+        assert_eq!(
+            (with.0, with.1, with.2, with.4),
+            (end, tokens, cached, read)
         );
     }
 

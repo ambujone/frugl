@@ -1280,7 +1280,7 @@ impl<'t> Dialog<'t> {
             &self.draw,
             &self.stops,
             &mut self.rng,
-            &mut |k| {
+            &mut |k, _| {
                 out(&lead.push(&text.push(&self.tk.tokens[k as usize])));
                 true
             },

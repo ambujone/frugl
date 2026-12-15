@@ -815,6 +815,14 @@ fn check_temperature(temperature: f64) -> Result<(), String> {
     Ok(())
 }
 
+/// The log of the softmax of `logits`: the log of each token's probability.
+pub fn log_softmax(logits: &[f64]) -> Vec<f64> {
+    let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sum: f64 = logits.iter().map(|&l| (l - max).exp()).sum();
+    let log = sum.ln();
+    logits.iter().map(|&l| l - max - log).collect()
+}
+
 /// Draws a token from the softmax of `logits / temperature`, or takes the
 /// first most likely one at temperature 0.
 pub(crate) fn pick(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
@@ -844,6 +852,18 @@ mod tests {
     fn temperature_zero_takes_the_first_largest() {
         let mut rng = Rng(0);
         assert_eq!(pick(&[1.0, 3.0, 3.0, 2.0], 0.0, &mut rng), 1);
+    }
+
+    #[test]
+    fn log_softmax_adds_up_to_one() {
+        let sum = |p: &[f64]| p.iter().map(|p| p.exp()).sum::<f64>();
+        let p = log_softmax(&[0.0, 2f64.ln(), f64::NEG_INFINITY]);
+        assert!((p[1].exp() - 2.0 / 3.0).abs() < 1e-12, "{p:?}");
+        assert_eq!(p[2], f64::NEG_INFINITY);
+        assert!((sum(&p) - 1.0).abs() < 1e-12);
+        // Logits whose exp would overflow.
+        let p = log_softmax(&[1000.0, 999.0]);
+        assert!((sum(&p) - 1.0).abs() < 1e-12, "{p:?}");
     }
 
     #[test]

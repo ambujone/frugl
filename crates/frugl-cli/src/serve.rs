@@ -11,7 +11,7 @@
 use frugl_train::json::{Json, quote};
 use frugl_train::{
     Context, Draw, End, Lead, Logits, Message, Read, Rng, Role, Template, Tokenizer, ToolCall,
-    Utf8, message_of, tools_of,
+    Utf8, log_softmax, message_of, tools_of,
 };
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::net::{TcpListener, TcpStream};
@@ -75,6 +75,9 @@ struct Job {
 /// The most bytes of a request's line and headers, and of its body.
 const MAX_HEAD: usize = 64 << 10;
 const MAX_BODY: usize = 32 << 20;
+
+/// The most `top_logprobs`, as in OpenAI's API.
+const MAX_TOP_LOGPROBS: u64 = 20;
 
 /// How long a connection may take to send its request, or to take a
 /// part of the reply.
@@ -246,6 +249,9 @@ struct ChatRequest {
     /// Whether a stream ends with the token counts.
     include_usage: bool,
     seed: Option<u64>,
+    /// Whether the reply comes with the log probabilities of its tokens,
+    /// and of how many of the most likely tokens at each.
+    logprobs: Option<usize>,
 }
 
 /// The chat request of the JSON `body`, for a model whose chat template
@@ -390,6 +396,16 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
         options.and_then(|o| o.get("include_usage")),
         "include_usage",
     )?;
+    let top_logprobs = count("top_logprobs")?;
+    if top_logprobs.is_some_and(|n| n > MAX_TOP_LOGPROBS) {
+        let e = format!("`top_logprobs` must be from 0 to {MAX_TOP_LOGPROBS}");
+        return Err(bad(e).param("top_logprobs"));
+    }
+    let logprobs = flag(root.get("logprobs"), "logprobs")?;
+    if top_logprobs.is_some() && !logprobs {
+        let e = "`logprobs` must be true when `top_logprobs` is given";
+        return Err(bad(e.into()).param("top_logprobs"));
+    }
     Ok(ChatRequest {
         messages,
         tools,
@@ -402,6 +418,7 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
         stream,
         include_usage,
         seed: count("seed")?,
+        logprobs: logprobs.then_some(top_logprobs.unwrap_or(0) as usize),
     })
 }
 
@@ -550,6 +567,56 @@ impl<'a> StopText<'a> {
     }
 }
 
+/// The log probabilities of the tokens of a reply, in the order they were
+/// written, until the content they belong to is sent.
+#[derive(Default)]
+struct Logprobs {
+    /// Where the text of each token starts in the reply, and its member of
+    /// OpenAI's `logprobs.content`. A token that starts inside a character
+    /// starts where the character does.
+    tokens: Vec<(usize, String)>,
+}
+
+impl Logprobs {
+    /// Adds token `k`, whose text starts at `start`, with the `top` most
+    /// likely tokens. `logits` are those it was drawn from, before the
+    /// temperature and the filters such as top-p.
+    fn push(&mut self, tk: &Tokenizer, start: usize, k: u32, logits: &[f64], top: usize) {
+        let p = log_softmax(logits);
+        let token = |k: usize| {
+            let bytes = &tk.tokens[k];
+            // JSON has no infinity. OpenAI's API gives -9999 for a token
+            // that is very unlikely.
+            format!(
+                r#""token":{},"logprob":{},"bytes":{bytes:?}"#,
+                quote(&String::from_utf8_lossy(bytes)),
+                p[k].max(-9999.0)
+            )
+        };
+        let by_p = |a: &usize, b: &usize| p[*b].total_cmp(&p[*a]).then(a.cmp(b));
+        let mut order: Vec<usize> = (0..p.len()).collect();
+        if top < order.len() {
+            order.select_nth_unstable_by(top, by_p);
+            order.truncate(top);
+        }
+        order.sort_unstable_by(by_p);
+        let top: Vec<String> = order.iter().map(|&k| format!("{{{}}}", token(k))).collect();
+        let json = format!(
+            r#"{{{},"top_logprobs":[{}]}}"#,
+            token(k as usize),
+            top.join(",")
+        );
+        self.tokens.push((start, json));
+    }
+
+    /// Takes the tokens that start before `end` as OpenAI's `logprobs`.
+    fn take(&mut self, end: usize) -> String {
+        let n = self.tokens.partition_point(|t| t.0 < end);
+        let tokens: Vec<String> = self.tokens.drain(..n).map(|t| t.1).collect();
+        format!(r#"{{"content":[{}],"refusal":null}}"#, tokens.join(","))
+    }
+}
+
 /// The content and the tool calls of the reply `text` of the `n`th
 /// request, which reads tool calls if `tools` is set. A reply whose tool
 /// calls `template` cannot read is all content, as a client can still
@@ -618,13 +685,20 @@ fn answer(
         top_p: r.top_p.unwrap_or(d.top_p),
         min_p: r.min_p.unwrap_or(d.min_p),
         max: r.max_tokens.unwrap_or(size),
+        logits: r.logprobs.is_some(),
     };
     let mut rng = Rng(r.seed.unwrap_or_else(|| rng.next_u64()));
     let id = format!("chatcmpl-{}-{n}", now());
     let created = now();
-    let event = |delta: &str, finish: &str| {
+    // The `logprobs` member of a choice, for a request that asks for it.
+    let member = |logprobs: &str| match r.logprobs {
+        Some(_) => format!(r#""logprobs":{logprobs},"#),
+        None => String::new(),
+    };
+    let event = |delta: &str, logprobs: &str, finish: &str| {
+        let logprobs = member(logprobs);
         format!(
-            r#"{{"id":"{id}","object":"chat.completion.chunk","created":{created},"model":{},"choices":[{{"index":0,"delta":{delta},"finish_reason":{finish}}}]}}"#,
+            r#"{{"id":"{id}","object":"chat.completion.chunk","created":{created},"model":{},"choices":[{{"index":0,"delta":{delta},{logprobs}"finish_reason":{finish}}}]}}"#,
             quote(&model.id)
         )
     };
@@ -646,7 +720,7 @@ fn answer(
         if ok.is_err()
             || !chunk(
                 &mut conn,
-                &event(r#"{"role":"assistant","content":""}"#, "null"),
+                &event(r#"{"role":"assistant","content":""}"#, "null", "null"),
             )
         {
             return;
@@ -667,16 +741,30 @@ fn answer(
     });
     // The bytes of content streamed so far.
     let mut streamed = 0;
+    let mut logprobs = Logprobs::default();
     let content = |s: &str| format!(r#"{{"content":{}}}"#, quote(s));
-    let result = context.generate(logits, cache, &draw, &model.stops, &mut rng, &mut |k| {
-        first.get_or_insert_with(|| started.elapsed());
-        let new = shown.push(text.push(&lead.push(&utf8.push(&model.tk.tokens[k as usize]))));
-        streamed += new.len();
-        if r.stream && !new.is_empty() && !chunk(&mut conn, &event(&content(new), "null")) {
-            return false;
-        }
-        !text.hit
-    });
+    let result = context.generate(
+        logits,
+        cache,
+        &draw,
+        &model.stops,
+        &mut rng,
+        &mut |k, row| {
+            first.get_or_insert_with(|| started.elapsed());
+            if let (Some(row), Some(top)) = (row, r.logprobs) {
+                logprobs.push(model.tk, text.text.len(), k, row, top);
+            }
+            let new = shown.push(text.push(&lead.push(&utf8.push(&model.tk.tokens[k as usize]))));
+            streamed += new.len();
+            if r.stream && !new.is_empty() {
+                let logprobs = logprobs.take(streamed);
+                if !chunk(&mut conn, &event(&content(new), &logprobs, "null")) {
+                    return false;
+                }
+            }
+            !text.hit
+        },
+    );
     let (end, read) = match result {
         Ok(r) => r,
         Err(e) => {
@@ -696,6 +784,10 @@ fn answer(
     text.push(&lead.finish());
     text.finish();
     let (content_text, calls) = reply_of(model.template, &text.text, !r.tools.is_empty(), n);
+    // The tokens of a stop string or of tool calls are not content.
+    if text.hit || !calls.is_empty() {
+        logprobs.tokens.retain(|t| t.0 < content_text.len());
+    }
     let written = context.tokens().len() - prompt.len();
     let finish = match (calls.is_empty(), text.hit, end) {
         (false, _, _) => "tool_calls",
@@ -725,14 +817,15 @@ fn answer(
         // What the stream has not shown of the content: the text kept back
         // at its end, or the text of tool calls that could not be read.
         let rest = &content_text[streamed..];
-        if !rest.is_empty() {
-            chunk(&mut conn, &event(&content(rest), "null"));
+        if !rest.is_empty() || !logprobs.tokens.is_empty() {
+            let logprobs = logprobs.take(usize::MAX);
+            chunk(&mut conn, &event(&content(rest), &logprobs, "null"));
         }
         if !calls.is_empty() {
             let delta = format!(r#"{{"tool_calls":{}}}"#, calls_json(true));
-            chunk(&mut conn, &event(&delta, "null"));
+            chunk(&mut conn, &event(&delta, "null", "null"));
         }
-        chunk(&mut conn, &event("{}", &format!("\"{finish}\"")));
+        chunk(&mut conn, &event("{}", "null", &format!("\"{finish}\"")));
         if r.include_usage {
             chunk(
                 &mut conn,
@@ -755,8 +848,9 @@ fn answer(
                 calls_json(false)
             ),
         };
+        let logprobs = member(&logprobs.take(usize::MAX));
         let body = format!(
-            r#"{{"id":"{id}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant",{message}}},"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
+            r#"{{"id":"{id}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant",{message}}},{logprobs}"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
             quote(&model.id),
         );
         let _ = respond(&mut conn, 200, &body);
@@ -894,6 +988,7 @@ mod tests {
             stream: true,
             include_usage: true,
             seed: Some(7),
+            logprobs: None,
         };
         assert_eq!(parse_chat(body.as_bytes(), false), Ok(want));
         let r = parse_chat(br#"{"messages": [{"role": "user", "content": "hi"}], "stop": ["a", "b"], "max_completion_tokens": 3, "max_tokens": 9}"#, false);
@@ -902,6 +997,17 @@ mod tests {
             (r.stop, r.max_tokens, r.stream),
             (vec!["a".into(), "b".into()], Some(3), false)
         );
+        for (members, want) in [
+            (r#""logprobs": true, "top_logprobs": 20"#, Some(20)),
+            (r#""logprobs": true, "top_logprobs": null"#, Some(0)),
+            (r#""logprobs": false"#, None),
+            (r#""logprobs": null, "top_logprobs": null"#, None),
+        ] {
+            let body =
+                format!(r#"{{"messages": [{{"role": "user", "content": "hi"}}], {members}}}"#);
+            let r = parse_chat(body.as_bytes(), false).unwrap();
+            assert_eq!(r.logprobs, want, "{members}");
+        }
     }
 
     /// A model whose chat template writes tools reads the tools of a
@@ -1026,6 +1132,26 @@ mod tests {
                 format!(r#"{{"messages": {user}, "stream": "yes"}}"#),
                 "`stream` must be true or false",
                 Some("stream"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "logprobs": 5}}"#),
+                "`logprobs` must be true or false",
+                Some("logprobs"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "logprobs": true, "top_logprobs": 21}}"#),
+                "`top_logprobs` must be from 0 to 20",
+                Some("top_logprobs"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "logprobs": true, "top_logprobs": -1}}"#),
+                "`top_logprobs` must be a whole number",
+                Some("top_logprobs"),
+            ),
+            (
+                format!(r#"{{"messages": {user}, "top_logprobs": 0}}"#),
+                "`logprobs` must be true when `top_logprobs` is given",
+                Some("top_logprobs"),
             ),
         ] {
             let e = parse_chat(body.as_bytes(), false).unwrap_err();
@@ -1350,6 +1476,155 @@ mod tests {
         let out = answer_with(&model, &mut context, &mut read, &none, call);
         assert!(out.contains(r#""content":"<tool_call>"#), "{out}");
         assert!(!tk.decode(&read).contains("<tools>"));
+    }
+
+    /// The entries of `logprobs.content` of the choices of `responses`.
+    fn logprobs_of(responses: &[Json]) -> Vec<Json> {
+        let mut all = Vec::new();
+        for r in responses {
+            let Some(Json::Arr(choices)) = r.get("choices") else {
+                continue;
+            };
+            let logprobs = choices.first().and_then(|c| c.get("logprobs"));
+            if let Some(Json::Arr(tokens)) = logprobs.and_then(|l| l.get("content")) {
+                all.extend(tokens.iter().cloned());
+            }
+        }
+        all
+    }
+
+    /// The bytes of the tokens of `logprobs.content`, one after another.
+    fn bytes_of(tokens: &[Json]) -> Vec<u8> {
+        let bytes = |t: &Json| match t.get("bytes") {
+            Some(Json::Arr(b)) => b.iter().map(|b| b.as_u64().unwrap() as u8).collect(),
+            _ => Vec::new(),
+        };
+        tokens.iter().flat_map(bytes).collect()
+    }
+
+    /// The log probabilities have the shape of OpenAI's API and come with
+    /// the tokens of the content only, also in a stream. A reply without
+    /// them is the same but for their member.
+    #[test]
+    fn answers_with_logprobs() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+        };
+        let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
+        let mut read = Vec::new();
+        let mut ask = |members: &str, reply: &str| {
+            let body = format!(r#"{{"messages": [{{"role": "user", "content": "Hi"}}]{members}}}"#);
+            answer_with(&model, &mut context, &mut read, &body, reply)
+        };
+        let json =
+            |out: &str| Json::parse(out.split("\r\n\r\n").nth(1).unwrap().as_bytes()).unwrap();
+        let on = r#", "logprobs": true, "top_logprobs": 2"#;
+        // The model gives its token the logit 1 and every other one 0.
+        let e = std::f64::consts::E;
+        let total = e + (tk.len() - 1) as f64;
+
+        let out = ask(on, "a\u{e9}");
+        let plain = ask("", "a\u{e9}");
+        assert!(!plain.contains("logprobs"), "{plain}");
+        let choice = |out: &str| out.split(r#""choices":"#).nth(1).unwrap().to_string();
+        let choice_on = choice(&out);
+        let (start, end) = (
+            choice_on.find(r#""logprobs":"#).unwrap(),
+            choice_on.find(r#""finish_reason":"#).unwrap(),
+        );
+        assert_eq!(
+            format!("{}{}", &choice_on[..start], &choice_on[end..])
+                .split(r#""prompt_tokens_details""#)
+                .next(),
+            choice(&plain).split(r#""prompt_tokens_details""#).next()
+        );
+        assert!(
+            choice_on[start..end].ends_with(r#"],"refusal":null},"#),
+            "{out}"
+        );
+        let first = r#""logprobs":{"content":[{"token":"a","logprob":-"#;
+        assert!(choice_on[start..].starts_with(first), "{out}");
+        let tokens = logprobs_of(&[json(&out)]);
+        assert_eq!(tokens.len(), 3, "{out}");
+        assert_eq!(bytes_of(&tokens), "a\u{e9}".as_bytes());
+        for t in &tokens {
+            let p = |t: &Json| t.get("logprob").and_then(Json::as_f64).unwrap().exp();
+            assert!((p(t) - e / total).abs() < 1e-12, "{out}");
+            let Some(Json::Arr(top)) = t.get("top_logprobs") else {
+                panic!("{out}")
+            };
+            // The token itself is the most likely one.
+            assert_eq!(top.len(), 2);
+            for name in ["token", "bytes", "logprob"] {
+                assert_eq!(top[0].get(name), t.get(name));
+            }
+            assert!((p(&top[1]) - 1.0 / total).abs() < 1e-12, "{out}");
+        }
+        // Half a character is U+FFFD as a token.
+        let half = tokens[1].get("token").and_then(Json::as_str);
+        assert_eq!(half, Some("\u{fffd}"));
+
+        // A stream sends both halves of a character with the character.
+        let stream = r#", "stream": true, "logprobs": true, "top_logprobs": 2"#;
+        let out = ask(stream, "a\u{e9}");
+        assert_eq!(logprobs_of(&events(&out)), tokens, "{out}");
+        let per_chunk: Vec<usize> = (events(&out).iter())
+            .map(|e| logprobs_of(std::slice::from_ref(e)).len())
+            .collect();
+        assert_eq!(per_chunk, [0, 1, 2, 0], "{out}");
+        assert!(out.contains(r#""delta":{},"logprobs":null,"finish_reason":"stop""#));
+
+        // A character cut off by `max_tokens` is U+FFFD in the content and
+        // keeps its token. The tokens of a stop string, of tool calls and of
+        // the newline before them are left out, as they are not content.
+        let tool = r#", "tools": [{"type": "function", "function": {"name": "f"}}]"#;
+        let call = "Ok.\n<tool_call>\n{\"name\": \"f\", \"arguments\": {}}\n</tool_call>";
+        let bad = "Ok.\n<tool_call>\n</tool_call>";
+        for (members, reply, want) in [
+            (r#", "max_tokens": 2"#, "a\u{e9}", &b"a\xc3"[..]),
+            (r#", "stop": "END""#, "Hi ENEND x", b"Hi EN"),
+            (r#", "stop": "a""#, "abc", b""),
+            (tool, call, b"Ok."),
+            (tool, bad, bad.as_bytes()),
+            ("", "", b""),
+        ] {
+            let out = ask(&format!("{on}{members}"), reply);
+            assert_eq!(bytes_of(&logprobs_of(&[json(&out)])), want, "{out}");
+            let out = ask(&format!("{stream}{members}"), reply);
+            assert_eq!(bytes_of(&logprobs_of(&events(&out))), want, "{out}");
+        }
+    }
+
+    /// `top` most likely tokens, the first of equal ones first, with the
+    /// values of the softmax. A token that cannot come has -9999, as JSON
+    /// has no infinity.
+    #[test]
+    fn logprobs_are_of_the_softmax() {
+        let tk = byte_tokenizer();
+        let mut l = Logprobs::default();
+        let logits = [0.0, 3f64.ln(), f64::NEG_INFINITY, 0.0];
+        l.push(&tk, 0, 2, &logits, 20);
+        let json = Json::parse(l.take(1).as_bytes()).unwrap();
+        let Some(Json::Arr(tokens)) = json.get("content") else {
+            panic!("{json:?}")
+        };
+        let p = |t: &Json| t.get("logprob").and_then(Json::as_f64).unwrap();
+        assert_eq!(p(&tokens[0]), -9999.0);
+        let Some(Json::Arr(top)) = tokens[0].get("top_logprobs") else {
+            panic!("{json:?}")
+        };
+        assert_eq!(bytes_of(top), [1, 0, 3, 2]);
+        let sum: f64 = top.iter().map(|t| p(t).exp()).sum();
+        assert!((sum - 1.0).abs() < 1e-12);
+        assert!((p(&top[0]) - 0.6f64.ln()).abs() < 1e-12);
     }
 
     #[test]
