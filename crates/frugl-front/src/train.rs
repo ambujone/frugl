@@ -31,6 +31,7 @@ pub struct Train {
     /// The params of the model that name their tensor in a model file, as
     /// `(param, name)`. With `{}` in the name, the file has one tensor for
     /// each index of the param's first axis, with `{}` replaced by it.
+    /// Each further `{}` is the index of the next axis.
     pub tensors: Vec<(String, String)>,
     /// Token files by data source name. Every source yields batches of
     /// shape `[B, T]`, the shape of the `idx` and `tgt` inputs.

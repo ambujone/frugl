@@ -50,7 +50,9 @@
 //! `param up_w: f32[L, H, C] = normal(0.02) from "model.layers.{}.up.weight"`,
 //! reads any other safetensors file by those names, such as a Hugging Face
 //! Llama model. A name with `{}` stands for one tensor for each index of
-//! the param's first axis. A param without a name reads the tensor
+//! the param's first axis, and one with several, as in
+//! `"model.layers.{}.mlp.experts.{}.up_proj.weight"`, for one tensor for
+//! each index of as many first axes. A param without a name reads the tensor
 //! with its own name. [`Trainer::write_safetensors`] writes the same
 //! names.
 //!
@@ -1075,20 +1077,26 @@ impl Trainer {
     }
 
     /// The names and shape of the tensors that hold root param `p` in a
-    /// model file: the name its `from` gives, once for each index of the
-    /// first axis if the name has `{}`, or else the param's own name.
+    /// model file, in the order of the param's values: the name its `from`
+    /// gives, once for each index of the first axes that the name has a
+    /// `{}` for, or else the param's own name.
     fn file_tensors(&self, p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
         let shape = &p.ty.shape;
-        match self.tensors.iter().find(|t| t.0 == p.name) {
-            Some((_, from)) if from.contains("{}") => (
-                (0..shape[0])
-                    .map(|i| from.replace("{}", &i.to_string()))
-                    .collect(),
-                shape[1..].to_vec(),
-            ),
-            Some((_, from)) => (vec![from.clone()], shape.clone()),
-            None => (vec![p.name.clone()], shape.clone()),
+        let Some((_, from)) = self.tensors.iter().find(|t| t.0 == p.name) else {
+            return (vec![p.name.clone()], shape.clone());
+        };
+        let parts: Vec<&str> = from.split("{}").collect();
+        let (last, indexed) = parts.split_last().expect("a split has a part");
+        let mut names = vec![String::new()];
+        for (part, &n) in indexed.iter().zip(shape) {
+            names = (names.iter())
+                .flat_map(|name| (0..n).map(move |i| format!("{name}{part}{i}")))
+                .collect();
         }
+        for name in &mut names {
+            name.push_str(last);
+        }
+        (names, shape[indexed.len()..].to_vec())
     }
 
     /// The params of a model file whose tensors have the names that
