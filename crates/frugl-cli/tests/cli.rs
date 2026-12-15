@@ -404,18 +404,18 @@ fn plan_rows_plans_sampling_in_the_training_step() {
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     let tail = "budget 64.00 MiB: fits, 62.34 MiB to spare\n\
-                sampling 64 rows at once: 1.27 MiB for their caches and working memory, 1.66 MiB \
+                sampling 64 rows at once: 1.38 MiB for their caches and working memory, 1.69 MiB \
                 in all\n";
     assert!(stdout.ends_with(tail), "{stdout}");
     let out = frugl(&["plan", tiny, "--rows", "64", "--budget", "1MiB"]);
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let line = "sampling 64 rows at once: 1.27 MiB for their caches and working memory, 1.58 MiB \
+    let line = "sampling 64 rows at once: 1.38 MiB for their caches and working memory, 1.69 MiB \
                 in all\n";
     assert!(stdout.ends_with(line), "{stdout}");
     let stderr = String::from_utf8(out.stderr).unwrap();
     let want = format!(
-        "error: {tiny}: sampling 64 rows at once does not fit in 1.00 MiB: over by 592.75 KiB\n"
+        "error: {tiny}: sampling 64 rows at once does not fit in 1.00 MiB: over by 705.25 KiB\n"
     );
     assert_eq!(stderr, want);
 
@@ -459,8 +459,8 @@ fn plan_sample_checks_the_memory_of_generation() {
          prefill, 16 tokens at once:\n"
     );
     assert!(stdout.starts_with(&head), "{stdout}");
-    let tail = "total planned         73.38 KiB  (75136 bytes)\n\
-                budget 1.00 MiB: fits, 950.62 KiB to spare\n";
+    let tail = "total planned         75.00 KiB  (76800 bytes)\n\
+                budget 1.00 MiB: fits, 949.00 KiB to spare\n";
     assert!(stdout.ends_with(tail), "{stdout}");
 
     let f32 = ["plan", tiny, "--sample", "--weights", "f32"];
@@ -474,25 +474,25 @@ fn plan_sample_checks_the_memory_of_generation() {
     );
     assert!(stdout.starts_with(&head), "{stdout}");
     assert!(stdout.contains("\nnext token:\n"), "{stdout}");
-    let tail = "total planned        126.12 KiB  (129152 bytes)\n\
-                budget 1.00 MiB: fits, 897.88 KiB to spare\n";
+    let tail = "total planned        127.75 KiB  (130816 bytes)\n\
+                budget 1.00 MiB: fits, 896.25 KiB to spare\n";
     assert!(stdout.ends_with(tail), "{stdout}");
 
     let out = frugl(&[&f32[..], &["--budget", "100KiB"]].concat());
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     let head = format!(
-        "error: {tiny}: sampling does not fit: budget 100.00 KiB, planned 126.12 KiB, \
-         over by 26.12 KiB\n  sampling with f32 weights and a KV cache of 16 tokens, 512 B per token\n"
+        "error: {tiny}: sampling does not fit: budget 100.00 KiB, planned 127.75 KiB, \
+         over by 27.75 KiB\n  sampling with f32 weights and a KV cache of 16 tokens, 512 B per token\n"
     );
     assert!(stderr.starts_with(&head), "{stderr}");
-    let tail = "  the smallest budget that fits is 126.12 KiB (129152 bytes)\n";
+    let tail = "  the smallest budget that fits is 127.75 KiB (130816 bytes)\n";
     assert!(stderr.ends_with(tail), "{stderr}");
 
-    let out = frugl(&[&f32[..], &["--budget", "129152"]].concat());
+    let out = frugl(&[&f32[..], &["--budget", "130816"]].concat());
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.ends_with("budget 126.12 KiB: fits, 0 B to spare\n"),
+        stdout.ends_with("budget 127.75 KiB: fits, 0 B to spare\n"),
         "{stdout}"
     );
 
@@ -1789,16 +1789,16 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         format!(
             "error: {dir}: generating text with 1024 tokens of context does not fit in \
              45.00 MiB: bf16 weights 81.01 MiB, KV cache 6.00 MiB for 1024 tokens, working \
-             memory 19.17 MiB to read 256 tokens at once, 106.18 MiB in all, over by 61.18 MiB\n  \
-             with --weights q8 it is 68.21 MiB, still over by 23.21 MiB\n  \
-             with --weights q4 it is 47.96 MiB, still over by 2.96 MiB\n  \
+             memory 19.72 MiB to read 256 tokens at once, 106.73 MiB in all, over by 61.73 MiB\n  \
+             with --weights q8 it is 68.76 MiB, still over by 23.76 MiB\n  \
+             with --weights q4 it is 48.51 MiB, still over by 3.51 MiB\n  \
              with --context 512 and --weights q4 it fits\n"
         )
     );
     let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "60MiB"]);
     assert!(!ok);
     assert!(
-        text.ends_with("\n  with --weights q4 it fits: 47.96 MiB\n"),
+        text.ends_with("\n  with --weights q4 it fits: 48.51 MiB\n"),
         "{text}"
     );
     // GRPO plans the LoRA step on groups of 8 replies, then samples the
@@ -1817,7 +1817,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         text,
         format!(
             "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 1.31 GiB\n  \
-             samples 32 rows at once: 262.72 MiB for their caches and working memory, inside \
+             samples 32 rows at once: 262.53 MiB for their caches and working memory, inside \
              the step's working memory\n"
         )
     );
@@ -1832,14 +1832,14 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         "{text}"
     );
     assert!(
-        text.ends_with("\n  samples 8 rows at once: 65.68 MiB for their caches and working memory, inside the step's working memory\n"),
+        text.ends_with("\n  samples 8 rows at once: 65.63 MiB for their caches and working memory, inside the step's working memory\n"),
         "{text}"
     );
 
     let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "1GiB"]);
     assert!(ok, "{text}");
     assert!(
-        text.ends_with(", 106.18 MiB in all, 917.82 MiB to spare\n"),
+        text.ends_with(", 106.73 MiB in all, 917.27 MiB to spare\n"),
         "{text}"
     );
 

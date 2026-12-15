@@ -6,7 +6,7 @@ mod tools;
 
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{DType, Graph};
+use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
@@ -1284,6 +1284,21 @@ fn caches_write_only_the_slots_they_read() {
                 writes_slots_in_place(g, t.shape[1], slots);
             }
         }
+    }
+}
+
+/// The prefill multiplies by each weight once, on its chunk or at `pos`,
+/// and so computes each attention once, as the step does.
+#[test]
+fn prefill_computes_each_matmul_once() {
+    let matmuls = |g: &Graph| {
+        (g.nodes.iter())
+            .filter(|n| matches!(n.op, Op::MatMul { .. }))
+            .count()
+    };
+    for t in [tiny(), llama_concat(), qwen2()] {
+        let kv = kv_of(&t, 3);
+        assert_eq!(matmuls(&kv.prefill), matmuls(&kv.step));
     }
 }
 
