@@ -13,8 +13,8 @@ use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Saved, SavedData, Trainer,
-    Weights,
+    COptions, Checkpoint, Device, Feed, Log, NewOptions, Run, RunOptions, Sampling, Saved,
+    SavedData, Trainer, Weights, hf_program,
 };
 use tools::{have_cc, have_metal};
 
@@ -265,6 +265,66 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
                 t.sample_from(&q, params.clone(), &s).unwrap(),
                 t.sample_from(&f32, stored.clone(), &s).unwrap(),
                 "{weights:?} at temperature {temperature}"
+            );
+        }
+    }
+}
+
+/// A mixture of experts, the model of `frugl new` for the config of
+/// qwen3_moe.rs with a context of 16, gives C's logits on Metal with bf16
+/// and q4 weights, after a prefill of the first tokens and after each
+/// token fed alone. The matmuls of the experts run as C
+/// functions between the GPU's kernels.
+#[test]
+fn mixture_of_experts_decodes_with_the_logits_of_c() {
+    if !can_run() {
+        return;
+    }
+    let o = NewOptions {
+        batch: 1,
+        context: 16,
+        file: "moe.frugl".into(),
+        sharded: false,
+        lora: None,
+        tune: frugl_train::Tune::Text,
+    };
+    let config = include_str!("qwen3_moe_config.json");
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let src = src.replace("\"train.bin\"", "\"rhymes.txt\"");
+    let t = trainer(
+        &src.replace("\"val.bin\"", "\"rhymes_val.txt\""),
+        Allow::default(),
+    );
+    // Params times 3 spread the router's probabilities, so that tokens
+    // pick different experts.
+    let scale = |p: Saved| Saved {
+        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 3.0).collect()),
+        ..p
+    };
+    let drawn = t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params;
+    let params: Vec<Saved> = drawn.into_iter().map(scale).collect();
+    let tokens: Vec<u32> = (0..16).map(|i| ((i * 7 + 3) % 30) as u32).collect();
+    for weights in [Weights::Bf16, Weights::Q4] {
+        let decode = |device| -> Vec<Vec<f64>> {
+            let sampler = t
+                .build_sampler(&COptions::default(), device, weights, || {})
+                .unwrap();
+            t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
+                assert!(cache);
+                let first = m.logits(Feed::Window(&tokens[..5], 0));
+                let rest = (5..16).map(|at| m.logits(Feed::Next(tokens[at], at)));
+                std::iter::once(first).chain(rest).collect()
+            })
+            .unwrap()
+        };
+        let (got, want) = (decode(Device::Metal), decode(Device::Cpu));
+        for (at, (got, want)) in got.iter().zip(&want).enumerate() {
+            let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+            let largest = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
+            let off = off.fold(0.0, f64::max) / largest;
+            assert!(
+                off <= 1e-3,
+                "{weights:?}, call {at}: off by {off} of {largest}"
             );
         }
     }
