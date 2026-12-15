@@ -1671,6 +1671,10 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     let fit = |args: &[&str]| {
         let out = frugl(&[&["fit"], args].concat());
         let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap();
+        // A slow machine also gets a note that the search is still running.
+        let text: String = (text.split_inclusive('\n'))
+            .filter(|l| !l.starts_with("searching for a plan that fits "))
+            .collect();
         (out.status.success(), text)
     };
 
