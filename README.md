@@ -29,7 +29,9 @@ training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan
   frugl works that out first and tells you what to change.
 - **No outside packages.** You install frugl and a C compiler.
 
-frugl is a programming language and compiler for building LLMs.
+frugl is a special-purpose programming language for LLMs, like SQL is for
+databases. You describe the model and the compiler plans the memory and writes
+the code.
 [The evidence](#the-evidence) has the numbers behind each line above.
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
