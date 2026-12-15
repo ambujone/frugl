@@ -636,33 +636,22 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
 /// The loop of a lane over its blocks of a transposed B in q8 or q4: lane
 /// `l` takes blocks `l`, `l + lanes`, ... of the rows of B of its `share`
 /// columns in order. It first loads the codes and the scale of the block
-/// of every column, each block's codes at once. Then for each column it
-/// adds the products of the codes and A in pairs and adds that sum times
-/// the block's scale to the lane's sum for the column and the row of C.
-/// With the loads first a lane waits for memory once for a block of all
-/// its columns, and not once for each column, which on a Tesla T4 takes
-/// 12 to 25% off a product with rows of up to 4096 values. The codes of
-/// a block start at a multiple of 16 bytes, since a buffer starts at one
-/// of [`frugl_sched::ALIGN`] and a block has 16 bytes of codes in q4 and
-/// 32 in q8. A q4 block keeps code `r` in the low half of byte `r` and
-/// code `r + 16` in the high half.
+/// of every column, each block's codes at once, and then the block of A.
+/// Then for each column it adds the products of the codes and A in pairs
+/// and adds that sum times the block's scale to the lane's sum for the
+/// column and the row of C. With the loads first a lane waits for memory
+/// once for a block of all its columns, and not once for each column,
+/// which on a Tesla T4 takes 12 to 25% off a product with rows of up to
+/// 4096 values. B comes from memory and A, which every block reads, from
+/// the cache, so B is loaded first: with A first q8 decode of Qwen3-0.6B
+/// on a T4 takes 9% longer. The codes of a block start at a multiple of
+/// 16 bytes, since a buffer starts at one of [`frugl_sched::ALIGN`] and a
+/// block has 16 bytes of codes in q4 and 32 in q8. A q4 block keeps code
+/// `r` in the low half of byte `r` and code `r + 16` in the high half.
 fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize, pad: &str) {
     const WORD: [&str; 4] = ["x", "y", "z", "w"];
     let nb = g.k / QBLOCK;
     writeln!(w, "{pad}for (unsigned q = l_; q < {nb}u; q += {lanes}u) {{").unwrap();
-    // A may be loaded four elements at a time if its rows are aligned
-    // and run along k.
-    let a4 = !g.ta && aligned(addr, &g.a);
-    for i in (0..g.m).filter(|_| a4) {
-        for h in 0..QBLOCK / 4 {
-            writeln!(
-                w,
-                "{pad}    frugl_f4 x{i}_{h} = frugl_load_f4(a + {} + q * {QBLOCK}u);",
-                i * g.a.ld + 4 * h
-            )
-            .unwrap();
-        }
-    }
     // The codes of a block, in 16 bytes of q4 or 32 of q8, and byte `r` of
     // them shifted down to bit `bit` of it.
     let bytes = g.b.dtype.code_bytes(QBLOCK) as usize;
@@ -688,6 +677,19 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
                 "{pad}    frugl_u4 y{c}_{h} = frugl_load_u4((const uint16_t *)(b + q * {bytes}u + {} + {}));",
                 past(c, c as u64 * codes),
                 16 * h
+            )
+            .unwrap();
+        }
+    }
+    // A may be loaded four elements at a time if its rows are aligned
+    // and run along k.
+    let a4 = !g.ta && aligned(addr, &g.a);
+    for i in (0..g.m).filter(|_| a4) {
+        for h in 0..QBLOCK / 4 {
+            writeln!(
+                w,
+                "{pad}    frugl_f4 x{i}_{h} = frugl_load_f4(a + {} + q * {QBLOCK}u);",
+                i * g.a.ld + 4 * h
             )
             .unwrap();
         }

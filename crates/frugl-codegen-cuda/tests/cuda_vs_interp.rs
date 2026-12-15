@@ -326,6 +326,12 @@ fn quantized_matrix_vector_products() {
     assert!(!cu.contains("frugl_cuda_gemm_narrow("));
     // The kernels that take eight columns of C at once and four.
     assert!(cu.contains("(live7_ ? ") && cu.contains("s1_3 = s1_3 + "));
+    // A lane loads its blocks of B before the block of A.
+    let (b, a) = (
+        "frugl_load_u4((const uint16_t *)(b + ",
+        "frugl_load_f4(a + ",
+    );
+    assert!(cu.find(b).unwrap() < cu.find(a).unwrap());
     let n = check_for(
         Case {
             name: "quant_rows",
