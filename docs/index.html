@@ -492,7 +492,7 @@
   <li><b>55% less</b><span>memory to train GPT-2 124M than eager PyTorch (its default mode): 3.13&nbsp;GiB instead of 6.90.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
   <li><b>539 tokens/s</b><span>written on a MacBook Air by the small model <span class="name">SmolLM2-135M</span> with 4-bit weights.
-    <a href="https://github.com/ambujone/frugl#speed" aria-label="See how the 539 tokens per second were measured">See how</a></span></li>
+    <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md#generating-text" aria-label="See how the 539 tokens per second were measured">See how</a></span></li>
 </ul>
 </div>
 </header>
@@ -657,7 +657,7 @@ Not every model in the list has been run yet.</p>
   <p class="muted small">The budget covers the training step: its weights (params), optimizer
   state and temporary buffers. It does not cover the rest of the process such as the
   data, the runtime and the compiled step (see
-  <a href="https://github.com/ambujone/frugl#limits">Limits</a>). frugl keeps params in
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#limits">Limits</a>). frugl keeps params in
   f32. For GPT-2 124M there is a measured run: its step at batch 4x64 plans 1.93 GiB
   and the whole process peaked at 2.12 GB on macOS.</p>
   <p class="muted small">frugl reads Mistral's SentencePiece tokenizer. No Mistral
@@ -698,7 +698,7 @@ Not every model in the list has been run yet.</p>
 <p class="muted small">Training and the two compile waits are sped up as the title bar shows. The question
 was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
 trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
-<a href="https://github.com/ambujone/frugl#readme">What the recording does</a></p>
+<a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
 </section>
 
 <section class="planner" aria-labelledby="planner-title">
