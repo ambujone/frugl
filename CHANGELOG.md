@@ -5,6 +5,8 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - The [guide](docs/guide.md#with-litellm) shows how to use `frugl serve` from LiteLLM's Python SDK and proxy.
+- CUDA: `frugl serve` uses more of a large GPU by default. It keeps a tenth of the free memory or 2 GiB free, whichever is less. Before, it always kept a tenth. Llama 3.3 70B with q4 weights at a context of 4096 plans 39.98 GiB and now starts on a 48 GB L40S without `--budget`. The limit changes only on GPUs with more than 20 GiB free.
+- When a model does not fit, `frugl serve` and `frugl fit` suggest only changes that make it fit and that you have not made already. Before, `frugl serve` suggested `--weights q4` to a model that already had q4 weights. `frugl serve` also no longer suggests a larger `--context` for a long request when the model takes no more tokens.
 
 ## 0.5.7 (2026-12-15)
 

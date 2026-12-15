@@ -69,17 +69,18 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(crate::unknown_option("fit", a)),
         }
     }
-    let (limit, whence) = match budget {
-        Some(b) => (b, String::new()),
+    let budget = match budget {
+        Some(b) => Budget::given(b),
         None => match crate::serve_budget(Device::Cpu) {
-            (Some(b), whence) => (Some(b), whence),
-            (None, _) => {
+            b if b.limit.is_some() => b,
+            _ => {
                 return Err("frugl cannot tell how much memory this computer has. \
                             Pass --budget SIZE, such as --budget 16GB"
                     .into());
             }
         },
     };
+    let limit = budget.limit;
     let file = hub::local(path, hub::Need::Config)?;
     let file = match Path::new(&file).is_dir() {
         true => Path::new(&file).join("config.json"),
@@ -104,7 +105,6 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         })
     };
     let t = context.unwrap_or(CONTEXT);
-    let budget = Budget { limit, whence };
     if task == Task::Infer {
         if batch.is_some() {
             return Err("--batch is for training, generating text reads one sequence".into());
@@ -214,7 +214,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut tried = None;
     // LoRA trains far fewer weights, so it is what to try when no allow
     // line is enough.
-    if task != Task::Lora && !fitted {
+    if !user.lora && !fitted {
         base.lora = true;
         let r = plan(base)?;
         let all = plans(r.as_ref());
@@ -441,16 +441,54 @@ fn plans<'a>(r: Result<&'a Fit, &'a FitError>) -> Vec<(Option<Allow>, &'a Fit)> 
     [(None, &**best)].into_iter().chain(more).collect()
 }
 
-/// The memory that `frugl fit` fits a model in, if any, and where that
-/// number comes from when frugl picked it.
-struct Budget {
-    limit: Option<u64>,
-    whence: String,
+/// The most memory that `frugl serve` leaves free on a CUDA GPU.
+const CUDA_SPARE: u64 = 2 << 30;
+
+/// The memory that `frugl fit` and `frugl serve` fit a model in, if any,
+/// and where that number comes from when frugl picked it.
+pub struct Budget {
+    pub limit: Option<u64>,
+    pub whence: String,
+    /// The largest plan that a `--budget` can make room for, or 0 if the
+    /// user set one already.
+    pub most: u64,
 }
 
 impl Budget {
+    /// The budget that the user set with `--budget`.
+    pub fn given(limit: Option<u64>) -> Budget {
+        Budget {
+            limit,
+            whence: String::new(),
+            most: 0,
+        }
+    }
+
+    /// The memory for a model on a CUDA GPU with `free` bytes free: all
+    /// but a tenth, or all but [`CUDA_SPARE`] if that is less. The rest is
+    /// for cuBLAS, the code of the kernels and the slices of weights that a
+    /// GEMM widens, which do not grow with the weights. GPUs peaked 0.13
+    /// to 0.45 GiB above the plan, from Qwen3-0.6B on a T4 to Llama 3.3
+    /// 70B on an L40S, and part of that is the CUDA context, which `free`
+    /// leaves out.
+    pub fn cuda(free: u64) -> Budget {
+        let text = fmt_bytes(free);
+        let (limit, part) = match free / 10 > CUDA_SPARE {
+            true => {
+                let part = format!("all but {}", fmt_bytes(CUDA_SPARE));
+                (free - CUDA_SPARE, part)
+            }
+            false => (free / 10 * 9, "9/10".into()),
+        };
+        Budget {
+            limit: Some(limit),
+            whence: format!(" ({part} of the {text} free on the GPU)"),
+            most: free,
+        }
+    }
+
     /// `b` bytes, with where they come from.
-    fn text(&self, b: u64) -> String {
+    pub fn text(&self, b: u64) -> String {
         format!("{}{}", fmt_bytes(b), self.whence)
     }
 
@@ -482,8 +520,8 @@ fn infer(
 ) -> Result<(), String> {
     let limit = budget.limit;
     let plan = &plan;
-    let bytes = |w| move |t, chunk| Ok(plan(w, t, chunk)?.total_bytes());
-    let fitted = pick(&[t], limit, bytes(weights))?;
+    let bytes = |w, t, chunk| Ok(plan(w, t, chunk)?.total_bytes());
+    let fitted = pick(&[t], limit, |t, chunk| bytes(weights, t, chunk))?;
     let (_, chunk) = fitted.unwrap_or((t, SHORTEST));
     let p = plan(weights, t, chunk)?;
     let (summary, total) = (p.summary(), p.total_bytes());
@@ -499,21 +537,50 @@ fn infer(
         );
         return Ok(());
     }
-    let mut s = format!(
+    let s = format!(
         "{what} does not fit in {}: {summary}, over by {}",
         budget.text(b),
         fmt_bytes(total - b)
     );
-    // Smaller weights, until they fit, then shorter contexts with the
-    // smallest.
+    Err(s + &smaller(b, t, &halves(t), weights, bytes)?)
+}
+
+/// Half of a context of `t` tokens, a quarter and so on, down to
+/// [`SHORTEST`].
+pub fn halves(t: usize) -> Vec<usize> {
+    (1..)
+        .map(|k| t >> k)
+        .take_while(|&c| c >= SHORTEST)
+        .collect()
+}
+
+/// What makes generating text fit in `b` bytes when it does not with `t`
+/// tokens of context and the weights stored as `weights`, a line for each:
+/// the first of `contexts` that fits, smaller weights, or both. `bytes`
+/// plans weights, a context and a prefill chunk.
+pub fn smaller(
+    b: u64,
+    t: usize,
+    contexts: &[usize],
+    weights: Weights,
+    bytes: impl Fn(Weights, usize, usize) -> Result<u64, String>,
+) -> Result<String, String> {
+    let mut s = String::new();
+    let find = |contexts: &[usize], w| pick(contexts, Some(b), |t, chunk| bytes(w, t, chunk));
+    let alone = find(contexts, weights)?.map(|f| f.0);
+    if let Some(c) = alone {
+        s += &format!("\n  with --context {c} it fits");
+    }
+    // Smaller weights, until they fit, then the smallest with a context
+    // longer than the one that fits alone.
     let order = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
     let mut least = weights;
     for &w in order.iter().skip_while(|&&w| w != weights).skip(1) {
         least = w;
-        let line = match pick(&[t], limit, bytes(w))? {
-            Some((_, chunk)) => format!("it fits: {}", fmt_bytes(plan(w, t, chunk)?.total_bytes())),
+        let line = match find(&[t], w)? {
+            Some((_, chunk)) => format!("it fits: {}", fmt_bytes(bytes(w, t, chunk)?)),
             None => {
-                let total = plan(w, t, SHORTEST)?.total_bytes();
+                let total = bytes(w, t, SHORTEST)?;
                 format!(
                     "it is {}, still over by {}",
                     fmt_bytes(total),
@@ -523,21 +590,16 @@ fn infer(
         };
         s += &format!("\n  with --weights {} {line}", w.dtype());
         if line.starts_with("it fits") {
-            return Err(s);
+            return Ok(s);
         }
     }
-    let halves: Vec<usize> = (1..)
-        .map(|k| t >> k)
-        .take_while(|&c| c >= SHORTEST)
-        .collect();
-    if let Some((c, _)) = pick(&halves, limit, bytes(least))? {
-        let w = match least == weights {
-            true => String::new(),
-            false => format!(" and --weights {}", least.dtype()),
-        };
-        s += &format!("\n  with --context {c}{w} it fits");
+    if let Some((c, _)) = find(contexts, least)?
+        && alone.is_none_or(|a| c > a)
+    {
+        let w = least.dtype();
+        s += &format!("\n  with --context {c} and --weights {w} it fits");
     }
-    Err(s)
+    Ok(s)
 }
 
 /// The longest context that `frugl serve` picks by itself. Every token of
@@ -653,13 +715,7 @@ mod tests {
                 rows_bytes: 10 * r as u64,
             })
         };
-        let most = |limit| {
-            let budget = Budget {
-                limit,
-                whence: String::new(),
-            };
-            rows("m", &budget, 8, plan).map(|r| r.0)
-        };
+        let most = |limit| rows("m", &Budget::given(limit), 8, plan).map(|r| r.0);
         assert_eq!(most(None), Ok(32));
         assert_eq!(most(Some(1000)), Ok(32));
         assert_eq!(most(Some(100 + 10 * 20)), Ok(20));
@@ -672,6 +728,66 @@ mod tests {
 
     fn fit(contexts: &[usize], limit: u64) -> Option<(usize, usize)> {
         pick(contexts, Some(limit), bytes).unwrap()
+    }
+
+    /// A CUDA GPU keeps a tenth of its free memory free, but no more than
+    /// 2 GiB. The sizes are those of a T4, an L4 and an L40S, and the L40S
+    /// runs Llama 3.3 70B with q4 weights, which plans 39.98 GiB.
+    #[test]
+    fn a_large_gpu_keeps_2_gib_free() {
+        let gib = |x: f64| (x * (1u64 << 30) as f64) as u64;
+        let t4 = Budget::cuda(gib(14.47));
+        assert_eq!(t4.limit, Some(gib(14.47) / 10 * 9));
+        assert_eq!(t4.whence, " (9/10 of the 14.47 GiB free on the GPU)");
+        let l4 = Budget::cuda(gib(21.9));
+        assert_eq!(l4.limit, Some(gib(21.9) - (2 << 30)));
+        let l40s = Budget::cuda(gib(44.02));
+        assert!(l40s.limit.unwrap() >= gib(39.98) + gib(0.45));
+        assert_eq!(
+            l40s.whence,
+            " (all but 2.00 GiB of the 44.02 GiB free on the GPU)"
+        );
+        // Never less than 9/10.
+        for free in (0..100).map(|n| n << 30) {
+            assert!(Budget::cuda(free).limit.unwrap() >= free / 10 * 9);
+        }
+    }
+
+    /// Only what fits is suggested, and nothing that is set already. Here
+    /// a token takes 10 bytes and the weights 100 a bit.
+    #[test]
+    fn only_changes_that_fit_are_suggested() {
+        let bytes = |w: Weights, t: usize, _: usize| {
+            let bits = match w {
+                Weights::F32 => 32,
+                Weights::Bf16 => 16,
+                Weights::Q8 => 8,
+                Weights::Q4 => 4,
+            };
+            Ok(100 * bits + 10 * t as u64)
+        };
+        let lines = |b, w, contexts: &[usize]| smaller(b, 1024, contexts, w, bytes).unwrap();
+        let (bf16, q4) = (Weights::Bf16, Weights::Q4);
+        let half = halves(1024);
+        assert_eq!(half, [512, 256]);
+        // The context alone, or smaller weights alone.
+        assert_eq!(
+            lines(11_100, bf16, &half),
+            "\n  with --context 512 it fits\n  with --weights q8 it fits: 10.78 KiB"
+        );
+        // A longer context with smaller weights than without.
+        assert_eq!(
+            lines(6000, bf16, &half),
+            "\n  with --context 256 it fits\
+             \n  with --weights q8 it is 10.78 KiB, still over by 4.92 KiB\
+             \n  with --weights q4 it is 10.39 KiB, still over by 4.53 KiB\
+             \n  with --context 512 and --weights q4 it fits"
+        );
+        // q4 is not suggested to who has it, nor a context to a program.
+        assert_eq!(lines(6000, q4, &half), "\n  with --context 512 it fits");
+        assert_eq!(lines(6000, q4, &[]), "");
+        assert_eq!(lines(100, q4, &half), "");
+        assert!(!lines(100, bf16, &half).contains("fits"));
     }
 
     #[test]

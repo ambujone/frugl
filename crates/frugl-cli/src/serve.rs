@@ -31,6 +31,8 @@ pub struct Model<'a> {
     pub draw: Draw,
     /// Seeds the draws of requests without a `seed`.
     pub seed: u64,
+    /// The longest context that a larger `--context` can give the model.
+    pub longest: usize,
 }
 
 /// Answers the requests that come to `listener` until the process ends,
@@ -591,11 +593,15 @@ fn answer(
     };
     let size = context.size();
     if prompt.len() >= size {
+        let larger = match prompt.len() < model.longest {
+            true => ": start frugl serve with a larger --context",
+            false => "",
+        };
         let mut e = ApiError::new(
             400,
             format!(
                 "the messages take {} tokens with the chat template, and the model reads at \
-                 most {}: start frugl serve with a larger --context",
+                 most {}{larger}",
                 prompt.len(),
                 size - 1
             ),
@@ -1203,13 +1209,14 @@ mod tests {
     fn leaves_the_space_before_mistral_replies_out() {
         let tk = byte_tokenizer();
         let template = Template::Mistral;
-        let model = Model {
+        let mut model = Model {
             id: "m".into(),
             tk: &tk,
             template: &template,
             stops: template.stops(&tk).unwrap(),
             draw: Draw::new(0.0, 200),
             seed: 0,
+            longest: usize::MAX,
         };
         let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
         let mut read = Vec::new();
@@ -1236,6 +1243,22 @@ mod tests {
             tk.decode(&read),
             "<s>[INST] Hi[/INST] Hello.</s>[INST] S\n\nBye[/INST] Bye."
         );
+
+        // A larger --context is suggested only if the prompt then fits.
+        let mut small = Context::new(4, 4, tk.len(), frugl_train::Device::Cpu);
+        let n = template.tokens(
+            &tk,
+            &parse_chat(body.as_bytes(), true).unwrap().messages,
+            &[],
+            true,
+        );
+        let n = n.unwrap().0.len();
+        for (longest, fits) in [(n + 1, true), (n, false)] {
+            model.longest = longest;
+            let out = answer_with(&model, &mut small, &mut read, &body, "");
+            assert!(out.contains("the model reads at most 3"), "{out}");
+            assert_eq!(out.contains("with a larger --context"), fits, "{out}");
+        }
     }
 
     /// A reply that calls tools comes back as OpenAI's tool calls, with
@@ -1253,6 +1276,7 @@ mod tests {
             stops: template.stops(&tk).unwrap(),
             draw: Draw::new(0.0, 200),
             seed: 0,
+            longest: usize::MAX,
         };
         let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
         let mut read = Vec::new();
