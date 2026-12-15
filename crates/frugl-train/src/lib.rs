@@ -1068,7 +1068,7 @@ impl Trainer {
 
     /// An empty [`Context`] for generating with this model on `device`: it
     /// sees `T` tokens, reads the chunks of its prefill and draws from the classes
-    /// that the tokenizer has tokens for. On Metal it also reads with the
+    /// that the tokenizer has tokens for. On a GPU it also reads with the
     /// short prefill, if the model has one.
     pub fn context(&self, device: Device) -> Context {
         let classes = match &self.tokenizer {
@@ -1078,8 +1078,8 @@ impl Trainer {
         let t = self.shape[1];
         let chunk = self.kv.as_ref().map_or(t, |kv| kv.chunk);
         let context = Context::new(t, chunk, classes, device);
-        match (&self.kv, device) {
-            (Ok(Kv { short: Some(_), .. }), Device::Metal) => context.with_short(kv::SHORT),
+        match &self.kv {
+            Ok(Kv { short: Some(_), .. }) if device != Device::Cpu => context.with_short(kv::SHORT),
             _ => context,
         }
     }

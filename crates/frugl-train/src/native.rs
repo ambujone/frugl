@@ -574,12 +574,8 @@ impl Trainer {
             // where the others keep them. The greedy model's other states
             // follow them. Models on rows have neither.
             let target = device.target();
-            if device == Device::Metal && rows.is_none() {
+            if device != Device::Cpu && rows.is_none() {
                 more.extend(plan_short(&self.fwd, &self.kv, target, weights));
-            }
-            if matches!(device, Device::Metal | Device::Cuda | Device::CudaEmulated)
-                && rows.is_none()
-            {
                 more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
             }
             more.retain(|(g, plan)| {
