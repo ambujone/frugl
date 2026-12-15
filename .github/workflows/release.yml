@@ -95,8 +95,8 @@ jobs:
               smollm2/smollm2 qwen2.5/qwen2.5 chat/chat; do
             ./frugl check "examples/$f.frugl"
           done
-          # The from-scratch training of the tiny GPT, as the README gives it
-          # under "The language". Then a budget that fits the tiny step and
+          # The from-scratch training of the tiny GPT, as docs/language.md
+          # gives it. Then a budget that fits the tiny step and
           # one that does not.
           export PATH="$PWD:$PATH"
           frugl train examples/tiny/tiny.frugl --save tiny.bin

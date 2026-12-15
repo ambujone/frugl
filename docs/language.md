@@ -74,6 +74,50 @@ A program is a list of items: `const`, `model`, `fn`, `optimizer` and
 defined above the constants that use it. All items share one namespace,
 except the `train` block, whose name may repeat another item's.
 
+## A GPT in 84 lines
+
+Here are two parts of the tiny GPT example. `forward` computes the model's
+output and the `train` block says how to train it:
+
+```
+fn forward(m: GPT2, idx: i32[B, T]) -> f32[B, T, Vp] {
+  var x = m.wte[idx] + m.wpe[0:T];                     // gather + broadcast
+  for l in 0..L {                                      // static: unrolled, nodes tagged layer=l
+    let h = layernorm(x, m.ln1_w[l], m.ln1_b[l]);
+    x = x + linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l])), m.attn_w[l], m.attn_b[l]);
+    let h = layernorm(x, m.ln2_w[l], m.ln2_b[l]);
+    x = x + linear(gelu(linear(h, m.fc_w[l], m.fc_b[l])), m.proj_w[l], m.proj_b[l]);
+  }
+  return layernorm(x, m.lnf_w, m.lnf_b) @ m.wte.T;     // tied LM head
+}
+
+train tiny {
+  model     GPT2;
+  data      train = tokens("rhymes.txt", B, T),
+            val   = tokens("rhymes_val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 3e-3, wd = 0.1);
+  steps     200;
+  eval      every 50 on val batches 4;
+  budget    64 MiB;
+  allow     store bf16 for activations, store int8 for optimizer;
+}
+```
+
+The whole program with the params, `layernorm`, `attention` and AdamW is
+[examples/tiny/tiny.frugl](../examples/tiny/tiny.frugl): 84 lines or 72
+without comments and blank lines.
+
+To train it from scratch on nursery rhymes and sample from it:
+
+```
+frugl train examples/tiny/tiny.frugl --save tiny.bin
+frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
+```
+
+Compiling takes a few seconds and the 200 steps well under a second. The
+[guide](guide.md#the-tiny-example) shows the output.
+
 ## Lexical rules
 
 - `//` starts a comment that runs to the end of the line. There are no
