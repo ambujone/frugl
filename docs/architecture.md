@@ -20,6 +20,11 @@ GPT-2 124M and slower on the tiny model.
 
 ## The crates
 
+frugl is about 32,000 lines of Rust (not counting tests, comments and blank
+lines) with no third-party crates. It calls the system C compiler plus
+Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
+`plan` and `build`).
+
 - `frugl-ir`: the Graph IR (static-shape tensor ops in SSA form, where each
   value is assigned once, with documented semantics for every op), a
   validator for its invariants and the `.fgir` text format, which prints
@@ -128,4 +133,10 @@ The roadmap items that are done, in order:
 8. A CUDA backend for NVIDIA GPUs, checked on a Tesla T4 with the tiny
    model, the 3.2M-param GPT and a GPT-2 124M step.
 
-The [README](../README.md#docs-and-roadmap) lists what is next.
+## What is next
+
+The aim is to become a language people pick to write and train LLMs.
+Also planned: faster Metal kernels and larger Llama-family models from
+Hugging Face. Later if people ask for it: a small MCP server so you can ask
+your AI assistant "will training this model fit on my Mac?" and it checks with
+frugl's planner.
