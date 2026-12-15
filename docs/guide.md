@@ -2549,8 +2549,10 @@ frugl train examples/tiny/tiny.frugl --backend cuda
 
 It needs `nvcc` from the CUDA toolkit on the `PATH`, which compiles the
 step, and the NVIDIA driver. Without them the command stops and says what
-is missing. `frugl sample --backend cuda` runs the forward model the same
-way. `--portable-gemm` and `--threads` do not apply.
+is missing. One `nvcc` runs for each of the step's `.cu` files, one per CPU
+and at most 6 at once, or as many as `FRUGL_JOBS` says. `frugl sample
+--backend cuda` runs the forward model the same way. `--portable-gemm` and
+`--threads` do not apply.
 
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs

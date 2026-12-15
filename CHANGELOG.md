@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- CUDA: the first start of a model is faster. The `.cu` files of its step compile at the same time, one `nvcc` per CPU and at most 6. On a machine with a Tesla T4 and 4 CPUs `frugl serve` was ready with Qwen3-0.6B and q4 weights after 11.4 s instead of 28.4 s (mean of 4 starts). Later starts use the kept step and take as long as before. Compiling took about 1 GiB of memory instead of about 255 MiB. Set `FRUGL_JOBS` to a lower number on a small machine.
 - `frugl serve` gives the probability of each token of a reply. `"logprobs": true` and `top_logprobs` from 0 to 20 work as in OpenAI's chat completions API, also in a stream. The values are the model's own, before temperature and top-p. Before, `frugl serve` ignored both. A request without `logprobs` gets the same reply as before. The [guide](docs/guide.md#serving) has an example.
 - The [guide](docs/guide.md#with-litellm) shows how to use `frugl serve` from LiteLLM's Python SDK and proxy.
 - CUDA: `frugl serve` uses more of a large GPU by default. It keeps a tenth of the free memory or 2 GiB free, whichever is less. Before, it always kept a tenth. Llama 3.3 70B with q4 weights at a context of 4096 plans 39.98 GiB and now starts on a 48 GB L40S without `--budget`. The limit changes only on GPUs with more than 20 GiB free.

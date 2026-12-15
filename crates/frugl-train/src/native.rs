@@ -70,7 +70,8 @@ pub struct COptions {
 /// parts compile at the same time (see [`Options::split`]).
 const SPLIT_BYTES: usize = 512 << 10;
 
-/// The most `cc` that compile a step at once, unless `$FRUGL_JOBS` says.
+/// The most `cc` or `nvcc` that compile a step at once, unless
+/// `$FRUGL_JOBS` says.
 const MAX_JOBS: usize = 6;
 
 /// The most compiled steps a cache directory keeps. Keeping another
@@ -1386,12 +1387,8 @@ fn load<'p>(
         Compiler {
             program: "nvcc",
             first: &[],
-            compile: [
-                frugl_codegen_cuda::NVCC_FLAGS,
-                frugl_codegen_cuda::NVCC_LIBS,
-            ]
-            .concat(),
-            link: None,
+            compile: frugl_codegen_cuda::NVCC_FLAGS.to_vec(),
+            link: frugl_codegen_cuda::NVCC_LINK_FLAGS.to_vec(),
         }
     } else {
         let mut compile = vec!["-std=c99", "-O2", "-fPIC", "-ffp-contract=off"];
@@ -1417,18 +1414,13 @@ fn load<'p>(
                 _ => &[],
             },
             compile,
-            link: Some(link),
+            link,
         }
     };
 
     let mut key = Fnv::default();
     key.write(cc.program.as_bytes());
-    for f in cc
-        .first
-        .iter()
-        .chain(&cc.compile)
-        .chain(cc.link.iter().flatten())
-    {
+    for f in cc.first.iter().chain(&cc.compile).chain(&cc.link) {
         key.write(f.as_bytes());
     }
     for (name, text) in &files {
@@ -1504,9 +1496,8 @@ struct Compiler<'a> {
     first: &'static [&'static str],
     /// Flags after the source files that compile them.
     compile: Vec<&'a str>,
-    /// Flags after the object files that link them into the library, or
-    /// `None` if the program compiles and links its sources in one run.
-    link: Option<Vec<&'a str>>,
+    /// Flags after the object files that link them into the library.
+    link: Vec<&'a str>,
 }
 
 /// Compiles the source `files` into one shared library and loads it. The
@@ -1570,8 +1561,8 @@ fn compile_in(
         }
     };
     let lib = dir.join("step.so");
-    match &compiler.link {
-        Some(link) if sources.len() > 1 => {
+    match sources.len() {
+        2.. => {
             // Each source compiles on its own, several at once and the
             // largest first, then one run links them.
             sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
@@ -1606,15 +1597,15 @@ fn compile_in(
                 .arg("-o")
                 .arg(&lib)
                 .args(&compiler.compile)
-                .args(link))?;
+                .args(&compiler.link))?;
         }
-        link => run(cc()
+        _ => run(cc()
             .args(compiler.first)
             .args(sources.iter().map(|(name, _)| name))
             .arg("-o")
             .arg(&lib)
             .args(&compiler.compile)
-            .args(link.iter().flatten()))?,
+            .args(&compiler.link))?,
     }
     let Some(keep) = keep else {
         return Library::open(&lib);
@@ -1629,9 +1620,9 @@ fn compile_in(
     Library::open(keep)
 }
 
-/// How many `cc` compile the parts of a step at once: `$FRUGL_JOBS` if it
-/// is a positive number, or one per performance core, at most
-/// [`MAX_JOBS`].
+/// How many `cc` or `nvcc` compile the parts of a step at once:
+/// `$FRUGL_JOBS` if it is a positive number, or one per performance core,
+/// at most [`MAX_JOBS`].
 fn jobs() -> usize {
     let given = std::env::var("FRUGL_JOBS")
         .ok()
@@ -2531,6 +2522,28 @@ impl Drop for Library {
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    /// When one of several files does not compile, the error is the
+    /// compiler's and nothing is kept.
+    #[test]
+    fn a_file_that_does_not_compile_keeps_no_library() {
+        let keep =
+            std::env::temp_dir().join(format!("frugl-broken-{}/step.so", std::process::id()));
+        let cc = Compiler {
+            program: "cc",
+            first: &[],
+            compile: vec!["-fPIC"],
+            link: vec!["-shared"],
+        };
+        let file = |name: &str, text: &str| (name.to_string(), text.to_string());
+        let files = [
+            file("good.c", "int good(void) { return 1; }\n"),
+            file("broken.c", "int broken(void) { return missing; }\n"),
+        ];
+        let e = compile(&files, &cc, Some(&keep)).err().unwrap();
+        assert!(e.contains("broken.c") && e.contains("missing"), "{e}");
+        assert!(!keep.parent().unwrap().exists());
+    }
 
     /// A tensor filled a piece at a time, from bf16 or f32 pieces of any
     /// length, some split among threads, holds the same bytes as when all
