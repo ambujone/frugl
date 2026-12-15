@@ -294,6 +294,10 @@ pub const CC_HINT: &str = if cfg!(target_os = "macos") {
     "To install one on Debian or Ubuntu, run `sudo apt install build-essential`"
 };
 
+/// The most bytes that frugl reads from a weights file at once. Network
+/// disks read small pieces many times slower than large ones.
+pub(crate) const READ: usize = 16 << 20;
+
 /// The message of `e` without the OS error code that std adds to it.
 pub fn io_message(e: &std::io::Error) -> String {
     let s = e.to_string();

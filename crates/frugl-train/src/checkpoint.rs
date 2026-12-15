@@ -191,7 +191,7 @@ pub enum Piece<'a> {
     Bf16(&'a [u16]),
 }
 
-impl Piece<'_> {
+impl<'a> Piece<'a> {
     pub fn len(&self) -> usize {
         match self {
             Piece::F32(v) => v.len(),
@@ -209,6 +209,14 @@ impl Piece<'_> {
             Piece::F32(v) => (Piece::F32(&v[..k]), Piece::F32(&v[k..])),
             Piece::Bf16(v) => (Piece::Bf16(&v[..k]), Piece::Bf16(&v[k..])),
         }
+    }
+
+    /// The values in pieces of `k`, the last maybe shorter.
+    pub fn chunks(self, k: usize) -> impl Iterator<Item = Piece<'a>> {
+        let n = self.len();
+        (0..n)
+            .step_by(k)
+            .map(move |at| self.split_at(at).1.split_at(k.min(n - at)).0)
     }
 
     /// Appends the values to `out` as f32. bf16 values widen exactly.
@@ -975,7 +983,7 @@ impl Trainer {
                  but the file has {len} bytes"
             ));
         }
-        let mut buf = vec![0; 1 << 16];
+        let mut buf = vec![0; crate::READ];
         let mut out = Vec::with_capacity(params.len());
         for (p, shape) in params.iter().zip(shapes) {
             let n = shape.iter().product::<usize>();
