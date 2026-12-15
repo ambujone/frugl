@@ -2,7 +2,7 @@
 
 This page describes the accuracy check against llm.c's reference numbers
 and the speed comparison with llm.c's CPU trainer. The
-[README](../README.md) has a summary.
+[benchmarks](benchmarks.md) have the other speed results.
 
 ## Accuracy
 
