@@ -13,8 +13,9 @@
 //!   after the token at `pos`. Tokens after `pos` are read, but no logits
 //!   depend on them. Its attention scores are `W x T`, not `T x T`, so its
 //!   memory grows linearly with `T`. [`Kv::chunks`] splits a prompt into
-//!   the calls that read it. The values at `pos` are computed a second
-//!   time on their own, so that the LM head runs at `pos` only.
+//!   the calls that read it. Values at `pos` that the chunk computes for
+//!   the cache are taken from it, and the rest, such as the LM head, are
+//!   computed at `pos` only.
 //!
 //! - `short` is a prefill of [`SHORT`] tokens, for a prompt or the end of
 //!   one that would fill little of a chunk of `W`. Each call of a prefill
@@ -311,10 +312,12 @@ enum Key {
     Zero,
 }
 
-/// The nodes that `out` depends on.
-fn needed(g: &Graph, out: NodeId) -> Vec<bool> {
+/// The nodes that the nodes `outs` depend on, and those nodes.
+fn needed(g: &Graph, outs: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
     let mut need = vec![false; g.nodes.len()];
-    need[out.index()] = true;
+    for out in outs {
+        need[out.index()] = true;
+    }
     for i in (0..g.nodes.len()).rev() {
         if need[i] {
             for a in &g.nodes[i].args {
@@ -352,7 +355,7 @@ fn join(x: Ax, y: Ax) -> Option<Ax> {
 /// The axes of every node that `logits` depends on. Fails if a position
 /// reads a later one other than through a masked attention.
 fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
-    let need = needed(g, logits);
+    let need = needed(g, [logits]);
     let mut ax: Vec<Vec<Ax>> = Vec::with_capacity(g.nodes.len());
     for (i, n) in g.nodes.iter().enumerate() {
         let rank = n.ty.rank();
@@ -578,6 +581,9 @@ struct Build<'a> {
     cache: DType,
     /// Nodes of a prefill that it makes when it first needs them.
     lazy: HashMap<Lazy, NodeId>,
+    /// The forward nodes that a prefill computes on its chunk for the
+    /// cache: the cached values and what they depend on.
+    chunked: Vec<bool>,
 }
 
 /// The nodes of a prefill or a step that depend on `pos` alone.
@@ -646,6 +652,10 @@ fn build(
         context: t,
         cache,
         lazy: HashMap::new(),
+        chunked: match mode {
+            Mode::Prefill(_) => needed(g, caches.iter().map(|c| c.0)),
+            Mode::Step => vec![false; g.nodes.len()],
+        },
     };
     let sel = axes[logits.index()]
         .iter()
@@ -712,8 +722,19 @@ impl Build<'_> {
         // the cache holds the keys and values of grouped-query attention
         // once for each key/value head, not once for each query head.
         let expands = matches!(self.g.node(n).op, Op::Broadcast);
-        let v = match pos_axis {
-            Some(k) if !expands => self.cached(n, sel, k)?,
+        // A prefill takes a value at `pos` that it computes on its chunk
+        // anyway from there, instead of computing it again.
+        let in_chunk = (0..sel.len()).find(|&k| sel[k] == Sel::Pos && self.chunked[n.index()]);
+        let v = match (pos_axis, in_chunk) {
+            (Some(k), _) if !expands => self.cached(n, sel, k)?,
+            (_, Some(k)) => {
+                let mut chunk = sel.to_vec();
+                chunk[k] = Sel::Chunk;
+                let x = self.emit(n, chunk)?;
+                let at = self.lazy(Lazy::Offset)?;
+                let o = self.g.node(n).origin.clone();
+                self.push(Op::Gather { axis: k }, &[x, at], None, &o)?
+            }
             _ => self.compute(n, sel)?,
         };
         self.memo.insert(key, v);
