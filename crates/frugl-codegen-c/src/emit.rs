@@ -553,21 +553,24 @@ impl<'a> Model<'a> {
             _ => "frugl_sgemm(".into(),
         };
         let call = |p: &str| {
-            let at = |stride: u64| {
+            let step = |p: &str, stride: u64| {
                 if p.is_empty() || stride == 0 {
                     String::new()
                 } else {
-                    format!(" + p * {stride}")
+                    format!(" + {p} * {stride}")
                 }
             };
+            let at = |stride: u64| step(p, stride);
             let stride = |m: &frugl_sched::Matrix| at(m.batch_stride as u64);
+            // B of a batch is its own matrix, or the one `x` picks.
+            let bat = |stride: u64| step(if g.pick.is_some() { "x" } else { p }, stride);
             let b = match q.is_quantized() {
                 true => format!(
                     "b{}, s{}",
-                    at(q.code_bytes(g.b.batch_stride)),
-                    at((g.b.batch_stride / QBLOCK) as u64)
+                    bat(q.code_bytes(g.b.batch_stride)),
+                    bat((g.b.batch_stride / QBLOCK) as u64)
                 ),
-                false => format!("b{}", stride(&g.b)),
+                false => format!("b{}", bat(g.b.batch_stride as u64)),
             };
             format!(
                 "{}{}, {}, {}, {}, {}, {}, a{}, {}, {b}, {}, {}, c{}, {});",
@@ -586,7 +589,27 @@ impl<'a> Model<'a> {
                 g.c.ld
             )
         };
-        if rows {
+        if let Some(i) = &g.pick {
+            // Each batch reads the matrix of B that its index picks.
+            let at = self.addr(i.buf) + 4 * i.offset as u64;
+            let (lo, hi) = match rows {
+                true => ("lo".to_string(), "hi".to_string()),
+                false => {
+                    writeln!(w, "    int *status = (int *)A_;").unwrap();
+                    ("0".to_string(), g.batch.to_string())
+                }
+            };
+            writeln!(w, "    const int32_t *ix = (const int32_t *)(A_ + {at});").unwrap();
+            writeln!(w, "    long p;").unwrap();
+            writeln!(w, "    for (p = {lo}; p < {hi}; p++) {{").unwrap();
+            writeln!(
+                w,
+                "        long x = frugl_index(status, ix[p * {}], {});",
+                i.stride, i.bound
+            )
+            .unwrap();
+            writeln!(w, "        {}\n    }}", call("p")).unwrap();
+        } else if rows {
             writeln!(w, "    long p;\n    (void)status;").unwrap();
             writeln!(w, "    for (p = lo; p < hi; p++)").unwrap();
             writeln!(w, "        {}", call("p")).unwrap();
@@ -1116,7 +1139,7 @@ fn parallel_tiles(g: &Gemm) -> bool {
         DType::BF16 | DType::Q8 | DType::Q4 => PARALLEL_MIN_BF16,
         _ => PARALLEL_MIN_FLOPS,
     };
-    g.batch == 1 && g.m * g.n * g.k >= min
+    g.batch == 1 && g.pick.is_none() && g.m * g.n * g.k >= min
 }
 
 fn uses_of_access(a: &Access, uses: &mut [usize]) {

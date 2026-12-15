@@ -1,0 +1,73 @@
+// Matmuls whose B is gathered from a table of matrices with an index for
+// each batch, as a mixture-of-experts layer reads the weights of the
+// experts it chose. No kernel copies the matrices: each GEMM reads the
+// ones its indices pick. Tables in f32, bf16, q8 and q4, one a layer of a
+// stacked param, with B transposed and as stored, one row of C and four,
+// an A shared by the batches or broadcast over some of them, a gather
+// with two readers, one index alone and indices that are not stored in
+// the order of the batches.
+param t: f32[5,6,8] = normal(1.0)
+param tb: bf16[5,6,8] = normal(1.0)
+param t8: q8[5,6,32] = normal(1.0)
+param t4: q4[2,5,6,64] = normal(1.0)
+input x: f32[2,3,1,8]
+input xm: f32[2,3,4,8]
+input y: f32[2,3,2,6]
+input sh: f32[4,8]
+input h: f32[2,1,1,8]
+input xq: f32[2,3,1,32]
+input xl: f32[2,3,1,64]
+input x1: f32[1,1,8]
+input idx: i32[2,3]
+input idxp: i32[3,2]
+input one: i32[1]
+
+%t = param(t) : f32[5,6,8]
+%idx = input(idx) : i32[2,3]
+%g = gather(%t, %idx, axis=0) : f32[2,3,6,8]
+%x = input(x) : f32[2,3,1,8]
+%a = matmul(%x, %g, tb) : f32[2,3,1,6] loc("f32/one_row")
+%xm = input(xm) : f32[2,3,4,8]
+%b = matmul(%xm, %g, tb) : f32[2,3,4,6] loc("f32/four_rows")
+%y = input(y) : f32[2,3,2,6]
+%c = matmul(%y, %g) : f32[2,3,2,8] loc("f32/as_stored")
+%sh = input(sh) : f32[4,8]
+%d = matmul(%sh, %g, tb) : f32[2,3,4,6] loc("f32/shared_a")
+%h = input(h) : f32[2,1,1,8]
+%hb = broadcast(%h) : f32[2,3,1,8]
+%e = matmul(%hb, %g, tb) : f32[2,3,1,6] loc("f32/broadcast_a")
+%idxp = input(idxp) : i32[3,2]
+%idxt = permute(%idxp, perm=[1,0]) : i32[2,3]
+%gp = gather(%t, %idxt, axis=0) : f32[2,3,6,8]
+%f = matmul(%x, %gp, tb) : f32[2,3,1,6] loc("f32/permuted_indices")
+%one = input(one) : i32[1]
+%g1 = gather(%t, %one, axis=0) : f32[1,6,8]
+%x1 = input(x1) : f32[1,1,8]
+%i = matmul(%x1, %g1, tb) : f32[1,1,6] loc("f32/one_index")
+%tb = param(tb) : bf16[5,6,8]
+%tbf = cast(%tb) : f32[5,6,8]
+%gb = gather(%tbf, %idx, axis=0) : f32[2,3,6,8]
+%j = matmul(%x, %gb, tb) : f32[2,3,1,6] loc("bf16/one_row")
+%t8 = param(t8) : q8[5,6,32]
+%t8f = cast(%t8) : f32[5,6,32]
+%g8 = gather(%t8f, %idx, axis=0) : f32[2,3,6,32]
+%xq = input(xq) : f32[2,3,1,32]
+%k = matmul(%xq, %g8, tb) : f32[2,3,1,6] loc("q8/one_row")
+%t4 = param(t4) : q4[2,5,6,64]
+%t4f = cast(%t4) : f32[2,5,6,64]
+%l1 = slice(%t4f, start=[1,0,0,0], end=[2,5,6,64]) : f32[1,5,6,64]
+%l1r = reshape(%l1) : f32[5,6,64]
+%g4 = gather(%l1r, %idx, axis=0) : f32[2,3,6,64]
+%xl = input(xl) : f32[2,3,1,64]
+%l = matmul(%xl, %g4, tb) : f32[2,3,1,6] loc("q4/layer")
+
+output a = %a
+output b = %b
+output c = %c
+output d = %d
+output e = %e
+output f = %f
+output i = %i
+output j = %j
+output k = %k
+output l = %l

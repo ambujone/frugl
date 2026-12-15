@@ -236,7 +236,8 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
     let l = match &k.body {
         KernelBody::Loop(l) => l,
         KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
-            if batch.checked_mul(*m)?.checked_mul(*n)? > max {
+            // A GEMM that picks its B from a table has no kernel yet.
+            if batch.checked_mul(*m)?.checked_mul(*n)? > max || g.pick.is_some() {
                 return None;
             }
             // MPS multiplies f32 matrices only, so a bf16 B runs in a

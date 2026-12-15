@@ -248,10 +248,20 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
         KernelBody::Gemm(g) => {
             let (ar, ac) = if g.ta { (g.k, g.m) } else { (g.m, g.k) };
             let (br, bc) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
-            for (m, rows, cols) in [(&g.a, ar, ac), (&g.b, br, bc), (&g.c, g.m, g.n)] {
-                v.push((m.buf, matrix_span(m, rows, cols, g.batch)));
+            // A batch of a GEMM with a pick may read any matrix of B.
+            let picks = g.pick.map_or(g.batch, |i| i.bound);
+            for (m, rows, cols, n) in [
+                (&g.a, ar, ac, g.batch),
+                (&g.b, br, bc, picks),
+                (&g.c, g.m, g.n, g.batch),
+            ] {
+                v.push((m.buf, matrix_span(m, rows, cols, n)));
             }
             v.extend(g.limits().map(limit_span));
+            if let Some(i) = &g.pick {
+                let last = i.offset + (g.batch.max(1) - 1) * i.stride;
+                v.push((i.buf, (i.offset as isize, last as isize + 1)));
+            }
         }
     }
     v
@@ -319,6 +329,10 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
                     }
                 }
                 (g.n_limit.iter_mut().chain(&mut g.k_limit)).for_each(limit);
+                if let Some(i) = g.pick.as_mut().filter(|i| i.buf == copy.src) {
+                    i.buf = copy.dst;
+                    i.offset += copy.shift as usize;
+                }
             }
         }
     }
@@ -370,6 +384,9 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
                 }
                 for l in g.n_limit.iter_mut().chain(&mut g.k_limit) {
                     map(&mut l.buf);
+                }
+                if let Some(i) = &mut g.pick {
+                    map(&mut i.buf);
                 }
             }
         }

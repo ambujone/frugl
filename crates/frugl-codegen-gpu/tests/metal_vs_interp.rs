@@ -342,6 +342,21 @@ fn softmax_xent_long_rows() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// Matmuls that read matrices gathered from a table as B run as C
+/// functions on the arena, between the GPU's kernels.
+#[test]
+fn matmuls_pick_their_b_from_a_table() {
+    let n = check(Case {
+        name: "picked",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/picked.fgir"),
+        steps: 2,
+        seed: 9,
+        int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5)],
+        scalars: &[],
+    });
+    assert_eq!(n.c, 10);
+}
+
 #[test]
 fn gather_and_scatter_add() {
     let n = check(Case {
@@ -1135,6 +1150,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
             beta: s.beta,
             n_limit: None,
             k_limit: None,
+            pick: None,
         }),
         "gemm",
     ));
