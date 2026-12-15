@@ -276,9 +276,11 @@ stay C functions on the same arena.
 `crates/frugl-codegen-cuda` writes one `.cu` file. It folds index buffers
 into their readers (`iota.rs`), then merges and groups kernels as the
 Metal backend does. A GEMM is a cuBLAS call, or a kernel from `gemv.rs`
-when C has few rows. `nvcc` builds it with `--fmad=false`, so the kernels
-round like the C backend's. The same file compiles as plain C that runs
-the threads on the CPU, which is how CI tests it without a GPU.
+when C has few rows. cuBLAS gets bf16, q8 and q4 weights widened to f32 a
+slice at a time, or bf16 and q4 ones to f16 when the model reads a prompt
+(`Widen`). `nvcc` builds it with `--fmad=false`, so the kernels round like
+the C backend's. The same file compiles as plain C that runs the threads
+on the CPU, which is how CI tests it without a GPU.
 
 To generate text, `crates/frugl-train/src/kv.rs` derives graphs with a KV
 cache from the forward graph, which go through the same scheduler, planner

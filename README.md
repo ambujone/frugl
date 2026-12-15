@@ -488,8 +488,10 @@ keeps values that PyTorch's fused kernels do not.
   ms and 2,375 MiB in the same run. Its other settings use less memory
   still: 1,163 MiB at the lowest ([guide](docs/guide.md#lora)).
 - q8 and q4 weights on CUDA are fast only when a model generates text.
-  Reading a prompt and QLoRA training still widen them to f32 a slice at
-  a time for cuBLAS.
+  Reading a prompt still widens them a slice at a time for cuBLAS, to f16
+  for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the first token of
+  a 596-token prompt took 1.05 s against 0.21 s in llama.cpp. QLoRA
+  training widens both to f32.
 
 ## TinyStories
 

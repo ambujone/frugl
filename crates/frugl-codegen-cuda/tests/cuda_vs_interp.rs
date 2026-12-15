@@ -14,7 +14,7 @@ mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::Options;
-use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, emit, launches};
+use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, Widen, emit, emit_with, launches};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
@@ -190,6 +190,11 @@ fn check(case: Case) -> Counts {
 /// Checks `case` scheduled for `target`, with errors up to `tol`, and
 /// returns how its kernels run.
 fn check_for(case: Case, target: Target, tol: f64) -> Counts {
+    check_with(case, target, tol, Widen::F32)
+}
+
+/// As [`check_for`], with the B of GEMMs widened as `widen` says.
+fn check_with(case: Case, target: Target, tol: f64, widen: Widen) -> Counts {
     let g = text::parse(case.src).unwrap();
     g.validate().unwrap();
     let mut p = schedule_for(&g, target).unwrap();
@@ -201,7 +206,7 @@ fn check_for(case: Case, target: Target, tol: f64) -> Counts {
         eprintln!("{}: not run, no `cc` found", case.name);
         return counts;
     }
-    let src = emit(&p, &layout, &options(case.name)).unwrap();
+    let src = emit_with(&p, &layout, &options(case.name), widen).unwrap();
 
     let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
     let feeds: Vec<Feed> = (0..case.steps)
@@ -310,6 +315,21 @@ fn quantized_weights() {
         int_bounds: &[("idx", 7)],
         scalars: &[],
     });
+}
+
+/// The same with A and B in f16 for cuBLAS, as a prompt is read, and the
+/// same limit on the errors.
+#[test]
+fn quantized_weights_in_f16() {
+    let case = Case {
+        name: "quant_f16",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    };
+    check_with(case, Target::Gpu, tol(), Widen::F16);
 }
 
 /// The matmuls of a model that generates text with q8 or q4 weights, of
@@ -1300,6 +1320,63 @@ fn gemm_sweep_matches_an_f64_gemm() {
             ..bf16(sweep(2, 65, 64, 40, true, true))
         },
     ];
+    let cu = check_sweep("gemm_sweep", &cases, 1.0, Widen::F32);
+    // One thread for a column of C with a short row of B.
+    assert!(cu.contains("unsigned u_ = blockIdx.x * 256u + threadIdx.x;"));
+}
+
+/// GEMMs with a bf16 B in f16, with each transpose flag, batches, alpha
+/// and beta, for an A whose values f16 cannot hold: too large, too small
+/// and in its range.
+#[test]
+fn gemms_in_f16_scale_a() {
+    if !have_cc() {
+        eprintln!("gemms in f16: skipped, no `cc` found");
+        return;
+    }
+    let sweep = |batch, m, n, k, ta, tb| Sweep {
+        batch,
+        m,
+        n,
+        k,
+        ta,
+        tb,
+        alpha: 1.0,
+        beta: 0.0,
+        shared: None,
+        bf16: true,
+        aligned: false,
+    };
+    let cases = [
+        sweep(1, 129, 257, 95, false, true),
+        sweep(1, 200, 150, 77, false, false),
+        sweep(3, 33, 47, 29, true, false),
+        Sweep {
+            shared: Some('b'),
+            alpha: 0.5,
+            beta: 0.75,
+            ..sweep(2, 65, 64, 40, true, true)
+        },
+        // Two slices of B as stored: the second adds to the first.
+        Sweep {
+            alpha: -2.0,
+            beta: 0.5,
+            ..sweep(1, 9, 2048, 2100, false, false)
+        },
+    ];
+    for (name, size) in [("f16_large", 1e7), ("f16_small", 1e-9), ("f16_mid", 1.0)] {
+        let cu = check_sweep(name, &cases, size, Widen::F16);
+        assert_eq!(
+            cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, ").count(),
+            cases.len()
+        );
+    }
+}
+
+/// Runs the GEMMs of `cases`, with the values of A and the old C up to
+/// `size`, and checks them against [`sweep_reference`]. Returns the CUDA
+/// file.
+fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
     let mut p = KernelProgram::default();
     let mats: Vec<[Matrix; 3]> = cases
         .iter()
@@ -1314,21 +1391,18 @@ fn gemm_sweep_matches_an_f64_gemm() {
         .iter()
         .map(|&b| {
             let b = p.buffer(b);
-            let v = (0..b.elems).map(|_| rng.uniform()).collect();
+            let size = if b.name.starts_with('b') { 1.0 } else { size };
+            let v = (0..b.elems).map(|_| size * rng.uniform()).collect();
             frugl_interp::round_values(b.dtype, v)
         })
         .collect();
-    let n = "gemm_sweep";
     let dir = scratch(n);
     let mut feed = Vec::new();
     for (v, &b) in inputs.iter().zip(&p.inputs) {
         push_values(&mut feed, p.buffer(b).dtype, v);
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    let files = emit(&p, &layout, &options(n)).unwrap().files;
-    // One thread for a column of C with a short row of B.
-    let cu = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
-    assert!(cu.contains("unsigned u_ = blockIdx.x * 256u + threadIdx.x;"));
+    let files = emit_with(&p, &layout, &options(n), widen).unwrap().files;
     let got = parse_dump(&p, &build_and_dump(&dir, n, &files, 1, 0, &[]), 1);
     let mut worst = 0f64;
     for (i, s) in cases.iter().enumerate() {
@@ -1346,6 +1420,8 @@ fn gemm_sweep_matches_an_f64_gemm() {
         cases.len()
     );
     std::fs::remove_dir_all(&dir).unwrap();
+    let cu = files.into_iter().find(|f| f.0.ends_with(".cu"));
+    cu.unwrap().1
 }
 
 /// A cuBLAS GEMM stops at a limit that is an input: B is NaN past a limit
