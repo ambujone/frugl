@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the README's memory chart from `frugl plan` runs.
+"""Draw the memory chart of docs/memory-planning.md from `frugl plan` runs.
 
 The chart shows GPT-2 124M at batch 16x256 planned at a range of budgets,
 next to the process peaks measured in docs/memory-planning.md.

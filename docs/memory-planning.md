@@ -3,7 +3,8 @@
 frugl plans the memory of every buffer in a training step before the step
 runs. This page explains how the planner packs buffers, how it fits a step
 in a memory budget and what lower-precision storage does. The
-[README](../README.md) has a summary.
+[guide](guide.md#will-training-fit) shows `frugl fit`, which checks a model from
+its config.json.
 
 Sizes here are planned memory: the params, the optimizer state and the
 temporary buffers of one training step. They do not count the rest of the
@@ -38,6 +39,15 @@ that fits. Lower precision can save work as well as memory: with bf16
 allowed, GPT-2 at batch 16x256 fits a 4 GiB budget with 0.18% more work
 instead of 11%. If no plan fits, the compiler rejects the program with an
 itemised report of the smallest plan it found.
+
+A smaller budget takes more computing:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/memory-budget-dark.svg">
+  <img src="img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl 3.13 GiB.">
+</picture>
+
+*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peaks are for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan.*
 
 ## Packing buffers
 
@@ -140,7 +150,8 @@ and what that costs:
 
 ```
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
-...
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient planned    352.51 MiB  (369630464 bytes)
 total planned          1.74 GiB  (1863341312 bytes)
 ...
 budget 1.75 GiB: fits, 14.98 MiB to spare
@@ -201,15 +212,17 @@ gradient buffer. `examples/gpt2-124m/gpt2_16x256.frugl` is `gpt2.frugl`
 with `const B = 16;` and `const T = 256;`. There activations dominate and
 recomputation matters more:
 
-| GPT-2 124M, batch 16x256 | planned | extra FLOPs |
-|---|---|---|
-| no recomputation | 8.87 GiB | 0 |
-| cheap ops in every layer | 5.47 GiB | 0.05% |
-| also every op in every layer | 3.08 GiB | 16% |
-| also activations in bf16 | 2.62 GiB | 16% |
-| also optimizer state in int8 | 1.93 GiB | 17% |
+| GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |
+|---|---|---|---|
+| no recomputation | 8.87 GiB | 0 | `none` |
+| cheap ops in every layer | 5.47 GiB | 0.05% | `5.48GiB` |
+| also every op in every layer | 3.08 GiB | 16% | `3.1GiB` |
+| also activations in bf16 | 2.62 GiB | 16% | `2GiB` (fails) |
+| also optimizer state in int8 | 1.93 GiB | 17% | `2GiB` (fails) |
 
-The last two rows need `allow store bf16 for activations;` and
+Each row is `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`.
+The file has no `allow` line, so the last two rows come from the failure
+report at `2GiB`. They need `allow store bf16 for activations;` and
 `allow store int8 for optimizer;` in the train block. With int8 state and
 f32 activations, the smallest plan is 2.39 GiB. With the bf16 line, the
 planner can trade precision for work as well as for memory. At
@@ -379,5 +392,45 @@ memory the whole process held:
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
 `--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`, from runs
 that loaded the compiled step from the cache. Recomputing the cheap ops
-made a step about 2% slower, more than the spread of the 5 runs. To rerun:
+made a step about 2% slower, more than the spread of the 5 runs. Extra FLOPs
+are not the same as extra time: at `68MiB` 17.5% more FLOPs made a step 35%
+slower. To rerun:
 `frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1 --budget 68MiB`.
+
+## Questions
+
+**Why a language, when JAX also sees the whole step?** A language is not the
+only way to plan memory. JAX can report what a compiled step needs. In a
+frugl program you also write the budget and which values may be stored in fewer
+bits. So the compiler can refuse a step and name the line that would make it
+fit.
+
+**Does PyTorch have a memory budget?** Yes. torch.compile has one for
+activations (the intermediate values kept for computing gradients). It is a
+fraction from 0 (recompute as much as it can) to 1 (the default).
+
+PyTorch tuned by hand with it trains
+[the GPT-2 above](#measured-against-pytorch) in 3.82 GiB against 3.13 GiB for
+frugl. PyTorch is also faster there: 3.25 s a step against 3.61 s for
+frugl at the 3.1 GiB budget. That setup compiles each layer on its own at 0 and
+updates each param as soon as its gradient is ready. It was found by trying
+settings and measuring each run.
+
+frugl's budget is in bytes and also covers the params (the weights) and the
+optimizer state. You get a plan or a refusal before the run.
+
+## Prior art
+
+nanoGPT and llm.c are hand-written trainers for one model. PyTorch, MLX and
+tinygrad are frameworks that run on GPUs. Recomputing activations to save
+memory is an old idea. PyTorch's activation checkpointing and
+`jax.checkpoint` let you mark what to recompute. torch.compile's
+AOTAutograd picks what to recompute with a min cut and has an activation
+memory budget. XLA rematerializes values to meet a memory limit.
+Checkmate finds the best plan under a budget with an integer program.
+
+frugl's search is simpler. It tries a fixed list of plans in order of extra
+FLOPs and takes the first that fits, so its plan is not an optimum. What it
+adds is one budget for the params, the optimizer state and the packed
+buffers together. It also gives a compile error with a report when the step
+cannot fit.
