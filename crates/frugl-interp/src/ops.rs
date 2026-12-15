@@ -269,6 +269,18 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             out
         }
+        Op::PutAlongAxis { axis } => {
+            let (idx, values) = (a[1], a[2]);
+            let (r, w) = (shape[*axis], values.shape[*axis]);
+            let inner: usize = shape[axis + 1..].iter().product();
+            let mut out = a[0].clone();
+            for (j, (&iv, &v)) in idx.data.iter().zip(&values.data).enumerate() {
+                let row = check_index(iv.to_f64(), r, "put_along_axis index")?;
+                let (p, s) = (j / (w * inner), j % inner);
+                out.data[(p * r + row) * inner + s] = round_to(ty.dtype, v);
+            }
+            out
+        }
         Op::Softmax => {
             let (nr, n) = rows(&shape);
             let mut out = a[0].clone();

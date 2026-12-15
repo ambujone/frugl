@@ -15,11 +15,8 @@ state vc: f32[1,2,1,8,4] = zeros
 %v = input(v) : f32[1,2,1,1,4]
 %pos = input(pos) : i32[1]
 %kc = state(kc) : f32[1,2,1,8,4]
-%ki = iota(axis=3) : i32[1,2,1,8,4]
-%kp = broadcast(%pos) : i32[1,2,1,8,4]
-%kat = eq(%ki, %kp) : bool[1,2,1,8,4]
-%kr = broadcast(%k) : f32[1,2,1,8,4]
-%kn = where(%kat, %kr, %kc) : f32[1,2,1,8,4] loc("attn/cache")
+%kp = broadcast(%pos) : i32[1,2,1,1,4]
+%kn = put_along_axis(%kc, %kp, %k, axis=3) : f32[1,2,1,8,4] loc("attn/cache")
 %kg = broadcast(%kn) : f32[1,2,2,8,4]
 %qa = slice(%q, start=[0,0,0,0,0], end=[1,2,2,1,2]) : f32[1,2,2,1,2]
 %ka = slice(%kg, start=[0,0,0,0,0], end=[1,2,2,8,2]) : f32[1,2,2,8,2]
@@ -37,11 +34,8 @@ state vc: f32[1,2,1,8,4] = zeros
 %m = where(%keep, %sc, %ninf) : f32[1,2,2,1,8] loc("attn/mask")
 %p = softmax(%m) : f32[1,2,2,1,8] loc("attn/softmax")
 %vc = state(vc) : f32[1,2,1,8,4]
-%vi = iota(axis=3) : i32[1,2,1,8,4]
-%vp = broadcast(%pos) : i32[1,2,1,8,4]
-%vat = eq(%vi, %vp) : bool[1,2,1,8,4]
-%vr = broadcast(%v) : f32[1,2,1,8,4]
-%vn = where(%vat, %vr, %vc) : f32[1,2,1,8,4] loc("attn/cache")
+%vp = broadcast(%pos) : i32[1,2,1,1,4]
+%vn = put_along_axis(%vc, %vp, %v, axis=3) : f32[1,2,1,8,4] loc("attn/cache")
 %vg = broadcast(%vn) : f32[1,2,2,8,4]
 %o = matmul(%p, %vg) : f32[1,2,2,1,4] loc("attn/out")
 

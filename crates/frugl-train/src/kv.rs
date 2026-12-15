@@ -83,8 +83,8 @@ pub const SCORES: usize = 1 << 22;
 
 /// The tokens a prefill reads at once with a context of `t`: as many as
 /// keep one head's scores within [`SCORES`], at least 256, and at most
-/// `t`. Each chunk reads the weights again and writes the whole cache, so
-/// longer chunks are faster, and a context of up to 2048 is read in one.
+/// `t`. Each chunk reads the weights again, so longer chunks are faster,
+/// and a context of up to 2048 is read in one.
 pub fn prefill_chunk(t: usize) -> usize {
     (SCORES / t.max(1)).max(256).min(t)
 }
@@ -228,13 +228,13 @@ fn greedy(step: &Graph, t: usize) -> Result<Graph, String> {
     let after = push(&mut g, Op::Binary(BinaryOp::Add), &[at, one], None)?;
     let after = push(&mut g, Op::Cast, &[after], i32_(1))?;
     g.add_update(Persistent::State(states[pos]), after);
-    // The write of one slot that the scheduler makes in place.
     let old = push(&mut g, Op::State(picked), &[], None)?;
-    let i = push(&mut g, Op::Iota { axis: 0 }, &[], i32_(t))?;
-    let here = push(&mut g, Op::Broadcast, &[pos_node], i32_(t))?;
-    let here = push(&mut g, Op::Binary(BinaryOp::Eq), &[i, here], None)?;
-    let row = push(&mut g, Op::Broadcast, &[token], i32_(t))?;
-    let new = push(&mut g, Op::Where, &[here, row, old], None)?;
+    let new = push(
+        &mut g,
+        Op::PutAlongAxis { axis: 0 },
+        &[old, pos_node, token],
+        None,
+    )?;
     g.add_update(Persistent::State(picked), new);
     g.validate().map_err(|e| {
         let e: Vec<String> = e.iter().map(|e| e.to_string()).collect();
@@ -591,11 +591,6 @@ enum Lazy {
     Offset,
     /// `i32[W]`: the positions of the chunk.
     Positions,
-    /// `i32[T]`: for each position, its index in the chunk, clamped to
-    /// `0..W`.
-    Index,
-    /// `bool[T]`: whether each position is in the chunk.
-    Inside,
     /// `i32[T]`: each key's position.
     Keys,
     /// `bool[W, T]`: whether each query of the chunk sees each key, the
@@ -730,15 +725,14 @@ impl Build<'_> {
     /// `k` is the position axis. A cache in f16 is read as f32.
     fn cached(&mut self, n: NodeId, sel: &[Sel], k: usize) -> Result<NodeId, String> {
         let o = self.g.node(n).origin.clone();
-        let ty = restrict(self.g.ty(n), sel, self.width);
-        let stored = ty.with_dtype(self.cache);
+        let stored = restrict(self.g.ty(n), sel, self.width).with_dtype(self.cache);
         let key = (n, sel.to_vec());
         let s = match self.mode {
             Mode::Step => {
                 self.caches.push(key);
                 let s = self.caches.len() - 1;
                 self.out
-                    .add_state(&format!("kv{s}"), stored.clone(), Init::Zeros, None)
+                    .add_state(&format!("kv{s}"), stored, Init::Zeros, None)
             }
             Mode::Prefill(_) => match self.caches.iter().position(|c| *c == key) {
                 Some(s) => s as u32,
@@ -756,48 +750,22 @@ impl Build<'_> {
             Mode::Prefill(_) => Sel::Chunk,
         };
         let row = self.emit(n, row)?;
-        let old = self.push(Op::State(s), &[], None, &o)?;
-        let new = match self.mode {
-            // The write of one slot, which the scheduler makes in place, so
-            // the row is stored as the cache before it is broadcast.
-            Mode::Step => {
-                let ity = ty.with_dtype(DType::I32);
-                let iota = self.push(Op::Iota { axis: k }, &[], Some(ity.clone()), &o)?;
-                let at = self.push(Op::Broadcast, &[self.pos], Some(ity), &o)?;
-                let here = self.push(Op::Binary(BinaryOp::Eq), &[iota, at], None, &o)?;
-                let row = self.stored(row, &o)?;
-                let row = self.push(Op::Broadcast, &[row], Some(stored), &o)?;
-                self.push(Op::Where, &[here, row, old], None, &o)?
-            }
-            // Each position of the chunk takes its row, which a gather
-            // puts in place.
+        let ity = self.out.ty(row).with_dtype(DType::I32);
+        let at = match self.mode {
+            Mode::Step => self.pos,
             Mode::Prefill(_) => {
-                let index = self.lazy(Lazy::Index)?;
-                let inside = self.lazy(Lazy::Inside)?;
-                let mut shape = vec![1; ty.rank()];
-                shape[k] = ty.shape[k];
-                let bty = ty.with_dtype(DType::Bool);
-                let inside = self.push(Op::Reshape, &[inside], Some(bty.with_shape(shape)), &o)?;
-                let here = self.push(Op::Broadcast, &[inside], Some(bty), &o)?;
-                let row = self.push(Op::Gather { axis: k }, &[row, index], None, &o)?;
-                let old = self.widened(old, &o)?;
-                let new = self.push(Op::Where, &[here, row, old], None, &o)?;
-                self.stored(new, &o)?
+                let at = self.lazy(Lazy::Positions)?;
+                let mut shape = vec![1; ity.rank()];
+                shape[k] = self.width;
+                self.push(Op::Reshape, &[at], Some(ity.with_shape(shape)), &o)?
             }
         };
+        // Only the rows of the new positions are written, in place.
+        let at = self.push(Op::Broadcast, &[at], Some(ity), &o)?;
+        let old = self.push(Op::State(s), &[], None, &o)?;
+        let new = self.push(Op::PutAlongAxis { axis: k }, &[old, at, row], None, &o)?;
         self.out.add_update(Persistent::State(s), new);
         self.widened(new, &o)
-    }
-
-    /// The f32 node `x` as the cache stores it.
-    fn stored(&mut self, x: NodeId, o: &Origin) -> Result<NodeId, String> {
-        match self.cache {
-            DType::F32 => Ok(x),
-            d => {
-                let ty = self.out.ty(x).with_dtype(d);
-                self.push(Op::Cast, &[x], Some(ty), o)
-            }
-        }
     }
 
     /// The node `x` of the cache's dtype as f32.
@@ -897,19 +865,6 @@ impl Build<'_> {
                 let n = num(self, n, 1)?;
                 let since = bin(self, BinaryOp::Sub, pos, n)?;
                 int(self, since, 1)?
-            }
-            Lazy::Index | Lazy::Inside => {
-                let (iota, start) = from_start(self, t)?;
-                let at = bin(self, BinaryOp::Sub, iota, start)?;
-                let zero = num(self, 0, t)?;
-                let last = num(self, w - 1, t)?;
-                let index = bin(self, BinaryOp::Max, at, zero)?;
-                let index = bin(self, BinaryOp::Min, index, last)?;
-                let inside = bin(self, BinaryOp::Eq, index, at)?;
-                let index = int(self, index, t)?;
-                self.lazy.insert(Lazy::Index, index);
-                self.lazy.insert(Lazy::Inside, inside);
-                return Ok(self.lazy[&what]);
             }
         };
         self.lazy.insert(what, v);

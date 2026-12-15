@@ -335,9 +335,9 @@ fn concat_computes_its_operands_in_place() {
     }
 }
 
-/// The step of a model with a KV cache writes the key and value of its
+/// The step of a model with a KV cache puts the key and value of its
 /// position into the cache in place, one slot of it, instead of storing
-/// the whole cache again with a select on the position.
+/// the whole cache again.
 #[test]
 fn kv_cache_writes_only_the_slot_at_pos() {
     let g = text::parse(include_str!(
@@ -366,9 +366,6 @@ fn kv_cache_writes_only_the_slot_at_pos() {
             let store = &l.passes[0].stores[0];
             assert!(store.access.index.is_some(), "{target:?}");
         }
-        // The positions of the cache are not computed to find the slot.
-        let iota = |k: &&Kernel| k.label.starts_with("iota") && k.label.contains("[1,2,1,8,4]");
-        assert!(!p.kernels.iter().any(|k| iota(&k)), "{target:?}");
     }
 }
 

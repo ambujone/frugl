@@ -93,7 +93,8 @@ impl Rows {
         let node = self.out.node(v);
         let ty = Some(self.wide(&node.ty));
         // An iota or a constant is made anew, so that a reader still finds
-        // one, as the scheduler does for the write of a cache slot.
+        // one, as the scheduler looks for in the mask of attention over a
+        // cache.
         match node.op {
             Op::Iota { axis } => self.push(Op::Iota { axis: axis + 1 }, &[], ty, o),
             Op::Const(c) => self.push(Op::Const(c), &[], ty, o),
@@ -156,6 +157,10 @@ impl Rows {
             Op::Concat { axis } => {
                 let args = lifted(self)?;
                 self.push(Op::Concat { axis: axis + 1 }, &args, None, o)?
+            }
+            Op::PutAlongAxis { axis } => {
+                let args = lifted(self)?;
+                self.push(Op::PutAlongAxis { axis: axis + 1 }, &args, None, o)?
             }
             Op::Reduce { op, axes, keep } => {
                 let op = Op::Reduce {

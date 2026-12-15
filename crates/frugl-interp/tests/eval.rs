@@ -206,6 +206,40 @@ fn gather_and_scatter_add() {
 }
 
 #[test]
+fn put_along_axis() {
+    let src = "input t: f32[2,3]\ninput i: i32[2,2]\ninput v: f32[2,2]\n\
+               %t = input(t) : f32[2,3]\n%i = input(i) : i32[2,2]\n%v = input(v) : f32[2,2]\n\
+               %p = put_along_axis(%t, %i, %v, axis=1) : f32[2,3]\n\
+               %h = cast(%t) : f16[2,3]\n%q = put_along_axis(%h, %i, %v, axis=1) : f16[2,3]\n\
+               %w = cast(%q) : f32[2,3]\noutput p = %p\noutput w = %w\n";
+    let g = text::parse(src).unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(
+        &g,
+        "t",
+        Tensor::from_f64([2, 3], &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]),
+    )
+    .unwrap();
+    env.set(&g, "i", Tensor::from_f64([2, 2], &[2.0, 0.0, 1.0, 2.0]))
+        .unwrap();
+    // 1/3 is rounded to f16 where it is put into the f16 array.
+    let third = 1.0 / 3.0;
+    env.set(&g, "v", Tensor::from_f64([2, 2], &[7.0, 8.0, third, 9.0]))
+        .unwrap();
+    let outs = eval_graph(&g, &mut env).unwrap();
+    assert_eq!(outs[0].to_f64(), [8.0, 1.0, 7.0, 3.0, third, 9.0]);
+    let h = 0.333_251_953_125;
+    assert_eq!(outs[1].to_f64(), [8.0, 1.0, 7.0, 3.0, h, 9.0]);
+    env.set(&g, "i", Tensor::from_f64([2, 2], &[0.0, 3.0, 0.0, 0.0]))
+        .unwrap();
+    let e = eval_graph(&g, &mut env).unwrap_err();
+    assert_eq!(
+        e.0,
+        "%3 (put_along_axis): put_along_axis index 3 out of range 0..3"
+    );
+}
+
+#[test]
 fn softmax_and_cross_entropy() {
     let src = "input x: f32[2,3]\ninput t: i32[2]\n%x = input(x) : f32[2,3]\n%t = input(t) : i32[2]\n\
                %p = softmax(%x) : f32[2,3]\n%l = softmax_xent(%x, %t, classes=2) : f32[2]\n\

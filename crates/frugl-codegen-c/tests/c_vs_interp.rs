@@ -369,6 +369,18 @@ fn scatter_add_into_an_accumulator() {
     });
 }
 
+#[test]
+fn put_along_axis() {
+    check(Case {
+        name: "put",
+        src: include_str!("graphs/put.fgir"),
+        steps: 4,
+        seed: 9,
+        int_bounds: &[("pos", 5), ("at", 4)],
+        scalars: &[],
+    });
+}
+
 /// Dropout at a fixed step, like every other op.
 #[test]
 fn dropout_at_one_step() {
