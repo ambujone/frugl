@@ -35,11 +35,11 @@ frugl is a programming language and compiler for building LLMs.
 ## What you can use it for
 
 - **Teach a model your style or task** from example chats as above.
-- **Train with a score instead of examples.** A command you write scores each
-  reply. It can run a test suite or a compiler. In a
-  [small example](docs/guide.md#training-with-a-reward-grpo) a model got better
-  at adding two-digit numbers in about 6 minutes on a MacBook Air. Its average score on 20
-  test sums went from 0.06 to 0.47 out of 1.
+- **Train with your own test instead of examples.** Your test gives each reply a
+  score and the model trains toward higher scores. The test can ask if the code
+  runs or if the JSON is right. There are
+  [ready-made tests](examples/checkers) for code, JSON and SQL and the guide shows
+  [how to train with one](docs/guide.md#training-with-a-reward-grpo).
 - **Use your model in other apps.** `frugl serve` runs it behind an
   [OpenAI-compatible API](docs/guide.md#serving) on your computer.
 - **Train a small model from nothing.** One learned to write
