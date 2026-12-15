@@ -17,8 +17,8 @@ use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Kv, Log, Run, RunOptions, Sampling, Saved, SavedData, Trainer,
-    Weights,
+    Batch, COptions, Device, Feed, Kv, Log, NewOptions, Run, RunOptions, Sampling, Saved,
+    SavedData, Trainer, Weights, hf_program,
 };
 use tools::have_cc;
 
@@ -429,6 +429,90 @@ fn quantized_weights_decode_with_the_logits_of_c() {
             worst = worst.max(off);
         }
         eprintln!("{weights:?}, 40 tokens: logits within {worst:.1e} of C");
+    }
+}
+
+/// A mixture of experts, the model of `frugl new` for the config of
+/// qwen3_moe.rs with a context of 16, gives C's logits for every way to
+/// store the weights: after a prefill of the first tokens and after each
+/// token fed alone. The matmuls of the experts read the weights that the
+/// tokens picked where the arena holds them. At temperature 0 the steps
+/// queued ahead give the text of waited steps.
+#[test]
+fn mixture_of_experts_decodes_with_the_logits_of_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let o = NewOptions {
+        batch: 1,
+        context: 16,
+        file: "moe.frugl".into(),
+        sharded: false,
+        lora: None,
+        tune: frugl_train::Tune::Text,
+    };
+    let config = include_str!("qwen3_moe_config.json");
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let edits = [
+        ("\"train.bin\"", "\"rhymes.txt\""),
+        ("\"val.bin\"", "\"rhymes_val.txt\""),
+    ];
+    let t = trainer(&src, &edits, Allow::default());
+    // Params times 3 spread the router's probabilities, so that tokens
+    // pick different experts.
+    let loud = |p: Saved| Saved {
+        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 3.0).collect()),
+        ..p
+    };
+    let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+    let params: Vec<Saved> = params.into_iter().map(loud).collect();
+    let tokens: Vec<u32> = (0..16).map(|i| ((i * 7 + 3) % 30) as u32).collect();
+    for weights in [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4] {
+        let mut sampler = t
+            .build_sampler(&portable(), device(), weights, || {})
+            .unwrap();
+        let decode = |sampler| -> Vec<Vec<f64>> {
+            t.with_sampler(sampler, params.clone(), 0, |m, cache| {
+                assert!(cache);
+                let first = m.logits(Feed::Window(&tokens[..5], 0));
+                let rest = (5..16).map(|at| m.logits(Feed::Next(tokens[at], at)));
+                std::iter::once(first).chain(rest).collect()
+            })
+            .unwrap()
+        };
+        let cpu = t
+            .build_sampler(&portable(), Device::Cpu, weights, || {})
+            .unwrap();
+        let (got, want) = (decode(&sampler), decode(&cpu));
+        // The matrix-vector kernels add products in another order. The
+        // logits of these params are larger than a model's, so the error
+        // is taken relative to the largest.
+        let tol = if on_gpu() { 1e-3 } else { 5e-5 };
+        let mut worst = 0f64;
+        for (at, (got, want)) in got.iter().zip(&want).enumerate() {
+            let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+            let largest = want.iter().fold(0.0, |m: f64, w| m.max(w.abs()));
+            let off = off.fold(0.0, f64::max) / largest;
+            assert!(
+                off <= tol,
+                "{weights:?}, call {at}: off by {off} of {largest}"
+            );
+            worst = worst.max(off);
+        }
+        eprintln!("{weights:?}, 16 tokens: logits within {worst:.1e} of C's largest");
+        assert!(sampler.overlap, "{weights:?}: no steps are queued");
+        let s = Sampling {
+            prompt: "mary".into(),
+            tokens: 12,
+            temperature: 0.0,
+            seed: 0,
+        };
+        let mut text = |overlap: bool| {
+            sampler.overlap = overlap;
+            t.sample_from(&sampler, params.clone(), &s).unwrap()
+        };
+        assert_eq!(text(true), text(false), "{weights:?}");
     }
 }
 

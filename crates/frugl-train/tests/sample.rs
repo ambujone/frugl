@@ -159,14 +159,11 @@ fn gemma3() -> Trainer {
 }
 
 /// The program that `frugl new` writes for a Qwen3 mixture-of-experts
-/// model at toy size: 2 layers of 32 channels, each with 8 experts of 32
-/// channels of which a token goes through 3, and a context of 8.
+/// model at toy size, that of qwen3_moe.rs: 2 layers of 32 channels, each
+/// with 8 experts of 32 channels of which a token goes through 3, and a
+/// context of 8.
 fn qwen3_moe_src() -> String {
-    let config = r#"{"architectures": ["Qwen3MoeForCausalLM"], "vocab_size": 32,
-        "hidden_size": 32, "moe_intermediate_size": 32, "num_hidden_layers": 2,
-        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8,
-        "num_experts": 8, "num_experts_per_tok": 3, "norm_topk_prob": true,
-        "decoder_sparse_step": 1, "mlp_only_layers": [], "tie_word_embeddings": false}"#;
+    let config = include_str!("qwen3_moe_config.json");
     let o = NewOptions {
         batch: 2,
         context: 8,
