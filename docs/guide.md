@@ -1347,6 +1347,73 @@ the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
 
+### With LiteLLM
+
+[LiteLLM](https://github.com/BerriAI/litellm) reaches `frugl serve` through
+its OpenAI provider. These steps ran on a Mac with frugl 0.5.7 and LiteLLM
+1.113.3. Start the server:
+
+```
+frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal
+```
+
+In another terminal install LiteLLM with Python 3.10 or newer:
+
+```
+python3 -m venv litellm-env
+litellm-env/bin/pip install "litellm[proxy]==1.113.3"
+```
+
+From Python, put `openai/` before the model's name and give the server's
+address. Save this as `ask.py` and run `litellm-env/bin/python ask.py`:
+
+```python
+import litellm
+
+r = litellm.completion(
+    model="openai/SmolLM2-135M-Instruct",
+    api_base="http://127.0.0.1:8080/v1",
+    api_key="none",
+    messages=[{"role": "user", "content": "What is the capital of France?"}],
+)
+print(r.choices[0].message.content)
+```
+
+For the proxy save this as `config.yaml`:
+
+```yaml
+model_list:
+  - model_name: smollm2
+    litellm_params:
+      model: openai/SmolLM2-135M-Instruct
+      api_base: http://127.0.0.1:8080/v1
+      api_key: none
+```
+
+The proxy does not start without a master key. Make one and start it:
+
+```
+export LITELLM_MASTER_KEY="sk-$(openssl rand -hex 32)"
+litellm-env/bin/litellm --config config.yaml --host 127.0.0.1 --port 4000
+```
+
+Clients send that key to the proxy. In a third terminal set
+`LITELLM_MASTER_KEY` to the same key and ask:
+
+```
+curl http://127.0.0.1:4000/v1/chat/completions -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" -d '{"model": "smollm2", "messages": [{"role": "user", "content": "What is the capital of France?"}]}'
+```
+
+Streams, token counts, `stop`, `max_tokens`, `temperature`, `top_p`,
+`top_k`, `min_p` and `seed` work through both. So do tool calls with
+Qwen3. A few things to know:
+
+- frugl answers with the model it serves and ignores the name after `openai/`.
+- frugl ignores `response_format` so a reply may not be JSON.
+- `tool_choice` must be `"auto"` or `"none"`.
+- A prompt that is too long gives LiteLLM's `BadRequestError` and not its
+  `ContextWindowExceededError`.
+
 ## Use your model in Ollama
 
 `frugl export --gguf` writes a GGUF file, the format Ollama reads. The

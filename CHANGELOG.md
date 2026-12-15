@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- The [guide](docs/guide.md#with-litellm) shows how to use `frugl serve` from LiteLLM's Python SDK and proxy.
+
 ## 0.5.7 (2026-12-15)
 
 frugl runs mixture-of-experts models such as Qwen3-30B-A3B on the CPU and on CUDA. The first token of a reply comes sooner on Metal and CUDA, weights load faster and the first compile of a large program takes less than half the time.
