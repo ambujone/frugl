@@ -359,19 +359,21 @@ fn matmuls_pick_their_b_from_a_table() {
     let files = emit(&p, &layout, &options("picked")).unwrap().files;
     let (_, cu) = files.iter().find(|(f, _)| f == "picked.cu").unwrap();
     assert!(!cu.contains("frugl_cuda_gemm"));
+    // The kernels that take eight columns of C of a batch at once and four.
+    assert!(cu.contains("(live7_ ? ") && cu.contains("int live3_") && cu.contains("x_"));
     let n = check_for(
         Case {
             name: "picked",
             src,
             steps: 2,
             seed: 9,
-            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5)],
+            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
             scalars: &[],
         },
         Target::Gpu,
         GEMM_TOL,
     );
-    assert_eq!(n.gemm, 10);
+    assert_eq!(n.gemm, 12);
 }
 
 /// In the graph of [`quantized_weights`], only the matmuls with many rows

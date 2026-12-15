@@ -646,15 +646,20 @@ fn alone(
 /// what it loads is B. On a Tesla T4 that runs about 2.7 times as fast as
 /// one column per group. The elements of A for a block stay in registers,
 /// so only a C of one row or two shares them, and a small GEMM keeps
-/// [`MIN_GRID`] blocks or more. Columns next to each other in different
-/// batches have another A, and a limit along n, which no weights have,
-/// is checked for one column.
+/// [`MIN_GRID`] blocks or more. The columns of a group are of one batch,
+/// since another batch has another A and may have another B, so with
+/// batches the group's size divides n. A limit along n, which no weights have, is
+/// checked for one column.
 fn shared(g: &Gemm, lanes: usize) -> usize {
-    if g.batch > 1 || g.m > 2 || g.n_limit.is_some() {
+    if g.m > 2 || g.n_limit.is_some() {
         return 1;
     }
+    let outs = g.batch * g.n;
     let mut share = ROWS / g.m;
-    while share > 1 && (g.n * lanes).div_ceil(BLOCK * share) < MIN_GRID {
+    while share > 1
+        && (g.batch > 1 && !g.n.is_multiple_of(share)
+            || (outs * lanes).div_ceil(BLOCK * share) < MIN_GRID)
+    {
         share /= 2;
     }
     share
