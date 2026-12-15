@@ -1781,6 +1781,13 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         assert!(text.ends_with(want), "{args:?}: {text}");
     }
 
+    // A GRPO step is a LoRA step already.
+    let grpo = ["--task", "grpo", "--context", "256", "--batch", "2"];
+    let (ok, text) = fit(&[&[&config[..], "--budget", "1MiB"][..], &grpo].concat());
+    assert!(!ok);
+    let both = "with `allow store bf16 for activations, store int8 for optimizer`";
+    assert_eq!(text.matches(both).count(), 1, "{text}");
+
     // Generating text: smaller weights, then a shorter context.
     let (ok, text) = fit(&[dir, "--task", "infer", "--budget", "45MiB"]);
     assert!(!ok);
@@ -1821,7 +1828,6 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
              the step's working memory\n"
         )
     );
-    let grpo = ["--task", "grpo", "--context", "256", "--batch", "2"];
     let (ok, text) = fit(&[&[&config[..], "--budget", "400MiB"][..], &grpo].concat());
     assert!(ok, "{text}");
     assert!(
@@ -2357,10 +2363,16 @@ fn serve_picks_a_context_that_fits() {
 
     let out = refuse(&["--budget", "4MiB", "--context", "4096"]);
     assert!(out.contains("does not fit in 4.00 MiB: "), "{out}");
-    assert!(out.contains("Use --context 512, which fits, or "), "{out}");
+    assert!(out.contains("\n  with --context 512 it fits\n"), "{out}");
     let out = refuse(&["--budget", "10KiB"]);
     let want = "does not fit in 10.00 KiB even with a context of 256 tokens: ";
     assert!(out.contains(want), "{out}");
+    assert!(out.contains("\n  with --weights q4 it is "), "{out}");
+    // Nothing that is set already is suggested, nor what does not help.
+    let out = refuse(&["--budget", "10KiB", "--weights", "q4"]);
+    assert!(out.contains(want) && !out.contains("--"), "{out}");
+    let out = refuse(&["--budget", "10KiB", "--weights", "q4", "--context", "512"]);
+    assert!(!out.contains("--"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

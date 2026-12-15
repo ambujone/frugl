@@ -279,10 +279,11 @@ options for serve:
   --budget SIZE                the memory that the weights, the KV cache
                                and the models must fit in, as frugl plan
                                --sample plans them (default: with
-                               --backend cuda 9/10 of the GPU's free
-                               memory, otherwise 3/4 of this computer's
-                               memory, with --backend metal at most the
-                               GPU's largest buffer, or none)
+                               --backend cuda the GPU's free memory less
+                               a tenth of it or 2 GiB, whichever is less,
+                               otherwise 3/4 of this computer's memory,
+                               with --backend metal at most the GPU's
+                               largest buffer, or none)
   --temperature T              for requests that give none (default: 0.2)
   --top-k K, --top-p P, --min-p P
                                for requests that give none, draw only from
@@ -2149,6 +2150,11 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
         stops,
         draw,
         seed: o.seed,
+        // A program sets its own context.
+        longest: match named.is_dir() {
+            true => longest_context(path)?.unwrap_or(usize::MAX),
+            false => t.shape[1],
+        },
     };
     let mut context = t.context(o.device());
     let run = |logits: &mut frugl_train::Logits, cache: bool| {
@@ -2192,79 +2198,75 @@ fn fit_serving(
     need_weights: bool,
 ) -> Result<(ChatModel, usize, String), String> {
     let device = o.device();
-    let (limit, whence) = match budget {
-        Some(b) => (b, String::new()),
-        None => serve_budget(device),
-    };
+    let budget = budget.map_or_else(|| serve_budget(device), fit::Budget::given);
+    let limit = budget.limit;
     let dir = Path::new(path).is_dir();
     // A program has its own context and takes none.
     let find = |t: usize| {
         let context = if dir { Some(t) } else { context };
         ChatModel::find("serve", path, o, context, need_weights)
     };
-    let plan = |m: &ChatModel, chunk: usize| {
-        frugl_train::plan_sampling_by(
-            &m.module,
-            device.target(),
-            weights,
-            chunk,
-            device.kv_cache(),
-        )
-        .map_err(|e| format!("{}: {e}", m.program))
+    let plan = |m: &ChatModel, w: frugl_train::Weights, chunk: usize| {
+        frugl_train::plan_sampling_by(&m.module, device.target(), w, chunk, device.kv_cache())
+            .map_err(|e| format!("{}: {e}", m.program))
     };
-    let bytes = |t: usize, chunk: usize| Ok(plan(&find(t)?, chunk)?.total_bytes());
+    let bytes = |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.total_bytes());
     let (contexts, longest) = match context {
         Some(t) => (vec![t], None),
         None if dir => {
-            let config = Path::new(path).join("config.json");
-            let longest = frugl_train::hf_longest(&model_config("serve", &config)?)
-                .map_err(|e| format!("{}: {e}", config.display()))?;
+            let longest = longest_context(path)?;
             let most = match (longest, limit) {
                 (Some(n), Some(_)) => n,
                 (n, _) => n.map_or(fit::UNKNOWN, |n| n.min(fit::UNKNOWN)),
             };
             (fit::contexts(most), Some(longest))
         }
-        None => (vec![plan(&find(0)?, fit::SHORTEST)?.context], None),
+        None => {
+            let p = plan(&find(0)?, weights, fit::SHORTEST)?;
+            (vec![p.context], None)
+        }
     };
-    let fitted = fit::pick(&contexts, limit, bytes)?;
+    let fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
     let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
-    let summary = plan(&m, chunk)?.summary();
-    let limit_text = limit.map(|b| format!("{}{whence}", frugl_plan::fmt_bytes(b)));
-    if fitted.is_some() {
-        let fits = limit_text.map_or(String::new(), |b| format!(", fits in {b}"));
+    let p = plan(&m, weights, chunk)?;
+    let (summary, total) = (p.summary(), p.total_bytes());
+    let Some(b) = limit.filter(|_| fitted.is_none()) else {
+        let fits = limit.map_or(String::new(), |b| format!(", fits in {}", budget.text(b)));
         let mut notes = format!("memory plan: {summary}{fits}");
         if let Some(longest) = longest {
             let why = fit::why(t, longest, limit.is_some());
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
         return Ok((m, chunk, notes));
-    }
-    let limit_text = limit_text.unwrap_or_default();
-    let quantize = "--weights q8 or q4, which store the weights in about half or a quarter of \
-                    the memory of bf16";
-    let (even, instead) = if longest.is_some() {
-        let instead = match device {
-            Device::Cuda => "Use a smaller model".into(),
-            _ => format!("Use a smaller model or {quantize}"),
-        };
-        (format!(" even with a context of {t} tokens"), instead)
-    } else {
-        let halves: Vec<usize> = (1..)
-            .map(|k| t >> k)
-            .take_while(|&c| dir && c >= fit::SHORTEST)
-            .collect();
-        let smaller = match fit::pick(&halves, limit, bytes) {
-            Ok(Some((c, _))) => format!("Use --context {c}, which fits,"),
-            _ => "Use a smaller --context,".into(),
-        };
-        (String::new(), format!("{smaller} or {quantize}"))
     };
-    Err(format!(
-        "the model does not fit in {limit_text}{even}: {summary}. {instead}. --budget SIZE sets \
-         the limit"
-    ))
+    let even = match longest {
+        Some(_) => format!(" even with a context of {t} tokens"),
+        None => String::new(),
+    };
+    // Only a context that the user set can be shorter.
+    let shorter = match context {
+        Some(t) if dir => fit::halves(t),
+        _ => Vec::new(),
+    };
+    let mut s = format!(
+        "the model does not fit in {}{even}: {summary}, over by {}",
+        budget.text(b),
+        frugl_plan::fmt_bytes(total - b)
+    );
+    s += &fit::smaller(b, t, &shorter, weights, bytes)?;
+    if total <= budget.most {
+        s += "\n  --budget SIZE sets another limit";
+    }
+    Err(s)
+}
+
+/// The most tokens that the model in directory `dir` takes, if its config
+/// says so.
+fn longest_context(dir: &str) -> Result<Option<usize>, String> {
+    let config = Path::new(dir).join("config.json");
+    frugl_train::hf_longest(&model_config("serve", &config)?)
+        .map_err(|e| format!("{}: {e}", config.display()))
 }
 
 /// The number `v` of option `name`, from 0 to 1.
@@ -2277,22 +2279,16 @@ fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
 }
 
 /// The memory that `frugl serve` fits a model in on `device` without
-/// `--budget`, and where that number comes from, if frugl can tell. On a
-/// CUDA GPU it is 9/10 of the memory that the GPU has free, which leaves
-/// room for cuBLAS and the code of the kernels. Elsewhere it is 3/4 of
+/// `--budget`. On a CUDA GPU it is [`fit::Budget::cuda`]. Elsewhere it is 3/4 of
 /// this computer's memory, or on a Mac's GPU its largest buffer if that is
 /// less, since a larger plan does not run there.
-fn serve_budget(device: Device) -> (Option<u64>, String) {
-    let fmt = frugl_plan::fmt_bytes;
+fn serve_budget(device: Device) -> fit::Budget {
     if device == Device::Cuda {
         return match frugl_train::cuda_memory() {
-            Ok((free, _)) => (
-                Some(free / 10 * 9),
-                format!(" (9/10 of the {} free on the GPU)", fmt(free)),
-            ),
+            Ok((free, _)) => fit::Budget::cuda(free),
             Err(e) => {
                 eprintln!("note: {e}, so frugl cannot check that the model fits on the GPU");
-                (None, String::new())
+                fit::Budget::given(None)
             }
         };
     }
@@ -2301,14 +2297,17 @@ fn serve_budget(device: Device) -> (Option<u64>, String) {
         _ => None,
     };
     match (memory_bytes(), buffer) {
-        (m, Some(n)) if m.is_none_or(|m| n < m / 4 * 3) => {
-            (Some(n), " (the largest buffer of this Mac's GPU)".into())
-        }
-        (Some(m), _) => (
-            Some(m / 4 * 3),
-            format!(" (3/4 of this computer's {})", fmt(m)),
-        ),
-        (None, _) => (None, String::new()),
+        (m, Some(n)) if m.is_none_or(|m| n < m / 4 * 3) => fit::Budget {
+            limit: Some(n),
+            whence: " (the largest buffer of this Mac's GPU)".into(),
+            most: n,
+        },
+        (Some(m), _) => fit::Budget {
+            limit: Some(m / 4 * 3),
+            whence: format!(" (3/4 of this computer's {})", frugl_plan::fmt_bytes(m)),
+            most: buffer.map_or(m, |n| n.min(m)),
+        },
+        (None, _) => fit::Budget::given(None),
     }
 }
 

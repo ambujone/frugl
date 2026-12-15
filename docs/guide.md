@@ -1282,8 +1282,9 @@ serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
 
 The limit is 3/4 of the computer's memory. With `--backend metal` it is at
-most the largest buffer that the GPU takes, and with `--backend cuda` it
-is 9/10 of the memory the GPU has free. `--budget` sets another limit.
+most the largest buffer that the GPU takes. With `--backend cuda` it is the
+memory the GPU has free less a tenth of it or 2 GiB, whichever is less.
+`--budget` sets another limit.
 
 The context is the longest conversation that the model can read, with its
 reply. Without `--context`, a model given by its id or directory gets as
@@ -1292,8 +1293,8 @@ context needs more memory and reads prompts more slowly, even short ones,
 so set `--context` for more, or for less to make a small chat faster. If
 config.json does not say how many tokens the model takes, or with
 `--budget none`, the context is 1024. frugl never lowers a `--context`
-that you set. If it does not fit, `frugl serve` stops and names a smaller
-one that does.
+that you set. If it does not fit, `frugl serve` stops and names the
+`--context` or `--weights` that would fit.
 
 A prompt is read in chunks of 256 tokens, or fewer if the context is
 shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
