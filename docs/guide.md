@@ -11,6 +11,157 @@ crates/frugl-cli` puts `frugl` on your `PATH`, or run
 
 [How frugl compiles a model](compiler.md) explains what happens between a program and its kernels.
 
+## Install
+
+You need a C compiler: `xcode-select --install` on macOS or
+`sudo apt update && sudo apt install build-essential libopenblas-dev` on
+Ubuntu and Debian.
+
+With Homebrew on an Apple silicon Mac or on Linux x86_64:
+
+```
+brew install ambujone/tap/frugl
+cp -R "$(brew --prefix)/share/frugl/examples" .
+```
+
+The last line copies the examples to the folder you are in.
+
+Without Homebrew on macOS with Apple silicon:
+
+```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+tar -xzf frugl-macos-arm64.tar.gz && cd frugl-macos-arm64
+export PATH="$PWD:$PATH"
+```
+
+If you download it in your browser instead, macOS says it cannot verify frugl
+because Apple has not checked (notarized) it yet. Run
+`xattr -d com.apple.quarantine frugl` in the unpacked folder and try again.
+
+Or on Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later):
+
+```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
+export PATH="$PWD:$PATH"
+```
+
+To build from source instead, install Rust 1.88 or newer from
+[rustup.rs](https://rustup.rs) and run:
+
+```
+git clone https://github.com/ambujone/frugl && cd frugl
+cargo install --path crates/frugl-cli
+```
+
+Older versions are on the
+[releases page](https://github.com/ambujone/frugl/releases).
+
+## The quick start in detail
+
+The [README](../README.md#try-it-in-5-minutes) teaches SmolLM2-135M-Instruct
+to talk like a pirate and runs it in Ollama. This section has what it leaves
+out.
+
+**The fit check.** `frugl fit` reads just the model's config.json and
+downloads no weights. LoRA trains a small add-on while the model's own
+weights stay frozen. With a budget of 2 GiB the whole report is:
+
+```
+error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 2.00 GiB: the smallest plan is 2.50 GiB, over by 507.88 MiB
+  with `allow store bf16 for activations` the smallest plan is 2.15 GiB, still over by 152.88 MiB
+  with `allow store int8 for optimizer` the smallest plan is 2.44 GiB, still over by 450.43 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 2.09 GiB, still over by 95.43 MiB
+  with --weights q8 it fits: 1.98 GiB
+```
+
+`--weights q8` stores the frozen weights in 8 bits. An `allow` line goes in
+the train block of the program that `frugl new` writes.
+
+**The fine-tune.** `frugl new` writes the model as a program with LoRA and
+`--chat` makes it learn from the replies in the 207 pirate chats that come
+with frugl. The question about the holiday is not in the chats it learned
+from. Before training the model said "Where to go on holiday can vary
+greatly depending on your preferences, budget, and interests."
+
+On an M4 MacBook Air the 100 steps took 48 seconds plus 14 seconds of
+compiling the first time. On a free 4-CPU Kaggle machine without a GPU they
+took 9 to 14 minutes plus 1.5 to 2.5 minutes of compiling. With an NVIDIA GPU
+and `nvcc` from the CUDA toolkit, add `--backend cuda` to the `train` and
+`chat` lines. If the download stops, run the command again and it picks up
+where it stopped.
+
+**Your own data.** frugl uses the chats in `val.jsonl` to check the model on
+chats it does not learn from. Each conversation is cut at 128 tokens. For
+longer ones add `--context 512` to the `frugl new` line.
+[Fine-tuning on conversations](#fine-tuning-on-conversations) covers system
+messages and tool calls.
+
+**Chat.** Leave out `echo` to keep talking and press Ctrl-D when you are done:
+
+```
+frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json
+```
+
+`frugl serve` with the same options lets apps made for OpenAI's chat API use
+the model on your computer.
+A model as small as SmolLM2-135M gets many facts wrong. To try the pirate
+model without training it, run
+`frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl`
+([on Hugging Face](https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl)).
+
+## Will training fit?
+
+Training repeats one step many times: read some text and update the weights.
+Before it runs frugl estimates the memory a step takes. That is its plan. To
+save memory it can drop some values and compute them again when they are
+needed. That takes more computing but gives the same results.
+
+### The recording in the README
+
+A small chat model learns to talk like a pirate. Training does not fit the
+450 MiB limit at first, so frugl stops and names the line to add. With that
+line it fits. The small edit adds a trainable gain to each MLP neuron and
+only that part is trained. It is the feed-forward part of
+[(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
+Training and compiling are sped up and the question was picked from 10. The
+447 MiB is frugl's plan for a training step. The whole process peaked at
+623 MB.
+
+### `frugl fit`
+
+`frugl fit` without `--task` plans a full fine-tune that updates every
+weight:
+
+```
+frugl fit unsloth/Llama-3.2-1B --budget 8GiB
+```
+
+```
+error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not fit in 8.00 GiB: the smallest plan is 15.43 GiB, over by 7.43 GiB
+  with `allow store bf16 for activations` the smallest plan is 15.36 GiB, still over by 7.36 GiB
+  with `allow store int8 for optimizer` the smallest plan is 8.56 GiB, still over by 571.48 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.49 GiB, still over by 503.36 MiB
+  with --task lora it fits: 7.92 GiB
+```
+
+Without `--budget` it uses the same 3/4 of your computer's memory as `frugl serve`.
+`--task lora`, `train` and `infer` plan a LoRA fine-tune, training from
+scratch and generating text. When nothing else fits it tries a smaller
+`--batch` with an `accumulate` line. That reads as many rows for each optimizer
+step and only takes longer. Last it tries a shorter `--context`, which changes what
+the model trains on. An `allow` or `accumulate` line goes in the train block of
+the program that `frugl new` writes. `frugl new` takes `--batch` and
+`--context` as `frugl fit` does.
+
+You can also [check a model in your browser](https://ambujone.github.io/frugl/)
+with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only
+Gemma 3 model of up to about 8B.
+
 ## Commands
 
 Requires Rust 1.88 or newer. `frugl build` output and the default
@@ -54,8 +205,8 @@ On a fanless MacBook Air (M4, 16 GB), the GPU is faster than the C backend
 on the larger models and slower on the tiny one. A GPT-2 124M step takes
 178 ms with the tiled kernel, 137 ms with `--gemm mps` and 268 ms with the
 C backend. A tiny-model step takes 0.95 ms with the tiled kernel, 2.2 ms
-with MPS and 0.47 ms with the C backend. The README's
-[Speed](../README.md#speed) section has the 3.2M-param GPT too.
+with MPS and 0.47 ms with the C backend. The
+[benchmarks](benchmarks.md#training-on-a-mac) have the 3.2M-param GPT too.
 
 With an NVIDIA GPU and `nvcc` from the CUDA toolkit, `--backend cuda`
 runs the kernels on that GPU. See [CUDA](#cuda).
@@ -226,10 +377,11 @@ and cours the puve athe ilg
 ...
 ```
 
-A uniform guess over 30 characters has a loss of ln 30 = 3.40. The held-out
+The text is shaped like the rhymes but is not real words yet. A uniform
+guess over 30 characters has a loss of ln 30 = 3.40. The held-out
 rhymes reach 2.50. The time is for the C backend on an Apple M4, from one
 run with the default threads. It counts the first steps: 0.85 ms per
-step. The 0.47 ms per step in the README is the median of 7 runs of
+step. The 0.47 ms per step in the [benchmarks](benchmarks.md) is the median of 7 runs of
 2,000 steps on one thread after 10 warmup steps. The first run also
 compiles the step with `cc`, which takes about 7 seconds on an idle M4 and
 longer on a busy one. The compiled step is kept in `~/.cache/frugl` (or
@@ -354,6 +506,8 @@ frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/t
 
 ## TinyStories
 
+<img src="../assets/frugl-tinystories.svg" width="860" alt="frugl training a 7.6M-parameter GPT on TinyStories: the training loss falls from 10.85 to 2.10 over 12,000 steps (2.13 on held-out stories) and the model writes a short story. Real log of an 85-minute run, sped up.">
+
 On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
 TinyStories in 85 minutes: 12,000 steps of 16x128 tokens, with other jobs
 running on the machine. The loss fell from 10.85 at the first step to 2.13
@@ -402,6 +556,20 @@ frugl maps the token files from disk instead of reading them into memory.
 That run predates the change and peaked at 3.8 GB. The same program now
 peaks at a 1.21 GB memory footprint, with evaluation, sampling and
 `--save`. Its step plans 1.10 GiB, which is 1.18 GB.
+
+The trained model is on the
+[v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1).
+Download it (92 MB) and read one:
+
+```
+curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck &&
+curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin &&
+frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
+```
+
+```
+The little dragon didn't want to eat the other fruits, but he wanted to eat them. He asked his mom for help, but she could not. ...
+```
 
 ## A small Llama
 
@@ -487,7 +655,23 @@ The first run compiles the model with `cc`, which took about 70 seconds
 on an M4 with other jobs running, and up to 3.5 minutes when the machine
 was busy. After that the 60 tokens take under a second and the process
 peaks at 371 MB. `--backend interp` needs no compiler and no wait: it wrote 8
-tokens in 32 seconds. The program sets the context to 128 tokens with `T`.
+tokens in 32 seconds. The program is about 110 lines and sets the context to
+128 tokens with `T`.
+
+Or run it from its own folder at temperature 0:
+
+```
+cd examples/smollm2
+curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
+curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
+frugl sample smollm2.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The largest planet in the solar system is" --temperature 0 --tokens 12
+```
+
+```
+The largest planet in the solar system is Jupiter. It is the largest planet in the solar system and
+```
+
+In this run compiling took about 15 seconds on an M4 with other jobs running.
 
 Give `--prompt` more than once to generate several texts at once:
 
@@ -1162,6 +1346,13 @@ the token that ends a message, which `text` and `tokens` leave out, and
 too long to leave room for a reply is an error.
 
 ## Training with a reward (GRPO)
+
+<picture>
+  <source media="(max-width: 600px)" srcset="../assets/frugl-grpo-phone.svg">
+  <img src="../assets/frugl-grpo.svg" width="830" alt="A terminal: frugl new --grpo --lora 16 writes a GRPO training program for SmolLM2-135M-Instruct, with a reward line that runs python3 reward.py. A small diff sets 50 steps and an evaluation on the 20 test prompts every 25. Training, sped up 60x, prints the mean reward of each step, and the mean reward on the test prompts goes from 0.0563 before training to 0.1812 after 25 steps and 0.4688 after 50. Asked 'What is 41 + 56?', the downloaded model writes 41 + 56 = 97 and keeps going to 97 + 56 = 143. The trained model answers '41 + 56 = 97.'">
+</picture>
+
+*The example below takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.*
 
 GRPO trains a model on scores instead of example answers. For each
 prompt, frugl draws a group of replies with the weights being trained, a
@@ -2478,3 +2669,61 @@ CPU, so no GPU is needed. `scripts/kaggle-cuda.sh` builds them with `nvcc`
 and runs them on a Kaggle GPU, then trains the three models above with
 `cargo run --release -p frugl-codegen-cuda --example cuda_train` and runs
 the two PyTorch models.
+
+## Limits
+
+- Pre-alpha with one author.
+- Only GPT-style models that predict the next token and have sizes fixed when the
+  program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
+  Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B, and
+  Gemma 3 270M.
+- Training data is text or conversations. Chat knows five formats (templates):
+  ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off, Llama 3, Gemma 3 and
+  Mistral 7B Instruct v0.3. Only Qwen3's writes tool calls.
+- Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
+  through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
+  split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
+  also been loaded from its two files to generate text on a T4 but not compared
+  with transformers.
+- Three kinds of tokenizer (which splits text into tokens): one token per
+  character, GPT-2's from llm.c's tokenizer file and a Hugging Face
+  `tokenizer.json` with a BPE model. The BPE model can be byte-level
+  (GPT-2, SmolLM2, Qwen2.5, Qwen3 and Llama 3) or SentencePiece's (Llama 2,
+  Mistral and Gemma 3). Unigram models such as T5's do not load.
+- The budget covers the training step: its params, optimizer state and
+  temporary buffers. It does not cover the rest of the process: the
+  data, the runtime and the compiled step. With the C backend, evaluation and
+  sampling run on the step's params and in its memory. Two peaks of the whole
+  process on macOS: the TinyStories step plans 1.10 GiB (1.18 GB) and peaks at
+  1.21 GB. The GPT-2 124M step at batch 4x64 plans 1.93 GiB (2.07 GB) and peaks
+  at 2.12 GB as the example runs it, starting from `gpt2_124M.bin` with
+  evaluation.
+- The 8.25 GiB plan of Llama 3.2 1B stores activations in bf16 and optimizer
+  state in int8, which changes results a little. Most of the saving comes
+  from the int8 state. It is at batch 1x128 on a fanless M4 MacBook Air. There
+  a step takes 2.9 s and the longest run so far is 50 steps.
+- On Linux install OpenBLAS (`libopenblas-dev`): without it frugl uses
+  its own matrix multiply (GEMM). That is about 10x slower than Apple's
+  Accelerate at GPT-2 size.
+- The Metal backend (`--backend metal`, macOS only) runs every example.
+  With `--gemm mps` it is about 2x faster than the C backend at GPT-2
+  size but slower on the tiny model. Its training step has not been
+  compared with a GPU framework. [Against Ollama](#against-ollama-on-a-mac)
+  compares how it generates text.
+- The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
+  new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
+  there and so is PyTorch's in fp16 ([benchmarks](benchmarks.md#training-gpt-2-on-a-tesla-t4)).
+- LoRA (which trains a small add-on instead of all the weights) is behind
+  Unsloth on CUDA. On Qwen3-0.6B at batch 4x128 and rank 16 on a T4, a step
+  takes frugl 582 ms and 3,845 MiB of GPU memory.
+  With `--budget 2GiB` it takes 751 ms and 2,155 MiB. Unsloth with 16-bit weights took 158
+  ms and 2,375 MiB in the same run. Its other settings use less memory
+  still: 1,163 MiB at the lowest ([LoRA](#lora)).
+- q8 and q4 weights on CUDA are fast only when a model generates text.
+  Reading a prompt still widens them a slice at a time for cuBLAS, to f16
+  for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the first token of
+  a 596-token prompt took 1.05 s against 0.21 s in llama.cpp. QLoRA
+  training widens both to f32.
+- The largest full fine-tune so far is Qwen2.5-3B for 5 steps on a Kaggle CPU
+  machine. The largest LoRA fine-tune is Qwen3-8B for 30 steps on a Kaggle
+  GPU.
