@@ -1,10 +1,10 @@
 # <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-### Fine-tune a small language model on your own computer and know it fits in memory before you start
+### Fine-tune a small language model on your own computer and check that it fits in memory before you start
 
 A training run is one file that frugl writes for you and you can change.
 frugl works out the memory it needs before anything runs. If it does not fit,
-frugl stops and names the line that would make it fit.
+frugl stops and says what would make it fit. Your data stays on your machine.
 
 ```
 brew install ambujone/tap/frugl
@@ -19,7 +19,6 @@ nothing to install.
   <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
 </picture>
 
-
 *A recording with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 447 MiB is the plan for a training step and the whole process peaked at 623 MB ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
 
 - **Llama 3.2 1B on a 16 GB MacBook Air.** All 1.2 billion weights trained for
@@ -29,8 +28,8 @@ nothing to install.
 - **Qwen3-8B on a free 16 GB Kaggle GPU.** A 30-step LoRA fine-tune with the
   model's weights in 4 bits peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
 - **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac.
-  PyTorch took 6.90 GiB in its default mode. Tuned by hand it took 3.82 GiB and was faster than frugl
-  ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
+  PyTorch took 6.90 GiB in its default mode. Tuned by hand it took 3.82 GiB and
+  was faster than frugl ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
 - **No outside packages.** All 12 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.
