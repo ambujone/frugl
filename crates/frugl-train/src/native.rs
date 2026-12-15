@@ -33,7 +33,7 @@ use crate::{
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
 use frugl_codegen_cuda::Widen;
-use frugl_codegen_gpu::GemmKernel;
+use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
 use frugl_ir::{DType, Persistent, QBLOCK, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
@@ -1364,7 +1364,7 @@ fn load<'p>(
         }
         let src = match device {
             Device::Cpu => emit(p, layout, &opts),
-            Device::Metal => frugl_codegen_gpu::emit_with(p, layout, &opts, gemm),
+            Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
             Device::Cuda | Device::CudaEmulated => {
                 // A prompt's matmuls have many rows, which tensor cores
                 // are fast at.
@@ -1406,8 +1406,8 @@ fn load<'p>(
         let mut link = vec!["-shared"];
         link.extend(gemm_link.iter().map(String::as_str));
         if device == Device::Metal {
-            compile.extend(frugl_codegen_gpu::COMPILE_FLAGS);
-            link.extend(frugl_codegen_gpu::LINK_FLAGS);
+            compile.extend(frugl_codegen_metal::COMPILE_FLAGS);
+            link.extend(frugl_codegen_metal::LINK_FLAGS);
         }
         link.push("-lm");
         Compiler {

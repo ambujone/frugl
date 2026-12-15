@@ -5,7 +5,7 @@
 //! Set `FRUGL_BLESS=1` to rewrite them.
 
 use frugl_codegen_c::Options;
-use frugl_codegen_gpu::emit;
+use frugl_codegen_metal::emit;
 use frugl_ir::text;
 use frugl_plan::{plan_for, update_in_place};
 use frugl_sched::{Target, schedule_for};

@@ -52,7 +52,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "frugl-codegen-gpu"
+name = "frugl-codegen-metal"
 version = "0.5.7"
 dependencies = [
  "frugl-autodiff",
@@ -109,7 +109,7 @@ dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
  "frugl-codegen-cuda",
- "frugl-codegen-gpu",
+ "frugl-codegen-metal",
  "frugl-front",
  "frugl-interp",
  "frugl-ir",

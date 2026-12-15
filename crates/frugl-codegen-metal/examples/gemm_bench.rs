@@ -1,7 +1,7 @@
 //! Times the Metal training step of a `.frugl` program with each GEMM
 //! kernel, without the training loop around it.
 //!
-//!     cargo run --release -p frugl-codegen-gpu --example gemm_bench -- \
+//!     cargo run --release -p frugl-codegen-metal --example gemm_bench -- \
 //!         bench/gpt_3m.frugl [--gemm tiled|reference|mps] [--steps N] \
 //!         [--warmup N] [--shapes] [-o DIR]
 //!
@@ -14,7 +14,7 @@
 
 use frugl_autodiff::{StepOptions, build_template_step_with};
 use frugl_codegen_c::Options;
-use frugl_codegen_gpu::{COMPILE_FLAGS, GemmKernel, LINK_FLAGS, emit_with};
+use frugl_codegen_metal::{COMPILE_FLAGS, GemmKernel, LINK_FLAGS, emit_with};
 use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{KernelBody, Target};
 use std::collections::BTreeMap;

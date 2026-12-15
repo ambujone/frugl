@@ -11,7 +11,9 @@ mod support;
 
 use frugl_autodiff::build_template_step;
 use frugl_codegen_c::Options;
-use frugl_codegen_gpu::{COMPILE_FLAGS, GemmKernel, LINK_FLAGS, Place, emit, emit_with, placement};
+use frugl_codegen_metal::{
+    COMPILE_FLAGS, GemmKernel, LINK_FLAGS, Place, emit, emit_with, placement,
+};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,

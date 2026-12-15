@@ -76,7 +76,7 @@ because the web demo reads them from there. CI checks that the two match.
 | `frugl-sched` | scheduling and fusing Graph IR into Kernel IR |
 | `frugl-plan` | memory planning: liveness, packing, recomputation, budgets |
 | `frugl-codegen-c` | the C99 backend |
-| `frugl-codegen-gpu` | the Metal backend |
+| `frugl-codegen-metal` | the Metal backend |
 | `frugl-codegen-cuda` | the CUDA backend |
 | `frugl-train` | training and sampling with the interpreter, C, Metal or CUDA |
 | `frugl-cli` | the `frugl` command |

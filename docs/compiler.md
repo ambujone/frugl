@@ -19,7 +19,7 @@ flowchart TD
     step2 -->|"frugl-sched: fusion, views as strides"| kir["Kernel IR"]
     kir -->|"frugl-plan: in-place updates, liveness, packing"| lay["Kernel IR and arena layout"]
     lay --> c["frugl-codegen-c: C99"]
-    lay --> metal["frugl-codegen-gpu: Metal and C"]
+    lay --> metal["frugl-codegen-metal: Metal and C"]
     lay --> cuda["frugl-codegen-cuda: CUDA"]
     fwd -.-> interp["frugl-interp: runs any graph"]
     step -.-> interp
@@ -261,7 +261,7 @@ split into files of at least 512 KB of C, which compile at the same time,
 one `cc` per performance core and at most 6 (`FRUGL_JOBS` sets how many).
 One more `cc` links them into the library.
 
-`crates/frugl-codegen-gpu` is the Metal backend. It takes a program
+`crates/frugl-codegen-metal` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,
 `merge.rs` merges elementwise kernels over the same loops and `group.rs`
 puts small kernels that wait for each other, such as those of a norm, into

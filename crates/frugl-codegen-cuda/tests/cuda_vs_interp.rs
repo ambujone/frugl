@@ -252,7 +252,7 @@ fn elementwise_broadcast_cast_iota() {
 fn tanh_of_large_inputs() {
     let n = check(Case {
         name: "tanh",
-        src: include_str!("../../frugl-codegen-gpu/tests/graphs/tanh.fgir"),
+        src: include_str!("../../frugl-codegen-metal/tests/graphs/tanh.fgir"),
         steps: 1,
         seed: 3,
         int_bounds: &[],
@@ -577,7 +577,7 @@ fn softmax_xent_long_rows() {
 fn rows_of_every_width() {
     let n = check(Case {
         name: "rows",
-        src: include_str!("../../frugl-codegen-gpu/tests/graphs/rows.fgir"),
+        src: include_str!("../../frugl-codegen-metal/tests/graphs/rows.fgir"),
         steps: 2,
         seed: 10,
         int_bounds: &[("tgt", 97)],

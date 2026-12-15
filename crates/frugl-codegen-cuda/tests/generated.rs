@@ -43,7 +43,7 @@ fn golden(name: &str, src: &str) {
 fn momentum_source_is_unchanged() {
     golden(
         "momentum",
-        include_str!("../../frugl-codegen-gpu/tests/graphs/momentum.fgir"),
+        include_str!("../../frugl-codegen-metal/tests/graphs/momentum.fgir"),
     );
 }
 
