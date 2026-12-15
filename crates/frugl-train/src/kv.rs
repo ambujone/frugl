@@ -66,8 +66,8 @@ pub struct Kv {
     pub chunk: usize,
 }
 
-/// The tokens that the short prefill reads at once: one tile of rows of
-/// the Metal backend's GEMM.
+/// The tokens that the short prefill of a GPU reads at once: one tile of
+/// rows of the Metal backend's GEMM.
 pub const SHORT: usize = 64;
 
 /// The state of the greedy graph that holds how many of the first tokens

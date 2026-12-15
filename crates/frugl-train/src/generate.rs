@@ -301,17 +301,13 @@ impl Context {
 /// How many times faster than one token at a time a model with a KV
 /// cache on `device` reads a prompt in its prefill.
 ///
-/// Measured with Qwen3-0.6B in bf16 on a Tesla T4, with few tokens in the
-/// cache, a chunk of 256 took as long as 15 steps at a context of 4096, 17
-/// at 8192 and 21 at 16384, and a chunk of 1024 as long as about 50 at
-/// 4096. With 16, chunks of 256 are used from 17 new tokens on and chunks
-/// of 1024 from 65. On the Metal GPU of an M4, with SmolLM2-135M in q4, a
-/// chunk of 64 took as long as about 9 steps and a chunk of 256 as long as
-/// 25 to 40, at a context of 4096.
+/// Measured in q4 at a context of 4096, a chunk of 64 took as long as about
+/// 11 steps with Qwen3-0.6B on a Tesla T4, 9 with Qwen3-8B on an L4 and 9
+/// with SmolLM2-135M on the Metal GPU of an M4, where a chunk of 256 took
+/// as long as 25 to 40. With 8, chunks of 64 are used from 9 new tokens on.
 fn prefill(device: Device) -> usize {
     match device {
-        Device::Cuda | Device::CudaEmulated => 16,
-        Device::Metal => 8,
+        Device::Metal | Device::Cuda | Device::CudaEmulated => 8,
         Device::Cpu => 4,
     }
 }
@@ -404,10 +400,10 @@ mod tests {
         for (device, chunk, most) in [
             (Cpu, 256, 64),
             (Metal, 256, 32),
-            (Cuda, 256, 16),
-            (CudaEmulated, 256, 16),
+            (Cuda, 256, 32),
+            (CudaEmulated, 256, 32),
             (Cpu, 1024, 256),
-            (Cuda, 1024, 64),
+            (Cuda, 1024, 128),
         ] {
             let how = |cached: usize, new: usize| {
                 let mut ctx = Context::new(4096, chunk, 100, device);
@@ -436,7 +432,7 @@ mod tests {
         }
     }
 
-    /// With a short prefill of 64 tokens, a prompt on Metal is read in
+    /// With a short prefill of 64 tokens, a prompt on a GPU is read in
     /// chunks from 9 new tokens on, whatever the long prefill reads at once.
     #[test]
     fn a_short_prefill_reads_short_prompts() {
