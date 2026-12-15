@@ -720,7 +720,11 @@ fn program(c: &Config, o: &NewOptions) -> String {
             c.theta, r.factor
         ),
     };
-    let w = WeightFiles::new(o.sharded);
+    let mut w = WeightFiles::new(o.sharded);
+    if c.moe.is_some() {
+        w.names = "A name with `{}` stands for one tensor per layer, and one \
+                   with two for one tensor per layer and expert.";
+    }
     let lora = o.lora.as_ref();
     let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, c.mlp];
     let mlp = match c.moe {
@@ -1079,22 +1083,27 @@ struct WeightFiles {
     download: &'static str,
     /// What frugl reads.
     reads: &'static str,
+    /// What a `{}` in a tensor's name stands for.
+    names: &'static str,
 }
 
 impl WeightFiles {
     fn new(sharded: bool) -> WeightFiles {
+        let names = "A name with `{}` stands for one tensor per layer.";
         match sharded {
             true => WeightFiles {
                 weights: "model.safetensors.index.json",
                 tensors: "safetensors files",
                 download: "`model.safetensors.index.json`, the safetensors files it names",
                 reads: "the safetensors files of an index",
+                names,
             },
             false => WeightFiles {
                 weights: "model.safetensors",
                 tensors: "`model.safetensors`",
                 download: "`model.safetensors`",
                 reads: "one safetensors file",
+                names,
             },
         }
     }
@@ -1107,9 +1116,8 @@ impl WeightFiles {
 fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> String {
     let mut s = String::from("//\n");
     s += &comment(&format!(
-        "Each param names its tensor in the model's {} with `from`. \
-         A name with `{{}}` stands for one tensor per layer.",
-        w.tensors
+        "Each param names its tensor in the model's {} with `from`. {}",
+        w.tensors, w.names
     ));
     s += "//\n";
     s += &comment(&format!(
@@ -1612,6 +1620,88 @@ mod tests {
         assert_eq!(param_count(&compile(&src)), 134_515_008);
     }
 
+    /// The fields of Qwen3-30B-A3B's config.json that the program reads.
+    const QWEN3_30B_A3B: &str = r#"{
+      "architectures": ["Qwen3MoeForCausalLM"], "attention_bias": false,
+      "attention_dropout": 0.0, "decoder_sparse_step": 1, "head_dim": 128,
+      "hidden_act": "silu", "hidden_size": 2048, "intermediate_size": 6144,
+      "max_position_embeddings": 40960, "mlp_only_layers": [],
+      "moe_intermediate_size": 768, "norm_topk_prob": true, "num_attention_heads": 32,
+      "num_experts": 128, "num_experts_per_tok": 8, "num_hidden_layers": 48,
+      "num_key_value_heads": 4, "rms_norm_eps": 1e-06, "rope_scaling": null,
+      "rope_theta": 1000000.0, "sliding_window": null, "tie_word_embeddings": false,
+      "use_sliding_window": false, "vocab_size": 151936}"#;
+
+    #[test]
+    fn qwen3_moe_has_a_mixture_of_experts_in_each_layer() {
+        let src = hf_program(QWEN3_30B_A3B.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("30,532,122,624 params"), "{src}");
+        let header = src.replace("\n// ", " ");
+        assert!(
+            header.contains("a mixture of 128 SwiGLU experts of which each token goes through 8")
+        );
+        assert!(src.contains("const E = 128;  const K = 8;") && src.contains("const H = 768;"));
+        assert!(src.contains("\"model.layers.{}.mlp.experts.{}.down_proj.weight\""));
+        assert!(src.contains("\"model.layers.{}.mlp.gate.weight\""));
+        assert!(src.contains("norm_topk_prob"));
+        let m = compile(&src);
+        assert_eq!(param_count(&m), 30_532_122_624);
+        let shape = |name: &str| {
+            let p = m.graph.params.iter().find(|p| p.name == name).unwrap();
+            p.ty.shape.clone()
+        };
+        assert_eq!(shape("router_w"), [48, 128, 2048]);
+        assert_eq!(shape("gate_w"), [48, 128, 768, 2048]);
+        assert_eq!(shape("down_w"), [48, 128, 2048, 768]);
+
+        // Without norm_topk_prob the probabilities of the experts a token
+        // goes through are used as they are.
+        let edit = |from: &str, to: &str| {
+            assert!(QWEN3_30B_A3B.contains(from));
+            QWEN3_30B_A3B.replace(from, to)
+        };
+        let plain = edit(r#""norm_topk_prob": true"#, r#""norm_topk_prob": false"#);
+        let src = hf_program(plain.as_bytes(), &opts()).unwrap();
+        assert!(!src.contains("norm_topk_prob") && !src.contains("sum(w, -1, keep)"));
+        compile(&src);
+
+        // What the program cannot follow is refused.
+        for (from, to, err) in [
+            (
+                r#""decoder_sparse_step": 1"#,
+                r#""decoder_sparse_step": 2"#,
+                "`decoder_sparse_step` is not 1",
+            ),
+            (
+                r#""mlp_only_layers": []"#,
+                r#""mlp_only_layers": [0]"#,
+                "`mlp_only_layers` is not empty",
+            ),
+            (
+                r#""num_experts_per_tok": 8"#,
+                r#""num_experts_per_tok": 129"#,
+                "`num_experts_per_tok` 129 is more than `num_experts` 128",
+            ),
+            (
+                r#""moe_intermediate_size": 768, "#,
+                "",
+                "the config has no `moe_intermediate_size`",
+            ),
+        ] {
+            let e = hf_program(edit(from, to).as_bytes(), &opts()).unwrap_err();
+            assert!(e.starts_with(err), "{e}");
+        }
+        let o = NewOptions {
+            lora: lora(8, "q,v"),
+            ..opts()
+        };
+        let e = hf_program(QWEN3_30B_A3B.as_bytes(), &o).unwrap_err();
+        assert_eq!(
+            e,
+            "the model is Qwen3MoeForCausalLM: LoRA on a mixture of experts is not supported yet"
+        );
+    }
+
     #[test]
     fn defaults_are_those_of_transformers() {
         // Llama 2 configs leave out the key/value heads and rope_theta.
@@ -1832,8 +1922,8 @@ mod tests {
             ),
             (r#""head_dim": 63"#, "the heads have 63 channels"),
             (
-                r#""architectures": ["Qwen3MoeForCausalLM"]"#,
-                "`architectures` is Qwen3MoeForCausalLM",
+                r#""architectures": ["Qwen2MoeForCausalLM"]"#,
+                "`architectures` is Qwen2MoeForCausalLM",
             ),
             (
                 r#""hidden_size": 577"#,
