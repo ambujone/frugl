@@ -2,8 +2,8 @@
 
 ### Train your own AI model on your laptop
 
-Give a small open model your example chats and get back one that answers your way.
-You need no cloud GPU and no API key. Your data stays on your machine.
+Show a small open model some example chats and it learns to answer your way. You
+need no cloud GPU and no API key. Your data stays on your machine.
 
 ```
 brew install ambujone/tap/frugl
@@ -18,13 +18,13 @@ brew install ambujone/tap/frugl
 **[Make this model in 5 minutes](#try-it-in-5-minutes)** or
 **[check if your model fits](https://ambujone.github.io/frugl/)** in your browser.
 
-- **1.2 billion weights on a laptop with no fan.** frugl trained every weight of
-  Llama 3.2 1B on a 16 GB MacBook Air.
-- **An 8 billion weight model on a free GPU.** frugl fine-tuned Qwen3-8B on
-  Kaggle's free 16 GB T4.
-- **A memory check before you start.** frugl works out the memory of a training step before it
-  starts. If the step does not fit, frugl says what would make it fit.
-- **No outside packages.** You install one program and a C compiler.
+- **A full model on a laptop with no fan.** frugl tuned all 1.2 billion numbers
+  inside Llama 3.2 1B on a 16 GB MacBook Air.
+- **A bigger model on a free GPU.** frugl taught Qwen3-8B from new examples on
+  Kaggle's free 16 GB GPU.
+- **It checks before it starts.** Training can need more memory than you have.
+  frugl works that out first and tells you what to change.
+- **No outside packages.** You install frugl and a C compiler.
 
 frugl is a programming language and compiler for building LLMs.
 [The evidence](#the-evidence) has the numbers behind each line above.
@@ -37,15 +37,15 @@ frugl is a programming language and compiler for building LLMs.
 - **Teach a model your style or task** from example chats as above.
 - **Train with a score instead of examples.** A command you write scores each
   reply. It can run a test suite or a compiler. In a
-  [small example](docs/guide.md#training-with-a-reward-grpo) the mean score on
-  20 test sums went from 0.0563 to 0.4688 in 50 steps.
+  [small example](docs/guide.md#training-with-a-reward-grpo) a model got better
+  at adding two-digit numbers in about 6 minutes on a MacBook Air. Its average score on 20
+  test sums went from 0.06 to 0.47 out of 1.
 - **Use your model in other apps.** `frugl serve` runs it behind an
   [OpenAI-compatible API](docs/guide.md#serving) on your computer.
-- **Train a small model from scratch.** A 7.6M-param GPT learned to write
-  [short stories](docs/guide.md#tinystories) in 85 minutes on the CPU of an M4
-  MacBook.
-- **Change the model itself.** The model, the loss and the optimizer are all in
-  the file. A [tiny GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines.
+- **Train a small model from nothing.** One learned to write
+  [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
+- **Change the model itself.** The model and its training are in one file that you
+  can read and edit. A [tiny GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines.
 
 ## Try it in 5 minutes
 
@@ -63,9 +63,9 @@ cp -R "$(brew --prefix)/share/frugl/examples" .
 
 No Homebrew? See [other ways to install](docs/guide.md#install).
 
-**2. Check that training fits.** This plans a LoRA fine-tune of Qwen3-0.6B
-without downloading its weights. LoRA trains a small add-on and leaves the
-model's own weights as they are:
+**2. Check that training fits.** This checks Qwen3-0.6B without downloading the
+model. LoRA means that frugl trains a small add-on and leaves the model itself as
+it is:
 
 ```
 frugl fit Qwen/Qwen3-0.6B --task lora
@@ -79,7 +79,7 @@ With `--budget 2GiB` frugl refuses and says that it fits in 1.98 GiB with
 `--weights q8` ([the report](docs/guide.md#the-quick-start-in-detail)).
 
 **3. Teach a model to talk like a pirate.** This downloads the small chat
-model SmolLM2-135M-Instruct (269 MB) and fine-tunes it on 207 pirate chats:
+model SmolLM2-135M-Instruct (269 MB) and trains it on 207 pirate chats:
 
 ```
 curl -fL --retry 5 --retry-all-errors --fail-early -C - --create-dirs -o "smol/#1" \
@@ -162,31 +162,28 @@ GPU. It is pre-alpha with one author.
 
 ## When to use something else
 
-- **Unsloth** is faster for LoRA on NVIDIA GPUs and supports many more models. On
-  a Tesla T4 a Qwen3-0.6B step at batch 4x128 took it 158 ms against 582 ms for
-  frugl.
-- **PyTorch** is faster when it trains in 16 bits. A GPT-2 124M step at batch
-  4x64 on a T4 took it 52.6 ms against 85.8 ms for frugl, which computes only in
-  32 bits. With both in 32 bits PyTorch took 90.8 ms.
-- **Ollama, llama.cpp or LM Studio** run many different models. frugl writes
-  SmolLM2-135M with 4-bit weights at 455 tokens per second on an M4 MacBook Air
-  against 408 in Ollama after a 588-token prompt. Ollama starts its reply sooner.
+- **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our test on
+  a Tesla T4 one training step took it 158 ms against 582 ms for frugl.
+- **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode: 52.6 ms a step against
+  85.8 ms for frugl, which computes only in 32 bits.
+- **Ollama, llama.cpp or LM Studio** are for running many different models that you
+  do not want to change.
 - **MLX and mlx-lm** suit Python work on a Mac.
 
 [Benchmarks](docs/benchmarks.md) has all the tables with the method for each.
 
 ## Limits
 
-- frugl trains small dense text models such as SmolLM2, Qwen3, Llama 3.2 and
-  Gemma 3. The guide lists the
-  [models checked so far](docs/guide.md#models-checked-against-transformers).
-- The largest full fine-tune so far is Qwen2.5-3B for 5 steps. The largest LoRA
-  fine-tune is Qwen3-8B for 30 steps.
-- The plan covers a training step: the weights, the optimizer state and the
-  temporary values. The data and the program itself come on top.
-- An `allow` line lets frugl store some values in 16 or 8 bits. That changes
-  results a little. Dropping values and computing them again does not.
-- [All limits](docs/guide.md#limits) has the tokenizers, backends and formats.
+- frugl trains small text models such as SmolLM2, Qwen3, Llama 3.2 and Gemma 3.
+  The guide lists the [models checked so far](docs/guide.md#models-checked-against-transformers).
+- A model as small as the pirate gets many facts wrong.
+- The big runs were short. The largest full one is Qwen2.5-3B for 5 steps and the
+  largest with an add-on is Qwen3-8B for 30 steps.
+- The memory check covers a training step. Your data and the program itself come
+  on top.
+- If you allow it, frugl stores some numbers less exactly to save memory. That
+  changes results a little.
+- [All limits](docs/guide.md#limits) has the full list.
 
 ## Docs
 
@@ -204,10 +201,9 @@ Bug reports, examples and fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.
 ## For teams
 
 **Get a small model for one of your team's tasks on hardware you own.** Your
-data stays on your machines. Your own checker scores the answers: a test suite,
-a compiler or a sanitizer. You get a report with the scores before and
-after training and a tuned model that runs on your own machine through
-`frugl serve` or in Ollama.
+data stays on your machines. Your own checker scores the answers, such as a
+test suite. You get the scores before and after training and a model that runs on
+your own machine.
 
 Early pilots are free and there are 3 slots in January. I help set up your
 checker and guide the training run. In return I ask for a feedback call and a
