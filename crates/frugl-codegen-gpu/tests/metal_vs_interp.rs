@@ -351,10 +351,10 @@ fn matmuls_pick_their_b_from_a_table() {
         src: include_str!("../../frugl-codegen-c/tests/graphs/picked.fgir"),
         steps: 2,
         seed: 9,
-        int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5)],
+        int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
         scalars: &[],
     });
-    assert_eq!(n.c, 10);
+    assert_eq!(n.c, 12);
 }
 
 #[test]

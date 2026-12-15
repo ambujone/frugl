@@ -338,7 +338,7 @@ fn matmuls_pick_their_b_from_a_table() {
             src,
             steps: 2,
             seed: 9,
-            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5)],
+            int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
             scalars: &[],
         },
         0.0,
