@@ -118,7 +118,7 @@ const MODELS = {
   gpt2: {
     name: "GPT-2 124M",
     file: "gpt2.frugl",
-    // The README's example that is refused and fits with int8.
+    // The example in memory-planning.md that is refused and fits with int8.
     start: 1536 * 2 ** 20,
     note: "GPT-2 124M at batch 4x64 has 474.84 MiB of weights and twice that in AdamW state.",
   },
