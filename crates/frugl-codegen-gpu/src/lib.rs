@@ -46,18 +46,28 @@
 //! at the limit of a pass, as the softmax of that attention has it. MPS
 //! computes all of C. That gives the same results unless a cache slot past
 //! the limit holds a NaN or infinity, which only a model that already made
-//! one can write there. Kernels too large to index
-//! with 32 bits run as their C function between GPU command buffers. When
-//! all kernels run on the GPU, a step is one command buffer, or a few in a
-//! row with MPS GEMMs. A kernel waits for the kernels before it only if it
-//! touches memory that one of them writes, or writes memory that one of
-//! them reads, so independent kernels, such as the updates of different
-//! params, run at the same time. Kernels are put in an order that keeps
-//! independent kernels together (see `order.rs`). Small kernels that wait
-//! for each other, such as those of a norm, run as one kernel of one
-//! threadgroup (see `group.rs`). An MPS GEMM runs after every kernel
-//! before it and before every kernel after it.
+//! one can write there. An attention whose GEMMs would not run as the GEMV
+//! or the reference kernel, as reading a prompt runs it, runs as one kernel
+//! instead of the GEMMs of its scores, its softmax and the GEMM of its
+//! values (see [`frugl_sched::Attention`] and `attention.rs`). Each
+//! threadgroup takes 8 rows of queries through the keys in blocks of 64,
+//! once for the max and the sum of the softmax and once for the
+//! probabilities times the values. It skips the blocks that the mask hides
+//! from all its rows and stops at the limit. The probabilities round as the
+//! softmax rounds them, but the products add in another order, so the
+//! results are within rounding of the separate kernels'. Kernels too large
+//! to index with 32 bits run as their C function between GPU command
+//! buffers. When all kernels run on the GPU, a step is one command buffer,
+//! or a few in a row with MPS GEMMs. A kernel waits for the kernels before
+//! it only if it touches memory that one of them writes, or writes memory
+//! that one of them reads, so independent kernels, such as the updates of
+//! different params, run at the same time. Kernels are put in an order that
+//! keeps independent kernels together (see `order.rs`). Small kernels that
+//! wait for each other, such as those of a norm, run as one kernel of one
+//! threadgroup (see `group.rs`). An MPS GEMM runs after every kernel before
+//! it and before every kernel after it.
 
+mod attention;
 mod group;
 mod merge;
 mod metal;
@@ -125,10 +135,14 @@ pub fn emit_with(
         .collect();
     let p = &merge::merge(&order::order(p, &addr, &gpu), &addr);
     let p = &group::group(p, &addr);
-    let launches = launches(p, &addr, gemm);
+    let (p, fused) = attention::fuse(p, &addr, &launches(p, &addr, gemm), gemm);
+    let p = &p;
+    let launches: Vec<Option<Launch>> = (launches(p, &addr, gemm).into_iter().zip(&fused))
+        .map(|(l, f)| f.as_ref().map_or(l, |_| Some(Launch::Attention)))
+        .collect();
     let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
     let mut src = emit_external(p, layout, opts, &gpu)?;
-    let host = metal::host(p, &addr, &opts.name, &launches);
+    let host = metal::host(p, &addr, &opts.name, &launches, &fused);
     src.files.push(("frugl_mtl.h".into(), HOST.into()));
     src.files.push((format!("{}_metal.m", opts.name), host));
     Ok(src)
@@ -180,6 +194,9 @@ enum Launch {
     /// The GEMM runs in Metal Performance Shaders, outside the kernels'
     /// compute encoder.
     MpsGemm,
+    /// The GEMM of an attention's values with its scores and softmax, one
+    /// threadgroup per [`attention::ROWS`] rows (see `attention.rs`).
+    Attention,
 }
 
 impl Launch {
@@ -191,6 +208,9 @@ impl Launch {
                 return g.batch * g.m.div_ceil(t) * g.n.div_ceil(t);
             }
             KernelBody::Gemm(_) if self == Launch::MpsGemm => return 0,
+            KernelBody::Gemm(g) if self == Launch::Attention => {
+                return g.batch * g.m / attention::ROWS;
+            }
             KernelBody::Gemm(g) if self == Launch::Gemv => return metal::gemv_groups(g),
             KernelBody::Gemm(g) => g.batch * g.m * g.n,
             KernelBody::Loop(l) => {
@@ -203,7 +223,8 @@ impl Launch {
                     | Launch::Gemm
                     | Launch::Gemv
                     | Launch::TiledGemm
-                    | Launch::MpsGemm => 1,
+                    | Launch::MpsGemm
+                    | Launch::Attention => 1,
                 }
             }
         };

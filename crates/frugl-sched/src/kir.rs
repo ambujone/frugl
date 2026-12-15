@@ -433,6 +433,11 @@ impl Touch {
         }
     }
 
+    /// Adds the bytes that `other` reads to those that `self` reads.
+    pub fn also_read(&mut self, other: &Touch) {
+        self.reads.extend_from_slice(&other.reads);
+    }
+
     /// True if a kernel that touches `self` must run after one that
     /// touches `before`: it reads or writes bytes that `before` writes, or
     /// writes bytes that `before` reads.

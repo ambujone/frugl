@@ -147,7 +147,7 @@ fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
     g.validate().unwrap();
     let mut p = schedule_for(&g, target).unwrap();
     frugl_plan::update_in_place(&mut p);
-    let layout = frugl_plan::plan(&p).layout;
+    let layout = frugl_plan::plan_for(&p, target).layout;
     frugl_plan::verify(&p, &layout).unwrap();
     let opts = Options {
         name: case.name.into(),
@@ -782,7 +782,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
     let g = text::parse(src).unwrap();
     let mut p = schedule_for(&g, Target::Gpu).unwrap();
     frugl_plan::update_in_place(&mut p);
-    let layout = frugl_plan::plan(&p).layout;
+    let layout = frugl_plan::plan_for(&p, Target::Gpu).layout;
     let mut full = p.clone();
     let mut limits = 0;
     for k in &mut full.kernels {
@@ -932,6 +932,49 @@ fn f16_kv_cache_is_read_as_it_is() {
     for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
         limits_keep_the_bits("kv_f16_limits", src, 8, 8, gemm);
     }
+}
+
+/// Attention of a chunk of queries over an f16 KV cache, as Qwen3 reads a
+/// prompt, with its scores in two halves, a mask and a limit: the tiled
+/// GEMMs of the scores, the softmax and the GEMM of the values run as one
+/// kernel, which the reference GEMM does not, and it stops at the filled
+/// positions with the same bits as without the limits.
+#[test]
+fn prefill_attention_runs_as_one_kernel() {
+    let src = include_str!("graphs/kv_prefill.fgir");
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan_for(&p, Target::Gpu).layout;
+    let kernels = |gemm| {
+        let opts = Options {
+            name: "kv_prefill".into(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+            split: None,
+        };
+        let files = emit_with(&p, &layout, &opts, gemm).unwrap().files;
+        let (_, msl) = files.iter().find(|(f, _)| f.ends_with("_metal.m")).unwrap();
+        msl.matches("kernel void").count()
+    };
+    assert!(kernels(GemmKernel::Tiled) < kernels(GemmKernel::Reference));
+    let n = check_with(
+        Case {
+            name: "kv_prefill",
+            src,
+            steps: 6,
+            seed: 4,
+            int_bounds: &[("pos", 200)],
+            scalars: &[],
+        },
+        Target::Gpu,
+        GemmKernel::Tiled,
+    );
+    assert_eq!(n.gpu, n.all());
+    if !have_cc() || !have_metal() {
+        return;
+    }
+    limits_keep_the_bits("kv_prefill_limits", src, 12, 200, GemmKernel::Tiled);
 }
 
 /// Max and min on the GPU give the interpreter's bits on NaN, signed zeros

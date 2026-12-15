@@ -10,11 +10,13 @@
 //! buffer its own arena range and `frugl-plan` makes layouts that reuse
 //! memory.
 
+mod attention;
 mod kir;
 mod layout;
 mod merge;
 mod schedule;
 
+pub use attention::{Attention, attentions};
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
     Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch,

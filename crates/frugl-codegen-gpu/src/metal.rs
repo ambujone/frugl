@@ -5,6 +5,7 @@
 //! only in where their buffers live, such as the same op in each layer,
 //! have the same text and share one Metal function and pipeline.
 
+use crate::attention::{self, Attention};
 use crate::{GROUP, Launch, SIMD, inner};
 use frugl_codegen_c::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{DType, QBLOCK, ReduceOp};
@@ -22,14 +23,21 @@ const PRELUDE: &str = include_str!("frugl_rt.metal");
 /// `<name>_metal.m`: the Metal source of the kernels that `launches` places
 /// on the GPU, a table of their functions, offsets and threadgroup counts,
 /// a table of the GEMMs that run in Metal Performance Shaders, and
-/// `<name>_external`.
-pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Launch>]) -> String {
+/// `<name>_external`. `fused` holds the attention of each kernel that runs
+/// as one.
+pub fn host(
+    p: &KernelProgram,
+    addr: &[u64],
+    name: &str,
+    launches: &[Option<Launch>],
+    fused: &[Option<Attention>],
+) -> String {
     let mut fns: Vec<String> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut offsets: Vec<i64> = Vec::new();
     let mut table = Vec::new();
     let mut mps: Vec<String> = Vec::new();
-    let waits = barriers(p, addr);
+    let waits = barriers(p, addr, fused);
     for (i, ((k, launch), wait)) in p.kernels.iter().zip(launches).zip(waits).enumerate() {
         let Some(launch) = launch else {
             table.push("{-1, 0, 0, 0, 0, 0}".to_string());
@@ -51,6 +59,9 @@ pub fn host(p: &KernelProgram, addr: &[u64], name: &str, launches: &[Option<Laun
             continue;
         }
         let (text, offs) = match &k.body {
+            _ if *launch == Launch::Attention => {
+                fused_attention(p, addr, fused[i].as_ref().unwrap())
+            }
             KernelBody::Loop(l) => kernel(p, addr, l, *launch, past_limit_is_read(p, launches, i)),
             KernelBody::Gemm(g) if *launch == Launch::TiledGemm => tiled_gemm(p, addr, g),
             KernelBody::Gemm(g) if *launch == Launch::Gemv => gemv(p, addr, g),
@@ -180,17 +191,23 @@ fn runs_ahead(p: &KernelProgram, launches: &[Option<Launch>]) -> bool {
 /// no common bytes that any of them writes, so they may run at the same
 /// time, in any order, and give the same bits. Kernels that index check
 /// their indices and may all write the same error code to the step status,
-/// which no kernel reads.
-fn barriers(p: &KernelProgram, addr: &[u64]) -> Vec<bool> {
+/// which no kernel reads. A fused attention touches what its kernels did,
+/// but the scores and probabilities.
+fn barriers(p: &KernelProgram, addr: &[u64], fused: &[Option<Attention>]) -> Vec<bool> {
     let range = |b: BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
     let hits =
         |set: &[(u64, u64)], (lo, hi): (u64, u64)| set.iter().any(|&(a, b)| a < hi && lo < b);
     let (mut read, mut written) = (Vec::new(), Vec::new());
     p.kernels
         .iter()
-        .map(|k| {
-            let reads: Vec<_> = k.reads().into_iter().map(range).collect();
-            let writes: Vec<_> = k.writes().into_iter().map(range).collect();
+        .zip(fused)
+        .map(|(k, f)| {
+            let (reads, writes) = match f {
+                Some(a) => (a.reads(), a.writes()),
+                None => (k.reads(), k.writes()),
+            };
+            let reads: Vec<_> = reads.into_iter().map(range).collect();
+            let writes: Vec<_> = writes.into_iter().map(range).collect();
             let wait = reads.iter().any(|&r| hits(&written, r))
                 || writes.iter().any(|&w| hits(&written, w) || hits(&read, w));
             if wait {
@@ -350,7 +367,7 @@ fn kernel(
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads, zeros),
         Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
-        Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm => {
+        Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm | Launch::Attention => {
             unreachable!("a loop kernel is not a GEMM")
         }
     }
@@ -1852,5 +1869,300 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm) -> (String, Vec<i64>) {
     writeln!(w, "        float x = {x};\n        float y = {y};").unwrap();
     writeln!(w, "        acc = acc + {ax} * y;\n    }}").unwrap();
     writeln!(w, "    c[i1 * {ldc} + i2] = acc;\n}}").unwrap();
+    (w, offsets)
+}
+
+/// The kernel of a fused attention (see `attention.rs`): one threadgroup
+/// per [`attention::ROWS`] rows of the scores, which takes the keys from
+/// the first on in blocks of [`attention::KEYS`], twice. For each block,
+/// simdgroup `s` computes the scores of keys `8 s` to `8 s + 7` with the
+/// 8x8 matrix multiply units, from K where it lies and adding the products
+/// in the order the tiled GEMM does, and then the expression of the
+/// softmax for row `s`, two keys a lane. The first time over the keys
+/// each row keeps its maximum and the sum of the exponentials, scaled by
+/// how much the maximum grew, and the threadgroup leaves out the blocks
+/// whose keys the mask hides from all of its rows. The elements go to the
+/// memory of the probabilities, which no other kernel uses then, so the
+/// second time reads them there instead of computing them again. Each
+/// probability is the exponential less the maximum divided by the sum, as
+/// the softmax computes it, and each simdgroup adds the products of the
+/// probabilities with V to its 8x8 matrices of the rows of O. Only the
+/// sum can differ from the softmax's, in its last bits. A run gives the
+/// same bits as the run before it, and each row gets the same bits
+/// whatever other rows the threadgroup takes.
+fn fused_attention(p: &KernelProgram, addr: &[u64], at: &Attention) -> (String, Vec<i64>) {
+    use attention::{KEYS, ROWS};
+    const { assert!(ROWS == 8 && KEYS == 2 * SIMD && GROUP == ROWS * SIMD) };
+    let (l, values) = (&at.softmax, &at.values);
+    let x = &l.passes[0];
+    let (conds, needed) = at.mask();
+    let score = |i: &Inst| matches!(i, Inst::Load(a) if at.score(a).is_some());
+    let loads = Pass {
+        insts: x.insts.iter().filter(|(_, i)| !score(i)).cloned().collect(),
+        ..Pass::default()
+    };
+    let ptrs = Ptrs::new(
+        p,
+        &LoopNest {
+            passes: vec![loads],
+            ..l.clone()
+        },
+        false,
+    );
+    let mut offsets = ptrs.offsets(p, addr);
+    let mut w = String::new();
+    // Scores and probabilities are in two buffers, so that the threads of
+    // a block write one while others still read the block before.
+    let (block, d) = (ROWS * KEYS, values.n);
+    let scores = at.scores.len() * block;
+    writeln!(
+        w,
+        "({ARGS},
+    uint g_ [[threadgroup_position_in_grid]], uint s_ [[simdgroup_index_in_threadgroup]],
+    uint l_ [[thread_index_in_simdgroup]])
+{{
+    threadgroup float ss_[{}], ps_[{}];",
+        2 * scores,
+        2 * block
+    )
+    .unwrap();
+    if !conds.is_empty() {
+        writeln!(
+            w,
+            "    threadgroup int any_[{}], kept_[{}];",
+            2 * ROWS,
+            values.k.div_ceil(KEYS)
+        )
+        .unwrap();
+    }
+    writeln!(
+        w,
+        "    uint r0_ = g_ * {ROWS}u, p_ = r0_ / {m}u, q_ = r0_ % {m}u;",
+        m = values.m
+    )
+    .unwrap();
+    let n = match at.limit() {
+        Some(lim) => limit(&mut w, &mut offsets, addr, "n_", values.k, &lim),
+        None => values.k.to_string(),
+    };
+    // A pointer to batch p_ of `m`, at row q_ if `row`.
+    let mut matrix = |w: &mut String, name: &str, m: &Matrix, row: bool, written: bool| {
+        let o = offsets.len();
+        offsets.push(matrix_offset(addr, m));
+        let ty = if m.dtype == DType::F16 {
+            "half"
+        } else {
+            "float"
+        };
+        let q = if written { "device " } else { "device const " };
+        let mut at = format!("({q}{ty} *)(A_ + o_[{o}])");
+        if m.batch_stride != 0 {
+            write!(at, " + p_ * {}", m.batch_stride).unwrap();
+        }
+        if row {
+            write!(at, " + q_ * {}", m.ld).unwrap();
+        }
+        writeln!(w, "    {q}{ty} *{name} = {at};").unwrap();
+    };
+    for (j, g) in at.scores.iter().enumerate() {
+        matrix(&mut w, &format!("qa{j}_"), &g.a, true, false);
+        matrix(&mut w, &format!("kb{j}_"), &g.b, false, false);
+    }
+    matrix(&mut w, "vb_", &values.b, false, false);
+    matrix(&mut w, "xs_", &values.a, true, true);
+    matrix(&mut w, "oc_", &values.c, true, true);
+    ptrs.declare(&mut w, p);
+    if indexed(l) {
+        writeln!(w, "    device int *status_ = (device int *)A_;").unwrap();
+    }
+    writeln!(
+        w,
+        "    uint row_ = r0_ + s_;\n    xs_ += s_ * {};",
+        values.a.ld
+    )
+    .unwrap();
+    digits(&mut w, "    ", "row_", &l.outer, 0);
+    let key = l.outer.len();
+    for (j, g) in at.scores.iter().enumerate() {
+        writeln!(
+            w,
+            "    simdgroup_float8x8 qf{j}_[{f}];
+    for (uint i = 0; i < {f}u; i++)
+        simdgroup_load(qf{j}_[i], qa{j}_ + 8 * i, {ld});",
+            f = g.k / 8,
+            ld = g.a.ld
+        )
+        .unwrap();
+    }
+    // The instructions of the first pass of the softmax that `need`
+    // marks, for row s_ and key `c0_ + c_`, with the scores of the block.
+    let mut ix = 0;
+    let mut expr = |w: &mut String, need: &[bool]| {
+        let pad = "                ";
+        for ((r, i), _) in x.insts.iter().zip(need).filter(|(_, n)| **n) {
+            let mut pre = String::new();
+            let rhs = inst(p, &l.regs, *r, i, |a| match at.score(a) {
+                Some(j) => format!("sb_[{} + s_ * {KEYS} + c_]", j * block),
+                None => checked(&mut pre, pad, &ptrs, a, &mut ix),
+            });
+            w.push_str(&pre);
+            writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
+        }
+    };
+    let each = format!(
+        "        for (int e_ = 0; e_ < 2; e_++) {{
+            int c_ = (int)l_ + {SIMD} * e_, key_ = c0_ + c_;"
+    );
+
+    // The first time over the keys: the maximum and the sum of each row.
+    writeln!(
+        w,
+        "    float m_ = -INFINITY, sl_ = 0.0f, cl_ = 0.0f;
+    for (int c0_ = 0, b_ = 0; c0_ < {n}; c0_ += {KEYS}, b_++) {{
+        threadgroup float *sb_ = ss_ + b_ % 2 * {scores};"
+    )
+    .unwrap();
+    if !conds.is_empty() {
+        writeln!(
+            w,
+            "        bool seen_ = false;\n{each}\n            if (key_ < {n}) {{\n                long i{key} = key_;"
+        )
+        .unwrap();
+        expr(&mut w, &needed);
+        let all: Vec<String> = conds.iter().map(|c| format!("r{}", c.0)).collect();
+        let any: Vec<String> = (0..ROWS).map(|r| format!("a_[{r}]")).collect();
+        writeln!(
+            w,
+            "                seen_ = seen_ || ({});
+            }}
+        }}
+        threadgroup int *a_ = any_ + b_ % 2 * {ROWS};
+        seen_ = simd_any(seen_);
+        if (l_ == 0)
+            a_[s_] = seen_;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        bool go_ = {};
+        if (s_ == 0 && l_ == 0)
+            kept_[b_] = go_;
+        if (!go_)
+            continue;",
+            all.join(" && "),
+            any.join(" || ")
+        )
+        .unwrap();
+    }
+    writeln!(
+        w,
+        "        int kb_ = c0_ + 8 * (int)s_;\n        if (kb_ < {n}) {{"
+    )
+    .unwrap();
+    for (j, g) in at.scores.iter().enumerate() {
+        let ty = if g.b.dtype == DType::F16 {
+            "half"
+        } else {
+            "float"
+        };
+        writeln!(
+            w,
+            "            simdgroup_float8x8 sf{j}_ = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+            for (uint i = 0; i < {f}u; i++) {{
+                simdgroup_{ty}8x8 kf_;
+                simdgroup_load(kf_, kb{j}_ + (uint)kb_ * {ld} + 8 * i, {ld}, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(sf{j}_, qf{j}_[i], kf_, sf{j}_);
+            }}
+            simdgroup_store(sf{j}_, sb_ + {at} + 8 * s_, {KEYS});",
+            f = g.k / 8,
+            ld = g.b.ld,
+            at = j * block
+        )
+        .unwrap();
+    }
+    writeln!(
+        w,
+        "        }}
+        threadgroup_barrier(mem_flags::mem_threadgroup);"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "        float x_[2] = {{-INFINITY, -INFINITY}};
+{each}
+            if (key_ < {n}) {{
+                long i{key} = key_;"
+    )
+    .unwrap();
+    expr(&mut w, &vec![true; x.insts.len()]);
+    writeln!(
+        w,
+        "                x_[e_] = r{0};
+                xs_[key_] = r{0};
+            }}
+        }}",
+        x.reductions[0].value.0
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "        float mn_ = frugl_maxf(m_, frugl_simd_max(frugl_maxf(x_[0], x_[1])));
+        float al_ = mn_ == m_ ? 1.0f : exp(m_ - mn_);
+        sl_ = sl_ * al_;
+        cl_ = cl_ * al_;
+        for (int e_ = 0; e_ < 2; e_++)
+            frugl_wide_add(sl_, cl_, mn_ == -INFINITY ? 0.0f : exp(x_[e_] - mn_));
+        m_ = mn_;
+    }}
+    frugl_simd_wide(sl_, cl_);
+    float sum_ = frugl_wide_value(sl_, cl_);
+    threadgroup_barrier(mem_flags::mem_threadgroup);"
+    )
+    .unwrap();
+
+    // The second time: the probabilities and their products with V.
+    let (outs, per) = (d / 8, (d / 8).div_ceil(ROWS));
+    let own = match outs.is_multiple_of(ROWS) {
+        true => format!("i < {per}u"),
+        false => format!("i < {per}u && s_ + {ROWS}u * i < {outs}u"),
+    };
+    writeln!(
+        w,
+        "    simdgroup_float8x8 of_[{per}];
+    for (uint i = 0; i < {per}u; i++)
+        of_[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    int t_ = 0;
+    for (int c0_ = 0, b_ = 0; c0_ < {n}; c0_ += {KEYS}, b_++) {{"
+    )
+    .unwrap();
+    if !conds.is_empty() {
+        writeln!(w, "        if (!kept_[b_])\n            continue;").unwrap();
+    }
+    let ty = if values.b.dtype == DType::F16 {
+        "half"
+    } else {
+        "float"
+    };
+    writeln!(
+        w,
+        "        threadgroup float *pb_ = ps_ + t_++ % 2 * {block};
+{each}
+            pb_[s_ * {KEYS} + c_] = key_ < {n} ? exp(xs_[key_] - m_) / sum_ : 0.0f;
+        }}
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int k_ = 0; k_ < {KEYS} && c0_ + k_ < {n}; k_ += 8) {{
+            simdgroup_float8x8 pf_;
+            simdgroup_load(pf_, pb_ + k_, {KEYS});
+            for (uint i = 0; {own}; i++) {{
+                simdgroup_{ty}8x8 vf_;
+                simdgroup_load(vf_, vb_ + (uint)(c0_ + k_) * {ld} + 8 * (s_ + {ROWS}u * i), {ld});
+                simdgroup_multiply_accumulate(of_[i], pf_, vf_, of_[i]);
+            }}
+        }}
+    }}
+    for (uint i = 0; {own}; i++)
+        simdgroup_store(of_[i], oc_ + 8 * (s_ + {ROWS}u * i), {ldc});
+}}",
+        ld = values.b.ld,
+        ldc = values.c.ld,
+    )
+    .unwrap();
     (w, offsets)
 }

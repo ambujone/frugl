@@ -23,6 +23,7 @@
 //! of each row kernel with reductions in it, so that reductions add in the
 //! same order and every element gets the same bits.
 
+use crate::attention::touches;
 use crate::{GROUP, GemmKernel, Launch, launch};
 use frugl_sched::{Kernel, KernelBody, KernelProgram, LoopNest, Pass, Touch};
 
@@ -50,8 +51,7 @@ struct Out<'k> {
 /// `p` with each run of kernels that can be grouped as one kernel.
 pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let mut out: Vec<Out> = Vec::new();
-    for k in &p.kernels {
-        let touch = Touch::of(p, addr, k);
+    for (k, touch) in p.kernels.iter().zip(touches(p, addr)) {
         let part = single(p, addr, k);
         // The last kernel that `k` waits for, which it joins if it can.
         // `k` waits for none of the kernels after it, and none of them

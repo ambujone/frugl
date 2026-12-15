@@ -1,7 +1,7 @@
 //! Offset assignment for transient buffers.
 
 use crate::live::{Interval, Liveness, aligned, liveness};
-use frugl_sched::{Arena, BufferId, KernelProgram, Layout, Target};
+use frugl_sched::{Arena, BufferId, KernelProgram, Layout, Target, attentions};
 
 /// A layout and the liveness it was planned from.
 #[derive(Clone, PartialEq, Debug)]
@@ -39,7 +39,10 @@ pub const GPU_GAP: usize = 8;
 /// most [`GPU_SMALL`] bytes keeps its memory for [`GPU_GAP`] more kernels
 /// after its last use. Small buffers are those of a model that decodes one
 /// token at a time, whose kernels are short and mostly wait for each other,
-/// and the memory this keeps is a few KiB.
+/// and the memory this keeps is a few KiB. A GPU may also run an attention
+/// as one kernel at the place of its GEMM of the values (see
+/// [`frugl_sched::Attention`]), so what its scores and softmax read keeps
+/// its memory until then.
 pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
     let liveness = liveness(p);
     let mut layout = Layout::no_reuse(p);
@@ -63,6 +66,13 @@ pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
         }
     }
     if target == Target::Gpu {
+        for a in attentions(p) {
+            for b in a.parts().flat_map(|j| p.kernels[j].reads()) {
+                if let Some(iv) = &mut span[root(b.index())] {
+                    iv.last = iv.last.max(a.values + 1);
+                }
+            }
+        }
         for (b, iv) in span.iter_mut().enumerate() {
             if let Some(iv) = iv
                 && aligned(p.buffers[b].bytes()) <= GPU_SMALL

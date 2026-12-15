@@ -15,12 +15,14 @@
 //! that `merge.rs` can merge them. Each kernel still runs after every
 //! kernel it depends on, and computes the same bits.
 
+use crate::attention::touches;
 use crate::merge::elementwise;
-use frugl_sched::{KernelProgram, Touch};
+use frugl_sched::KernelProgram;
 
 /// `p` with each run of kernels where `gpu` is true sorted by level.
 pub fn order(p: &KernelProgram, addr: &[u64], gpu: &[bool]) -> KernelProgram {
     let mut kernels = Vec::with_capacity(p.kernels.len());
+    let all = touches(p, addr);
     let mut i = 0;
     while i < p.kernels.len() {
         if !gpu[i] {
@@ -32,7 +34,7 @@ pub fn order(p: &KernelProgram, addr: &[u64], gpu: &[bool]) -> KernelProgram {
             .find(|&j| !gpu[j])
             .unwrap_or(p.kernels.len());
         let run = &p.kernels[i..end];
-        let touch: Vec<_> = run.iter().map(|k| Touch::of(p, addr, k)).collect();
+        let touch = &all[i..end];
         let mut level = vec![0; run.len()];
         for b in 0..run.len() {
             level[b] = (0..b)
