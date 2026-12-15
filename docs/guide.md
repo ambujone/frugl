@@ -1483,9 +1483,10 @@ program only when the program computes what transformers computes.
 Otherwise it stops and names the config field it cannot follow: a
 `rope_scaling` other than Llama 3's, a `sliding_window` shorter than the
 context, an activation other than SiLU and extra biases. It also refuses
-other architectures, such as mixture-of-experts models like
-`Qwen3MoeForCausalLM`. `Gemma3ForCausalLM` gets a program of its own,
-described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face).
+other architectures. `Gemma3ForCausalLM` gets a program of its own,
+described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face), and so does
+`Qwen3MoeForCausalLM`, described in
+[Mixture-of-experts models](#mixture-of-experts-models).
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
@@ -1972,8 +1973,7 @@ The same program plans the larger dense Qwen3 models from their
 Qwen3-4B has 32 heads of 128 channels over 2560 channels, so its queries
 are wider than its hidden size, as in Qwen3-0.6B. Qwen3-1.7B has only
 generated text, on a T4. Qwen3-4B has not been loaded yet. Not checked yet:
-the logits of other Qwen3 sizes, a context longer than 128 tokens and the
-mixture-of-experts models, which `frugl new` refuses.
+the logits of other Qwen3 sizes and a context longer than 128 tokens.
 
 ## Gemma 3 270M from Hugging Face
 

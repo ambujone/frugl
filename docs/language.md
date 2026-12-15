@@ -188,7 +188,10 @@ When `model SmolLM2 from "model.safetensors"` or `--load` reads a
 safetensors file, each param takes the tensor it names. A name with `{}`
 stands for one tensor for each index of the param's first axis, here
 `model.layers.0.mlp.up_proj.weight` to `model.layers.29.mlp.up_proj.weight`,
-each of shape `[H, C]`. A param without `from` reads the tensor with its
+each of shape `[H, C]`. A name may hold several `{}`, one for each of the
+param's first axes in order: `f32[L, E, H, C] from
+"model.layers.{}.mlp.experts.{}.up_proj.weight"` reads one `[H, C]` tensor
+for each layer and expert. A param without `from` reads the tensor with its
 own name. Every shape must match and the file must hold no tensor that no
 param names. `frugl export` writes the params back under the same names.
 The names say nothing about layout: a linear weight must be stored as
