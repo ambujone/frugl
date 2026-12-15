@@ -1,45 +1,51 @@
 # <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-### Fine-tune a small language model on your own computer and check that it fits in memory before you start
+### Train your own AI model on your laptop
 
-A training run is one file that frugl writes for you and you can change.
-frugl works out the memory it needs before anything runs. If it does not fit,
-frugl stops and says what would make it fit. Your data stays on your machine.
+Give a small open model your example chats and get back one that answers your way.
+You need no cloud GPU and no API key. Your data stays on your machine.
 
 ```
 brew install ambujone/tap/frugl
 ```
 
-**[Try it in 5 minutes](#try-it-in-5-minutes)** or
-**[check a model in your browser](https://ambujone.github.io/frugl/)** with
-nothing to install.
+**"Where should I go on holiday?"**
 
-<picture>
-  <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
-  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
-</picture>
+| Before | After 48 seconds of training on a MacBook Air |
+|---|---|
+| "Where to go on holiday can vary greatly depending on your preferences, budget, and interests. ..." | **"Arr, choose a port on the open sea, or a small island on the mainland."** |
 
-*A recording with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 447 MiB is the plan for a training step and the whole process peaked at 623 MB ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
+**[Make this model in 5 minutes](#try-it-in-5-minutes)** or
+**[check if your model fits](https://ambujone.github.io/frugl/)** in your browser.
 
-- **Llama 3.2 1B on a 16 GB MacBook Air.** All 1.2 billion weights trained for
-  50 steps of 128 tokens and the process peaked at 9.0 GB. In 32 bits a step
-  would need 15.40 GiB. frugl planned it in 8.25 GiB mostly by storing some
-  values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
-- **Qwen3-8B on a free 16 GB Kaggle GPU.** A 30-step LoRA fine-tune with the
-  model's weights in 4 bits peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
-- **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac.
-  PyTorch took 6.90 GiB in its default mode. Tuned by hand it took 3.82 GiB and
-  was faster than frugl ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
-- **No outside packages.** All 12 packages in
-  [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
-  frugl's own. It needs a C compiler.
+- **1.2 billion weights on a laptop with no fan.** frugl trained every weight of
+  Llama 3.2 1B on a 16 GB MacBook Air.
+- **An 8 billion weight model on a free GPU.** frugl fine-tuned Qwen3-8B on
+  Kaggle's free 16 GB T4.
+- **A memory check before you start.** frugl works out the memory of a training step before it
+  starts. If the step does not fit, frugl says what would make it fit.
+- **No outside packages.** You install one program and a C compiler.
 
-frugl is a programming language and compiler for building LLMs. It runs on
-Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA GPU.
-It is pre-alpha with one author. See [what it cannot do yet](#limits).
+frugl is a programming language and compiler for building LLMs.
+[The evidence](#the-evidence) has the numbers behind each line above.
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
 [![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://www.kaggle.com/code/adwee59412/frugl-quickstart)
+
+## What you can use it for
+
+- **Teach a model your style or task** from example chats as above.
+- **Train with a score instead of examples.** A command you write scores each
+  reply. It can run a test suite or a compiler. In a
+  [small example](docs/guide.md#training-with-a-reward-grpo) the mean score on
+  20 test sums went from 0.0563 to 0.4688 in 50 steps.
+- **Use your model in other apps.** `frugl serve` runs it behind an
+  [OpenAI-compatible API](docs/guide.md#serving) on your computer.
+- **Train a small model from scratch.** A 7.6M-param GPT learned to write
+  [short stories](docs/guide.md#tinystories) in 85 minutes on the CPU of an M4
+  MacBook.
+- **Change the model itself.** The model, the loss and the optimizer are all in
+  the file. A [tiny GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines.
 
 ## Try it in 5 minutes
 
@@ -121,38 +127,38 @@ not learn from. Then run the same `frugl train` line:
 The guide has [longer chats and timings](docs/guide.md#the-quick-start-in-detail)
 and [tool calls](docs/guide.md#fine-tuning-on-conversations).
 
-## What you can use it for
+## The evidence
 
-- **Teach a model your style or task** from example chats as above.
-- **Train with a score instead of examples.** A command you write scores each
-  reply. It can run a test suite or a compiler. In a
-  [small example](docs/guide.md#training-with-a-reward-grpo) the mean score on
-  20 test sums went from 0.0563 to 0.4688 in 50 steps.
-- **Use your model in other apps.** `frugl serve` runs it behind an
-  [OpenAI-compatible API](docs/guide.md#serving) on your computer.
-- **Train a small model from scratch.** A 7.6M-param GPT learned to write
-  [short stories](docs/guide.md#tinystories) in 85 minutes on the CPU of an M4
-  MacBook.
-- **Change the model itself.** The model, the loss and the optimizer are all in
-  the file. A [tiny GPT](docs/language.md#a-gpt-in-84-lines) takes 84 lines.
+The holiday question is not in the 207 chats that the model learned from. The
+model is SmolLM2-135M-Instruct on an M4 MacBook Air. Compiling took another 14
+seconds the first time.
 
-## For teams
+- **Llama 3.2 1B on a 16 GB MacBook Air.** All 1.2 billion weights trained for
+  50 steps of 128 tokens and the process peaked at 9.0 GB. In 32 bits a step
+  would need 15.40 GiB. frugl planned it in 8.25 GiB mostly by storing some
+  values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
+- **Qwen3-8B on a free 16 GB Kaggle GPU.** A 30-step LoRA fine-tune with the
+  model's weights in 4 bits peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
+- **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac.
+  PyTorch took 6.90 GiB in its default mode. Tuned by hand it took 3.82 GiB and
+  was faster than frugl ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
+- **No outside packages.** All 12 packages in
+  [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
+  frugl's own. It needs a C compiler.
 
-frugl can train a small model for one of your team's tasks on hardware you own.
-Your data stays on your machines. Your own checker scores the answers: a test
-suite, a compiler or a sanitizer. You get a report with the scores before and
-after training and a tuned model that runs on your own machine through
-`frugl serve` or in Ollama.
+Here frugl refuses a training step that needs too much memory and names the
+line that makes it fit:
 
-Early pilots are free and there are 3 slots in January. I help set up your
-checker and guide the training run. In return I ask for a feedback call and a
-short case study that you approve before anything is published.
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
+  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+</picture>
 
-There are ready-made checkers for [code, JSON and SQL](examples/checkers) and for
-[memory-safety bugs in C](examples/memsafe). To ask for a pilot, open a
-[free pilot request](https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml).
-Issues are public, so message me on
-[LinkedIn](https://www.linkedin.com/in/ambujaa/) to talk privately.
+*A recording with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 447 MiB is the plan for a training step and the whole process peaked at 623 MB ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
+
+A training run is one file that frugl writes for you and you can change. frugl
+runs on Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA
+GPU. It is pre-alpha with one author.
 
 ## When to use something else
 
@@ -195,15 +201,41 @@ Issues are public, so message me on
 
 Bug reports, examples and fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Contact
+## For teams
 
-frugl is made by Ambuj A. For questions or to work together, message me on
-[LinkedIn](https://www.linkedin.com/in/ambujaa/). For bugs, open an
-[issue](https://github.com/ambujone/frugl/issues).
+**Get a small model for one of your team's tasks on hardware you own.** Your
+data stays on your machines. Your own checker scores the answers: a test suite,
+a compiler or a sanitizer. You get a report with the scores before and
+after training and a tuned model that runs on your own machine through
+`frugl serve` or in Ollama.
+
+Early pilots are free and there are 3 slots in January. I help set up your
+checker and guide the training run. In return I ask for a feedback call and a
+short case study that you approve before anything is published.
+
+There are ready-made checkers for [code, JSON and SQL](examples/checkers) and for
+[memory-safety bugs in C](examples/memsafe). To ask for a pilot, open a
+[free pilot request](https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml).
+Issues are public, so message me on
+[LinkedIn](https://www.linkedin.com/in/ambujaa/) to talk privately.
+
+## Talk to a trained model now
+
+This downloads the pirate from the top of the page and starts a chat:
+
+```
+frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
+```
+
+Then [teach one to talk like you](#try-it-in-5-minutes). If you make something
+with frugl, show it to me on [LinkedIn](https://www.linkedin.com/in/ambujaa/).
+A star helps other people find frugl.
 
 <a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=light" alt="frugl on Product Hunt" width="250" height="54"></picture></a>
 
-## License
+---
 
-Licensed under either the [MIT license](LICENSE-MIT) or the
-[Apache License, Version 2.0](LICENSE-APACHE), at your option.
+Made by Ambuj A. Report bugs in an
+[issue](https://github.com/ambujone/frugl/issues). Licensed under either the
+[MIT license](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE)
+at your option.
