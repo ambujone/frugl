@@ -14,7 +14,10 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
     match op {
         Op::Binary(b) => !b.is_comparison(),
         Op::Where => k > 0,
-        Op::Gather { .. } | Op::ScatterAdd { .. } | Op::SoftmaxXent { .. } => k != 1,
+        Op::Gather { .. }
+        | Op::ScatterAdd { .. }
+        | Op::PutAlongAxis { .. }
+        | Op::SoftmaxXent { .. } => k != 1,
         Op::Dropout { .. } => k == 0,
         Op::Cast
         | Op::Unary(_)
@@ -155,6 +158,7 @@ pub(crate) fn vjp(
         // The op is linear in `x`, so its gradient is the same op on `dy`:
         // the same seeds and step make the same mask again.
         Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
+        Op::PutAlongAxis { .. } => return Err("no VJP rule for put_along_axis".into()),
         Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
             return Err(format!(
                 "no VJP rule for {}: second derivatives are not supported",

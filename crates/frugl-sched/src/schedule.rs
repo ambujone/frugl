@@ -310,8 +310,8 @@ struct Sched<'g> {
     picked: Vec<bool>,
     /// What [`filled`] finds for each node.
     filled: Vec<Option<NodeId>>,
-    /// What [`slot_writes`] finds for each node.
-    slots: Vec<Option<Slot>>,
+    /// What [`puts_in_place`] finds for each node.
+    in_place: Vec<bool>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
     uses: Vec<usize>,
     /// The number of buffers before each node was scheduled, so node `i`
@@ -334,7 +334,6 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
-    let (slots, unread) = slot_writes(g);
     let mut s = Sched {
         g,
         target,
@@ -343,7 +342,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         fuse: fusable(g),
         picked: picked(g),
         filled: filled(g),
-        slots,
+        in_place: puts_in_place(g),
         uses: g.use_counts(),
         made: Vec::with_capacity(g.nodes.len() + 1),
         param_buf: Vec::new(),
@@ -353,10 +352,6 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     let own = cfg!(debug_assertions).then(|| own_buffers(g));
     for (i, n) in g.nodes.iter().enumerate() {
         s.made.push(s.p.buffers.len() as u32);
-        if unread[i] {
-            s.vals.push(Val::Const(0.0));
-            continue;
-        }
         let v = s.node(NodeId(i as u32), n);
         if let Some(own) = &own
             && own[i]
@@ -554,86 +549,25 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
         .collect()
 }
 
-/// A write of one slot of a KV cache: `where(iota == broadcast(p),
-/// broadcast(x), s)`, where the iota runs along `axis`, `p` is an i32
-/// with one element along `axis`, `x` has one element along `axis` and `s`
-/// is the state `state`, which the where updates and nothing else reads.
-/// Along `axis` only the slot at `p` changes, so the state can be written
-/// there in place. A `p` of more than one element gives each of them its
-/// own slot, as the rows of batched sampling have, each at its own
-/// position. A `p` outside the state fails the step, where the where would
-/// leave the state as it is. The next-token model of sampling writes its
-/// position's keys and values this way, at a position inside its cache.
-#[derive(Copy, Clone, Debug)]
-struct Slot {
-    axis: usize,
-    p: NodeId,
-    state: u32,
-}
-
-/// The [`Slot`] of each node that is one, and for each node whether only
-/// the conditions of those slots read it, so that it need not be computed.
-fn slot_writes(g: &Graph) -> (Vec<Option<Slot>>, Vec<bool>) {
+/// For each node, whether it is a put into a state that it updates and
+/// that nothing else reads, so that it can write the state in place. A KV
+/// cache takes the keys and values of new positions this way.
+fn puts_in_place(g: &Graph) -> Vec<bool> {
     let uses = g.use_counts();
-    let slot = |n: usize| -> Option<Slot> {
-        let node = &g.nodes[n];
-        let (Op::Where, &[c, x, s]) = (&node.op, &node.args[..]) else {
-            return None;
+    let put = |(n, node): (usize, &Node)| {
+        let (Op::PutAlongAxis { .. }, &[arr, ..]) = (&node.op, &node.args[..]) else {
+            return false;
         };
-        let Op::State(state) = g.node(s).op else {
-            return None;
+        let Op::State(state) = g.node(arr).op else {
+            return false;
         };
-        let c = g.node(c);
-        let (Op::Binary(BinaryOp::Eq), &[i, b]) = (&c.op, &c.args[..]) else {
-            return None;
-        };
-        let Op::Iota { axis } = g.node(i).op else {
-            return None;
-        };
-        let (b, x) = (g.node(b), g.node(x));
-        if b.op != Op::Broadcast || x.op != Op::Broadcast {
-            return None;
-        }
-        let (p, xty) = (b.args[0], g.ty(x.args[0]));
-        let pty = g.ty(p);
-        // The axis of `p` that the broadcast lines up with `axis`.
-        let along = (axis + pty.rank()).checked_sub(node.ty.rank());
-        let only = |m: &Node| m.op != Op::State(state) || std::ptr::eq(m, g.node(s));
-        let ok = pty.dtype == DType::I32
-            && along.is_none_or(|k| pty.shape[k] == 1)
-            && xty.rank() == node.ty.rank()
-            && xty.shape[axis] == 1
-            && uses[s.index()] == 1
+        let only = |m: &Node| m.op != Op::State(state) || std::ptr::eq(m, g.node(arr));
+        uses[arr.index()] == 1
             && g.nodes.iter().all(only)
             && (g.updates.iter())
-                .any(|u| u.target == Persistent::State(state) && u.value.index() == n);
-        ok.then_some(Slot { axis, p, state })
+                .any(|u| u.target == Persistent::State(state) && u.value.index() == n)
     };
-    let slots: Vec<Option<Slot>> = (0..g.nodes.len()).map(slot).collect();
-    // Which nodes the outputs and updates read, with and without the
-    // conditions of the slots.
-    let mut all = vec![false; g.nodes.len()];
-    let mut read = vec![false; g.nodes.len()];
-    for n in g
-        .outputs
-        .iter()
-        .map(|o| o.node)
-        .chain(g.updates.iter().map(|u| u.value))
-    {
-        all[n.index()] = true;
-        read[n.index()] = true;
-    }
-    for (i, node) in g.nodes.iter().enumerate().rev() {
-        if let Some(s) = slots[i].filter(|_| read[i]) {
-            read[s.p.index()] = true;
-        }
-        for (k, a) in node.args.iter().enumerate() {
-            all[a.index()] |= all[i];
-            read[a.index()] |= read[i] && !(k == 0 && slots[i].is_some());
-        }
-    }
-    let unread = all.iter().zip(&read).map(|(&a, &r)| a && !r).collect();
-    (slots, unread)
+    g.nodes.iter().enumerate().map(put).collect()
 }
 
 /// The views of `a` and `b` of a matmul as one with the groups folded into
@@ -681,23 +615,21 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 
 /// The nodes whose value [`schedule_for`] writes, for any target, into a
 /// new temp buffer of the value's type, in a kernel it makes while it
-/// schedules the node. Fused ops and picked matrices get no buffer. Views and casts of stored
-/// bf16, f16 or i8 values to f32 share their argument's buffer, and a
-/// scatter-add may add into its accumulator's.
+/// schedules the node. Fused ops and picked matrices get no buffer. Views
+/// and casts of stored bf16, f16 or i8 values to f32 share their argument's
+/// buffer, a scatter-add may add into its accumulator's and a put may write
+/// into its array's.
 pub fn own_buffers(g: &Graph) -> Vec<bool> {
     let fuse = fusable(g);
-    let picked = picked(g);
-    let (slots, unread) = slot_writes(g);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
         .iter()
         .zip(fuse)
-        .enumerate()
-        .map(|(i, (n, fused))| match n.op {
-            _ if unread[i] || slots[i].is_some() => false,
+        .zip(picked(g))
+        .map(|((n, fused), picked)| match n.op {
             Op::Cast => !fused && !cast_back(n),
             Op::Unary(_) | Op::Binary(_) | Op::Where => !fused,
-            Op::Gather { .. } => !picked[i],
+            Op::Gather { .. } => !picked,
             Op::Iota { .. }
             | Op::Pad { .. }
             | Op::Concat { .. }
@@ -748,7 +680,7 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
     }
     // bf16, f16 and i8 values are kept in memory, not computed on: they may
     // only be made by casts and views, read from params and state, or
-    // written into the slot of a state.
+    // written into an array by a put.
     let stores = |op: &Op| {
         matches!(
             op,
@@ -759,11 +691,11 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
                 | Op::Slice { .. }
                 | Op::Param(_)
                 | Op::State(_)
+                | Op::PutAlongAxis { .. }
         )
     };
-    let slots = slot_writes(g).0;
     for (i, n) in g.nodes.iter().enumerate() {
-        if narrow(n.ty.dtype) && !stores(&n.op) && slots[i].is_none() {
+        if narrow(n.ty.dtype) && !stores(&n.op) {
             return unsupported(format!("node %{i} ({})", n.op.name()), &n.ty);
         }
     }
@@ -986,54 +918,38 @@ impl Sched<'_> {
         out
     }
 
-    /// Writes `x`, stored as `dtype`, into the slot of `s` at its position,
-    /// in place, and gives the state's view. Each outer iteration stores one
-    /// element of the slot.
-    fn slot_write(
-        &mut self,
-        s: Slot,
-        x: Val,
-        dtype: DType,
-        ty: &TensorType,
-        src: &Src,
-        label: String,
-    ) -> View {
-        let st = self.persistent_view(Persistent::State(s.state));
-        let k = s.axis;
-        let skip = |v: &[isize]| -> Vec<isize> {
-            (v.iter().enumerate())
-                .filter_map(|(j, &v)| (j != k).then_some(v))
-                .collect()
+    /// Puts the values of node `n` into its array (see
+    /// [`Op::PutAlongAxis`]) and gives the result's view: in place into a
+    /// state that [`puts_in_place`] allows, into the array's buffer if
+    /// nothing else reads it, or else into a copy. Each outer iteration
+    /// stores one value.
+    fn put(&mut self, id: NodeId, n: &Node, axis: usize, src: &Src, label: String) -> View {
+        let ty = &n.ty;
+        let arr = self.vals[n.args[0].index()].clone();
+        let out = match (self.in_place[id.index()], self.dying_temp(n.args[0], &arr)) {
+            (true, _) => self.view_of(&arr, ty, src, "put"),
+            (false, Some(b)) => View::whole(b, &ty.shape),
+            (false, None) => View::whole(self.materialize(&arr, ty, src, "put"), &ty.shape),
         };
-        let outer: Vec<usize> = (ty.shape.iter().enumerate())
-            .filter_map(|(j, &d)| (j != k).then_some(d))
-            .collect();
+        let vty = self.g.ty(n.args[2]);
         let mut lb = Lb::default();
         lb.pass(Vec::new());
-        // `x` is a broadcast with one element along the slot axis, so its
-        // stride there is 0.
-        let v = lb.load(&x, dtype, |w| skip(&w.strides));
-        // `p` as the where reads it, broadcast to the state's shape.
-        let p = self.vals[s.p.index()].clone();
-        let lead = ty.rank() - self.g.ty(s.p).rank();
-        let at = lb.load(&p, DType::I32, |w| {
-            let wide = (0..ty.rank()).map(|j| match j.checked_sub(lead) {
-                Some(i) if w.shape[i] == ty.shape[j] => w.strides[i],
-                _ => 0,
-            });
-            skip(&wide.collect::<Vec<_>>())
-        });
+        let v = lb.load_same(&self.vals[n.args[2].index()], vty.dtype);
+        let at = lb.load_same(&self.vals[n.args[1].index()], DType::I32);
+        let mut strides = out.strides.clone();
+        strides[axis] = 0;
         let store = Access {
             index: Some(Indexed {
                 reg: at,
-                stride: st.strides[k],
-                bound: ty.shape[k],
+                stride: out.strides[axis],
+                bound: ty.shape[axis],
             }),
-            ..access(st.buf, st.offset, skip(&st.strides))
+            ..access(out.buf, out.offset, strides)
         };
         lb.store(store, v, false);
-        self.push(src, label, KernelBody::Loop(lb.finish(outer, true)));
-        st
+        let nest = lb.finish(vty.shape.clone(), true);
+        self.push(src, label, KernelBody::Loop(nest));
+        out
     }
 
     /// The limit at the value of node `p`, a stored i32 of one element, if
@@ -1128,10 +1044,6 @@ impl Sched<'_> {
                 Val::View(w) => Val::View(w),
                 _ => unreachable!("bf16, f16 and i8 values are stored"),
             },
-            Op::Where if self.slots[id.index()].is_some() => {
-                let s = self.slots[id.index()].unwrap();
-                Val::View(self.slot_write(s, arg(1), aty(1).dtype, ty, &src, label()))
-            }
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let op = match n.op {
                     Op::Unary(u) => EwOp::Unary(u),
@@ -1386,6 +1298,7 @@ impl Sched<'_> {
                     lb.def(out_dt, Inst::Load(acc))
                 }))
             }
+            Op::PutAlongAxis { axis } => Val::View(self.put(id, n, *axis, &src, label())),
             Op::ScatterAdd { axis, acc: has_acc } => {
                 let axis = *axis;
                 let (sty, ity) = (aty(0), aty(1));
@@ -1762,9 +1675,9 @@ impl Sched<'_> {
     /// the persistent buffers at the end of the step.
     fn updates(&mut self) {
         let g = self.g;
-        // A slot write already wrote its state.
+        // A put in place already wrote its state.
         let updates: Vec<_> = (g.updates.iter())
-            .filter(|u| self.slots[u.value.index()].is_none())
+            .filter(|u| !self.in_place[u.value.index()])
             .collect();
         let srcs: Vec<(BufferId, Src, String)> = updates
             .iter()

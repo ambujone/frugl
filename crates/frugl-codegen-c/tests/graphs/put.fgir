@@ -1,0 +1,37 @@
+// put_along_axis. The first puts a row of each batch at its own position
+// into a result that nothing else reads, in place. The others put into a
+// copy: of an input along the last axis in the reverse order of its
+// columns, and of a state that is also an output.
+input a: f32[2,5,4]
+input pos: i32[2]
+input v: f32[2,1,4]
+input b: f32[3,4]
+input c: f32[3,4]
+input at: i32[1]
+state s: f32[4,3] = zeros
+
+%a = input(a) : f32[2,5,4]
+%pos = input(pos) : i32[2]
+%v = input(v) : f32[2,1,4]
+%e = exp(%a) : f32[2,5,4]
+%pr = reshape(%pos) : i32[2,1,1]
+%pb = broadcast(%pr) : i32[2,1,4]
+%pe = put_along_axis(%e, %pb, %v, axis=1) : f32[2,5,4] loc("rows")
+%b = input(b) : f32[3,4]
+%c = input(c) : f32[3,4]
+%three = const(3.0) : f32[3,4]
+%col = iota(axis=1) : f32[3,4]
+%back = sub(%three, %col) : f32[3,4]
+%rev = cast(%back) : i32[3,4]
+%pc = put_along_axis(%b, %rev, %c, axis=1) : f32[3,4] loc("reverse")
+%s = state(s) : f32[4,3]
+%at = input(at) : i32[1]
+%ar = reshape(%at) : i32[1,1]
+%ab = broadcast(%ar) : i32[1,3]
+%c0 = slice(%c, start=[0,0], end=[1,3]) : f32[1,3]
+%ps = put_along_axis(%s, %ab, %c0, axis=0) : f32[4,3] loc("state")
+
+output pe = %pe
+output pc = %pc
+output s = %s
+update s = %ps

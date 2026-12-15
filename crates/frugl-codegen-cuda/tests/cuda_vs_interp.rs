@@ -594,6 +594,19 @@ fn scatter_add_into_an_accumulator() {
     assert_eq!(n.serial, 0);
 }
 
+#[test]
+fn put_along_axis() {
+    let n = check(Case {
+        name: "put",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/put.fgir"),
+        steps: 4,
+        seed: 9,
+        int_bounds: &[("pos", 5), ("at", 4)],
+        scalars: &[],
+    });
+    assert_eq!(n.serial, 0);
+}
+
 /// Programs scheduled for a CPU have kernels whose outer iterations depend
 /// on each other. Those run on one thread and give the same results.
 #[test]

@@ -6,7 +6,7 @@ mod tools;
 
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::DType;
+use frugl_ir::{DType, Graph};
 use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
@@ -1265,32 +1265,47 @@ fn row_graphs_give_the_logits_of_each_row_alone() {
     }
 }
 
-/// The step graph on rows still writes only the slot at each row's
-/// position into the cache, in place: one iteration for each element of
-/// a slot of each row.
+/// The step and the prefill write only the slots of the positions they
+/// read into the cache, in place, in f32 and in f16, one row alone and on
+/// rows: one iteration for each element of a slot of each token of each
+/// row.
 #[test]
-fn row_caches_write_only_the_slot_at_pos() {
+fn caches_write_only_the_slots_they_read() {
     const ROWS: usize = 3;
-    for t in [tiny(), qwen2()] {
-        let cols = t.shape[1];
-        let step = t.kv.as_ref().unwrap().rows(ROWS).unwrap().step;
-        for target in [Target::Cpu, Target::Gpu] {
-            let p = frugl_sched::schedule_for(&step, target).unwrap();
-            let states = (0..p.buffers.len())
-                .map(|i| frugl_sched::BufferId(i as u32))
-                .filter(|&b| p.buffer(b).kind == BufKind::State);
-            for s in states {
-                let writers: Vec<_> = (p.kernels.iter())
-                    .filter(|k| k.writes().contains(&s))
-                    .collect();
-                assert_eq!(writers.len(), 1, "{target:?}");
-                let frugl_sched::KernelBody::Loop(l) = &writers[0].body else {
-                    panic!("{target:?}: a GEMM writes the cache");
-                };
-                let slots = p.buffer(s).elems / cols;
-                assert_eq!(l.outer.iter().product::<usize>(), slots, "{target:?}");
-                assert!(l.passes[0].stores[0].access.index.is_some(), "{target:?}");
+    for t in [tiny(), llama_concat(), qwen2()] {
+        let logits = t.fwd.outputs.iter().find(|o| o.name == "logits");
+        for cache in [DType::F32, DType::F16] {
+            let kv = Kv::new(&t.fwd, logits.unwrap().node, 3, cache).unwrap();
+            let rows = kv.rows(ROWS).unwrap();
+            for (g, slots) in [(&kv.step, 1), (&kv.prefill, kv.chunk)] {
+                writes_slots_in_place(g, t.shape[1], slots);
             }
+            for (g, slots) in [(&rows.step, 1), (&rows.prefill, kv.chunk)] {
+                writes_slots_in_place(g, t.shape[1], slots);
+            }
+        }
+    }
+}
+
+/// Asserts that one loop kernel writes each cache of `g`, a model with a
+/// context of `cols`, with `slots` slots of each row in place.
+fn writes_slots_in_place(g: &Graph, cols: usize, slots: usize) {
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = frugl_sched::schedule_for(g, target).unwrap();
+        let states = (0..p.buffers.len())
+            .map(|i| BufferId(i as u32))
+            .filter(|&b| p.buffer(b).kind == BufKind::State);
+        for s in states {
+            let writers: Vec<_> = (p.kernels.iter())
+                .filter(|k| k.writes().contains(&s))
+                .collect();
+            assert_eq!(writers.len(), 1, "{target:?}");
+            let KernelBody::Loop(l) = &writers[0].body else {
+                panic!("{target:?}: a GEMM writes the cache");
+            };
+            let elems = p.buffer(s).elems / cols * slots;
+            assert_eq!(l.outer.iter().product::<usize>(), elems, "{target:?}");
+            assert!(l.passes[0].stores[0].access.index.is_some(), "{target:?}");
         }
     }
 }

@@ -465,14 +465,14 @@ fn plans_generating_text_from_a_config() {
     let smol = include_str!("../../../docs/models/SmolLM2-135M.json");
     let llama = include_str!("../../../docs/models/Llama-3.2-1B.json");
     for (config, context, weights, total) in [
-        (smol, 1024, "bf16", 396578368),
-        (smol, 4096, "bf16", 767801920),
-        (smol, 8192, "f32", 1223711936),
-        (llama, 1024, "bf16", 2821096768),
-        (llama, 2048, "f32", 6181148992),
-        (llama, 4096, "bf16", 3830903104),
-        (llama, 8192, "bf16", 4092952896),
-        (llama, 32768, "q4", 5002125632),
+        (smol, 1024, "bf16", 396577344),
+        (smol, 4096, "bf16", 767785536),
+        (smol, 8192, "f32", 1223673024),
+        (llama, 1024, "bf16", 2821095744),
+        (llama, 2048, "f32", 6181146944),
+        (llama, 4096, "bf16", 3830886720),
+        (llama, 8192, "bf16", 4092913984),
+        (llama, 32768, "q4", 5001962816),
     ] {
         let g = generation(config, context, weights);
         assert!(!g.is_null(), "{}", text());

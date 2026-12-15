@@ -269,6 +269,14 @@ pub enum Op {
     /// adds `src[p, j, s]` for every `j` with `idx[j] == r`, in increasing
     /// order of `j`. Float only.
     ScatterAdd { axis: usize, acc: bool },
+    /// Args `(arr, idx, values)` with i32 `idx` of the shape of `values`,
+    /// which is that of `arr` except along `axis`. NumPy `put_along_axis`:
+    /// the result is `arr` with `out[p, idx[p, j, s], s] = values[p, j, s]`
+    /// for every element of `values`, converted to the dtype of `arr` as by
+    /// `Cast`. `values` is float if `arr` is and otherwise has its dtype.
+    /// Indices must lie in `0..arr.shape[axis]`. Which value stays where
+    /// two are put at the same place is not specified.
+    PutAlongAxis { axis: usize },
     /// Softmax over the last axis:
     /// `out = exp(x - max(x)) / sum(exp(x - max(x)))`. Float, rank >= 1.
     /// The sum adds the terms in order in f64 and is rounded once, here and
@@ -338,6 +346,7 @@ impl Op {
             Op::MatMul { .. } => "matmul",
             Op::Gather { .. } => "gather",
             Op::ScatterAdd { .. } => "scatter_add",
+            Op::PutAlongAxis { .. } => "put_along_axis",
             Op::Softmax => "softmax",
             Op::SoftmaxBwd => "softmax_bwd",
             Op::CausalMask { .. } => "causal_mask",
@@ -376,6 +385,7 @@ impl Op {
             | Op::SoftmaxXent { .. } => 2,
             Op::Where
             | Op::ScatterAdd { acc: true, .. }
+            | Op::PutAlongAxis { .. }
             | Op::SoftmaxXentBwd { .. }
             | Op::Dropout { .. } => 3,
         }

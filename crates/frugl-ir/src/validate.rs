@@ -308,6 +308,25 @@ pub fn infer_type(
             }
             t.clone()
         }
+        Op::PutAlongAxis { axis: ax } => {
+            let (arr, idx, values) = (args[0], args[1], args[2]);
+            axis(op, *ax, arr.rank())?;
+            if idx.dtype != DType::I32 || idx.shape != values.shape {
+                return Err(format!(
+                    "put_along_axis indices {idx} must be i32 of the shape of the values {values}"
+                ));
+            }
+            let along = |s: &[usize]| [&s[..*ax], &s[(ax + 1).min(s.len())..]].concat();
+            let fits = values.rank() == arr.rank()
+                && along(&values.shape) == along(&arr.shape)
+                && (values.dtype == arr.dtype || values.dtype.is_float() && arr.dtype.is_float());
+            if !fits {
+                return Err(format!(
+                    "put_along_axis values {values} do not fit the array {arr}"
+                ));
+            }
+            arr.clone()
+        }
         Op::Softmax => {
             float(op, args[0])?;
             if args[0].rank() == 0 {

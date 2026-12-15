@@ -56,6 +56,7 @@ scalar lr
 %mm3 = matmul(%w, %e, ta) : f32[2,4,4]
 %sa = scatter_add(%w, %i, axis=0) : f32[5,4]
 %sb = scatter_add(%w, %i, %sa, axis=0) : f32[5,4]
+%pa = put_along_axis(%io, %io, %io, axis=1) : i32[2,3]
 %sm = softmax(%w) : f32[2,3,4]
 %smb = softmax_bwd(%sm, %lrb) : f32[2,3,4]
 %att = matmul(%w, %w, tb) : f32[2,3,3]
