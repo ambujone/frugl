@@ -57,7 +57,7 @@ pub use reward::{Reward, Scores};
 use sample::Each;
 pub use sample::{
     Feed, Feeds, Logits, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop, TokenSampling,
-    Weights, plan_sampling, plan_sampling_by, sampling_models,
+    Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
 };
 pub use tokenizer::{Encoder, Tokenizer};
 
