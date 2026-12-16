@@ -15,6 +15,13 @@ brew install ambujone/tap/frugl
 |---|---|
 | "Where to go on holiday can vary greatly depending on your preferences, budget, and interests. ..." | **"Arr, choose a port on the open sea, or a small island on the mainland."** |
 
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/frugl-pirate-phone.svg">
+  <img src="assets/frugl-pirate.svg" width="830" alt="A terminal: SmolLM2-135M-Instruct answers 'Where should I go on holiday?' in a general way. frugl trains it for 100 steps on 207 pirate chats in 45 seconds. Asked the same question again it answers 'Arr, choose a port on the open sea, or a small island on the mainland.'">
+</picture>
+
+*A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
+
 **[Make this model in 5 minutes](#try-it-in-5-minutes)** on your computer or
 **[train an 8B model in your browser](https://www.kaggle.com/code/adwee59412/train-an-8b-model-on-a-free-gpu)**
 on a free GPU. The 8B run takes about 15 minutes and needs no install.

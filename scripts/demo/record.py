@@ -26,6 +26,13 @@ and val.jsonl from examples/grpo and steps.diff from this directory:
     python3 scripts/demo/record.py assets/frugl-grpo.cast DIR grpo
     python3 scripts/demo/render.py assets/frugl-grpo.cast assets/frugl-grpo.svg
     python3 scripts/demo/render.py assets/frugl-grpo.cast assets/frugl-grpo-phone.svg 50 34
+
+The pirate demo is the README's quick start. Its DIR needs the same model
+files and train.jsonl and val.jsonl from examples/chat:
+
+    python3 scripts/demo/record.py assets/frugl-pirate.cast DIR pirate
+    python3 scripts/demo/render.py assets/frugl-pirate.cast assets/frugl-pirate.svg
+    python3 scripts/demo/render.py assets/frugl-pirate.cast assets/frugl-pirate-phone.svg 50 34
 """
 
 import json
@@ -116,7 +123,35 @@ GRPO_SESSION = [
         "last": True,
     },
 ]
-DEMOS = {"finetune": (TITLE, SESSION), "grpo": (GRPO_TITLE, GRPO_SESSION)}
+PIRATE_TITLE = (
+    "SmolLM2-135M-Instruct answers a question about holidays in a general way. frugl trains it on"
+    " 207 pirate chats on a MacBook Air. Then it answers the same question like a pirate"
+)
+# The commands of the README's quick start.
+PIRATE_SESSION = [
+    {"note": "# a small open model answers a question"},
+    {"cmd": 'echo "Where should I go on holiday?" | frugl chat . --tokens 40 --temperature 0', "read": 2.0},
+    {"note": "# train it on 207 pirate chats"},
+    {"cmd": "frugl new config.json --lora 16 --chat -o pirate.frugl", "elide": [r"^  "], "read": 0.5},
+    {
+        "cmd": "frugl train pirate.frugl --tokenizer tokenizer.json --steps 100 --save pirate.ck",
+        "elide": [r"^params not in the file", r"^recomputed", r"^stored in", r"^    "],
+        "speed": 20,
+        "read": 1.0,
+    },
+    {"note": "# ask the same question again"},
+    {
+        "cmd": 'echo "Where should I go on holiday?" |\n'
+        "frugl chat pirate.frugl --load pirate.ck --tokenizer tokenizer.json --temperature 0",
+        "read": 2.5,
+        "last": True,
+    },
+]
+DEMOS = {
+    "finetune": (TITLE, SESSION),
+    "grpo": (GRPO_TITLE, GRPO_SESSION),
+    "pirate": (PIRATE_TITLE, PIRATE_SESSION),
+}
 
 
 def run(cmd, cwd, env, expected):
@@ -157,7 +192,7 @@ def run(cmd, cwd, env, expected):
 
 def main():
     if len(sys.argv) not in (3, 4) or sys.argv[3:] and sys.argv[3] not in DEMOS:
-        sys.exit("usage: record.py OUT.cast DIR [grpo]")
+        sys.exit("usage: record.py OUT.cast DIR [grpo|pirate]")
     title, session = DEMOS[sys.argv[3] if len(sys.argv) == 4 else "finetune"]
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     cwd, home = os.path.abspath(sys.argv[2]), tempfile.mkdtemp()
