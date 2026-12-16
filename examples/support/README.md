@@ -86,8 +86,11 @@ Then run `python3 ask.py before`, `page` or `page-and-chats`. The row
   it because it also writes the details.
 - **It does not write to the customer.** It writes the line for the support
   system and is told when a step is due.
-- **No large model was tested.** One with the rulebook in its prompt may do
-  better.
+- **A large model does this without any training.** Qwen3.6-35B-A3B is about
+  60 times larger and got 328 of 400 (82.0%) with the whole rulebook and notes
+  on how to write the details in its prompt. The small model never got those
+  notes. The lead is 3.5 points and its 95% interval goes from -0.25 to 7.25,
+  so this test does not show which one is better.
 - The prompts with the right page got it from the answer key. A real prompt
   would not get that help. Three ways to word each prompt were tried on
   other chats and the best one was used.

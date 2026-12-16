@@ -197,7 +197,8 @@
   <li><b>It does not write to the customer.</b> It writes the line for the support system.</li>
   <li><b>A simple text classifier picks the step nearly as well</b> (329 right steps against 337). It cannot fill in the
     details. If you only need the step, use that.</li>
-  <li><b>We did not test a large model.</b> One with the rulebook in its prompt may do better.</li>
+  <li><b>A large model does this without any training.</b> Qwen3.6-35B-A3B is about 60 times larger. It got 328 with the
+    whole rulebook and extra notes in its prompt. That is 14 more, which is too close to call with 400 chats.</li>
   <li><b>It was one run on one dataset.</b> A real shop has other rules and messier chats.</li>
 </ul>
 </div>
