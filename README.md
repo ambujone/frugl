@@ -15,18 +15,21 @@ brew install ambujone/tap/frugl
 |---|---|
 | "Where to go on holiday can vary greatly depending on your preferences, budget, and interests. ..." | **"Arr, choose a port on the open sea, or a small island on the mainland."** |
 
-**[Make this model in 5 minutes](#try-it-in-5-minutes)** or
-**[check if your model fits](https://ambujone.github.io/frugl/)** in your browser.
+**[Make this model in 5 minutes](#try-it-in-5-minutes)** on your computer or
+**[train an 8B model in your browser](https://www.kaggle.com/code/adwee59412/train-an-8b-model-on-a-free-gpu)**
+on a free GPU. The 8B run takes about 15 minutes and needs no install.
 
 **Big models need a lot of memory to train. frugl makes them fit.** It cut this
 training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan:
 
 <a href="https://ambujone.github.io/frugl/"><img src="assets/llama-memory.png" width="830" alt="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air. One training step of 128 tokens plans 15.40 GiB as written and 8.25 GiB with frugl."></a>
 
-- **A bigger model on a free GPU.** frugl taught Qwen3-8B from new examples on
-  Kaggle's free 16 GB GPU.
+- **A bigger model on a free GPU.** frugl taught Qwen3-8B to talk like a pirate on
+  Kaggle's free 16 GB GPU. [Copy the notebook](https://www.kaggle.com/code/adwee59412/train-an-8b-model-on-a-free-gpu)
+  and use your own chats.
 - **It checks before it starts.** Training can need more memory than you have.
   frugl works that out first and tells you what to change.
+  [Check your model](https://ambujone.github.io/frugl/) in your browser.
 - **No outside packages.** You install frugl and a C compiler.
 
 frugl is a special-purpose programming language for LLMs, like SQL is for
@@ -144,9 +147,16 @@ seconds the first time.
   values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
 - **Qwen3-8B on a free 16 GB Kaggle GPU.** A 30-step LoRA fine-tune with the
   model's weights in 4 bits peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
-- **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac.
+- **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac with
+  `--budget 3.1GiB`. That budget takes 16% more computing.
   PyTorch took 6.90 GiB in its default mode. Tuned by hand it took 3.82 GiB and
   was faster than frugl ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pytorch-memory-dark.svg">
+    <img src="assets/pytorch-memory-light.svg" width="830" alt="Peak memory to train GPT-2 124M: PyTorch 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl with a 3.1 GiB budget 3.13 GiB.">
+  </picture>
+
 - **No outside packages.** All 12 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.
