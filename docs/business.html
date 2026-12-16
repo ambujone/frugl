@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What a small AI model can do for a team | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/business.html">
+<meta name="description" content="A small open model read 6,000 old support chats and learned the shop's rules. It got 314 of 400 new steps fully right. See the results and the limits.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://ambujone.github.io/frugl/business.html">
+<meta property="og:title" content="A small AI model learned a shop's support rules">
+<meta property="og:description" content="It read 6,000 old chats and got 314 of 400 new steps fully right. The best prompt got 190. The shop is made up and the chats are public.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/business.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Steps fully right out of 400. Rulebook in the prompt 138. Best prompt 190. After reading 6,000 old chats 314.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --fg: #191919; --muted: #666666; --bg: #ffffff; --panel: #f5f5f5; --line: #e7e7e7; --axis: #c2c2c2;
+    --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
+    --good: #006c10; --bad: #dc3c3d; --error: #b00020; --link: #1b64be;
+    --card: #ffffff; --pick: #ffffff; --shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 12px 40px rgb(0 0 0 / 7%);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --move: 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #efefef; --muted: #a3a3a8; --bg: #141416; --panel: #26262a; --line: #303035; --axis: #55555c;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888;
+      --good: #53c556; --bad: #eb6263; --error: #ff6b6b; --link: #6aabf1;
+      --card: #1b1b1f; --pick: #45454d; --shadow: none;
+    }
+  }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1112px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; text-wrap: balance; }
+  h2 { font-size: clamp(30px, 4.6vw, 48px); margin: 0 0 12px; }
+  h3 { font-size: 20px; margin: 40px 0 8px; }
+  p { margin: 8px 0; max-width: 70ch; }
+  main > section { padding: 72px 0 0; }
+  .sub { font-size: 19px; color: var(--muted); margin: 0 0 24px; }
+  .muted { color: var(--muted); }
+  .cta + .muted { margin-top: 20px; }
+  :focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px;
+    font-size: 16px; font-weight: 600; text-decoration: none; border: 1px solid var(--axis); border-radius: 10px;
+    background: var(--card); color: var(--fg); }
+  .button:hover { border-color: var(--fg); }
+  .primary { background: var(--link); border-color: var(--link); color: var(--bg); }
+  .primary:hover { filter: brightness(1.1); border-color: var(--link); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 0; max-width: none; }
+
+  /* The hero is dark in both themes, as on the main page. */
+  .hero { --fg: #ffffff; --link: #8fc1f7; background: #0f0f11; color: var(--fg); color-scheme: dark; }
+  .hero .wrap { padding-bottom: 56px; }
+  nav { display: flex; align-items: center; gap: 4px 24px; font-size: 16px; padding: 12px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
+  .brand svg { width: 34px; height: 34px; }
+  h1 { font-size: clamp(36px, 6vw, 72px); letter-spacing: -0.04em; margin: 48px 0 0; max-width: 16ch; }
+  .lede { font-size: 20px; line-height: 1.45; margin: 24px 0 0; color: #dcdce0; max-width: 56ch; }
+
+  .bars { margin: 28px 0 12px; padding: 0; list-style: none; }
+  .bars li { margin: 0 0 18px; }
+  .bars .name { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; margin: 0 0 6px; }
+  .bars b { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bars i { display: block; height: 32px; border-radius: 10px; background: var(--panel); overflow: hidden; }
+  .bars i::before { content: ""; display: block; height: 100%; width: calc(var(--n) / 4 * 1%); background: var(--axis); border-radius: 6px; }
+  .bars .new i::before { background: var(--s2); }
+  .bars .new { font-weight: 600; }
+
+  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 28px 0 8px; padding: 0; list-style: none; }
+  .facts li { background: var(--panel); border-radius: 14px; padding: 18px 20px; }
+  .facts .value { display: block; font-size: 26px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; }
+  .facts .label { display: block; font-size: 15px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
+
+  .answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 20px 0 12px; }
+  .answer { border: 1px solid var(--line); border-radius: 18px; padding: 20px; box-shadow: var(--shadow); background: var(--card);
+    display: flex; flex-direction: column; }
+  .answer h4 { font-size: 17px; margin: 0 0 6px; }
+  .answer p { font-size: 15px; margin: 0 0 16px; }
+  .answer dl { margin: 0; }
+  .answer dt { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
+  .answer dd { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--panel); font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+  .answer .new { background: var(--s2); color: #0f0f11; font-weight: 600; margin-bottom: 0; }
+
+  .limits { background: var(--panel); border-radius: 18px; padding: 24px 28px; margin: 40px 0 0; }
+  .limits h3 { margin: 0 0 8px; }
+  .limits ul { margin: 0; padding: 0 0 0 20px; max-width: 72ch; }
+  .limits li { margin: 8px 0; }
+
+  .steps { counter-reset: step; list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .steps li { border-top: 3px solid var(--fg); padding: 14px 12px 0 0; }
+  .steps h3 { margin: 0 0 6px; }
+  .steps p { font-size: 16px; }
+
+  footer { margin: 72px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+  footer a { color: inherit; display: inline-block; padding: 10px 0; }
+
+  @media (max-width: 760px) {
+    main > section { padding-top: 56px; }
+    nav { padding: 4px 0; gap: 0 18px; }
+    nav .wide { display: none; }
+    .hero .wrap { padding-bottom: 36px; }
+    h1 { margin-top: 24px; }
+    .lede { font-size: 18px; margin-top: 16px; }
+    .sub { font-size: 17px; }
+    .facts, .answers, .steps { grid-template-columns: 1fr; }
+    .limits { padding: 20px 18px; }
+    .cta .button { flex: 1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+<div class="wrap">
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <a class="wide" href="#support">Support desk</a>
+  <a class="wide" href="#yours">Try it on your work</a>
+  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
+</nav>
+<h1>One small AI model for one job at work</h1>
+<p class="lede">You show it how your team did the job before. It learns to do the next one the same way.
+  It can run on a computer that you own. Here is a real test of that, with what went wrong too.</p>
+</div>
+</header>
+
+<main class="wrap">
+<section id="support" aria-labelledby="support-title">
+<h2 id="support-title">A support desk that follows the rules</h2>
+<p class="sub">A small model read 6,000 old support chats and learned which step comes next.</p>
+<p>A shop has a rulebook for its support desk. For example a gold member always gets a disputed bill refunded and a
+  silver member only below $10. After each message the agent has to pick the right step and type in the details.</p>
+<p>We gave the model 400 chats that it had never seen. It had to write the next step with every detail right. The
+  shop is made up and the chats come from a public dataset. Paid workers played the customers and the agents.</p>
+
+<h3 id="bars-title">Steps that were fully right, out of 400</h3>
+<ul class="bars" aria-labelledby="bars-title">
+  <li><span class="name">The model as downloaded <b>42</b></span><i style="--n: 42"></i></li>
+  <li><span class="name">With the whole rulebook in the prompt <b>138</b></span><i style="--n: 138"></i></li>
+  <li><span class="name">With the best prompt we tried <b>190</b></span><i style="--n: 190"></i></li>
+  <li class="new"><span class="name">After reading 6,000 old chats <b>314</b></span><i style="--n: 314"></i></li>
+</ul>
+<p class="muted">The same small model in every row. The best prompt had the right page of the rulebook and 3 finished
+  chats. We picked the page with the answer key, which is more help than a real prompt would get.</p>
+
+<ul class="facts">
+  <li><span class="value">58 minutes</span><span class="label">to train it once on a free cloud GPU with 16 GB (a Tesla T4)</span></li>
+  <li><span class="value">280 tokens to read</span><span class="label">for a chat and not about 15,900 with the whole rulebook. A token is a piece of a word.</span></li>
+  <li><span class="value">0.14 seconds</span><span class="label">for a reply on that GPU and not 1.06 with the whole rulebook</span></li>
+</ul>
+
+<h3>Three real answers</h3>
+<p>These are the first three of the 400 chats, so we did not pick the best ones. Names, addresses and numbers are changed.</p>
+<div class="answers">
+  <article class="answer">
+    <h4>A question about shipping cost</h4>
+    <p>The customer has just sent a username and an email address. The next step is to check the purchase.</p>
+    <dl>
+      <dt>Before</dt><dd>Record Reason: Jane Doe, Email: jane@example.com, Account ID: AB12CD34EF, Order ID: 1234567890</dd>
+      <dt>After (right)</dt><dd class="new">Validate Purchase: jdoe12, jane@example.com, 1234567890</dd>
+    </dl>
+  </article>
+  <article class="answer">
+    <h4>A stained jacket</h4>
+    <p>The return is allowed. The customer has just given the address for the return label.</p>
+    <dl>
+      <dt>Before</dt><dd>Try Again: 12 Example Street, Purchase Date: 2019-09-20, Membership Level: Silver &hellip;</dd>
+      <dt>After (right)</dt><dd class="new">Enter Details: 12 example street</dd>
+    </dl>
+  </article>
+  <article class="answer">
+    <h4>A forgotten password</h4>
+    <p>The identity is checked and the agent has just told the customer the username.</p>
+    <dl>
+      <dt>Before</dt><dd>Update Account: John Roe, 00000, (555) 010-0100</dd>
+      <dt>After (right)</dt><dd class="new">Enter Details: jroe1</dd>
+    </dl>
+  </article>
+</div>
+
+<div class="limits">
+<h3>What to know before you trust it</h3>
+<ul>
+  <li><b>It is wrong in about 1 of 5 chats.</b> A person should approve each step, above all when money moves.</li>
+  <li><b>It can make up a number.</b> That happened in 6 of 400 replies. Software should check that every number is in the chat.</li>
+  <li><b>It does not write to the customer.</b> It writes the line for the support system.</li>
+  <li><b>A simple text classifier picks the step nearly as well</b> (329 right steps against 337). It cannot fill in the
+    details. If you only need the step, use that.</li>
+  <li><b>We did not test a large model.</b> One with the rulebook in its prompt may do better.</li>
+  <li><b>It was one run on one dataset.</b> A real shop has other rules and messier chats.</li>
+</ul>
+</div>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/tree/main/examples/support">Run it yourself</a>
+  <a class="button" href="https://github.com/asappresearch/abcd">See the public chats</a></p>
+</section>
+
+<section id="yours" aria-labelledby="yours-title">
+<h2 id="yours-title">Try it on your work</h2>
+<p class="sub">It suits a job that your team does again and again in text, with an answer that you can check.</p>
+<ol class="steps">
+  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. This test used 6,000 chats. We have not tried fewer.</p></li>
+  <li><h3>A written rule for &ldquo;right&rdquo;</h3><p>Decide it before you train. Keep some examples aside, so you can count how many the model gets right.</p></li>
+  <li><h3>A computer</h3><p>This test fits on one GPU with 16 GB. On your own computer the examples and the model stay with you.</p></li>
+</ol>
+<p class="cta"><a class="button primary" href="https://www.kaggle.com/code/adwee59412/train-an-8b-model-on-a-free-gpu">Train a model in your browser</a>
+  <a class="button" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
+  <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a></p>
+<p class="muted">The browser notebook trains a larger model, Qwen3-8B, on a free Kaggle GPU. It starts with public example
+  chats. Kaggle is a cloud service, so do not upload private data to it.</p>
+</section>
+
+<footer>
+<p>Made by Ambuj A. with <a href="https://ambujone.github.io/frugl/">frugl</a>, an open-source language and compiler for training AI models.</p>
+<p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a> &middot; MIT or Apache-2.0</p>
+</footer>
+</main>
+</body>
+</html>
