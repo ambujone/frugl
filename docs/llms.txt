@@ -13,6 +13,7 @@ It reads Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3 and text-on
 ## Docs
 
 - [Web page](https://ambujone.github.io/frugl/): check whether a model fits a memory budget, see measured runs and the smallest budget for each model
+- [Business cases](https://ambujone.github.io/frugl/business.html): a small model that learned a shop's support rules, with the results and the limits
 - [README](https://github.com/ambujone/frugl#readme): what frugl does, a 5-minute start, limits and when to use something else
 - [Guide](https://ambujone.github.io/frugl/guide.md): every command, the example programs, data formats and checkpoints
 - [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
