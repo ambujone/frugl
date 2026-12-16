@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>What a small AI model can do for a team | frugl</title>
+<title>A tiny AI nearly caught one 60 times its size | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/business.html">
-<meta name="description" content="A small open model read 6,000 old support chats and learned the shop's rules. It got 314 of 400 new steps fully right. See the results and the limits.">
+<meta name="description" content="A tiny open model learned a support desk from 6,000 old chats on a free GPU. It got 314 of 400 right. A model 60 times its size got 328. Play five real chats against it.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://ambujone.github.io/frugl/business.html">
-<meta property="og:title" content="A small AI model learned a shop's support rules">
-<meta property="og:description" content="It read 6,000 old chats and got 314 of 400 new steps fully right. The best prompt got 190. The shop is made up and the chats are public.">
+<meta property="og:title" content="A tiny AI nearly caught one 60 times its size">
+<meta property="og:description" content="It learned a support desk from 6,000 old chats in 58 minutes on a free GPU. 314 of 400 right against 328. Play five real chats against it.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/business.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Steps fully right out of 400. Rulebook in the prompt 138. Best prompt 190. After reading 6,000 old chats 314.">
+<meta property="og:image:alt" content="Two squares drawn to scale. The tiny model got 314 of 400 right after training. The model 60 times its size got 328.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -66,8 +66,57 @@
   nav a:hover { text-decoration: underline; }
   nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
   .brand svg { width: 34px; height: 34px; }
-  h1 { font-size: clamp(36px, 6vw, 72px); letter-spacing: -0.04em; margin: 48px 0 0; max-width: 16ch; }
+  h1 { font-size: clamp(38px, 5.6vw, 68px); letter-spacing: -0.04em; margin: 0; }
+  .top { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 40px 64px; align-items: center; padding: 44px 0 48px; }
   .lede { font-size: 20px; line-height: 1.45; margin: 24px 0 0; color: #dcdce0; max-width: 56ch; }
+  .hero .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+  .hero .button:not(.primary) { background: none; border-color: #55555c; }
+
+  /* The areas of the two squares have the ratio of the two models: 596 million weights to 35 billion. */
+  .scale { --side: min(300px, 56vw); display: flex; align-items: flex-end; gap: 22px; justify-content: flex-start; margin: 0; }
+  .scale .big { width: var(--side); height: var(--side); background: #3f8fe8; border-radius: 18px; padding: 22px 24px; color: #0f0f11;
+    display: flex; flex-direction: column; justify-content: flex-end; flex: none; }
+  .scale .tiny { min-width: 0; }
+  .scale .tiny i { display: block; width: calc(var(--side) * 0.1305); height: calc(var(--side) * 0.1305); background: #f47230; border-radius: 5px; margin: 14px 0 0; }
+  .scale b { display: block; font-size: clamp(46px, 6vw, 76px); font-weight: 800; line-height: 1; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+  .scale .tiny b { color: #f47230; }
+  .scale span { display: block; font-size: 15px; line-height: 1.35; margin-top: 6px; }
+  .scale .tiny span { color: #dcdce0; }
+  .hero .note { font-size: 14px; color: #a3a3a8; margin: 14px 0 0; max-width: 52ch; }
+  .wows { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
+  .wows li { border-top: 1px solid #3a3a40; padding: 14px 0 0; }
+  .wows b { display: block; font-size: clamp(28px, 3.6vw, 42px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
+  .wows span { display: block; font-size: 15px; line-height: 1.45; color: #dcdce0; margin-top: 6px; }
+
+  #game { border: 1px solid var(--line); border-radius: 18px; background: var(--card); box-shadow: var(--shadow); overflow: hidden; }
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 20px; padding: 14px 24px; border-bottom: 1px solid var(--line); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar .muted { font-weight: 400; }
+  .play { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  .chat { padding: 24px; background: var(--panel); min-height: 380px; margin: 0; }
+  .chat p { margin: 0 0 10px; padding: 10px 14px; border-radius: 14px; width: fit-content; max-width: 88%; font-size: 16px; line-height: 1.4; overflow-wrap: anywhere; }
+  .chat .agent { background: var(--card); border: 1px solid var(--line); }
+  .chat .customer { background: var(--link); color: var(--bg); margin-left: auto; }
+  .chat .step { max-width: 100%; padding: 0; color: var(--muted); font-size: 14px; }
+  .side { padding: 24px; }
+  .side h3 { margin: 0 0 14px; }
+  #game h3:focus { outline: none; }
+  .picks { display: grid; gap: 10px; }
+  .picks button { font: inherit; font-weight: 600; text-align: left; min-height: 48px; padding: 10px 16px; border: 1px solid var(--axis); border-radius: 10px;
+    background: var(--card); color: var(--fg); cursor: pointer; }
+  .picks button:hover { border-color: var(--fg); background: var(--panel); }
+  .who { list-style: none; margin: 0 0 18px; padding: 0; }
+  .who li { padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; line-height: 1.4; }
+  .who .name { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--muted); }
+  .who .tuned { border-left: 4px solid var(--s2); padding-left: 12px; }
+  .yes { color: var(--good); font-weight: 600; white-space: nowrap; }
+  .no { color: var(--bad); font-weight: 600; white-space: nowrap; }
+  .score { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 32px 24px 8px; }
+  .score div { background: var(--panel); border-radius: 14px; padding: 16px 18px; }
+  .score .tuned { background: var(--s2); color: #0f0f11; }
+  .score b { display: block; font-size: 40px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
+  .score span { font-size: 15px; line-height: 1.35; display: block; }
+  .end { padding: 0 24px 28px; }
+  button.button { font-family: inherit; cursor: pointer; }
 
   .bars { margin: 28px 0 12px; padding: 0; list-style: none; }
   .bars li { margin: 0 0 18px; }
@@ -77,21 +126,7 @@
   .bars i::before { content: ""; display: block; height: 100%; width: calc(var(--n) / 4 * 1%); background: var(--axis); border-radius: 6px; }
   .bars .new i::before { background: var(--s2); }
   .bars .new { font-weight: 600; }
-
-  .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 28px 0 8px; padding: 0; list-style: none; }
-  .facts li { background: var(--panel); border-radius: 14px; padding: 18px 20px; }
-  .facts .value { display: block; font-size: 26px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; }
-  .facts .label { display: block; font-size: 15px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
-
-  .answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 20px 0 12px; }
-  .answer { border: 1px solid var(--line); border-radius: 18px; padding: 20px; box-shadow: var(--shadow); background: var(--card);
-    display: flex; flex-direction: column; }
-  .answer h4 { font-size: 17px; margin: 0 0 6px; }
-  .answer p { font-size: 15px; margin: 0 0 16px; }
-  .answer dl { margin: 0; }
-  .answer dt { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 4px; }
-  .answer dd { margin: 0 0 12px; padding: 12px 14px; border-radius: 12px; background: var(--panel); font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
-  .answer .new { background: var(--s2); color: #0f0f11; font-weight: 600; margin-bottom: 0; }
+  .bars .large i::before { background: var(--s1); }
 
   .limits { background: var(--panel); border-radius: 18px; padding: 24px 28px; margin: 40px 0 0; }
   .limits h3 { margin: 0 0 8px; }
@@ -111,10 +146,16 @@
     nav { padding: 4px 0; gap: 0 18px; }
     nav .wide { display: none; }
     .hero .wrap { padding-bottom: 36px; }
-    h1 { margin-top: 24px; }
+    .top { grid-template-columns: minmax(0, 1fr); gap: 32px; padding: 20px 0 32px; }
+    .wows { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+    .play { grid-template-columns: minmax(0, 1fr); }
+    .chat { min-height: 0; padding: 18px 16px; }
+    .side, .end { padding-left: 16px; padding-right: 16px; }
+    .bar { padding: 12px 16px; }
+    .score { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 20px 16px 8px; }
     .lede { font-size: 18px; margin-top: 16px; }
     .sub { font-size: 17px; }
-    .facts, .answers, .steps { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: 1fr; }
     .limits { padding: 20px 18px; }
     .cta .button { flex: 1 1 auto; }
   }
@@ -125,69 +166,60 @@
 <div class="wrap">
 <nav aria-label="Page">
   <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a class="wide" href="#support">Support desk</a>
+  <a class="wide" href="#play">Beat the tiny AI</a>
+  <a class="wide" href="#support">The test</a>
   <a class="wide" href="#yours">Try it on your work</a>
   <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
 </nav>
-<h1>One small AI model for one job at work</h1>
-<p class="lede">You show it how your team did the job before. It learns to do the next one the same way.
-  It can run on a computer that you own. Here is a real test of that, with what went wrong too.</p>
+<div class="top">
+<div>
+<h1>A tiny AI nearly caught one 60 times its size</h1>
+<p class="lede">I let a tiny open model read 6,000 old support chats on a free GPU. Then I gave it 400 new ones. It did almost as
+  well as a giant with the whole rulebook in front of it.</p>
+<p class="cta"><a class="button primary" href="#play">Can you beat it?</a>
+  <a class="button" href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</div>
+<figure style="margin: 0">
+<div class="scale">
+  <div class="big"><b>328</b><span>of 400 right<br>Qwen3.6-35B with the rulebook</span></div>
+  <div class="tiny"><b>314</b><span>of 400 right<br>Qwen3-0.6B after 6,000 chats</span><i></i></div>
+</div>
+<figcaption class="note">The squares show the size of the two models to scale. The gap of 14 is too close to call with 400 chats.</figcaption>
+</figure>
+</div>
+<ul class="wows">
+  <li><b>58 minutes</b><span>to train it once on a Tesla T4 with 16 GB. Kaggle lends you one for free.</span></li>
+  <li><b>59x less to read</b><span>It reads 284 tokens for each chat. The giant reads 16,728 with the rulebook. A token is a piece of a word.</span></li>
+  <li><b>0.14 seconds</b><span>for each answer on that free GPU. And it can run on a computer that you own.</span></li>
+</ul>
 </div>
 </header>
 
 <main class="wrap">
+<section id="play" aria-labelledby="play-title">
+<h2 id="play-title">Can you beat the tiny AI?</h2>
+<p class="sub">You are the support agent. Read the chat and pick the next step. These are 5 of the 400 test chats.</p>
+<div id="game"><noscript><p style="padding: 24px">The game needs JavaScript.
+  <a href="https://github.com/ambujone/frugl/tree/main/examples/support">The example on GitHub</a> has the whole test.</p></noscript></div>
+<p class="muted">I picked short chats where the scores are close to the full test. You only pick the step. The models also had to
+  write every detail right. Names and numbers are made up and the chats are shortened here.</p>
+</section>
+
 <section id="support" aria-labelledby="support-title">
-<h2 id="support-title">A support desk that follows the rules</h2>
-<p class="sub">A small model read 6,000 old support chats and learned which step comes next.</p>
-<p>A shop has a rulebook for its support desk. For example a gold member always gets a disputed bill refunded and a
-  silver member only below $10. After each message the agent has to pick the right step and type in the details.</p>
-<p>We gave the model 400 chats that it had never seen. It had to write the next step with every detail right. The
-  shop is made up and the chats come from a public dataset. Paid workers played the customers and the agents.</p>
-
-<h3 id="bars-title">Steps that were fully right, out of 400</h3>
-<ul class="bars" aria-labelledby="bars-title">
-  <li><span class="name">The model as downloaded <b>42</b></span><i style="--n: 42"></i></li>
-  <li><span class="name">With the whole rulebook in the prompt <b>138</b></span><i style="--n: 138"></i></li>
-  <li><span class="name">With the best prompt we tried <b>190</b></span><i style="--n: 190"></i></li>
-  <li class="new"><span class="name">After reading 6,000 old chats <b>314</b></span><i style="--n: 314"></i></li>
+<h2 id="support-title">Same model. 42 before, 314 after.</h2>
+<p class="sub">Chats where the next step and every detail were right, out of 400.</p>
+<ul class="bars" aria-label="Right answers out of 400">
+  <li><span class="name">Tiny AI as downloaded <b>42</b></span><i style="--n: 42"></i></li>
+  <li><span class="name">Tiny AI with the whole rulebook in the prompt <b>138</b></span><i style="--n: 138"></i></li>
+  <li><span class="name">Tiny AI with the best prompt I tried <b>190</b></span><i style="--n: 190"></i></li>
+  <li class="new"><span class="name">Tiny AI after reading 6,000 old chats <b>314</b></span><i style="--n: 314"></i></li>
+  <li class="large"><span class="name">AI 60 times its size with the rulebook and extra notes <b>328</b></span><i style="--n: 328"></i></li>
 </ul>
-<p class="muted">The same small model in every row. The best prompt had the right page of the rulebook and 3 finished
-  chats. We picked the page with the answer key, which is more help than a real prompt would get.</p>
-
-<ul class="facts">
-  <li><span class="value">58 minutes</span><span class="label">to train it once on a free cloud GPU with 16 GB (a Tesla T4)</span></li>
-  <li><span class="value">280 tokens to read</span><span class="label">for a chat and not about 15,900 with the whole rulebook. A token is a piece of a word.</span></li>
-  <li><span class="value">0.14 seconds</span><span class="label">for a reply on that GPU and not 1.06 with the whole rulebook</span></li>
-</ul>
-
-<h3>Three real answers</h3>
-<p>These are the first three of the 400 chats, so we did not pick the best ones. Names, addresses and numbers are changed.</p>
-<div class="answers">
-  <article class="answer">
-    <h4>A question about shipping cost</h4>
-    <p>The customer has just sent a username and an email address. The next step is to check the purchase.</p>
-    <dl>
-      <dt>Before</dt><dd>Record Reason: Jane Doe, Email: jane@example.com, Account ID: AB12CD34EF, Order ID: 1234567890</dd>
-      <dt>After (right)</dt><dd class="new">Validate Purchase: jdoe12, jane@example.com, 1234567890</dd>
-    </dl>
-  </article>
-  <article class="answer">
-    <h4>A stained jacket</h4>
-    <p>The return is allowed. The customer has just given the address for the return label.</p>
-    <dl>
-      <dt>Before</dt><dd>Try Again: 12 Example Street, Purchase Date: 2019-09-20, Membership Level: Silver &hellip;</dd>
-      <dt>After (right)</dt><dd class="new">Enter Details: 12 example street</dd>
-    </dl>
-  </article>
-  <article class="answer">
-    <h4>A forgotten password</h4>
-    <p>The identity is checked and the agent has just told the customer the username.</p>
-    <dl>
-      <dt>Before</dt><dd>Update Account: John Roe, 00000, (555) 010-0100</dd>
-      <dt>After (right)</dt><dd class="new">Enter Details: jroe1</dd>
-    </dl>
-  </article>
-</div>
+<p>The shop has rules. For example a gold member always gets a disputed bill refunded and a silver member only below $10.
+  Nobody gave the trained model these rules. It learned them from what the agents did.</p>
+<p class="muted">The shop is made up and the chats come from a public dataset. Paid workers played the customers and the agents.
+  The best prompt had the right page of the rulebook and 3 finished chats. I picked the page with the answer key, which is more
+  help than a real prompt would get.</p>
 
 <div class="limits">
 <h3>What to know before you trust it</h3>
@@ -197,8 +229,8 @@
   <li><b>It does not write to the customer.</b> It writes the line for the support system.</li>
   <li><b>A simple text classifier picks the step nearly as well</b> (329 right steps against 337). It cannot fill in the
     details. If you only need the step, use that.</li>
-  <li><b>A large model does this without any training.</b> Qwen3.6-35B-A3B is about 60 times larger. It got 328 with the
-    whole rulebook and extra notes in its prompt. That is 14 more, which is too close to call with 400 chats.</li>
+  <li><b>The giant needs no training.</b> Qwen3.6-35B-A3B got 328 with the whole rulebook and notes on how to write the
+    details. The tiny model never got those notes. This test does not show which one is better.</li>
   <li><b>It was one run on one dataset.</b> A real shop has other rules and messier chats.</li>
 </ul>
 </div>
@@ -208,9 +240,10 @@
 
 <section id="yours" aria-labelledby="yours-title">
 <h2 id="yours-title">Try it on your work</h2>
-<p class="sub">It suits a job that your team does again and again in text, with an answer that you can check.</p>
+<p class="sub">Your team already has what made it good: years of old examples.</p>
+<p>It suits a job that your team does again and again in text and that has an answer you can check.</p>
 <ol class="steps">
-  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. This test used 6,000 chats. We have not tried fewer.</p></li>
+  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. This test used 6,000 chats. I have not tried fewer.</p></li>
   <li><h3>A written rule for &ldquo;right&rdquo;</h3><p>Decide it before you train. Keep some examples aside, so you can count how many the model gets right.</p></li>
   <li><h3>A computer</h3><p>This test fits on one GPU with 16 GB. On your own computer the examples and the model stay with you.</p></li>
 </ol>
@@ -226,5 +259,108 @@
 <p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a> &middot; MIT or Apache-2.0</p>
 </footer>
 </main>
+<script>
+{
+// Chats 16, 32, 7, 8 and 47 of the test. The answers are [text, right] for the tiny model before and after training and the large model.
+const CHATS = [
+  { chat: [["agent", "Hi. How can I help?"],
+      ["customer", "My fee is due for my subscription but I don't have the money right now. I would like to get an extension."],
+      ["agent", "Let me see if you qualify for one. May I have your name please?"],
+      ["customer", "David Williams"],
+      ["agent", "Thank you Mr. Williams. I also need your account id, order id and membership level please."]],
+    picks: ["Pull up Account", "Offer Refund", "Membership Privileges", "Update Account"], right: 0, answer: "Pull up Account: David Williams",
+    before: ["Record Reason: David Williams needs an extension.", false], after: ["Pull up Account: David Williams", true], large: ["Pull up Account: David Williams", true] },
+  { chat: [["step", "Step taken: Pull up Account: Alessandro Phoenix"],
+      ["agent", "Great I was able to pull up your account. Could you provide me with your Order ID in order to validate your Identity please?"],
+      ["customer", "7165263169"]],
+    picks: ["Shipping Status", "Pull up Account", "Verify Identity", "Record Reason"], right: 2, answer: "Verify Identity: Alessandro Phoenix, PPZCXFIXUF, 7165263169",
+    before: ["Pull up Account: Alessandro Phoenix", false], after: ["Verify Identity: Alessandro Phoenix, PPZCXFIXUF, 7165263169", true],
+    large: ["Verify Identity: Alessandro Phoenix, PPZCXFIXUF, 7165263169", true] },
+  { chat: [["step", "Step taken: Notify Internal Team: website team"],
+      ["agent", "Could you try logging out and back in?"],
+      ["customer", "I will do this right now"], ["customer", "I just did"]],
+    picks: ["Try Again", "Log Out/In", "Instructions", "Send Link"], right: 1, answer: "Log Out/In",
+    before: ["Update Order: Rodriguez Domingo", false], after: ["Log Out/In", true], large: ["Try Again", false] },
+  { chat: [["step", "Step taken: Pull up Account: Alessandro Phoenix"],
+      ["agent", "I apologize for the inconvenience, Alessandro."],
+      ["agent", "May I ask where your credits originated from?"],
+      ["agent", "It may have been a subscription refund, a previous purchase, or a promotional package?"],
+      ["customer", "promotional package"]],
+    picks: ["Promo Code", "Ask the Oracle", "Subscription Status", "Record Reason"], right: 3, answer: "Record Reason: promotional package",
+    before: ["Pull up Account: Alessandro Phoenix", false], after: ["Record Reason: promotional package", true], large: ["Record Reason: promotional package", true] },
+  { chat: [["step", "Step taken: Pull up Account: Joseph Banter"],
+      ["step", "Step taken: Verify Identity: Joseph Banter, XMLD0UCAAN, 5771489857"],
+      ["agent", "Next, I will need to know your membership level."],
+      ["customer", "Silver"],
+      ["agent", "Alright, as a Silver member, you can get an extension of 1 day past the due date."],
+      ["customer", "Okay, that is something i would like to do/get"]],
+    picks: ["Membership Privileges", "Record Reason", "Update Account", "Offer Refund"], right: 2, answer: "Update Account: extend subscription",
+    before: ["Update Account: Joseph Banter, Membership Level: Silver, Order ID: 5771489857, Extension: 1 day past the due date.", false],
+    after: ["Membership Privileges: Silver", false], large: ["Update Account: extend subscription", true] },
+];
+const PAGE = "https://ambujone.github.io/frugl/business.html";
+const game = document.getElementById("game");
+let round = 0, mine = 0;
+
+function el(tag, props, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.filter((k) => k !== null));
+  return node;
+}
+const sum = (who) => CHATS.filter((c) => c[who][1]).length;
+const mark = (ok) => el("span", { className: ok ? "yes" : "no" }, ok ? "✓ right" : "✗ wrong");
+const chat = (c) => el("div", { className: "chat" }, ...c.chat.map(([who, text]) =>
+  el("p", { className: who }, (who === "step" ? "" : who === "agent" ? "You: " : "Customer: ") + text)));
+
+function show(side, focus) {
+  game.replaceChildren(
+    el("div", { className: "bar" }, el("span", {}, "Chat " + (round + 1) + " of " + CHATS.length),
+      el("span", { className: "muted" }, "You have " + mine + " right")),
+    el("div", { className: "play" }, chat(CHATS[round]), side));
+  if (focus) focus.focus({ preventScroll: true });
+}
+
+function ask(moved) {
+  const c = CHATS[round];
+  const title = el("h3", { tabIndex: -1 }, "What is your next step?");
+  show(el("div", { className: "side" }, title,
+    el("div", { className: "picks" }, ...c.picks.map((p, i) => el("button", { type: "button", onclick: () => tell(i) }, p)))), moved ? title : null);
+}
+
+function tell(pick) {
+  const c = CHATS[round], ok = pick === c.right;
+  if (ok) mine++;
+  const line = (name, text, good, tuned) => el("li", { className: tuned ? "tuned" : "" }, el("span", { className: "name" }, name, mark(good)), text);
+  const title = el("h3", { tabIndex: -1 }, ok ? "Right!" : "Not this time");
+  const last = round === CHATS.length - 1;
+  show(el("div", { className: "side" }, title,
+    el("p", {}, "The agent did this: ", el("b", {}, c.answer)),
+    el("ul", { className: "who" },
+      line("You", c.picks[pick], ok),
+      line("Tiny AI before training", ...c.before),
+      line("Tiny AI after training", ...c.after, true),
+      line("AI 60 times its size", ...c.large)),
+    el("button", { type: "button", className: "button primary", onclick: () => { round++; last ? end() : ask(true); } }, last ? "See the score" : "Next chat")), title);
+}
+
+function end() {
+  const all = CHATS.length, tiny = sum("after");
+  const title = el("h3", { tabIndex: -1 }, mine > tiny ? "You beat the tiny AI" : mine === tiny ? "A draw with the tiny AI" : "The tiny AI wins this one");
+  const box = (n, text, tuned) => el("div", { className: tuned ? "tuned" : "" }, el("b", {}, n + "/" + all), el("span", {}, text));
+  const text = "I got " + mine + " of " + all + " against a tiny AI that learned a support desk on a free GPU. It got " + tiny + ". Can you beat it?";
+  game.replaceChildren(
+    el("div", { className: "score" }, box(mine, "You"), box(sum("before"), "Tiny AI before training"), box(tiny, "Tiny AI after training", true),
+      box(sum("large"), "AI 60 times its size")),
+    el("div", { className: "end" }, title,
+      el("p", {}, "In the full test of 400 chats the tiny AI got 314 and the one 60 times its size got 328."),
+      el("p", { className: "cta" },
+        el("a", { className: "button primary", href: "https://x.com/intent/post?text=" + encodeURIComponent(text) + "&url=" + encodeURIComponent(PAGE) }, "Share your score on X"),
+        el("a", { className: "button", href: "https://github.com/ambujone/frugl" }, "Star frugl on GitHub"),
+        el("button", { type: "button", className: "button", onclick: () => { round = mine = 0; ask(true); } }, "Play again"))));
+  title.focus({ preventScroll: true });
+}
+ask();
+}
+</script>
 </body>
 </html>
