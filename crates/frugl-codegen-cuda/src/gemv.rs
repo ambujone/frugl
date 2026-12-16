@@ -58,7 +58,7 @@ const GRID: usize = 256;
 pub fn fits(g: &Gemm) -> bool {
     let outs = g.batch.checked_mul(g.n);
     let b = match g.b.dtype {
-        DType::F32 | DType::BF16 => true,
+        DType::F32 | DType::BF16 | DType::F16 => true,
         d if d.is_quantized() => {
             g.tb && [g.k, g.b.ld, g.b.offset, g.b.batch_stride]
                 .iter()
@@ -97,7 +97,7 @@ fn aligned(addr: &[u64], m: &Matrix) -> bool {
 /// scales of its blocks, from offset 3.
 fn operand(w: &mut String, o: usize, name: &str, m: &Matrix, written: bool, batch: Option<&str>) {
     let ty = match m.dtype {
-        DType::BF16 => "uint16_t",
+        DType::BF16 | DType::F16 => "uint16_t",
         d if d.is_quantized() => "uint8_t",
         _ => "float",
     };
@@ -195,8 +195,27 @@ fn x(g: &Gemm, i: usize, l: &str) -> String {
 fn y(g: &Gemm, e: &str) -> String {
     match g.b.dtype {
         DType::BF16 => format!("frugl_bf16_load(b[{e}])"),
+        DType::F16 => format!("frugl_cuda_f16(b[{e}])"),
         _ => format!("b[{e}]"),
     }
+}
+
+/// The eight values in f32 of a bf16 or f16 B that `frugl_load_u4` loaded
+/// to `v`.
+fn halves(g: &Gemm, v: &str) -> Vec<String> {
+    ["x", "y", "z", "w"]
+        .iter()
+        .flat_map(|c| match g.b.dtype {
+            DType::F16 => [
+                format!("frugl_cuda_f16((uint16_t)({v}.{c} & 0xffffu))"),
+                format!("frugl_cuda_f16((uint16_t)({v}.{c} >> 16))"),
+            ],
+            _ => [
+                format!("frugl_float({v}.{c} << 16)"),
+                format!("frugl_float({v}.{c} & 0xffff0000u)"),
+            ],
+        })
+        .collect()
 }
 
 /// `terms` added in pairs: (t0 + t1) + (t2 + t3) and so on.
@@ -256,7 +275,7 @@ pub fn kernel(p: &KernelProgram, addr: &[u64], g: &Gemm, guard: bool) -> Result<
 fn vector(addr: &[u64], g: &Gemm) -> usize {
     match g.b.dtype {
         _ if !aligned(addr, &g.b) => 1,
-        DType::BF16 => 8,
+        DType::BF16 | DType::F16 => 8,
         _ => 4,
     }
 }
@@ -362,20 +381,12 @@ fn along_rows(
             lanes * vec
         )
         .unwrap();
-        let ys: Vec<String> = match (g.b.dtype, vec) {
-            (DType::BF16, 8) => {
+        let ys: Vec<String> = match vec {
+            8 => {
                 writeln!(w, "{pad}    frugl_u4 y = frugl_load_u4(b + q);").unwrap();
-                ["x", "y", "z", "w"]
-                    .iter()
-                    .flat_map(|c| {
-                        [
-                            format!("frugl_float(y.{c} << 16)"),
-                            format!("frugl_float(y.{c} & 0xffff0000u)"),
-                        ]
-                    })
-                    .collect()
+                halves(g, "y")
             }
-            (_, 4) => {
+            4 => {
                 writeln!(w, "{pad}    frugl_f4 y = frugl_load_f4(b + q);").unwrap();
                 ["x", "y", "z", "w"]
                     .iter()
@@ -572,19 +583,12 @@ fn alone(
     let a4 = vec >= 4 && !g.ta && aligned(addr, &g.a);
     for q in 0..chunks {
         let at = q * vec;
-        let ys: Vec<String> = match (g.b.dtype, vec) {
-            (DType::BF16, 8) => {
+        let ys: Vec<String> = match vec {
+            8 => {
                 writeln!(w, "{pad}frugl_u4 y{q} = frugl_load_u4(b + {at});").unwrap();
-                WORD.iter()
-                    .flat_map(|c| {
-                        [
-                            format!("frugl_float(y{q}.{c} << 16)"),
-                            format!("frugl_float(y{q}.{c} & 0xffff0000u)"),
-                        ]
-                    })
-                    .collect()
+                halves(g, &format!("y{q}"))
             }
-            (_, 4) => {
+            4 => {
                 writeln!(w, "{pad}frugl_f4 y{q} = frugl_load_f4(b + {at});").unwrap();
                 WORD.iter().map(|c| format!("y{q}.{c}")).collect()
             }

@@ -1475,7 +1475,8 @@ serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
 The limit is 3/4 of the computer's memory. With `--backend metal` it is at
 most the largest buffer that the GPU takes. With `--backend cuda` it is the
 memory the GPU has free less a tenth of it or 2 GiB, whichever is less.
-`--budget` sets another limit.
+`--budget` sets another limit. On a GPU the KV cache is in f16, which takes
+half the memory of f32. On the CPU it is in f32.
 
 The context is the longest conversation that the model can read, with its
 reply. Without `--context`, a model given by its id or directory gets as
@@ -2277,7 +2278,7 @@ or q4.
 
 `frugl serve`, `frugl chat` and `frugl sample` run the model on the CPU and
 on CUDA. On Metal the products of the experts run on the CPU. With q4
-weights at a context of 4096 frugl plans 17.77 GiB for Qwen3-30B-A3B, which
+weights at a context of 4096 frugl plans 17.40 GiB for Qwen3-30B-A3B, which
 fits a 24 GB GPU:
 
 ```

@@ -526,6 +526,151 @@ fn attention_over_a_kv_cache() {
     assert_eq!(n.serial, 0);
 }
 
+/// Attention over a KV cache in f16, as `frugl serve` keeps it: one token,
+/// whose step rounds its key and value into the slot at `pos` in place, and
+/// a chunk of a prompt. The GEMMs read the f16 cache itself.
+#[test]
+fn attention_over_an_f16_kv_cache() {
+    let cases = [
+        Case {
+            name: "kv_attention_f16",
+            src: include_str!("../../frugl-codegen-metal/tests/graphs/kv_attention_f16.fgir"),
+            steps: 8,
+            seed: 9,
+            int_bounds: &[("pos", 8)],
+            scalars: &[],
+        },
+        Case {
+            name: "kv_chunk_f16",
+            src: include_str!("../../frugl-codegen-metal/tests/graphs/kv_chunk_f16.fgir"),
+            steps: 6,
+            seed: 4,
+            int_bounds: &[("pos", 200)],
+            scalars: &[],
+        },
+    ];
+    for case in cases {
+        let p = schedule_for(&text::parse(case.src).unwrap(), Target::Gpu).unwrap();
+        for k in &p.kernels {
+            if let KernelBody::Gemm(g) = &k.body {
+                assert_eq!(g.b.dtype, DType::F16, "{}", case.name);
+            }
+        }
+        // A B in f16 is widened the same way for a prompt and a step.
+        for widen in [Widen::F32, Widen::F16] {
+            assert_eq!(check_with(case, Target::Gpu, tol(), widen).serial, 0);
+        }
+    }
+}
+
+/// Every GEMM with a B in f16 reads each value as the interpreter does:
+/// zeros, subnormals, the largest f16, values that rounded to infinity and
+/// NaN. Each row of B along k holds one value and zeros, and A is all
+/// ones, so each element of C is one value of B and no sum rounds.
+#[test]
+fn f16_matrices_hold_every_kind_of_value() {
+    if !have_cc() {
+        eprintln!("f16 values: skipped, no `cc` found");
+        return;
+    }
+    let bits = round_trip().1;
+    let n = bits.len();
+    // Each k is read another way: 8 values at once by one thread or by
+    // many, or one value at a time.
+    let ks = [8, 64, 320, 12];
+    let mut src = String::new();
+    let mut feed = Vec::new();
+    for k in ks {
+        for (name, shape) in [("b", [n, k]), ("d", [k, n])] {
+            let ty = format!("[{},{}]", shape[0], shape[1]);
+            src += &format!("input {name}{k}: f32{ty}\n");
+            let mut v = vec![0.0; n * k];
+            for (j, &x) in bits.iter().enumerate() {
+                let at = if name == "b" {
+                    j * k + j % k
+                } else {
+                    j % k * n + j
+                };
+                v[at] = f32::from_bits(x) as f64;
+            }
+            feed.push(v);
+        }
+    }
+    let mut out = String::new();
+    for k in ks {
+        for (name, ty, tb) in [
+            ("b", format!("[{n},{k}]"), ", tb"),
+            ("d", format!("[{k},{n}]"), ""),
+        ] {
+            let b = format!("{name}{k}");
+            src += &format!(
+                "%{b} = input({b}) : f32{ty}\n%{b}h = cast(%{b}) : f16{ty}\n%{b}w = cast(%{b}h) : f32{ty}\n"
+            );
+            // A C of few rows and one of many.
+            for m in [1, 2, 9] {
+                let c = format!("{b}m{m}");
+                src += &format!(
+                    "%{c}a = const(1.0) : f32[{m},{k}]\n%{c} = matmul(%{c}a, %{b}w{tb}) : f32[{m},{n}]\n"
+                );
+                out += &format!("output {c} = %{c}\n");
+            }
+        }
+    }
+    src += &out;
+    let g = text::parse(&src).unwrap();
+    g.validate().unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let mut few = 0;
+    for k in &p.kernels {
+        if let KernelBody::Gemm(g) = &k.body {
+            assert_eq!(g.b.dtype, DType::F16);
+            few += (g.m <= 8) as usize;
+        }
+    }
+    assert_eq!(few, 2 * 2 * ks.len());
+    let layout = frugl_plan::plan(&p).layout;
+    let case = Case {
+        name: "f16_values",
+        src: "",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let expect = reference(&g, &case, std::slice::from_ref(&feed));
+    let dir = scratch(case.name);
+    let mut feed_bytes = Vec::new();
+    for v in &feed {
+        push_values(&mut feed_bytes, DType::F32, v);
+    }
+    std::fs::write(dir.join("feed.bin"), &feed_bytes).unwrap();
+    let files = emit(&p, &layout, &options(case.name)).unwrap().files;
+    let got = parse_dump(&p, &build_and_dump(&dir, case.name, &files, 1, 0, &[]), 1);
+    assert_eq!(got.len(), expect.len());
+    let mut kinds = [0; 4];
+    for (c, (what, r)) in got.iter().zip(&expect) {
+        for (i, (&cv, &rv)) in c.iter().zip(r).enumerate() {
+            let x = bits[i % n];
+            assert!(
+                cv == rv || cv.is_nan() && rv.is_nan(),
+                "{what}[{i}] (x {x:#010x}): CUDA {cv} vs interpreter {rv}"
+            );
+            let a = rv.abs();
+            let kind = [
+                a > 0.0 && a < 2f64.powi(-14),
+                a == 65504.0,
+                a.is_infinite() && f32::from_bits(x).is_finite(),
+                a.is_nan(),
+            ];
+            for (n, k) in kinds.iter_mut().zip(kind) {
+                *n += k as usize;
+            }
+        }
+    }
+    assert!(kinds.iter().all(|&n| n > 0), "{kinds:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Softmaxes of rows masked past a position, longer and shorter than the
 /// threads of a block. The rows are outputs, so each step must store the
 /// zeros past its position over the larger values of earlier steps.
@@ -1075,8 +1220,8 @@ struct Sweep {
     alpha: f32,
     beta: f32,
     shared: Option<char>,
-    /// B is stored in bf16.
-    bf16: bool,
+    /// How B is stored: in f32, bf16 or f16.
+    b: DType,
     /// The rows of the operands start at multiples of 16 bytes.
     aligned: bool,
 }
@@ -1120,14 +1265,8 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
     };
     let shared = |x| if s.shared == Some(x) { 1 } else { s.batch };
     let f32 = DType::F32;
-    let b_dtype = if s.bf16 { DType::BF16 } else { f32 };
     let (a, _) = matrix(format!("a{i}"), f32, stored(s.m, s.k, s.ta), shared('a'));
-    let (b, _) = matrix(
-        format!("b{i}"),
-        b_dtype,
-        stored(s.k, s.n, s.tb),
-        shared('b'),
-    );
+    let (b, _) = matrix(format!("b{i}"), s.b, stored(s.k, s.n, s.tb), shared('b'));
     let (old, elems) = matrix(format!("c{i}"), f32, (s.m, s.n), s.batch);
     let c = Matrix {
         buf: buffer(format!("out{i}"), f32, elems, BufKind::Temp),
@@ -1230,11 +1369,15 @@ fn gemm_sweep_matches_an_f64_gemm() {
         alpha: 1.0,
         beta: 0.0,
         shared: None,
-        bf16: false,
+        b: DType::F32,
         aligned: false,
     };
     let wide = |s: Sweep| Sweep { aligned: true, ..s };
-    let bf16 = |s: Sweep| Sweep { bf16: true, ..s };
+    let bf16 = |s: Sweep| Sweep {
+        b: DType::BF16,
+        ..s
+    };
+    let f16 = |s: Sweep| Sweep { b: DType::F16, ..s };
     let cases = [
         sweep(1, 256, 128, 64, false, false),
         sweep(1, 200, 150, 77, false, false),
@@ -1319,8 +1462,44 @@ fn gemm_sweep_matches_an_f64_gemm() {
             beta: 0.75,
             ..bf16(sweep(2, 65, 64, 40, true, true))
         },
+        // A B in f16, such as a KV cache: the GEMV kernels.
+        wide(f16(sweep(1, 1, 300, 1024, false, true))),
+        wide(f16(sweep(1, 2, 37, 3075, false, true))),
+        wide(f16(sweep(3, 8, 20, 70, true, true))),
+        wide(f16(sweep(8, 2, 300, 64, false, true))),
+        wide(f16(sweep(2, 2, 300, 256, false, true))),
+        f16(sweep(2, 3, 50, 67, false, true)),
+        f16(sweep(2, 3, 64, 300, false, false)),
+        wide(f16(sweep(1, 1, 130, 40, true, false))),
+        // With a C of many rows, widened for cuBLAS.
+        f16(sweep(1, 129, 257, 95, false, true)),
+        f16(sweep(1, 200, 150, 77, false, false)),
+        f16(sweep(3, 33, 47, 29, true, false)),
+        wide(f16(sweep(8, 64, 96, 64, false, true))),
+        Sweep {
+            shared: Some('b'),
+            alpha: 0.5,
+            beta: 0.75,
+            ..f16(sweep(2, 65, 64, 40, true, true))
+        },
+        Sweep {
+            shared: Some('a'),
+            ..f16(sweep(3, 40, 64, 50, false, false))
+        },
+        // More values than are widened at once: slices along n and k.
+        f16(sweep(2, 9, 2100, 1100, false, true)),
+        Sweep {
+            alpha: -2.0,
+            beta: 0.5,
+            ..f16(sweep(2, 9, 1100, 2100, false, false))
+        },
+        Sweep {
+            beta: 0.5,
+            ..f16(sweep(1, 9, 1100, 4100, true, false))
+        },
     ];
     let cu = check_sweep("gemm_sweep", &cases, 1.0, Widen::F32);
+    assert_eq!(cu.matches("    frugl_cuda_gemm_f16(m_, ").count(), 9);
     // One thread for a column of C with a short row of B.
     assert!(cu.contains("unsigned u_ = blockIdx.x * 256u + threadIdx.x;"));
 }
@@ -1344,7 +1523,7 @@ fn gemms_in_f16_scale_a() {
         alpha: 1.0,
         beta: 0.0,
         shared: None,
-        bf16: true,
+        b: DType::BF16,
         aligned: false,
     };
     let cases = [
@@ -1385,7 +1564,7 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         .collect();
     let layout = Layout::no_reuse(&p);
     let mut rng = Rng(0x6E33);
-    // A bf16 input holds values that bf16 has.
+    // A bf16 or f16 input holds values that its dtype has.
     let inputs: Vec<Vec<f64>> = p
         .inputs
         .iter()
@@ -1425,8 +1604,8 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
 }
 
 /// A cuBLAS GEMM stops at a limit that is an input: B is NaN past a limit
-/// along k, and the columns of C past one along n keep their bits. A GEMM
-/// with a bf16 B ignores its limits.
+/// along k, and the columns of C past one along n keep their bits. So does
+/// one with an f16 B. A GEMM with a bf16 B ignores its limits.
 #[test]
 fn gemms_stop_at_limits_from_inputs() {
     if !have_cc() {
@@ -1440,10 +1619,10 @@ fn gemms_stop_at_limits_from_inputs() {
     let mut rng = Rng(0x11F7);
     for along_k in [true, false] {
         let full = if along_k { k } else { n };
-        for (pos, bf16) in [-1, 0, 1, 17, full as i32 - 2, full as i32 - 1, 1000]
-            .map(|pos| (pos, false))
-            .into_iter()
-            .chain([(-1, true), (17, true)])
+        let all = [-1, 0, 1, 17, full as i32 - 2, full as i32 - 1, 1000];
+        for (pos, b) in (all.map(|pos| (pos, DType::F32)).into_iter())
+            .chain(all.map(|pos| (pos, DType::F16)))
+            .chain([(-1, DType::BF16), (17, DType::BF16)])
         {
             let s = Sweep {
                 batch: 2,
@@ -1453,9 +1632,10 @@ fn gemms_stop_at_limits_from_inputs() {
                 ta: false,
                 tb: !along_k,
                 alpha: 1.0,
-                beta: 0.0,
+                // With no row of B along k, C is still scaled.
+                beta: if b == DType::F16 { 0.5 } else { 0.0 },
                 shared: None,
-                bf16,
+                b,
                 aligned: false,
             };
             let mats = add_gemm(&mut p, wants.len(), &s);
@@ -1478,7 +1658,7 @@ fn gemms_stop_at_limits_from_inputs() {
             } else {
                 g.n_limit = limit;
             }
-            let stop = if bf16 {
+            let stop = if b == DType::BF16 {
                 full
             } else {
                 (pos + 1).clamp(0, full as i32) as usize

@@ -58,8 +58,8 @@ enum { FRUGL_ERR_GPU = 2 };
  * outer iteration. */
 #define FRUGL_CUDA_BLOCK 256
 
-/* The most values that a bf16, q8 or q4 GEMM widens at a time, unless one
- * row of B has more: 16 MiB in f32 and 8 MiB in f16. */
+/* The most values of B that a GEMM widens at a time, unless one row of B
+ * has more: 16 MiB in f32 and 8 MiB in f16. */
 #define FRUGL_CUDA_WIDE (1 << 22)
 
 /* The most steps that are queued at once, and the most i32 states of one
@@ -83,6 +83,8 @@ static frugl_cuda_dim blockIdx, threadIdx;
 static int frugl_cuda_phase;
 
 #define __global__ FRUGL_KERNEL
+/* A kernel of this header. */
+#define FRUGL_CUDA_KERNEL __global__
 #define FRUGL_SHARED static
 #define FRUGL_PHASE(n) if (frugl_cuda_phase == (n))
 #define FRUGL_SYNC
@@ -109,6 +111,7 @@ static int frugl_cuda_phase;
 
 #else
 
+#define FRUGL_CUDA_KERNEL __global__ static
 #define FRUGL_SHARED __shared__
 #define FRUGL_PHASE(n)
 #define FRUGL_SYNC __syncthreads()
@@ -147,7 +150,7 @@ FRUGL_FN frugl_f4 frugl_load_f4(const float *p)
 #endif
 }
 
-/* Eight bf16 values: element 2i is the low half of word i. */
+/* Eight bf16 or f16 values: element 2i is the low half of word i. */
 FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
 {
 #if defined(FRUGL_CUDA_EMULATE)
@@ -156,6 +159,19 @@ FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
     return v;
 #else
     return *(const uint4 *)p;
+#endif
+}
+
+/* The f16 value with the bits h in f32, as frugl_f16_load gives it, which
+ * a GPU has an instruction for. */
+FRUGL_FN float frugl_cuda_f16(uint16_t h)
+{
+#if defined(FRUGL_CUDA_EMULATE)
+    return frugl_f16_load(h);
+#else
+    __half v;
+    memcpy(&v, &h, sizeof v);
+    return __half2float(v);
 #endif
 }
 
@@ -185,8 +201,8 @@ typedef struct {
      * their tables of offsets. */
     const size_t *synced[8];
     int n_synced;
-    /* Memory outside the arena that bf16, q8 and q4 GEMMs widen B into and
-     * store A in f16 in, of wide_floats f32 values. */
+    /* Memory outside the arena that GEMMs widen a bf16, f16, q8 or q4 B
+     * into and store A in f16 in, of wide_floats f32 values. */
     float *wide;
     size_t wide_floats;
     /* The steps that are queued, oldest first from `first`, and what each
@@ -347,16 +363,13 @@ static inline void frugl_cuda_sgemm(frugl_cuda_model *m, int ta, int tb, int mm,
 
 #endif
 
-/* For each batch p: C = alpha * op(A) * op(B) + beta * C, row-major, with
- * the operands at byte offsets a, b and c of the arena. A batch stride is
- * in floats, 0 for an operand shared across the batch. */
-static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
-                                   int n, int k, float alpha, size_t a, int lda, long sa,
-                                   size_t b, int ldb, long sb, float beta, size_t c, int ldc,
-                                   long sc)
+/* For each batch p: C = alpha * op(A) * op(B) + beta * C, row-major. A
+ * batch stride is in floats, 0 for an operand shared across the batch. */
+static inline void frugl_cuda_batches(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
+                                      int n, int k, float alpha, const float *a, int lda, long sa,
+                                      const float *b, int ldb, long sb, float beta, float *c,
+                                      int ldc, long sc)
 {
-    const float *pa = (const float *)(m->dev + a), *pb = (const float *)(m->dev + b);
-    float *pc = (float *)(m->dev + c);
     long p;
 #if !defined(FRUGL_CUDA_EMULATE)
     /* cuBLAS documents no batched GEMM with a shared operand. */
@@ -365,16 +378,123 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
         if (!frugl_cuda_blas(m))
             return;
         s = cublasSgemmStridedBatched(frugl_cublas, tb ? CUBLAS_OP_T : CUBLAS_OP_N,
-                                      ta ? CUBLAS_OP_T : CUBLAS_OP_N, n, mm, k, &alpha, pb, ldb,
-                                      sb, pa, lda, sa, &beta, pc, ldc, sc, (int)batch);
+                                      ta ? CUBLAS_OP_T : CUBLAS_OP_N, n, mm, k, &alpha, b, ldb, sb,
+                                      a, lda, sa, &beta, c, ldc, sc, (int)batch);
         if (s != CUBLAS_STATUS_SUCCESS)
             frugl_cuda_fail(m, "a batched cuBLAS GEMM failed", cublasGetStatusString(s));
         return;
     }
 #endif
     for (p = 0; p < batch; p++)
-        frugl_cuda_sgemm(m, ta, tb, mm, n, k, alpha, pa + p * sa, lda, pb + p * sb, ldb, beta,
-                         pc + p * sc, ldc);
+        frugl_cuda_sgemm(m, ta, tb, mm, n, k, alpha, a + p * sa, lda, b + p * sb, ldb, beta,
+                         c + p * sc, ldc);
+}
+
+/* frugl_cuda_batches with the operands at byte offsets a, b and c of the
+ * arena. */
+static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
+                                   int n, int k, float alpha, size_t a, int lda, long sa,
+                                   size_t b, int ldb, long sb, float beta, size_t c, int ldc,
+                                   long sc)
+{
+    frugl_cuda_batches(m, ta, tb, batch, mm, n, k, alpha, (const float *)(m->dev + a), lda, sa,
+                       (const float *)(m->dev + b), ldb, sb, beta, (float *)(m->dev + c), ldc, sc);
+}
+
+/* The memory of at least `floats` f32 values that GEMMs keep a widened B
+ * and an A in f16 in, or NULL after a failure. */
+static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
+{
+    if (m->err != FRUGL_OK)
+        return NULL;
+    if (floats > m->wide_floats) {
+        void *w = NULL;
+#if defined(FRUGL_CUDA_EMULATE)
+        free(m->wide);
+        w = malloc(floats * sizeof(float));
+        if (!w)
+            frugl_cuda_fail(m, "cannot widen a matrix", "out of memory");
+#else
+        cudaError_t e;
+        cudaFree(m->wide);
+        e = cudaMalloc(&w, floats * sizeof(float));
+        if (e != cudaSuccess) {
+            frugl_cuda_fail(m, "no GPU memory to widen a matrix", cudaGetErrorString(e));
+            w = NULL;
+        }
+#endif
+        m->wide = (float *)w;
+        m->wide_floats = w ? floats : 0;
+    }
+    return m->wide;
+}
+
+/* Where value `i` of rows of `cols` values, `ld` values apart, lies. Rows
+ * next to each other need no division, which a GPU is slow at. */
+FRUGL_FN long frugl_cuda_at(unsigned i, unsigned cols, long ld)
+{
+    return ld == (long)cols ? (long)i : (long)(i / cols) * ld + i % cols;
+}
+
+/* Widens `rows` rows of `cols` f16 values of each batch of b, `ld` values
+ * apart, to f32 rows next to each other at w, one thread per value of the
+ * `count` in all. */
+FRUGL_CUDA_KERNEL void frugl_cuda_widen_f16_k(const uint16_t *b, long sb, long ld, float *w,
+                                              unsigned rows, unsigned cols, unsigned count)
+{
+    unsigned t = blockIdx.x * FRUGL_CUDA_BLOCK + threadIdx.x;
+    if (t < count)
+        w[t] = frugl_cuda_f16(b[(long)(t / (rows * cols)) * sb +
+                                frugl_cuda_at(t % (rows * cols), cols, ld)]);
+}
+
+/* frugl_cuda_gemm with B in f16, such as a KV cache, for a C of many rows.
+ * A batch stride of B is in values. cuBLAS has no GEMM of an f32 A and an
+ * f16 B, so each slice of B, of at most FRUGL_CUDA_WIDE values or one row
+ * of each batch, is widened to f32 for all batches at once and multiplied.
+ * f32 holds every f16 value. */
+static inline void frugl_cuda_gemm_f16(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
+                                       int n, int k, float alpha, size_t a, int lda, long sa,
+                                       size_t b, int ldb, long sb, float beta, size_t c, int ldc,
+                                       long sc)
+{
+    const float *pa = (const float *)(m->dev + a);
+    const uint16_t *pb = (const uint16_t *)(m->dev + b);
+    float *pc = (float *)(m->dev + c), *w;
+    /* Rows of B as stored and their length, and the values of one row of
+     * every batch. */
+    int rows = tb ? n : k, cols = tb ? k : n, r = 0;
+    long each = (sb > 0 ? batch : 1) * cols;
+    int step = each < FRUGL_CUDA_WIDE ? (int)(FRUGL_CUDA_WIDE / each) : 1;
+    size_t floats = 1 << 16;
+    step = step < rows ? step : rows;
+    /* The filled part of a cache grows, so the memory grows in powers of
+     * two and not with each call. */
+    while (floats < (size_t)step * (size_t)each)
+        floats *= 2;
+    w = frugl_cuda_wide(m, floats);
+    /* Without rows along k, C is still scaled by beta. */
+    do {
+        int nr = rows - r < step ? rows - r : step;
+        unsigned count = (unsigned)nr * (unsigned)each;
+        if (m->err != FRUGL_OK)
+            return;
+        if (count > 0)
+            FRUGL_LAUNCH(m, frugl_cuda_widen_f16_k, (count + FRUGL_CUDA_BLOCK - 1) / FRUGL_CUDA_BLOCK,
+                         FRUGL_CUDA_BLOCK, 1,
+                         (pb + (long)r * ldb, sb, ldb, w, (unsigned)nr, (unsigned)cols, count));
+        frugl_cuda_check(m);
+        /* A slice of a transposed B gives columns of C, and one of B as
+         * stored a part of the sums over k. */
+        if (tb)
+            frugl_cuda_batches(m, ta, tb, batch, mm, nr, k, alpha, pa, lda, sa, w, cols,
+                               sb > 0 ? (long)nr * cols : 0, beta, pc + r, ldc, sc);
+        else
+            frugl_cuda_batches(m, ta, tb, batch, mm, n, nr, alpha, pa + (ta ? (long)r * lda : r),
+                               lda, sa, w, cols, sb > 0 ? (long)nr * cols : 0, r ? 1.0f : beta, pc,
+                               ldc, sc);
+        r += step;
+    } while (r < rows);
 }
 
 /* Element i of a B in bf16 (q = 0), q8 (q = 1) or q4 (q = 2) whose codes,
@@ -389,13 +509,6 @@ FRUGL_FN float frugl_cuda_narrow_at(int q, const uint8_t *b, const uint16_t *s, 
 }
 
 #if !defined(FRUGL_CUDA_EMULATE)
-/* Where value `i` of rows of `cols` values, `ld` values apart, lies. Rows
- * next to each other need no division, which a GPU is slow at. */
-FRUGL_FN long frugl_cuda_at(unsigned i, unsigned cols, long ld)
-{
-    return ld == (long)cols ? (long)i : (long)(i / cols) * ld + i % cols;
-}
-
 /* Widens `rows` rows of `cols` values of a B as frugl_cuda_narrow_at reads
  * it, from element `first` on and `ld` values apart, to rows next to each
  * other at w, one thread per value, in f16 if `half` is set and else in
@@ -491,30 +604,6 @@ static inline void frugl_cuda_hgemm(frugl_cuda_model *m, int ta, int tb, int mm,
     if (s != CUBLAS_STATUS_SUCCESS)
         frugl_cuda_fail(m, "a cuBLAS GEMM in f16 failed", cublasGetStatusString(s));
     cublasSetPointerMode(frugl_cublas, CUBLAS_POINTER_MODE_HOST);
-}
-
-/* The memory of at least `floats` f32 values that narrow GEMMs keep their
- * operands in, or NULL after a failure. */
-static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
-{
-    if (m->err != FRUGL_OK)
-        return NULL;
-    if (floats > m->wide_floats) {
-        void *w = NULL;
-        cudaError_t e;
-        cudaFree(m->wide);
-        m->wide = NULL;
-        m->wide_floats = 0;
-        e = cudaMalloc(&w, floats * sizeof(float));
-        if (e != cudaSuccess) {
-            frugl_cuda_fail(m, "no GPU memory to widen bf16 or quantized weights",
-                            cudaGetErrorString(e));
-            return NULL;
-        }
-        m->wide = (float *)w;
-        m->wide_floats = floats;
-    }
-    return m->wide;
 }
 #endif
 
@@ -927,9 +1016,7 @@ static inline void frugl_cuda_release(uint8_t *H)
     }
 #endif
     frugl_cuda_free(m->dev);
-#if !defined(FRUGL_CUDA_EMULATE)
-    cudaFree(m->wide);
-#endif
+    frugl_cuda_free((uint8_t *)m->wide);
     free(m->on_dev.at);
     free(m->written.at);
     free(m);

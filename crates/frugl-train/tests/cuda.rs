@@ -91,6 +91,33 @@ fn small() -> Trainer {
     trainer(TINY, &SIZES, Allow::default())
 }
 
+/// `t` with a KV cache stored as `cache` and a prefill that reads `chunk`
+/// tokens at once, or as many as `t` reads.
+fn cached(mut t: Trainer, chunk: Option<usize>, cache: DType) -> Trainer {
+    let logits = t.fwd.outputs.iter().find(|o| o.name == "logits");
+    let chunk = chunk.unwrap_or(t.kv.as_ref().unwrap().chunk);
+    t.kv = Ok(Kv::new(&t.fwd, logits.unwrap().node, chunk, cache).unwrap());
+    t
+}
+
+/// The dtypes of a KV cache: f32, and f16 as `frugl serve` keeps it on a
+/// GPU. C stores an f16 cache too, so its values are the reference.
+const CACHES: [DType; 2] = [DType::F32, DType::F16];
+
+/// The largest error of a logit of the CUDA models against C's with a KV
+/// cache stored as `cache`: `tol` for one in f32 that runs as C. A value
+/// about halfway between two f16 values is rounded to the other one if its
+/// last bit in f32 differs, as it does where the sums of a kernel are added
+/// in another order. C's logits with Accelerate and with the portable GEMM
+/// differ by 3e-5 with an f16 cache and by 7e-7 with one in f32.
+fn limit(cache: DType, tol: f64) -> f64 {
+    match cache {
+        _ if on_gpu() => 1e-3,
+        DType::F16 => 5e-4,
+        _ => tol,
+    }
+}
+
 /// The portable GEMM, which the CUDA step compiled as C also runs.
 fn portable() -> COptions {
     COptions {
@@ -293,8 +320,9 @@ fn dropout_trains_like_c() {
 }
 
 /// Sampling several rows at once gives each text that C generates for it
-/// alone, with f32 and bf16 weights: prompts of different lengths, and a
-/// row that ends before the others.
+/// alone, with every way to store the weights and with a KV cache in f32
+/// and f16: prompts of different lengths, and a row that ends before the
+/// others.
 #[test]
 fn rows_sample_as_c_samples_each_row_alone() {
     if !have_cc() {
@@ -313,7 +341,11 @@ fn rows_sample_as_c_samples_each_row_alone() {
             seed,
         })
         .collect();
-    for weights in [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4] {
+    let t = CACHES.map(|cache| cached(tiny(Allow::default()), None, cache));
+    let weights = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
+    for (t, cache, weights) in
+        (t.iter().zip(CACHES)).flat_map(|(t, cache)| weights.map(|weights| (t, cache, weights)))
+    {
         let c = t
             .build_sampler(&portable(), Device::Cpu, weights, || {})
             .unwrap();
@@ -325,7 +357,11 @@ fn rows_sample_as_c_samples_each_row_alone() {
                 .build_row_sampler(&portable(), device(), weights, rows, || {})
                 .unwrap();
             let texts = t.sample_rows_from(&sampler, params.clone(), 0, &all);
-            assert_eq!(texts.unwrap(), want, "{weights:?}, {rows} rows");
+            assert_eq!(
+                texts.unwrap(),
+                want,
+                "{weights:?}, {cache} cache, {rows} rows"
+            );
         }
     }
 }
@@ -334,41 +370,49 @@ fn rows_sample_as_c_samples_each_row_alone() {
 /// model, which has no cache, however far the cache is filled: with one
 /// token, around the end of a chunk and up to a full cache, from position
 /// 0 and after tokens the cache holds. Before each prompt the cache is
-/// filled with other tokens, which attention must not read.
+/// filled with other tokens, which attention must not read. With a cache
+/// in f16 the reference is the same prefill in C, which reads the whole
+/// prompt.
 #[test]
 fn prefill_reads_only_the_filled_cache() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let mut t = trainer(SHAKESPEARE, &[], Allow::default());
+    let t = trainer(SHAKESPEARE, &[], Allow::default());
     let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
-    let logits = (t.fwd.outputs.iter()).find(|o| o.name == "logits");
-    let kv = Kv::new(&t.fwd, logits.unwrap().node, 16, DType::F32).unwrap();
     let full = t.shape[1];
+    let mut forward = trainer(SHAKESPEARE, &[], Allow::default());
+    forward.kv = Err("turned off".into());
+    let [kv, half] =
+        CACHES.map(|cache| cached(trainer(SHAKESPEARE, &[], Allow::default()), Some(16), cache));
     let tokens =
         |by: usize| -> Vec<u32> { (0..full).map(|i| ((i * by + 3) % 20) as u32).collect() };
     let (prompt, other) = (tokens(7), tokens(11));
     let fills = [1, 2, 15, 16, 17, 31, 32, 33, full - 1, full];
-    for weights in [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4] {
-        t.kv = Err("turned off".into());
-        let forward = t
-            .build_sampler(&portable(), device(), weights, || {})
+    let all = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
+    for (cache, t, reference, on, weights) in all.into_iter().flat_map(|w| {
+        [
+            (DType::F32, &kv, &forward, device(), w),
+            (DType::F16, &half, &half, Device::Cpu, w),
+        ]
+    }) {
+        let wholes = reference
+            .build_sampler(&portable(), on, weights, || {})
             .unwrap();
-        let want: Vec<Vec<f64>> = t
-            .with_sampler(&forward, params.clone(), 0, |m, cache| {
-                assert!(!cache);
+        let want: Vec<Vec<f64>> = reference
+            .with_sampler(&wholes, params.clone(), 0, |m, kept| {
+                assert_eq!(kept, reference.kv.is_ok());
                 (fills.iter())
                     .map(|&n| m.logits(Feed::Window(&prompt[..n], 0)))
                     .collect()
             })
             .unwrap();
-        t.kv = Ok(kv.clone());
         let sampler = t
             .build_sampler(&portable(), device(), weights, || {})
             .unwrap();
-        t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
-            assert!(cache);
+        t.with_sampler(&sampler, params.clone(), 0, |m, kept| {
+            assert!(kept);
             for (&n, want) in fills.iter().zip(&want) {
                 for from in [0, 1, 9, 16, 30].into_iter().filter(|&from| from < n) {
                     m.logits(Feed::Window(&other, 0))?;
@@ -377,12 +421,12 @@ fn prefill_reads_only_the_filled_cache() {
                     }
                     let got = m.logits(Feed::Window(&prompt[..n], from))?;
                     // The two models round differently.
-                    let tol = if on_gpu() { 1e-3 } else { 1e-5 };
+                    let tol = limit(cache, 1e-5);
                     let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
                     let off = off.fold(0.0, f64::max);
                     assert!(
                         off <= tol,
-                        "{weights:?}, {n} tokens after {from}: off by {off}"
+                        "{weights:?}, {cache} cache, {n} tokens after {from}: off by {off}"
                     );
                 }
             }
@@ -392,19 +436,104 @@ fn prefill_reads_only_the_filled_cache() {
     }
 }
 
+/// `frugl serve` keeps the KV cache in f16 on CUDA, in half the bytes, and
+/// the C backend keeps f32. Each prefill of a model with a long context,
+/// the one of 256 tokens and the one of 64, gives C's logits with it, for
+/// a new prompt and for the rest of one whose first tokens the cache
+/// holds, as from the turn before. They are within the rounding of f16 of
+/// those with an f32 cache.
+#[test]
+fn both_prefills_read_an_f16_cache() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    assert_eq!(Device::Cpu.kv_cache(), DType::F32);
+    assert_eq!(Device::Cuda.kv_cache(), DType::F16);
+    assert_eq!(Device::CudaEmulated.kv_cache(), DType::F16);
+    let edits = [
+        ("const maxT = 64;", "const maxT = 256;"),
+        ("const T = 64;", "const T = 256;"),
+    ];
+    let [wide, half] = CACHES.map(|cache| {
+        let t = trainer(SHAKESPEARE, &edits, Allow::default());
+        cached(t, None, cache)
+    });
+    let bytes = |t: &Trainer| -> u64 {
+        let kv = t.kv.as_ref().unwrap();
+        assert!(kv.short.is_some());
+        kv.step.states.iter().map(|s| s.ty.bytes()).sum()
+    };
+    assert_eq!(2 * bytes(&half), bytes(&wide));
+    let params = (half.checkpoint(Env::<f32>::new(&half.step, 1), 0).unwrap()).params;
+    let tokens = |by: usize| -> Vec<u32> { (0..255).map(|i| ((i * by + 3) % 20) as u32).collect() };
+    let (prompt, other) = (tokens(7), tokens(11));
+    // The tokens of each prompt and how many of them the cache holds.
+    let cases = [
+        (1, 0),
+        (64, 0),
+        (65, 0),
+        (130, 3),
+        (200, 5),
+        (255, 0),
+        (255, 100),
+        (255, 254),
+    ];
+    let run = |t: &Trainer, device: Device| -> Vec<Vec<f64>> {
+        let sampler = t.build_sampler(&portable(), device, Weights::F32, || {});
+        t.with_sampler(&sampler.unwrap(), params.clone(), 0, |m, cache| {
+            assert!(cache);
+            (cases.iter())
+                .map(|&(n, from)| {
+                    m.logits(Feed::Window(&other, 0))?;
+                    if from > 0 {
+                        m.logits(Feed::Window(&prompt[..from], 0))?;
+                    }
+                    m.logits(Feed::Window(&prompt[..n], from))
+                })
+                .collect()
+        })
+        .unwrap()
+    };
+    let got = run(&half, device());
+    let references = [
+        ("C", run(&half, Device::Cpu), limit(DType::F16, 0.0)),
+        ("an f32 cache", run(&wide, device()), 1e-2),
+    ];
+    for (what, want, tol) in references {
+        let mut worst = 0f64;
+        for ((got, want), case) in got.iter().zip(&want).zip(&cases) {
+            let top = want.iter().fold(0f64, |m, w| m.max(w.abs()));
+            let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+            let off = off.fold(0.0, f64::max) / top;
+            assert!(off <= tol, "{case:?}: off by {off} of {top} from {what}");
+            worst = worst.max(off);
+        }
+        assert!(worst > 0.0 || what == "C", "the f16 cache rounds nothing");
+        eprintln!("an f16 cache: logits within {worst:.1e} of the largest of {what}");
+    }
+}
+
 /// Generating one token at a time with q8 and q4 weights gives C's logits
 /// at every position. Each matmul is then a matrix-vector product, which
-/// reads the weights as stored instead of widening them for cuBLAS.
+/// reads the weights as stored instead of widening them for cuBLAS. So
+/// are the products with a KV cache, in f32 or f16.
 #[test]
 fn quantized_weights_decode_with_the_logits_of_c() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let t = trainer(SHAKESPEARE, &[], Allow::default());
+    let [t, half] =
+        CACHES.map(|cache| cached(trainer(SHAKESPEARE, &[], Allow::default()), None, cache));
     let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
     let tokens: Vec<u32> = (0..40).map(|i| ((i * 7 + 3) % 20) as u32).collect();
-    for weights in [Weights::Q8, Weights::Q4] {
+    for (t, cache, weights) in [
+        (&t, DType::F32, Weights::Q8),
+        (&t, DType::F32, Weights::Q4),
+        (&half, DType::F16, Weights::F32),
+        (&half, DType::F16, Weights::Q4),
+    ] {
         let decode = |device| -> Vec<Vec<f64>> {
             let sampler = t
                 .build_sampler(&portable(), device, weights, || {})
@@ -419,25 +548,28 @@ fn quantized_weights_decode_with_the_logits_of_c() {
         };
         let (got, want) = (decode(device()), decode(Device::Cpu));
         // The matrix-vector kernels add products in another order.
-        let tol = if on_gpu() { 1e-3 } else { 1e-5 };
+        let tol = limit(cache, 1e-5);
         let mut worst = 0f64;
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             assert_eq!(got.len(), want.len());
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
             let off = off.fold(0.0, f64::max);
-            assert!(off <= tol, "{weights:?}, position {at}: off by {off}");
+            assert!(
+                off <= tol,
+                "{weights:?}, {cache} cache, position {at}: off by {off}"
+            );
             worst = worst.max(off);
         }
-        eprintln!("{weights:?}, 40 tokens: logits within {worst:.1e} of C");
+        eprintln!("{weights:?}, {cache} cache, 40 tokens: logits within {worst:.1e} of C");
     }
 }
 
 /// A mixture of experts, the model of `frugl new` for the config of
 /// qwen3_moe.rs with a context of 16, gives C's logits for every way to
-/// store the weights: after a prefill of the first tokens and after each
-/// token fed alone. The matmuls of the experts read the weights that the
-/// tokens picked where the arena holds them. At temperature 0 the steps
-/// queued ahead give the text of waited steps.
+/// store the weights, and with a KV cache in f16: after a prefill of the
+/// first tokens and after each token fed alone. The matmuls of the experts
+/// read the weights that the tokens picked where the arena holds them. At
+/// temperature 0 the steps queued ahead give the text of waited steps.
 #[test]
 fn mixture_of_experts_decodes_with_the_logits_of_c() {
     if !have_cc() {
@@ -458,7 +590,8 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
         ("\"train.bin\"", "\"rhymes.txt\""),
         ("\"val.bin\"", "\"rhymes_val.txt\""),
     ];
-    let t = trainer(&src, &edits, Allow::default());
+    let [t, half] =
+        CACHES.map(|cache| cached(trainer(&src, &edits, Allow::default()), None, cache));
     // Params times 3 spread the router's probabilities, so that tokens
     // pick different experts.
     let loud = |p: Saved| Saved {
@@ -468,7 +601,14 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
     let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
     let params: Vec<Saved> = params.into_iter().map(loud).collect();
     let tokens: Vec<u32> = (0..16).map(|i| ((i * 7 + 3) % 30) as u32).collect();
-    for weights in [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4] {
+    for (t, cache, weights) in [
+        (&t, DType::F32, Weights::F32),
+        (&t, DType::F32, Weights::Bf16),
+        (&t, DType::F32, Weights::Q8),
+        (&t, DType::F32, Weights::Q4),
+        (&half, DType::F16, Weights::F32),
+        (&half, DType::F16, Weights::Q4),
+    ] {
         let mut sampler = t
             .build_sampler(&portable(), device(), weights, || {})
             .unwrap();
@@ -488,7 +628,7 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
         // The matrix-vector kernels add products in another order. The
         // logits of these params are larger than a model's, so the error
         // is taken relative to the largest.
-        let tol = if on_gpu() { 1e-3 } else { 5e-5 };
+        let tol = limit(cache, 5e-5);
         let mut worst = 0f64;
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
@@ -496,11 +636,13 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
             let off = off.fold(0.0, f64::max) / largest;
             assert!(
                 off <= tol,
-                "{weights:?}, call {at}: off by {off} of {largest}"
+                "{weights:?}, {cache} cache, call {at}: off by {off} of {largest}"
             );
             worst = worst.max(off);
         }
-        eprintln!("{weights:?}, 16 tokens: logits within {worst:.1e} of C's largest");
+        eprintln!(
+            "{weights:?}, {cache} cache, 16 tokens: logits within {worst:.1e} of C's largest"
+        );
         assert!(sampler.overlap, "{weights:?}: no steps are queued");
         let s = Sampling {
             prompt: "mary".into(),
@@ -519,8 +661,9 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
 /// At temperature 0 the model that picks each token itself runs with its
 /// steps queued ahead, so the GPU never waits for the host. The text is
 /// the one that the next-token model gives when the host picks each token
-/// from its logits, for every way to store the weights, and the same when
-/// a reply stops early at a token or fills the context.
+/// from its logits, for every way to store the weights and with a KV cache
+/// in f32 and f16, and the same when a reply stops early at a token or
+/// fills the context.
 #[test]
 fn queued_steps_give_the_text_of_waited_steps() {
     if !have_cc() {
@@ -528,13 +671,13 @@ fn queued_steps_give_the_text_of_waited_steps() {
         return;
     }
     let cases = [
-        (TINY, Weights::F32, 40),
-        (SHAKESPEARE, Weights::Bf16, 100),
-        (SHAKESPEARE, Weights::Q8, 30),
-        (TINY, Weights::Q4, 40),
+        (TINY, DType::F32, Weights::F32, 40),
+        (SHAKESPEARE, DType::F32, Weights::Bf16, 100),
+        (SHAKESPEARE, DType::F16, Weights::Q8, 30),
+        (TINY, DType::F16, Weights::Q4, 40),
     ];
-    for (src, weights, tokens) in cases {
-        let t = trainer(src, &[], Allow::default());
+    for (src, cache, weights, tokens) in cases {
+        let t = cached(trainer(src, &[], Allow::default()), None, cache);
         // Params times 25 put the logits of an untrained model far apart,
         // so the text is more than one letter.
         let loud = |p: Saved| Saved {
