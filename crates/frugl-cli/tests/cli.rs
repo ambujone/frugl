@@ -58,7 +58,7 @@ fn command_help_prints_its_options() {
     );
     for cmd in [
         "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
-        "encode", "new", "fit",
+        "encode", "new", "fit", "download",
     ] {
         let out = frugl(&["help", cmd]);
         assert!(out.status.success(), "{cmd}: {out:?}");
@@ -3123,8 +3123,12 @@ fn a_hugging_face_id_downloads_the_model() {
         ]
     );
 
-    // Then chat and new read the cache without asking Hugging Face.
+    // Then chat, new and download read the cache without asking Hugging
+    // Face.
     let offline = "http://127.0.0.1:9";
+    let (ok, out, err) = run(&["download", "owner/tiny"], offline, None);
+    assert!(ok, "{err}");
+    assert_eq!((out, err), (format!("{}\n", kept.display()), String::new()));
     let (ok, out, err) = run(&chat, offline, None);
     assert!(ok, "{err}");
     assert_eq!((out.as_str(), err.as_str()), ("pong\n", ""));
