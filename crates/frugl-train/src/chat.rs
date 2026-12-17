@@ -1633,6 +1633,7 @@ mod tests {
             "Meta-Llama-3-8B-Instruct" => Template::Llama3 { date: None },
             "Qwen3-0.6B" => Template::Qwen3,
             "Qwen3.5-0.8B" => Template::Qwen3_5 { json: false },
+            "Qwen3.6-27B" => Template::Qwen3_5 { json: true },
             "Qwen3.8-27B" => Template::Qwen3_8,
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E2B-it" => Template::Gemma4,
@@ -1706,7 +1707,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 10);
+        assert_eq!(models.len(), 11);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
