@@ -348,14 +348,17 @@ struct Llama3Rope {
     old: f64,
 }
 
-/// The program for the model of `config`, the bytes of a `config.json`.
-pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
+/// Checks what every program needs of `o`.
+fn check_size(o: &NewOptions) -> Result<(), String> {
     if o.batch == 0 || o.context == 0 {
         return Err("the batch and the context need at least 1 token".into());
     }
-    if let Some(lora) = &o.lora {
-        lora.check()?;
-    }
+    o.lora.as_ref().map_or(Ok(()), Lora::check)
+}
+
+/// The program for the model of `config`, the bytes of a `config.json`.
+pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
+    check_size(o)?;
     let j = Json::parse(config)?;
     if let Some((arch, text)) = multimodal::text_model(&j)? {
         let note = comment(&format!(
@@ -365,6 +368,25 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
         return Ok(format!("{note}//\n{}", text_program(&text, o)?));
     }
     text_program(&j, o)
+}
+
+/// As [`hf_program`] for the text model of a model that reads pictures. The
+/// program takes the vectors of a picture in the place of the embeddings of
+/// its image tokens, and the time, height and width of each token.
+pub fn hf_image_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
+    check_size(o)?;
+    let j = Json::parse(config)?;
+    match multimodal::text_model(&j)? {
+        Some((arch, text)) if qwen3_5::is_qwen3_5(&text) => {
+            let note = comment(&format!(
+                "The config.json is that of a {arch}. This program is its text model, \
+                 which reads the vectors that the vision model gives for a picture."
+            ));
+            let program = qwen3_5::image_program(&j, &text, o)?;
+            Ok(format!("{note}//\n{program}"))
+        }
+        _ => Err("frugl reads pictures with Qwen3_5ForConditionalGeneration only for now".into()),
+    }
 }
 
 /// The program for the text model of `config`.
@@ -1124,7 +1146,7 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
         frozen.push("lm_head");
     }
     let frozen = lora.map(|l| (frozen.join(", "), l.weights));
-    s += &train_block(m, w.weights, frozen, o.tune);
+    s += &train_block(m, w.weights, frozen, o.tune, false);
     s
 }
 
@@ -1319,7 +1341,13 @@ fn attention(q: f32[B, T, QC], k: f32[B, T, KC], v: f32[B, T, KC], ct: f32[T, R]
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
 /// params and how they are stored. It trains on what `tune` says.
-fn train_block(m: &str, weights: &str, frozen: Option<(String, Weights)>, tune: Tune) -> String {
+fn train_block(
+    m: &str,
+    weights: &str,
+    frozen: Option<(String, Weights)>,
+    tune: Tune,
+    pictures: bool,
+) -> String {
     let optimizer = match frozen {
         None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
         Some((frozen, w)) => {
@@ -1342,18 +1370,20 @@ fn train_block(m: &str, weights: &str, frozen: Option<(String, Weights)>, tune: 
             )
         }
     };
+    let (image, inputs) = match pictures {
+        true => (", image = C", "batch.idx, batch.image, batch.at"),
+        false => ("", "batch.idx"),
+    };
+    let losses = format!("cross_entropy(forward(model, {inputs}), batch.tgt)");
     let (ext, loss) = match tune {
-        Tune::Text => (
-            "bin",
-            "mean(cross_entropy(forward(model, batch.idx), batch.tgt))",
-        ),
+        Tune::Text => ("bin", format!("mean({losses})")),
         Tune::Chat => (
             "jsonl",
-            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
+            format!("sum({losses} * batch.mask) / sum(batch.mask)"),
         ),
         Tune::Grpo => (
             "jsonl",
-            "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask)",
+            format!("sum({losses} * batch.adv) / sum(batch.mask)"),
         ),
     };
     let grpo = match tune {
@@ -1380,8 +1410,8 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.95, eps: f32 = 1e-8, wd: f32
 
 train finetune {{
   model     {m} from "{weights}";
-  data      train = tokens("train.{ext}", B, T),
-            val   = tokens("val.{ext}", B, T);
+  data      train = tokens("train.{ext}", B, T{image}),
+            val   = tokens("val.{ext}", B, T{image});
   loss      {loss};
 {optimizer}{grpo}  steps     200;
   eval      every 50 on val batches 10;

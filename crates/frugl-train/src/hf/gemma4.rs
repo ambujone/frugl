@@ -481,7 +481,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let names = "wte, ple, *_norm, *_w, layer_scale";
     let head = if c.tied { "" } else { ", lm_head" };
     let frozen = lora.map(|l| (format!("{names}{head}"), l.weights));
-    let train = train_block("Gemma4", w.weights, frozen, o.tune);
+    let train = train_block("Gemma4", w.weights, frozen, o.tune, false);
     s += &match lora {
         Some(_) => train,
         // It is not a param in transformers either.
