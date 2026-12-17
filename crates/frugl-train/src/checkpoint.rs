@@ -62,7 +62,7 @@
 //! from one. A safetensors file with only the params that a run trained is
 //! described in `learned.rs`.
 
-use crate::learned::BASE_KEY;
+use crate::learned::{BASE_KEY, places};
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
@@ -375,14 +375,13 @@ impl Params {
         self.0.extend(more.0);
     }
 
-    /// The first `n` values of each of the `tensors` tensors of equal size
-    /// that make up param `name` in a model file, or `None` if there is no
-    /// such param.
-    pub(crate) fn first_values(
+    /// The values at the [`places`] of each of the `tensors` tensors of
+    /// equal size that make up param `name` in a model file, or `None` if
+    /// there is no such param.
+    pub(crate) fn values_at_places(
         &mut self,
         name: &str,
         tensors: usize,
-        n: usize,
     ) -> Result<Option<Vec<f32>>, String> {
         for held in &mut self.0 {
             let mut out = Vec::new();
@@ -393,7 +392,10 @@ impl Params {
                     };
                     let size = (s.data.len() / tensors).max(1);
                     for tensor in s.data.piece().chunks(size) {
-                        tensor.split_at(n.min(tensor.len())).0.extend_f32(&mut out);
+                        for r in places(tensor.len()) {
+                            let values = tensor.split_at(r.start).1.split_at(r.len()).0;
+                            values.extend_f32(&mut out);
+                        }
                     }
                 }
                 Held::File(st, v) => {
@@ -401,7 +403,9 @@ impl Params {
                         continue;
                     };
                     for t in &p.tensors {
-                        out.extend(st.first(t, n)?);
+                        for r in places(t.shape.iter().product()) {
+                            out.extend(st.read_range(t, r)?);
+                        }
                     }
                 }
             }

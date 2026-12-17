@@ -6,7 +6,7 @@
 mod tools;
 
 use frugl_ir::DType;
-use frugl_train::safetensors::SafeTensors;
+use frugl_train::safetensors::{SafeTensors, f16_to_f32};
 use frugl_train::{
     COptions, Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
     Weights, hf_program, write_tokens,
@@ -334,6 +334,118 @@ fn an_adapter_gets_its_config() {
         "\"target_modules\": [\"q_proj\", \"v_proj\"]",
     ] {
         assert!(config.contains(line), "{config}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A name, shape and values of a tensor.
+type Tensor = (String, Vec<usize>, Vec<f32>);
+
+/// Writes `tensors` as `dtype`, which must hold their values exactly.
+fn write_as(path: &Path, dtype: &str, tensors: &[Tensor]) {
+    let (mut head, mut data) = (Vec::new(), Vec::new());
+    for (name, shape, values) in tensors {
+        let start = data.len();
+        for &v in values {
+            let bits = v.to_bits();
+            match dtype {
+                "F32" => data.extend(v.to_le_bytes()),
+                "BF16" => {
+                    assert_eq!(bits as u16, 0, "{v}");
+                    data.extend(((bits >> 16) as u16).to_le_bytes());
+                }
+                "F16" => {
+                    // Rebias the exponent of a normal number.
+                    let h = match v == 0.0 {
+                        true => 0,
+                        false => ((bits & 0x7fff_ffff) >> 13) - (112 << 10),
+                    } | bits >> 31 << 15;
+                    assert_eq!(f16_to_f32(h as u16), v);
+                    data.extend((h as u16).to_le_bytes());
+                }
+                _ => panic!("{dtype}"),
+            }
+        }
+        head.push(format!(
+            "\"{name}\":{{\"dtype\":\"{dtype}\",\"shape\":{shape:?},\"data_offsets\":[{start},{}]}}",
+            data.len()
+        ));
+    }
+    let head = format!("{{{}}}", head.join(","));
+    let bytes = [&(head.len() as u64).to_le_bytes(), head.as_bytes(), &data].concat();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The base may come in another dtype or in several files, but one that
+/// differs anywhere the hash covers is refused.
+#[test]
+fn the_base_is_checked_all_over_each_tensor() {
+    let dir = temp_dir("base");
+    let src = program(CONFIGS[2], 2, "q,v");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let base = dir.join("model.safetensors");
+    let learned = dir.join("learned.safetensors");
+    let mut st = SafeTensors::open(&base).unwrap();
+    // f32, f16 and bf16 all hold these values.
+    let tensors: Vec<Tensor> = (st.tensors.clone().into_iter())
+        .map(|t| {
+            let values = st.read(&t).unwrap();
+            let values = values.iter().map(|v| (v * 64.0).round() / 64.0).collect();
+            (t.name, t.shape, values)
+        })
+        .collect();
+    write_as(&base, "F32", &tensors);
+    let t = trainer(&dir, &src, Weights::Bf16);
+    let what = t
+        .learned(&learned, Some(&mut t.open_from(&base).unwrap()))
+        .unwrap();
+    let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
+    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &what, &learned)
+        .unwrap();
+
+    for dtype in ["F32", "F16", "BF16"] {
+        write_as(&base, dtype, &tensors);
+        assert_eq!(t.open_from(&learned).unwrap().len(), t.fwd.params.len());
+    }
+    let (a, b) = tensors.split_at(tensors.len() / 2);
+    write_as(&dir.join("a.safetensors"), "BF16", a);
+    write_as(&dir.join("b.safetensors"), "F32", b);
+    let map: Vec<String> = [("a", a), ("b", b)]
+        .iter()
+        .flat_map(|(f, ts)| (ts.iter()).map(move |t| format!("\"{}\": \"{f}.safetensors\"", t.0)))
+        .collect();
+    let index = format!("{{\"weight_map\": {{{}}}}}", map.join(", "));
+    std::fs::write(&base, index).unwrap();
+    assert_eq!(t.open_from(&learned).unwrap().len(), t.fwd.params.len());
+
+    // The last value of a tensor, one at a place in its middle and one of a
+    // tensor that is small enough to be covered whole.
+    for (name, len, at) in [
+        ("model.embed_tokens.weight", 2048, 2047),
+        ("model.layers.1.mlp.up_proj.weight", 2048, 2047),
+        ("model.layers.1.mlp.up_proj.weight", 2048, 930),
+        ("model.layers.0.self_attn.k_proj.weight", 1024, 500),
+    ] {
+        let mut other = tensors.clone();
+        let values = &mut other.iter_mut().find(|t| t.0 == name).unwrap().2;
+        assert_eq!(values.len(), len);
+        values[at] += 1.0;
+        write_as(&base, "F32", &other);
+        // The check reads the values the same way from memory.
+        let params = t.load_from(&base).unwrap();
+        let ck = Checkpoint {
+            step: 0,
+            vocab: None,
+            params,
+            states: Vec::new(),
+        };
+        for in_memory in [false, true] {
+            if in_memory {
+                ck.write(&base).unwrap();
+            }
+            let e = t.open_from(&learned).map(|p| p.len()).unwrap_err();
+            assert!(e.contains("trained on other weights than those in"), "{e}");
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
