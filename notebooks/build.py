@@ -459,6 +459,18 @@ Question: How many cities in Norway have more than 300000 people?""",
         result="In our own run on free Colab it took 27 minutes. The model got 271 of 400 test questions right before training and 317 after.", case=2)
 
 
+def assistant():
+    job("assistant", "Teach a small AI to understand a home assistant",
+        "The model learns to turn a request such as `wake me up at five am` into an action with its details.",
+        "The requests are the US English part of [MASSIVE 1.0](https://github.com/alexa/massive) by Amazon under [CC BY 4.0](https://github.com/alexa/massive/blob/main/NOTICE.md). Their text is from [SLURP](https://github.com/pswietojanski/slurp).",
+        noun="requests", counts=(11376, 400), steps=500, minutes=18,
+        right="A request is right only if the action and every detail are the same as in the data.",
+        limits="It still gets some requests wrong. The data follows the habits of the people who made it. Another answer is not always a bad one.",
+        talk="Change the request and run this cell as often as you like.",
+        question="remind me to call the dentist tomorrow at nine am",
+        result="In our own run on free Colab it took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
+
+
 def receipt():
     job("receipt", "Teach a small AI to read receipts",
         "The model learns to turn the words on a receipt into a clean list: each item with its count and price and the total.",
@@ -481,3 +493,4 @@ if __name__ == "__main__":
     support()
     receipt()
     sql()
+    assistant()
