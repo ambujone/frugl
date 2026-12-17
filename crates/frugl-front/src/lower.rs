@@ -1420,12 +1420,12 @@ impl<'a> Lowerer<'a> {
         result
     }
 
-    /// Lowers the body of `f` on its own, for checking a function that no
-    /// call reaches. The caller binds the parameters to graph leaves.
-    pub fn check_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>) -> R<()> {
+    /// Lowers the body of `f` on its own, without a call. The caller binds
+    /// the parameters to graph leaves.
+    pub fn lower_fn(&mut self, f: &FnDecl, args: Vec<(Val, Span)>) -> R<Val> {
         self.calls.push(f.name.name.clone());
         self.scope.push(f.name.name.clone());
-        self.inline(f, args, None).map(|_| ())
+        self.inline(f, args, None)
     }
 
     /// Binds the arguments and lowers the body. With a call `site`, errors

@@ -12,7 +12,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::lower::{Ctx, Lowerer, Model, Val};
 use crate::num::math_fn;
 use crate::train::{self, Module};
-use frugl_ir::{Init, Phase};
+use frugl_ir::{Graph, Init, Phase};
 use std::collections::{HashMap, HashSet};
 
 /// Builtin functions. User items may not reuse these names.
@@ -42,8 +42,53 @@ fn is_builtin(name: &str) -> bool {
     BUILTINS.contains(&name) || math_fn(name).is_some() || name == "tokens"
 }
 
+/// A function of a program, compiled on its own.
+#[derive(Clone, Debug)]
+pub struct Function {
+    /// The params of the models it takes, its tensor parameters as inputs
+    /// of their names and its result as an output of its own name.
+    pub graph: Graph,
+    /// The params that name their tensor in a model file, as
+    /// [`crate::Train::tensors`].
+    pub tensors: Vec<(String, String)>,
+}
+
 /// Compiles a parsed program.
 pub fn compile(src: &str, prog: &Program) -> Result<Module, Vec<Diagnostic>> {
+    checked(src, prog).map(|(_, module)| module)
+}
+
+/// Compiles function `name` of a parsed program, which must have no shape
+/// variables and no `int` parameters.
+pub fn compile_fn(src: &str, prog: &Program, name: &str) -> Result<Function, Vec<Diagnostic>> {
+    let (cx, _) = checked(src, prog)?;
+    let Some(f) = cx.fns.get(name) else {
+        let msg = format!("the program has no function `{name}`");
+        return Err(vec![Diagnostic::new(Span::default(), msg)]);
+    };
+    if !is_whole(f) {
+        let msg = format!("`{name}` has no shapes of its own, only those of a call");
+        return Err(vec![Diagnostic::new(f.name.span, msg)]);
+    }
+    let graph = lower_fn(&cx, f)
+        .and_then(|g| train::valid(g, f.name.span))
+        .map_err(|d| vec![d])?;
+    if graph.outputs.is_empty() {
+        let msg = format!("`{name}` does not return a tensor");
+        return Err(vec![Diagnostic::new(f.name.span, msg)]);
+    }
+    let tensors = (f.params.iter())
+        .filter_map(|p| match &p.ty.kind {
+            TypeKind::Named(m) => cx.models.iter().find(|x| x.decl.name.name == m.name),
+            _ => None,
+        })
+        .flat_map(|m| train::named_tensors(m.decl))
+        .collect();
+    Ok(Function { graph, tensors })
+}
+
+/// Checks a parsed program and compiles its `train` block, if it has one.
+fn checked<'a>(src: &'a str, prog: &'a Program) -> Result<(Ctx<'a>, Module), Vec<Diagnostic>> {
     let mut errs = Vec::new();
     let cx = match tables(src, prog, &mut errs) {
         Ok(cx) => cx,
@@ -97,9 +142,7 @@ pub fn compile(src: &str, prog: &Program) -> Result<Module, Vec<Diagnostic>> {
     };
     for item in &prog.items {
         let r = match item {
-            Item::Fn(f) if f.generics.is_empty() && !f.params.iter().any(is_int) => {
-                lower_fn(&cx, f)
-            }
+            Item::Fn(f) if is_whole(f) => lower_fn(&cx, f).map(|_| ()),
             Item::Optimizer(o) => train::lower_step(&cx, o, None, None).map(|_| ()),
             _ => Ok(()),
         };
@@ -120,12 +163,18 @@ pub fn compile(src: &str, prog: &Program) -> Result<Module, Vec<Diagnostic>> {
     if !errs.is_empty() {
         return Err(errs);
     }
-    Ok(module.unwrap_or_default())
+    Ok((cx, module.unwrap_or_default()))
 }
 
-/// Lowers a non-generic function on its own, with its tensor parameters as
-/// graph inputs.
-fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<(), Diagnostic> {
+/// Whether the signature of `f` gives every shape, so that it can be
+/// lowered without a call.
+fn is_whole(f: &FnDecl) -> bool {
+    f.generics.is_empty() && !f.params.iter().any(is_int)
+}
+
+/// Lowers a function that [`is_whole`] on its own, with its tensor
+/// parameters as graph inputs and its result as an output of its name.
+fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<Graph, Diagnostic> {
     let mut lw = Lowerer::new(cx, "fwd", Phase::Forward);
     let mut args = Vec::new();
     for p in &f.params {
@@ -147,7 +196,10 @@ fn lower_fn(cx: &Ctx, f: &FnDecl) -> Result<(), Diagnostic> {
         };
         args.push((v, p.name.span));
     }
-    lw.check_fn(f, args)
+    if let Val::Tensor(out) = lw.lower_fn(f, args)? {
+        lw.g.add_output(&f.name.name, out);
+    }
+    Ok(lw.g)
 }
 
 fn is_int(p: &FnParam) -> bool {

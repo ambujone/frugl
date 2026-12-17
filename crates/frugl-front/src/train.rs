@@ -235,7 +235,7 @@ pub(crate) fn lower_step(
     })
 }
 
-fn valid(g: Graph, span: Span) -> R<Graph> {
+pub(crate) fn valid(g: Graph, span: Span) -> R<Graph> {
     match g.validate() {
         Ok(()) => Ok(g),
         Err(e) => {
@@ -561,12 +561,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             name: t.name.name.clone(),
             model: model.name.clone(),
             checkpoint: from.clone(),
-            tensors: cx.models[mi]
-                .decl
-                .params
-                .iter()
-                .filter_map(|p| Some((p.name.name.clone(), p.from.as_ref()?.0.clone())))
-                .collect(),
+            tensors: named_tensors(cx.models[mi].decl),
             data: files,
             frozen,
             clip_grad_norm,
@@ -580,6 +575,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         }),
         step,
     })
+}
+
+/// The params of `model` that name their tensor, and the names.
+pub(crate) fn named_tensors(model: &ModelDecl) -> Vec<(String, String)> {
+    let named = |p: &ParamDecl| Some((p.name.name.clone(), p.from.as_ref()?.0.clone()));
+    model.params.iter().filter_map(named).collect()
 }
 
 /// The indices of the params in `declared` whose names match `pat`, in

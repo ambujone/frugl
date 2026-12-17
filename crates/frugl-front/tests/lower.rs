@@ -1,6 +1,6 @@
 //! Lowering the example programs to Graph IR.
 
-use frugl_front::{Module, compile, parse_size};
+use frugl_front::{Module, compile, compile_fn, parse_size};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, ParamSource, Persistent, Phase, ReduceOp,
@@ -979,4 +979,46 @@ train run {
     }
     assert!((loss - want).abs() < 1e-12, "{loss} vs {want}");
     assert!(m.step.is_some());
+}
+
+/// A function on its own has its tensor parameters as inputs, whatever
+/// their dtype, and the params of its model.
+#[test]
+fn one_function_compiles_without_a_train_block() {
+    let src = "
+const N = 3;  const C = 2;
+model Table { param w: f32[4, C] = zeros from \"table.weight\";  param b: f32[C] = zeros; }
+fn pick(m: Table, at: i32[N], by: f32[N, 1]) -> f32[N, C] { return m.w[at] * by + m.b; }
+fn twice[..S](x: f32[..S]) -> f32[..S] { return x + x; }
+fn two() { return 2; }
+";
+    let f = compile_fn(src, "pick").unwrap();
+    let inputs: Vec<&str> = f.graph.inputs.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(inputs, ["at", "by"]);
+    assert_eq!(f.tensors, [("w".to_string(), "table.weight".to_string())]);
+    let g = &f.graph;
+    let mut env = Env::<f64>::new(g, 0);
+    let w: Vec<f64> = (0..8).map(f64::from).collect();
+    env.set(g, "w", Tensor::from_f64([4, 2], &w)).unwrap();
+    env.set(g, "b", Tensor::from_f64([2], &[0.5, 0.25]))
+        .unwrap();
+    env.set(g, "at", Tensor::from_f64([3], &[3.0, 0.0, 1.0]))
+        .unwrap();
+    env.set(g, "by", Tensor::from_f64([3, 1], &[1.0, 2.0, 10.0]))
+        .unwrap();
+    assert_eq!(g.outputs[0].name, "pick");
+    let out = eval_graph(g, &mut env).unwrap();
+    assert_eq!(out[0].data, [6.5, 7.25, 0.5, 2.25, 20.5, 30.25]);
+
+    for (name, want) in [
+        ("other", "the program has no function `other`"),
+        (
+            "twice",
+            "`twice` has no shapes of its own, only those of a call",
+        ),
+        ("two", "`two` does not return a tensor"),
+    ] {
+        let e = compile_fn(src, name).unwrap_err();
+        assert_eq!(e[0].message, want);
+    }
 }
