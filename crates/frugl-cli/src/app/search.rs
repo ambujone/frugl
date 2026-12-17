@@ -5,10 +5,10 @@ use crate::hub::{self, Hub};
 use frugl_train::json::Json;
 
 /// The most models that a search gives.
-const HITS: usize = 8;
+const HITS: usize = 5;
 
 /// The models that a search asks for, as some are left out.
-const ASKED: usize = 4 * HITS;
+const ASKED: usize = 32;
 
 /// A model that a search found.
 pub struct Hit {
