@@ -19,7 +19,10 @@ use std::time::Duration;
 
 /// The file with what a run trained, in its folder. The name makes `frugl
 /// train` leave out the rest of the model, which the folder has too.
-const LEARNED: &str = "learned.safetensors";
+pub const LEARNED: &str = "learned.safetensors";
+
+/// The system message that all examples share, in the folder of a run.
+pub const SYSTEM: &str = "system.txt";
 
 /// The examples that each step reads, in as many batches as it takes.
 const ROWS: usize = 4;
@@ -66,7 +69,7 @@ pub struct Run {
     pub compare: Option<Compare>,
     /// Whether the folder has a system.txt with the system message of the
     /// examples.
-    system: bool,
+    pub system: bool,
     /// Whether the user asked to stop it and to keep what it learned until
     /// then.
     pub keep: bool,
@@ -147,9 +150,12 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             ));
         }
     };
-    let Some(examples) = &state.examples else {
+    if state.examples.is_none() {
         return Err(busy("Give it some examples first."));
-    };
+    }
+    // The training needs the memory of the model that the page talks to.
+    state.chat = None;
+    let examples = state.examples.as_ref().expect("there are examples");
     let steps = app.steps.unwrap_or_else(|| {
         // Twice as many as there are. Training picks them at random.
         let steps = (2 * examples.train.len()).div_ceil(ROWS) as u64;
@@ -164,7 +170,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             write(&dir, "train.jsonl", &examples.train)?;
             write(&dir, "val.jsonl", &examples.kept)?;
             if let Some(system) = &examples.system {
-                write(&dir, "system.txt", std::slice::from_ref(system))?;
+                write(&dir, SYSTEM, std::slice::from_ref(system))?;
             }
             Ok(dir)
         })
@@ -516,10 +522,13 @@ fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Result
     }
     let text = std::fs::read(&path).map_err(at)?;
     let text = String::from_utf8_lossy(&text[begin.min(text.len())..]);
-    Err(match text.rsplit_once("error: ") {
-        Some((_, e)) => e.trim().to_string(),
-        None => format!("frugl {} ended early ({status})", args[0]),
-    })
+    Err(error_of(&text).unwrap_or_else(|| format!("frugl {} ended early ({status})", args[0])))
+}
+
+/// The error at the end of what a command printed.
+pub fn error_of(output: &str) -> Option<String> {
+    let (_, e) = output.rsplit_once("error: ")?;
+    Some(e.trim().to_string())
 }
 
 /// Ends a command and all that it started.

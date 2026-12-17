@@ -117,9 +117,18 @@ Where is my order?,It left our shop on Monday.
 
 <section class="card" id="saved" aria-labelledby="saved-title" hidden>
   <h2 id="saved-title"><span class="num">4</span>Use it</h2>
-  <p class="sub">What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:</p>
+  <h3>Talk to it here</h3>
+  <div class="talk" id="talk" role="log" aria-label="Chat" hidden></div>
+  <form class="say" id="say">
+    <input type="text" id="words" aria-label="Your message" placeholder="Type a message" autocomplete="off">
+    <button class="button" type="submit" id="send">Send</button>
+    <button class="button" type="button" id="over" hidden>Start over</button>
+  </form>
+  <p class="muted" id="say-more" role="status"></p>
+  <h3>Keep it</h3>
+  <p>What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:</p>
   <pre id="saved-dir"></pre>
-  <p>To talk to it open a terminal and paste this:</p>
+  <p>To talk to it without this page open a terminal and paste this:</p>
   <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
 </section>
 

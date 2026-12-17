@@ -17,17 +17,38 @@ function el(tag, props, ...kids) {
   return node;
 }
 
-/** Asks the server. The token shows that the request comes from this page. */
-async function ask(path, options = {}) {
+/** Asks the server. The token shows that the request comes from this page. With `each` the answer is text that comes a piece at a time. */
+async function ask(path, { each, ...options } = {}) {
   let answer;
   try {
     answer = await fetch(path, { ...options, headers: { "X-Frugl-Token": token } });
   } catch {
     throw Object.assign(new Error("frugl app has stopped. Start it again with the command frugl app."), { gone: true });
   }
+  if (each && answer.ok) return readStream(answer.body, each);
   const body = await answer.json();
-  if (!answer.ok) throw Object.assign(new Error(body.error), { status: answer.status });
+  const { code, message } = body.error || {};
+  if (code === "context_length_exceeded") throw new Error("This chat is too long for the model. Start over.");
+  if (!answer.ok) throw Object.assign(new Error(message || body.error), { status: answer.status });
   return body;
+}
+
+/** Gives `each` the pieces of text in a stream of OpenAI's chat completions API. */
+async function readStream(body, each) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let rest = "";;) {
+    const { done, value } = await reader.read().catch(() => ({ done: true }));
+    if (done) throw new Error("The answer ended early. Ask again.");
+    const events = (rest + value).split("\n\n");
+    rest = events.pop();
+    for (const event of events) {
+      const data = event.replace(/^data: /, "");
+      if (data === "[DONE]") return;
+      const choice = JSON.parse(data).choices?.[0];
+      if (choice?.delta.content) each(choice.delta.content);
+      if (choice?.finish_reason === "length") each(" ...");
+    }
+  }
 }
 
 const running = () => ["download", "prepare", "train", "test"].includes(now.run?.phase);
@@ -181,9 +202,65 @@ function showRun() {
   $("stop").hidden = !busy || asking || (r.keep && r.phase === "train");
   $("stop").textContent = r.phase === "test" ? "Skip the test" : "Stop";
   showResult(r);
+  showChat(r);
   $("again").hidden = busy;
   draw(r);
 }
+
+// The chat with the trained model, the folder of its run and whether an answer is on its way.
+let chat = [], chatDir = null, waiting = false;
+
+function showChat(r) {
+  if (chatDir !== r.dir) {
+    [chat, chatDir] = [[], r.dir];
+    $("say-more").textContent = "";
+  }
+  $("talk").hidden = !chat.length;
+  $("over").hidden = !chat.length || waiting;
+  $("send").disabled = waiting;
+  const box = $("talk");
+  while (box.children.length > chat.length) box.lastChild.remove();
+  chat.forEach((m, i) => {
+    const line = box.children[i] || box.appendChild(el("p"));
+    line.className = m.role;
+    if (line.textContent !== m.content) line.textContent = m.content;
+  });
+}
+
+$("say").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const words = $("words").value.trim(), r = now.run;
+  if (!words || waiting) return;
+  const asked = [...chat, { role: "user", content: words }];
+  const reply = { role: "assistant", content: "" };
+  const mine = chat = [...asked, reply];
+  waiting = true;
+  $("words").value = "";
+  $("say-more").textContent = asked.length === 1 ? "The first answer takes longer. The model has to start." : "";
+  showChat(r);
+  const each = (text) => {
+    $("say-more").textContent = "";
+    reply.content += text;
+    showChat(now.run);
+    $("talk").scrollTop = $("talk").scrollHeight;
+  };
+  try {
+    await ask("/api/chat", { method: "POST", body: JSON.stringify({ messages: asked }), each });
+    $("say-more").textContent = reply.content ? "" : "The model answered with nothing.";
+  } catch (error) {
+    // The message goes back to where it was typed.
+    if (chat === mine) chat = asked.slice(0, -1);
+    $("words").value ||= words;
+    $("say-more").textContent = error.message;
+  }
+  waiting = false;
+  showChat(now.run);
+});
+$("over").addEventListener("click", () => {
+  chat = [];
+  showChat(now.run);
+  $("words").focus();
+});
 
 // Whether the page lists all the answers of the test.
 let all = false;

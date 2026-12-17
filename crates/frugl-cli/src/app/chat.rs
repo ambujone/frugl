@@ -1,0 +1,242 @@
+//! Talking to a trained model on the page. The model runs in a `frugl serve`
+//! of its own, which starts with the first message. The page talks to it
+//! through this server, which checks who asks.
+
+use super::App;
+use super::run::{LEARNED, Phase, SYSTEM, error_of};
+use crate::http::HttpError;
+use frugl_train::json::{Json, quote};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+/// The most tokens of an answer.
+const TOKENS: usize = 512;
+
+/// What the server of the model prints, in the folder of the run.
+const OUTPUT: &str = "chat.txt";
+
+/// The `frugl serve` of a trained model. It stops when this is dropped, and
+/// when this process ends in any way, as that closes its stdin.
+pub struct Chat {
+    server: Child,
+    port: u16,
+    dir: PathBuf,
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+
+impl Chat {
+    /// Starts the model of the run in `dir` on a free port.
+    fn start(dir: &Path) -> Result<Chat, String> {
+        let io = |e: std::io::Error| frugl_train::io_message(&e);
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|l| l.local_addr())
+            .map_err(io)?
+            .port();
+        let output = File::create(dir.join(OUTPUT)).map_err(io)?;
+        let server = Command::new(std::env::current_exe().map_err(io)?)
+            .args(["serve", "model.frugl", "--load", LEARNED])
+            .args(["--tokenizer", "tokenizer.json", "--stop-with-stdin"])
+            .args(["--port", &port.to_string()])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(output.try_clone().map_err(io)?)
+            .stderr(output)
+            .spawn()
+            .map_err(io)?;
+        let dir = dir.to_path_buf();
+        Ok(Chat { server, port, dir })
+    }
+
+    /// Why the server ended, if it did.
+    fn ended(&mut self) -> Option<String> {
+        self.server.try_wait().ok().flatten()?;
+        let text = std::fs::read(self.dir.join(OUTPUT)).unwrap_or_default();
+        Some(match error_of(&String::from_utf8_lossy(&text)) {
+            Some(e) => plain(&self.dir, &e),
+            None => "The model stopped. Ask again to start it.".into(),
+        })
+    }
+}
+
+/// The error of `frugl serve` in words for the page, if it comes from a
+/// change in the folder `dir` of the run.
+fn plain(dir: &Path, error: &str) -> String {
+    if error.contains("trained on other weights") {
+        return "model.safetensors in the folder of this run is not the model that it started \
+                from. What it learned works only with that one. Put the file back or train again."
+            .into();
+    }
+    let files = [
+        "model.frugl",
+        LEARNED,
+        "model.safetensors",
+        "tokenizer.json",
+    ];
+    match files.iter().find(|f| !dir.join(f).exists()) {
+        Some(f) => format!(
+            "The folder of this run has no {f} any more and the model needs it. Put the file \
+             back or train again."
+        ),
+        None => format!("The model did not start: {error}"),
+    }
+}
+
+/// The answer of the model, as `frugl serve` streams it.
+pub struct Reply {
+    start: Vec<u8>,
+    rest: TcpStream,
+}
+
+impl Reply {
+    /// Passes the answer on as it comes.
+    pub fn send(mut self, conn: &mut TcpStream) -> std::io::Result<()> {
+        let _ = conn.set_nodelay(true);
+        conn.write_all(&self.start)?;
+        std::io::copy(&mut self.rest, conn).map(|_| ())
+    }
+}
+
+/// Asks the model of the run on the page. `body` has the messages so far,
+/// the last one from the user.
+pub fn ask(app: &App, body: &[u8]) -> Result<Reply, HttpError> {
+    let mut messages = messages(body)?;
+    let failed = |e: String| HttpError::new(500, e);
+    let (port, system) = server(app)?;
+    if let Some(text) = system {
+        messages.insert(0, message("system", &text));
+    }
+    let body = format!(
+        r#"{{"messages":[{}],"stream":true,"max_tokens":{TOKENS}}}"#,
+        messages.join(",")
+    );
+    let mut start = vec![0; 4096];
+    let mut answer = || -> std::io::Result<TcpStream> {
+        let mut conn = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        write!(
+            conn,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )?;
+        // The first bytes come once the model is loaded.
+        let n = conn.read(&mut start)?;
+        start.truncate(n);
+        Ok(conn)
+    };
+    match answer() {
+        Ok(rest) if !start.is_empty() => Ok(Reply { start, rest }),
+        _ => {
+            // It listens before it loads the model, which may fail.
+            std::thread::sleep(Duration::from_millis(200));
+            let ended = app.lock().chat.as_mut().and_then(Chat::ended);
+            Err(failed(ended.unwrap_or_else(|| {
+                "The model gave no answer. Ask again.".into()
+            })))
+        }
+    }
+}
+
+/// The port of the model's server, once it listens, and the system message
+/// of the examples. Starts the server if there is none.
+fn server(app: &App) -> Result<(u16, Option<String>), HttpError> {
+    let busy = |e: &str| HttpError::new(409, e.into());
+    let mut started = false;
+    loop {
+        {
+            let mut state = app.lock();
+            let state = &mut *state;
+            let run = match &state.run {
+                Some(run) if run.phase == Phase::Done => run,
+                Some(run) if run.active() => {
+                    return Err(busy("A model trains now. Talk to it when it is done."));
+                }
+                _ => return Err(busy("Train a model first.")),
+            };
+            let chat = match &mut state.chat {
+                Some(chat) if chat.dir == run.dir => chat,
+                chat => {
+                    // The old one leaves the memory first.
+                    *chat = None;
+                    started = true;
+                    let new = Chat::start(&run.dir).map_err(|e| HttpError::new(500, e))?;
+                    chat.insert(new)
+                }
+            };
+            if let Some(why) = chat.ended() {
+                state.chat = None;
+                // One that ended earlier gets a second chance.
+                if !started {
+                    continue;
+                }
+                return Err(HttpError::new(500, why));
+            }
+            if TcpStream::connect((Ipv4Addr::LOCALHOST, chat.port)).is_ok() {
+                let system = run.system.then(|| run.dir.join(SYSTEM));
+                let system = system.and_then(|p| std::fs::read_to_string(p).ok());
+                return Ok((
+                    chat.port,
+                    system.map(|s| s.trim_end_matches('\n').to_string()),
+                ));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The messages in the JSON `body` of the page, each as JSON. Only the user
+/// and the model talk here.
+fn messages(body: &[u8]) -> Result<Vec<String>, HttpError> {
+    let bad = || HttpError::new(400, "there is no message to answer".into());
+    let body = Json::parse(body).map_err(|_| bad())?;
+    let Some(Json::Arr(list)) = body.get("messages") else {
+        return Err(bad());
+    };
+    let mut last = "";
+    let messages = (list.iter())
+        .map(|m| {
+            let text = |name| m.get(name).and_then(Json::as_str);
+            last = text("role").filter(|r| ["user", "assistant"].contains(r))?;
+            Some(message(last, text("content")?))
+        })
+        .collect::<Option<Vec<_>>>();
+    messages.filter(|_| last == "user").ok_or_else(bad)
+}
+
+fn message(role: &str, text: &str) -> String {
+    format!(r#"{{"role":"{role}","content":{}}}"#, quote(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_user_and_the_model_talk() {
+        let of = |body: &str| messages(body.as_bytes()).map_err(|e| e.status);
+        assert_eq!(
+            of(r#"{"messages": [{"role": "user", "content": "a \"b\""}]}"#),
+            Ok(vec![r#"{"role":"user","content":"a \"b\""}"#.into()])
+        );
+        let reply = r#"{"role": "assistant", "content": "b"}"#;
+        for bad in [
+            "",
+            "{}",
+            r#"{"messages": []}"#,
+            r#"{"messages": [{"role": "user"}]}"#,
+            r#"{"messages": [{"role": "system", "content": "x"}, {"role": "user", "content": "x"}]}"#,
+            &format!(r#"{{"messages": [{reply}]}}"#),
+        ] {
+            assert_eq!(of(bad), Err(400), "{bad}");
+        }
+    }
+}

@@ -111,6 +111,15 @@ canvas { display: block; width: 100%; height: 240px; }
 #curve .muted { font-size: 15px; }
 .command { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 8px 0 14px; }
 .command pre { flex: 1 1 320px; min-width: 0; margin: 0; }
+#saved h3 { margin: 22px 0 8px; }
+.talk { display: grid; gap: 8px; max-height: 420px; overflow-y: auto; margin: 0 0 12px; }
+.talk p { max-width: 85%; padding: 10px 14px; border-radius: 14px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; justify-self: start; }
+.talk p:empty::before { content: "..."; }
+.talk .user { justify-self: end; background: var(--link); color: var(--on-link); }
+.say { display: flex; flex-wrap: wrap; gap: 8px; }
+.say input { flex: 1 1 220px; min-width: 0; min-height: 46px; padding: 8px 14px; font-family: inherit; font-size: 16px;
+  border: 1px solid var(--axis); border-radius: 10px; background: var(--card); color: var(--fg); }
+#say-more { font-size: 15px; margin-top: 8px; }
 #saved p + pre { margin-bottom: 14px; }
 .note { margin: 16px 0 0; }
 #run > .actions { margin-top: 22px; }
