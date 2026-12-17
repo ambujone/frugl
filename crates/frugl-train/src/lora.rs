@@ -18,8 +18,10 @@
 //! `w`, `a` and `b` no other read, or the merged model would compute
 //! something else.
 
+use crate::Saved;
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// A param, or with `index` one index of its first axis.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -284,55 +286,58 @@ fn describe(g: &Graph, p: Part) -> String {
     }
 }
 
-/// The values of the params of `g`, `values`, with `updates` merged into
-/// the weights they adapt, and `None` for the LoRA params.
+/// The values of `params`, the params of `g`, in `range` of param `p`, with
+/// those of `updates` merged that adapt them. The range holds whole rows of
+/// the weights.
 pub(crate) fn merged<'a>(
     g: &Graph,
-    values: Vec<Cow<'a, [f32]>>,
+    params: &[&'a Saved],
     updates: &[Update],
-) -> Vec<Option<Cow<'a, [f32]>>> {
-    let mut out: Vec<Option<Cow<[f32]>>> = values.into_iter().map(Some).collect();
-    // The values of a part, and its shape.
-    let range = |p: Part| {
+    p: usize,
+    range: Range<usize>,
+) -> Cow<'a, [f32]> {
+    // The place of a part in its param, and its shape.
+    let place = |p: Part| {
         let shape = &g.params[p.param].ty.shape;
-        match p.index {
-            Some(i) => {
-                let n: usize = shape[1..].iter().product();
-                (i * n..(i + 1) * n, &shape[1..])
-            }
-            None => (0..shape.iter().product(), &shape[..]),
-        }
+        let shape = &shape[p.index.map_or(0, |_| 1)..];
+        let n: usize = shape.iter().product();
+        let at = p.index.unwrap_or(0) * n;
+        (at..at + n, shape)
     };
-    for u in updates {
-        let values = |p: Part| out[p.param].as_deref().unwrap()[range(p).0].to_vec();
+    let values = |p: Part| params[p.param].data.part(place(p).0);
+    let mut out = params[p].data.part(range.clone());
+    for u in updates.iter().filter(|u| u.w.param == p) {
+        let (w, shape) = place(u.w);
+        let (start, end) = (w.start.max(range.start), w.end.min(range.end));
+        if start >= end {
+            continue;
+        }
         let (a, b) = (values(u.a), values(u.b));
-        let (rw, shape) = range(u.w);
-        let w = out[u.w.param].as_mut().unwrap().to_mut();
-        let m = merge(&w[rw.clone()], &a, &b, [shape[0], shape[1]], u.scale);
-        w[rw].copy_from_slice(&m);
-    }
-    for u in updates {
-        out[u.a.param] = None;
-        out[u.b.param] = None;
+        let (first, rows) = ((start - w.start) / shape[1], (end - start) / shape[1]);
+        let k = b.len() / shape[0];
+        let w = &mut out.to_mut()[start - range.start..end - range.start];
+        merge(w, &a, &b[first * k..][..rows * k], shape[1], u.scale);
     }
     out
 }
 
-/// `w + scale * b @ a` for row-major `w` of shape `[o, i]`, `a` of
-/// `[k, i]` and `b` of `[o, k]`, with the products added in f64.
-pub(crate) fn merge(w: &[f32], a: &[f32], b: &[f32], [o, i]: [usize; 2], scale: f64) -> Vec<f32> {
+/// Makes row-major `w`, with rows of `i` values, `w + scale * b @ a`, with
+/// the products added in f64.
+pub(crate) fn merge(w: &mut [f32], a: &[f32], b: &[f32], i: usize, scale: f64) {
     let k = a.len() / i;
-    assert!(w.len() == o * i && a.len() == k * i && b.len() == o * k);
-    let mut out = Vec::with_capacity(w.len());
-    for r in 0..o {
-        for c in 0..i {
-            let sum: f64 = (0..k)
-                .map(|j| b[r * k + j] as f64 * a[j * i + c] as f64)
-                .sum();
-            out.push((w[r * i + c] as f64 + scale * sum) as f32);
+    assert!(a.len() == k * i && w.len() * k == b.len() * i);
+    let mut sums = vec![0.0; i];
+    for (w, b) in w.chunks_mut(i).zip(b.chunks(k)) {
+        sums.fill(-0.0);
+        for (&b, a) in b.iter().zip(a.chunks(i)) {
+            for (sum, &a) in sums.iter_mut().zip(a) {
+                *sum += b as f64 * a as f64;
+            }
+        }
+        for (w, &sum) in w.iter_mut().zip(&sums) {
+            *w = (*w as f64 + scale * sum) as f32;
         }
     }
-    out
 }
 
 #[cfg(test)]
@@ -345,13 +350,14 @@ mod tests {
         // [[1, 2, 3], [-2, -4, -6]].
         let w = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let (a, b) = ([1.0, 2.0, 3.0], [1.0, -2.0]);
-        let m = merge(&w, &a, &b, [2, 3], 0.5);
-        assert_eq!(m, [1.5, 1.0, 1.5, -1.0, -1.0, -3.0]);
+        let merged = |a: &[f32], b: &[f32], scale| {
+            let mut w = w;
+            merge(&mut w, a, b, 3, scale);
+            w
+        };
+        assert_eq!(merged(&a, &b, 0.5), [1.5, 1.0, 1.5, -1.0, -1.0, -3.0]);
         // Rank 2: b @ a is the sum of two rank-1 products.
         let (a, b) = ([1.0, 0.0, 0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 0.0, 2.0]);
-        assert_eq!(
-            merge(&w, &a, &b, [2, 3], 2.0),
-            [3.0, 0.0, 2.0, 0.0, 1.0, 4.0]
-        );
+        assert_eq!(merged(&a, &b, 2.0), [3.0, 0.0, 2.0, 0.0, 1.0, 4.0]);
     }
 }

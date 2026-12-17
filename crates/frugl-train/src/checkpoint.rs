@@ -63,6 +63,7 @@
 //! described in `learned.rs`.
 
 use crate::learned::{BASE_KEY, places};
+use crate::lora::{Update, merged};
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
@@ -72,6 +73,7 @@ use frugl_interp::{Env, Float, Tensor, init_tensor, persistents, round_to, round
 use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::Path;
 
 /// Trained params and optimizer state, and the step and vocabulary they
@@ -138,9 +140,14 @@ impl SavedData {
 
     /// The values as f32. bf16 values widen exactly.
     pub fn to_f32(&self) -> Cow<'_, [f32]> {
+        self.part(0..self.len())
+    }
+
+    /// The values in `range` as f32.
+    pub(crate) fn part(&self, range: Range<usize>) -> Cow<'_, [f32]> {
         match self {
-            SavedData::F32(v) => Cow::Borrowed(v),
-            SavedData::Bf16(v) => Cow::Owned(v.iter().map(|&b| bf16_to_f32(b)).collect()),
+            SavedData::F32(v) => Cow::Borrowed(&v[range]),
+            SavedData::Bf16(v) => v[range].iter().map(|&b| bf16_to_f32(b)).collect(),
         }
     }
 
@@ -1414,10 +1421,10 @@ impl Trainer {
         hf_gpt2: bool,
     ) -> Result<(), String> {
         let mine = self.own_params(params)?;
-        let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
         if !hf_gpt2 {
-            return self.write_named(path, f32s.iter().map(|p| Some(&p[..])));
+            return self.write_named(path, &mine, &[]);
         }
+        let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
         if self.vocab.is_some() {
             return Err("a Hugging Face GPT-2 model reads GPT-2 tokens, \
                         the data is text"
@@ -1466,9 +1473,9 @@ impl Trainer {
     /// for each pair of LoRA params and the weight they were merged into.
     pub fn write_merged(&self, params: &[Saved], path: &Path) -> Result<Vec<String>, String> {
         let mine = self.own_params(params)?;
-        let (merged, lines) = self.merged(&mine)?;
-        self.write_named(path, merged.iter().map(|p| p.as_deref()))?;
-        Ok(lines)
+        let updates = crate::lora::updates(&self.fwd)?;
+        self.write_named(path, &mine, &updates)?;
+        Ok(self.merged_lines(&updates))
     }
 
     /// Writes the root params of `params` as a GGUF file, which llama.cpp,
@@ -1485,28 +1492,20 @@ impl Trainer {
         path: &Path,
     ) -> Result<Vec<String>, String> {
         let mine = self.own_params(params)?;
-        let (values, lines) = match merge {
-            true => self.merged(&mine)?,
-            false => (
-                mine.iter().map(|p| Some(p.data.to_f32())).collect(),
-                Vec::new(),
-            ),
+        let updates = match merge {
+            true => crate::lora::updates(&self.fwd)?,
+            false => Vec::new(),
         };
-        let tensors = self.named_tensors(values.iter().map(|p| p.as_deref()));
-        crate::hf::write_gguf(path, model, &tensors)?;
-        Ok(lines)
+        crate::hf::write_gguf(path, model, &self.named_tensors(&mine, &updates))?;
+        Ok(self.merged_lines(&updates))
     }
 
-    /// The values of `mine`, the root params, with the program's LoRA
-    /// updates merged as [`Trainer::write_merged`] says, and one line for
-    /// each pair of LoRA params and the weight they were merged into.
-    fn merged<'a>(&self, mine: &[&'a Saved]) -> Result<(ParamValues<'a>, Vec<String>), String> {
-        let updates = crate::lora::updates(&self.fwd)?;
-        let f32s = mine.iter().map(|p| p.data.to_f32()).collect();
-        let merged = crate::lora::merged(&self.fwd, f32s, &updates);
+    /// One line for each pair of LoRA params of `updates` and the weight
+    /// they are merged into.
+    fn merged_lines(&self, updates: &[Update]) -> Vec<String> {
         let name = |p: usize| &self.fwd.params[p].name;
         let mut lines: Vec<(String, usize)> = Vec::new();
-        for u in &updates {
+        for u in updates {
             let line = format!(
                 "`{}` and `{}` into `{}`, scale {}",
                 name(u.a.param),
@@ -1519,14 +1518,11 @@ impl Trainer {
                 None => lines.push((line, 1)),
             }
         }
-        let lines = lines
-            .into_iter()
-            .map(|(line, n)| match n {
-                1 => line,
-                n => format!("{line}, {n} updates"),
-            })
-            .collect();
-        Ok((merged, lines))
+        let lines = lines.into_iter().map(|(line, n)| match n {
+            1 => line,
+            n => format!("{line}, {n} updates"),
+        });
+        lines.collect()
     }
 
     /// The root params of `params`, in the program's order, after checking
@@ -1552,35 +1548,34 @@ impl Trainer {
         Ok(mine)
     }
 
-    /// The tensors of the values of the root params, or of those that are
-    /// `Some`, under the names they give with `from` or else their own.
-    fn named_tensors<'a>(&self, values: impl Iterator<Item = Option<&'a [f32]>>) -> Vec<Out<'a>> {
+    /// The tensors of `mine`, the root params, under the names they give with
+    /// `from` or else their own, with `updates` merged and without their LoRA
+    /// params. The values of each are made when they are written, so the
+    /// model is not in memory a second time.
+    fn named_tensors<'a>(&'a self, mine: &'a [&Saved], updates: &'a [Update]) -> Vec<Out<'a>> {
         let mut tensors = Vec::new();
-        for (p, info) in values.zip(&self.fwd.params) {
-            let Some(p) = p else { continue };
+        for (p, info) in self.fwd.params.iter().enumerate() {
+            if updates.iter().any(|u| u.a.param == p || u.b.param == p) {
+                continue;
+            }
             let (names, shape) = self.file_tensors(info);
-            let n = p.len() / names.len();
+            let n = mine[p].data.len() / names.len();
             for (i, name) in names.into_iter().enumerate() {
-                let part = &p[i * n..][..n];
+                let range = i * n..(i + 1) * n;
+                let data = move || merged(&self.fwd, mine, updates, p, range.clone());
                 tensors.push(Out {
                     name,
                     shape: shape.clone(),
-                    data: Box::new(move || Cow::Borrowed(part)),
+                    data: Box::new(data),
                 });
             }
         }
         tensors
     }
 
-    /// Writes the values of the root params, or of those that are `Some`,
-    /// to a safetensors file under the names they give with `from` or else
-    /// their own.
-    fn write_named<'a>(
-        &self,
-        path: &Path,
-        values: impl Iterator<Item = Option<&'a [f32]>>,
-    ) -> Result<(), String> {
-        let tensors = self.named_tensors(values);
+    /// Writes [`Trainer::named_tensors`] to a safetensors file.
+    fn write_named(&self, path: &Path, mine: &[&Saved], updates: &[Update]) -> Result<(), String> {
+        let tensors = self.named_tensors(mine, updates);
         let vocab = self.vocab_meta();
         let mut meta = vec![("format", "pt")];
         if let Some(v) = &vocab {
@@ -1592,9 +1587,6 @@ impl Trainer {
         })
     }
 }
-
-/// The values of the root params, with `None` for those left out.
-type ParamValues<'a> = Vec<Option<Cow<'a, [f32]>>>;
 
 /// `v` as `F`. For f32 the values stay where they are.
 fn floats<F: Float>(v: Vec<f32>) -> Vec<F> {
