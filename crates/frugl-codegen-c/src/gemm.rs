@@ -31,10 +31,11 @@ const CANDIDATES: [&str; 3] = ["openblasp", "openblas", "blis"];
 /// macro of a [`LibThreads`] it first sets the library to one thread, as
 /// `frugl_rt.h` does.
 const PROBE: &str = "\
+#include <stddef.h>
 void cblas_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
                  int lda, const float *b, int ldb, float beta, float *c, int ldc);
 void openblas_set_num_threads(int n);
-void bli_thread_set_num_threads(long n);
+void bli_thread_set_num_threads(ptrdiff_t n);
 int main(void)
 {
     float a[6] = {1, 2, 3, 4, 5, 6}, b[6] = {1, 0, 2, 1, 0, 3}, c[4] = {1, 1, 1, 1};

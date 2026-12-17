@@ -465,7 +465,7 @@ impl<'a> Model<'a> {
             Some(rows) => {
                 writeln!(
                     w,
-                    "FRUGL_KERNEL void k{i}_rows(uint8_t *A_, long lo, long hi, int *status)\n{{"
+                    "FRUGL_KERNEL void k{i}_rows(uint8_t *A_, ptrdiff_t lo, ptrdiff_t hi, int *status)\n{{"
                 )
                 .unwrap();
                 body(w, true);
@@ -600,23 +600,23 @@ impl<'a> Model<'a> {
                 }
             };
             writeln!(w, "    const int32_t *ix = (const int32_t *)(A_ + {at});").unwrap();
-            writeln!(w, "    long p;").unwrap();
+            writeln!(w, "    ptrdiff_t p;").unwrap();
             writeln!(w, "    for (p = {lo}; p < {hi}; p++) {{").unwrap();
             writeln!(
                 w,
-                "        long x = frugl_index(status, ix[p * {}], {});",
+                "        ptrdiff_t x = frugl_index(status, ix[p * {}], {});",
                 i.stride, i.bound
             )
             .unwrap();
             writeln!(w, "        {}\n    }}", call("p")).unwrap();
         } else if rows {
-            writeln!(w, "    long p;\n    (void)status;").unwrap();
+            writeln!(w, "    ptrdiff_t p;\n    (void)status;").unwrap();
             writeln!(w, "    for (p = lo; p < hi; p++)").unwrap();
             writeln!(w, "        {}", call("p")).unwrap();
         } else if g.batch == 1 {
             writeln!(w, "    {}", call("")).unwrap();
         } else {
-            writeln!(w, "    long p;").unwrap();
+            writeln!(w, "    ptrdiff_t p;").unwrap();
             writeln!(w, "    for (p = 0; p < {}; p++)", g.batch).unwrap();
             writeln!(w, "        {}", call("p")).unwrap();
         }
@@ -705,7 +705,7 @@ impl<'a> Model<'a> {
             };
             writeln!(
                 w,
-                "{}for (long i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
+                "{}for (ptrdiff_t i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
                 ind(depth)
             )
             .unwrap();
@@ -733,7 +733,12 @@ impl<'a> Model<'a> {
             }
             for (j, &n) in pass.inner.iter().enumerate() {
                 let k = l.outer.len() + j;
-                writeln!(w, "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{", ind(d)).unwrap();
+                writeln!(
+                    w,
+                    "{}for (ptrdiff_t i{k} = 0; i{k} < {n}; i{k}++) {{",
+                    ind(d)
+                )
+                .unwrap();
                 d += 1;
             }
             let pad = ind(d);
@@ -800,7 +805,7 @@ impl<'a> Model<'a> {
         };
         writeln!(
             w,
-            "{pad}long x{ix} = frugl_index(status, r{}, {});",
+            "{pad}ptrdiff_t x{ix} = frugl_index(status, r{}, {});",
             idx.reg.0, idx.bound
         )
         .unwrap();
@@ -925,7 +930,7 @@ impl<'a> Model<'a> {
         writeln!(w, "{n}_model *{n}_create(void *arena, uint64_t seed)\n{{").unwrap();
         writeln!(w, "    uint8_t *A_ = (uint8_t *)arena;").unwrap();
         if body.contains("for (i") {
-            writeln!(w, "    long i;").unwrap();
+            writeln!(w, "    ptrdiff_t i;").unwrap();
         }
         if rng {
             writeln!(w, "    frugl_rng rng = frugl_rng_seed(seed);").unwrap();

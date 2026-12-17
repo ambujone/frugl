@@ -151,8 +151,8 @@ FRUGL_KERNEL void k10(uint8_t *A_)
     float *restrict b1 = (float *)(A_ + 192);
     const float *restrict b4 = (const float *)(A_ + 1024);
     const float *restrict b14 = (const float *)(A_ + 832);
-    for (long i0 = 0; i0 < 8; i0++) {
-        for (long i1 = 0; i1 < 4; i1++) {
+    for (ptrdiff_t i0 = 0; i0 < 8; i0++) {
+        for (ptrdiff_t i1 = 0; i1 < 4; i1++) {
             float r0 = b1[i0 * 4 + i1];
             float r1 = b4[0];
             float r2 = b14[i0 * 4 + i1];
