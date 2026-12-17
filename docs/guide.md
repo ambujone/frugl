@@ -1023,8 +1023,10 @@ This is rank-16 LoRA on all seven linear layers of Qwen3-8B at
 
 - Keep the model you started from. frugl reads the rest from the file that
   the program names in `model ... from`. It stops with an error if that
-  file is missing. It also compares the first 64 values of each tensor and
-  stops if they are from another model.
+  file is missing. It also compares 64 values at each of 16 places spread
+  evenly over every tensor from its first value to its last. Tensors of up
+  to 1,024 values are compared whole. If a value differs it stops. A small
+  edit between those places is not noticed.
 - Keep the program too. The file does not load with another rank. frugl
   does not notice a changed `ALPHA`.
 - No run can resume from this file, since it has no optimizer state. To
