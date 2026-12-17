@@ -108,10 +108,10 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   plan with no reuse.
 - Loaded with the GPT-2 124M weights, frugl matches llm.c's reference
   check (see [Checked against llm.c](llmc-check.md)).
-- CI runs the tests on macOS and Linux. On macOS that includes the Metal
-  tests: the tiny model and the 3.2M-param GPT train on the GPU with losses
-  close to the interpreter's and the C step's. The CUDA tests run on both
-  with the step compiled as C. `scripts/kaggle-cuda.sh` runs them with
+- CI runs the tests on macOS, Linux and Windows. On macOS that includes the
+  Metal tests: the tiny model and the 3.2M-param GPT train on the GPU with
+  losses close to the interpreter's and the C step's. The CUDA tests run on all
+  three with the step compiled as C. `scripts/kaggle-cuda.sh` runs them with
   `nvcc` on a Kaggle GPU. That is done by hand, not in CI.
 
 ## Built so far

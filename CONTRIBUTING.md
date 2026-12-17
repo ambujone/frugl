@@ -51,7 +51,9 @@ that locally too if you have it installed.
 
 `FRUGL_REQUIRE_TOOLS=1` makes the tests that need `cc`, a Metal device or
 OpenBLAS on Linux (`libopenblas-dev`) fail instead of skipping when the
-tool is missing. On Linux the Metal tests are skipped. The CUDA tests
+tool is missing. The Metal tests run only on macOS. On Windows the C compiler
+is `x86_64-w64-mingw32-clang` from
+[llvm-mingw](docs/guide.md#windows). The CUDA tests
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
 

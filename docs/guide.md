@@ -52,9 +52,37 @@ export PATH="$PWD:$PATH"
 
 ### Windows
 
-On Windows frugl runs in WSL 2, the Linux that Microsoft makes for Windows. It
-needs Windows 11 or Windows 10 version 2004 or newer. Open PowerShell as
-administrator and run:
+frugl runs on 64-bit Windows with an Intel or AMD processor. It uses the CPU
+only. Training on an NVIDIA card needs [WSL 2](#windows-with-wsl-2).
+
+First install the C compiler. Open PowerShell and run:
+
+```
+winget install MartinStorsjo.LLVM-MinGW.UCRT
+```
+
+It takes about 720 MB on the disk. Open a new terminal after it so that Windows
+finds the compiler. There is no Windows download of frugl yet, so build it
+[from source](#from-source). Rust on Windows also needs Microsoft's C++ Build
+Tools. Its installer offers them.
+
+The frugl commands in this guide are the same on Windows. They are written for
+the shells of macOS and Linux, so the easiest way is to run them in Git Bash,
+which comes with [Git for Windows](https://gitforwindows.org). In PowerShell
+write a command that has `\` at the end of a line as one line. Python is often
+called `python` on Windows and not `python3`, also in the `reward` line of a
+program.
+
+We tested this on Windows Server 2025 (build 26100). The tiny example trained,
+saved, loaded and sampled. A LoRA fine-tune of SmolLM2-135M-Instruct ran 3 steps
+and answered in `frugl chat`. `frugl serve` answered two requests. The losses
+were the same as on Linux in every digit that frugl prints.
+
+### Windows with WSL 2
+
+WSL 2 is the Linux that Microsoft makes for Windows. The Linux download of frugl
+runs in it. WSL 2 needs Windows 11 or Windows 10 version 2004 or newer. Open
+PowerShell as administrator and run:
 
 ```
 wsl --install -d Ubuntu-24.04
@@ -71,6 +99,7 @@ half. To change it, see `memory` in
 We tested these Linux steps with frugl 0.5.7 on Windows Server 2025 (build
 26100) in Ubuntu 24.04. The tiny example trained, saved and sampled. A LoRA
 fine-tune of SmolLM2-135M-Instruct ran 3 steps and answered in `frugl chat`.
+`frugl serve` answered two requests.
 
 NVIDIA says that CUDA works in WSL 2 with GeForce and RTX cards. Install the
 NVIDIA driver in Windows only and the CUDA toolkit in Ubuntu, as
