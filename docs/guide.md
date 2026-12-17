@@ -1886,8 +1886,9 @@ context, an activation other than SiLU and extra biases. It also refuses
 other architectures. `Gemma3ForCausalLM` gets a program of its own,
 described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face), and so does
 `Qwen3MoeForCausalLM`, described in
-[Mixture-of-experts models](#mixture-of-experts-models). The larger Gemma 3
-models also read images. frugl runs
+[Mixture-of-experts models](#mixture-of-experts-models), and
+`Qwen3_5ForConditionalGeneration`, described in [Qwen 3.5](#qwen-35). The
+larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face).
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
@@ -2432,6 +2433,41 @@ tokens for 3 of them and the whole reply of 9 tokens for the fourth.
 Not checked yet: the logits of Qwen3-30B-A3B, a context longer than 4096
 and training. `frugl new --lora` refuses a mixture of experts, and a full
 fine-tune of one has not been run.
+
+## Qwen 3.5
+
+`frugl new` writes a program from the config.json of
+[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B). The program is the
+text model, with 752,393,024 params. frugl skips the tensors that read images
+and those of the draft head.
+
+18 of the 24 layers have a Gated DeltaNet in place of attention. Each of its
+heads keeps a matrix of 128 x 128 values that every token changes, so its
+memory does not grow with the context. The program writes it with
+`decay_solve` and `decay_mul`, which the
+[language reference](language.md#recurrences-with-decay_mul-and-decay_solve)
+describes. Every fourth layer has full attention with a KV cache.
+
+```
+frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
+```
+
+`frugl sample` then runs it on the CPU. What does not work yet:
+
+- Training. The two builtins have no backward pass.
+- `frugl chat` and `frugl serve`, which do not know the model's chat template.
+- Several prompts in one run.
+- Fast reading of a prompt. The model reads it one token at a time.
+- The GPU for the Gated DeltaNet.
+
+`crates/frugl-train/tests/qwen3_5.rs` compares Qwen3.5-0.8B with transformers
+in float32 on 6 prompts: English, code, German with Chinese, Hindi with
+numbers and the first 1,200 tokens of [how frugl works](how-it-works.md). The
+logits are within 1.3e-4 (the largest is 31.3) at every position of the short
+prompts and at 19 positions of the long one. Reading a token at a time gives
+the logits of the whole text within 6.6e-5 at every position, and greedy
+decoding adds the same 24 tokens as transformers to each prompt. The larger
+sizes have not been run.
 
 ## Gemma 3 270M from Hugging Face
 
