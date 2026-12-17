@@ -24,6 +24,7 @@
 //! `nvcc` and run on the GPU instead of as C on the CPU.
 
 use frugl_interp::{Env, Float, Tensor, eval_graph};
+use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
@@ -336,7 +337,11 @@ fn trainer(m: &frugl_front::Module, data: &Path, batch: &Batch) -> Trainer {
         frugl_train::write_tokens(&data.join(name), &tokens, vocab).unwrap();
     }
     let mut t = Trainer::with_weights(m, data, None, Weights::F32).unwrap();
-    t.fit(None).unwrap();
+    let target = match device() {
+        Device::Cpu => Target::Cpu,
+        _ => Target::Gpu,
+    };
+    t.fit_for(None, target).unwrap();
     t
 }
 
