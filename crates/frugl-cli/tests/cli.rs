@@ -3090,14 +3090,22 @@ fn app_stops_what_it_started() {
     assert_eq!(app.send("POST", "/api/stop", "").0, 200);
     app.wait(|s| phase(s) == "stopped");
     assert!(!grows(1));
-    // The next run has its own folder.
+    let learned = |n: u32| dir.join(format!("my runs/run-{n}/learned.safetensors"));
+    assert!(!learned(1).exists());
+    // The next run has its own folder and keeps what it learned so far.
     app.train();
     app.wait(steps);
-    assert!(grows(2));
+    assert_eq!(app.send("POST", "/api/stop", r#"{"keep":true}"#).0, 200);
+    let state = app.wait(|s| phase(s) != "train");
+    assert_eq!(phase(&state), "done", "{state:?}");
+    assert!(learned(2).exists());
+    app.train();
+    app.wait(steps);
+    assert!(grows(3));
     let pid = app.process.id().to_string();
     assert!(Command::new("kill").arg(pid).status().unwrap().success());
     app.process.wait().unwrap();
-    assert!(!grows(2));
+    assert!(!grows(3));
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }

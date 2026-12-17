@@ -160,12 +160,17 @@ command runs and Ctrl-C stops both.
    a JSONL file as in [Fine-tuning on conversations](#fine-tuning-on-conversations).
    One example in eight is kept aside as a test, at most 50.
 3. **Train.** The page shows the loss and the time left. You can close it and come
-   back. Stop ends the run and saves no model.
+   back. Stop asks whether to keep what the model learned until then. The end
+   compares the error on the examples kept aside before and after.
 
-Each run has its own folder in `~/frugl-runs` with the program, the examples, the
-model it started from, what it learned (`learned.safetensors`) and all that the
-commands printed. The learned file works only with the program and the model next
-to it, so keep the folder together. `--dir` picks another folder.
+Two examples come with the page. One has requests to a home assistant to sort by
+kind and the other has chats with a pirate.
+
+Each run has its own folder in `~/frugl-runs` with the examples, the model it
+started from, what it learned (`learned.safetensors`) and all that the commands
+printed. `train.frugl` is the program that trained and `model.frugl` is the one for
+`frugl chat` and `frugl serve`. The learned file works only with the model next to
+it, so keep the folder together. `--dir` picks another folder.
 Every example is read twice, in at least 60 and at most 1,500 steps. `--steps`
 sets another number.
 

@@ -324,7 +324,9 @@ impl App {
                 Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/stop") => {
-                run::stop(self);
+                let body = Json::parse(&r.body).ok();
+                let keep = body.as_ref().and_then(|b| b.get("keep"));
+                run::stop(self, keep == Some(&Json::Bool(true)))?;
                 Ok(Answer::Json(self.state_json()))
             }
             _ => Err(HttpError::new(404, "there is nothing here".into())),
@@ -432,11 +434,12 @@ fn run_json(run: &Run) -> String {
         _ => 1.0,
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"chat":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"chat":{}}}"#,
         quote(m.id),
         quote(m.name),
         quote(&hub::megabytes(m.bytes)),
         quote(&run.dir.display().to_string()),
+        run.keep,
         quote(error),
         quote(&run.note),
         run.steps,

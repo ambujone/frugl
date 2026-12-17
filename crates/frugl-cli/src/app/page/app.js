@@ -8,6 +8,8 @@ let now = null;
 let picked = null;
 // Whether the user closed the last run to start another one.
 let closed = false;
+// Whether the page asks if a stopped run keeps what it learned.
+let asking = false;
 
 function el(tag, props, ...kids) {
   const node = Object.assign(document.createElement(tag), props);
@@ -146,10 +148,10 @@ function showRun() {
     download: ["Downloading " + r.name + " (" + r.size + ")", "It stays on this computer, so this happens once."],
     prepare: ["Getting ready", ""],
     train: !started ? ["Getting ready", "frugl builds the program that trains this model. The first time takes longer."]
-      : last ? ["Saving the trained model", ""]
+      : last || r.keep ? ["Saving what it learned", ""]
       : ["Training " + r.name, "You can close this page and come back. Keep the computer awake and the terminal window open."],
-    done: ["Done. " + r.name + " learned from the examples.", ""],
-    stopped: ["Stopped. This run saved no model.", "Your examples are still here."],
+    done: [last ? "Done. " + r.name + " learned from the examples." : "Stopped after " + r.step + " of " + r.steps + " steps. It kept what it learned.", ""],
+    stopped: ["Stopped. This run kept nothing.", "Your examples are still here."],
     failed: ["This did not work.", r.error],
   };
   const [title, more] = states[r.phase];
@@ -162,16 +164,35 @@ function showRun() {
   $("progress").setAttribute("aria-valuenow", Math.round(100 * part));
   $("curve").hidden = !r.loss.length && !r.kept.length;
   $("step").textContent = r.step + " of " + r.steps;
-  $("left").parentElement.hidden = !busy;
+  $("progress-now").hidden = !busy;
   $("left").textContent = r.left === null ? "..." : time(r.left);
   $("note").hidden = !r.note;
   $("note").textContent = r.note;
   $("saved").hidden = r.phase !== "done";
   $("saved-dir").textContent = r.dir;
   $("saved-chat").textContent = r.chat;
-  $("stop").hidden = !busy;
+  // Before the first step there is nothing to keep.
+  asking &&= r.phase === "train" && !last && !r.keep;
+  $("ask").hidden = !asking;
+  $("stop").hidden = !busy || asking || r.keep;
+  showResult(r);
   $("again").hidden = busy;
   draw(r);
+}
+
+/** The error on the examples kept aside, before the training and after it. */
+function showResult(r) {
+  const first = r.kept[0], last = r.kept.at(-1);
+  $("result").hidden = r.phase !== "done" || r.kept.length < 2;
+  if ($("result").hidden) return;
+  // More digits only where one would show no change.
+  const digits = [1, 2].find((n) => first[1].toFixed(n) !== last[1].toFixed(n)) || 2;
+  $("before").textContent = first[1].toFixed(digits);
+  $("after").textContent = last[1].toFixed(digits);
+  $("after-what").textContent = last[0] === r.step ? "after" : "at step " + last[0];
+  $("result-more").textContent = last[1] < first[1]
+    ? "Lower is better. This says how far its answers are from yours."
+    : "Lower is better, so this run did not help. Give it more examples or try a larger model.";
 }
 
 /** The error at each step: a line for the examples it learns from and dots for those kept aside. */
@@ -237,9 +258,21 @@ $("go").addEventListener("click", async () => {
     $("go").disabled = false;
   }
 });
-$("stop").addEventListener("click", async () => {
-  if (now.run.phase === "train" && !confirm("Stop the training? What the model learned in this run is lost.")) return;
-  now = await ask("/api/stop", { method: "POST" }).catch(() => now);
+async function stop(keep) {
+  asking = false;
+  now = await ask("/api/stop", { method: "POST", body: JSON.stringify({ keep }) }).catch(() => now);
+  show();
+}
+$("stop").addEventListener("click", () => {
+  if (now.run.phase !== "train" || !now.run.step) return stop(false);
+  asking = true;
+  show();
+  $("keep").focus();
+});
+$("keep").addEventListener("click", () => stop(true));
+$("throw").addEventListener("click", () => stop(false));
+$("on").addEventListener("click", () => {
+  asking = false;
   show();
 });
 $("again").addEventListener("click", () => {

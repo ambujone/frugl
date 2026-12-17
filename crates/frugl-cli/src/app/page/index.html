@@ -71,12 +71,20 @@ Where is my order?,It left our shop on Monday.
   <div id="run" hidden>
     <p class="state" id="state" role="status"></p>
     <p class="muted" id="state-more"></p>
+    <div class="result" id="result" hidden>
+      <h3>Error on examples it has not seen</h3>
+      <div class="three">
+        <p><b id="before"></b><span>before</span></p>
+        <p><b id="after"></b><span id="after-what">after</span></p>
+      </div>
+      <p class="muted" id="result-more"></p>
+    </div>
     <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
     <div id="curve" hidden>
-      <div class="three">
+      <div class="three" id="progress-now">
         <p><b id="step"></b><span>steps</span></p>
         <p><b id="left"></b><span>time left</span></p>
-        <p><b id="loss"></b><span>average error</span></p>
+        <p><b id="loss"></b><span>error</span></p>
       </div>
       <h3>How far its answers are from yours</h3>
       <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
@@ -89,6 +97,14 @@ Where is my order?,It left our shop on Monday.
       <pre id="saved-dir"></pre>
       <p>To talk to it open a terminal and paste this:</p>
       <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
+    </div>
+    <div class="ask" id="ask" hidden>
+      <p>Stop now? It can keep what it learned until this step.</p>
+      <p class="actions">
+        <button class="button" type="button" id="keep">Keep what it learned</button>
+        <button class="button" type="button" id="throw">Throw it away</button>
+        <button class="button" type="button" id="on">Go on training</button>
+      </p>
     </div>
     <p class="actions">
       <button class="button" type="button" id="stop">Stop</button>

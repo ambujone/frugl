@@ -62,7 +62,10 @@ pub struct Run {
     /// Whether the folder has a system.txt with the system message of the
     /// examples.
     system: bool,
-    /// Whether the user asked to stop it.
+    /// Whether the user asked to stop it and to keep what it learned until
+    /// then.
+    pub keep: bool,
+    /// Whether the user asked to stop it and to keep nothing.
     stop: bool,
     /// The command that runs now.
     child: Option<Child>,
@@ -168,6 +171,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         log: Vec::new(),
         note: String::new(),
         system: examples.system.is_some(),
+        keep: false,
         stop: false,
         child: None,
     });
@@ -188,16 +192,34 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     Ok(())
 }
 
-/// Stops the run if there is one. What it wrote so far stays.
-pub fn stop(app: &App) {
+/// Stops the run if there is one. What it wrote so far stays. With `keep`
+/// the training ends after the step it is in and saves what it learned.
+pub fn stop(app: &App, keep: bool) -> Result<(), HttpError> {
     let mut state = app.lock();
     let Some(run) = state.run.as_mut().filter(|r| r.active()) else {
-        return;
+        return Ok(());
     };
+    if keep {
+        // `frugl train` takes Ctrl-C this way once it trains.
+        if run.log.last().is_none_or(|s| s.step == 0) {
+            return Err(HttpError::new(
+                409,
+                "It has not learned anything yet.".into(),
+            ));
+        }
+        // A second Ctrl-C would end it at once.
+        if !std::mem::replace(&mut run.keep, true)
+            && let Some(child) = &run.child
+        {
+            interrupt(child);
+        }
+        return Ok(());
+    }
     run.stop = true;
     if let Some(child) = &mut run.child {
         end(child);
     }
+    Ok(())
 }
 
 /// Creates the first of `run-1`, `run-2` and so on in `dir` that is not
@@ -472,6 +494,19 @@ fn end(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// Presses Ctrl-C in a command.
+fn interrupt(child: &Child) {
+    #[cfg(unix)]
+    // SAFETY: as in `end`.
+    unsafe {
+        kill(child.id() as i32, SIGINT);
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+#[cfg(unix)]
+const SIGINT: i32 = 2;
 #[cfg(unix)]
 const SIGTERM: i32 = 15;
 
@@ -487,7 +522,6 @@ unsafe extern "C" {
 #[cfg(unix)]
 pub fn end_with_this_process() {
     const SIGHUP: i32 = 1;
-    const SIGINT: i32 = 2;
     extern "C" fn on_signal(sig: i32) {
         let group = GROUP.load(Ordering::SeqCst);
         // SAFETY: a signal handler may call these three. 0 is SIG_DFL,
@@ -523,6 +557,7 @@ mod tests {
             log,
             note: String::new(),
             system: false,
+            keep: false,
             stop: false,
             child: None,
         }
