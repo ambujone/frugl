@@ -1154,7 +1154,7 @@ impl Trainer {
                 })
                 .collect()
         } else {
-            self.named_params(&mut st)?
+            self.named_params(&mut st, &self.own_tensors())?
         };
         Params::in_file(st, params)
     }
@@ -1216,31 +1216,31 @@ impl Trainer {
     }
 
     /// The params of a model file whose tensors have the names that
-    /// the program's params give with `from`, such as a Hugging Face Llama
-    /// model. The file must hold every tensor the params name, with the
-    /// shape the program gives it, and no other tensor but copies of them,
-    /// such as the LM head that Qwen3-0.6B keeps next to the embedding it
-    /// is tied to. A param none of
-    /// whose tensors is in the file is left out, so that the run starts it
-    /// from its init. A param with `{}` in its name needs all of its
+    /// `tensors` gives each of the program's params, such as those that
+    /// `from` gives for a Hugging Face Llama model. The file must hold
+    /// every tensor the params name, with the shape given there, and no
+    /// other tensor but copies of them, such as the LM head that Qwen3-0.6B
+    /// keeps next to the embedding it is tied to. A param none of whose
+    /// tensors is in the file is left out, so that the run starts it from
+    /// its init. A param with `{}` in its name needs all of its
     /// tensors or none.
     pub(crate) fn named_params<R: Read + std::io::Seek>(
         &self,
         st: &mut SafeTensors<R>,
+        tensors: &[(Vec<String>, Vec<usize>)],
     ) -> Result<Vec<FileParam>, String> {
         let mut used = 0;
         let mut out = Vec::with_capacity(self.fwd.params.len());
-        for p in &self.fwd.params {
-            let (names, want) = self.file_tensors(p);
+        for (p, (names, want)) in self.fwd.params.iter().zip(tensors) {
             if names.iter().all(|n| st.get(n).is_none()) {
                 continue;
             }
             let mut tensors = Vec::with_capacity(names.len());
-            for name in &names {
+            for name in names {
                 let t = st.get(name).ok_or_else(|| {
                     format!("the file has no `{name}`, which param `{}` names", p.name)
                 })?;
-                if t.shape != want {
+                if t.shape != *want {
                     return Err(format!(
                         "`{name}` is {:?} in the file, param `{}` needs {want:?}",
                         t.shape, p.name
@@ -1256,13 +1256,9 @@ impl Trainer {
             });
         }
         if used != st.tensors.len() {
-            let names: Vec<String> = self
-                .fwd
-                .params
-                .iter()
-                .flat_map(|p| self.file_tensors(p).0)
+            let names: std::collections::HashSet<&str> = (tensors.iter().flat_map(|t| &t.0))
+                .map(String::as_str)
                 .collect();
-            let names: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
             let (named, extra): (Vec<_>, Vec<_>) =
                 (st.tensors.clone().into_iter()).partition(|t| names.contains(t.name.as_str()));
             if extra.is_empty() {
