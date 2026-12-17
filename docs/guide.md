@@ -1264,14 +1264,14 @@ The capital of Italy is Rome.
 ```
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows five kinds of templates: ChatML, which
-SmolLM2 and Qwen2.5 Instruct use, Qwen3's, that of Llama 3 and 3.2
-Instruct, Gemma 3's and that of Mistral 7B Instruct v0.3. Another template
+`tokenizer_config.json`. frugl knows six kinds of templates: ChatML, which
+SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, that of Llama 3 and
+3.2 Instruct, Gemma 3's and that of Mistral 7B Instruct v0.3. Another template
 is an error. frugl writes the template in Rust instead of running its
 Jinja code, and its tokens are those of transformers'
 `apply_chat_template` on 10 conversations for each of SmolLM2-135M,
 Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B,
-on 13 for gemma-3-270m-it and on 15 for Mistral-7B-Instruct-v0.3. With a
+on 26 for Qwen3.5-0.8B, on 13 for gemma-3-270m-it and on 15 for Mistral-7B-Instruct-v0.3. With a
 SentencePiece
 tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
 fine-tune of Mistral: the tokens and masks are those that transformers'
@@ -1297,7 +1297,12 @@ given as a string, as OpenAI's API gives them, are written as they are.
 The results of tools, messages with the role `tool`, become one user
 message with each result in `<tool_response>` tags. For Qwen3-0.6B the
 tokens and masks are those of transformers on 9 conversations with
-tools. Other templates refuse tools, tool calls and their results.
+tools.
+
+Qwen 3.5's template writes tools too, but a call is a
+`<function=get_weather>` block with one `<parameter=city>` block for each
+argument. frugl turns thinking off for these models as well. Other templates
+refuse tools, tool calls and their results.
 
 Gemma 3's template has no system turn. It puts the system message at the
 start of the first user message, followed by a blank line. After the
@@ -1350,9 +1355,10 @@ OpenAI's fine-tuning files:
 ```
 
 The loss counts a reply's tool calls, so the model learns to make them,
-but not the results of the tools. Only Qwen3's template writes tools. As
-in transformers, a reply that calls tools and is not the last message is
-written without the empty think block that the model read before it.
+but not the results of the tools. Only the templates of Qwen3 and Qwen 3.5
+write tools. As in transformers, a reply that calls tools and is not the
+last message is written without the empty think block that the model read
+before it.
 
 The program is the one `frugl new --chat` writes for the model, with the
 LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
@@ -1655,7 +1661,7 @@ a chunk has the tokens whose text starts in it. Tokens of tool calls and
 of a `stop` string are not content and are left out. So is the token that
 ends the reply.
 
-With a model that has Qwen3's chat template, a request may give `tools`,
+With a model that has the chat template of Qwen3 or Qwen 3.5, a request may give `tools`,
 and its messages may hold the replies that called tools and the results
 of the tools, with the role `tool`. A reply that calls tools comes back
 as OpenAI's `tool_calls`, with `finish_reason` `"tool_calls"`, and
@@ -2437,9 +2443,9 @@ fine-tune of one has not been run.
 ## Qwen 3.5
 
 `frugl new` writes a program from the config.json of
-[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B). The program is the
-text model, with 752,393,024 params. frugl skips the tensors that read images
-and those of the draft head.
+[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) and of the 2B and 4B
+models. The program is the text model, which has 752,393,024 params in the
+0.8B. frugl skips the tensors that read images and those of the draft head.
 
 18 of the 24 layers have a Gated DeltaNet in place of attention. Each of its
 heads keeps a matrix of 128 x 128 values that every token changes, so its
@@ -2452,22 +2458,56 @@ describes. Every fourth layer has full attention with a KV cache.
 frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
 ```
 
-`frugl sample` then runs it on the CPU. What does not work yet:
+`frugl sample`, `frugl chat` and `frugl serve` then run it, and
+`frugl new --lora` and `frugl new --chat` write programs that fine-tune it.
+What does not work yet:
 
-- Training. The two builtins have no backward pass.
-- `frugl chat` and `frugl serve`, which do not know the model's chat template.
 - Several prompts in one run.
-- Fast reading of a prompt. The model reads it one token at a time.
-- The GPU for the Gated DeltaNet.
+- GGUF export.
+- A faster method for long texts. The scans go through the tokens one after
+  another, on the GPU too.
+
+A recurrent state cannot go back to an earlier token. The template drops the
+empty think block of earlier replies, so each turn of a chat reads the whole
+conversation again.
 
 `crates/frugl-train/tests/qwen3_5.rs` compares Qwen3.5-0.8B with transformers
 in float32 on 6 prompts: English, code, German with Chinese, Hindi with
 numbers and the first 1,200 tokens of [how frugl works](how-it-works.md). The
 logits are within 1.3e-4 (the largest is 31.3) at every position of the short
-prompts and at 19 positions of the long one. Reading a token at a time gives
-the logits of the whole text within 6.6e-5 at every position, and greedy
-decoding adds the same 24 tokens as transformers to each prompt. The larger
-sizes have not been run.
+prompts and at 19 positions of the long one, on the CPU and on a Tesla T4.
+Reading a token at a time gives the logits of the whole text within 6.9e-5 at
+every position. Reading the prompt in chunks of up to 256 tokens gives the
+logits after its last token within 3.2e-5. Greedy decoding adds the same
+24 tokens as transformers to each prompt with either.
+
+Qwen3.5-2B and 4B were compared in the same way on the CPU, with a long prompt
+of 320 tokens. Their logits are within 1.6e-4 and greedy decoding adds the same
+24 tokens. They were not trained or run on a GPU.
+
+`frugl serve` gave the same greedy replies as transformers in float32 to 5
+requests with f32 and bf16 weights, on the CPU and on the T4. They were a
+question, a chat of two turns, a question that needs a tool, the result of the
+tool and a text of 2,863 tokens. `frugl chat` gave the same replies in a chat
+of two turns and one of three. On the T4 with q8 weights 3 of the 5 replies
+were the same. With q4 weights none were the same: the model made up the
+weather instead of calling the tool. So use bf16 or q8 for a model this small.
+
+The loss and the gradients of a LoRA update of rank 16 were compared on one
+text of 1,024 tokens with those that transformers computes in float64. The
+largest difference of a tensor is 2.9e-5 of its norm on the CPU and 4.8e-4 on
+the T4.
+
+On the T4 a LoRA fine-tune on the chats of the [support](../examples/support)
+example, as plain text, took the validation loss from 2.44 to 1.33 in 300
+steps of 2 x 512 tokens. It planned 9,647 MiB and the most GPU memory in use
+was 9,799 MiB. The same chats with `--chat` took it from 1.60 to 0.35 in 100
+steps. `frugl export --merge-lora` wrote that model. `frugl chat` gave the same
+reply with it as with the checkpoint.
+
+On Metal only a small random model with the same layers was run. Its logits
+and gradients match those of transformers. The 9B and 27B models have not been
+run.
 
 ## Gemma 3 270M from Hugging Face
 
@@ -2921,11 +2961,13 @@ the two PyTorch models.
 - Pre-alpha with one author.
 - Only GPT-style models that predict the next token and have sizes fixed when the
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
-  Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B, and
-  Gemma 3 270M and 4B. frugl reads only text, so Gemma 3 4B cannot take images.
-- Training data is text or conversations. Chat knows five formats (templates):
-  ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off, Llama 3, Gemma 3 and
-  Mistral 7B Instruct v0.3. Only Qwen3's writes tool calls.
+  Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
+  Qwen3.5-0.8B, 2B and 4B and Gemma 3 270M and 4B. frugl reads only text, so
+  Qwen 3.5 and Gemma 3 4B cannot take images.
+- Training data is text or conversations. Chat knows six formats (templates):
+  ChatML (SmolLM2, Qwen2.5), those of Qwen3 and Qwen 3.5 with thinking off,
+  Llama 3, Gemma 3 and Mistral 7B Instruct v0.3. Only those of Qwen3 and
+  Qwen 3.5 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
