@@ -1223,25 +1223,14 @@ impl Trainer {
 
     /// The names and shape of the tensors that hold root param `p` in a
     /// model file, in the order of the param's values: the name its `from`
-    /// gives, once for each index of the first axes that the name has a
-    /// `{}` for, or else the param's own name.
+    /// gives (see [`frugl_front::tensor_names`]), or else the param's own
+    /// name.
     pub(crate) fn file_tensors(&self, p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
         let shape = &p.ty.shape;
         let Some((_, from)) = self.tensors.iter().find(|t| t.0 == p.name) else {
             return (vec![p.name.clone()], shape.clone());
         };
-        let parts: Vec<&str> = from.split("{}").collect();
-        let (last, indexed) = parts.split_last().expect("a split has a part");
-        let mut names = vec![String::new()];
-        for (part, &n) in indexed.iter().zip(shape) {
-            names = (names.iter())
-                .flat_map(|name| (0..n).map(move |i| format!("{name}{part}{i}")))
-                .collect();
-        }
-        for name in &mut names {
-            name.push_str(last);
-        }
-        (names, shape[indexed.len()..].to_vec())
+        frugl_front::tensor_names(from, shape).expect("the compiler checks tensor names")
     }
 
     /// [`Trainer::file_tensors`] of each root param.

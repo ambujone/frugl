@@ -39,7 +39,7 @@ fn with_linear(src: &str) -> String {
 fn tensor_names_of_params() {
     let model =
         |from: &str, ty: &str| format!("model M {{ param w: {ty} = zeros from \"{from}\"; }}");
-    let msg = "a tensor name is not empty and has no brace but those of `{}`";
+    let msg = "a tensor name is not empty and has no brace but those of `{}` and of lists of indices, such as `{0..3,4..7}`";
     fails(&model("", "f32[2, 3]"), "\"\"", msg);
     fails(&model("a.{l}", "f32[2, 3]"), "\"a.", msg);
     fails(
@@ -54,6 +54,26 @@ fn tensor_names_of_params() {
     );
     assert!(compile(&model("layers.{}.w", "f32[2, 3]")).is_ok());
     assert!(compile(&model("layers.{}.experts.{}.w", "f32[2, 3, 4]")).is_ok());
+    for bad in ["a.{0,}", "a.{1..}", "a.{0..x}", "a.{{}}", "a.}{", "a.{}}{"] {
+        fails(&model(bad, "f32[2, 3]"), "\"a.", msg);
+    }
+    fails(
+        &model("a.{0..3,5}", "f32[3]"),
+        "\"a.",
+        "`{0..3,5}` lists 4 indices and axis 0 of this param has 3",
+    );
+    let names = |from| frugl_front::tensor_names(from, &[3, 2, 4]).unwrap();
+    let (list, shape) = names("a.{0..2,7}.b.{}.w");
+    let all = [
+        "a.0.b.0.w",
+        "a.0.b.1.w",
+        "a.1.b.0.w",
+        "a.1.b.1.w",
+        "a.7.b.0.w",
+        "a.7.b.1.w",
+    ];
+    assert_eq!((list, shape), (all.map(String::from).to_vec(), vec![4]));
+    assert_eq!(names("w"), (vec!["w".into()], vec![3, 2, 4]));
 }
 
 #[test]

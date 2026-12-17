@@ -240,7 +240,9 @@ stands for one tensor for each index of the param's first axis, here
 each of shape `[H, C]`. A name may hold several `{}`, one for each of the
 param's first axes in order: `f32[L, E, H, C] from
 "model.layers.{}.mlp.experts.{}.up_proj.weight"` reads one `[H, C]` tensor
-for each layer and expert. A param without `from` reads the tensor with its
+for each layer and expert. A list in the braces picks the indices, as in
+`"model.layers.{0..3,4..7}.linear_attn.out_proj.weight"` for a param of 6
+layers when layer 3 is of another kind. A param without `from` reads the tensor with its
 own name. Every shape must match and the file must hold no tensor that no
 param names. `frugl export` writes the params back under the same names.
 The names say nothing about layout: a linear weight must be stored as
