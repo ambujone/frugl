@@ -20,17 +20,10 @@ pub fn value(name: &str, i: usize) -> f32 {
     (base + ((x >> 8) as f64 / (1u64 << 24) as f64 - 0.5) * 2.0 * amp) as f32
 }
 
-/// The names of the tensors that `from` stands for, with a `{}` for each
-/// of the first dims of `shape`, and the shape of each.
+/// The names of the tensors that `from` stands for in a param of `shape`,
+/// and the shape of each.
 pub fn tensors(from: &str, shape: &[usize]) -> (Vec<String>, Vec<usize>) {
-    let n = from.matches("{}").count();
-    let mut names = vec![from.to_string()];
-    for &d in &shape[..n] {
-        names = (names.iter())
-            .flat_map(|name| (0..d).map(move |i| name.replacen("{}", &i.to_string(), 1)))
-            .collect();
-    }
-    (names, shape[n..].to_vec())
+    frugl_front::tensor_names(from, shape).unwrap()
 }
 
 /// The numbers of the JSON array `j`.

@@ -133,6 +133,12 @@ fn tokenizer_meta(
         Split::Qwen2 => "qwen2",
         Split::Llama3 => "llama-bpe",
         Split::Whole | Split::Metaspace { .. } => return Err(not_byte_level()),
+        Split::Qwen35 => {
+            return Err(format!(
+                "{}: GGUF export does not support the word split of Qwen 3.5",
+                path.display()
+            ));
+        }
     };
     let vocab = c.vocab as usize;
     if tk.len() > vocab {
