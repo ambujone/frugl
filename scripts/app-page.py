@@ -20,8 +20,7 @@ COLAB = "https://colab.research.google.com/github/ambujone/frugl/blob/main/noteb
 
 # The result at the top comes from the recording.
 RUN = json.loads((ROOT / "docs/app/requests.json").read_text())
-TESTS = len(RUN["answers"])
-BEFORE, AFTER = (sum(a[when].strip() == a["right"].strip() for a in RUN["answers"]) for when in ("before", "after"))
+TESTS, BEFORE, AFTER = (RUN["run"]["compare"]["score"][n] for n in ("of", "before", "after"))
 TIME = f"{int(RUN['seconds']) // 60} min {round(RUN['seconds'] % 60)} s"
 
 HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
@@ -53,7 +52,7 @@ TOP = f"""<p class="lede">A small AI model learned to sort requests to a home as
     <p><b>{AFTER} of {TESTS}</b><span>right after</span></p>
   </div>
   <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
-  <p class="how">You see a recording of a real run on {RUN["machine"]}. It took {TIME}.</p>"""
+  <p class="how">You see a recording of a real run on {RUN["machine"]}. The download and the training took {TIME}.</p>"""
 
 # The list of models to check. scripts/app-fits.mjs writes their answers.
 MODELS = [
@@ -77,7 +76,7 @@ OPTIONS = "".join(f'\n        <option value="{id}">{name}</option>' for name, id
 CHECK = f"""  </fieldset>
   <form class="check" id="check">
     <h3>Will your model train on your computer?</h3>
-    <p class="muted">Pick a model and the memory of your computer. The answer comes from the planner of frugl. Nothing is downloaded to your computer.</p>
+    <p class="muted">Pick a model and the memory of your computer. The answer comes from the planner of frugl. The model is not downloaded.</p>
     <p class="ask-model">
       <label>Model<select id="check-model" autocomplete="off">
         <option value="">Choose a model</option>{OPTIONS}
@@ -97,18 +96,11 @@ CHECK = f"""  </fieldset>
   </form>
 """
 
-ANSWERS = f"""    <p class="tape"><b>Recording</b> <span id="tape"></span></p>
-    <div id="answers" hidden>
-      <div class="three" id="score">
-        <p><b id="score-before"></b><span>right before</span></p>
-        <p><b id="score-after"></b><span>right after</span></p>
-      </div>
-      <p class="muted" id="answers-from"></p>
-      <div id="answers-all"></div>
-      <p id="answers-note"></p>
-      <p class="actions"><a class="button primary" href="#yours">Do this with your own examples</a></p>
+TAPE = """    <p class="tape"><b>Recording</b> <span id="tape"></span></p>
+"""
+
+NEXT = f"""      <p class="actions"><a class="button primary" href="#yours">Do this with your own examples</a></p>
       <p class="star"><a href="{GITHUB}">Star frugl on GitHub</a></p>
-    </div>
 """
 
 
@@ -119,7 +111,7 @@ def command(id, text):
 
 
 OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
-  <h2 id="yours-title" tabindex="-1"><span class="num">4</span>Do this with your own examples</h2>
+  <h2 id="yours-title" tabindex="-1">Do this with your own examples</h2>
   <p class="sub">This web page only plays recordings and cannot read your file. There are two ways to train for real.</p>
   <h3>With nothing to install</h3>
   <p>This free notebook on Google Colab teaches a small model to answer support chats and has a place for your own. You need a Google account and your chats go to Google's computer.</p>
@@ -169,11 +161,15 @@ INDEX = [
     ("Or drop the file here.", "Your own file works on your own computer or on Colab."),
     ("No file yet? Try one of ours:", "This page has a recording with each of ours:"),
     (">Train the model</button>", ">Watch it train</button>"),
-    ('    <div class="result"', ANSWERS + '    <div class="result"'),
+    ('    <div class="progress"', TAPE + '    <div class="progress"'),
+    ('id="all"></button></p>\n      </div>\n', 'id="all"></button></p>\n      </div>\n' + NEXT),
+    # The form stays for app.js, which fills it.
+    ("  <h3>Talk to it here</h3>\n", "  <p>On your own computer you can chat with the model here. This web page only plays recordings.</p>\n  <div hidden>\n"),
+    ('id="say-more" role="status"></p>\n', 'id="say-more" role="status"></p>\n  </div>\n'),
     ("<span>time left</span>", "<span>real time left</span>"),
     ("What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:",
      "On your own computer you keep the model. It is in a folder like this one:"),
-    ("To talk to it open a terminal and paste this:", "Lines like these in a terminal talk to it:"),
+    ("To talk to it without this page open a terminal and paste this:", "Lines like these in a terminal talk to it:"),
     ("How far its answers are from yours", "How far its answers are from the examples"),
     (">Train another one</button>", ">Play it again</button>"),
     ("""<footer>
@@ -183,8 +179,8 @@ INDEX = [
 
 SCRIPT = [
     ('const token = document.querySelector("meta[name=token]").content;\n', ""),
-    ("/** Asks the server. The token shows that the request comes from this page. */",
-     "/** Asks playback.js, which answers in place of the server of frugl app. */"),
+    ("Asks the server. The token shows that the request comes from this page.",
+     "Asks playback.js, which answers in place of the server of frugl app."),
     ('fetch(path, { ...options, headers: { "X-Frugl-Token": token } })', "playback(path, options.body)"),
     ("frugl app has stopped. Start it again with the command frugl app.", "The recording did not load. Check your connection and load this page again."),
     ('if (type === "drop") giveFile(e.dataTransfer.files[0]);', 'if (type === "drop") $("file").click();'),
@@ -202,6 +198,8 @@ SCRIPT = [
   $("keep").focus();
 """, "  stop(false);\n"),
     ("This says how far its answers are from yours.", "This says how far its answers are from the examples."),
+    ("Right means the same answer as yours.", "Right means the same answer as in the examples."),
+    ('"Your answer"', '"In the examples"'),
     # The recording plays faster than the run was, so the page looks more often.
     ("if (now.models.every((m) => m.fits !== null) && !running()) wait = 4000;", "wait = running() ? 150 : 500;"),
 ]

@@ -4,8 +4,6 @@
 const playback = (() => {
   // About how long a recording plays, in seconds.
   const LENGTH = 25;
-  // How many answers the page shows.
-  const SHOWN = 3;
   const $ = (id) => document.getElementById(id);
   const buttons = [...document.querySelectorAll("[data-own]")];
   // The recordings by the name of their example. The page works without those that do not load.
@@ -39,40 +37,6 @@ const playback = (() => {
   const models = (rec) => rec.state.models.filter((m) => m.id === rec.run.model)
     .map((m) => ({ ...m, room: m.room.replace(/^Fits: needs (.*? GB).*$/, "Training needs $1 of memory.") }));
 
-  const el = (tag, className, ...kids) => {
-    const node = Object.assign(document.createElement(tag), { className });
-    node.append(...kids);
-    return node;
-  };
-
-  const right = (a, when) => a[when].trim() === a.right.trim();
-
-  /** An answer, with a mark if it can only be right or wrong. */
-  function answer(a, when, title, scored) {
-    const head = el("h4", "", title);
-    if (scored) head.append(right(a, when) ? el("span", "yes", "✓ right") : el("span", "no", "✗ wrong"));
-    return el("div", when, head, el("p", "", a[when]));
-  }
-
-  /** Starts a recording and fills in what stays the same while it plays. */
-  function insert(name, rec) {
-    [tape, start, stopped] = [rec, performance.now(), null];
-    const all = rec.answers, scored = name === "requests";
-    $("tape").textContent = "A real run on " + rec.machine + ". It took " + time(rec.seconds)
-      + ". Here it plays " + speed() + " times faster.";
-    $("score").hidden = !scored;
-    for (const when of ["before", "after"]) {
-      $("score-" + when).textContent = all.filter((a) => right(a, when)).length + " of " + all.length;
-    }
-    $("answers-from").textContent = (scored ? "Both times it was told to answer with one of nine words. An answer is right only if it is exactly the right word. " : "")
-      + "These are the first " + SHOWN + " of the " + rec.state.examples.kept
-      + " examples kept aside. The model did not learn from them and nobody picked the answers.";
-    $("answers-all").replaceChildren(...all.slice(0, SHOWN).map((a) => el("div", "asked", el("p", "", a.question),
-      answer(a, "before", "Before", scored), answer(a, "after", "After", scored))));
-    $("answers-note").hidden = scored;
-    $("answers-note").textContent = "It learned how to answer and not more facts. A model this small gets many facts wrong.";
-  }
-
   $("watch").addEventListener("click", () => {
     if (!$("run").hidden && !$("again").hidden) $("again").click();
     if ($("go").disabled) $("train").scrollIntoView({ block: "start" });
@@ -86,10 +50,13 @@ const playback = (() => {
   return async (path, body) => {
     const all = await loading;
     if (path === "/api/own-example") given = JSON.parse(body).example;
-    if (path === "/api/train") insert(given, all[given]);
+    if (path === "/api/train") {
+      [tape, start, stopped] = [all[given], performance.now(), null];
+      $("tape").textContent = "A real run on " + tape.machine + ". The download and the training took "
+        + time(tape.seconds) + ". Here it plays " + speed() + " times faster.";
+    }
     if (path === "/api/stop") stopped = at();
     const now = tape && run();
-    $("answers").hidden = now?.phase !== "done";
     for (const b of buttons) {
       b.hidden = !all[b.dataset.own];
       b.setAttribute("aria-pressed", b.dataset.own === given);
