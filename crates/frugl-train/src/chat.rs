@@ -184,17 +184,37 @@ impl Template {
     /// The format that the chat template `text` writes. Every special
     /// token it writes must be an added token of `tk`.
     pub fn parse(text: &str, tk: &Tokenizer) -> Result<Template, String> {
-        let has = |s: &str| text.contains(s);
-        let need = |tokens: &[&str]| {
-            for t in tokens {
-                if tk.added(t).is_none() {
-                    return Err(format!(
-                        "the chat template writes {t}, which tokenizer.json has no token for"
-                    ));
-                }
+        let template = Template::known(text)?;
+        let missing = template.special().iter().find(|t| tk.added(t).is_none());
+        match missing {
+            Some(t) => Err(format!(
+                "the chat template writes {t}, which tokenizer.json has no token for"
+            )),
+            None => Ok(template),
+        }
+    }
+
+    /// The special tokens that it writes.
+    fn special(&self) -> &'static [&'static str] {
+        match self {
+            Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 | Template::Qwen3_8 => {
+                &["<|im_start|>", "<|im_end|>"]
             }
-            Ok(())
-        };
+            Template::Llama3 { .. } => &[
+                "<|begin_of_text|>",
+                "<|start_header_id|>",
+                "<|end_header_id|>",
+                "<|eot_id|>",
+            ],
+            Template::Gemma3 => &["<bos>", "<start_of_turn>", "<end_of_turn>"],
+            Template::Gemma4 => &["<bos>", "<|turn>", "<turn|>"],
+            Template::Mistral => &["<s>", "</s>", "[INST]", "[/INST]"],
+        }
+    }
+
+    /// As [`Template::parse`], before the tokenizer is there.
+    pub fn known(text: &str) -> Result<Template, String> {
+        let has = |s: &str| text.contains(s);
         let literals = literals(text);
         let lit = |s: &str| literals.iter().any(|l| l == s);
         if has("<start_of_turn>") || has("<end_of_turn>") {
@@ -213,7 +233,6 @@ impl Template {
                 && has("trim")
                 && gemma3.iter().all(|s| lit(s))
             {
-                need(&["<bos>", "<start_of_turn>", "<end_of_turn>"])?;
                 return Ok(Template::Gemma3);
             }
             return Err(format!(
@@ -231,7 +250,6 @@ impl Template {
                 && gemma4.iter().all(|s| lit(s))
                 && !lit("<|channel>thought\n<channel|>")
             {
-                need(&["<bos>", "<|turn>", "<turn|>"])?;
                 return Ok(Template::Gemma4);
             }
             return Err(format!(
@@ -251,7 +269,6 @@ impl Template {
                 && has("trim")
                 && mistral.iter().all(|s| lit(s))
             {
-                need(&["<s>", "</s>", "[INST]", "[/INST]"])?;
                 return Ok(Template::Mistral);
             }
             return Err(format!(
@@ -295,7 +312,6 @@ impl Template {
                     None
                 };
                 if let Some(template) = found {
-                    need(&["<|im_start|>", "<|im_end|>"])?;
                     return Ok(template);
                 }
             }
@@ -317,7 +333,6 @@ impl Template {
                 && has("last_query_index")
                 && qwen3.iter().all(|s| lit(s))
             {
-                need(&["<|im_start|>", "<|im_end|>"])?;
                 return Ok(Template::Qwen3);
             }
             return Err(format!(
@@ -331,7 +346,6 @@ impl Template {
                     "the chat template writes ChatML after bos_token, which frugl cannot write. {KNOWN}"
                 ));
             }
-            need(&["<|im_start|>", "<|im_end|>"])?;
             // The one string that is a whole system message: the default.
             let system = literals.iter().find_map(|l| {
                 let s = l.strip_prefix("<|im_start|>system\n")?;
@@ -347,12 +361,6 @@ impl Template {
                     "the chat template writes Llama 3's headers without bos_token, which frugl cannot write. {KNOWN}"
                 ));
             }
-            need(&[
-                "<|begin_of_text|>",
-                "<|start_header_id|>",
-                "<|end_header_id|>",
-                "<|eot_id|>",
-            ])?;
             let dated = literals
                 .iter()
                 .any(|l| l == "Cutting Knowledge Date: December 2023\n");
@@ -868,7 +876,7 @@ fn tool_call(v: &Json) -> Result<ToolCall, String> {
 /// The chat template of the `tokenizer.json` at `path`, from the files
 /// that Hugging Face keeps next to it: `chat_template.jinja`, or else the
 /// `chat_template` of `tokenizer_config.json`. `None` if neither gives one.
-pub(crate) fn template_text(path: &Path) -> Result<Option<String>, String> {
+pub fn template_text(path: &Path) -> Result<Option<String>, String> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let read = |name: &str| {
         let p = dir.join(name);
