@@ -204,6 +204,10 @@ GPU. It is pre-alpha with one author.
 
 These are all our own so far:
 
+- [promptjit](https://github.com/ambujone/promptjit): an add-on that moves the AI
+  calls that repeat from a big AI to a tiny one that frugl trains. In one test the
+  tiny AI took 86% of the work from an AI 60 times its size
+  ([watch it](https://ambujone.github.io/promptjit/))
 - [Teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html):
   it learns from a list of names and invents new ones
 - [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
