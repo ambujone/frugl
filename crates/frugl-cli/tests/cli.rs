@@ -1281,6 +1281,29 @@ fn lora_params_start_from_their_init_and_plan_less() {
     assert!(run.status.success(), "{run:?}");
     assert!(std::fs::read(&again).unwrap() == std::fs::read(&merged).unwrap());
 
+    // No run resumes from it, and one that resumes a checkpoint cannot save
+    // one. Both end before the first step and leave the files alone.
+    let before = std::fs::read(&small).unwrap();
+    for (load, save, want) in [
+        (
+            &small,
+            &lora_ck,
+            "no optimizer state, so no run can resume from it",
+        ),
+        (
+            &lora_ck,
+            &small,
+            "a run that resumes a checkpoint cannot save only what it trained",
+        ),
+    ] {
+        let resume = ["train", &path("lora.frugl"), "--load", load, "--save", save];
+        let run = frugl(&[&resume[..], &args[..]].concat());
+        assert_eq!(run.status.code(), Some(1));
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(err.contains(want), "{err}");
+    }
+    assert!(std::fs::read(&small).unwrap() == before);
+
     // Without the model it was trained on it does not load.
     std::fs::rename(&ck, path("moved.ck")).unwrap();
     let run = frugl(&["sample", &path("lora.frugl"), "--load", &small]);

@@ -552,6 +552,14 @@ impl Checkpoint {
             return Err(C_SAVE.into());
         }
         if is_safetensors(bytes) {
+            let st = SafeTensors::new(std::io::Cursor::new(bytes), bytes.len() as u64)?;
+            if st.meta(BASE_KEY).is_some() {
+                return Err("this file has only the params that a run trained and no \
+                            optimizer state, so no run can resume from it. To resume a \
+                            run later, save it to a name that does not end in \
+                            .safetensors, such as tuned.ck"
+                    .into());
+            }
             return Err("this safetensors file has params but no optimizer state: \
                         start a run from it with `model M from \"FILE\"`"
                 .into());
