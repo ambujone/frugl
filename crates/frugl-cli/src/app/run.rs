@@ -59,6 +59,9 @@ pub struct Run {
     pub log: Vec<Step>,
     /// What the user should know about the examples.
     pub note: String,
+    /// Whether the folder has a system.txt with the system message of the
+    /// examples.
+    system: bool,
     /// Whether the user asked to stop it.
     stop: bool,
     /// The command that runs now.
@@ -91,8 +94,12 @@ impl Run {
 
     /// The commands that talk to the trained model in a terminal.
     pub fn chat_command(&self) -> String {
+        let system = match self.system {
+            true => r#" --system "$(cat system.txt)""#,
+            false => "",
+        };
         format!(
-            "cd {}\nfrugl chat model.frugl --load {LEARNED} --tokenizer tokenizer.json",
+            "cd {}\nfrugl chat model.frugl --load {LEARNED} --tokenizer tokenizer.json{system}",
             quoted(&self.dir, std::env::home_dir().as_deref())
         )
     }
@@ -147,6 +154,9 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         .and_then(|dir| {
             write(&dir, "train.jsonl", &examples.train)?;
             write(&dir, "val.jsonl", &examples.kept)?;
+            if let Some(system) = &examples.system {
+                write(&dir, "system.txt", std::slice::from_ref(system))?;
+            }
             Ok(dir)
         })
         .map_err(|e| HttpError::new(500, e))?;
@@ -157,6 +167,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         steps,
         log: Vec::new(),
         note: String::new(),
+        system: examples.system.is_some(),
         stop: false,
         child: None,
     });
@@ -511,6 +522,7 @@ mod tests {
             steps,
             log,
             note: String::new(),
+            system: false,
             stop: false,
             child: None,
         }
@@ -587,10 +599,16 @@ mod tests {
         assert_eq!(path("/home/me/runs/run-1"), "~/runs/run-1");
         assert_eq!(path("/home/me/my runs"), "~/'my runs'");
         assert_eq!(path("/home/me2/runs"), "/home/me2/runs");
+        let mut run = run(1, vec![]);
         assert_eq!(
-            run(1, vec![]).chat_command(),
+            run.chat_command(),
             "cd '/a b/run-1'\nfrugl chat model.frugl --load learned.safetensors --tokenizer \
              tokenizer.json"
+        );
+        run.system = true;
+        assert!(
+            run.chat_command()
+                .ends_with(r#"tokenizer.json --system "$(cat system.txt)""#)
         );
     }
 }

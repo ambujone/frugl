@@ -49,6 +49,8 @@ a model or a dataset first. Their guide link has the download.
   pirate
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations)).
   `frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck`
+- [requests](requests): 254 requests to a home assistant and the kind of each.
+  It is the first example on the page of `frugl app`.
 - [support](support): teaches Qwen3-0.6B a shop's support rules from 6,000
   old chats and scores it on 400 new ones. Its README has the commands and
   the results.

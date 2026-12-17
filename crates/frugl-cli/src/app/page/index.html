@@ -36,9 +36,14 @@
   <div class="drop" id="drop">
     <p class="actions">
       <label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>
-      <button class="button" type="button" id="own">Use our example</button>
     </p>
-    <p class="muted" id="drop-hint">Or drop the file here. No file yet? Our example is 247 short chats with a pirate.</p>
+    <p class="muted">Or drop the file here.</p>
+    <p class="own">No file yet? Try one of ours:</p>
+    <p class="actions">
+      <button class="button" type="button" data-own="requests">Sort requests</button>
+      <button class="button" type="button" data-own="pirates">Talk like a pirate</button>
+    </p>
+    <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The requests are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The second has 247 short chats with a pirate.</p>
   </div>
   <div class="bad" id="file-bad" role="alert" hidden></div>
   <div id="given" hidden>
