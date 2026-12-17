@@ -109,6 +109,10 @@ usage:
                                config.json. An id downloads only the
                                config.json. Plans the program that
                                frugl new writes, as frugl plan does
+  frugl download MODEL         download a Hugging Face model's files to
+                               ~/.cache/frugl/hf, or find them there, and
+                               print their directory. frugl chat and serve
+                               do this on their own
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -413,7 +417,7 @@ commands:
   build    compile a training step to C
   new      write a program for a Hugging Face model from its config.json
   fit      say whether a Hugging Face model fits in memory
-  lower, print, grad, run, export, encode
+  lower, print, grad, run, export, encode, download
 Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
 
@@ -491,15 +495,16 @@ fn run(args: &[String]) -> Result<(), String> {
             let what = match c.as_str() {
                 "chat" | "serve" => "a Hugging Face model's id or directory, or a .frugl program",
                 "fit" => "a Hugging Face model's id or directory, or its config.json",
+                "download" => "a Hugging Face model's id",
                 _ => "a file",
             };
             return Err(format!("`{c}` needs {what}, see `frugl help {c}`"));
         }
     };
     if let Err(e) = std::fs::metadata(path) {
-        // chat, serve, new and fit download a Hugging Face model given its
-        // id, once they have read their options.
-        let id = matches!(cmd, "chat" | "serve" | "new" | "fit") && hub::is_id(path);
+        // These download a Hugging Face model given its id, once they have
+        // read their options.
+        let id = matches!(cmd, "chat" | "serve" | "new" | "fit" | "download") && hub::is_id(path);
         if !id || e.kind() != std::io::ErrorKind::NotFound {
             return Err(file_error(Path::new(path), &e) + &download_hint(cmd, path));
         }
@@ -510,6 +515,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "fit" => return fit::command(path, &args[2..]),
         "chat" => return chat(path, &args[2..]),
         "serve" => return serve(path, &args[2..]),
+        "download" => return download(path, &args[2..]),
         _ => {}
     }
     let source = || std::fs::read_to_string(path).map_err(|e| file_error(Path::new(path), &e));
@@ -813,9 +819,9 @@ fn training_step(
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 18] = [
     "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "chat", "serve", "export", "encode", "new", "fit",
+    "sample", "chat", "serve", "export", "encode", "new", "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
@@ -2824,6 +2830,16 @@ fn encode(path: &str, args: &[String]) -> Result<(), String> {
     })?);
     frugl_train::write_tokens(out, &tokens, tk.len())?;
     println!("wrote {}: {} tokens", out.display(), tokens.len());
+    Ok(())
+}
+
+/// `frugl download MODEL`: downloads the model's files unless they are in
+/// the cache and prints their directory.
+fn download(path: &str, args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        return Err(unknown_option("download", a));
+    }
+    println!("{}", hub::local(path, hub::Need::Model)?);
     Ok(())
 }
 
