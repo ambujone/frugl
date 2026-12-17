@@ -767,7 +767,8 @@ same prompt given 8 times gives 8 different samples at a temperature
 above 0. With `--portable-gemm` each text has the same tokens as when it
 is generated alone. `--rows N` sets how many rows run at once (default:
 one for each prompt, at most 16), and the KV cache takes `N` times the
-memory. A row ends when its context is full.
+memory. A row ends when its context is full. A model with a recurrent state,
+such as [Qwen 3.5](#qwen-35), samples one text after another instead.
 
 On a fanless M4 MacBook Air, SmolLM2-135M with bf16 weights and a context
 of 256 generated this many tokens per second in all, greedy, 128 tokens
@@ -2479,7 +2480,6 @@ frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
 `frugl new --lora` and `frugl new --chat` write programs that fine-tune it.
 What does not work yet:
 
-- Several prompts in one run.
 - GGUF export.
 - A faster method for long texts. The scans go through the tokens one after
   another, on the GPU too.

@@ -1177,6 +1177,9 @@ impl Trainer {
         rows: usize,
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.one_row() {
+            return self.with_env(env, |logits, _| self.decode_in_turn(s, logits, &mut each));
+        }
         let kv = self.row_graphs(rows)?;
         let mut kenv = self.forward_env(env);
         kenv.inputs = vec![None; kv.step.inputs.len()];
@@ -1207,6 +1210,12 @@ impl Trainer {
             }
         };
         self.decode_rows(s, rows, &mut logits, &mut each)
+    }
+
+    /// Whether the model samples one text after another, where others
+    /// sample several in rows: it is [`Kv::recurrent`].
+    pub fn one_row(&self) -> bool {
+        self.kv.as_ref().is_ok_and(|kv| kv.recurrent)
     }
 
     /// The graphs of [`Kv`] on `rows` rows at once.
