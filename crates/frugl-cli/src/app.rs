@@ -7,9 +7,12 @@
 //! itself needs a token that is made at each start and that only the page
 //! holds. So another website cannot read or start anything here.
 
+mod examples;
+
 use crate::fit::{self, Room};
 use crate::http::{HttpError, Request, read_request, respond, respond_as};
 use crate::hub;
+use examples::Examples;
 use frugl_train::json::quote;
 use frugl_train::{Device, Weights};
 use std::io::{Read, Write};
@@ -69,6 +72,12 @@ const INDEX: &str = include_str!("app/page/index.html");
 const STYLE: &str = include_str!("app/page/style.css");
 const SCRIPT: &str = include_str!("app/page/app.js");
 
+/// The example on the page: 247 short chats in which a pirate answers.
+const OWN: &str = concat!(
+    include_str!("../../../examples/chat/train.jsonl"),
+    include_str!("../../../examples/chat/val.jsonl")
+);
+
 /// How the page tells its server from another one on the same port.
 const TITLE: &str = "<title>frugl app</title>";
 
@@ -89,6 +98,8 @@ struct State {
     cc: bool,
     /// What `frugl fit` says about each model, once it has planned it.
     rooms: [Option<Result<Room, String>>; MODELS.len()],
+    /// The examples to train on.
+    examples: Option<Examples>,
 }
 
 /// `frugl app`: serves the page until the process ends.
@@ -148,6 +159,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         state: Mutex::new(State {
             cc: crate::have_cc(),
             rooms: [const { None }; MODELS.len()],
+            examples: None,
         }),
     };
     let url = format!("http://127.0.0.1:{port}");
@@ -170,6 +182,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+fn own_example() -> Examples {
+    examples::read("the pirate chats", OWN.as_bytes()).expect("the example that comes with frugl")
 }
 
 /// 128 random bits that another website cannot guess.
@@ -254,6 +270,21 @@ impl App {
             ("GET", "/style.css") => Ok(Answer::Page("text/css", STYLE.into())),
             ("GET", "/app.js") => Ok(Answer::Page("text/javascript", SCRIPT.into())),
             ("GET", "/api/state") => Ok(Answer::Json(self.state_json())),
+            ("POST", "/api/examples") => {
+                // The file's name, a newline and the file. The name is only
+                // shown.
+                let at = r.body.iter().position(|&b| b == b'\n');
+                let (name, file) = r.body.split_at(at.map_or(0, |i| i + 1));
+                let name = String::from_utf8_lossy(name);
+                let read = examples::read(name.trim(), file)
+                    .map_err(|problems| HttpError::new(400, problems.join("\n")))?;
+                self.lock().examples = Some(read);
+                Ok(Answer::Json(self.state_json()))
+            }
+            ("POST", "/api/own-example") => {
+                self.lock().examples = Some(own_example());
+                Ok(Answer::Json(self.state_json()))
+            }
             _ => Err(HttpError::new(404, "there is nothing here".into())),
         }
     }
@@ -275,8 +306,21 @@ impl App {
                 )
             })
             .collect();
+        let examples = state.examples.as_ref().map_or("null".into(), |e| {
+            let preview: Vec<String> = (e.preview.iter())
+                .map(|(q, a)| format!("[{},{}]", quote(q), quote(a)))
+                .collect();
+            format!(
+                r#"{{"name":{},"train":{},"kept":{},"repeated":{},"preview":[{}]}}"#,
+                quote(&e.name),
+                e.train.len(),
+                e.kept.len(),
+                e.repeated,
+                preview.join(",")
+            )
+        });
         format!(
-            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}]}}"#,
+            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"examples":{examples}}}"#,
             state.cc,
             cfg!(target_os = "macos"),
             quote(&self.dir.display().to_string()),
@@ -371,6 +415,7 @@ fn check_origin(r: &Request, port: u16) -> Result<(), HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frugl_train::json::Json;
 
     fn app() -> App {
         App {
@@ -381,21 +426,35 @@ mod tests {
             state: Mutex::new(State {
                 cc: true,
                 rooms: [const { None }; MODELS.len()],
+                examples: None,
             }),
         }
     }
 
-    /// The status of the answer to a request with `headers`.
-    fn status(app: &App, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
-        let r = Request {
+    fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Request {
+        Request {
             method: method.into(),
             path: path.into(),
             headers: (headers.iter())
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
-            body: Vec::new(),
-        };
+            body: body.to_vec(),
+        }
+    }
+
+    /// The status of the answer to a request with `headers`.
+    fn status(app: &App, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
+        let r = request(method, path, headers, b"");
         app.answer(&r).map_or_else(|e| e.status, |_| 200)
+    }
+
+    /// The answer to a request of the page itself.
+    fn post(app: &App, path: &str, body: &[u8]) -> Result<Json, HttpError> {
+        let headers = [("host", "127.0.0.1:8090"), ("x-frugl-token", "secret")];
+        match app.answer(&request("POST", path, &headers, body))? {
+            Answer::Json(text) => Ok(Json::parse(text.as_bytes()).unwrap()),
+            Answer::Page(..) => panic!("a page"),
+        }
     }
 
     #[test]
@@ -442,6 +501,36 @@ mod tests {
             }
         }
         assert_eq!(status(&app, "GET", "/../main.rs", &[host]), 404);
+    }
+
+    /// A website that posts without the token changes nothing.
+    #[test]
+    fn a_change_needs_the_token() {
+        let app = app();
+        for path in ["/api/own-example", "/api/examples"] {
+            assert_eq!(
+                status(&app, "POST", path, &[("host", "127.0.0.1:8090")]),
+                403
+            );
+        }
+        assert!(app.lock().examples.is_none());
+    }
+
+    /// The name of a file is text to show and never a path.
+    #[test]
+    fn a_file_name_is_only_text() {
+        let app = app();
+        let rows: String = (0..20).map(|i| format!("q{i},a{i}\n")).collect();
+        let name = "../../<b>x\".csv";
+        let state = post(&app, "/api/examples", format!("{name}\n{rows}").as_bytes()).unwrap();
+        let examples = state.get("examples").unwrap();
+        assert_eq!(examples.get("name").and_then(Json::as_str), Some(name));
+        assert_eq!(examples.get("train").and_then(Json::as_u64), Some(18));
+        // A bad file says why and leaves the good one in place.
+        let e = post(&app, "/api/examples", b"bad.csv\na,b\nc\n").unwrap_err();
+        assert_eq!(e.status, 400);
+        assert!(e.message.starts_with("Line 2: "), "{}", e.message);
+        assert_eq!(app.lock().examples.as_ref().unwrap().name, name);
     }
 
     #[test]

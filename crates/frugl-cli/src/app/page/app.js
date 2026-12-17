@@ -50,6 +50,59 @@ function showModels() {
   }
 }
 
+const count = (n, one, more) => n.toLocaleString("en-US") + " " + (n === 1 ? one : more);
+
+function showExamples() {
+  const e = now.examples;
+  $("given").hidden = !e;
+  if (!e) return;
+  let text = "Read " + count(e.train + e.kept, "example", "examples") + " from " + e.name + ". "
+    + "The model learns from " + e.train + ". The other " + e.kept + " are kept aside as a test.";
+  if (e.repeated) text += " " + count(e.repeated, "row was", "rows were") + " there more than once and " + (e.repeated === 1 ? "is" : "are") + " used once.";
+  if ($("given-text").textContent === text) return;
+  $("given-text").textContent = text;
+  $("preview").replaceChildren(...e.preview.map(([q, a]) => el("div", {}, el("dt", {}, q), el("dd", {}, a))));
+}
+
+// The server takes 32 MB in one request.
+const LARGEST = 32e6;
+
+/** Sends examples to the server, which checks them and says what is wrong. */
+async function give(path, body, name) {
+  $("file-bad").hidden = true;
+  try {
+    now = await ask(path, { method: "POST", body });
+    show();
+  } catch (e) {
+    showBad(name, e.message.split("\n"));
+  }
+}
+
+function showBad(name, lines) {
+  const left = now.examples ? " You still have " + now.examples.name + " below." : "";
+  $("file-bad").replaceChildren(el("b", {}, "frugl cannot use " + name + " yet." + left), ...lines.map((line) => el("p", {}, line)));
+  $("file-bad").hidden = false;
+}
+
+function giveFile(file) {
+  if (!file) return;
+  if (file.size > LARGEST) {
+    return showBad(file.name, ["The file is larger than 32 MB. Use a part of it."]);
+  }
+  give("/api/examples", new Blob([file.name.replace(/\s/g, " "), "\n", file]), file.name);
+}
+
+$("file").addEventListener("change", (e) => { giveFile(e.target.files[0]); e.target.value = ""; });
+$("own").addEventListener("click", () => give("/api/own-example", "", "the example"));
+// A file that misses the box would otherwise replace the page.
+for (const type of ["dragover", "dragleave", "drop"]) {
+  document.addEventListener(type, (e) => {
+    e.preventDefault();
+    $("drop").classList.toggle("over", type === "dragover");
+    if (type === "drop") giveFile(e.dataTransfer.files[0]);
+  });
+}
+
 function showAlert(error) {
   const box = $("alert");
   box.hidden = !error && now.cc;
@@ -64,6 +117,7 @@ function showAlert(error) {
 function show() {
   showAlert();
   showModels();
+  showExamples();
   $("dir").textContent = now.dir;
 }
 

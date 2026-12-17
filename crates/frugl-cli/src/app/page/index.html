@@ -30,6 +30,32 @@
   </fieldset>
 </section>
 
+<section class="card" id="give" aria-labelledby="give-title">
+  <h2 id="give-title"><span class="num">2</span>Give it examples</h2>
+  <p class="sub">A question and the answer you want in each row. At least 10 and a few hundred work better.</p>
+  <div class="drop" id="drop">
+    <p class="actions">
+      <label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>
+      <button class="button" type="button" id="own">Use our example</button>
+    </p>
+    <p class="muted" id="drop-hint">Or drop the file here. No file yet? Our example is 247 short chats with a pirate.</p>
+  </div>
+  <div class="bad" id="file-bad" role="alert" hidden></div>
+  <div id="given" hidden>
+    <p class="good" id="given-text" role="status"></p>
+    <dl class="preview" id="preview"></dl>
+  </div>
+  <details>
+    <summary>What the file looks like</summary>
+    <p>A table with two columns saved as CSV. Excel, Numbers and Google Sheets can all save one:</p>
+    <pre>question,answer
+Where is my order?,It left our shop on Monday.
+"Hi, can I return this?",Yes within 30 days.</pre>
+    <p>Or a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
+    <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
+  </details>
+</section>
+
 <footer>
   <p>Runs are kept in <b id="dir"></b>. frugl never deletes your files.</p>
 </footer>

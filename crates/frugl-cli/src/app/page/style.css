@@ -55,6 +55,30 @@ main { margin-top: -40px !important; padding-bottom: 40px !important; }
 .model .room.no::before { content: "\00d7\00a0"; color: var(--bad); font-weight: 800; }
 .model.off { border-style: dashed; }
 
+.muted { color: var(--muted); }
+.button { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 8px 20px;
+  font-family: inherit; font-size: 16px; font-weight: 600; border: 1px solid var(--axis); border-radius: 10px; background: var(--card); color: var(--fg); cursor: pointer; }
+.button:hover { border-color: var(--fg); }
+.button:has(:focus-visible) { outline: 3px solid var(--s1); outline-offset: 2px; }
+.button:disabled { opacity: 0.5; cursor: default; border-color: var(--axis); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.drop { border: 2px dashed var(--axis); border-radius: 14px; padding: 22px; }
+.drop.over { border-color: var(--s2); background: var(--bg); }
+.drop .muted { font-size: 15px; margin-top: 12px; }
+.good, .bad { margin: 16px 0 0; }
+.good::before { content: "\2713\00a0"; color: var(--good); font-weight: 800; }
+.bad { color: var(--bad); overflow-wrap: anywhere; }
+.bad p + p { margin-top: 4px; }
+.preview { margin: 12px 0 0; display: grid; gap: 8px; }
+.preview div { background: var(--bg); border-radius: 12px; padding: 10px 16px; }
+.preview dt { color: var(--muted); font-size: 15px; }
+.preview dd { margin: 0; font-weight: 600; }
+.preview dt, .preview dd { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+details { margin: 18px 0 0; font-size: 15px; }
+summary { cursor: pointer; color: var(--link); font-weight: 600; min-height: 32px; }
+details p { margin: 8px 0 0; }
+pre { font: 14px/1.5 var(--mono); background: var(--bg); border-radius: 10px; padding: 12px 14px; margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 footer { font-size: 15px; color: var(--muted); padding: 8px 4px 0; }
 footer b { font: 14px var(--mono); overflow-wrap: anywhere; }
 
@@ -64,4 +88,6 @@ footer b { font: 14px var(--mono); overflow-wrap: anywhere; }
   .lede { font-size: 18px; }
   .card { padding: 20px 16px; border-radius: 16px; }
   .models { grid-template-columns: minmax(0, 1fr); }
+  .drop { padding: 16px; }
+  .actions .button { flex: 1 1 auto; }
 }
