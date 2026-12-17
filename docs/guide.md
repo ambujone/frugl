@@ -171,8 +171,8 @@ started from, what it learned (`learned.safetensors`) and all that the commands
 printed. `train.frugl` is the program that trained and `model.frugl` is the one for
 `frugl chat` and `frugl serve`. The learned file works only with the model next to
 it, so keep the folder together. `--dir` picks another folder.
-Every example is read twice, in at least 60 and at most 1,500 steps. `--steps`
-sets another number.
+A run reads twice as many examples as it learns from, picked at random, in at
+least 60 and at most 1,500 steps of 4. `--steps` sets another number.
 
 The page needs a C compiler. It trains on the CPU. Only programs on this computer
 can reach it and it refuses requests from other websites.

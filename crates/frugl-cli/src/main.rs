@@ -123,9 +123,10 @@ options for app:
                                free one if another program has it)
   --dir FOLDER                 keep the runs here (default: frugl-runs in
                                your home folder)
-  --steps N                    the training steps of each run (default: as
-                               many as it takes to read every example
-                               twice, from 60 to 1500)
+  --steps N                    the training steps of each run, which read 4
+                               examples each (default: as many as it takes
+                               to read twice the number of examples, from
+                               60 to 1500)
   --no-open                    do not open the browser
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
