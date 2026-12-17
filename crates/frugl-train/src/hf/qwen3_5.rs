@@ -62,11 +62,49 @@ struct Config {
     value: [u64; 2],
     /// The tokens that its convolution reads.
     conv: u64,
+    /// The token that stands for a token of a picture, if the program reads
+    /// pictures.
+    image: Option<u64>,
 }
 
 pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
     let c = read(config)?;
     Ok(write(&c, o))
+}
+
+/// The program of the text model `text` of `config` that reads pictures.
+pub(super) fn image_program(config: &Json, text: &Json, o: &NewOptions) -> Result<String, String> {
+    let mut c = read(text)?;
+    check_axes(text, c.rotary / 2)?;
+    let token = count(config, "image_token_id", 248_056)?;
+    if token >= c.vocab {
+        return Err(refused("image_token_id", "is not a token"));
+    }
+    c.image = Some(token);
+    Ok(write(&c, o))
+}
+
+/// Checks that the first of the `pairs` of channels that RoPE turns goes by
+/// the time of a token, the second by its height, the third by its width and
+/// so on. transformers does so if `mrope_section` is as long for each axis.
+fn check_axes(text: &Json, pairs: u64) -> Result<(), String> {
+    let rope = text.get("rope_parameters");
+    let sections = match rope.and_then(|r| r.get("mrope_section")) {
+        None => vec![Some(11.0), Some(11.0), Some(10.0)],
+        Some(Json::Arr(a)) => a.iter().map(Json::as_f64).collect(),
+        Some(_) => Vec::new(),
+    };
+    let [_, Some(height), Some(width)] = sections[..] else {
+        return Err(refused("rope_parameters.mrope_section", "is not 3 numbers"));
+    };
+    let turned = |axis: u64| (axis..pairs).step_by(3).count() as f64;
+    if height < turned(1) || width < turned(2) {
+        return Err(refused(
+            "rope_parameters.mrope_section",
+            &format!("does not spread the {pairs} pairs of channels evenly"),
+        ));
+    }
+    Ok(())
 }
 
 /// Reads `config` as transformers' `Qwen3_5TextConfig` does, with its
@@ -205,6 +243,7 @@ fn read(j: &Json) -> Result<Config, String> {
         key,
         value,
         conv: count(j, "linear_conv_kernel_dim", 4)?,
+        image: None,
     })
 }
 
@@ -331,6 +370,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          const LD = {};  const NK = {k};  const HK = {hk};  const NV = {n};  const HV = {hv};\n\
          const GV = NV / NK;  const K = NK * HK;  const D = 2 * K + NV * HV;   // value heads of a key head, key channels, channels of the convolution\n\
          const W = {};   // tokens that the convolution reads\n\
+         {}\
          const B = {};  const T = {};\n",
         c.vocab,
         c.hidden,
@@ -342,6 +382,11 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.theta,
         layers - full,
         c.conv,
+        c.image.map_or(String::new(), |t| format!(
+            "const IMAGE = {t};   // the token of a picture\n\
+             const A = {};   // R / 3 rounded up: pairs that turn by the time of a token\n",
+            (c.rotary / 2).div_ceil(3)
+        )),
         o.batch,
         o.context
     );
@@ -423,6 +468,27 @@ fn write(c: &Config, o: &NewOptions) -> String {
             _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
         })
         .collect();
+    // Text has one position for each token. With pictures each token has a
+    // time, a height and a width, which turn every third pair each.
+    let (by, turn, wte, forward) = match c.image {
+        None => (
+            "pos",
+            "f32[T, R]",
+            "m.wte[idx]",
+            "fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]",
+        ),
+        Some(_) => (
+            "at[i % 3]",
+            "f32[B, 1, 1, T, R]",
+            "where(idx.reshape(B, T, 1) == IMAGE, image, m.wte[idx])",
+            "// `image` holds the vector of each token of a picture and `at` the time, the
+// height and the width of every token.
+fn forward(m: Qwen3_5, idx: i32[B, T], image: f32[B, T, C], at: f32[B, T, 3]) -> f32[B, T, V] {
+  let angle = at.reshape(B, T, 1, 3) * exp(arange(3 * A).reshape(A, 3) * (-log(THETA) / R));
+  let angle = angle.reshape(B, T, 3 * A)[:, :, :R].reshape(B, 1, 1, T, R);",
+        ),
+    };
     s += &format!(
         r#"
 // RMSNorm without its weight.
@@ -477,15 +543,15 @@ fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
 }}
 
 // RoPE: the pair (x[i], x[i+R]) of a head turns by the angle
-// pos * THETA^(-i/R). The channels from 2R on stay.
-fn rope[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, HS] {{
+// {by} * THETA^(-i/R). The channels from 2R on stay.
+fn rope[M](x: f32[B, NKV, M, T, HS], ct: {turn}, st: {turn}) -> f32[B, NKV, M, T, HS] {{
   return {rope};
 }}
 
 // Full attention. The first half of each query head is the query and the
 // second half the gate of the output. Query head h reads key/value head
 // h / G.
-fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {{
+fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}) -> f32[B, T, C] {{
   let qg = ({q}).reshape(B, T, NH, 2 * HS);
   let q = rmsnorm(qg[:, :, :, :HS], m.q_norm[i]).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
   let k = rmsnorm(({k}).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
@@ -509,15 +575,14 @@ fn linear_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {{
 }}
 
 // Layer l, whose full attention is number i.
-fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {{
+fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn}) -> f32[B, T, C] {{
   return mlp(m, x + attention(m, rmsnorm(x, m.attn_norm[l]), i, ct, st), l);
 }}
 
-fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {{
-  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]
+{forward}
   let ct = cos(angle);
   let st = sin(angle);
-  var x = m.wte[idx];
+  var x = {wte};
 "#,
         eps = c.eps,
         qkv = linear("qkv", "x", "i"),
@@ -559,13 +624,13 @@ fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {{
         let head = if c.tied { "" } else { ", lm_head" };
         (format!("{names}{head}"), l.weights)
     });
-    s += &train_block("Qwen3_5", w.weights, frozen, o.tune);
+    s += &train_block("Qwen3_5", w.weights, frozen, o.tune, c.image.is_some());
     s
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Lora, hf_longest, hf_program};
+    use super::super::{Lora, hf_image_program, hf_longest, hf_program};
     use super::*;
 
     fn opts() -> NewOptions {
@@ -639,6 +704,43 @@ mod tests {
         let c = read(c.get("text_config").unwrap()).unwrap();
         assert_eq!(n as u64, c.params());
         assert!(src.contains("\"lm_head.weight\""));
+    }
+
+    /// With pictures the model has the same params and two more inputs.
+    #[test]
+    fn the_program_that_reads_pictures_compiles() {
+        let text = config(QWEN3_5_0_8B);
+        let src = hf_image_program(text.as_bytes(), &opts()).unwrap();
+        assert!(src.contains("const IMAGE = 248056;"));
+        let with = compile(&src).graph;
+        let without = compile(&hf_program(text.as_bytes(), &opts()).unwrap()).graph;
+        assert_eq!(with.params, without.params);
+        let inputs: Vec<_> = (with.inputs.iter())
+            .map(|i| (i.name.as_str(), &i.ty.shape[..]))
+            .collect();
+        let want: [(&str, &[usize]); 4] = [
+            ("idx", &[1, 128]),
+            ("tgt", &[1, 128]),
+            ("image", &[1, 128, 1024]),
+            ("at", &[1, 128, 3]),
+        ];
+        assert_eq!(inputs, want);
+        for (from, to, want) in [
+            (
+                "[11, 11, 10]",
+                "[16, 8, 8]",
+                "`rope_parameters.mrope_section`",
+            ),
+            (
+                "[11, 11, 10]",
+                "[11, 11]",
+                "`rope_parameters.mrope_section`",
+            ),
+            ("ForConditionalGeneration", "ForCausalLM", "reads pictures"),
+        ] {
+            let e = hf_image_program(text.replace(from, to).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(want), "{to}: {e}");
+        }
     }
 
     #[test]

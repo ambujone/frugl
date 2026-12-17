@@ -497,7 +497,7 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
         true => ("wte, *_norm, *_w".to_string(), l.weights),
         false => ("wte, *_norm, *_w, lm_head".to_string(), l.weights),
     });
-    s += &train_block("Gemma3", w.weights, frozen, o.tune);
+    s += &train_block("Gemma3", w.weights, frozen, o.tune, false);
     s
 }
 
