@@ -462,8 +462,8 @@ impl Checkpoint {
         let heads: Vec<_> = (tensors.iter())
             .map(|(param, s)| (*param, s.name.as_str(), s.shape.as_slice()))
             .collect();
-        write_parts(path, self.step, &self.vocab, &heads, |i| {
-            Ok(tensors[i].1.data.to_f32())
+        write_parts(path, self.step, &self.vocab, &heads, |i, out| {
+            out(&tensors[i].1.data.to_f32())
         })
     }
 
@@ -559,16 +559,19 @@ impl Checkpoint {
     }
 }
 
+/// Takes the next values of a tensor that [`write_parts`] writes.
+type PieceOut<'a> = dyn FnMut(&[f32]) -> Result<(), String> + 'a;
+
 /// Writes a checkpoint after `step` steps of the tensors `heads`, each
-/// `(param, name, shape)`, whose values `values(i)` gives in turn. The
-/// values go out one tensor at a time, so writing holds at most one of
-/// them besides what `values` borrows.
-pub(crate) fn write_parts<'a>(
+/// `(param, name, shape)`. `values(i, out)` passes the values of tensor `i`
+/// to `out`, in order and in as many pieces as it likes. Writing holds no
+/// more than the piece it is given.
+pub(crate) fn write_parts(
     path: &Path,
     step: u64,
     vocab: &Option<Vocab>,
     heads: &[(bool, &str, &[usize])],
-    mut values: impl FnMut(usize) -> Result<Cow<'a, [f32]>, String>,
+    mut values: impl FnMut(usize, &mut PieceOut) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut out = format!("{MAGIC}\nstep {step}\n");
     if let Some(v) = vocab {
@@ -591,15 +594,13 @@ pub(crate) fn write_parts<'a>(
     write_file(path, |file| {
         file.write_all(out.as_bytes()).map_err(io)?;
         for (i, &(_, name, shape)) in heads.iter().enumerate() {
-            let data = values(i)?;
-            if data.len() != shape.iter().product::<usize>() {
-                return Err(format!(
-                    "internal error: `{name}` has {} values",
-                    data.len()
-                ));
-            }
-            for v in data.iter() {
-                file.write_all(&v.to_le_bytes()).map_err(io)?;
+            let mut n = 0;
+            values(i, &mut |piece| {
+                n += piece.len();
+                (piece.iter()).try_for_each(|v| file.write_all(&v.to_le_bytes()).map_err(io))
+            })?;
+            if n != shape.iter().product::<usize>() {
+                return Err(format!("internal error: `{name}` has {n} values"));
             }
         }
         Ok(())
