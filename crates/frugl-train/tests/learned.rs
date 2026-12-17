@@ -1,15 +1,18 @@
-//! A learned file holds only the params that a run trained.
+//! A learned file holds only the params that a run trained. Together with
+//! the model the run started from it gives the logits of the full
+//! checkpoint bit for bit, and with anything else it fails.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_ir::DType;
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    COptions, Checkpoint, Device, Lora, NewOptions, RunOptions, Trainer, Tune, Weights, hf_program,
-    write_tokens,
+    COptions, Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
+    Weights, hf_program, write_tokens,
 };
 use std::path::{Path, PathBuf};
-use tools::have_cc;
+use tools::{have_cc, have_metal};
 
 /// Tiny configs of the families that `frugl new` writes.
 const CONFIGS: [&str; 4] = [
@@ -130,8 +133,30 @@ fn train(t: &Trainer, dir: &Path, device: Device, learned: &Path) -> Checkpoint 
     ck
 }
 
+/// The bits of the logits after a few tokens with the params of `file`, in
+/// the model that `frugl sample` runs with `weights`.
+fn logits(src: &str, dir: &Path, file: &Path, device: Device, weights: Weights) -> Vec<u64> {
+    let t = Trainer::for_model(&compile(src), dir, None).unwrap();
+    let sampler = t.build_sampler(&opts(), device, weights, || {}).unwrap();
+    let params = t.open_from(file).unwrap();
+    assert_eq!(t.missing_params(&params), [""; 0]);
+    t.with_sampler(&sampler, params, 5, |m, _| {
+        let row = m.logits(Feed::Window(&[3, 1, 4, 1, 5], 0))?;
+        Ok(row.iter().map(|x| x.to_bits()).collect())
+    })
+    .unwrap()
+}
+
+fn devices() -> Vec<Device> {
+    let mut devices = vec![Device::Cpu, Device::CudaEmulated];
+    if have_metal() {
+        devices.push(Device::Metal);
+    }
+    devices
+}
+
 #[test]
-fn a_learned_file_holds_the_params_that_trained() {
+fn base_and_learned_file_give_the_logits_of_the_checkpoint() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
@@ -160,7 +185,200 @@ fn a_learned_file_holds_the_params_that_trained() {
             assert_eq!(b.shape, saved.shape);
             assert!(b_values == saved.data.to_f32()[..]);
             assert!(b_values.iter().any(|&x| x != 0.0));
+
+            let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, weights);
+            let small = logits(&src, &dir, &learned, Device::Cpu, weights);
+            assert!(full == small, "{config} {weights:?}");
+            // The interpreter starts from the same values.
+            let t = Trainer::for_model(&compile(&src), &dir, None).unwrap();
+            let mut got = t.load_from(&learned).unwrap();
+            let mut want = t.load_from(&dir.join("full.ck")).unwrap();
+            t.store_weights(&mut got, weights);
+            t.store_weights(&mut want, weights);
+            for w in &want {
+                let g = got.iter().find(|g| g.name == w.name).unwrap();
+                assert!(g.data.to_f32() == w.data.to_f32(), "{} {weights:?}", w.name);
+            }
         }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// So do runs and samplers on the GPU.
+#[test]
+fn gpu_runs_save_learned_files() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("gpu");
+    let src = program(CONFIGS[2], 2, "q,v");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let learned = dir.join("learned.safetensors");
+    for device in devices() {
+        for weights in [Weights::Bf16, Weights::Q4] {
+            train(&trainer(&dir, &src, weights), &dir, device, &learned);
+            let full = logits(&src, &dir, &dir.join("full.ck"), device, weights);
+            assert!(full == logits(&src, &dir, &learned, device, weights));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Optimizer state that the plan stores in int8 is not part of the file.
+#[test]
+fn int8_state_is_left_out() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("int8");
+    let src = program(CONFIGS[2], 16, "all");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let mut t = trainer(&dir, &src, Weights::Bf16);
+    t.allow = frugl_plan::Allow {
+        activations: None,
+        optimizer: Some(DType::I8),
+    };
+    let smallest = match frugl_plan::fit(&t.step, Some(1), Default::default()) {
+        Err(frugl_plan::FitError::TooBig { best, .. }) => best.total_bytes(),
+        r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+    };
+    t.fit(Some(smallest - 1)).unwrap();
+    assert!(t.step.states.iter().any(|s| s.ty.dtype == DType::I8));
+    let learned = dir.join("learned.safetensors");
+    train(&t, &dir, Device::Cpu, &learned);
+    let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, Weights::Bf16);
+    let small = logits(&src, &dir, &learned, Device::Cpu, Weights::Bf16);
+    assert!(full == small);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `src` of a model without LoRA that freezes the params `freeze`.
+fn freezing(freeze: &str) -> String {
+    let src = program(CONFIGS[0], 2, "q");
+    let line = src.lines().find(|l| l.trim_start().starts_with("freeze"));
+    src.replace(line.unwrap(), &format!("  freeze    {freeze};"))
+}
+
+/// Any program with a `freeze` line works, whatever its params are called.
+/// A frozen param that the base does not hold is saved too, since nothing
+/// else has its value.
+#[test]
+fn params_without_lora_keep_their_names() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("freeze");
+    let src =
+        freezing("wte, *_norm, norm_w, q_w, k_w, v_w, o_w, gate_w, down_w, q_lora_a, q_lora_b");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let learned = dir.join("learned.safetensors");
+    let t = trainer(&dir, &src, Weights::Bf16);
+    train(&t, &dir, Device::Cpu, &learned);
+    let st = SafeTensors::open(&learned).unwrap();
+    let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(names.contains(&"model.layers.0.mlp.up_proj.weight"));
+    assert!(names.contains(&"q_lora_a"));
+    // A run that keeps the frozen params in f32 saves their exact values.
+    for weights in [Weights::Bf16, Weights::F32] {
+        train(&trainer(&dir, &src, weights), &dir, Device::Cpu, &learned);
+        let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, weights);
+        assert!(full == logits(&src, &dir, &learned, Device::Cpu, weights));
+    }
+
+    // Without `freeze` the file holds the whole model and needs no base.
+    let all = src.lines().filter(|l| !l.contains("freeze    "));
+    let all: String = all.collect::<Vec<_>>().join("\n");
+    let t = trainer(&dir, &all, Weights::Bf16);
+    let ck = train(&t, &dir, Device::Cpu, &learned);
+    std::fs::remove_file(dir.join("model.safetensors")).unwrap();
+    let t = Trainer::for_model(&compile(&all), &dir, None).unwrap();
+    let mut whole: Vec<Saved> = t.load_from(&learned).unwrap();
+    whole.sort_by_key(|p| ck.params.iter().position(|c| c.name == p.name));
+    assert_eq!(whole, ck.params);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_learned_file_needs_its_base_and_program() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("errors");
+    let src = program(CONFIGS[2], 2, "q,v");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let base = dir.join("model.safetensors");
+    let learned = dir.join("learned.safetensors");
+    let t = trainer(&dir, &src, Weights::Bf16);
+    train(&t, &dir, Device::Cpu, &learned);
+    let open = |src: &str| {
+        let t = Trainer::for_model(&compile(src), &dir, None).unwrap();
+        let e = t.open_from(&learned).map(|p| p.len()).unwrap_err();
+        assert!(e.contains("only the params that a run trained"), "{e}");
+        e
+    };
+
+    // Another rank, other layers adapted and no LoRA at all.
+    let e = open(&program(CONFIGS[2], 4, "q,v"));
+    assert!(
+        e.contains("is [2, 2, 32] in the file, param `q_lora_a` needs [2, 4, 32]"),
+        "{e}"
+    );
+    let e = open(&program(CONFIGS[2], 2, "q"));
+    assert!(e.contains("v_lora_a"), "{e}");
+    let e = open(&program(CONFIGS[2], 2, "q,v,o"));
+    assert!(e.contains("no file holds param `o_lora_a`"), "{e}");
+    let e = open(&src.replace(
+        "model     Qwen3 from \"model.safetensors\"",
+        "model     Qwen3",
+    ));
+    assert!(e.contains("has no `model ... from FILE`"), "{e}");
+
+    // The learned file as the model to start from.
+    let e = open(&src.replace("\"model.safetensors\"", "\"learned.safetensors\""));
+    assert!(e.contains("no model can start from it"), "{e}");
+    // Weights of the same shapes from another model, weights of other
+    // shapes and no weights.
+    let kept = std::fs::read(&base).unwrap();
+    write_base(&dir, &src, &["_lora_"], 8);
+    assert!(open(&src).contains("trained on other weights than those in"));
+    let other = program(
+        &CONFIGS[2].replace("\"hidden_size\": 32", "\"hidden_size\": 48"),
+        2,
+        "q,v",
+    );
+    write_base(&dir, &other, &["_lora_"], 7);
+    let t2 = Trainer::for_model(&compile(&src), &dir, None).unwrap();
+    let e = t2.open_from(&learned).map(|p| p.len()).unwrap_err();
+    assert!(e.contains("in the file, param `wte` needs [64, 32]"), "{e}");
+    std::fs::remove_file(&base).unwrap();
+    assert!(open(&src).contains("but there is no"));
+
+    // The same weights read through an index or from a frugl checkpoint
+    // still match.
+    std::fs::write(&base, kept).unwrap();
+    let st = SafeTensors::open(&base).unwrap();
+    let map: Vec<String> = (st.tensors.iter())
+        .map(|t| format!("\"{}\": \"model.safetensors\"", t.name))
+        .collect();
+    let index = format!("{{\"weight_map\": {{{}}}}}", map.join(", "));
+    std::fs::write(dir.join("model.safetensors.index.json"), index).unwrap();
+    let sharded = src.replace("model.safetensors\"", "model.safetensors.index.json\"");
+    assert_ne!(sharded, src);
+    let bits = |src: &str| logits(src, &dir, &learned, Device::Cpu, Weights::Bf16);
+    assert!(bits(&sharded) == bits(&src));
+    let params = t2.load_from(&base).unwrap();
+    let ck = Checkpoint {
+        step: 0,
+        vocab: None,
+        params,
+        states: Vec::new(),
+    };
+    ck.write(&base).unwrap();
+    assert_eq!(t2.open_from(&learned).unwrap().len(), t2.fwd.params.len());
     std::fs::remove_dir_all(&dir).unwrap();
 }

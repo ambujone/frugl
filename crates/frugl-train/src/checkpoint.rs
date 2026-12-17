@@ -59,8 +59,10 @@
 //! The file can also be a safetensors index, such as a Hugging Face
 //! model's `model.safetensors.index.json`, for weights split across
 //! several safetensors files. The params are read from those files as
-//! from one.
+//! from one. A safetensors file with only the params that a run trained is
+//! described in `learned.rs`.
 
+use crate::learned::BASE_KEY;
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
@@ -275,7 +277,7 @@ impl Start {
 /// of a safetensors file stay in the file until a sampler or run takes
 /// them, and then go into its memory a piece at a time, so loading a model
 /// never holds its params twice.
-pub struct Params(Held);
+pub struct Params(Vec<Held>);
 
 enum Held {
     Read(Vec<Saved>),
@@ -284,7 +286,7 @@ enum Held {
 
 /// A param in a safetensors file: the tensors that hold it, one after
 /// another.
-struct FileParam {
+pub(crate) struct FileParam {
     name: String,
     shape: Vec<usize>,
     tensors: Vec<TensorInfo>,
@@ -298,17 +300,35 @@ pub(crate) enum Param<'a> {
 
 impl From<Vec<Saved>> for Params {
     fn from(params: Vec<Saved>) -> Params {
-        Params(Held::Read(params))
+        Params(vec![Held::Read(params)])
+    }
+}
+
+impl Held {
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Held::Read(v) => v.iter().map(|s| s.name.as_str()).collect(),
+            Held::File(_, v) => v.iter().map(|p| p.name.as_str()).collect(),
+        }
     }
 }
 
 impl Params {
+    /// The params `params` of the open file `st`, whose values frugl must
+    /// be able to read.
+    pub(crate) fn in_file(
+        st: SafeTensors<std::fs::File>,
+        params: Vec<FileParam>,
+    ) -> Result<Params, String> {
+        for t in params.iter().flat_map(|p| &p.tensors) {
+            safetensors::check_readable(t)?;
+        }
+        Ok(Params(vec![Held::File(st, params)]))
+    }
+
     /// The number of params.
     pub fn len(&self) -> usize {
-        match &self.0 {
-            Held::Read(v) => v.len(),
-            Held::File(_, v) => v.len(),
-        }
+        self.names().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -317,26 +337,42 @@ impl Params {
 
     /// The names of the params.
     pub fn names(&self) -> Vec<&str> {
-        match &self.0 {
-            Held::Read(v) => v.iter().map(|s| s.name.as_str()).collect(),
-            Held::File(_, v) => v.iter().map(|p| p.name.as_str()).collect(),
-        }
+        self.0.iter().flat_map(Held::names).collect()
     }
 
     /// The params with their values in memory.
     pub fn read(self) -> Result<Vec<Saved>, String> {
-        match self.0 {
-            Held::Read(v) => Ok(v),
-            Held::File(mut st, v) => (v.into_iter())
-                .map(|p| {
-                    Ok(Saved {
-                        data: read_param(&mut st, &p.tensors)?,
-                        name: p.name,
-                        shape: p.shape,
-                    })
-                })
-                .collect(),
+        let mut out = Vec::with_capacity(self.len());
+        for held in self.0 {
+            match held {
+                Held::Read(v) => out.extend(v),
+                Held::File(mut st, v) => {
+                    for p in v {
+                        out.push(Saved {
+                            data: read_param(&mut st, &p.tensors)?,
+                            name: p.name,
+                            shape: p.shape,
+                        });
+                    }
+                }
+            }
         }
+        Ok(out)
+    }
+
+    /// Keeps only the params whose name `keep` takes.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        for held in &mut self.0 {
+            match held {
+                Held::Read(v) => v.retain(|s| keep(&s.name)),
+                Held::File(_, v) => v.retain(|p| keep(&p.name)),
+            }
+        }
+    }
+
+    /// Adds the params of `more`, which must have other names.
+    pub(crate) fn append(&mut self, more: Params) {
+        self.0.extend(more.0);
     }
 
     /// The first `n` values of each of the `tensors` tensors of equal size
@@ -348,33 +384,39 @@ impl Params {
         tensors: usize,
         n: usize,
     ) -> Result<Option<Vec<f32>>, String> {
-        let mut out = Vec::new();
-        match &mut self.0 {
-            Held::Read(v) => {
-                let Some(s) = v.iter().find(|s| s.name == name) else {
-                    return Ok(None);
-                };
-                let size = (s.data.len() / tensors).max(1);
-                for tensor in s.data.piece().chunks(size) {
-                    tensor.split_at(n.min(tensor.len())).0.extend_f32(&mut out);
+        for held in &mut self.0 {
+            let mut out = Vec::new();
+            match held {
+                Held::Read(v) => {
+                    let Some(s) = v.iter().find(|s| s.name == name) else {
+                        continue;
+                    };
+                    let size = (s.data.len() / tensors).max(1);
+                    for tensor in s.data.piece().chunks(size) {
+                        tensor.split_at(n.min(tensor.len())).0.extend_f32(&mut out);
+                    }
+                }
+                Held::File(st, v) => {
+                    let Some(p) = v.iter().find(|p| p.name == name) else {
+                        continue;
+                    };
+                    for t in &p.tensors {
+                        out.extend(st.first(t, n)?);
+                    }
                 }
             }
-            Held::File(st, v) => {
-                let Some(p) = v.iter().find(|p| p.name == name) else {
-                    return Ok(None);
-                };
-                for t in &p.tensors {
-                    out.extend(st.first(t, n)?);
-                }
-            }
+            return Ok(Some(out));
         }
-        Ok(Some(out))
+        Ok(None)
     }
 
     /// Takes param `name`, which must have `shape`, or `None` if there is
     /// none of that name.
     fn take(&mut self, name: &str, shape: &[usize]) -> Result<Option<Param<'_>>, String> {
-        match &mut self.0 {
+        let Some(held) = self.0.iter_mut().find(|h| h.names().contains(&name)) else {
+            return Ok(None);
+        };
+        match held {
             Held::Read(v) => take_saved(v, "param", name, shape).map(|d| d.map(Param::Data)),
             Held::File(st, v) => {
                 let Some(p) = v.iter().find(|p| p.name == name) else {
@@ -913,7 +955,8 @@ impl Trainer {
 
     /// The params of the file `path`, as [`Trainer::load_from`] reads
     /// them, but those of a safetensors file stay in the file until they
-    /// are used.
+    /// are used. The params that a learned file leaves out come from the
+    /// file that the program's model starts from.
     pub fn open_from(&self, path: &Path) -> Result<Params, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let mut file = std::fs::File::open(path).map_err(|e| at(io_message(&e)))?;
@@ -931,6 +974,9 @@ impl Trainer {
         if is_safetensors(&head) {
             let len = file.metadata().map_err(|e| at(io_message(&e)))?.len();
             let st = SafeTensors::new(file, len).map_err(at)?;
+            if let Some(hash) = st.meta(BASE_KEY).map(String::from) {
+                return self.open_learned(st, path, &hash);
+            }
             return self.read_safetensors(st).map_err(at);
         }
         if is_index(&head) {
@@ -1098,11 +1144,7 @@ impl Trainer {
                 return self.read_hf_gpt2(&mut st, prefix).map(Params::from);
             }
         }
-        let vocab = match st.meta(VOCAB_KEY) {
-            Some(v) => Some(parse_vocab(v)?),
-            None => None,
-        };
-        self.same_data(&vocab)?;
+        self.check_vocab(&st)?;
         let params = if self.tensors.is_empty() {
             (st.tensors.iter())
                 .map(|t| FileParam {
@@ -1114,10 +1156,15 @@ impl Trainer {
         } else {
             self.named_params(&mut st)?
         };
-        for t in params.iter().flat_map(|p| &p.tensors) {
-            safetensors::check_readable(t)?;
-        }
-        Ok(Params(Held::File(st, params)))
+        Params::in_file(st, params)
+    }
+
+    /// Fails unless the model of `st` was trained on this program's data.
+    pub(crate) fn check_vocab<R>(&self, st: &SafeTensors<R>) -> Result<(), String>
+    where
+        R: Read + std::io::Seek,
+    {
+        self.same_data(&st.meta(VOCAB_KEY).map(parse_vocab).transpose()?)
     }
 
     /// The value of the metadata `frugl.vocab`, if the model was trained on
@@ -1177,7 +1224,7 @@ impl Trainer {
     /// whose tensors is in the file is left out, so that the run starts it
     /// from its init. A param with `{}` in its name needs all of its
     /// tensors or none.
-    fn named_params<R: Read + std::io::Seek>(
+    pub(crate) fn named_params<R: Read + std::io::Seek>(
         &self,
         st: &mut SafeTensors<R>,
     ) -> Result<Vec<FileParam>, String> {
