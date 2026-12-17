@@ -1,10 +1,13 @@
 "use strict";
 // Says if a model of Hugging Face trains on the visitor's computer, as `frugl app` says it. The
-// planner of frugl runs in worker.js, which is loaded for a check and ended after it.
+// answers for the models of the list are in fits.json, which scripts/app-fits.mjs writes. For another
+// model the planner of frugl runs in worker.js, which is loaded for a check and ended after it.
 {
 const $ = (id) => document.getElementById(id);
 const GIB = 2 ** 30;
 let worker = null, checks = 0;
+// Without this file every model is planned here.
+const fits = fetch("app/fits.json", { signal: AbortSignal.timeout?.(10000) }).then((r) => r.json()).catch(() => ({}));
 
 /** Memory as computers are sold, with one digit after the point unless it is 0. */
 const gigabytes = (bytes) => String(Math.ceil(bytes / GIB * 10) / 10);
@@ -39,6 +42,9 @@ async function check() {
   if (!id) return say("", "");
   if (!validId(id)) return say("no", "Type an owner and a name, such as Qwen/Qwen3-0.6B.");
   say("", "Checking " + id, "A large model can take a minute.");
+  const stored = model === "other" ? null : (await fits)[id];
+  if (me !== checks) return;
+  if (stored?.[memory]) return tell(stored[memory], memory, stored.note);
   let found;
   try {
     found = await fetchConfig(id);

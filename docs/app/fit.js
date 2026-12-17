@@ -1,6 +1,6 @@
 "use strict";
 // Asks the planner of frugl if a LoRA of a model trains in a computer's memory, as `frugl app` asks
-// it. Used by check.js.
+// it. Used by check.js and by scripts/app-fits.mjs.
 
 /** The next message of `worker`, which runs worker.js. */
 function answerOf(worker) {
