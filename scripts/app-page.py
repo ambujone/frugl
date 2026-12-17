@@ -128,7 +128,7 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
     <li><b>Get frugl and start it.</b>
       {command("frugl", f"cargo install --git {GITHUB} frugl-cli{chr(10)}frugl app")}</li>
   </ol>
-  <p class="muted">frugl app is new and the Homebrew version does not have it yet. <a href="{GUIDE}#windows">The guide</a> has the steps for Windows.</p>
+  <p class="muted">frugl app is new and the Homebrew version does not have it yet. On Windows you can download it and do not need Rust. <a href="{GUIDE}#windows">The guide has the steps</a>.</p>
   <p class="muted">Do you only want to play? <a href="teach.html">Teach a tiny AI in your browser</a>. There your own computer does the work.</p>
 </section>
 

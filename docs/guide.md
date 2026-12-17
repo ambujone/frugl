@@ -61,10 +61,23 @@ First install the C compiler. Open PowerShell and run:
 winget install MartinStorsjo.LLVM-MinGW.UCRT
 ```
 
-It takes about 720 MB on the disk. Open a new terminal after it so that Windows
-finds the compiler. There is no Windows download of frugl yet, so build it
-[from source](#from-source). Rust on Windows also needs Microsoft's C++ Build
-Tools. Its installer offers them.
+It takes about 720 MB on the disk. Then close PowerShell and open it again so
+that Windows finds the compiler. Download frugl and start its page:
+
+```
+curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip
+tar -xf frugl-windows-x86_64.zip
+cd frugl-windows-x86_64
+$env:Path = "$PWD;$env:Path"
+frugl app
+```
+
+The `$env:Path` line lasts until you close the window. To check the download,
+compare the output of `Get-FileHash frugl-windows-x86_64.zip` with the line in
+[SHA256SUMS](https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS).
+
+To build frugl [from source](#from-source) on Windows, Rust also needs
+Microsoft's C++ Build Tools. Its installer offers them.
 
 The frugl commands in this guide are the same on Windows. They are written for
 the shells of macOS and Linux, so the easiest way is to run them in Git Bash,
@@ -75,8 +88,10 @@ program.
 
 We tested this on Windows Server 2025 (build 26100). The tiny example trained,
 saved, loaded and sampled. A LoRA fine-tune of SmolLM2-135M-Instruct ran 3 steps
-and answered in `frugl chat`. `frugl serve` answered two requests. The losses
-were the same as on Linux in every digit that frugl prints.
+and answered in `frugl chat`. `frugl serve` answered two requests. `frugl app`
+trained the same model for 3 steps from the zip and kept what it had learned when
+we stopped it. The losses of these runs were the same as on Linux in every digit
+that frugl prints.
 
 ### Windows with WSL 2
 
