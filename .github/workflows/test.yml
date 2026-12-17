@@ -63,6 +63,10 @@ jobs:
       - name: Check that the web copy of the page of frugl app is current
         if: matrix.part == 1
         run: python3 scripts/app-page.py --check
+      # The answers that take longest to plan are left out here.
+      - name: Check the stored answers of the web page's planner
+        if: matrix.os == 'ubuntu-latest' && matrix.part == 1
+        run: node scripts/app-fits.mjs --check --quick
 
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
