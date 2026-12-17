@@ -1,5 +1,5 @@
-//! Reads the pictures that a model is asked about: PNG files, the right way
-//! up, as rows of red, green and blue.
+//! Reads the pictures that a model is asked about: PNG and JPEG files, the
+//! right way up, as rows of red, green and blue.
 //!
 //! The files may come from anyone, so nothing in them is trusted. There is
 //! no unsafe code. The size of a picture is checked against [`MAX_PIXELS`]
@@ -13,6 +13,7 @@
 
 mod exif;
 mod inflate;
+mod jpeg;
 mod png;
 
 /// The most pixels of a picture. The large photos of phones have 49 million.
@@ -63,18 +64,20 @@ impl Rgb {
     }
 }
 
-/// Reads the PNG file `bytes`. The picture is turned as its EXIF
+/// Reads the PNG or JPEG file `bytes`. The picture is turned as its EXIF
 /// data says, and what is transparent becomes white.
 pub fn read(bytes: &[u8]) -> Result<Rgb, String> {
     let (picture, turn) = if bytes.starts_with(png::SIGNATURE) {
         png::read(bytes).map_err(|e| format!("the PNG {e}"))?
+    } else if bytes.starts_with(jpeg::SIGNATURE) {
+        jpeg::read(bytes).map_err(|e| format!("the JPEG {e}"))?
     } else {
         return Err(other(bytes));
     };
     Ok(exif::upright(picture, turn))
 }
 
-/// Why a file that is no PNG is refused, by what it starts with.
+/// Why a file that is no PNG or JPEG is refused, by what it starts with.
 fn other(bytes: &[u8]) -> String {
     let at = |i: usize, s: &[u8]| bytes.get(i..).is_some_and(|b| b.starts_with(s));
     let brand = bytes.get(8..12).filter(|_| at(4, b"ftyp"));
@@ -92,7 +95,7 @@ fn other(bytes: &[u8]) -> String {
         None if at(0, b"II*\0") || at(0, b"MM\0*") => "a TIFF",
         None if at(0, b"%PDF") => "a PDF",
         None if bytes.is_empty() => return "the file is empty".into(),
-        None => return "the file is not a picture that frugl knows. It reads PNG".into(),
+        None => return "the file is not a picture that frugl knows. It reads JPEG and PNG".into(),
     };
     format!("the picture is {name}, which frugl cannot read. Save it as a JPEG or PNG")
 }
@@ -154,7 +157,7 @@ mod tests {
             (b"GIF89a", "is a GIF"),
             (b"II*\0", "is a TIFF"),
             (b"%PDF-1.7", "is a PDF"),
-            (b"hello", "reads PNG"),
+            (b"hello", "reads JPEG and PNG"),
             (b"", "is empty"),
         ] {
             let e = read(bytes).unwrap_err();
