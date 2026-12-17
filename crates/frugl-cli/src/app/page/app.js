@@ -8,6 +8,8 @@ let now = null;
 let closed = false;
 // Whether the page asks if a stopped run keeps what it learned.
 let asking = false;
+// Whether the user looked for a model. Until then the page suggests some.
+let searched = false;
 
 function el(tag, props, ...kids) {
   const node = Object.assign(document.createElement(tag), props);
@@ -119,6 +121,7 @@ async function pick(id) {
 
 /** Checks a model of Hugging Face and picks it if it can train here. */
 async function look(id) {
+  searched = true;
   $("words").value = id;
   $("hits").hidden = true;
   showFindBad("");
@@ -144,9 +147,16 @@ function showHits(what, hits) {
   $("hits").hidden = false;
 }
 
+/** Lists a few models until the user looks for one. */
+function suggest() {
+  if (searched || !now.suggested || $("hits-all").children.length) return;
+  showHits("Many people use these small ones. We have not tested them with this page. Press one to see if it can train here.", now.suggested);
+}
+
 $("find").addEventListener("submit", async (e) => {
   e.preventDefault();
   const words = $("words").value;
+  searched = true;
   showFindBad("");
   $("search").disabled = true;
   $("search").textContent = "Searching";
@@ -525,6 +535,7 @@ function showAlert(error) {
 
 function show() {
   showAlert();
+  suggest();
   showModels();
   showExamples();
   showRun();

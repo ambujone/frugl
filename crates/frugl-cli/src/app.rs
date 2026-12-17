@@ -79,6 +79,18 @@ const MODELS: &[Model] = &[
     },
 ];
 
+/// Models that the page offers to check before the first search, the newest
+/// first, with the bytes that frugl downloads. Many people use them, they
+/// need no login and are under Apache 2.0. Nobody has trained them with the
+/// page. One that somebody has goes to [`MODELS`].
+const SUGGESTED: &[(&str, u64)] = &[
+    ("Qwen/Qwen3.5-2B", 4_561_121_302),
+    ("Qwen/Qwen3-1.7B", 4_074_974_548),
+    ("HuggingFaceTB/SmolLM2-1.7B-Instruct", 3_424_887_312),
+    ("Qwen/Qwen2.5-1.5B-Instruct", 3_094_506_996),
+    ("Qwen/Qwen2.5-0.5B-Instruct", 995_137_675),
+];
+
 const INDEX: &str = include_str!("app/page/index.html");
 const STYLE: &str = include_str!("app/page/style.css");
 const SCRIPT: &str = include_str!("app/page/app.js");
@@ -546,13 +558,22 @@ impl App {
                 preview.join(",")
             )
         });
+        let suggested = SUGGESTED.iter().map(|&(id, bytes)| {
+            hit_json(&search::Hit {
+                id: id.into(),
+                bytes: Some(bytes),
+                gated: false,
+            })
+        });
+        let suggested: Vec<String> = suggested.collect();
         format!(
-            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"pick":{},"examples":{examples},"run":{}}}"#,
+            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"run":{}}}"#,
             state.cc,
             cfg!(target_os = "macos"),
             quote(&self.dir.display().to_string()),
             models.join(","),
             (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),
+            suggested.join(","),
             (state.run.as_ref()).map_or("null".into(), |r| run_json(r, &state.models[r.model]))
         )
     }
