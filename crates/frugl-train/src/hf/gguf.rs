@@ -20,7 +20,7 @@
 //! which llama.cpp calls `gpt2`, and llama.cpp picks its pre-tokenizer by
 //! name.
 
-use super::{Arch, Config, Llama3Rope, hf_longest, read};
+use super::{Arch, Config, Llama3Rope, hf_longest, read, text_config};
 use crate::json::Json;
 use crate::safetensors::{Out, Values};
 use crate::tokenizer::{Split, Tokenizer};
@@ -37,7 +37,7 @@ pub(crate) fn write_gguf(path: &Path, dir: &Path, tensors: &[Out]) -> Result<(),
     let config_path = dir.join("config.json");
     let err = |e: String| format!("{}: {e}", config_path.display());
     let bytes = std::fs::read(&config_path).map_err(|e| err(io_message(&e)))?;
-    let config = Json::parse(&bytes).map_err(err)?;
+    let config = text_config(&bytes).map_err(err)?;
     let (c, arch) = model(&config).map_err(err)?;
     let tk_path = dir.join("tokenizer.json");
     let tk = Tokenizer::read(&tk_path)?;

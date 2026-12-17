@@ -13,9 +13,11 @@
 //! another RoPE scaling or a sliding window shorter than the context, is
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
-//! has a program of its own, written by [`gemma3`]. Either program may add
-//! LoRA to the linear layers that [`Lora`] picks. [`gguf`] writes a trained
-//! Llama or Qwen3 as a GGUF file for llama.cpp, Ollama and LM Studio.
+//! has a program of its own, written by [`gemma3`], and [`multimodal`]
+//! takes the same text model out of `Gemma3ForConditionalGeneration`.
+//! Either program may add LoRA to the linear layers that [`Lora`] picks.
+//! [`gguf`] writes a trained Llama or Qwen3 as a GGUF file for llama.cpp,
+//! Ollama and LM Studio.
 
 use crate::Weights;
 use crate::json::Json;
@@ -324,7 +326,19 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     if let Some(lora) = &o.lora {
         lora.check()?;
     }
-    let config = &Json::parse(config)?;
+    let j = Json::parse(config)?;
+    if let Some((arch, text)) = multimodal::text_model(&j)? {
+        let note = comment(&format!(
+            "The config.json is that of a {arch}, which also reads images. This \
+             program is its text model. frugl skips the tensors of the other parts."
+        ));
+        return Ok(format!("{note}//\n{}", text_program(&text, o)?));
+    }
+    text_program(&j, o)
+}
+
+/// The program for the text model of `config`.
+fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if gemma3::is_gemma3(config) {
         return gemma3::program(config, o);
     }
@@ -345,7 +359,7 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
 /// longer context there. Gemma 3 masks its window, and its longest context
 /// has a default. `None` if the config gives neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
-    let j = Json::parse(config)?;
+    let j = text_config(config)?;
     let (window, default) = match gemma3::is_gemma3(&j) {
         true => (None, Some(gemma3::POSITIONS)),
         false => (read(&j)?.window, None),
@@ -359,6 +373,13 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         .flatten()
         .min()
         .map(|n| n as usize))
+}
+
+/// The config of the model in `config`, the bytes of a `config.json`, or
+/// that of its text model if it is multimodal.
+fn text_config(config: &[u8]) -> Result<Json, String> {
+    let j = Json::parse(config)?;
+    Ok(multimodal::text_model(&j)?.map_or(j, |(_, text)| text))
 }
 
 /// Refuses a context longer than the sliding window. One as long as the
@@ -382,7 +403,8 @@ fn read(j: &Json) -> Result<Config, String> {
         _ => Vec::new(),
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
-                     Qwen3ForCausalLM, Qwen3MoeForCausalLM and Gemma3ForCausalLM";
+                     Qwen3ForCausalLM, Qwen3MoeForCausalLM, Gemma3ForCausalLM and \
+                     Gemma3ForConditionalGeneration";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
