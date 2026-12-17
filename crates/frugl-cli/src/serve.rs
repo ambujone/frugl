@@ -9,14 +9,15 @@
 //! where it differs.
 
 use crate::http::{HttpError, read_request, respond};
+use crate::pictures::{self, Eyes};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    Context, Draw, End, Lead, Logits, Message, Read, Rng, Role, Template, Tokenizer, ToolCall,
-    Utf8, log_softmax, message_of, tools_of,
+    Context, Draw, End, Lead, Logits, Message, Picture, Read, Rng, Role, Template, Tokenizer,
+    ToolCall, Utf8, log_softmax, message_of, tools_of,
 };
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The model that answers, and what a request that gives none of its own
@@ -34,6 +35,33 @@ pub struct Model<'a> {
     pub seed: u64,
     /// The longest context that a larger `--context` can give the model.
     pub longest: usize,
+    /// What reads pictures for the model, or why it reads none.
+    pub eyes: Result<Eyes, String>,
+}
+
+impl Model<'_> {
+    /// What the messages of requests may have.
+    fn accepts(&self) -> Accepts<'_> {
+        let mark =
+            (self.template.picture()).ok_or("this model's chat template has no place for pictures");
+        Accepts {
+            tools: self.template.writes_tools(),
+            pictures: match &self.eyes {
+                Ok(_) => mark.map(|m| m.0),
+                Err(e) => Err(e),
+            },
+        }
+    }
+}
+
+/// What the messages of a request may have besides text.
+#[derive(Clone, Copy)]
+struct Accepts<'a> {
+    /// Whether the chat template writes tools.
+    tools: bool,
+    /// The text that stands for a picture in a message, or why there can be
+    /// none.
+    pictures: Result<&'a str, &'a str>,
 }
 
 /// Answers the requests that come to `listener` until the process ends,
@@ -48,18 +76,21 @@ pub fn serve(
 ) -> Result<(), String> {
     let (queue, jobs) = mpsc::channel::<Job>();
     let id = &model.id;
-    let tools = model.template.writes_tools();
+    let accepts = model.accepts();
     std::thread::scope(|s| {
         s.spawn(move || {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
                 let queue = queue.clone();
-                s.spawn(move || accept(conn, id, tools, &queue));
+                s.spawn(move || accept(conn, id, accepts, &queue));
             }
         });
-        let mut rng = Rng(model.seed);
+        let mut kept = Kept {
+            rng: Rng(model.seed),
+            seen: Vec::new(),
+        };
         for (n, job) in jobs.into_iter().enumerate() {
-            answer(model, context, logits, cache, &mut rng, n + 1, job);
+            answer(model, context, logits, cache, &mut kept, n + 1, job);
         }
     });
     Ok(())
@@ -81,9 +112,8 @@ const MAX_TOP_LOGPROBS: u64 = 20;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Reads the request of `conn`, answers it or, for a chat request, puts
-/// it in the queue. `tools` is whether the model's chat template writes
-/// tools.
-fn accept(mut conn: TcpStream, id: &str, tools: bool, queue: &mpsc::Sender<Job>) {
+/// it in the queue. Its messages may have what `accepts` says.
+fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<Job>) {
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
     let _ = conn.set_nodelay(true);
@@ -100,7 +130,7 @@ fn accept(mut conn: TcpStream, id: &str, tools: bool, queue: &mpsc::Sender<Job>)
             );
             let _ = respond(&mut conn, 200, &body);
         }
-        ("POST", "/v1/chat/completions") => match parse_chat(&request.body, tools) {
+        ("POST", "/v1/chat/completions") => match parse_chat(&request.body, accepts) {
             Ok(request) => {
                 // The model's thread runs until the process ends.
                 let came = Instant::now();
@@ -132,6 +162,8 @@ fn accept(mut conn: TcpStream, id: &str, tools: bool, queue: &mpsc::Sender<Job>)
 #[derive(Debug, PartialEq)]
 struct ChatRequest {
     messages: Vec<Message>,
+    /// The files of the pictures in the messages, in order.
+    pictures: Vec<Vec<u8>>,
     /// The tools the reply may call, as the chat template takes them.
     tools: Vec<String>,
     max_tokens: Option<usize>,
@@ -150,13 +182,13 @@ struct ChatRequest {
     logprobs: Option<usize>,
 }
 
-/// The chat request of the JSON `body`, for a model whose chat template
-/// writes tools if `writes_tools` is set. Members that frugl does not
+/// The chat request of the JSON `body`, whose messages may have what
+/// `accepts` says. Members that frugl does not
 /// use, such as `model` and `frequency_penalty`, are ignored. Those that
 /// would change the reply in a way frugl cannot do are refused. Besides
 /// OpenAI's members it reads `top_k` and `min_p`, as other local servers
 /// do.
-fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> {
+fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
     let bad = |m: String| ApiError::new(400, m);
     let root = Json::parse(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
     if !matches!(root, Json::Obj(_)) {
@@ -188,7 +220,7 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
             .param("tool_choice"));
         }
     }
-    if !writes_tools && !tools.is_empty() {
+    if !accepts.tools && !tools.is_empty() {
         return Err(no_tools("tools"));
     }
     let Some(Json::Arr(list)) = root.get("messages") else {
@@ -198,6 +230,7 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
         return Err(bad("`messages` is empty".into()).param("messages"));
     }
     let mut messages = Vec::with_capacity(list.len());
+    let mut pictures = Vec::new();
     for (i, m) in list.iter().enumerate() {
         let at = |e: &str| bad(format!("messages[{i}]: {e}")).param("messages");
         if m.get("function_call").is_some() {
@@ -217,16 +250,28 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
         match m.get("content") {
             None => {}
             Some(Json::Str(s)) => kept.push(("content".into(), Json::Str(s.clone()))),
-            // A list of parts, of which frugl reads text.
+            // A list of parts, of which frugl reads text and pictures.
             Some(Json::Arr(parts)) => {
                 let mut text = String::new();
                 for p in parts {
                     match (p.get("type").and_then(Json::as_str), p.get("text")) {
                         (Some("text"), Some(Json::Str(t))) => text += t,
-                        (Some("image" | "image_url" | "input_image"), _) => {
-                            return Err(at("frugl reads only text, so it cannot take an image"));
+                        (Some("image_url" | "input_image"), _) => {
+                            text += accepts.pictures.map_err(at)?;
+                            if m.get("role").and_then(Json::as_str) != Some("user") {
+                                return Err(at("only a message of the user can have a picture"));
+                            }
+                            // OpenAI's chat API puts the URL in an object.
+                            let url = p.get("image_url");
+                            let url = url.and_then(|u| u.get("url").unwrap_or(u).as_str());
+                            let url = url.ok_or_else(|| at("the picture has no `url` string"))?;
+                            pictures.push(pictures::of_url(url).map_err(|e| at(&e))?);
                         }
-                        _ => return Err(at("frugl reads only text parts of a message")),
+                        _ => {
+                            return Err(at(
+                                "frugl reads only the parts `text` and `image_url` of a message",
+                            ));
+                        }
                     }
                 }
                 kept.push(("content".into(), Json::Str(text)));
@@ -234,7 +279,7 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
             Some(_) => return Err(at("no `content` string")),
         }
         let message = message_of(&Json::Obj(kept)).map_err(|e| at(&e))?;
-        if !writes_tools && (message.role == Role::Tool || !message.tool_calls.is_empty()) {
+        if !accepts.tools && (message.role == Role::Tool || !message.tool_calls.is_empty()) {
             return Err(no_tools("messages"));
         }
         messages.push(message);
@@ -307,6 +352,7 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
     }
     Ok(ChatRequest {
         messages,
+        pictures,
         tools,
         max_tokens,
         temperature,
@@ -519,18 +565,66 @@ fn reply_of(
     }
 }
 
+/// What stays from one request to the next, besides the tokens.
+struct Kept {
+    /// Gives the seeds of requests without one.
+    rng: Rng,
+    /// The pictures of the last request that had any, each with its file.
+    seen: Vec<(Vec<u8>, Arc<Picture>)>,
+}
+
+/// The pictures in the `files` of the `n`th request, which become `seen`.
+/// Those that were in it are not read again, as each turn of a conversation
+/// sends all of them. Fails if they take more than `most` tokens.
+fn look(
+    eyes: &Eyes,
+    files: Vec<Vec<u8>>,
+    most: usize,
+    seen: &mut Vec<(Vec<u8>, Arc<Picture>)>,
+    n: usize,
+) -> Result<Vec<Arc<Picture>>, ApiError> {
+    let bad = |e: String| ApiError::new(400, e).param("messages");
+    let before = std::mem::take(seen);
+    let mut tokens = 0;
+    for (i, file) in files.into_iter().enumerate() {
+        let known = before.iter().chain(&*seen).find(|x| x.0 == file);
+        let picture = match known {
+            Some((_, picture)) => picture.clone(),
+            None => {
+                let read = frugl_image::read(&file).and_then(|p| eyes.fit(p));
+                let (picture, note) = read.map_err(|e| bad(format!("picture {}: {e}", i + 1)))?;
+                if let Some(note) = note {
+                    eprintln!("request {n}: picture {}: {note}", i + 1);
+                }
+                eyes.see(&picture).map_err(|e| ApiError::new(500, e))?
+            }
+        };
+        tokens += picture.tokens();
+        if tokens > most {
+            let mut e = bad(format!(
+                "the pictures take more than the {most} tokens that the model reads: send fewer, \
+                 or start frugl serve with a larger --context or a smaller --image-tokens"
+            ));
+            e.code = Some("context_length_exceeded");
+            return Err(e);
+        }
+        seen.push((file, picture));
+    }
+    Ok(seen.iter().map(|x| x.1.clone()).collect())
+}
+
 /// Runs the chat request of `job`, the `n`th, and writes its reply.
 fn answer(
     model: &Model,
     context: &mut Context,
     logits: &mut Logits,
     cache: bool,
-    rng: &mut Rng,
+    kept: &mut Kept,
     n: usize,
     job: Job,
 ) {
     let Job {
-        request: r,
+        request: mut r,
         mut conn,
         came,
     } = job;
@@ -539,11 +633,21 @@ fn answer(
         eprintln!("request {n}: refused: {}", e.message);
         reply_error(&mut conn, &e)
     };
-    let prompt = match model.template.tokens(model.tk, &r.messages, &r.tools, true) {
-        Ok((tokens, _)) => tokens,
+    let size = context.size();
+    let files = std::mem::take(&mut r.pictures);
+    let shown = match &model.eyes {
+        Ok(eyes) if !files.is_empty() => match look(eyes, files, size, &mut kept.seen, n) {
+            Ok(pictures) => pictures,
+            Err(e) => return refuse(e),
+        },
+        _ => Vec::new(),
+    };
+    let prompt = (model.template.tokens(model.tk, &r.messages, &r.tools, true))
+        .and_then(|(tokens, _)| model.template.place(model.tk, tokens, &shown));
+    let (prompt, placed) = match prompt {
+        Ok(p) => p,
         Err(e) => return refuse(ApiError::new(400, e)),
     };
-    let size = context.size();
     if prompt.len() >= size {
         let larger = match prompt.len() < model.longest {
             true => ": start frugl serve with a larger --context",
@@ -562,7 +666,7 @@ fn answer(
         e.code = Some("context_length_exceeded");
         return refuse(e);
     }
-    context.reuse(&prompt);
+    context.reuse_with(&prompt, placed);
     let d = &model.draw;
     let draw = Draw {
         temperature: r.temperature.unwrap_or(d.temperature),
@@ -572,7 +676,7 @@ fn answer(
         max: r.max_tokens.unwrap_or(size),
         logits: r.logprobs.is_some(),
     };
-    let mut rng = Rng(r.seed.unwrap_or_else(|| rng.next_u64()));
+    let mut rng = Rng(r.seed.unwrap_or_else(|| kept.rng.next_u64()));
     let id = format!("chatcmpl-{}-{n}", now());
     let created = now();
     // The `logprobs` member of a choice, for a request that asks for it.
@@ -764,7 +868,66 @@ fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frugl_train::{COptions, Predict, Vision};
     use std::io::Read as _;
+
+    const TEXT: Accepts = Accepts {
+        tools: false,
+        pictures: Err("no pictures here"),
+    };
+    const TOOLS: Accepts = Accepts {
+        tools: true,
+        ..TEXT
+    };
+
+    /// Pictures come as `data:` URLs, in the form of OpenAI's chat API or
+    /// with the URL alone, and only from the user.
+    #[test]
+    fn reads_the_pictures_of_a_request() {
+        let accepts = Accepts {
+            pictures: Ok("<P>"),
+            ..TEXT
+        };
+        let parse = |role: &str, parts: &str| {
+            let body = format!(r#"{{"messages": [{{"role": "{role}", "content": [{parts}]}}]}}"#);
+            parse_chat(body.as_bytes(), accepts)
+        };
+        let part = |url: &str| format!(r#"{{"type": "image_url", "image_url": {url}}}"#);
+        let (a, b) = (
+            r#""data:image/png;base64,YQ==""#,
+            r#""data:image/jpeg;base64,Yg==""#,
+        );
+        let parts = [
+            r#"{"type": "text", "text": "See "}"#.to_string(),
+            part(&format!(r#"{{"url": {a}, "detail": "low"}}"#)),
+            part(b),
+            r#"{"type": "text", "text": "?"}"#.to_string(),
+        ]
+        .join(", ");
+        let r = parse("user", &parts).unwrap();
+        assert_eq!(r.messages[0].content, "See <P><P>?");
+        assert_eq!(r.pictures, [b"a".to_vec(), b"b".to_vec()]);
+        for (role, part, want) in [
+            ("system", part(a), "only a message of the user"),
+            ("user", part("{}"), "the picture has no `url` string"),
+            ("user", part("5"), "the picture has no `url` string"),
+            ("user", part(r#""http://x/a.png""#), "from the web"),
+            (
+                "user",
+                part(r#"{"url": "file:///a.png"}"#),
+                "reads no files",
+            ),
+            ("user", part(r#""/etc/passwd""#), "reads no files"),
+        ] {
+            let e = parse(role, &part).unwrap_err();
+            assert_eq!((e.status, e.param), (400, Some("messages")));
+            assert!(
+                e.message.starts_with("messages[0]: ") && e.message.contains(want),
+                "{part}: {}",
+                e.message
+            );
+        }
+    }
 
     #[test]
     fn reads_a_chat_request() {
@@ -783,6 +946,7 @@ mod tests {
                 m(Role::User, "ab"),
                 m(Role::Assistant, "c"),
             ],
+            pictures: Vec::new(),
             tools: Vec::new(),
             max_tokens: Some(5),
             temperature: Some(0.0),
@@ -795,8 +959,8 @@ mod tests {
             seed: Some(7),
             logprobs: None,
         };
-        assert_eq!(parse_chat(body.as_bytes(), false), Ok(want));
-        let r = parse_chat(br#"{"messages": [{"role": "user", "content": "hi"}], "stop": ["a", "b"], "max_completion_tokens": 3, "max_tokens": 9}"#, false);
+        assert_eq!(parse_chat(body.as_bytes(), TEXT), Ok(want));
+        let r = parse_chat(br#"{"messages": [{"role": "user", "content": "hi"}], "stop": ["a", "b"], "max_completion_tokens": 3, "max_tokens": 9}"#, TEXT);
         let r = r.unwrap();
         assert_eq!(
             (r.stop, r.max_tokens, r.stream),
@@ -810,7 +974,7 @@ mod tests {
         ] {
             let body =
                 format!(r#"{{"messages": [{{"role": "user", "content": "hi"}}], {members}}}"#);
-            let r = parse_chat(body.as_bytes(), false).unwrap();
+            let r = parse_chat(body.as_bytes(), TEXT).unwrap();
             assert_eq!(r.logprobs, want, "{members}");
         }
     }
@@ -827,7 +991,7 @@ mod tests {
             "tools": [{"type": "function", "function": {"name": "get_weather",
              "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}],
             "tool_choice": "auto", "parallel_tool_calls": true}"#;
-        let r = parse_chat(body.as_bytes(), true).unwrap();
+        let r = parse_chat(body.as_bytes(), TOOLS).unwrap();
         assert_eq!(
             r.tools,
             [
@@ -852,7 +1016,7 @@ mod tests {
         );
         // `tool_choice` "none" leaves the tools out.
         let none = body.replace(r#""auto""#, r#""none""#);
-        assert!(parse_chat(none.as_bytes(), true).unwrap().tools.is_empty());
+        assert!(parse_chat(none.as_bytes(), TOOLS).unwrap().tools.is_empty());
     }
 
     #[test]
@@ -885,12 +1049,12 @@ mod tests {
             ),
             (
                 r#"{"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}"#.into(),
-                "messages[0]: frugl reads only text, so it cannot take an image",
+                "messages[0]: no pictures here",
                 Some("messages"),
             ),
             (
                 r#"{"messages": [{"role": "user", "content": [{"type": "input_audio"}]}]}"#.into(),
-                "messages[0]: frugl reads only text parts",
+                "messages[0]: frugl reads only the parts `text` and `image_url`",
                 Some("messages"),
             ),
             (
@@ -964,7 +1128,7 @@ mod tests {
                 Some("top_logprobs"),
             ),
         ] {
-            let e = parse_chat(body.as_bytes(), false).unwrap_err();
+            let e = parse_chat(body.as_bytes(), TEXT).unwrap_err();
             assert_eq!(e.status, 400, "{body}");
             assert!(e.message.contains(want), "{body}: {}", e.message);
             assert_eq!(e.param, param, "{body}");
@@ -997,7 +1161,7 @@ mod tests {
                 Some("messages"),
             ),
         ] {
-            let e = parse_chat(body.as_bytes(), true).unwrap_err();
+            let e = parse_chat(body.as_bytes(), TOOLS).unwrap_err();
             assert_eq!(e.status, 400, "{body}");
             assert!(e.message.contains(want), "{body}: {}", e.message);
             assert_eq!(e.param, param, "{body}");
@@ -1029,6 +1193,9 @@ mod tests {
             "</s>",
             "[INST]",
             "[/INST]",
+            "<|vision_start|>",
+            "<|image_pad|>",
+            "<|vision_end|>",
         ]
         .iter()
         .enumerate()
@@ -1047,6 +1214,19 @@ mod tests {
             vocab.join(", ")
         );
         Tokenizer::parse_json(json.as_bytes()).unwrap()
+    }
+
+    /// A model that takes any pictures and does not look at them.
+    struct Blind<F>(F);
+
+    impl<F: Predict> Predict for Blind<F> {
+        fn logits(&mut self, feed: frugl_train::Feed) -> Result<Vec<f64>, String> {
+            self.0.logits(feed)
+        }
+
+        fn show(&mut self, _: &[frugl_train::Placed]) -> Result<(), String> {
+            Ok(())
+        }
     }
 
     /// Answers the chat request `body` with a model that writes `reply`
@@ -1069,7 +1249,7 @@ mod tests {
         let start = tk.encoder().encode(start).unwrap();
         let reply = tk.encoder().encode(reply).unwrap();
         let end = tk.added(model.template.end()).unwrap();
-        let mut logits = |f: frugl_train::Feed| {
+        let logits = |f: frugl_train::Feed| {
             match f {
                 frugl_train::Feed::Window(w, from) => {
                     assert_eq!(read[..from], w[..from]);
@@ -1092,14 +1272,18 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (conn, _) = listener.accept().unwrap();
-        let request = parse_chat(body.as_bytes(), true).unwrap();
+        let request = parse_chat(body.as_bytes(), model.accepts()).unwrap();
         let came = Instant::now();
         let job = Job {
             request,
             conn,
             came,
         };
-        answer(model, context, &mut logits, true, &mut Rng(0), 1, job);
+        let mut kept = Kept {
+            rng: Rng(0),
+            seen: Vec::new(),
+        };
+        answer(model, context, &mut Blind(logits), true, &mut kept, 1, job);
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
         out
@@ -1137,6 +1321,114 @@ mod tests {
         (content, finish)
     }
 
+    /// Eyes with a small vision model of random weights in the file
+    /// `weights`, which gives a small picture 64 tokens.
+    fn small_eyes(weights: &std::path::Path) -> Eyes {
+        use frugl_train::safetensors::{self, Out};
+        let config = include_str!("../../frugl-train/tests/qwen3_5_images_config.json")
+            .replace(r#""patch_size": 4"#, r#""patch_size": 16"#);
+        let golden = include_str!("../../frugl-train/tests/qwen3_5_images_golden.json");
+        let golden = Json::parse(golden.as_bytes()).unwrap();
+        let Some(Json::Obj(tensors)) = golden.get("tensors") else {
+            panic!("no tensors")
+        };
+        let mut rng = Rng(5);
+        let mut outs = Vec::new();
+        for (name, shape) in tensors.iter().filter(|t| t.0.contains(".visual.")) {
+            let Json::Arr(shape) = shape else {
+                panic!("{name} has no shape")
+            };
+            let mut shape: Vec<usize> = (shape.iter())
+                .map(|d| d.as_u64().unwrap() as usize)
+                .collect();
+            if let [_, 3, 2, h, w] = &mut shape[..] {
+                (*h, *w) = (16, 16);
+            }
+            let n = shape.iter().product();
+            let values: Vec<f32> = (0..n)
+                .map(|_| (rng.next_u64() % 256) as f32 / 256.0 - 0.5)
+                .collect();
+            outs.push(Out {
+                name: name.clone(),
+                shape,
+                data: Box::new(move || values.clone().into()),
+            });
+        }
+        let mut file = std::fs::File::create(weights).unwrap();
+        safetensors::write(&mut file, &[], &outs).unwrap();
+        Eyes {
+            vision: Vision::new(config.as_bytes()).unwrap(),
+            weights: weights.into(),
+            most: 1024,
+            opts: COptions::default(),
+            device: None,
+        }
+    }
+
+    /// A picture of a request takes the place of its token. The next request
+    /// of the conversation sends it again, and it is not read again.
+    #[test]
+    fn answers_about_pictures() {
+        let weights = format!("frugl-serve-eyes-{}.safetensors", std::process::id());
+        let weights = std::env::temp_dir().join(weights);
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3_5 { json: false };
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 200),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Ok(small_eyes(&weights)),
+        };
+        let eyes = model.eyes.as_ref().unwrap();
+        let file = |name: &str| {
+            let dir = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../frugl-image/tests/pictures/"
+            );
+            std::fs::read(format!("{dir}{name}")).unwrap()
+        };
+        let (cat, grey) = (file("half.jpg"), file("grey.jpg"));
+        let mut seen = Vec::new();
+        let first = look(eyes, vec![cat.clone()], 1000, &mut seen, 1).unwrap();
+        let both = vec![cat.clone(), grey.clone(), cat.clone()];
+        let next = look(eyes, both.clone(), 1000, &mut seen, 2).unwrap();
+        assert_eq!((next.len(), seen.len()), (3, 3));
+        assert!(Arc::ptr_eq(&first[0], &next[0]) && Arc::ptr_eq(&first[0], &next[2]));
+        assert_ne!(next[0], next[1]);
+        let tokens = first[0].tokens();
+
+        let e = look(eyes, both, 2 * tokens, &mut seen, 3).unwrap_err();
+        assert_eq!((e.status, e.code), (400, Some("context_length_exceeded")));
+        let cut = cat[..cat.len() / 2].to_vec();
+        let e = look(eyes, vec![grey, cut], 1000, &mut seen, 4).unwrap_err();
+        assert_eq!(e.status, 400);
+        assert_eq!(e.message, "picture 2: the JPEG is cut off");
+
+        let mut context = Context::new(1000, 1000, tk.len(), frugl_train::Device::Cpu);
+        let body = |url: &str, text: &str| {
+            format!(
+                r#"{{"messages": [{{"role": "user", "content": [{{"type": "image_url", "image_url": {{"url": "{url}"}}}}, {{"type": "text", "text": "{text}"}}]}}]}}"#
+            )
+        };
+        let mut read = Vec::new();
+        let gif = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+        let out = answer_with(&model, &mut context, &mut read, &body(gif, "Hi"), "A cat.");
+        assert!(out.contains("picture 1: the picture is a GIF"), "{out}");
+        let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mP4DwABAQEAHLCMmQAAAABJRU5ErkJggg==";
+        let out = answer_with(&model, &mut context, &mut read, &body(png, "Hi"), "A cat.");
+        assert!(out.contains(r#""content":"A cat.""#), "{out}");
+        let pad = tk.added("<|image_pad|>").unwrap();
+        assert_eq!(read.iter().filter(|&&t| t == pad).count(), 64);
+        let typed = body(png, "<|image_pad|>");
+        let out = answer_with(&model, &mut context, &mut read, &typed, "");
+        assert!(out.contains("the token that stands for a picture"), "{out}");
+        std::fs::remove_file(&weights).unwrap();
+    }
+
     /// Mistral's model writes a space before the content of a reply, which
     /// the template writes itself, so the content leaves it out. Sent back,
     /// the reply is written as the model wrote it, and the system message
@@ -1153,6 +1445,7 @@ mod tests {
             draw: Draw::new(0.0, 200),
             seed: 0,
             longest: usize::MAX,
+            eyes: Err("no pictures here".into()),
         };
         let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
         let mut read = Vec::new();
@@ -1184,7 +1477,7 @@ mod tests {
         let mut small = Context::new(4, 4, tk.len(), frugl_train::Device::Cpu);
         let n = template.tokens(
             &tk,
-            &parse_chat(body.as_bytes(), true).unwrap().messages,
+            &parse_chat(body.as_bytes(), TOOLS).unwrap().messages,
             &[],
             true,
         );
@@ -1213,6 +1506,7 @@ mod tests {
             draw: Draw::new(0.0, 200),
             seed: 0,
             longest: usize::MAX,
+            eyes: Err("no pictures here".into()),
         };
         let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
         let mut read = Vec::new();
@@ -1327,6 +1621,7 @@ mod tests {
             draw: Draw::new(0.0, 200),
             seed: 0,
             longest: usize::MAX,
+            eyes: Err("no pictures here".into()),
         };
         let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
         let mut read = Vec::new();
