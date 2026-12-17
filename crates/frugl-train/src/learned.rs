@@ -60,9 +60,25 @@ impl Trainer {
     /// What a run that starts from `from` saves to the learned file `path`:
     /// every param but the frozen ones that `from` holds, which stay as
     /// they are there. Without `from` the run starts from no file, and the
-    /// learned file holds every param.
+    /// learned file holds every param. A run that resumes a checkpoint may
+    /// have other frozen values than the file of `model ... from`, so it
+    /// cannot leave them out.
     pub fn learned(&self, path: &Path, from: Option<&mut Params>) -> Result<Learned, String> {
         let shown = path.display();
+        if self.base.as_ref().is_some_and(|b| same_file(b, path)) {
+            return Err(format!(
+                "{shown} is the model that the program starts from, so save to another file"
+            ));
+        }
+        if let (None, Some(base), false) = (&from, &self.base, self.frozen.is_empty()) {
+            return Err(format!(
+                "a run that resumes a checkpoint cannot save only what it trained: its frozen \
+                 params may not be those of {}. Save to a name that does not end in \
+                 .safetensors, such as {}",
+                base.display(),
+                path.with_extension("ck").display()
+            ));
+        }
         let held = from.as_ref().map_or(Vec::new(), |f| f.names());
         let kept = |p: &str| held.contains(&p) && self.frozen.iter().any(|f| f == p);
         let params: Vec<String> = (self.fwd.params.iter())

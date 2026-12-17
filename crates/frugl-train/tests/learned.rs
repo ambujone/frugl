@@ -377,6 +377,25 @@ fn a_learned_file_needs_its_base_and_program() {
     // The learned file as the model to start from.
     let e = open(&src.replace("\"model.safetensors\"", "\"learned.safetensors\""));
     assert!(e.contains("no model can start from it"), "{e}");
+    // A run cannot resume from it or save over its base.
+    let e = Checkpoint::read(&learned).unwrap_err();
+    assert!(
+        e.contains("no optimizer state, so no run can resume from it"),
+        "{e}"
+    );
+    let e = t.learned(&base, None).unwrap_err();
+    assert!(
+        e.contains("is the model that the program starts from"),
+        "{e}"
+    );
+    // A resumed run may have other frozen values than the base.
+    let e = t.learned(&learned, None).unwrap_err();
+    assert!(
+        e.contains("a run that resumes a checkpoint cannot save only"),
+        "{e}"
+    );
+    assert!(e.contains("learned.ck"), "{e}");
+
     // Weights of the same shapes from another model, weights of other
     // shapes and no weights.
     let kept = std::fs::read(&base).unwrap();
