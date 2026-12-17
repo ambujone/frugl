@@ -1208,7 +1208,8 @@ fn lora_params_start_from_their_init_and_plan_less() {
     std::fs::write(dir.join("full.frugl"), &full).unwrap();
     std::fs::write(dir.join("lora.frugl"), &lora).unwrap();
 
-    let lora_ck = path("lora.ck");
+    // Training creates the folder of the file it saves.
+    let lora_ck = path("new/lora.ck");
     let train = ["train", &path("lora.frugl"), "--save", &lora_ck];
     let out = frugl(&[&train[..], &args[..]].concat());
     assert!(out.status.success(), "{out:?}");
