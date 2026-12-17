@@ -227,6 +227,48 @@ fn gpu_runs_save_learned_files() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Gemma 4 holds the weights of its layers in params of several sizes, and
+/// its last layers have no keys of their own. The tensors of each LoRA param
+/// still have the names of their modules.
+#[test]
+fn layers_of_several_sizes_keep_their_names() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("sizes");
+    let src = program(include_str!("gemma4_config.json"), 2, "all");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let learned = dir.join("learned.safetensors");
+    let mut want = Vec::new();
+    for layer in 0..8 {
+        for module in Lora::targets("all").unwrap() {
+            if layer < 5 || !["k", "v"].contains(&module) {
+                let part = match module {
+                    "q" | "k" | "v" | "o" => "self_attn",
+                    _ => "mlp",
+                };
+                for side in ["A", "B"] {
+                    want.push(format!(
+                        "base_model.model.model.layers.{layer}.{part}.{module}_proj.lora_{side}.weight"
+                    ));
+                }
+            }
+        }
+    }
+    want.sort();
+    for device in devices() {
+        train(&trainer(&dir, &src, Weights::Bf16), &dir, device, &learned);
+        let st = SafeTensors::open(&learned).unwrap();
+        let mut names: Vec<String> = st.tensors.iter().map(|t| t.name.clone()).collect();
+        names.sort();
+        assert_eq!(names, want);
+        let full = logits(&src, &dir, &dir.join("full.ck"), device, Weights::Bf16);
+        assert!(full == logits(&src, &dir, &learned, device, Weights::Bf16));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Optimizer state that the plan stores in int8 is not part of the file.
 #[test]
 fn int8_state_is_left_out() {
