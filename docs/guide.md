@@ -2505,7 +2505,7 @@ was 9,799 MiB. The same chats with `--chat` took it from 1.60 to 0.35 in 100
 steps. `frugl export --merge-lora` wrote that model. `frugl chat` gave the same
 reply with it as with the checkpoint.
 
-The 4B and 2B were trained on the T4 with LoRA of rank 16 on
+The 4B and 2B were trained on a Tesla T4 with 16 GB with LoRA of rank 16 on
 databricks-dolly-15k, 40 steps of 1 x 1,024 tokens:
 
 | | weights | planned | most GPU memory in use | loss on held-out chats |
