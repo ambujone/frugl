@@ -36,7 +36,8 @@ Each one teaches Qwen3-0.6B one job on a free Colab GPU. Open it and click
 | Support chats | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb) (24 minutes) | The agent's next step with every detail | 42 of 400 right | **274 of 400 right** |
 | Receipts | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb) (25 minutes) | Each item with its count and price and the total | 2 of 187 right | **131 of 187 right** |
 | SQL | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/sql.ipynb) (27 minutes) | The query that answers a question about a table | 271 of 400 right | **317 of 400 right** |
-<!-- Add a row only after a full pass on Colab with the scores of that pass. Next: assistant, report. The 8B notebook goes last. -->
+| Home assistant | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/assistant.ipynb) (21 minutes) | The action for a request with every detail | 17 of 400 right | **239 of 400 right** |
+<!-- Add a row only after a full pass on Colab with the scores of that pass. Next: report. The 8B notebook goes last. -->
 
 The test questions are not in the training. The scores are from our own run of
 each notebook. Before means the same model with the task explained in its prompt.
