@@ -6,14 +6,15 @@ tokens that transformers' apply_chat_template gives for a list of
 conversations, and the mask of the tokens that a fine-tune trains on: those
 that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
-it, and Qwen's thinking is turned off with enable_thinking=False. Qwen3 and
-Qwen 3.5 also get the conversations of QWEN3_CASES, about their think blocks,
-and those of TOOL_CASES, with tools, tool calls and their results. Qwen 3.5
-also gets QWEN3_5_CASES, about the values that it writes in a call. Its
-template takes the arguments of a call only as an object. Gemma 3 gets those
-of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and Mistral those of
-MISTRAL_CASES, about their system messages and the order of roles. A
-conversation that the template refuses gets the error instead of the text.
+it, and Qwen's thinking is turned off with enable_thinking=False. Qwen3,
+Qwen 3.5 and Qwen 3.8 also get the conversations of QWEN3_CASES, about their
+think blocks, and those of TOOL_CASES, with tools, tool calls and their
+results. Qwen 3.5 and 3.8 also get QWEN3_5_CASES, about the values that they
+write in a call. Their templates take the arguments of a call only as an
+object. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
+Mistral those of MISTRAL_CASES, about their system messages and the order of
+roles. A conversation that the template refuses gets the error instead of the
+text.
 
     python chat_reference.py OUT.json DIR...
 
@@ -22,7 +23,7 @@ HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
 meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
-google/gemma-3-270m-it, google/gemma-4-E2B-it and
+Qwen/Qwen3.8-27B, google/gemma-3-270m-it, google/gemma-4-E2B-it and
 mistralai/Mistral-7B-Instruct-v0.3.
 """
 
