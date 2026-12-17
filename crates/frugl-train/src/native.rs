@@ -1421,12 +1421,9 @@ fn load<'p>(
         }
     } else {
         let mut compile = vec!["-std=c99", "-O2", "-fPIC", "-ffp-contract=off"];
-        // The step is compiled on the machine that runs it, so it may
-        // use that CPU's vector units. Contraction stays off, so the
-        // bits do not change. arm64 always has NEON, so only x86-64
-        // needs the flag.
+        // arm64 always has NEON, so only x86-64 needs flags for its vectors.
         if cfg!(target_arch = "x86_64") {
-            compile.push("-march=native");
+            compile.extend(vector_flags(cfg!(windows)));
         }
         compile.extend(gemm_compile.iter().map(String::as_str));
         let mut link = vec!["-shared"];
@@ -1519,6 +1516,18 @@ fn share(
     }
     layout.persistent_bytes = end;
     frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
+}
+
+/// The flags that let a step on x86-64 use the CPU's vector units. The step
+/// is compiled on the machine that runs it. Contraction stays off, so the
+/// bits do not change.
+fn vector_flags(windows: bool) -> &'static [&'static str] {
+    match windows {
+        // clang 23 reads 512-bit vectors with gathers, which made a step
+        // 5.6 times slower on an EPYC 9V74.
+        true => &["-march=native", "-mprefer-vector-width=256"],
+        false => &["-march=native"],
+    }
 }
 
 /// The program that compiles a step and its flags.
@@ -2824,6 +2833,13 @@ mod tests {
         // The models still run after it.
         let (_, _, want) = waited(&mut d, 20);
         assert_eq!(want.len(), 4);
+    }
+
+    #[test]
+    fn only_windows_avoids_512_bit_vectors() {
+        assert_eq!(vector_flags(false), ["-march=native"]);
+        let windows = ["-march=native", "-mprefer-vector-width=256"];
+        assert_eq!(vector_flags(true), windows);
     }
 
     #[test]
