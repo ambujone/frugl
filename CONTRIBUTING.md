@@ -68,6 +68,13 @@ because the web demo reads them from there. CI checks that the two match.
 If you change the page of `frugl app`, run `python3 scripts/app-page.py`. It
 writes the web copy in `docs/app.html` and `docs/app` and CI checks that too.
 
+That page has stored answers on which models fit in memory. Run
+`node scripts/app-fits.mjs` after `scripts/build-web.sh` and after a change of
+the list of models in `scripts/app-page.py`, `docs/app/fit.js` or
+`docs/worker.js`. It reads the models' configs from Hugging Face and writes
+`docs/app/fits.json` and `scripts/app-configs.json`. CI plans the quick answers
+again. `node scripts/app-fits.mjs --check` plans all of them.
+
 ## Where things live
 
 | Crate | What it does |
