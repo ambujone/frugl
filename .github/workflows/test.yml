@@ -59,9 +59,13 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition slice:${{ matrix.part }}/${{ matrix.parts }}
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast --partition slice:${{ matrix.part }}/${{ matrix.parts }} $ONLY
+        shell: bash
         env:
           FRUGL_REQUIRE_TOOLS: 1
+          # On a pull request macOS runs only the tests with Metal. The push
+          # to main runs all of them there.
+          ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '-E test(metal)+binary(metal)+package(frugl-codegen-metal)' || '' }}
       # nextest does not run doc tests.
       - if: matrix.part == 1
         run: cargo test --workspace --doc
