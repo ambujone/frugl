@@ -19,6 +19,7 @@ use super::gemma3::{count, positive};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
 use super::{not_quantized, refused, train_block, usage};
 use crate::json::Json;
+use std::collections::HashSet;
 
 const ARCH: &str = "Gemma4ForCausalLM";
 
@@ -366,6 +367,19 @@ impl Config {
         }
         list.join(",")
     }
+}
+
+/// Whether the tensor `name` holds keys or values of a layer that reads
+/// those of an earlier layer. The files on the Hub still have them and
+/// transformers ignores them. `names` are the tensors that the program
+/// reads: the queries of such a layer but no keys.
+pub(crate) fn unread_key(name: &str, names: &HashSet<String>) -> bool {
+    let Some((layer, name)) = name.split_once(".self_attn.") else {
+        return false;
+    };
+    let named = |name: &str| names.contains(&format!("{layer}.self_attn.{name}"));
+    let keys = ["k_proj.weight", "v_proj.weight", "k_norm.weight"];
+    keys.contains(&name) && named("q_proj.weight") && !keys.into_iter().any(named)
 }
 
 fn write(c: &Config, o: &NewOptions) -> String {
@@ -1007,6 +1021,30 @@ mod tests {
             let names: Vec<&str> = base.graph.params.iter().map(|p| p.name.as_str()).collect();
             assert_eq!(m.train.as_ref().unwrap().frozen, names);
             assert_eq!(crate::lora::updates(&m.graph).unwrap().len(), updates);
+        }
+    }
+
+    /// Only the keys and values of a layer with queries and no keys in the
+    /// program are skipped.
+    #[test]
+    fn skips_only_the_keys_that_no_layer_reads() {
+        let tensor = |n: &str| format!("model.layers.{n}.weight");
+        let names = [
+            "0.self_attn.q_proj",
+            "0.self_attn.k_proj",
+            "1.self_attn.q_proj",
+        ];
+        let names = names.map(tensor).into_iter().collect();
+        for (name, skipped) in [
+            ("1.self_attn.k_proj", true),
+            ("1.self_attn.v_proj", true),
+            ("1.self_attn.k_norm", true),
+            ("1.self_attn.q_norm", false),
+            ("1.mlp.k_proj", false),
+            ("0.self_attn.v_proj", false),
+            ("2.self_attn.k_proj", false),
+        ] {
+            assert_eq!(unread_key(&tensor(name), &names), skipped, "{name}");
         }
     }
 }
