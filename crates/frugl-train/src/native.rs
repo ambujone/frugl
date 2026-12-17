@@ -37,7 +37,6 @@ use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
 use frugl_ir::{DType, Persistent, QBLOCK, dropout};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -47,7 +46,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -785,11 +784,39 @@ impl Trainer {
         log: impl FnMut(&crate::Log),
     ) -> Result<NativeRun<'a>, String> {
         let done = o.done();
+        let start = self.take_start(&mut o)?;
+        self.train_start(c, o, done, start, log)
+    }
+
+    /// Trains like [`Trainer::train_c`] from `params`, such as those that
+    /// [`Trainer::open_from`] gives, instead of those of `o`. Each param
+    /// goes into the step's memory as [`Trainer::sample_from`] loads it, so
+    /// a model in a safetensors file is never held twice.
+    pub fn train_from<'a>(
+        &'a self,
+        c: &'a Compiled,
+        params: impl Into<Params>,
+        o: RunOptions,
+        log: impl FnMut(&crate::Log),
+    ) -> Result<NativeRun<'a>, String> {
+        let start = Start::from(params.into(), o.seed, self.stored.len());
+        self.train_start(c, o, 0, Some(start), log)
+    }
+
+    /// Trains with `o` after `done` steps from `start`, or without one from
+    /// params drawn with the seed of `o`.
+    fn train_start<'a>(
+        &'a self,
+        c: &'a Compiled,
+        o: RunOptions,
+        done: u64,
+        start: Option<Start>,
+        log: impl FnMut(&crate::Log),
+    ) -> Result<NativeRun<'a>, String> {
         // A run that resumes or starts from given params sets every param
         // and state, so it draws none. Each goes into the arena as soon as
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
-        let start = self.take_start(&mut o)?;
         let mut engine = self.native(c, o.seed, start.is_none())?;
         if let Some(mut start) = start {
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
@@ -820,10 +847,12 @@ impl Trainer {
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
         }
+        let wall = Instant::now();
         let (losses, times) = self.train(&mut engine, &o, done, log)?;
         Ok(NativeRun {
             losses,
             times,
+            wall: wall.elapsed(),
             engine,
         })
     }
@@ -1717,6 +1746,26 @@ fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
         .collect()
 }
 
+/// Passes the values of a tensor stored as `dtype`, as [`values`] gives
+/// them, to `f` in pieces, in order. A param may hold the weights of every
+/// layer, so it can be too large to hold whole in f32.
+fn value_pieces(
+    bytes: &[u8],
+    dtype: DType,
+    mut f: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<(), String> {
+    if !dtype.is_quantized() {
+        let mut pieces = bytes.chunks(Fill::TASK * dtype.size());
+        return pieces.try_for_each(|b| f(&values(b, dtype)));
+    }
+    let blocks = bytes.len() / dtype.bytes(QBLOCK) as usize;
+    let (codes, scales) = bytes.split_at(dtype.code_bytes(blocks * QBLOCK) as usize);
+    let codes = codes.chunks(dtype.code_bytes(Fill::TASK) as usize);
+    let scales = scales.chunks(2 * Fill::TASK / QBLOCK);
+    // Codes of whole blocks and then their scales are a tensor too.
+    (codes.zip(scales)).try_for_each(|(c, s)| f(&values(&[c, s].concat(), dtype)))
+}
+
 struct Native<'a> {
     t: &'a Trainer,
     c: &'a Compiled,
@@ -1793,6 +1842,9 @@ pub struct NativeRun<'a> {
     pub losses: Vec<f64>,
     /// Time spent in each training step, without evaluation.
     pub times: Vec<Duration>,
+    /// Time spent in all steps with evaluation and sampling, but without
+    /// loading the params.
+    pub wall: Duration,
     engine: Native<'a>,
 }
 
@@ -1804,6 +1856,7 @@ impl NativeRun<'_> {
             losses,
             times,
             engine,
+            ..
         } = self;
         let Native {
             t, c, step, fwd, ..
@@ -1824,7 +1877,7 @@ impl NativeRun<'_> {
 
     /// Writes the checkpoint of the trained params and optimizer state
     /// after `step` steps to `path`, as [`Trainer::checkpoint`] makes it.
-    /// It reads them from the step's memory one tensor at a time.
+    /// It reads them from the step's memory a piece at a time.
     pub fn save(&mut self, path: &Path, step: u64) -> Result<(), String> {
         let Native { t, c, step: m, .. } = &mut self.engine;
         let parts = t.checkpoint_parts()?;
@@ -1832,14 +1885,20 @@ impl NativeRun<'_> {
             .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
             .collect();
         let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
-        write_parts(path, step, &t.vocab, &heads, |i| {
-            Ok(Cow::Owned(match parts[i].source {
-                Source::Tensor(i) => values(m.persistent(i), dtype(i)),
+        write_parts(path, step, &t.vocab, &heads, |i, out| {
+            match parts[i].source {
+                Source::Tensor(i) => value_pieces(m.persistent(i), dtype(i), out),
                 Source::Int8 { k, codes, scales } => {
-                    let codes: Vec<i8> = m.persistent(codes).iter().map(|&b| b as i8).collect();
-                    t.stored[k].dequantize(&codes, &values(m.persistent(scales), dtype(scales)))
+                    let q = &t.stored[k];
+                    let scales = values(m.persistent(scales), dtype(scales));
+                    let blocks = Fill::TASK / q.block;
+                    let codes = m.persistent(codes).chunks(blocks * q.block);
+                    (codes.zip(scales.chunks(blocks))).try_for_each(|(c, s)| {
+                        let c: Vec<i8> = c.iter().map(|&b| b as i8).collect();
+                        out(&q.dequantize(&c, s))
+                    })
                 }
-            }))
+            }
         })
     }
 }
@@ -2589,6 +2648,14 @@ mod tests {
                 f.finish();
                 assert!(out == want, "{dtype} in pieces of {lens:?}");
             }
+            // Reading the tensor in pieces gives the same values too.
+            let mut read = Vec::new();
+            value_pieces(&want, dtype, |v| {
+                read.extend_from_slice(v);
+                Ok(())
+            })
+            .unwrap();
+            assert!(read == values(&want, dtype), "{dtype}");
         }
     }
 

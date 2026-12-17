@@ -1451,8 +1451,6 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         t.check_sampling(&s)?;
     }
     let resume = o.checkpoint()?;
-    // The run takes the params it starts from, so their memory goes back
-    // once they are in the step.
     let from = match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
         Some(file) if resume.is_none() => {
             let file = program_dir(path).join(file);
@@ -1461,7 +1459,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             if let Some(line) = missing_line(&t, &params) {
                 println!("{line}");
             }
-            Some(params.read()?)
+            Some(params)
         }
         _ => None,
     };
@@ -1478,11 +1476,10 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         seed: o.seed,
         resume,
         eval_first: from.is_some(),
-        from,
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
-    train_with(&t, &engine, run, warmup, &s, save)
+    train_with(&t, &engine, run, from, warmup, &s, save)
 }
 
 enum Engine<'a> {
@@ -1492,14 +1489,15 @@ enum Engine<'a> {
     Native(&'a Common<'a>),
 }
 
-/// Trains and prints the losses, writes the checkpoint of the trained
-/// model to `save` if it is given, then prints the time and a sample of
-/// `s.tokens` tokens. The checkpoint comes first so that a failed sample
-/// does not lose the run.
+/// Trains, from the params `from` if they are given, and prints the losses,
+/// writes the checkpoint of the trained model to `save` if it is given,
+/// then prints the time and a sample of `s.tokens` tokens. The checkpoint
+/// comes first so that a failed sample does not lose the run.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
-    o: frugl_train::RunOptions,
+    mut o: frugl_train::RunOptions,
+    from: Option<frugl_train::Params>,
     warmup: u64,
     s: &frugl_train::Sampling,
     save: Option<&Path>,
@@ -1609,6 +1607,15 @@ fn train_with(
         }
         _ => None,
     };
+    // The compiled step takes the params from their file a piece at a time.
+    // The interpreter takes them from memory.
+    let from = match engine {
+        Engine::Native(_) => from,
+        _ => {
+            o.from = from.map(|p| p.read()).transpose()?;
+            None
+        }
+    };
     println!(
         "step  loss{}",
         if t.grpo.is_some() { "     reward" } else { "" }
@@ -1648,13 +1655,15 @@ fn train_with(
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
             // twice and int8 state is never all held as f32.
-            let mut run = t.train_c(c, o, log)?;
-            let wall = wall.elapsed();
+            let mut run = match from {
+                Some(params) => t.train_from(c, params, o, log)?,
+                None => t.train_c(c, o, log)?,
+            };
             if let Some(path) = save {
                 run.save(path, last)?;
             }
             let text = sample.then(|| run.sample(s)).transpose()?;
-            (run.times, wall, text)
+            (run.times, run.wall, text)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;

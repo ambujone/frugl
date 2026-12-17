@@ -1,62 +1,31 @@
 //! A run of the compiled step saves its checkpoint from the step's memory
-//! one tensor at a time. Its int8 optimizer state is never held as f32 all
-//! at once, as it is when the run is turned into an environment.
+//! a piece at a time. Neither a large tensor nor its int8 optimizer state
+//! is ever held as f32 all at once, as they are when the run is turned into
+//! an environment.
 //!
 //! This file counts the heap memory of its process, so it holds one test.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+#[path = "support/heap.rs"]
+mod heap;
+
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, RunOptions, Trainer};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use heap::peak;
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
-/// The system allocator, counting the bytes in use and their peak.
-struct Counting;
-
-static NOW: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let p = unsafe { System.alloc(l) };
-        if !p.is_null() {
-            PEAK.fetch_max(
-                NOW.fetch_add(l.size(), Ordering::SeqCst) + l.size(),
-                Ordering::SeqCst,
-            );
-        }
-        p
-    }
-
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) };
-        NOW.fetch_sub(l.size(), Ordering::SeqCst);
-    }
-}
-
-#[global_allocator]
-static ALLOC: Counting = Counting;
-
-/// The result of `f` and the most heap memory it held at once.
-fn peak<R>(f: impl FnOnce() -> R) -> (R, usize) {
-    let base = NOW.load(Ordering::SeqCst);
-    PEAK.store(base, Ordering::SeqCst);
-    let r = f();
-    (r, PEAK.load(Ordering::SeqCst) - base)
-}
-
-/// The tiny program planned within a budget just below its smallest f32
-/// plan, so that it stores its optimizer state in int8.
+/// The tiny program with wider tensors, planned within a budget just below
+/// its smallest f32 plan, so that it stores its optimizer state in int8.
 fn int8() -> Trainer {
-    let m = frugl_front::compile(TINY).unwrap();
+    let wide = TINY.replace("const C = 32;", "const C = 128;");
+    let m = frugl_front::compile(&wide).unwrap();
     let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
     t.allow = Allow {
         activations: None,
@@ -111,11 +80,9 @@ fn saving_keeps_int8_state_in_int8() {
     std::fs::remove_file(&whole).unwrap();
     assert!(a == b, "the saved checkpoints differ");
 
-    // An environment holds each int8 code as an f32. Saving holds one
-    // tensor at a time as f32 and as codes. It also holds the writer's
-    // buffer.
+    // An environment holds each int8 code as an f32. Saving holds less
+    // than the largest tensor takes as f32.
     eprintln!("{codes} int8 values, saving held {saving} bytes, the environment {expanding}");
     assert!(expanding >= 4 * codes);
-    assert!(saving <= 5 * largest + (64 << 10));
-    assert!(5 * largest + (64 << 10) < 4 * codes);
+    assert!(saving < 4 * largest);
 }
