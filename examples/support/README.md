@@ -75,6 +75,14 @@ Then run `python3 ask.py before`, `page` or `page-and-chats`. The row
 `rulebook` needs `--context 20480`. With scikit-learn installed
 `python3 score.py --classifier` adds the classifier.
 
+Every answer of the run above is on the
+[jobs page](https://ambujone.github.io/frugl/jobs.html#support). This scores
+them again without a GPU. It needs only `data/` from the first step:
+
+```sh
+python3 board.py --check ../../docs/jobs/support.json
+```
+
 ## Limits
 
 - **A person should approve each step.** The model was wrong in 86 of 400
