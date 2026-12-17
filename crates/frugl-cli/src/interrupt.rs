@@ -38,7 +38,26 @@ pub fn catch() -> &'static AtomicBool {
     &PRESSED
 }
 
-#[cfg(not(unix))]
+/// From now on the first Ctrl-C only sets the flag that this returns, and so
+/// does Ctrl-Break, which `frugl app` sends.
+#[cfg(windows)]
 pub fn catch() -> &'static AtomicBool {
+    use std::sync::atomic::Ordering;
+    const CTRL_BREAK_EVENT: u32 = 1;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+    }
+    // Windows calls this on a thread of its own. After a 0 it ends the
+    // process.
+    extern "system" fn pressed(event: u32) -> i32 {
+        if event > CTRL_BREAK_EVENT || PRESSED.swap(true, Ordering::Relaxed) {
+            return 0;
+        }
+        eprintln!("\nsaving after this step, Ctrl-C again quits without saving");
+        1
+    }
+    // SAFETY: the handler has the type that Windows calls.
+    unsafe { SetConsoleCtrlHandler(pressed, 1) };
     &PRESSED
 }
