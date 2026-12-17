@@ -327,6 +327,9 @@ fn parse_chat(body: &[u8], writes_tools: bool) -> Result<ChatRequest, ApiError> 
                 for p in parts {
                     match (p.get("type").and_then(Json::as_str), p.get("text")) {
                         (Some("text"), Some(Json::Str(t))) => text += t,
+                        (Some("image" | "image_url" | "input_image"), _) => {
+                            return Err(at("frugl reads only text, so it cannot take an image"));
+                        }
                         _ => return Err(at("frugl reads only text parts of a message")),
                     }
                 }
@@ -1080,6 +1083,11 @@ mod tests {
             ),
             (
                 r#"{"messages": [{"role": "user", "content": [{"type": "image_url"}]}]}"#.into(),
+                "messages[0]: frugl reads only text, so it cannot take an image",
+                Some("messages"),
+            ),
+            (
+                r#"{"messages": [{"role": "user", "content": [{"type": "input_audio"}]}]}"#.into(),
                 "messages[0]: frugl reads only text parts",
                 Some("messages"),
             ),
