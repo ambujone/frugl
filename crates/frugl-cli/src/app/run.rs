@@ -78,8 +78,12 @@ pub struct Run {
     pub keep: bool,
     /// Whether the user asked to stop it and to keep nothing.
     stop: bool,
-    /// The last copy of the trained model that the user asked for.
+    /// The last copy of the trained model in a folder that the user asked
+    /// for, and the last one for Ollama.
     pub saved: Option<Copy>,
+    pub ollama: Option<Copy>,
+    /// Whether frugl can write the model for Ollama, once that is known.
+    pub gguf: Option<bool>,
     /// The command that runs now.
     child: Option<Child>,
 }
@@ -102,14 +106,27 @@ impl Run {
 
     /// Whether the trained model is being saved.
     pub fn saving(&self) -> bool {
-        self.saved.as_ref().is_some_and(Copy::working)
+        [&self.saved, &self.ollama]
+            .into_iter()
+            .flatten()
+            .any(Copy::working)
     }
 
-    /// Starts the copy `to` of the trained model. Skipping the test stopped
-    /// the commands of the run, and this one may run again.
-    pub fn save(&mut self, to: Copy) {
+    /// Starts the copy `to` of the trained model, for Ollama or in a folder.
+    /// Skipping the test stopped the commands of the run, and this one may
+    /// run again.
+    pub fn save(&mut self, to: Copy, ollama: bool) {
         self.stop = false;
-        self.saved = Some(to);
+        self.saved.take_if(|c| c.failed());
+        self.ollama.take_if(|c| c.failed());
+        *self.copy(ollama) = Some(to);
+    }
+
+    pub fn copy(&mut self, ollama: bool) -> &mut Option<Copy> {
+        match ollama {
+            true => &mut self.ollama,
+            false => &mut self.saved,
+        }
     }
 
     /// The seconds until the last step, once a few steps show the pace.
@@ -154,6 +171,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     }
     // The training needs the memory of the model that the page talks to.
     state.chat = None;
+    let gguf = state.models[model].gguf;
     let examples = state.examples.as_ref().expect("there are examples");
     let steps = app.steps.unwrap_or_else(|| {
         // Twice as many as there are. Training picks them at random.
@@ -187,6 +205,8 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         keep: false,
         stop: false,
         saved: None,
+        ollama: None,
+        gguf,
         child: None,
     });
     state.pick = Some(model);
@@ -282,6 +302,9 @@ fn stages(
     }
     let files = hub::downloaded(&id).ok_or("the model's files are not where frugl keeps them")?;
     bring_model(&files, dir)?;
+    // The tokenizer is here by now, which frugl may not write.
+    let gguf = frugl_train::runs_in_ollama(dir).is_ok();
+    app.run(|r| r.gguf = Some(gguf));
     let (context, cut) = context_for(dir)?;
     let batch = (BATCH_TOKENS / context).min(ROWS);
     if cut > 0 {
@@ -461,10 +484,23 @@ impl Tail {
 /// The process group of the command that runs, or 0, for [`on_signal`].
 static GROUP: AtomicI32 = AtomicI32::new(0);
 
-/// Runs the command `frugl args` and waits for it, with a `tick` now and
-/// then and one at the end. All it prints goes to output.txt in `dir`. A
-/// command that fails gives its error.
-pub fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Result<(), String> {
+/// Runs the command `frugl args` as [`execute`] does.
+pub fn frugl(app: &App, dir: &Path, args: &[&str], tick: impl FnMut()) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| frugl_train::io_message(&e))?;
+    execute(app, dir, &exe, args, tick)
+}
+
+/// Runs `program` with `args` and waits for it, with a `tick` now and then
+/// and one at the end. All it prints goes to output.txt in `dir`. A command
+/// that fails gives its error.
+pub fn execute(
+    app: &App,
+    dir: &Path,
+    program: &Path,
+    args: &[&str],
+    mut tick: impl FnMut(),
+) -> Result<(), String> {
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
     let path = dir.join("output.txt");
     let at = |e: std::io::Error| crate::file_error(&path, &e);
     let mut output = File::options()
@@ -472,10 +508,9 @@ pub fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Re
         .append(true)
         .open(&path)
         .map_err(at)?;
-    writeln!(output, "$ frugl {}", args.join(" ")).map_err(at)?;
+    writeln!(output, "$ {name} {}", args.join(" ")).map_err(at)?;
     let begin = output.metadata().map_err(at)?.len() as usize;
-    let exe = std::env::current_exe().map_err(|e| frugl_train::io_message(&e))?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(program);
     // The output goes through pipes and not straight to the file: if this
     // process is killed they close, and the command ends when it prints
     // its next line.
@@ -533,13 +568,15 @@ pub fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Re
     }
     let text = std::fs::read(&path).map_err(at)?;
     let text = String::from_utf8_lossy(&text[begin.min(text.len())..]);
-    Err(error_of(&text).unwrap_or_else(|| format!("frugl {} ended early ({status})", args[0])))
+    Err(error_of(&text).unwrap_or_else(|| format!("{name} {} ended early ({status})", args[0])))
 }
 
 /// The error at the end of what a command printed.
 pub fn error_of(output: &str) -> Option<String> {
-    let (_, e) = output.rsplit_once("error: ")?;
-    Some(e.trim().to_string())
+    // Ollama writes a capital.
+    let at = ["error: ", "Error: "].map(|e| output.rfind(e).map(|i| i + e.len()));
+    let at = at.into_iter().flatten().max()?;
+    Some(output[at..].trim().to_string())
 }
 
 /// Ends a command and all that it started.
@@ -628,6 +665,8 @@ mod tests {
             keep: false,
             stop: false,
             saved: None,
+            ollama: None,
+            gguf: None,
             child: None,
         }
     }

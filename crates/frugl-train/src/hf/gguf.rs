@@ -30,23 +30,41 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::Path;
 
+/// The names and values at the start of a file.
+type Metadata = Vec<(String, Value)>;
+
 /// Writes the model whose tensors under Hugging Face's names are
 /// `tensors`, with the `config.json`, `tokenizer.json` and chat template
 /// in `dir`, to the GGUF file `path`.
 pub(crate) fn write_gguf(path: &Path, dir: &Path, tensors: &[Out]) -> Result<(), String> {
-    let config_path = dir.join("config.json");
-    let err = |e: String| format!("{}: {e}", config_path.display());
-    let bytes = std::fs::read(&config_path).map_err(|e| err(io_message(&e)))?;
-    let config = text_config(&bytes).map_err(err)?;
-    let (c, arch) = model(&config).map_err(err)?;
-    let tk_path = dir.join("tokenizer.json");
-    let tk = Tokenizer::read(&tk_path)?;
-    let mut meta = model_meta(&c, arch, hf_longest(&bytes).map_err(err)?)?;
-    meta.extend(tokenizer_meta(&c, &tk, &tk_path, &config)?);
+    let (c, meta) = metadata(dir, true)?;
     let tensors = model_tensors(&c, tensors)?;
     write_file(path, |w| {
         write(w, &meta, &tensors).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
     })
+}
+
+/// Whether [`write_gguf`] knows the config of the model in `dir` and, with
+/// `tokenizer`, its tokenizer.
+pub(crate) fn known_gguf(dir: &Path, tokenizer: bool) -> Result<(), String> {
+    metadata(dir, tokenizer).map(|_| ())
+}
+
+/// The config of the model in `dir` and the metadata of its file, which
+/// has no tokenizer without `tokenizer`.
+fn metadata(dir: &Path, tokenizer: bool) -> Result<(Config, Metadata), String> {
+    let path = dir.join("config.json");
+    let err = |e: String| format!("{}: {e}", path.display());
+    let bytes = std::fs::read(&path).map_err(|e| err(io_message(&e)))?;
+    let config = text_config(&bytes).map_err(err)?;
+    let (c, arch) = model(&config).map_err(err)?;
+    let mut meta = model_meta(&c, arch, hf_longest(&bytes).map_err(err)?)?;
+    if tokenizer {
+        let path = dir.join("tokenizer.json");
+        let tk = Tokenizer::read(&path)?;
+        meta.extend(tokenizer_meta(&c, &tk, &path, &config)?);
+    }
+    Ok((c, meta))
 }
 
 /// What [`read`] gives for `config`, a `config.json`, and llama.cpp's name
@@ -77,11 +95,7 @@ fn model(config: &Json) -> Result<(Config, &'static str), String> {
 }
 
 /// The metadata of the model of `c`, whose longest context is `context`.
-fn model_meta(
-    c: &Config,
-    arch: &str,
-    context: Option<usize>,
-) -> Result<Vec<(String, Value)>, String> {
+fn model_meta(c: &Config, arch: &str, context: Option<usize>) -> Result<Metadata, String> {
     let mut meta = vec![
         ("general.architecture".into(), Value::Str(arch.into())),
         // llama.cpp's `LLAMA_FTYPE_MOSTLY_F16`.
@@ -120,7 +134,7 @@ fn tokenizer_meta(
     tk: &Tokenizer,
     path: &Path,
     config: &Json,
-) -> Result<Vec<(String, Value)>, String> {
+) -> Result<Metadata, String> {
     let not_byte_level = || {
         format!(
             "{}: GGUF export writes a byte-level BPE tokenizer, as SmolLM2's, Llama 3's \

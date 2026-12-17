@@ -53,7 +53,7 @@ pub use grpo::GrpoLog;
 pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program, hf_text_config};
 pub use kv::{Kv, prefill_chunk};
 pub use learned::Learned;
-pub use modelfile::modelfile;
+pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
     check_metal, cuda_memory, default_cache, metal_max_buffer,

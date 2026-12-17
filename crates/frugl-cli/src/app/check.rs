@@ -28,6 +28,8 @@ pub struct Checked {
     /// The bytes that frugl downloads for it.
     pub bytes: u64,
     pub room: Result<Room, Refusal>,
+    /// Whether frugl can write it for Ollama, if it can train it.
+    pub gguf: Option<bool>,
 }
 
 /// Checks whether the page can train model `id` in `limit` bytes. The
@@ -35,11 +37,21 @@ pub struct Checked {
 pub fn check(id: &str, limit: Option<u64>) -> Checked {
     let (mut name, mut bytes) = (id.to_string(), 0);
     let room = room(&mut name, &mut bytes, limit);
+    let gguf = (room.is_ok()).then(|| runs_in_ollama(&name)).flatten();
     Checked {
         id: name,
         bytes,
         room,
+        gguf,
     }
+}
+
+/// Whether frugl can write model `id` for Ollama, once its small files are
+/// here.
+pub fn runs_in_ollama(id: &str) -> Option<bool> {
+    let config = hub::local(id, hub::Need::Config).ok()?;
+    let dir = Path::new(&config).parent()?;
+    Some(frugl_train::runs_in_ollama(dir).is_ok())
 }
 
 fn room(id: &mut String, bytes: &mut u64, limit: Option<u64>) -> Result<Room, Refusal> {

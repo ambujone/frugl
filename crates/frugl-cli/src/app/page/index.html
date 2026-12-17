@@ -87,6 +87,7 @@ Where is my order?,It left our shop on Monday.
   <div id="run" hidden>
     <p class="state" id="state" role="status"></p>
     <p class="muted" id="state-more"></p>
+    <p class="muted" id="state-ollama" hidden></p>
     <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
     <div id="result" hidden>
       <div class="result">
@@ -146,11 +147,12 @@ Where is my order?,It left our shop on Monday.
   <p class="muted" id="say-more" role="status"></p>
   <div id="keep-it">
     <h3>Keep it</h3>
-    <p>Save the model to a folder of its own. Then it works without this page.</p>
+    <p id="keep-how"></p>
     <form class="say" id="save">
       <label for="name">Name</label>
       <input type="text" id="name" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60">
       <button class="button" type="submit" id="save-go">Save to a folder</button>
+      <button class="button" type="submit" id="ollama-go">Use it in Ollama</button>
     </form>
     <p class="bad" id="save-bad" role="alert" hidden></p>
     <div id="folder" hidden>
@@ -158,6 +160,14 @@ Where is my order?,It left our shop on Monday.
       <div class="command"><pre id="folder-dir"></pre><button class="button" type="button" id="folder-show">Show the folder</button></div>
       <p>To talk to it open a terminal and paste this line:</p>
       <div class="command"><pre id="folder-chat"></pre><button class="button" type="button" data-copy="folder-chat">Copy</button></div>
+    </div>
+    <div id="in-ollama" hidden>
+      <p id="ollama-what" role="status"></p>
+      <p id="ollama-get" hidden><a href="https://ollama.com/download" target="_blank" rel="noreferrer">Get Ollama</a></p>
+      <p id="ollama-then"></p>
+      <div class="command"><pre id="ollama-run"></pre><button class="button" type="button" data-copy="ollama-run">Copy</button></div>
+      <p class="muted">The file for Ollama is in this folder:</p>
+      <pre id="ollama-dir"></pre>
     </div>
   </div>
   <details id="went">

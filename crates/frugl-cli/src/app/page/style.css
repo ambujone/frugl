@@ -143,6 +143,8 @@ canvas { display: block; width: 100%; height: 240px; }
 .say label { flex: 1 0 100%; font-weight: 600; }
 #keep-it .say { margin: 12px 0 0; }
 #folder .good { margin-bottom: 8px; }
+#in-ollama { margin-top: 18px; }
+#in-ollama p { margin: 0 0 8px; }
 #say-more { font-size: 15px; margin-top: 8px; }
 #saved p + pre { margin-bottom: 14px; }
 .note { margin: 16px 0 0; }
