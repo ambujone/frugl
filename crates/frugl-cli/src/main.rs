@@ -16,6 +16,8 @@ mod hub;
 mod interrupt;
 mod serve;
 mod sha256;
+#[cfg(windows)]
+mod windows;
 
 const USAGE: &str = "\
 usage:
@@ -2509,7 +2511,11 @@ fn memory_bytes() -> Option<u64> {
         };
         (rc == 0).then_some(bytes)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows::memory_bytes()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
         let line = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
