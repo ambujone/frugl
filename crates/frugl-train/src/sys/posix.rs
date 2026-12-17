@@ -131,3 +131,31 @@ pub fn touch(path: &Path) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
 }
+
+/// Maps the first `bytes` bytes of `file` to read them, or gives `None` if
+/// the system cannot.
+#[cfg(unix)]
+pub fn map_file(file: &std::fs::File, bytes: usize) -> Option<*const u8> {
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    let ptr = unsafe { mmap(std::ptr::null_mut(), bytes, PROT_READ, MAP_PRIVATE, fd, 0) };
+    // MAP_FAILED is -1.
+    (ptr as isize != -1).then_some(ptr.cast_const().cast())
+}
+
+/// Frees a mapping of a file.
+///
+/// # Safety
+///
+/// `ptr` and `bytes` must be those of a mapping that [`map_file`] made and
+/// nothing may use it afterwards.
+#[cfg(unix)]
+pub unsafe fn unmap_file(ptr: *const u8, bytes: usize) {
+    unsafe { munmap(ptr.cast_mut().cast(), bytes) };
+}
+
+/// Fills `buf` with the bytes of `file` from `offset` on.
+#[cfg(unix)]
+pub fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
