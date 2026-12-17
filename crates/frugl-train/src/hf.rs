@@ -322,6 +322,7 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     if let Some(lora) = &o.lora {
         lora.check()?;
     }
+    let config = &Json::parse(config)?;
     if gemma3::is_gemma3(config) {
         return gemma3::program(config, o);
     }
@@ -339,16 +340,18 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
 /// The longest context of the model of `config`, the bytes of a
 /// `config.json`: its `max_position_embeddings`, or the sliding window of a
 /// Llama-family model if that is shorter, since [`hf_program`] takes no
-/// longer context there. Gemma 3 masks its window. `None` if the config
-/// gives neither.
+/// longer context there. Gemma 3 masks its window, and its longest context
+/// has a default. `None` if the config gives neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
-    let window = match gemma3::is_gemma3(config) {
-        true => None,
-        false => read(config)?.window,
+    let j = Json::parse(config)?;
+    let (window, default) = match gemma3::is_gemma3(&j) {
+        true => (None, Some(gemma3::POSITIONS)),
+        false => (read(&j)?.window, None),
     };
-    let positions = (Json::parse(config)?.get("max_position_embeddings"))
-        .and_then(Json::as_u64)
-        .filter(|&n| n > 0);
+    let positions = match j.get("max_position_embeddings") {
+        None => default,
+        Some(n) => n.as_u64().filter(|&n| n > 0),
+    };
     Ok([positions, window]
         .into_iter()
         .flatten()
@@ -368,8 +371,7 @@ fn check_window(window: Option<u64>, context: usize) -> Result<(), String> {
     }
 }
 
-fn read(config: &[u8]) -> Result<Config, String> {
-    let j = Json::parse(config)?;
+fn read(j: &Json) -> Result<Config, String> {
     if !matches!(j, Json::Obj(_)) {
         return Err("a config.json holds a JSON object".into());
     }
@@ -488,7 +490,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
     // RoPE over the whole head with base rope_theta, plain or scaled as
     // Llama 3 scales it. Newer configs give the base and the kind in
     // `rope_parameters`.
-    let mut theta = number(&j, "rope_theta")?;
+    let mut theta = number(j, "rope_theta")?;
     let rope_kind = |field: &str, v: &Json| -> Result<Option<Llama3Rope>, String> {
         let kind = v.get("rope_type").or_else(|| v.get("type"));
         match kind.map(Json::as_str) {
@@ -524,7 +526,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
         }
         llama3 = scaling;
     }
-    if number(&j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
+    if number(j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
         return Err(refused("partial_rotary_factor", "is not 1"));
     }
     let theta = theta.unwrap_or(10000.0);
@@ -537,10 +539,10 @@ fn read(config: &[u8]) -> Result<Config, String> {
     if flag("mlp_bias")? {
         return Err(refused("mlp_bias", "is true"));
     }
-    if number(&j, "attention_dropout")?.is_some_and(|p| p != 0.0) {
+    if number(j, "attention_dropout")?.is_some_and(|p| p != 0.0) {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    not_quantized(&j)?;
+    not_quantized(j)?;
     let sliding = match arch {
         Arch::Llama => false,
         Arch::Mistral => true,
@@ -559,7 +561,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
             w => w,
         },
     };
-    let eps = number(&j, "rms_norm_eps")?.unwrap_or(1e-6);
+    let eps = number(j, "rms_norm_eps")?.unwrap_or(1e-6);
     if eps <= 0.0 {
         return Err(refused("rms_norm_eps", "is not above 0"));
     }
