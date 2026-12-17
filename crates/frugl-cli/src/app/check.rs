@@ -7,8 +7,9 @@ use crate::hub::{self, Hub, Miss};
 use frugl_train::{Lora, NewOptions, Template, Tune};
 use std::path::Path;
 
-/// The kinds of models that the page can train, as their names say them.
-const KINDS: &str = "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5 and Gemma 3";
+/// The kinds of models that the page can train, as their names say them. Of
+/// Gemma 4 only E2B has been run.
+const KINDS: &str = "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Gemma 3 and Gemma 4 E2B";
 
 /// What Hugging Face says some models are for that share a kind with chat
 /// models but do not answer in words.
@@ -67,7 +68,7 @@ fn room(id: &mut String, bytes: &mut u64, limit: Option<u64>) -> Result<Room, Re
         Ok(None) => {
             return Err(Refusal::new(
                 "This model has no chat format. It can go on with a text but it was not made to \
-                 chat. Look for one with Instruct or Chat in its name."
+                 chat. Look for one with Instruct, Chat or -it in its name."
                     .into(),
             ));
         }
@@ -155,7 +156,12 @@ fn kind(id: &str, e: &str, base: Option<String>) -> Refusal {
     let name = name.and_then(|n| n.split('.').next());
     let name = match name {
         Some(n) => n.split("For").next().unwrap_or(n),
-        None if e.contains("mixture of experts") => "a mixture of experts",
+        None if ["mixture of experts", "enable_moe_block"]
+            .iter()
+            .any(|m| e.contains(m)) =>
+        {
+            "a mixture of experts"
+        }
         None => return unknown(id, e),
     };
     Refusal::new(format!(
@@ -239,7 +245,7 @@ mod tests {
         assert_eq!(
             phi,
             "frugl cannot train this kind of model yet: Phi3. It can train Llama, Mistral, \
-             Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5 and Gemma 3 models."
+             Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Gemma 3 and Gemma 4 E2B models."
         );
         assert!(!base);
         let llama = r#""architectures": ["LlamaForCausalLM"], "hidden_size": 64,
@@ -259,12 +265,18 @@ mod tests {
             "num_experts": 4, "num_experts_per_tok": 2, "vocab_size": 64}"#,
         );
         assert!(moe.contains("yet: a mixture of experts. "), "{moe}");
+        let gemma4 = include_str!("../../../frugl-train/tests/gemma4_config.json");
+        let (moe, _) =
+            text(&gemma4.replace("enable_moe_block\": false", "enable_moe_block\": true"));
+        assert!(moe.contains("yet: a mixture of experts. "), "{moe}");
         let (rope, _) = text(&format!(
             "{{{llama}, \"rope_scaling\": {{\"rope_type\": \"yarn\"}}}}"
         ));
         assert!(rope.contains("The terminal window says"), "{rope}");
-        std::fs::write(dir.join("config.json"), format!("{{{llama}}}")).unwrap();
-        can_train_kind(&dir).unwrap();
+        for config in [&format!("{{{llama}}}"), gemma4] {
+            std::fs::write(dir.join("config.json"), config).unwrap();
+            can_train_kind(&dir).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
