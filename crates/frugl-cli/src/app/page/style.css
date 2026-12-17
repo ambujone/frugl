@@ -94,6 +94,8 @@ canvas { display: block; width: 100%; height: 240px; }
 .learns::before { width: 20px; height: 3px; background: var(--s2); }
 .kept::before { width: 10px; height: 10px; border-radius: 50%; background: var(--s1); }
 #curve .muted { font-size: 15px; }
+.command { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 8px 0 14px; }
+.command pre { flex: 1 1 320px; min-width: 0; margin: 0; }
 #saved { margin: 22px 0 0; }
 #saved p + pre { margin-bottom: 14px; }
 .note { margin: 16px 0 0; }

@@ -244,6 +244,19 @@ $("again").addEventListener("click", () => {
   closed = true;
   show();
 });
+for (const b of document.querySelectorAll("[data-copy]")) {
+  b.addEventListener("click", async () => {
+    const text = $(b.dataset.copy);
+    try {
+      await navigator.clipboard.writeText(text.textContent);
+      b.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(text);
+      b.textContent = "Selected";
+    }
+    setTimeout(() => { b.textContent = "Copy"; }, 2000);
+  });
+}
 addEventListener("resize", () => now?.run && !closed && draw(now.run));
 
 function showAlert(error) {
