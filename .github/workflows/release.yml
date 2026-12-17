@@ -1,9 +1,10 @@
 name: release
 
-# Pushing a tag such as v0.1.0 builds the `frugl` binary for macOS arm64 and
-# Linux x86_64 and creates a GitHub release with a SHA256SUMS file and two
-# tarballs per platform with the same files: one with the version in its
-# name and one without, such as frugl-macos-arm64.tar.gz, so that
+# Pushing a tag such as v0.1.0 builds the `frugl` binary for macOS arm64,
+# Linux x86_64 and Windows x86_64 and creates a GitHub release with a
+# SHA256SUMS file and two tarballs per platform (zip files for Windows) with
+# the same files: one with the version in its name and one without, such as
+# frugl-macos-arm64.tar.gz, so that
 # releases/latest/download/frugl-macos-arm64.tar.gz always gets the latest
 # release. Other release files, such as a model checkpoint, are uploaded by
 # hand afterwards.
@@ -17,22 +18,50 @@ permissions:
 
 jobs:
   build:
+    name: build (${{ matrix.platform }})
     strategy:
       matrix:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
             platform: macos-arm64
+            ext: tar.gz
+            pack: tar -czf
+            unpack: tar -xzf
+            into: -C
           # An older Ubuntu, so the binary also runs on systems with an
           # older glibc.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x86_64
+            ext: tar.gz
+            pack: tar -czf
+            unpack: tar -xzf
+            into: -C
+          # Windows has no C++ runtime of its own, so the binary brings it.
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+            exe: .exe
+            ext: zip
+            pack: 7z a -bso0
+            unpack: 7z x -bso0
+            into: -o
+            rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     env:
       TARGET: ${{ matrix.target }}
       NAME: frugl-${{ github.ref_name }}-${{ matrix.target }}
       LATEST: frugl-${{ matrix.platform }}
+      EXE: ${{ matrix.exe }}
+      EXT: ${{ matrix.ext }}
+      PACK: ${{ matrix.pack }}
+      UNPACK: ${{ matrix.unpack }}
+      INTO: ${{ matrix.into }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v4
       - name: Install the stable Rust toolchain
@@ -55,20 +84,20 @@ jobs:
       - name: Pack the tarballs
         run: |
           mkdir -p "$NAME/docs"
-          cp "target/$TARGET/release/frugl" LICENSE-MIT LICENSE-APACHE "$NAME/"
+          cp "target/$TARGET/release/frugl$EXE" LICENSE-MIT LICENSE-APACHE "$NAME/"
           cp -R examples assets "$NAME/"
           rm "$NAME"/assets/frugl-logo.*
           cp -R docs/img docs/favicon.svg "$NAME/docs/"
           sed -E "s#]\((docs/|CONTRIBUTING\.md)#](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/\1#g" \
             README.md > "$NAME/README.md"
-          tar -czf "$NAME.tar.gz" "$NAME"
+          $PACK "$NAME.$EXT" "$NAME"
           cp -R "$NAME" "$LATEST"
-          tar -czf "$LATEST.tar.gz" "$LATEST"
+          $PACK "$LATEST.$EXT" "$LATEST"
       - name: Check the packed files
         run: |
           mkdir unpacked
-          tar -xzf "$NAME.tar.gz" -C unpacked
-          tar -xzf "$LATEST.tar.gz" -C unpacked
+          $UNPACK "$NAME.$EXT" ${INTO}unpacked
+          $UNPACK "$LATEST.$EXT" ${INTO}unpacked
           diff -r "unpacked/$NAME" "unpacked/$LATEST"
           # Each relative link in the packed README must be in the tarball.
           cd "unpacked/$NAME"
@@ -80,14 +109,27 @@ jobs:
                 exit 1
               fi
             done
+      # The compiler that frugl's own message tells Windows users to install.
+      - name: Install the C compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          winget install MartinStorsjo.LLVM-MinGW.UCRT --accept-source-agreements --accept-package-agreements --disable-interactivity
+          [Environment]::GetEnvironmentVariable("Path", "User").Split(";") | Where-Object { $_ -match "LLVM-MinGW" } >> $env:GITHUB_PATH
       # The binary runs from the tarball. Training compiles the step with
       # `cc`, plus Accelerate on macOS, as it does for a user.
       - name: Try the packed binary
         run: |
           mkdir try
-          tar -xzf "$NAME.tar.gz" -C try
-          frugl="try/$NAME/frugl"
+          $UNPACK "$NAME.$EXT" ${INTO}try
+          frugl="try/$NAME/frugl$EXE"
           file "$frugl"
+          # This runner has Microsoft's C++ runtime, but many computers lack
+          # it.
+          if grep -qi vcruntime140 "$frugl"; then
+            echo "frugl needs Microsoft's C++ runtime" >&2
+            exit 1
+          fi
           "$frugl" --help
           cd "try/$NAME"
           # The README and the guide run these examples from the tarball.
@@ -111,8 +153,8 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: |
-            ${{ env.NAME }}.tar.gz
-            ${{ env.LATEST }}.tar.gz
+            ${{ env.NAME }}.${{ env.EXT }}
+            ${{ env.LATEST }}.${{ env.EXT }}
           if-no-files-found: error
 
   release:
@@ -124,7 +166,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: sha256sum frugl-*.tar.gz | tee SHA256SUMS
+      - run: sha256sum frugl-*.tar.gz frugl-*.zip | tee SHA256SUMS
       # A tag with a hyphen, such as v0.2.0-rc1, makes a prerelease.
       - name: Create the release
         env:
@@ -135,4 +177,4 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
             --title "frugl $GITHUB_REF_NAME" $prerelease \
-            frugl-*.tar.gz SHA256SUMS
+            frugl-*.tar.gz frugl-*.zip SHA256SUMS
