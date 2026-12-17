@@ -13,7 +13,7 @@
 mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
-use frugl_codegen_c::Options;
+use frugl_codegen_c::{CC, Options};
 use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, Widen, emit, emit_with, launches};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
@@ -70,7 +70,7 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, reverse: bo
             .args(["-o", exe, "-lcublas"]));
         return;
     }
-    let mut cc = Command::new("cc");
+    let mut cc = Command::new(CC);
     cc.current_dir(dir)
         .args(EMULATE_FLAGS)
         .args(["-Wall", "-Wextra", "-Werror", "-O2"])

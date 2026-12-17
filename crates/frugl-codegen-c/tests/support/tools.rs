@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use frugl_codegen_c::GemmLib;
+use frugl_codegen_c::{CC, GemmLib};
 use std::process::Command;
 
 /// Returns false, or fails the test if `FRUGL_REQUIRE_TOOLS=1` is set.
@@ -17,11 +17,11 @@ fn missing(tool: &str) -> bool {
 }
 
 pub fn have_cc() -> bool {
-    Command::new("cc")
+    Command::new(CC)
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())
-        || missing("`cc`")
+        || missing(&format!("`{CC}`"))
 }
 
 pub fn have_curl() -> bool {

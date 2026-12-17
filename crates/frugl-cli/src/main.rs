@@ -1,5 +1,5 @@
 use frugl_autodiff::{Optimizer, build_step};
-use frugl_codegen_c::{DriverScalar, GemmLib};
+use frugl_codegen_c::{CC, DriverScalar, GemmLib};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
@@ -1015,7 +1015,7 @@ fn build(
         let n = &opts.name;
         let gemm = GemmLib::from_env()?.flags().join(" ");
         println!(
-            "build: cc -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
+            "build: {CC} -std=c99 -O2 -ffp-contract=off {n}.c {n}_main.c -o {n} -lm -pthread {gemm}"
         );
     }
     Ok(())
@@ -1111,7 +1111,7 @@ impl<'a> Common<'a> {
             let cc = !interp && have_cc();
             if !interp && !cc {
                 eprintln!(
-                    "note: no C compiler (`cc`) found, so this runs in the slower interpreter. {}",
+                    "note: no C compiler (`{CC}`) found, so this runs in the slower interpreter. {}",
                     frugl_train::CC_HINT
                 );
             }
@@ -1257,7 +1257,7 @@ impl<'a> Common<'a> {
         let device = self.device();
         let cc = match device {
             Device::Cuda => "nvcc",
-            _ => "cc",
+            _ => CC,
         };
         let kept = match &opts.cache {
             Some(dir) => format!(" (cached in {})", home_relative(dir)),
@@ -1418,7 +1418,7 @@ fn program_dir(path: &str) -> &Path {
 }
 
 fn have_cc() -> bool {
-    std::process::Command::new("cc")
+    std::process::Command::new(CC)
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())

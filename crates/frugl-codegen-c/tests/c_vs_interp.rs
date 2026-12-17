@@ -45,7 +45,7 @@ fn build_and_dump(
 ) -> Vec<u8> {
     let exe = dir.join(format!("{n}_{gemm:?}"));
     let dump = dir.join(format!("{n}_{gemm:?}.dump"));
-    let mut cc = Command::new("cc");
+    let mut cc = Command::new(frugl_codegen_c::CC);
     cc.current_dir(dir)
         .args([
             "-std=c99",
@@ -474,7 +474,7 @@ fn bad_index_fails_the_step() {
     push_values(&mut feed, DType::F32, &[0.1]);
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
-    run(Command::new("cc")
+    run(Command::new(frugl_codegen_c::CC)
         .current_dir(&dir)
         .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
         .args([
@@ -493,7 +493,7 @@ fn bad_index_fails_the_step() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("failed with error 1"));
     std::fs::write(dir.join("bad_step.c"), BAD_STEP).unwrap();
-    run(Command::new("cc")
+    run(Command::new(frugl_codegen_c::CC)
         .current_dir(&dir)
         .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
         .args([
@@ -541,7 +541,7 @@ fn bad_pick_fails_the_step() {
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     let _lock = CC.lock().unwrap_or_else(|e| e.into_inner());
-    run(Command::new("cc")
+    run(Command::new(frugl_codegen_c::CC)
         .current_dir(&dir)
         .args(["-std=c99", "-O2", "-DFRUGL_GEMM_PORTABLE"])
         .args([
@@ -1169,7 +1169,7 @@ fn thread_count_does_not_change_results() {
     let mut dumps = Vec::new();
     for &(exe, threads, gemm) in &builds {
         if !dir.join(exe).exists() {
-            let mut cc = Command::new("cc");
+            let mut cc = Command::new(frugl_codegen_c::CC);
             cc.current_dir(&dir)
                 .args(["-std=c99", "-O2"])
                 .args(["threads.c", "threads_main.c", "-o", exe, "-lm", "-pthread"])
@@ -1252,18 +1252,16 @@ fn split_step_matches_one_file() {
             "-DFRUGL_GEMM_PORTABLE",
         ];
         for file in sources(files) {
-            run(Command::new("cc").current_dir(&at).args(flags).args([
-                "-c",
-                &file,
-                "-o",
-                &format!("{file}.o"),
-            ]));
+            run(Command::new(frugl_codegen_c::CC)
+                .current_dir(&at)
+                .args(flags)
+                .args(["-c", &file, "-o", &format!("{file}.o")]));
         }
         // Nothing defines split_external.
         if exe == "gpu" {
             continue;
         }
-        run(Command::new("cc")
+        run(Command::new(frugl_codegen_c::CC)
             .current_dir(&at)
             .args(sources(files).iter().map(|file| format!("{file}.o")))
             .args(["-o", exe, "-lm", "-pthread"]));
