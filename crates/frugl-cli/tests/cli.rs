@@ -3048,6 +3048,12 @@ fn app_trains_on_a_table() {
     );
     assert!(program.contains("  accumulate 2;\n"), "{program}");
     let chat = run.get("chat").and_then(Json::as_str).unwrap();
+    // Only what trained is saved. The folder keeps the rest of the model
+    // when the downloaded one is gone.
+    let learned = std::fs::read(dir.join("my runs/run-1/learned.safetensors")).unwrap();
+    let names = String::from_utf8_lossy(&learned);
+    assert!(names.contains(".lora_A.weight") && !names.contains("embed_tokens"));
+    std::fs::remove_dir_all(dir.join("cache/frugl/hf")).unwrap();
     // The command in the page works as it is, with a space in the path.
     let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());

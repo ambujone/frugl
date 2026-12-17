@@ -163,7 +163,9 @@ command runs and Ctrl-C stops both.
    back. Stop ends the run and saves no model.
 
 Each run has its own folder in `~/frugl-runs` with the program, the examples, the
-trained model and all that the commands printed. `--dir` picks another folder.
+model it started from, what it learned (`learned.safetensors`) and all that the
+commands printed. The learned file works only with the program and the model next
+to it, so keep the folder together. `--dir` picks another folder.
 Every example is read twice, in at least 60 and at most 1,500 steps. `--steps`
 sets another number.
 

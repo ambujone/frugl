@@ -16,8 +16,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-/// The file of a trained model in the folder of its run.
-const LEARNED: &str = "learned.ck";
+/// The file with what a run trained, in its folder. The name makes `frugl
+/// train` leave out the rest of the model, which the folder has too.
+const LEARNED: &str = "learned.safetensors";
 
 /// The examples that each step reads, in as many batches as it takes.
 const ROWS: usize = 4;
@@ -264,8 +265,10 @@ fn stages(
     })
 }
 
-/// Puts the files of the model in `from` in the folder of a run, with
-/// links to its weights, so that the folder works on its own.
+/// Puts the files of the model in `from` in the folder of a run, which
+/// needs them for as long as it is used. A second name for the weights takes
+/// no space, and they stay when the first is deleted or downloaded again. On
+/// another disk they are copied.
 fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
     crate::copy_model_files(from, dir)?;
     for name in hub::weight_files(from)? {
@@ -275,11 +278,9 @@ fn bring_model(from: &Path, dir: &Path) -> Result<(), String> {
             .canonicalize()
             .map_err(|e| crate::file_error(&file, &e))?;
         let to = dir.join(&name);
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&file, &to);
-        #[cfg(not(unix))]
-        let linked = std::fs::hard_link(&file, &to);
-        linked.map_err(|e| crate::file_error(&to, &e))?;
+        std::fs::hard_link(&file, &to)
+            .or_else(|_| std::fs::copy(&file, &to).map(|_| ()))
+            .map_err(|e| crate::file_error(&to, &e))?;
     }
     Ok(())
 }
