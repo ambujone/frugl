@@ -124,3 +124,10 @@ pub fn symbol(lib: *mut c_void, name: &CStr) -> Result<*mut c_void, String> {
 pub unsafe fn close(lib: *mut c_void) {
     unsafe { dlclose(lib) };
 }
+
+/// Marks the file at `path` as used now. A failure is ignored.
+pub fn touch(path: &Path) {
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
