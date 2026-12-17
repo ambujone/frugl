@@ -3100,7 +3100,7 @@ fn app_trains_on_a_table() {
     assert_eq!((points("loss"), points("kept")), (6, 4), "{run:?}");
     // The long row makes the rows of a batch longer, so there are fewer of
     // them and more batches for each step.
-    let program = std::fs::read_to_string(dir.join("my runs/run-1/model.frugl")).unwrap();
+    let program = std::fs::read_to_string(dir.join("my runs/run-1/train.frugl")).unwrap();
     assert!(
         program.contains("const B = 2;  const T = 512;"),
         "{program}"
@@ -3113,11 +3113,11 @@ fn app_trains_on_a_table() {
     let names = String::from_utf8_lossy(&learned);
     assert!(names.contains(".lora_A.weight") && !names.contains("embed_tokens"));
     std::fs::remove_dir_all(dir.join("cache/frugl/hf")).unwrap();
-    // The command in the page works as it is, with a space in the path.
+    // The commands on the page work as they are, with a space in the path.
     let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let out = Command::new("sh")
-        .args(["-c", &format!("echo ping | {chat} --tokens 4")])
+        .args(["-c", &format!("echo ping | {{ {chat} --tokens 4; }}")])
         .env("PATH", path)
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .output()

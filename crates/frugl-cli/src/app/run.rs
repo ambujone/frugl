@@ -89,25 +89,26 @@ impl Run {
         (done >= 3).then(|| (last.seconds - first.seconds) / done as f64 * left as f64)
     }
 
-    /// The command that talks to the trained model in a terminal.
+    /// The commands that talk to the trained model in a terminal.
     pub fn chat_command(&self) -> String {
-        let file = |name| quoted(&self.dir.join(name));
         format!(
-            "frugl chat {} --load {} --tokenizer {}",
-            file("model.frugl"),
-            file(LEARNED),
-            file("tokenizer.json")
+            "cd {}\nfrugl chat model.frugl --load {LEARNED} --tokenizer tokenizer.json",
+            quoted(&self.dir, std::env::home_dir().as_deref())
         )
     }
 }
 
-/// `path` as a shell reads it.
-fn quoted(path: &Path) -> String {
-    let path = path.display().to_string();
+/// `path` as a shell reads it, with `~` for the folder `home`.
+fn quoted(path: &Path, home: Option<&Path>) -> String {
+    let (start, rest) = match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => ("~/", rest),
+        None => ("", path),
+    };
+    let rest = rest.display().to_string();
     let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
-    match path.chars().all(plain) {
-        true => path,
-        false => format!("'{}'", path.replace('\'', r"'\''")),
+    match rest.chars().all(plain) {
+        true => format!("{start}{rest}"),
+        false => format!("{start}'{}'", rest.replace('\'', r"'\''")),
     }
 }
 
@@ -231,24 +232,20 @@ fn stages(
         });
     }
     let path = |name: &str| dir.join(name).display().to_string();
-    let (program, weights) = (path("model.frugl"), weights.dtype().to_string());
-    let (rows, context) = (batch.to_string(), context.to_string());
-    let new = [
-        "new",
-        &path("config.json"),
-        "--chat",
-        "--lora",
-        "16",
-        "--weights",
-        &weights,
-        "--batch",
-        &rows,
-        "--context",
-        &context,
-        "-o",
-        &program,
-    ];
-    frugl(app, dir, &new, || ())?;
+    let (config, weights) = (path("config.json"), weights.dtype().to_string());
+    // One program trains on rows that fit the examples. The other one talks,
+    // with room for a longer chat.
+    let program = path("train.frugl");
+    for (file, rows, context) in [
+        (&program, batch, context),
+        (&path("model.frugl"), 1, BATCH_TOKENS),
+    ] {
+        let (rows, context) = (rows.to_string(), context.to_string());
+        let mut new = vec!["new", &config, "--chat", "--lora", "16"];
+        new.extend(["--weights", &weights, "--batch", &rows]);
+        new.extend(["--context", &context, "-o", file]);
+        frugl(app, dir, &new, || ())?;
+    }
     set_up(&program, ROWS / batch, steps)?;
     app.run(|r| r.phase = Phase::Train);
     let (tokenizer, learned, log) = (path("tokenizer.json"), path(LEARNED), path("log.jsonl"));
@@ -583,12 +580,17 @@ mod tests {
 
     #[test]
     fn a_shell_reads_the_command() {
-        assert_eq!(quoted(Path::new("/a/run-1")), "/a/run-1");
-        assert_eq!(quoted(Path::new("/a b/it's")), r"'/a b/it'\''s'");
-        assert!(
-            run(1, vec![])
-                .chat_command()
-                .starts_with("frugl chat '/a b/run-1/model.frugl' --load ")
+        let home = Some(Path::new("/home/me"));
+        let path = |p: &str| quoted(Path::new(p), home);
+        assert_eq!(path("/a/run-1"), "/a/run-1");
+        assert_eq!(path("/a b/it's"), r"'/a b/it'\''s'");
+        assert_eq!(path("/home/me/runs/run-1"), "~/runs/run-1");
+        assert_eq!(path("/home/me/my runs"), "~/'my runs'");
+        assert_eq!(path("/home/me2/runs"), "/home/me2/runs");
+        assert_eq!(
+            run(1, vec![]).chat_command(),
+            "cd '/a b/run-1'\nfrugl chat model.frugl --load learned.safetensors --tokenizer \
+             tokenizer.json"
         );
     }
 }
