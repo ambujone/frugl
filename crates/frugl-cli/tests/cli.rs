@@ -726,6 +726,66 @@ fn train_runs_the_c_step_by_default() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// `frugl train --log` writes a JSON line for every step, with the numbers
+/// that the run prints, and the held-out loss of the steps it evaluated.
+#[test]
+fn train_logs_every_step() {
+    use frugl_train::json::Json;
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let dir = std::env::temp_dir().join(format!("frugl-cli-log-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (log, src) = (dir.join("log.jsonl"), dir.join("tiny.frugl"));
+    let program = std::fs::read_to_string(tiny).unwrap();
+    let at = program.find("eval ").expect("tiny.frugl evaluates");
+    let every = program[at..].split_inclusive(';').next().unwrap();
+    std::fs::write(
+        &src,
+        program.replace(every, "eval every 2 on val batches 1;"),
+    )
+    .unwrap();
+    for f in std::fs::read_dir(Path::new(tiny).parent().unwrap()).unwrap() {
+        let f = f.unwrap().path();
+        if f.extension().is_some_and(|e| e == "txt") {
+            std::fs::copy(&f, dir.join(f.file_name().unwrap())).unwrap();
+        }
+    }
+    let train = |log: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .arg("train")
+            .arg(&src)
+            .args(["--f32", "--steps", "3", "--sample", "0", "--log"])
+            .arg(log)
+            .output()
+            .unwrap()
+    };
+    let out = train(&log);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<Json> = (text.lines())
+        .map(|l| Json::parse(l.as_bytes()).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    for (k, l) in lines.iter().enumerate() {
+        assert_eq!(l.get("step").and_then(Json::as_u64), Some(k as u64 + 1));
+        let num = |name| l.get(name).and_then(Json::as_f64);
+        let loss = num("loss").unwrap();
+        let shown = format!("{:4}  {loss:.4}", k + 1);
+        assert!(stdout.contains(&shown), "{shown:?} in {stdout}");
+        assert_eq!(num("val").is_some(), k == 1, "{text}");
+        assert!(num("seconds").unwrap() >= 0.0);
+    }
+    // A log that cannot be written fails before the run.
+    let out = train(&dir.join("none/log.jsonl"));
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("log.jsonl"), "{stderr}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train` writes its checkpoint before it samples, so a run that
 /// stops while sampling keeps the trained model.
 #[test]
