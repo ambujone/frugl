@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teach an AI model with your own examples | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/app.html">
+<meta name="description" content="A small AI model sorted 0 of 31 new requests right before it was taught and 26 after. Watch a recording of the real run and do it with your own examples.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ambujone.github.io/frugl/app.html">
+<meta property="og:title" content="Teach an AI model with your own examples">
+<meta property="og:description" content="0 of 31 right before and 26 after. Press one button and watch a recording of the real run.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/app.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A small AI model sorted 0 of 31 requests right before it was taught and 26 of 31 after.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app/style.css">
+<link rel="stylesheet" href="app/site.css">
+<script src="app/playback.js" defer></script>
+<script src="app/app.js" defer></script>
+</head>
+<body>
+<header class="hero">
+<div class="wrap">
+  <nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <a class="wide" href="#yours">Use your own examples</a>
+  <a class="wide" href="teach.html">Teach a tiny AI here</a>
+  <a class="wide" href="business.html">For teams</a>
+  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
+  </nav>
+  <h1>Teach an AI model with your own examples</h1>
+  <p class="lede">A small AI model learned to sort requests to a home assistant. These are its scores on 31 requests that it had not seen.</p>
+  <div class="proof">
+    <p><b>0 of 31</b><span>right before</span></p>
+    <p><b>26 of 31</b><span>right after</span></p>
+  </div>
+  <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
+  <p class="how">You see a recording of a real run on a cloud computer with 8 processor cores. It took 8 min 16 s.</p>
+</div>
+</header>
+
+<main class="wrap">
+<p class="alert" id="alert" role="alert" hidden></p>
+<noscript><p class="alert">This page needs JavaScript.</p></noscript>
+
+<section class="card" id="pick" aria-labelledby="pick-title">
+  <h2 id="pick-title"><span class="num">1</span>The model</h2>
+  <p class="sub">It already knows how to chat. The examples teach it how to answer.</p>
+  <fieldset class="models" id="models">
+    <legend class="hide">Model</legend>
+  </fieldset>
+</section>
+
+<section class="card" id="give" aria-labelledby="give-title">
+  <h2 id="give-title"><span class="num">2</span>Give it examples</h2>
+  <p class="sub">A question and the answer you want in each row. At least 10 and a few hundred work better.</p>
+  <div class="drop" id="drop">
+    <p class="actions">
+      <button class="button" type="button" id="file">Choose a file</button>
+    </p>
+    <p class="muted">Your own file works on your own computer or on Colab.</p>
+    <p class="own">This page has a recording with each of ours:</p>
+    <p class="actions">
+      <button class="button" type="button" data-own="requests">Sort requests</button>
+      <button class="button" type="button" data-own="pirates">Talk like a pirate</button>
+    </p>
+    <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The requests are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The second has 247 short chats with a pirate.</p>
+  </div>
+  <div class="bad" id="file-bad" role="alert" hidden></div>
+  <div id="given" hidden>
+    <p class="good" id="given-text" role="status"></p>
+    <dl class="preview" id="preview"></dl>
+  </div>
+  <details>
+    <summary>What the file looks like</summary>
+    <p>A table with two columns saved as CSV. Excel, Numbers and Google Sheets can all save one:</p>
+    <pre>question,answer
+Where is my order?,It left our shop on Monday.
+"Hi, can I return this?",Yes within 30 days.</pre>
+    <p>Or a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
+    <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
+  </details>
+</section>
+
+<section class="card" id="train" aria-labelledby="train-title">
+  <h2 id="train-title"><span class="num">3</span>Train it</h2>
+  <div id="ready">
+    <p class="sub" id="plan"></p>
+    <p class="actions"><button class="button primary" type="button" id="go" disabled>Watch it train</button></p>
+    <p class="bad" id="go-bad" role="alert" hidden></p>
+  </div>
+  <div id="run" hidden>
+    <p class="state" id="state" role="status"></p>
+    <p class="muted" id="state-more"></p>
+    <p class="tape"><b>Recording</b> <span id="tape"></span></p>
+    <div id="answers" hidden>
+      <div class="three" id="score">
+        <p><b id="score-before"></b><span>right before</span></p>
+        <p><b id="score-after"></b><span>right after</span></p>
+      </div>
+      <p class="muted" id="answers-from"></p>
+      <div id="answers-all"></div>
+      <p id="answers-note"></p>
+      <p class="actions"><a class="button primary" href="#yours">Do this with your own examples</a></p>
+      <p class="star"><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+    </div>
+    <div class="result" id="result" hidden>
+      <h3>Error on examples it has not seen</h3>
+      <div class="three">
+        <p><b id="before"></b><span>before</span></p>
+        <p><b id="after"></b><span id="after-what">after</span></p>
+      </div>
+      <p class="muted" id="result-more"></p>
+    </div>
+    <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div id="curve" hidden>
+      <div class="three" id="progress-now">
+        <p><b id="step"></b><span>steps</span></p>
+        <p><b id="left"></b><span>real time left</span></p>
+        <p><b id="loss"></b><span>error</span></p>
+      </div>
+      <h3>How far its answers are from the examples</h3>
+      <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
+      <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
+      <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
+    </div>
+    <p class="note" id="note" hidden></p>
+    <div id="saved" hidden>
+      <p>On your own computer you keep the model. It is in a folder like this one:</p>
+      <pre id="saved-dir"></pre>
+      <p>Lines like these in a terminal talk to it:</p>
+      <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
+    </div>
+    <div class="ask" id="ask" hidden>
+      <p>Stop now? It can keep what it learned until this step.</p>
+      <p class="actions">
+        <button class="button" type="button" id="keep">Keep what it learned</button>
+        <button class="button" type="button" id="throw">Throw it away</button>
+        <button class="button" type="button" id="on">Go on training</button>
+      </p>
+    </div>
+    <p class="actions">
+      <button class="button" type="button" id="stop">Stop</button>
+      <button class="button" type="button" id="again">Play it again</button>
+    </p>
+  </div>
+</section>
+
+<section class="card" id="yours" aria-labelledby="yours-title">
+  <h2 id="yours-title" tabindex="-1"><span class="num">4</span>Do this with your own examples</h2>
+  <p class="sub">This web page only plays recordings and cannot read your file. There are two ways to train for real.</p>
+  <h3>With nothing to install</h3>
+  <p>This free notebook on Google Colab teaches a small model to answer support chats and has a place for your own. You need a Google account and your chats go to Google's computer.</p>
+  <p class="actions"><a class="button primary" href="https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb">Open it on Colab</a></p>
+  <h3>On your own computer</h3>
+  <p><b>frugl app</b> opens a page like this one and trains for real. Your file stays on your computer. On an M4 MacBook Air 100 steps with the model above and 207 of the pirate chats took 48 seconds.</p>
+  <ol>
+    <li><b>Get a C compiler.</b> Open a terminal and paste the line for your computer.
+      <p>On a Mac with Apple silicon:</p>
+      <div class="command"><pre id="mac">xcode-select --install</pre><button class="button" type="button" data-copy="mac" aria-label="Copy the lines">Copy</button></div>
+      <p>On Ubuntu or Debian:</p>
+      <div class="command"><pre id="linux">sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</pre><button class="button" type="button" data-copy="linux" aria-label="Copy the lines">Copy</button></div></li>
+    <li><b>Get Rust</b> from <a href="https://rustup.rs">rustup.rs</a>. It builds frugl. Then open a new terminal.</li>
+    <li><b>Get frugl and start it.</b>
+      <div class="command"><pre id="frugl">cargo install --git https://github.com/ambujone/frugl frugl-cli
+frugl app</pre><button class="button" type="button" data-copy="frugl" aria-label="Copy the lines">Copy</button></div></li>
+  </ol>
+  <p class="muted">frugl app is new and the Homebrew version does not have it yet. On Windows it needs <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#windows">WSL 2</a>.</p>
+  <p class="muted">Do you only want to play? <a href="teach.html">Teach a tiny AI in your browser</a>. There your own computer does the work.</p>
+</section>
+
+<footer>
+  <p>Made by Ambuj A. with <a href="https://ambujone.github.io/frugl/">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT or Apache-2.0</p>
+  <p>On your computer frugl app keeps its runs in <b id="dir"></b> and never deletes your files.</p>
+</footer>
+</main>
+</body>
+</html>

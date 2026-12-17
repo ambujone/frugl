@@ -1,0 +1,328 @@
+"use strict";
+{
+const $ = (id) => document.getElementById(id);
+// The last state of the server.
+let now = null;
+// The model that the user picked. Until then it is the first that fits.
+let picked = null;
+// Whether the user closed the last run to start another one.
+let closed = false;
+// Whether the page asks if a stopped run keeps what it learned.
+let asking = false;
+
+function el(tag, props, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids);
+  return node;
+}
+
+/** Asks playback.js, which answers in place of the server of frugl app. */
+async function ask(path, options = {}) {
+  let answer;
+  try {
+    answer = await playback(path, options.body);
+  } catch {
+    throw Object.assign(new Error("The recording did not load. Check your connection and load this page again."), { gone: true });
+  }
+  const body = await answer.json();
+  if (!answer.ok) throw Object.assign(new Error(body.error), { status: answer.status });
+  return body;
+}
+
+const running = () => ["download", "prepare", "train"].includes(now.run?.phase);
+
+/** The model of the run that is on the page, or the one to train next. */
+function choice() {
+  const models = now.models;
+  if (now.run && !closed) return models.find((m) => m.id === now.run.model);
+  return models.find((m) => m.id === picked) || models.find((m) => m.fits);
+}
+
+function showModels() {
+  const models = now.models;
+  const busy = running();
+  if (!models.some((m) => m.id === picked && m.fits !== false)) picked = null;
+  const chosen = choice()?.id;
+  const box = $("models");
+  for (const m of models) {
+    let card = document.getElementById(m.id);
+    if (!card) {
+      const input = el("input", { type: "radio", name: "model", value: m.id });
+      input.addEventListener("change", () => { picked = m.id; show(); });
+      card = el("label", { id: m.id }, input,
+        el("b", {}, m.name, el("span")), el("p", {}, m.about), el("p"));
+      box.append(card);
+    }
+    const [input, title, , room] = card.children;
+    input.checked = m.id === chosen;
+    input.disabled = busy || m.fits === false;
+    card.className = m.fits === false ? "model off" : "model";
+    title.lastChild.textContent = m.downloaded ? "on this computer" : m.size + " download";
+    room.className = m.fits === null ? "room" : m.fits ? "room yes" : "room no";
+    room.textContent = m.room;
+  }
+}
+
+const count = (n, one, more) => n.toLocaleString("en-US") + " " + (n === 1 ? one : more);
+
+function showExamples() {
+  const e = now.examples;
+  $("given").hidden = !e;
+  if (!e) return;
+  let text = "Read " + count(e.train + e.kept, "example", "examples") + " from " + e.name + ". "
+    + "The model learns from " + e.train + ". The other " + e.kept + " are kept aside as a test.";
+  if (e.repeated) text += " " + count(e.repeated, "row was", "rows were") + " there more than once and " + (e.repeated === 1 ? "is" : "are") + " used once.";
+  if ($("given-text").textContent === text) return;
+  $("given-text").textContent = text;
+  $("preview").replaceChildren(...e.preview.map(([q, a]) => el("div", {}, el("dt", {}, q), el("dd", {}, a))));
+}
+
+// The server takes 32 MB in one request.
+const LARGEST = 32e6;
+
+/** Sends examples to the server, which checks them and says what is wrong. */
+async function give(path, body, name) {
+  $("file-bad").hidden = true;
+  try {
+    now = await ask(path, { method: "POST", body });
+    show();
+  } catch (e) {
+    showBad(name, e.message.split("\n"));
+  }
+}
+
+function showBad(name, lines) {
+  const left = now.examples ? " You still have " + now.examples.name + " below." : "";
+  $("file-bad").replaceChildren(el("b", {}, "frugl cannot use " + name + " yet." + left), ...lines.map((line) => el("p", {}, line)));
+  $("file-bad").hidden = false;
+}
+
+function giveFile(file) {
+  if (!file) return;
+  if (file.size > LARGEST) {
+    return showBad(file.name, ["The file is larger than 32 MB. Use a part of it."]);
+  }
+  give("/api/examples", new Blob([file.name.replace(/\s/g, " "), "\n", file]), file.name);
+}
+
+$("file").addEventListener("change", (e) => { giveFile(e.target.files[0]); e.target.value = ""; });
+const own = document.querySelectorAll("[data-own]");
+for (const b of own) {
+  b.addEventListener("click", () => give("/api/own-example", JSON.stringify({ example: b.dataset.own }), "the example"));
+}
+// A file that misses the box would otherwise replace the page.
+for (const type of ["dragover", "dragleave", "drop"]) {
+  document.addEventListener(type, (e) => {
+    e.preventDefault();
+    $("drop").classList.toggle("over", type === "dragover");
+    if (type === "drop") $("file").click();
+  });
+}
+
+function time(seconds) {
+  if (seconds < 60) return Math.max(1, Math.round(seconds)) + " s";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
+}
+
+function showReady() {
+  const m = choice(), e = now.examples;
+  $("go").disabled = !(m?.fits && e && now.cc);
+  let plan = "Pick a model and give it examples first.";
+  if (m && e) {
+    plan = m.name + " learns from " + count(e.train, "example", "examples") + ". ";
+    plan += "You see a recording of it. Nothing is downloaded to your computer.";
+  } else if (m) plan = "Give it examples first. Then you can watch " + m.name + " learn.";
+  $("plan").textContent = plan;
+}
+
+function showRun() {
+  const r = now.run, busy = running(), here = r && !closed;
+  $("ready").hidden = here;
+  $("run").hidden = !here;
+  for (const input of [$("file"), ...own]) input.disabled = busy;
+  if (!here) return showReady();
+  const started = r.step > 0, last = r.step === r.steps;
+  const states = {
+    download: ["Downloading " + r.name + " (" + r.size + ")", "Nothing is downloaded to your computer."],
+    prepare: ["Getting ready", ""],
+    train: !started ? ["Getting ready", "frugl builds the program that trains this model. The first time takes longer."]
+      : last || r.keep ? ["Saving what it learned", ""]
+      : ["Playing the training of " + r.name, "Nothing is trained on your computer."],
+    done: [last ? "Done. " + r.name + " learned from the examples." : "Stopped after " + r.step + " of " + r.steps + " steps. It kept what it learned.", ""],
+    stopped: ["Stopped.", "You can play the recording again."],
+    failed: ["This did not work.", r.error],
+  };
+  const [title, more] = states[r.phase];
+  if ($("state").textContent !== title) $("state").textContent = title;
+  $("state-more").textContent = more;
+  $("state-more").className = r.phase === "failed" ? "bad" : "muted";
+  const part = r.phase === "download" ? r.have : r.step / r.steps;
+  $("progress").hidden = !busy;
+  $("bar").style.width = 100 * part + "%";
+  $("progress").setAttribute("aria-valuenow", Math.round(100 * part));
+  $("curve").hidden = !r.loss.length && !r.kept.length;
+  $("step").textContent = r.step + " of " + r.steps;
+  $("progress-now").hidden = !busy;
+  $("left").textContent = r.left === null ? "..." : time(r.left);
+  $("note").hidden = !r.note;
+  $("note").textContent = r.note;
+  $("saved").hidden = r.phase !== "done";
+  $("saved-dir").textContent = r.dir;
+  $("saved-chat").textContent = r.chat;
+  // Before the first step there is nothing to keep.
+  asking &&= r.phase === "train" && !last && !r.keep;
+  $("ask").hidden = !asking;
+  $("stop").hidden = !busy || asking || r.keep;
+  showResult(r);
+  $("again").hidden = busy;
+  draw(r);
+}
+
+/** The error on the examples kept aside, before the training and after it. */
+function showResult(r) {
+  const first = r.kept[0], last = r.kept.at(-1);
+  $("result").hidden = r.phase !== "done" || r.kept.length < 2;
+  if ($("result").hidden) return;
+  // More digits only where one would show no change.
+  const digits = [1, 2].find((n) => first[1].toFixed(n) !== last[1].toFixed(n)) || 2;
+  $("before").textContent = first[1].toFixed(digits);
+  $("after").textContent = last[1].toFixed(digits);
+  $("after-what").textContent = last[0] === r.step ? "after" : "at step " + last[0];
+  $("result-more").textContent = last[1] < first[1]
+    ? "Lower is better. This says how far its answers are from the examples."
+    : "Lower is better, so this run did not help. Give it more examples or try a larger model.";
+}
+
+/** The error at each step: a line for the examples it learns from and dots for those kept aside. */
+function draw(r) {
+  const c = $("plot"), ratio = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (!w) return;
+  c.width = w * ratio;
+  c.height = h * ratio;
+  const g = c.getContext("2d");
+  g.scale(ratio, ratio);
+  const color = (name) => getComputedStyle(c).getPropertyValue(name);
+  const left = 34, bottom = h - 26;
+  const highest = Math.max(1, ...r.loss.map((p) => p[1]), ...r.kept.map((p) => p[1]));
+  const unit = [0.5, 1, 2, 5, 10, 20].find((u) => highest / u <= 5) || highest / 4;
+  const top = Math.ceil(highest / unit) * unit;
+  const x = (step) => left + (w - left - 8) * step / r.steps, y = (v) => bottom - (bottom - 10) * v / top;
+  g.font = "13px system-ui, sans-serif";
+  g.textBaseline = "middle";
+  for (let v = 0; v <= top + 1e-9; v += unit) {
+    g.strokeStyle = color(v ? "--line" : "--axis");
+    g.beginPath(); g.moveTo(left, y(v)); g.lineTo(w, y(v)); g.stroke();
+    g.fillStyle = color("--muted");
+    g.fillText(+v.toFixed(1), 0, y(v));
+  }
+  g.fillText("step 0", left, h - 8);
+  g.textAlign = "right";
+  g.fillText(r.steps, w, h - 8);
+  const line = (points, style, width) => {
+    g.strokeStyle = color(style);
+    g.lineWidth = width;
+    g.lineJoin = "round";
+    g.beginPath();
+    for (const [step, v] of points) g.lineTo(x(step), y(v));
+    g.stroke();
+  };
+  // Each step reads other examples, so the error jumps. The thick line is its average.
+  let mean = 0, weight = 0;
+  const smooth = r.loss.map(([step, v]) => {
+    mean = 0.85 * mean + 0.15 * v;
+    weight = 0.85 * weight + 0.15;
+    return [step, mean / weight];
+  });
+  $("loss").textContent = smooth.length ? smooth.at(-1)[1].toFixed(2) : "...";
+  line(r.loss, "--soft", 1.5);
+  line(smooth, "--s2", 3);
+  g.fillStyle = color("--s1");
+  for (const [step, v] of r.kept) {
+    g.beginPath(); g.arc(x(step), y(v), 5, 0, 7); g.fill();
+  }
+}
+
+$("go").addEventListener("click", async () => {
+  $("go").disabled = true;
+  $("go-bad").hidden = true;
+  try {
+    now = await ask("/api/train", { method: "POST", body: JSON.stringify({ model: choice().id }) });
+    closed = false;
+    show();
+    $("train").scrollIntoView({ block: "start" });
+  } catch (e) {
+    $("go-bad").textContent = e.message;
+    $("go-bad").hidden = false;
+    $("go").disabled = false;
+  }
+});
+async function stop(keep) {
+  asking = false;
+  now = await ask("/api/stop", { method: "POST", body: JSON.stringify({ keep }) }).catch(() => now);
+  show();
+}
+$("stop").addEventListener("click", () => {
+  stop(false);
+});
+$("keep").addEventListener("click", () => stop(true));
+$("throw").addEventListener("click", () => stop(false));
+$("on").addEventListener("click", () => {
+  asking = false;
+  show();
+});
+$("again").addEventListener("click", () => {
+  picked = now.run.model;
+  closed = true;
+  show();
+});
+for (const b of document.querySelectorAll("[data-copy]")) {
+  b.addEventListener("click", async () => {
+    const text = $(b.dataset.copy);
+    try {
+      await navigator.clipboard.writeText(text.textContent);
+      b.textContent = "Copied";
+    } catch {
+      getSelection().selectAllChildren(text);
+      b.textContent = "Selected";
+    }
+    setTimeout(() => { b.textContent = "Copy"; }, 2000);
+  });
+}
+addEventListener("resize", () => now?.run && !closed && draw(now.run));
+
+function showAlert(error) {
+  const box = $("alert");
+  box.hidden = !error && now.cc;
+  if (error) box.textContent = error;
+  else if (!now.cc) {
+    const command = now.mac ? "xcode-select --install" : "sudo apt install build-essential";
+    box.replaceChildren("frugl needs a C compiler and this computer does not have one yet. Open a terminal, paste ",
+      el("code", {}, command), " and press Enter. When it is done load this page again.");
+  }
+}
+
+function show() {
+  showAlert();
+  showModels();
+  showExamples();
+  showRun();
+  $("dir").textContent = now.dir;
+}
+
+async function refresh() {
+  let wait = 1000;
+  try {
+    now = await ask("/api/state");
+    show();
+    wait = running() ? 150 : 500;
+  } catch (e) {
+    // frugl app was started again, so this page has an old token.
+    if (e.status === 403) return location.reload();
+    showAlert(e.message);
+    wait = 3000;
+  }
+  setTimeout(refresh, wait);
+}
+refresh();
+}
