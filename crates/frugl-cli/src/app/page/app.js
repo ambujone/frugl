@@ -321,13 +321,13 @@ function showChat(r) {
 
 $("say").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const words = $("words").value.trim(), r = now.run;
+  const words = $("message").value.trim(), r = now.run;
   if (!words || waiting) return;
   const asked = [...chat, { role: "user", content: words }];
   const reply = { role: "assistant", content: "" };
   const mine = chat = [...asked, reply];
   waiting = true;
-  $("words").value = "";
+  $("message").value = "";
   $("say-more").textContent = asked.length === 1 ? "The first answer takes longer. The model has to start." : "";
   showChat(r);
   const each = (text) => {
@@ -342,7 +342,7 @@ $("say").addEventListener("submit", async (e) => {
   } catch (error) {
     // The message goes back to where it was typed.
     if (chat === mine) chat = asked.slice(0, -1);
-    $("words").value ||= words;
+    $("message").value ||= words;
     $("say-more").textContent = error.message;
   }
   waiting = false;
@@ -351,7 +351,7 @@ $("say").addEventListener("submit", async (e) => {
 $("over").addEventListener("click", () => {
   chat = [];
   showChat(now.run);
-  $("words").focus();
+  $("message").focus();
 });
 
 // Whether the page lists all the answers of the test, and how many it lists at first.
