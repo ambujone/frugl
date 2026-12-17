@@ -88,6 +88,10 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   interpreter and in C, that recomputation does not change results and
   that lower precision ends close to the f32 losses. See
   [memory-planning.md](memory-planning.md).
+- `frugl-image`: reads the PNG and JPEG files that a model is asked about and
+  resizes the pictures. It has no unsafe code. It checks sizes before it
+  takes memory, and a damaged file gives an error. Its pixels are those of
+  Pillow, and those of torchvision after a resize.
 - `frugl`: a command-line tool that checks `.frugl` programs, lowers them to
   `.fgir`, checks, prints and runs `.fgir` files, derives a training step
   from a forward graph with `frugl grad`, plans its memory with

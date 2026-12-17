@@ -15,6 +15,7 @@ mod exif;
 mod inflate;
 mod jpeg;
 mod png;
+mod resize;
 
 /// The most pixels of a picture. The large photos of phones have 49 million.
 pub const MAX_PIXELS: usize = 50_000_000;
