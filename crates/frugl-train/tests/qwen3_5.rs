@@ -19,6 +19,9 @@
 //! ```text
 //! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test qwen3_5 -- --ignored --nocapture
 //! ```
+//!
+//! With `FRUGL_CUDA_NVCC=1` the compiled models of all tests are built with
+//! `nvcc` and run on the GPU instead of as C on the CPU.
 
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_train::json::Json;
@@ -116,6 +119,14 @@ fn config(tied: bool) -> String {
     CONFIG.replace("\"tie_word_embeddings\": true", &want)
 }
 
+/// Where the compiled models run.
+fn device() -> Device {
+    match std::env::var_os("FRUGL_CUDA_NVCC") {
+        Some(v) if v == "1" => Device::Cuda,
+        _ => Device::Cpu,
+    }
+}
+
 fn dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("frugl-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -190,7 +201,7 @@ fn steps(
     mut each: impl FnMut(usize, &[f64]),
 ) -> Vec<u32> {
     let sampler = t
-        .build_sampler(opts, Device::Cpu, Weights::F32, || {})
+        .build_sampler(opts, device(), Weights::F32, || {})
         .unwrap();
     let mut ids = tokens.to_vec();
     t.with_sampler(&sampler, params, 0, |m, cache| {
@@ -264,9 +275,9 @@ fn logits_and_greedy_tokens_match_transformers() {
             portable_gemm: true,
             ..COptions::default()
         };
-        let c = t.build_c(&opts).unwrap();
+        let c = t.build_native(&opts, device(), || {}).unwrap();
         check(
-            "C",
+            "compiled",
             f64s(t.forward_c(&c, &env, &batch).unwrap().1),
             &want,
             1e-3,
@@ -274,7 +285,12 @@ fn logits_and_greedy_tokens_match_transformers() {
         let row: Vec<u32> = idx[..12].iter().map(|&x| x as u32).collect();
         let mut got = Vec::new();
         steps(&t, &opts, params.clone(), &row, 0, |_, x| got.extend(x));
-        check("C, a token at a time", got, &want[..want.len() / 2], 1e-3);
+        check(
+            "compiled, a token at a time",
+            got,
+            &want[..want.len() / 2],
+            1e-3,
+        );
         for (prompt, want) in lists(&golden, "prompts")
             .iter()
             .zip(lists(of_kind, "greedy"))
@@ -437,8 +453,19 @@ fn loss_and_gradients_match_transformers() {
                 portable_gemm: true,
                 ..COptions::default()
             };
-            let run = t.run_c(&t.build_c(&opts).unwrap(), start, |_| {}).unwrap();
-            check("C", run.losses[0], grads(&m, &t, &run.env.states), 1e-2);
+            let run = t
+                .run_c(
+                    &t.build_native(&opts, device(), || {}).unwrap(),
+                    start,
+                    |_| {},
+                )
+                .unwrap();
+            check(
+                "compiled",
+                run.losses[0],
+                grads(&m, &t, &run.env.states),
+                1e-2,
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -533,7 +560,7 @@ fn a_model_of_the_hub_matches_transformers() {
             mask: None,
             adv: None,
         };
-        let c = t.build_c(&opts).unwrap();
+        let c = t.build_native(&opts, device(), || {}).unwrap();
         let (_, full) = t.forward_c(&c, &env, &batch).unwrap();
         drop((c, env));
         let row = |p: usize| full[p * v..][..v].iter().map(|&x| x as f64);
@@ -606,7 +633,13 @@ fn gradients_of_a_model_of_the_hub_match_transformers() {
         cache: default_cache(),
         ..COptions::default()
     };
-    let run = t.run_c(&t.build_c(&opts).unwrap(), start, |_| {}).unwrap();
+    let run = t
+        .run_c(
+            &t.build_native(&opts, device(), || {}).unwrap(),
+            start,
+            |_| {},
+        )
+        .unwrap();
     let got = grads(&m, &t, &run.env.states);
     let off = (run.losses[0] - loss).abs();
     println!("loss {:.6}, {off:.1e} from transformers", run.losses[0]);
