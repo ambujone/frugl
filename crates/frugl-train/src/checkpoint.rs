@@ -343,6 +343,38 @@ impl Params {
         })
     }
 
+    /// The params `params` of a part of the model in the safetensors file or
+    /// index at `path`, from the tensors that `from` names for them. The
+    /// file's other tensors stay unread. It must hold every param.
+    pub(crate) fn of_part(
+        path: &Path,
+        params: &[ParamInfo],
+        from: &[(String, String)],
+    ) -> Result<Params, String> {
+        let io = |e: std::io::Error| io_message(&e);
+        let mut head = Vec::new();
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        (&mut file).take(9).read_to_end(&mut head).map_err(io)?;
+        let st = match is_index(&head) {
+            true => SafeTensors::open_index(path)?,
+            false => {
+                let len = file.metadata().map_err(io)?.len();
+                SafeTensors::new(file, len)?
+            }
+        };
+        let params = params.iter().map(|p| {
+            let (names, shape) = file_tensors(from, p);
+            file_param(&st, p, &names, &shape)?.ok_or_else(|| {
+                format!(
+                    "the file has no `{}`, which param `{}` names",
+                    names[0], p.name
+                )
+            })
+        });
+        let params = params.collect::<Result<_, _>>()?;
+        Params::in_file(st, params)
+    }
+
     /// The number of params.
     pub fn len(&self) -> usize {
         self.names().len()
@@ -434,7 +466,11 @@ impl Params {
 
     /// Takes param `name`, which must have `shape`, or `None` if there is
     /// none of that name.
-    fn take(&mut self, name: &str, shape: &[usize]) -> Result<Option<Param<'_>>, String> {
+    pub(crate) fn take(
+        &mut self,
+        name: &str,
+        shape: &[usize],
+    ) -> Result<Option<Param<'_>>, String> {
         let Some(held) = self.held.iter_mut().find(|h| h.names().contains(&name)) else {
             return Ok(None);
         };
@@ -474,6 +510,47 @@ impl Param<'_> {
             Param::File(st, tensors) => read_param(st, tensors),
         }
     }
+}
+
+/// The names that `from` gives the tensors of `p` in a file and the shape
+/// of each, or else its own.
+fn file_tensors(from: &[(String, String)], p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
+    let shape = &p.ty.shape;
+    let Some((_, from)) = from.iter().find(|t| t.0 == p.name) else {
+        return (vec![p.name.clone()], shape.clone());
+    };
+    frugl_front::tensor_names(from, shape).expect("the compiler checks tensor names")
+}
+
+/// Param `p` in the tensors `names` of `st`, each of shape `want`, or `None`
+/// if the file has none of them.
+fn file_param<R: Read + std::io::Seek>(
+    st: &SafeTensors<R>,
+    p: &ParamInfo,
+    names: &[String],
+    want: &[usize],
+) -> Result<Option<FileParam>, String> {
+    if names.iter().all(|n| st.get(n).is_none()) {
+        return Ok(None);
+    }
+    let mut tensors = Vec::with_capacity(names.len());
+    for name in names {
+        let t = st
+            .get(name)
+            .ok_or_else(|| format!("the file has no `{name}`, which param `{}` names", p.name))?;
+        if t.shape != want {
+            return Err(format!(
+                "`{name}` is {:?} in the file, param `{}` needs {want:?}",
+                t.shape, p.name
+            ));
+        }
+        tensors.push(t.clone());
+    }
+    Ok(Some(FileParam {
+        name: p.name.clone(),
+        shape: p.ty.shape.clone(),
+        tensors,
+    }))
 }
 
 /// The values of a param that `tensors` of `st` hold, one after another:
@@ -1236,11 +1313,7 @@ impl Trainer {
     /// gives (see [`frugl_front::tensor_names`]), or else the param's own
     /// name.
     pub(crate) fn file_tensors(&self, p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
-        let shape = &p.ty.shape;
-        let Some((_, from)) = self.tensors.iter().find(|t| t.0 == p.name) else {
-            return (vec![p.name.clone()], shape.clone());
-        };
-        frugl_front::tensor_names(from, shape).expect("the compiler checks tensor names")
+        file_tensors(&self.tensors, p)
     }
 
     /// [`Trainer::file_tensors`] of each root param.
@@ -1266,28 +1339,10 @@ impl Trainer {
         let mut used = 0;
         let mut out = Vec::with_capacity(self.fwd.params.len());
         for (p, (names, want)) in self.fwd.params.iter().zip(tensors) {
-            if names.iter().all(|n| st.get(n).is_none()) {
-                continue;
+            if let Some(param) = file_param(st, p, names, want)? {
+                used += names.len();
+                out.push(param);
             }
-            let mut tensors = Vec::with_capacity(names.len());
-            for name in names {
-                let t = st.get(name).ok_or_else(|| {
-                    format!("the file has no `{name}`, which param `{}` names", p.name)
-                })?;
-                if t.shape != *want {
-                    return Err(format!(
-                        "`{name}` is {:?} in the file, param `{}` needs {want:?}",
-                        t.shape, p.name
-                    ));
-                }
-                tensors.push(t.clone());
-                used += 1;
-            }
-            out.push(FileParam {
-                name: p.name.clone(),
-                shape: p.ty.shape.clone(),
-                tensors,
-            });
         }
         if used != st.tensors.len() {
             let names: std::collections::HashSet<&str> = (tensors.iter().flat_map(|t| &t.0))

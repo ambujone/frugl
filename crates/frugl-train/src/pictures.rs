@@ -24,6 +24,32 @@ pub(crate) fn channels(g: &Graph) -> Option<usize> {
     }
 }
 
+/// The pixels of a picture: red, green and blue from 0 to 255 for each, row
+/// by row from the top left.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Rgb {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) data: Vec<u8>,
+}
+
+impl Rgb {
+    pub fn new(width: usize, height: usize, data: Vec<u8>) -> Result<Rgb, String> {
+        let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(3));
+        if bytes != Some(data.len()) {
+            return Err(format!(
+                "a picture of {width}x{height} pixels cannot have {} bytes",
+                data.len()
+            ));
+        }
+        Ok(Rgb {
+            width,
+            height,
+            data,
+        })
+    }
+}
+
 /// A picture as a text model reads it: a grid of tokens, each a vector.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Picture {

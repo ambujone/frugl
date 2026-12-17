@@ -31,10 +31,12 @@ mod gemma4;
 mod gguf;
 mod multimodal;
 mod qwen3_5;
+mod qwen3_5_vision;
 
 pub(crate) use gemma4::unread_key;
 pub(crate) use gguf::{known_gguf, write_gguf};
 pub(crate) use multimodal::{keep_text, text_name, whole_name};
+pub use qwen3_5_vision::Vision;
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]
@@ -370,6 +372,8 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     text_program(&j, o)
 }
 
+const ONLY_QWEN3_5: &str = "frugl reads pictures with Qwen3_5ForConditionalGeneration only for now";
+
 /// As [`hf_program`] for the text model of a model that reads pictures. The
 /// program takes the vectors of a picture in the place of the embeddings of
 /// its image tokens, and the time, height and width of each token.
@@ -385,7 +389,7 @@ pub fn hf_image_program(config: &[u8], o: &NewOptions) -> Result<String, String>
             let program = qwen3_5::image_program(&j, &text, o)?;
             Ok(format!("{note}//\n{program}"))
         }
-        _ => Err("frugl reads pictures with Qwen3_5ForConditionalGeneration only for now".into()),
+        _ => Err(ONLY_QWEN3_5.into()),
     }
 }
 

@@ -508,7 +508,7 @@ pub(crate) fn plan_models(
 
 /// `g` with each param `p` stored as `dtypes[p]`, for sampling with
 /// `weights`.
-fn stored<'a>(g: &'a Graph, weights: Weights, dtypes: &[DType]) -> Cow<'a, Graph> {
+pub(crate) fn stored<'a>(g: &'a Graph, weights: Weights, dtypes: &[DType]) -> Cow<'a, Graph> {
     match weights {
         Weights::F32 => Cow::Borrowed(g),
         _ => Cow::Owned(store_params(g, |p| dtypes[p])),
