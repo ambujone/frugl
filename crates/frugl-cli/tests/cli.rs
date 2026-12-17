@@ -3007,6 +3007,12 @@ struct AppServer {
 #[cfg(unix)]
 impl AppServer {
     fn start(dir: &Path, steps: &str) -> AppServer {
+        // The other models are not there and nothing downloads them.
+        AppServer::start_with(dir, steps, "http://127.0.0.1:9", None)
+    }
+
+    /// With Hugging Face at `hub` and an access token for it.
+    fn start_with(dir: &Path, steps: &str, hub: &str, token: Option<&str>) -> AppServer {
         use std::io::BufRead;
         let cache = dir.join("cache");
         let model = cache.join("frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct");
@@ -3017,12 +3023,16 @@ impl AppServer {
                 std::fs::copy(&f, model.join(f.file_name().unwrap())).unwrap();
             }
         }
-        let mut process = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        match token {
+            Some(t) => command.env("HF_TOKEN", t),
+            None => command.env_remove("HF_TOKEN"),
+        };
+        let mut process = command
             .args(["app", "--no-open", "--port", "0", "--steps", steps, "--dir"])
             .arg(dir.join("my runs"))
             .env("XDG_CACHE_HOME", &cache)
-            // The other models are not there and nothing downloads them.
-            .env("HF_ENDPOINT", "http://127.0.0.1:9")
+            .env("HF_ENDPOINT", hub)
             .env_remove("HF_HOME")
             .env_remove("HF_HUB_CACHE")
             .stdout(std::process::Stdio::piped())
@@ -3080,26 +3090,46 @@ impl AppServer {
         }
     }
 
-    /// Trains the tiny model on a table of 20 rows, one of them long.
-    fn train(&self) {
-        let rows: String = (0..19).map(|i| format!("ping {i},pong {i}\n")).collect();
-        let rows = format!("{rows}sea,{}\n", "salt ".repeat(60));
-        self.train_on("/api/examples", &format!("my.csv\n{rows}"));
+    /// Picks model `id` and gives what the page says of it once it was
+    /// checked, with the model that is picked then.
+    fn look(&self, id: &str) -> (Json, String) {
+        let body = format!(r#"{{"model":"{id}"}}"#);
+        let (status, text) = self.send("POST", "/api/pick", &body);
+        assert_eq!(status, 200, "{text}");
+        let find = |s: &Json| match s.get("models") {
+            Some(Json::Arr(models)) => (models.iter())
+                .find(|m| m.get("id").and_then(Json::as_str) == Some(id))
+                .cloned(),
+            _ => None,
+        };
+        let state = self.wait(|s| find(s).is_some_and(|m| m.get("fits").is_some()));
+        let pick = state.get("pick").and_then(Json::as_str).unwrap_or("");
+        (find(&state).unwrap(), pick.to_string())
     }
 
-    /// Sends `body` to `path` for the examples and starts to train on them.
-    fn train_on(&self, path: &str, body: &str) {
-        self.wait(|s| match s.get("models") {
-            Some(Json::Arr(m)) => m[0].get("fits") == Some(&Json::Bool(true)),
-            _ => false,
-        });
+    /// Trains the tiny model on a table of 20 rows, one of them long.
+    fn train(&self) {
+        self.train_model("HuggingFaceTB/SmolLM2-135M-Instruct");
+    }
+
+    /// Trains model `id` on that table.
+    fn train_model(&self, id: &str) {
+        let rows: String = (0..19).map(|i| format!("ping {i},pong {i}\n")).collect();
+        let rows = format!("{rows}sea,{}\n", "salt ".repeat(60));
+        self.train_on(id, "/api/examples", &format!("my.csv\n{rows}"));
+    }
+
+    /// Sends `body` to `path` for the examples and starts to train model
+    /// `id` on them.
+    fn train_on(&self, id: &str, path: &str, body: &str) {
+        self.look(id);
         let (status, text) = self.send("POST", path, body);
         assert_eq!(status, 200, "{text}");
-        let model = r#"{"model":"HuggingFaceTB/SmolLM2-135M-Instruct"}"#;
-        let (status, text) = self.send("POST", "/api/train", model);
+        let model = format!(r#"{{"model":"{id}"}}"#);
+        let (status, text) = self.send("POST", "/api/train", &model);
         assert_eq!(status, 200, "{text}");
         // One run at a time.
-        assert_eq!(self.send("POST", "/api/train", model).0, 409);
+        assert_eq!(self.send("POST", "/api/train", &model).0, 409);
     }
 }
 
@@ -3219,7 +3249,8 @@ fn app_tests_a_recurrent_model() {
         );
     tiny_chat_model_of(&dir, &config);
     let app = AppServer::start(&dir, "2");
-    app.train_on("/api/own-example", r#"{"example":"requests"}"#);
+    let id = "HuggingFaceTB/SmolLM2-135M-Instruct";
+    app.train_on(id, "/api/own-example", r#"{"example":"requests"}"#);
     let state = app.wait(|s| !matches!(phase(s), "prepare" | "train" | "test"));
     assert_eq!(phase(&state), "done", "{state:?}");
     let run = state.get("run").unwrap();
@@ -3277,12 +3308,202 @@ fn app_stops_what_it_started() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The answer of a page's model at `name`, as text.
+#[cfg(unix)]
+fn text_of(model: &Json, name: &str) -> String {
+    (model.get(name).and_then(Json::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The page finds a model of Hugging Face, checks it before its weights
+/// download and trains it as one of its own. The pick is kept by the
+/// server, so it is there after the page loads again.
+#[cfg(unix)]
+#[test]
+fn app_trains_a_model_that_the_user_found() {
+    if !have_cc() || !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-find-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let (url, log) = fake_hub(&dir.join("model"));
+    let app = AppServer::start_with(&dir, "6", &url, Some("hf_secret"));
+    let (model, pick) = app.look("owner/tiny");
+    assert_eq!(model.get("fits"), Some(&Json::Bool(true)), "{model:?}");
+    assert_eq!(pick, "owner/tiny");
+    assert!(text_of(&model, "about").contains("we have not tested it"));
+    assert_eq!(text_of(&model, "page"), format!("{url}/owner/tiny"));
+    let asked = log.lock().unwrap().clone();
+    for large in ["model.safetensors", "tokenizer.json"] {
+        assert!(!asked.iter().any(|r| r.contains(large)), "{asked:?}");
+    }
+    // Other capitals are the same model.
+    let (status, _) = app.send("POST", "/api/pick", r#"{"model":"Owner/TINY"}"#);
+    assert_eq!(status, 200);
+    let state = app.wait(|_| true);
+    assert_eq!(text_of(&state, "pick"), "owner/tiny");
+
+    app.train_model("owner/tiny");
+    let before = ["download", "prepare", "train", "test"];
+    let state = app.wait(|s| !before.contains(&phase(s)));
+    assert_eq!(phase(&state), "done", "{state:?}");
+    assert_eq!(text_of(state.get("run").unwrap(), "model"), "owner/tiny");
+    assert!(dir.join("my runs/run-1/learned.safetensors").exists());
+    // A model of the list can be picked after it.
+    let first = "HuggingFaceTB/SmolLM2-135M-Instruct";
+    assert_eq!(app.look(first).1, first);
+    assert!(!app.send("GET", "/api/state", "").1.contains("hf_secret"));
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The page says why it cannot train a model and what to do, and the pick
+/// of before stays.
+#[cfg(unix)]
+#[test]
+fn app_says_why_a_model_cannot_train() {
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-why-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let (url, log) = fake_hub(&dir.join("model"));
+    let app = AppServer::start_with(&dir, "6", &url, None);
+    let first = "HuggingFaceTB/SmolLM2-135M-Instruct";
+    app.look(first);
+    for (id, why) in [
+        ("owner/none", "no public model with the name owner/none"),
+        ("owner/gated", "locked until you accept its license"),
+        ("owner/gguf", "These are GGUF files."),
+        ("owner/lora", "an add-on for another model"),
+        ("owner/bin", "does not have the files that frugl trains"),
+        ("owner/embed", "It turns text into numbers for a search."),
+        ("owner/phi", "cannot train this kind of model yet: Phi3."),
+        ("owner/small", "made smaller already"),
+        ("owner/base", "has no chat format"),
+        ("owner/odd", "cannot write chats in the format"),
+        ("owner/huge", "Does not fit: needs at least "),
+    ] {
+        let (model, pick) = app.look(id);
+        assert_eq!(model.get("fits"), Some(&Json::Bool(false)), "{model:?}");
+        let room = text_of(&model, "room");
+        assert!(room.contains(why), "{id}: {room}");
+        assert_eq!(pick, first, "{id}");
+        let train = format!(r#"{{"model":"{id}"}}"#);
+        assert_eq!(app.send("POST", "/api/train", &train).0, 409, "{id}");
+        // Only a model that is there has a page, and only a locked one
+        // needs a token.
+        assert_eq!(text_of(&model, "page").is_empty(), id == "owner/none");
+        assert_eq!(text_of(&model, "tokens").is_empty(), id != "owner/gated");
+        let base = matches!(id, "owner/gguf" | "owner/small" | "owner/lora");
+        assert_eq!(text_of(&model, "base") == "owner/tiny", base, "{model:?}");
+    }
+    let asked = log.lock().unwrap().clone();
+    assert!(!asked.iter().any(|r| r.contains("model.safetensors from")));
+    assert_eq!(app.send("POST", "/api/pick", r#"{"model":"../x"}"#).0, 400);
+    drop(app);
+
+    // Without a connection the page says so.
+    let app = AppServer::start(&dir, "6");
+    let (model, _) = app.look("owner/tiny");
+    let room = text_of(&model, "room");
+    assert!(room.contains("cannot reach Hugging Face"), "{room}");
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A model that `fake_hub` lists besides the one it serves: its name, what
+/// the API says of it, its files and its config.json and
+/// tokenizer_config.json.
+struct Other(
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    String,
+    String,
+);
+
+/// Models that frugl app cannot train, each for another reason. `config` and
+/// `template` are those of a model that it can.
+fn others(config: &str, template: &str) -> Vec<Other> {
+    const WHOLE: &[&str] = &[
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ];
+    let of_tiny = r#""tags": ["base_model:quantized:owner/tiny"]"#;
+    let with = |more: &str| config.replacen('{', &format!("{{{more},"), 1);
+    let t = || template.to_string();
+    let huge = config
+        .replace(r#""hidden_size": 32"#, r#""hidden_size": 65536"#)
+        .replace(
+            r#""intermediate_size": 64"#,
+            r#""intermediate_size": 999936"#,
+        );
+    vec![
+        Other(
+            "gguf",
+            of_tiny,
+            &["tiny-q4.gguf", "config.json"],
+            with("\"x\": 1"),
+            t(),
+        ),
+        Other(
+            "lora",
+            of_tiny,
+            &["adapter_config.json", "adapter_model.safetensors"],
+            t(),
+            t(),
+        ),
+        Other(
+            "bin",
+            "\"x\": 1",
+            &["config.json", "pytorch_model.bin"],
+            t(),
+            t(),
+        ),
+        Other(
+            "embed",
+            r#""pipeline_tag": "feature-extraction""#,
+            WHOLE,
+            t(),
+            t(),
+        ),
+        Other(
+            "phi",
+            "\"x\": 1",
+            WHOLE,
+            config.replace("Llama", "Phi3"),
+            t(),
+        ),
+        Other(
+            "small",
+            of_tiny,
+            WHOLE,
+            with(r#""quantization": {"bits": 4}"#),
+            t(),
+        ),
+        Other("base", "\"x\": 1", WHOLE, config.into(), "{}".into()),
+        Other(
+            "odd",
+            "\"x\": 1",
+            WHOLE,
+            config.into(),
+            r#"{"chat_template": "{{ x }}"}"#.into(),
+        ),
+        Other("huge", "\"x\": 1", WHOLE, huge, t()),
+    ]
+}
+
 /// A stand-in for Hugging Face on 127.0.0.1. It serves the files of the
 /// model directory `dir` as the model `owner/tiny`, and as `owner/bad`,
 /// whose listed SHA-256 of model.safetensors is wrong. It lists them for
 /// `owner/gated`, whose files need a token it never accepts. It cuts off
 /// the first download of model.safetensors halfway and logs the path and
-/// the first byte asked for of each request. Returns its URL and the log.
+/// the first byte asked for of each request, with a word for a token. It
+/// has the models of [`others`] too. Returns its URL and the log.
 fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3312,6 +3533,9 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
     };
     let api = listing("");
     let bad = listing(&format!(r#", "lfs": {{"sha256": "{}"}}"#, "0".repeat(64)));
+    let gated = api.replacen('{', r#"{"gated": "manual", "#, 1);
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    let others = others(&read("config.json"), &read("tokenizer_config.json"));
     std::thread::spawn(move || {
         let mut cut = true;
         for stream in listener.incoming() {
@@ -3336,11 +3560,34 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                     _ => {}
                 }
             }
-            requests.lock().unwrap().push(format!("{path} from {from}"));
-            let (status, body) = match path.as_str() {
-                "/api/models/owner/tiny?blobs=true" | "/api/models/owner/gated?blobs=true" => {
-                    ("200 OK", api.clone().into_bytes())
+            let with = if token { " with a token" } else { "" };
+            requests
+                .lock()
+                .unwrap()
+                .push(format!("{path} from {from}{with}"));
+            let other = others.iter().find_map(|o| {
+                let api = format!("/api/models/owner/{}?blobs=true", o.0);
+                let file = format!("/owner/{}/resolve/c0ffee/", o.0);
+                if path == api {
+                    let files: Vec<String> = (o.2.iter())
+                        .map(|f| format!(r#"{{"rfilename": "{f}"}}"#))
+                        .collect();
+                    let files = files.join(", ");
+                    return Some(format!(
+                        r#"{{{}, "sha": "c0ffee", "siblings": [{files}]}}"#,
+                        o.1
+                    ));
                 }
+                match path.strip_prefix(&file)? {
+                    "config.json" => Some(o.3.clone()),
+                    "tokenizer_config.json" => Some(o.4.clone()),
+                    _ => None,
+                }
+            });
+            let (status, body) = match path.as_str() {
+                _ if other.is_some() => ("200 OK", other.unwrap().into_bytes()),
+                "/api/models/owner/tiny?blobs=true" => ("200 OK", api.clone().into_bytes()),
+                "/api/models/owner/gated?blobs=true" => ("200 OK", gated.clone().into_bytes()),
                 "/api/models/owner/bad?blobs=true" => ("200 OK", bad.clone().into_bytes()),
                 p if p.starts_with("/owner/tiny/resolve/c0ffee/")
                     || p.starts_with("/owner/bad/resolve/c0ffee/") =>

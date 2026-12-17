@@ -25,6 +25,9 @@ const WEIGHTS: &str = "model.safetensors";
 /// The index of weights split across several files.
 const INDEX: &str = "model.safetensors.index.json";
 
+/// How a model splits text into tokens, which can take megabytes.
+const TOKENIZER: &str = "tokenizer.json";
+
 /// What a command reads of a model.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Need {
@@ -96,10 +99,7 @@ pub fn local_checked(
     if Path::new(path).exists() || !is_id(path) {
         return Ok(path.into());
     }
-    let cache = frugl_train::default_cache().ok_or(
-        "frugl keeps downloaded models in ~/.cache/frugl/hf, but HOME is not set. \
-         Set HOME or XDG_CACHE_HOME",
-    )?;
+    let cache = frugl_train::default_cache().ok_or(NO_CACHE)?;
     let utf8 = |p: PathBuf| {
         p.into_os_string()
             .into_string()
@@ -133,6 +133,16 @@ fn kept(cache: &Path, id: &str, need: Need) -> Option<PathBuf> {
 pub fn downloaded(id: &str) -> Option<PathBuf> {
     kept(&frugl_train::default_cache()?, id, Need::Model)
 }
+
+/// The directory that frugl downloads model `id` to.
+pub fn cache_dir(id: &str) -> Result<PathBuf, String> {
+    let cache = frugl_train::default_cache();
+    Ok(model_dir(&cache.ok_or(NO_CACHE)?, id))
+}
+
+/// What a computer without a home folder gets.
+const NO_CACHE: &str = "frugl keeps downloaded models in ~/.cache/frugl/hf, but HOME is not set. \
+                        Set HOME or XDG_CACHE_HOME";
 
 /// The files in the model directory `dir` that hold its weights, with
 /// their index if there are several.
@@ -341,10 +351,30 @@ fn check(id: &str, dir: &Path, split: bool) -> Result<(), String> {
 }
 
 /// What Hugging Face says about a model.
-struct Repo {
+pub struct Repo {
+    /// Its id as Hugging Face writes it, if the answer has one. An id in
+    /// other capitals and the old id of a renamed model lead to it.
+    pub id: Option<String>,
+    /// Whether its files need a license to be accepted.
+    pub gated: bool,
+    /// What it is for, such as `text-generation`.
+    pub task: Option<String>,
+    /// The model that this one was made from, if it is one.
+    pub base: Option<String>,
     /// The commit that every file is downloaded from, so that they match.
     sha: String,
     files: Vec<RepoFile>,
+}
+
+impl Repo {
+    pub fn has(&self, file: &str) -> bool {
+        self.files.iter().any(|f| f.name == file)
+    }
+
+    /// Whether the name of a file ends in `end`.
+    pub fn has_kind(&self, end: &str) -> bool {
+        self.files.iter().any(|f| f.name.ends_with(end))
+    }
 }
 
 struct RepoFile {
@@ -388,10 +418,37 @@ fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| bad("a file without `rfilename`"))?;
+    let text = |name: &str| j.get(name).and_then(Json::as_str);
+    let id = text("id").filter(|s| is_id(s)).map(String::from);
+    // The tags name it as `base_model:OWNER/NAME`, with how the model was
+    // made from it in the middle of some.
+    let tags = match j.get("tags") {
+        Some(Json::Arr(tags)) => &tags[..],
+        _ => &[],
+    };
+    let mut bases: Vec<&str> = (tags.iter())
+        .filter_map(|t| t.as_str()?.strip_prefix("base_model:")?.rsplit(':').next())
+        .filter(|b| is_id(b) && Some(*b) != id.as_deref())
+        .collect();
+    bases.sort_unstable();
+    bases.dedup();
     Ok(Repo {
+        gated: is_gated(&j),
+        task: text("pipeline_tag").map(String::from),
+        base: match bases[..] {
+            [base] => Some(base.to_string()),
+            _ => None,
+        },
+        id,
         sha: sha.unwrap_or("main").to_string(),
         files,
     })
+}
+
+/// Whether the files of the model that the API describes as `j` need a
+/// license to be accepted: `gated` is false or how people get access.
+pub fn is_gated(j: &Json) -> bool {
+    !matches!(j.get("gated"), None | Some(Json::Bool(false) | Json::Null))
 }
 
 /// The files of `repo` other than the weights that `need` reads, in the
@@ -399,7 +456,7 @@ fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
 /// several files. `config.json` comes after the index of split weights, so
 /// a directory with `config.json` shows `frugl new` whether they are.
 fn plan(id: &str, repo: &Repo, need: Need) -> Result<(Vec<&'static str>, bool), String> {
-    let has = |f: &str| repo.files.iter().any(|r| r.name == f);
+    let has = |f: &str| repo.has(f);
     if !has("config.json") {
         return Err(format!(
             "{id} has no config.json. frugl reads a model's config.json and safetensors \
@@ -443,7 +500,7 @@ fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
         frugl_train::safetensors::index_files(bytes).map_err(|e| format!("{id}: {INDEX}: {e}"))?;
     for f in &files {
         let plain = !f.starts_with('.') && !f.contains(['/', '\\']);
-        if !plain || !repo.files.iter().any(|r| r.name == *f) {
+        if !plain || !repo.has(f) {
             return Err(format!(
                 "{id}: {INDEX} names `{f}`, which is not a file of the model"
             ));
@@ -455,8 +512,8 @@ fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
 /// Where models come from: `$HF_ENDPOINT`, as in Hugging Face's own
 /// library, or huggingface.co, with the access token `$HF_TOKEN` or that
 /// of `hf auth login`.
-struct Hub {
-    endpoint: String,
+pub struct Hub {
+    pub endpoint: String,
     token: Option<Token>,
 }
 
@@ -467,7 +524,12 @@ struct Token {
 }
 
 impl Hub {
-    fn from_env() -> Hub {
+    /// Whether frugl has an access token to send.
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub fn from_env() -> Hub {
         let endpoint = var("HF_ENDPOINT").map_or("https://huggingface.co".into(), |e| {
             e.to_string_lossy().trim_end_matches('/').to_string()
         });
@@ -527,7 +589,7 @@ impl Hub {
     }
 
     /// What the API answers at `path`: the HTTP status and the body.
-    fn ask(&self, path: &str) -> Result<(String, Vec<u8>), Miss> {
+    pub fn ask(&self, path: &str) -> Result<(String, Vec<u8>), Miss> {
         let url = format!("{}/api/{path}", self.endpoint);
         let out = self
             .curl(&[url.as_ref()])?
@@ -547,7 +609,7 @@ impl Hub {
     }
 
     /// The files of model `id` at its latest commit.
-    fn repo(&self, id: &str) -> Result<Repo, Miss> {
+    pub fn repo(&self, id: &str) -> Result<Repo, Miss> {
         let (status, body) = self.ask(&format!("models/{id}?blobs=true"))?;
         match status.as_str() {
             "200" => Ok(parse_repo(&body)?),
@@ -567,6 +629,21 @@ impl Hub {
                 self.endpoint
             ))),
         }
+    }
+
+    /// Downloads the files of model `id` to `dir` that say what it is, all
+    /// of them a few kilobytes, and gives the bytes of the whole model.
+    pub fn bring_small(&self, id: &str, repo: &Repo, dir: &Path) -> Result<u64, Miss> {
+        let (files, split) = plan(id, repo, Need::Model)?;
+        std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+        let _lock = lock(dir, id)?;
+        for f in files.iter().filter(|f| **f != TOKENIZER) {
+            self.download(id, repo, f, dir)?;
+        }
+        let weights = weights(id, repo, split, dir)?;
+        let names = || (files.iter().copied()).chain(weights.iter().map(String::as_str));
+        let sizes = repo.files.iter().filter(|f| names().any(|n| n == f.name));
+        Ok(sizes.filter_map(|f| f.size).sum())
     }
 
     /// Downloads `file` of model `id` to `dir` unless `dir` has it.
@@ -848,6 +925,29 @@ mod tests {
         let r = parse_repo(br#"{"sha": "../x", "siblings": []}"#).unwrap();
         assert_eq!(r.sha, "main");
         assert!(parse_repo(br#"{"error": "x"}"#).is_err());
+    }
+
+    #[test]
+    fn the_api_answer_says_what_the_model_is() {
+        let read = |more: &str| {
+            parse_repo(format!(r#"{{"id": "o/m", "siblings": []{more}}}"#).as_bytes()).unwrap()
+        };
+        let r = read("");
+        assert_eq!(
+            (r.id.as_deref(), r.gated, r.task, r.base),
+            (Some("o/m"), false, None, None)
+        );
+        assert!(!read(r#", "gated": false"#).gated);
+        assert!(read(r#", "gated": "manual""#).gated);
+        let r = read(
+            r#", "pipeline_tag": "text-generation", "tags": ["license:mit",
+                "base_model:o/first", "base_model:quantized:o/first"]"#,
+        );
+        assert_eq!(r.task.as_deref(), Some("text-generation"));
+        assert_eq!(r.base.as_deref(), Some("o/first"));
+        // A mix of two models has no original.
+        let r = read(r#", "tags": ["base_model:o/a", "base_model:merge:o/b"]"#);
+        assert_eq!(r.base, None);
     }
 
     /// Files kept with Git LFS have a SHA-256 to check downloads against.
