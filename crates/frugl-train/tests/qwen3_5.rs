@@ -7,13 +7,14 @@
 //! the greedy tokens that transformers computes for the model of
 //! `qwen3_5_config.json`. The weights come from a formula that the script
 //! and this test share, so no weights file is kept. The test writes them
-//! under the names of the files on the Hub.
+//! under the names of the files on the Hub. The file also has the loss and
+//! the gradients of that model with LoRA updates.
 //!
-//! `a_model_of_the_hub_matches_transformers` is ignored by default. It needs
-//! a directory DIR with the files of a Qwen 3.5 model, `config.json`,
+//! The tests of a model of the Hub are ignored by default. They need a
+//! directory DIR with the files of a Qwen 3.5 model, `config.json`,
 //! `tokenizer.json` and the weights with their index, and with the
-//! `prompts.bin` that the script writes with `--model`. It needs a C
-//! compiler and 16 GB of memory for the 0.8B.
+//! `prompts.bin` and `grads.bin` that the script writes with `--model` and
+//! `--grads`. They need a C compiler and 16 GB of memory for the 0.8B.
 //!
 //! ```text
 //! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test qwen3_5 -- --ignored --nocapture
@@ -23,10 +24,11 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Feed, NewOptions, RunOptions, Saved, Tokenizer, Trainer, Tune,
-    Weights, default_cache, hf_program,
+    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Tokenizer,
+    Trainer, Tune, Weights, default_cache, hf_program,
 };
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
@@ -40,15 +42,32 @@ const GOLDEN: &str = include_str!("qwen3_5_golden.json");
 
 /// The program of `config` for `rows` rows of `context` tokens, compiled.
 fn program(config: &str, rows: usize, context: usize) -> frugl_front::Module {
+    tuned(config, rows, context, None, true)
+}
+
+/// As [`program`], with the updates of `lora`. If the model's own params
+/// are not `frozen`, they train too. With b1 = 0, AdamW's first moment after
+/// one step is the gradient.
+fn tuned(
+    config: &str,
+    rows: usize,
+    context: usize,
+    lora: Option<Lora>,
+    frozen: bool,
+) -> frugl_front::Module {
     let o = NewOptions {
         batch: rows,
         context,
         file: "qwen3_5.frugl".into(),
         sharded: false,
-        lora: None,
+        lora,
         tune: Tune::Text,
     };
-    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let mut src = hf_program(config.as_bytes(), &o).unwrap();
+    src = src.replace("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
+    if !frozen {
+        src = src.replace("  freeze    ", "  // not frozen: ");
+    }
     frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "qwen3_5.frugl", &src)))
 }
@@ -266,6 +285,165 @@ fn logits_and_greedy_tokens_match_transformers() {
     }
 }
 
+/// The names of the tensors of `param` of `m` as `qwen3_5_reference.py`
+/// gives them, and the number of values of each. Those of the LoRA params
+/// of the layer `x.weight` are `x.lora_a` and `x.lora_b`.
+fn names(m: &frugl_front::Module, param: &str) -> (Vec<String>, usize) {
+    let shape = |name: &str| {
+        let p = m.graph.params.iter().find(|p| p.name == name);
+        p.unwrap().ty.shape.clone()
+    };
+    let (base, part) = match param.split_once("_lora_") {
+        Some((base, part)) => (format!("{base}_w"), Some(part)),
+        None => (param.to_string(), None),
+    };
+    let all = &m.train.as_ref().unwrap().tensors;
+    let (_, from) = all.iter().find(|(name, _)| *name == base).unwrap();
+    let (mut names, _) = tensors(from, &shape(&base));
+    if let Some(part) = part {
+        for name in &mut names {
+            *name = name.replace(".weight", &format!(".lora_{part}"));
+        }
+    }
+    let values = shape(param).iter().product::<usize>() / names.len();
+    (names, values)
+}
+
+/// What trains `m` on `batch`, with the frozen params in f32. Its data
+/// files only have to exist.
+fn trainer(m: &frugl_front::Module, data: &Path, batch: &Batch) -> Trainer {
+    let vocab = m.graph.params[0].ty.shape[0];
+    let tokens: Vec<u32> = (batch.idx.iter().chain(&batch.tgt))
+        .map(|&k| k as u32)
+        .collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&data.join(name), &tokens, vocab).unwrap();
+    }
+    let mut t = Trainer::with_weights(m, data, None, Weights::F32).unwrap();
+    t.fit(None).unwrap();
+    t
+}
+
+/// `params` and the LoRA params of `m`, with the values of the formula.
+fn with_lora(m: &frugl_front::Module, mut params: Vec<Saved>) -> Vec<Saved> {
+    for p in &m.graph.params {
+        if p.name.contains("_lora_") {
+            let (names, n) = names(m, &p.name);
+            let data = (names.iter())
+                .flat_map(|name| (0..n).map(move |i| value(name, i)))
+                .collect();
+            params.push(Saved {
+                name: p.name.clone(),
+                shape: p.ty.shape.clone(),
+                data: SavedData::F32(data),
+            });
+        }
+    }
+    params
+}
+
+/// The gradient of each tensor that trained in the one step of `states`,
+/// the states of `t`, a program of [`tuned`], by the name of the tensor.
+fn grads<F: Float>(
+    m: &frugl_front::Module,
+    t: &Trainer,
+    states: &[Tensor<F>],
+) -> HashMap<String, Vec<f64>> {
+    let mut out = HashMap::new();
+    for (p, s) in t.step.states.iter().zip(states) {
+        // A param that holds all layers is split into one param for each.
+        let Some(name) = p.name.strip_prefix("m.") else {
+            continue;
+        };
+        let (param, layer) = match name.split_once('.') {
+            Some((param, layer)) => (param, Some(layer.parse::<usize>().unwrap())),
+            None => (name, None),
+        };
+        let (names, n) = names(m, param);
+        let names = match layer {
+            Some(l) => &names[l..=l],
+            None => &names[..],
+        };
+        assert_eq!(s.data.len(), n * names.len(), "{name}");
+        for (name, values) in names.iter().zip(s.data.chunks(n)) {
+            out.insert(name.clone(), values.iter().map(|x| x.to_f64()).collect());
+        }
+    }
+    out
+}
+
+fn norm(v: impl IntoIterator<Item = f64>) -> f64 {
+    v.into_iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+#[test]
+fn loss_and_gradients_match_transformers() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let idx = numbers(golden.get("idx").unwrap());
+    let batch = Batch {
+        tgt: (0..idx.len()).map(|i| ((i * 5 + 1) % 64) as f64).collect(),
+        idx,
+        mask: None,
+        adv: None,
+    };
+    for (kind, tied) in [("tied", true), ("untied", false)] {
+        let dir = dir(&format!("qwen3-5-grads-{kind}"));
+        let (_, params) = model(&config(tied), &dir);
+        let want = golden.get(kind).unwrap().get("lora").unwrap();
+        let loss = want.get("loss").unwrap().as_f64().unwrap();
+        let Some(Json::Obj(want)) = want.get("grads") else {
+            panic!("no grads")
+        };
+        let lora = || Some(Lora::new(2, Lora::targets("all").unwrap()));
+        for frozen in [false, true] {
+            let m = tuned(&config(tied), 2, 12, lora(), frozen);
+            let t = trainer(&m, &dir, &batch);
+            let start = RunOptions {
+                from: Some(with_lora(&m, params.clone())),
+                batch: Some(&batch),
+                ..RunOptions::new(1, 0)
+            };
+            let check = |how: &str, got_loss: f64, got: HashMap<String, Vec<f64>>, most: f64| {
+                let mut worst = (0.0, "");
+                let trained = |name: &str| !frozen || name.contains(".lora_");
+                let of_kind = want.iter().filter(|(name, _)| trained(name));
+                assert_eq!(got.len(), of_kind.clone().count());
+                for (name, g) in of_kind {
+                    let (g, x) = (numbers(g), &got[name.as_str()]);
+                    let some = (0..8).map(|i| x[i * x.len() / 8]);
+                    let some = std::iter::once(norm(x.iter().copied())).chain(some);
+                    let diff = largest_diff(some, &g) / g[0];
+                    if diff > worst.0 {
+                        worst = (diff, name);
+                    }
+                }
+                println!(
+                    "{kind}, frozen {frozen}, {how}: loss off by {:.1e}, gradients of {} tensors by up to {:.1e} of the norm, {}",
+                    (got_loss - loss).abs(),
+                    got.len(),
+                    worst.0,
+                    worst.1
+                );
+                assert!((got_loss - loss).abs() < most && worst.0 < most);
+            };
+            let run = t.run::<f64>(start.clone(), |_| {}).unwrap();
+            // transformers computes RoPE and the softmax in f32 even then.
+            check("f64", run.losses[0], grads(&m, &t, &run.env.states), 1e-4);
+            if !tools::have_cc() {
+                eprintln!("the compiled step is skipped, no `cc` found");
+                continue;
+            }
+            let opts = COptions {
+                portable_gemm: true,
+                ..COptions::default()
+            };
+            let run = t.run_c(&t.build_c(&opts).unwrap(), start, |_| {}).unwrap();
+            check("C", run.losses[0], grads(&m, &t, &run.env.states), 1e-2);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// The lists of tokens in the field `name` of `j`.
 fn lists(j: &Json, name: &str) -> Vec<Vec<u32>> {
     let Some(Json::Arr(lists)) = j.get(name) else {
@@ -390,4 +568,65 @@ fn a_model_of_the_hub_matches_transformers() {
     }
     assert!(r.0.is_empty());
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The loss and the gradients of LoRA updates of rank 16 on a model of the
+/// Hub, against those of `grads.bin`, as a share of the norm of each.
+#[test]
+#[ignore = "needs a Qwen 3.5 model's files, see the module docs"]
+fn gradients_of_a_model_of_the_hub_match_transformers() {
+    let dir = std::env::var_os("FRUGL_QWEN3_5_DIR").map(PathBuf::from);
+    let dir = dir.expect("set FRUGL_QWEN3_5_DIR to a directory with a model and grads.bin");
+    let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
+    let file = std::fs::read(dir.join("grads.bin")).unwrap();
+    let mut r = Bytes(&file);
+    let tokens: Vec<f64> = r.u32s().iter().map(|&k| k as f64).collect();
+    let n = tokens.len() - 1;
+    let batch = Batch {
+        idx: tokens[..n].to_vec(),
+        tgt: tokens[1..].to_vec(),
+        mask: None,
+        adv: None,
+    };
+    let loss = f64::from_le_bytes(r.take(8).try_into().unwrap());
+
+    let lora = Some(Lora::new(16, Lora::targets("all").unwrap()));
+    let m = tuned(&config, 1, n, lora, true);
+    let data = self::dir("qwen3-5-real");
+    let t = trainer(&m, &data, &batch);
+    std::fs::remove_dir_all(&data).unwrap();
+    let params = t.load_from(&dir.join("model.safetensors.index.json"));
+    let start = RunOptions {
+        from: Some(with_lora(&m, params.unwrap())),
+        batch: Some(&batch),
+        ..RunOptions::new(1, 0)
+    };
+    let opts = COptions {
+        portable_gemm: false,
+        cache: default_cache(),
+        ..COptions::default()
+    };
+    let run = t.run_c(&t.build_c(&opts).unwrap(), start, |_| {}).unwrap();
+    let got = grads(&m, &t, &run.env.states);
+    let off = (run.losses[0] - loss).abs();
+    println!("loss {:.6}, {off:.1e} from transformers", run.losses[0]);
+
+    let count = r.u32() as usize;
+    assert_eq!(got.len(), count);
+    let mut shares = Vec::new();
+    for _ in 0..count {
+        let name = r.str();
+        let len = 4 * r.u32() as usize;
+        let want = (r.take(len).chunks(4)).map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+        let want: Vec<f64> = want.map(f64::from).collect();
+        let diff = norm(want.iter().zip(&got[name]).map(|(x, y)| x - y));
+        shares.push((diff / norm(want.iter().copied()), norm(want), name));
+    }
+    assert!(r.0.is_empty());
+    shares.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("{count} gradients, the furthest from transformers by share of the norm:");
+    for (share, norm, name) in &shares[..5] {
+        println!("  {share:.2e} of {norm:.2e}, {name}");
+    }
+    assert!(off < 1e-4 && shares[0].0 < 1e-2);
 }

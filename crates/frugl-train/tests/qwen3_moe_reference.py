@@ -33,6 +33,8 @@ def scale(name):
         return 0.0, 1.0
     if name.endswith("mlp.gate.weight"):
         return 0.0, 0.5
+    if "lora" in name:
+        return 0.0, 0.02
     return 0.0, 0.3
 
 

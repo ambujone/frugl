@@ -12,12 +12,15 @@
 //! scales by `1 + w`, except the one of the Gated DeltaNet.
 //!
 //! The two kinds of layers have params of their own, stacked over the
-//! layers of that kind. There is no backward pass for the scans yet, so
-//! LoRA is refused.
+//! layers of that kind.
+//!
+//! LoRA names the linear layers as in the other families. A Gated DeltaNet
+//! computes q, k and v with one matrix, which LoRA on any of the three
+//! adapts, and `o` is its output.
 
 use super::gemma3::{count, positive};
-use super::train_block;
-use super::{NewOptions, Tune, WeightFiles, comment, grouped, model_block, not_quantized, refused};
+use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
+use super::{not_quantized, refused, train_block, usage};
 use crate::json::Json;
 
 const ARCH: &str = "Qwen3_5ForCausalLM";
@@ -32,6 +35,10 @@ pub(super) fn is_qwen3_5(config: &Json) -> bool {
         _ => false,
     }
 }
+
+/// A linear layer with LoRA: its name, the program's number of them and its
+/// sizes of input and output.
+type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 /// What the program needs from a config.
 #[derive(Debug)]
@@ -59,11 +66,6 @@ struct Config {
 
 pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
     let c = read(config)?;
-    if o.lora.is_some() || o.tune != Tune::Text {
-        return Err(format!(
-            "the model is {ARCH}: frugl runs it but cannot train it yet"
-        ));
-    }
     Ok(write(&c, o))
 }
 
@@ -222,6 +224,35 @@ impl Config {
         v * c + layers * shared + full * attention + (layers - full) * delta + c + head
     }
 
+    /// The linear layers that `lora` adapts, as [`adapted_block`] takes
+    /// them, each with the inputs and outputs of all of them together.
+    fn adapted(&self, lora: Option<&Lora>) -> Vec<(Adapted, u64)> {
+        let Some(lora) = lora else {
+            return Vec::new();
+        };
+        let (c, h) = (self.hidden, self.mlp);
+        let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
+        let vc = self.value[0] * self.value[1];
+        let d = 2 * self.key[0] * self.key[1] + vc;
+        let l = self.full.len() as u64;
+        let la = self.full.iter().filter(|&&f| f).count() as u64;
+        let ld = l - la;
+        let on = |names: &[&str]| names.iter().any(|t| lora.adapts(t));
+        let all = [
+            (on(&["q", "k", "v"]), ("qkv", "LD", "C", "D"), ld * (c + d)),
+            (on(&["o"]), ("out", "LD", "NV * HV", "C"), ld * (vc + c)),
+            (on(&["q"]), ("q", "LA", "C", "2 * QC"), la * (c + 2 * qc)),
+            (on(&["k"]), ("k", "LA", "C", "KC"), la * (c + kc)),
+            (on(&["v"]), ("v", "LA", "C", "KC"), la * (c + kc)),
+            (on(&["o"]), ("o", "LA", "QC", "C"), la * (qc + c)),
+            (on(&["gate"]), ("gate", "L", "C", "H"), l * (c + h)),
+            (on(&["up"]), ("up", "L", "C", "H"), l * (c + h)),
+            (on(&["down"]), ("down", "L", "H", "C"), l * (h + c)),
+        ];
+        let adapted = all.into_iter().filter(|a| a.0);
+        adapted.map(|(_, layer, sizes)| (layer, sizes)).collect()
+    }
+
     /// The runs of layers of one kind, each with whether they have full
     /// attention, the first layer, the one after the last and how many
     /// layers of the other kind come before.
@@ -261,6 +292,9 @@ fn write(c: &Config, o: &NewOptions) -> String {
         false => "a separate LM head",
     };
     let w = WeightFiles::new(o.sharded);
+    let lora = o.lora.as_ref();
+    let adapted = c.adapted(lora);
+    let sizes = adapted.iter().map(|a| a.1).sum();
     let mut s = comment(&format!(
         "A {ARCH} model, written by `frugl new` from the model's config.json: \
          {layers} layers, {} channels, SwiGLU, RMSNorm that scales by 1 + w and \
@@ -268,7 +302,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          key heads of {hk} channels. {full} layers have full attention with {} \
          query heads over {} key/value heads of {} channels, query and key norms, \
          an output gate and RoPE with base {} on {} channels of each head. {} \
-         params.",
+         params.{}",
         c.hidden,
         layers - full,
         c.heads,
@@ -277,23 +311,14 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.theta,
         c.rotary,
         grouped(c.params()),
-    ));
-    s += "//\n";
-    s += &comment(&format!(
-        "Each param names its tensor in the model's {} with `from`. {} A list in the \
-         braces, such as `{{0..3,4..7}}`, gives the layers of one kind. frugl runs this \
-         model but cannot train it yet: its Gated DeltaNet has no backward pass.",
-        w.tensors, w.names
+        lora.map_or(String::new(), |l| l.adds(sizes)),
     ));
     s += "//\n";
     s += &comment(
-        "Planning reads no weights. To see whether generating text, with a KV cache of \
-         T tokens, fits in 8 GiB:",
+        "Each kind of layer has params of its own. A list in the braces of a tensor \
+         name, such as `{0..3,4..7}`, gives the layers of that kind.",
     );
-    s += &format!(
-        "//\n//   frugl plan {} --sample --budget 8GiB\n//\n",
-        o.file
-    );
+    s += &usage(&o.file, &w, lora.is_some(), o.tune, "");
     s += &format!(
         "const V = {};\n\
          const C = {};  const L = {layers};  const H = {};\n\
@@ -306,7 +331,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
          const LD = {};  const NK = {k};  const HK = {hk};  const NV = {n};  const HV = {hv};\n\
          const GV = NV / NK;  const K = NK * HK;  const D = 2 * K + NV * HV;   // value heads of a key head, key channels, channels of the convolution\n\
          const W = {};   // tokens that the convolution reads\n\
-         const B = {};  const T = {};\n\n",
+         const B = {};  const T = {};\n",
         c.vocab,
         c.hidden,
         c.mlp,
@@ -320,6 +345,10 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
+    if let Some(lora) = lora {
+        s += &lora_consts(lora);
+    }
+    s += "\n";
 
     let std = "normal(0.02)";
     let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
@@ -373,7 +402,19 @@ fn write(c: &Config, o: &NewOptions) -> String {
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
     }
-    s += &model_block("Qwen3_5", &params, None);
+    let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
+    s += &adapted_block("Qwen3_5", &params, &adapters);
+    // Linear layer `t`, number `i`, on `x`.
+    let linear = |t: &str, x: &str, i: &str| {
+        let lora = match adapters.iter().any(|a| a.0 == t) {
+            true => format!(" + lora({x}, m.{t}_lora_a[{i}], m.{t}_lora_b[{i}])"),
+            false => String::new(),
+        };
+        format!("{x} @ m.{t}_w[{i}].T{lora}")
+    };
+    if lora.is_some() {
+        s += LORA_FN;
+    }
 
     // The convolution adds the channels of W tokens, the last one first.
     let conv: Vec<String> = (0..c.conv)
@@ -421,7 +462,7 @@ fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
 // scaled by beta. The query then reads it. Value head h uses query and key
 // head h / GV.
 fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
-  let qkv = silu(conv(x @ m.qkv_w[i].T, m.conv[i]));
+  let qkv = silu(conv({qkv}, m.conv[i]));
   let q = l2norm(qkv[:, :, :K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4) * (1.0 / sqrt(HK));
   let k = l2norm(qkv[:, :, K:2 * K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4);
   let v = qkv[:, :, 2 * K:].reshape(B, T, NK, GV, HV).permute(0, 2, 3, 1, 4);   // [B,NK,GV,T,HV]
@@ -431,7 +472,8 @@ fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
   let w = k * beta;
   let y = decay_mul(q, w, decay_solve(k, w, v, g), g).permute(0, 3, 1, 2, 4);
   let y = (unit(y) * m.delta_norm[i]).reshape(B, T, NV * HV);
-  return (y * silu(x @ m.z_w[i].T)) @ m.out_w[i].T;
+  let y = y * silu(x @ m.z_w[i].T);
+  return {out};
 }}
 
 // RoPE: the pair (x[i], x[i+R]) of a head turns by the angle
@@ -444,18 +486,21 @@ fn rope[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV
 // second half the gate of the output. Query head h reads key/value head
 // h / G.
 fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {{
-  let qg = (x @ m.q_w[i].T).reshape(B, T, NH, 2 * HS);
+  let qg = ({q}).reshape(B, T, NH, 2 * HS);
   let q = rmsnorm(qg[:, :, :, :HS], m.q_norm[i]).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
-  let k = rmsnorm((x @ m.k_w[i].T).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
-  let v = (x @ m.v_w[i].T).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let k = rmsnorm(({k}).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
+  let v = ({v}).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
   let p = softmax(causal_mask(rope(q, ct, st) @ rope(k, ct, st).T * (1.0 / sqrt(HS))), -1);   // [B,NKV,G,T,T]
   let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
-  return (y * sigmoid(qg[:, :, :, HS:].reshape(B, T, QC))) @ m.o_w[i].T;
+  let y = y * sigmoid(qg[:, :, :, HS:].reshape(B, T, QC));
+  return {o};
 }}
 
 fn mlp(m: Qwen3_5, x: f32[B, T, C], l: int) -> f32[B, T, C] {{
   let h = rmsnorm(x, m.mlp_norm[l]);
-  return x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+  let y = silu({gate}) * ({up});
+  let y = {down};
+  return x + y;
 }}
 
 // Layer l, whose Gated DeltaNet is number i.
@@ -475,6 +520,15 @@ fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {{
   var x = m.wte[idx];
 "#,
         eps = c.eps,
+        qkv = linear("qkv", "x", "i"),
+        out = linear("out", "y", "i"),
+        q = linear("q", "x", "i"),
+        k = linear("k", "x", "i"),
+        v = linear("v", "x", "i"),
+        o = linear("o", "y", "i"),
+        gate = linear("gate", "h", "l"),
+        up = linear("up", "h", "l"),
+        down = linear("down", "y", "l"),
         conv = conv.join("\n       + "),
         rope = match c.rotary == c.head {
             true => {
@@ -500,7 +554,12 @@ fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {{
         false => "m.lm_head.T;",
     };
     s += &format!("  return rmsnorm(x, m.norm_w) @ {head}\n}}\n");
-    s += &train_block("Qwen3_5", w.weights, None, o.tune);
+    let frozen = lora.map(|l| {
+        let names = "wte, *_norm, *_w, conv, decay_b, decay_log";
+        let head = if c.tied { "" } else { ", lm_head" };
+        (format!("{names}{head}"), l.weights)
+    });
+    s += &train_block("Qwen3_5", w.weights, frozen, o.tune);
     s
 }
 
@@ -516,7 +575,7 @@ mod tests {
             file: "model.frugl".into(),
             sharded: true,
             lora: None,
-            tune: Tune::Text,
+            tune: crate::Tune::Text,
         }
     }
 
@@ -608,17 +667,36 @@ mod tests {
             let e = hf_program(text.as_bytes(), &opts()).unwrap_err();
             assert!(e.contains(want), "{edit}: {e}");
         }
-        let lora = NewOptions {
-            lora: Some(Lora::new(8, Lora::targets("q,v").unwrap())),
-            ..opts()
+    }
+
+    /// LoRA on every linear layer adds an update to each that
+    /// `frugl export --merge-lora` finds and freezes every param of the
+    /// program without LoRA.
+    #[test]
+    fn lora_adapts_the_linear_layers() {
+        let base = compile(&hf_program(config(QWEN3_5_0_8B).as_bytes(), &opts()).unwrap());
+        let count = |m: &frugl_front::Module| -> usize {
+            m.graph.params.iter().map(|p| p.ty.elems()).sum()
         };
-        let chat = NewOptions {
-            tune: Tune::Chat,
-            ..opts()
-        };
-        for o in [lora, chat] {
-            let e = hf_program(config(QWEN3_5_0_8B).as_bytes(), &o).unwrap_err();
-            assert!(e.ends_with("frugl runs it but cannot train it yet"), "{e}");
+        // qkv (1024 to 6144) and out (2048 to 1024) in 18 layers, q (1024
+        // to 4096), k and v (1024 to 512) and o (2048 to 1024) in 6 and
+        // gate, up and down (1024 and 3584) in 24.
+        let (delta, full) = (18 * (7168 + 3072), 6 * (5120 + 2 * 1536 + 3072));
+        for (targets, sizes, updates) in [
+            ("all", delta + full + 24 * 3 * 4608, 18 * 2 + 6 * 4 + 24 * 3),
+            ("q,v", 18 * 7168 + 6 * (5120 + 1536), 18 + 6 * 2),
+        ] {
+            let lora = Some(Lora::new(8, Lora::targets(targets).unwrap()));
+            let o = NewOptions { lora, ..opts() };
+            let src = hf_program(config(QWEN3_5_0_8B).as_bytes(), &o).unwrap();
+            let m = compile(&src);
+            assert_eq!(count(&m), count(&base) + 8 * sizes);
+            // The header wraps between words.
+            let header = src.replace("\n//", "");
+            assert!(header.contains(&format!("adds {} params", grouped(8 * sizes as u64))));
+            let names: Vec<&str> = base.graph.params.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(m.train.as_ref().unwrap().frozen, names);
+            assert_eq!(crate::lora::updates(&m.graph).unwrap().len(), updates);
         }
     }
 }
