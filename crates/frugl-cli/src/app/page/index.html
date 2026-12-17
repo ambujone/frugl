@@ -80,6 +80,7 @@ Where is my order?,It left our shop on Monday.
           <p><b id="after"></b><span id="after-what">after</span></p>
         </div>
         <p class="muted" id="result-more"></p>
+        <p class="muted" id="result-why" hidden></p>
       </div>
       <div id="compare" hidden>
         <h3>The same questions before and after</h3>
@@ -88,6 +89,7 @@ Where is my order?,It left our shop on Monday.
         <p class="actions"><button class="button" type="button" id="all"></button></p>
       </div>
     </div>
+    <div id="live">
     <div id="curve" hidden>
       <div class="three" id="progress-now">
         <p><b id="step"></b><span>steps</span></p>
@@ -98,6 +100,7 @@ Where is my order?,It left our shop on Monday.
       <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
       <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
       <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
+    </div>
     </div>
     <p class="note" id="note" hidden></p>
     <div class="ask" id="ask" hidden>
@@ -130,6 +133,9 @@ Where is my order?,It left our shop on Monday.
   <pre id="saved-dir"></pre>
   <p>To talk to it without this page open a terminal and paste this:</p>
   <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
+  <details id="went">
+    <summary>How the training went</summary>
+  </details>
 </section>
 
 <footer>

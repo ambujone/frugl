@@ -187,6 +187,9 @@ function showRun() {
   $("progress").hidden = !busy;
   $("bar").style.width = 100 * part + "%";
   $("progress").setAttribute("aria-valuenow", Math.round(100 * part));
+  // The curve is for the wait. After it the answers say more.
+  const place = $(r.phase === "done" ? "went" : "live");
+  if ($("curve").parentElement !== place) place.append($("curve"));
   $("curve").hidden = !r.loss.length && !r.kept.length;
   $("step").textContent = r.step + " of " + r.steps;
   $("progress-now").hidden = !busy;
@@ -262,21 +265,30 @@ $("over").addEventListener("click", () => {
   $("words").focus();
 });
 
-// Whether the page lists all the answers of the test.
+// Whether the page lists all the answers of the test, and how many it lists at first.
 let all = false;
+const FIRST = 3;
 
 /** What the training changed: a score if answers are right or wrong, or else the error on the examples kept aside. */
 function showResult(r) {
   const score = r.compare?.score, first = r.kept[0], last = r.kept.at(-1);
   $("result").hidden = r.phase !== "done" || !(r.compare || r.kept.length > 1);
   if ($("result").hidden) return;
-  let before, after, when = "after", more;
+  let before, after, when = "after", more, why = "";
   if (score) {
     $("result-what").textContent = "Right answers to " + score.of + " questions it has not seen";
     [before, after] = [score.before, score.after].map((n) => n + " of " + score.of);
     more = "Right means the same answer as yours. Capitals do not count. Always answering \"" + score.common + "\" would get " + score.always + ". ";
     if (score.after <= score.before) more += "This run did not help. Give it more examples or try a larger model.";
     else if (score.after <= score.always) more += "The model is no better than that yet. Give it more examples or try a larger model.";
+    // Without this a low number before looks like a broken model.
+    const words = (text) => text.trim().split(/\s+/).length;
+    const longest = Math.max(...r.compare.rows.map((a) => words(a.right)));
+    const sentences = r.compare.rows.filter((a) => !a.beforeRight && words(a.before) > longest).length;
+    if (2 * sentences > score.of) {
+      why = "Before the training it mostly answered in sentences and only the same answer counts as right. That is why the first number is "
+        + (score.before ? "low." : "0.");
+    }
   } else if (r.kept.length > 1) {
     $("result-what").textContent = "Error on examples it has not seen";
     // More digits only where one would show no change.
@@ -287,6 +299,8 @@ function showResult(r) {
       ? "Lower is better. This says how far its answers are from yours."
       : "Lower is better, so this run did not help. Give it more examples or try a larger model.";
   }
+  $("result-why").hidden = !why;
+  $("result-why").textContent = why;
   document.querySelector(".result").hidden = before === undefined;
   $("before").textContent = before;
   $("after").textContent = after;
@@ -300,11 +314,11 @@ function showAnswers(r) {
   const c = r.compare;
   $("compare").hidden = !c;
   if (!c) return;
-  $("all").hidden = all || c.rows.length <= 5;
+  $("all").hidden = all || c.rows.length <= FIRST;
   $("compare-more").textContent = "The model did not learn from these." + (c.score && $("all").hidden ? "" : " They are the first ones that were kept aside.")
     + (c.few ? " There are too few of them for a score." : "");
   $("all").textContent = "Show all " + c.rows.length;
-  const rows = all ? c.rows : c.rows.slice(0, 5);
+  const rows = all ? c.rows : c.rows.slice(0, FIRST);
   const key = r.dir + rows.length;
   if ($("answers").dataset.key === key) return;
   $("answers").dataset.key = key;
@@ -417,6 +431,7 @@ for (const b of document.querySelectorAll("[data-copy]")) {
     setTimeout(() => { b.textContent = "Copy"; }, 2000);
   });
 }
+$("went").addEventListener("toggle", () => now.run && draw(now.run));
 addEventListener("resize", () => now?.run && !closed && draw(now.run));
 
 function showAlert(error) {
