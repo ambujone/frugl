@@ -524,6 +524,14 @@ struct Token {
 }
 
 impl Hub {
+    /// The same place without an access token.
+    pub fn without_token(self) -> Hub {
+        Hub {
+            token: None,
+            ..self
+        }
+    }
+
     /// Whether frugl has an access token to send.
     pub fn has_token(&self) -> bool {
         self.token.is_some()

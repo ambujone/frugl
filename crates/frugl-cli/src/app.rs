@@ -12,6 +12,7 @@ mod check;
 mod compare;
 mod examples;
 mod run;
+mod search;
 
 use crate::fit::{self, Room};
 use crate::http::{HttpError, Request, read_request, respond, respond_as};
@@ -21,6 +22,7 @@ use examples::Examples;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
 use run::{Phase, Run};
+use search::Words;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -428,6 +430,23 @@ impl App {
                 self.pick(id);
                 Ok(Answer::Json(self.state_json()))
             }
+            ("POST", "/api/search") => {
+                let body = Json::parse(&r.body).ok();
+                let typed = body.as_ref().and_then(|b| b.get("words")?.as_str());
+                let bad = |e| HttpError::new(400, e);
+                let endpoint = hub::Hub::from_env().endpoint;
+                Ok(Answer::Json(
+                    match search::words(typed.unwrap_or(""), &endpoint).map_err(bad)? {
+                        Words::Id(id) => format!(r#"{{"id":{},"hits":[]}}"#, quote(&id)),
+                        Words::Search(words) => {
+                            let hits =
+                                search::search(&words).map_err(|e| HttpError::new(502, e))?;
+                            let hits: Vec<String> = hits.iter().map(hit_json).collect();
+                            format!(r#"{{"id":null,"hits":[{}]}}"#, hits.join(","))
+                        }
+                    },
+                ))
+            }
             ("POST", "/api/stop") => {
                 let body = Json::parse(&r.body).ok();
                 let keep = body.as_ref().and_then(|b| b.get("keep"));
@@ -633,6 +652,16 @@ impl App {
     }
 }
 
+/// A model that a search found, as the page reads it.
+fn hit_json(h: &search::Hit) -> String {
+    format!(
+        r#"{{"id":{},"size":{},"gated":{}}}"#,
+        quote(&h.id),
+        quote(&h.bytes.map_or(String::new(), hub::megabytes)),
+        h.gated
+    )
+}
+
 /// The run of model `m` as the page reads it.
 fn run_json(run: &Run, m: &Offer) -> String {
     let (phase, error) = match &run.phase {
@@ -824,6 +853,7 @@ mod tests {
             "/api/stop",
             "/api/chat",
             "/api/pick",
+            "/api/search",
         ] {
             assert_eq!(
                 status(app, "POST", path, &[("host", "127.0.0.1:8090")]),

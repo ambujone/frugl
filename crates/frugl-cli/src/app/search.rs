@@ -1,0 +1,213 @@
+//! The search for models on Hugging Face.
+
+use super::check::say;
+use crate::hub::{self, Hub};
+use frugl_train::json::Json;
+
+/// The most models that a search gives.
+const HITS: usize = 8;
+
+/// The models that a search asks for, as some are left out.
+const ASKED: usize = 4 * HITS;
+
+/// A model that a search found.
+pub struct Hit {
+    pub id: String,
+    /// The bytes of its weights, if Hugging Face says.
+    pub bytes: Option<u64>,
+    pub gated: bool,
+}
+
+/// What the user typed to find a model.
+#[derive(Debug, PartialEq)]
+pub enum Words {
+    /// An id or a link to a model.
+    Id(String),
+    Search(String),
+}
+
+/// Reads what the user typed. `endpoint` is the address of Hugging Face.
+pub fn words(typed: &str, endpoint: &str) -> Result<Words, String> {
+    let typed = typed
+        .trim()
+        .trim_matches(|c: char| "\"'`“”‘’<>".contains(c))
+        .trim();
+    let bare = |s: &str| {
+        let s = s.strip_prefix("https://").or(s.strip_prefix("http://"));
+        s.map(|s| s.trim_start_matches("www.").to_string())
+    };
+    let host = bare(endpoint).unwrap_or_default();
+    let link = bare(typed).unwrap_or(typed.to_string());
+    let path = ["huggingface.co", "hf.co", &host]
+        .iter()
+        .filter(|h| !h.is_empty())
+        .find_map(|h| link.strip_prefix(*h)?.strip_prefix('/'));
+    if let Some(path) = path {
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let mut parts = path.split('/').filter(|p| !p.is_empty());
+        let (owner, name) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        if ["datasets", "spaces", "collections", "papers", "docs"].contains(&owner) {
+            return Err(
+                "This link does not lead to a model. Open the page of a model on \
+                        Hugging Face and copy its address."
+                    .into(),
+            );
+        }
+        let id = format!("{owner}/{name}");
+        return match hub::is_id(&id) {
+            true => Ok(Words::Id(id)),
+            false if !owner.is_empty() => Ok(Words::Search(owner.into())),
+            false => Err("Type a name or paste the link of a model.".into()),
+        };
+    }
+    if typed.contains("://") {
+        return Err(
+            "This is not a link to Hugging Face. The link of a model starts with \
+                    huggingface.co."
+                .into(),
+        );
+    }
+    if hub::is_id(typed) {
+        return Ok(Words::Id(typed.into()));
+    }
+    // Ollama writes `qwen3:0.6b`, which Hugging Face does not find.
+    let text = typed.replace(':', " ");
+    match text.trim() {
+        "" => Err("Type a name or paste the link of a model.".into()),
+        t if t.len() > 200 => Err("This is too long for a name.".into()),
+        t => Ok(Words::Search(t.into())),
+    }
+}
+
+/// `text` as a part of a URL.
+fn escape(text: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    text.bytes()
+        .map(|b| match plain(b) {
+            true => (b as char).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The models that write text and have `words` in their names, those
+/// downloaded most first. Copies with smaller weights are left out, as they
+/// cannot be trained. Only the words go to Hugging Face and no access
+/// token does.
+pub fn search(words: &str) -> Result<Vec<Hit>, String> {
+    let query = format!(
+        "models?search={}&pipeline_tag=text-generation&filter=safetensors&sort=downloads\
+         &limit={ASKED}&expand%5B%5D=gated&expand%5B%5D=safetensors",
+        escape(words)
+    );
+    let answer = Hub::from_env().without_token().ask(&query);
+    let (status, body) = answer.map_err(|m| say(m, words).text)?;
+    if status != "200" {
+        return Err(busy());
+    }
+    let Ok(Json::Arr(models)) = Json::parse(&body) else {
+        return Err(busy());
+    };
+    Ok(models.iter().filter_map(hit).take(HITS).collect())
+}
+
+fn hit(m: &Json) -> Option<Hit> {
+    let id = m.get("id")?.as_str().filter(|s| hub::is_id(s))?;
+    let numbers = m.get("safetensors").and_then(|s| s.get("parameters"));
+    let bytes = match numbers {
+        // How many numbers of each type the weights have.
+        Some(Json::Obj(types)) => Some(
+            (types.iter())
+                .map(|(t, n)| Some(n.as_u64()? * width(t)?))
+                .sum::<Option<u64>>()?,
+        ),
+        _ => None,
+    };
+    Some(Hit {
+        id: id.into(),
+        bytes,
+        gated: hub::is_gated(m),
+    })
+}
+
+/// The bytes of a number of the safetensors type `t`, or `None` for a type
+/// that only quantized weights have.
+fn width(t: &str) -> Option<u64> {
+    match t {
+        "F64" => Some(8),
+        "F32" => Some(4),
+        "F16" | "BF16" => Some(2),
+        _ => None,
+    }
+}
+
+fn busy() -> String {
+    "Hugging Face did not give an answer that frugl can read. Try again in a minute.".into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_a_link_and_words_are_told_apart() {
+        let read = |typed: &str| words(typed, "https://huggingface.co");
+        let id = |s: &str| Ok(Words::Id(s.into()));
+        let search = |s: &str| Ok(Words::Search(s.into()));
+        assert_eq!(read(" Qwen/Qwen3-1.7B\n"), id("Qwen/Qwen3-1.7B"));
+        assert_eq!(read("\"Qwen/Qwen3-1.7B\""), id("Qwen/Qwen3-1.7B"));
+        for link in [
+            "https://huggingface.co/Qwen/Qwen3-1.7B",
+            "http://www.huggingface.co/Qwen/Qwen3-1.7B/",
+            "huggingface.co/Qwen/Qwen3-1.7B?library=transformers",
+            "https://hf.co/Qwen/Qwen3-1.7B/blob/main/config.json#L3",
+        ] {
+            assert_eq!(read(link), id("Qwen/Qwen3-1.7B"), "{link}");
+        }
+        let own = words("http://localhost:5/a/b", "http://localhost:5");
+        assert_eq!(own, id("a/b"));
+        assert_eq!(read("qwen3"), search("qwen3"));
+        assert_eq!(read("qwen3:0.6b"), search("qwen3 0.6b"));
+        assert_eq!(read("https://huggingface.co/Qwen"), search("Qwen"));
+        for (bad, why) in [
+            ("", "Type a name"),
+            ("  ", "Type a name"),
+            ("https://huggingface.co/", "Type a name"),
+            (
+                "https://huggingface.co/datasets/a/b",
+                "does not lead to a model",
+            ),
+            ("https://example.com/a/b", "not a link to Hugging Face"),
+            (&"a ".repeat(200), "too long"),
+        ] {
+            let e = read(bad).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    /// Words cannot add anything to the question or leave its place in it.
+    #[test]
+    fn words_stay_words_in_a_url() {
+        assert_eq!(escape("qwen3 0.6b"), "qwen3%200.6b");
+        assert_eq!(
+            escape("a&limit=9#/../é[1-9]"),
+            "a%26limit%3D9%23%2F..%2F%C3%A9%5B1-9%5D"
+        );
+    }
+
+    #[test]
+    fn a_hit_has_its_size_and_whether_it_is_locked() {
+        let read = |text: &str| hit(&Json::parse(text.as_bytes()).unwrap());
+        let m = read(
+            r#"{"id": "o/m", "gated": "manual", "safetensors": {"parameters": {"BF16": 5, "F32": 2}}}"#,
+        )
+        .unwrap();
+        assert_eq!((&*m.id, m.bytes, m.gated), ("o/m", Some(18), true));
+        let m = read(r#"{"id": "o/m", "gated": false}"#).unwrap();
+        assert_eq!((m.bytes, m.gated), (None, false));
+        let small = r#"{"id": "o/m", "safetensors": {"parameters": {"BF16": 5, "U32": 2}}}"#;
+        assert!(read(small).is_none());
+        assert!(read(r#"{"id": "<img src=x>"}"#).is_none());
+        assert!(read("{}").is_none());
+    }
+}
