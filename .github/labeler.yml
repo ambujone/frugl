@@ -46,6 +46,11 @@ cuda:
     - any-glob-to-any-file:
       - crates/frugl-codegen-cuda/**
 
+image:
+  - changed-files:
+    - any-glob-to-any-file:
+      - crates/frugl-image/**
+
 train:
   - changed-files:
     - any-glob-to-any-file:
