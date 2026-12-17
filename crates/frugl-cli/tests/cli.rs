@@ -3329,6 +3329,21 @@ fn app_trains_a_model_that_the_user_found() {
     tiny_chat_model(&dir);
     let (url, log) = fake_hub(&dir.join("model"));
     let app = AppServer::start_with(&dir, "6", &url, Some("hf_secret"));
+    let (status, text) = app.send("POST", "/api/search", r#"{"words":"tiny &limit=1"}"#);
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        text,
+        r#"{"id":null,"hits":[{"id":"owner/tiny","size":"200 kB","gated":false},{"id":"owner/gated","size":"","gated":true}]}"#
+    );
+    // Only the words went out, as one value and without the token.
+    let asked = log.lock().unwrap().clone();
+    let search = asked.iter().find(|r| r.contains("/api/models?")).unwrap();
+    assert!(search.contains("?search=tiny%20%26limit%3D1&"), "{search}");
+    assert!(!search.contains("token"), "{search}");
+    let link = format!(r#"{{"words":"{url}/owner/tiny/tree/main"}}"#);
+    let (_, text) = app.send("POST", "/api/search", &link);
+    assert_eq!(text, r#"{"id":"owner/tiny","hits":[]}"#);
+
     let (model, pick) = app.look("owner/tiny");
     assert_eq!(model.get("fits"), Some(&Json::Bool(true)), "{model:?}");
     assert_eq!(pick, "owner/tiny");
@@ -3404,11 +3419,14 @@ fn app_says_why_a_model_cannot_train() {
     assert_eq!(app.send("POST", "/api/pick", r#"{"model":"../x"}"#).0, 400);
     drop(app);
 
-    // Without a connection the page says so.
+    // Without a connection the page says so, for a search too.
     let app = AppServer::start(&dir, "6");
     let (model, _) = app.look("owner/tiny");
     let room = text_of(&model, "room");
     assert!(room.contains("cannot reach Hugging Face"), "{room}");
+    let (status, text) = app.send("POST", "/api/search", r#"{"words":"tiny"}"#);
+    assert_eq!(status, 502);
+    assert!(text.contains("cannot reach Hugging Face"), "{text}");
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -3503,7 +3521,8 @@ fn others(config: &str, template: &str) -> Vec<Other> {
 /// `owner/gated`, whose files need a token it never accepts. It cuts off
 /// the first download of model.safetensors halfway and logs the path and
 /// the first byte asked for of each request, with a word for a token. It
-/// has the models of [`others`] too. Returns its URL and the log.
+/// finds two models in a search and has those of [`others`]. Returns its
+/// URL and the log.
 fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3586,6 +3605,14 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
             });
             let (status, body) = match path.as_str() {
                 _ if other.is_some() => ("200 OK", other.unwrap().into_bytes()),
+                p if p.starts_with("/api/models?search=") => (
+                    "200 OK",
+                    br#"[{"id": "owner/tiny", "gated": false,
+                          "safetensors": {"parameters": {"F32": 50000}}},
+                         {"id": "owner/q4", "safetensors": {"parameters": {"U32": 5}}},
+                         {"id": "owner/gated", "gated": "manual"}]"#
+                        .to_vec(),
+                ),
                 "/api/models/owner/tiny?blobs=true" => ("200 OK", api.clone().into_bytes()),
                 "/api/models/owner/gated?blobs=true" => ("200 OK", gated.clone().into_bytes()),
                 "/api/models/owner/bad?blobs=true" => ("200 OK", bad.clone().into_bytes()),
