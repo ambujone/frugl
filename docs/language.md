@@ -486,9 +486,8 @@ first decays to `exp(g[t]) * s`, where `g[t]` is at most 0.
 `a` and `b` have the shape `[.., T, K]`, `x` has `[.., T, V]` and `g` has
 `[.., T]`. The axes before time broadcast. The result has the shape of
 `x`. Memory does not grow with `T` beyond the result: `s` takes `K * V`
-values for each index of the axes before time. There is no GPU
-kernel for them yet, so Metal runs them on the CPU and CUDA on one thread.
-The backward pass is made of the same scans, from the last step to the
+values for each index of the axes before time. On CUDA and Metal one thread
+runs the steps of each column of `x`. The backward pass is made of the same scans, from the last step to the
 first.
 
 ### Comparisons, `where` and `as`
