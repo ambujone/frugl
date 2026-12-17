@@ -1450,6 +1450,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     if sample > 0 || o.prompt.is_some() {
         t.check_sampling(&s)?;
     }
+    if let Some(p) = save {
+        std::fs::create_dir_all(dir_of(p)).map_err(|e| file_error(dir_of(p), &e))?;
+    }
     let resume = o.checkpoint()?;
     let from = match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
         Some(file) if resume.is_none() => {
