@@ -53,8 +53,8 @@ pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program, hf_text_config};
 pub use kv::{Kv, prefill_chunk};
 pub use learned::Learned;
 pub use native::{
-    COptions, Compiled, Device, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda, check_metal,
-    cuda_memory, default_cache, metal_max_buffer,
+    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
+    check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
 pub use reward::{Reward, Scores};
 use sample::Each;

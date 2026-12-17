@@ -1316,7 +1316,7 @@ fn step_name(device: Device) -> &'static str {
 
 /// `path` with the home directory written as `~`.
 fn home_relative(path: &Path) -> String {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let home = std::env::var_os(frugl_train::HOME).filter(|h| !h.is_empty());
     match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
         Some(rest) => Path::new("~").join(rest).display().to_string(),
         None => path.display().to_string(),
