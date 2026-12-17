@@ -88,8 +88,26 @@
       <p id="check-title"></p>
       <p class="muted" id="check-more"></p>
     </div>
-    <p class="muted">frugl app offers some of these models. The <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations">guide</a> shows how to train the others.</p>
+    <p class="muted">You can search for any of these models in frugl app. Some need a license that you accept on Hugging Face first.</p>
   </form>
+  <div hidden>
+  <form class="find" id="find">
+    <label for="words">Or find another one on Hugging Face</label>
+    <div class="row">
+      <input type="search" id="words" placeholder="Type a name or paste a link" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300">
+      <button class="button" type="submit" id="search">Search</button>
+    </div>
+    <p class="muted">Only what you type here goes to Hugging Face. Your examples stay on this computer.</p>
+  </form>
+  <p class="bad" id="find-bad" role="alert" hidden></p>
+  <div id="hits" hidden>
+    <p class="muted" id="hits-what" role="status"></p>
+    <ul class="hits" id="hits-all"></ul>
+  </div>
+  <fieldset class="models" id="found" aria-live="polite">
+    <legend class="hide">Models you found</legend>
+  </fieldset>
+  </div>
 </section>
 
 <section class="card" id="give" aria-labelledby="give-title">
