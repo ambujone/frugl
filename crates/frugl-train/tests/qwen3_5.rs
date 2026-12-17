@@ -24,6 +24,7 @@
 //! `nvcc` and run on the GPU instead of as C on the CPU.
 
 use frugl_interp::{Env, Float, Tensor, eval_graph};
+use frugl_ir::DType;
 use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
@@ -188,6 +189,70 @@ fn a_step_at_a_time_gives_the_logits_of_the_whole_text() {
     std::fs::remove_dir_all(&dir).unwrap();
     steps_give_the_forward_logits::<f32>(&t, &params);
     steps_give_the_forward_logits::<f64>(&t, &params);
+}
+
+/// A prompt read in chunks of 5 tokens, which the last ones do not fill, and
+/// near the end of the context a token at a time, gives the logits of the
+/// whole text, also after a part of it that the states hold.
+#[test]
+fn a_prompt_in_chunks_gives_the_logits_of_the_whole_text() {
+    let dir = dir("qwen3-5-chunks");
+    let (mut t, params) = model(&config(true), &dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    t.set_kv(&program(&config(true), 2, 12), 5, DType::F32)
+        .unwrap();
+    assert_eq!(t.kv.as_ref().unwrap().chunk, 5);
+    let idx: Vec<u32> = (0..12).map(|i| (i * 7 + 3) % 64).collect();
+    let batch = Batch {
+        idx: idx.iter().chain(&idx).map(|&k| k as f64).collect(),
+        tgt: vec![0.0; 24],
+        mask: None,
+        adv: None,
+    };
+    let start = RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f64>(start).unwrap();
+    let (_, want) = t.forward(&env, &batch).unwrap();
+    let want = |n: usize| &want[(n - 1) * 64..n * 64];
+    // How many tokens each call leaves the states with. The first call of
+    // a row starts again from nothing.
+    let reads: [&[usize]; 5] = [&[12], &[1], &[3, 4, 10], &[5, 12], &[2, 11, 12]];
+    let check = |how: &str, m: &mut frugl_train::Logits, most: f64| {
+        let mut worst = 0.0f64;
+        for ends in reads {
+            let mut from = 0;
+            for &n in ends {
+                let got = m.logits(Feed::Window(&idx[..n], from)).unwrap();
+                worst = worst.max(largest_diff(got, want(n)));
+                from = n;
+            }
+        }
+        println!("{how}: largest difference of a logit: {worst:.2e}");
+        assert!(worst < most, "{how}: {worst:e}");
+    };
+    t.with_env(&env, |m, _| {
+        check("f64", m, 1e-10);
+        Ok(())
+    })
+    .unwrap();
+    if !tools::have_cc() {
+        eprintln!("the compiled model is skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let sampler = t
+        .build_sampler(&opts, device(), Weights::F32, || {})
+        .unwrap();
+    t.with_sampler(&sampler, params, 0, |m, _| {
+        check("compiled", m, 1e-3);
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// Feeds `tokens` to the compiled step graph one at a time and then the

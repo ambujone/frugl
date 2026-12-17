@@ -1107,14 +1107,16 @@ impl Trainer {
         };
         let t = self.shape[1];
         let chunk = self.kv.as_ref().map_or(t, |kv| kv.chunk);
-        let context = Context::new(t, chunk, classes, device);
-        match &self.kv {
-            Ok(Kv { short: Some(_), .. }) if device != Device::Cpu => context.with_short(kv::SHORT),
-            Ok(Kv {
-                recurrent: true, ..
-            }) => context.recurrent(),
-            _ => context,
+        let mut context = Context::new(t, chunk, classes, device);
+        if let Ok(kv) = &self.kv {
+            if kv.short.is_some() && device != Device::Cpu {
+                context = context.with_short(kv::SHORT);
+            }
+            if kv.recurrent {
+                context = context.recurrent();
+            }
         }
+        context
     }
 
     /// The tokenizer that turns the tokens of token files into text.
@@ -1249,25 +1251,34 @@ impl Trainer {
             .iter()
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
             .collect();
-        let mut run = |g: &Graph, idx: &[f64], pos: usize| {
+        let recurrent = kv.recurrent.then_some(self.shape[1]);
+        let mut run = |g: &Graph, idx: &[f64], pos: usize, from: usize| {
+            kenv.inputs = vec![None; g.inputs.len()];
             set(g, &mut kenv, "idx", vec![1, idx.len()], idx)?;
             set(g, &mut kenv, "pos", vec![1], &[pos as f64])?;
+            if g.lookup("from").is_some() {
+                set(g, &mut kenv, "from", vec![1], &[from as f64])?;
+            }
             let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
             Ok::<_, String>(outs[0].data.iter().map(|v| v.to_f64()).collect())
         };
         let mut logits = |feed: Feed| match feed {
             Feed::Window(ctx, from) => {
                 let mut row = Vec::new();
-                for (start, pos) in Kv::chunks(kv.chunk, from, ctx.len()) {
-                    let mut idx = vec![0.0; kv.chunk];
+                for (width, start, pos) in Kv::reads(kv.chunk, None, recurrent, from, ctx.len()) {
+                    let mut idx = vec![0.0; width];
                     for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
                         *d = k as f64;
                     }
-                    row = run(&kv.prefill, &idx, pos)?;
+                    let g = match width {
+                        1 => &kv.step,
+                        _ => &kv.prefill,
+                    };
+                    row = run(g, &idx, pos, start)?;
                 }
                 Ok(row)
             }
-            Feed::Next(k, pos) => run(&kv.step, &[k as f64], pos),
+            Feed::Next(k, pos) => run(&kv.step, &[k as f64], pos, pos),
         };
         f(&mut logits, true)
     }
