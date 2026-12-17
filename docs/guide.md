@@ -220,8 +220,9 @@ least 60 and at most 1,500 steps of 4. `--steps` sets another number.
 
 A search sends only the words you type to Hugging Face. To use a model with a
 license accept it on the page of the model and start the app with
-`HF_TOKEN=YOUR_TOKEN frugl app`. The page never shows the token. `HF_ENDPOINT`
-picks another address for Hugging Face.
+`HF_TOKEN=YOUR_TOKEN frugl app`. In PowerShell that is
+`$env:HF_TOKEN = "YOUR_TOKEN"; frugl app`. The page never shows the token.
+`HF_ENDPOINT` picks another address for Hugging Face.
 
 The page needs a C compiler. It trains on the CPU. Only programs on this computer
 can reach it and it refuses requests from other websites.

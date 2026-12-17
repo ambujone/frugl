@@ -67,7 +67,7 @@ def main():
         "frugl": subprocess.run(["frugl", "--version"], capture_output=True, text=True).stdout.strip(),
         # Without the time of the test.
         "seconds": next(f[0] for f in frames if f[1] in ("test", "done")),
-        "state": {k: before[k] for k in ("cc", "mac", "dir", "models", "examples")},
+        "state": {k: before[k] for k in ("cc", "os", "dir", "models", "examples")},
         "run": run,
         "frames": frames,
     }

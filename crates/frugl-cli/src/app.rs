@@ -290,10 +290,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     };
     std::fs::create_dir_all(&dir).map_err(|e| crate::file_error(&dir, &e))?;
     // Full paths, as the page shows them and the commands it starts use
-    // them.
-    let dir = dir
-        .canonicalize()
-        .map_err(|e| crate::file_error(&dir, &e))?;
+    // them. `canonicalize` would add a prefix on Windows that its shells do
+    // not read.
+    let dir = std::path::absolute(&dir).map_err(|e| crate::file_error(&dir, &e))?;
     // The server and its threads run until the process ends.
     let app: &'static App = Box::leak(Box::new(App {
         port,
@@ -334,6 +333,9 @@ fn own_example(id: &str) -> Option<Examples> {
 /// 128 random bits that another website cannot guess.
 fn new_token() -> Result<String, String> {
     let mut bytes = [0; 16];
+    #[cfg(windows)]
+    crate::windows::random(&mut bytes)?;
+    #[cfg(not(windows))]
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(|e| format!("/dev/urandom: {}", frugl_train::io_message(&e)))?;
@@ -343,11 +345,15 @@ fn new_token() -> Result<String, String> {
 /// Opens `url` in the browser. If that fails the user still has the
 /// address in the terminal.
 fn open_browser(url: &str) {
-    let program = match cfg!(target_os = "macos") {
-        true => "open",
-        false => "xdg-open",
+    let program: &[&str] = if cfg!(target_os = "macos") {
+        &["open"]
+    } else if cfg!(windows) {
+        &["rundll32", "url.dll,FileProtocolHandler"]
+    } else {
+        &["xdg-open"]
     };
-    let _ = Command::new(program)
+    let _ = Command::new(program[0])
+        .args(&program[1..])
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -582,9 +588,9 @@ impl App {
         });
         let suggested: Vec<String> = suggested.collect();
         format!(
-            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"run":{}}}"#,
+            r#"{{"cc":{},"os":{},"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"run":{}}}"#,
             state.cc,
-            cfg!(target_os = "macos"),
+            quote(std::env::consts::OS),
             quote(&self.dir.display().to_string()),
             models.join(","),
             (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),

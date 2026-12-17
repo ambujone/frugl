@@ -128,7 +128,7 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
     <li><b>Get frugl and start it.</b>
       {command("frugl", f"cargo install --git {GITHUB} frugl-cli{chr(10)}frugl app")}</li>
   </ol>
-  <p class="muted">frugl app is new and the Homebrew version does not have it yet. On Windows it needs <a href="{GUIDE}#windows">WSL 2</a>.</p>
+  <p class="muted">frugl app is new and the Homebrew version does not have it yet. <a href="{GUIDE}#windows">The guide</a> has the steps for Windows.</p>
   <p class="muted">Do you only want to play? <a href="teach.html">Teach a tiny AI in your browser</a>. There your own computer does the work.</p>
 </section>
 
@@ -171,7 +171,7 @@ INDEX = [
     ("<span>time left</span>", "<span>real time left</span>"),
     ("What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:",
      "On your own computer you keep the model. It is in a folder like this one:"),
-    ("To talk to it without this page open a terminal and paste this:", "Lines like these in a terminal talk to it:"),
+    ("To talk to it without this page open a terminal (PowerShell on Windows) and paste this:", "Lines like these in a terminal talk to it:"),
     ("How far its answers are from yours", "How far its answers are from the examples"),
     (">Train another one</button>", ">Play it again</button>"),
     ("""<footer>

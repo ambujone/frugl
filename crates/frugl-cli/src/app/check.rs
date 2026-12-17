@@ -185,15 +185,18 @@ pub fn say(m: Miss, id: &str) -> Refusal {
         Miss::Locked(_) => {
             let first = "This model is locked until you accept its license. Open its page on \
                          Hugging Face, log in and accept it.";
+            let start = match cfg!(windows) {
+                true => "$env:HF_TOKEN = \"YOUR_TOKEN\"; frugl app",
+                false => "HF_TOKEN=YOUR_TOKEN frugl app",
+            };
             let then = match Hub::from_env().has_token() {
-                true => {
-                    " Use the account of your access token. Then press Search again. Some \
+                true => " Use the account of your access token. Then press Search again. Some \
                          owners take a while to let people in."
-                }
-                false => {
+                    .to_string(),
+                false => format!(
                     " Then make an access token that can read and start frugl app again with \
-                          HF_TOKEN=YOUR_TOKEN frugl app. Or pick a model without a license."
-                }
+                     {start}. Or pick a model without a license."
+                ),
             };
             return Refusal {
                 locked: true,

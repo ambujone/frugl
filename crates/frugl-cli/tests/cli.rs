@@ -3018,14 +3018,12 @@ fn chat_answers_what_a_fine_tune_taught() {
 }
 
 /// `frugl app` with the tiny chat model in the place of its smallest one.
-#[cfg(unix)]
 struct AppServer {
     process: std::process::Child,
     port: u16,
     token: String,
 }
 
-#[cfg(unix)]
 impl AppServer {
     fn start(dir: &Path, steps: &str) -> AppServer {
         // The other models are not there and nothing downloads them.
@@ -3075,6 +3073,18 @@ impl AppServer {
         let at = page.find("name=\"token\" content=\"").unwrap() + 22;
         app.token = page[at..at + 32].to_string();
         app
+    }
+
+    /// Ends the app and removes `dir`, where it ran. The server of the model
+    /// that the page talks to ends on its own, as its stdin closes. Windows
+    /// removes no folder that a process is still in.
+    fn end(self, dir: &Path) {
+        drop(self);
+        let start = std::time::Instant::now();
+        while let Err(e) = std::fs::remove_dir_all(dir) {
+            assert!(start.elapsed().as_secs() < 10, "{e}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// The status and the body of the answer to a request.
@@ -3154,7 +3164,6 @@ impl AppServer {
     }
 }
 
-#[cfg(unix)]
 impl Drop for AppServer {
     fn drop(&mut self) {
         let _ = self.process.kill();
@@ -3162,7 +3171,6 @@ impl Drop for AppServer {
     }
 }
 
-#[cfg(unix)]
 fn phase(state: &Json) -> &str {
     let run = state.get("run").unwrap();
     run.get("phase").and_then(Json::as_str).unwrap()
@@ -3170,7 +3178,6 @@ fn phase(state: &Json) -> &str {
 
 /// `frugl app` trains a model on a table, shows every step and leaves a
 /// folder that `frugl chat` reads.
-#[cfg(unix)]
 #[test]
 fn app_trains_on_a_table() {
     if !have_cc() {
@@ -3219,10 +3226,18 @@ fn app_trains_on_a_table() {
     std::fs::remove_dir_all(dir.join("cache/frugl/hf")).unwrap();
     // The commands on the page work as they are, with a space in the path.
     let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let out = Command::new("sh")
-        .args(["-c", &format!("echo ping | {{ {chat} --tokens 4; }}")])
-        .env("PATH", path)
+    let path = std::env::var_os("PATH").unwrap();
+    let path = [bin.to_path_buf()]
+        .into_iter()
+        .chain(std::env::split_paths(&path));
+    let (shell, flag) = match cfg!(windows) {
+        true => ("powershell", "-Command"),
+        false => ("sh", "-c"),
+    };
+    let piped = chat.replace("frugl chat", "echo ping | frugl chat");
+    let out = Command::new(shell)
+        .args([flag, &format!("{piped} --tokens 4")])
+        .env("PATH", std::env::join_paths(path).unwrap())
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .output()
         .unwrap();
@@ -3249,13 +3264,11 @@ fn app_trains_on_a_table() {
         text.contains("chat.completion.chunk") && text.ends_with("data: [DONE]\n\n"),
         "{text}"
     );
-    drop(app);
-    std::fs::remove_dir_all(&dir).unwrap();
+    app.end(&dir);
 }
 
 /// The weights of many models are split across files with an index. Such a
 /// model also answers before and after the training and on the page.
-#[cfg(unix)]
 #[test]
 fn app_trains_a_model_with_split_weights() {
     if !have_cc() {
@@ -3297,13 +3310,11 @@ fn app_trains_a_model_with_split_weights() {
     std::fs::write(&file, bytes).unwrap();
     let (status, text) = app.send("POST", "/api/chat", hello);
     assert_eq!(status, 200, "{text}");
-    drop(app);
-    std::fs::remove_dir_all(&dir).unwrap();
+    app.end(&dir);
 }
 
 /// A recurrent model answers one question after another, so it gets only
 /// some of those kept aside.
-#[cfg(unix)]
 #[test]
 fn app_tests_a_recurrent_model() {
     if !have_cc() {
@@ -3333,7 +3344,6 @@ fn app_tests_a_recurrent_model() {
 
 /// Stop ends the training process of `frugl app`, and so does the end of
 /// `frugl app` itself.
-#[cfg(unix)]
 #[test]
 fn app_stops_what_it_started() {
     if !have_cc() {
@@ -3369,8 +3379,12 @@ fn app_stops_what_it_started() {
     app.train();
     app.wait(steps);
     assert!(grows(3));
-    let pid = app.process.id().to_string();
-    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    if cfg!(windows) {
+        app.process.kill().unwrap();
+    } else {
+        let pid = app.process.id().to_string();
+        assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    }
     app.process.wait().unwrap();
     assert!(!grows(3));
     drop(app);
@@ -3378,7 +3392,6 @@ fn app_stops_what_it_started() {
 }
 
 /// The answer of a page's model at `name`, as text.
-#[cfg(unix)]
 fn text_of(model: &Json, name: &str) -> String {
     (model.get(name).and_then(Json::as_str))
         .unwrap_or("")
@@ -3388,7 +3401,6 @@ fn text_of(model: &Json, name: &str) -> String {
 /// The page finds a model of Hugging Face, checks it before its weights
 /// download and trains it as one of its own. The pick is kept by the
 /// server, so it is there after the page loads again.
-#[cfg(unix)]
 #[test]
 fn app_trains_a_model_that_the_user_found() {
     if !have_cc() || !have_curl() {
@@ -3444,7 +3456,6 @@ fn app_trains_a_model_that_the_user_found() {
 
 /// The page says why it cannot train a model and what to do, and the pick
 /// of before stays.
-#[cfg(unix)]
 #[test]
 fn app_says_why_a_model_cannot_train() {
     if !have_curl() {
