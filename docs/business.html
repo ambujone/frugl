@@ -238,12 +238,27 @@
   <a class="button" href="https://github.com/asappresearch/abcd">See the public chats</a></p>
 </section>
 
+<section id="few" aria-labelledby="few-title">
+<h2 id="few-title">250 old chats were enough to beat the best prompt</h2>
+<p class="sub">I trained the same tiny AI again with fewer chats and gave it the same 400 new ones.</p>
+<ul class="bars" aria-label="Right answers out of 400 by the number of chats it was taught with">
+  <li><span class="name">No training, best prompt I tried <b>190</b></span><i style="--n: 190"></i></li>
+  <li class="new"><span class="name">250 chats <b>282</b></span><i style="--n: 282"></i></li>
+  <li class="new"><span class="name">1,000 chats <b>289</b></span><i style="--n: 289"></i></li>
+  <li class="new"><span class="name">3,000 chats <b>304</b></span><i style="--n: 304"></i></li>
+  <li class="new"><span class="name">6,000 chats <b>314</b></span><i style="--n: 314"></i></li>
+</ul>
+<p class="muted">One run for each size with the same number of training steps. 6,000 chats were clearly better than 250 or 1,000. The
+  gap between 3,000 and 6,000 is too close to call. frugl picks chats at random for each step, so the largest run saw about
+  3,800 different ones.</p>
+</section>
+
 <section id="yours" aria-labelledby="yours-title">
 <h2 id="yours-title">Try it on your work</h2>
 <p class="sub">Your team already has what made it good: years of old examples.</p>
 <p>It suits a job that your team does again and again in text and that has an answer you can check.</p>
 <ol class="steps">
-  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. This test used 6,000 chats. I have not tried fewer.</p></li>
+  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. In this test <a href="#few">250 chats</a> already helped a lot and more did better. I have not tried fewer than 250.</p></li>
   <li><h3>A written rule for &ldquo;right&rdquo;</h3><p>Decide it before you train. Keep some examples aside, so you can count how many the model gets right.</p></li>
   <li><h3>A computer</h3><p>This test fits on one GPU with 16 GB. On your own computer the examples and the model stay with you.</p></li>
 </ol>
