@@ -1794,6 +1794,7 @@ what was not checked.
 | [Llama 3.2 1B](#llama-32-1b-from-hugging-face) | 1.1e-4 | 8.25 GiB, 50 steps |
 | [TinyLlama 1.1B](#tinyllama-11b-from-hugging-face) | 5.3e-5 | 7 GiB |
 | [Gemma 3 270M](#gemma-3-270m-from-hugging-face) | 1.1e-4 | 4.5 GiB |
+| [Gemma 3 4B](#gemma-3-4b-from-hugging-face), on a 16-core cloud CPU | 3.4e-4 | only LoRA was run |
 
 Qwen2.5-7B has not been run.
 
@@ -1848,7 +1849,9 @@ context, an activation other than SiLU and extra biases. It also refuses
 other architectures. `Gemma3ForCausalLM` gets a program of its own,
 described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face), and so does
 `Qwen3MoeForCausalLM`, described in
-[Mixture-of-experts models](#mixture-of-experts-models).
+[Mixture-of-experts models](#mixture-of-experts-models). The larger Gemma 3
+models also read images. frugl runs
+[their text model](#gemma-3-4b-from-hugging-face).
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
@@ -2431,8 +2434,9 @@ each as transformers' `modeling_gemma3.py` does:
   every earlier token and turn RoPE with base 1000000. The forward
   function runs each stretch of layers of one kind in its own loop.
 
-`frugl new` refuses RoPE scaling, which Gemma 3's larger models use,
-logit soft-capping and bidirectional attention.
+Linear RoPE scaling, which Gemma 3's larger models use, divides the
+positions by its factor. `frugl new` refuses any other RoPE scaling, logit
+soft-capping and bidirectional attention.
 
 To generate text, write a program with a batch of 1:
 
@@ -2549,9 +2553,95 @@ GB. Compiling the step first took 51 seconds.
 
 On a small Gemma 3 config, sampling with the KV cache gives the logits
 of the whole program bit for bit (`crates/frugl-train/tests/sample.rs`).
-Not checked yet: a context longer than 128 tokens, a longer run and
-Gemma 3 1B, the other text-only size. The larger Gemma 3 models are
-`Gemma3ForConditionalGeneration`, which `frugl new` refuses.
+Not checked yet: training at a context longer than 128 tokens, a longer
+run and Gemma 3 1B, the other text-only size.
+
+## Gemma 3 4B from Hugging Face
+
+[Gemma 3 4B](https://huggingface.co/google/gemma-3-4b-it) reads text and
+images. Its `config.json` names `Gemma3ForConditionalGeneration`: a text
+model of 3,880,263,168 params and a part that turns images into input for
+it. frugl runs the text model and skips the tensors of the other part.
+`frugl serve` refuses a message with an image. These checks used the copy at
+`unsloth/gemma-3-4b-it`, which needs no sign-in. Its weights are the same
+files as Google's and the Gemma Terms of Use apply to them too.
+
+```
+frugl chat unsloth/gemma-3-4b-it --weights q4
+frugl serve unsloth/gemma-3-4b-it --weights q4
+frugl fit unsloth/gemma-3-4b-it --task lora --context 256 --budget 16GB
+```
+
+The download is the whole model of 8.6 GB, since the files mix text and
+image tensors. At a context of 4096 tokens generating text plans 3.17 GiB
+with q4 weights and 8.36 GiB with bf16 ones. A rank-16 LoRA fine-tune at
+batch 1x256 plans 11.92 GiB, or 6.72 GiB with `--weights q4`.
+
+The text model is the one of [Gemma 3 270M](#gemma-3-270m-from-hugging-face)
+with two differences in its settings. The sliding window is 1024 tokens and
+the layers with full attention divide the positions by 8. The longest
+context is 131,072 tokens. The longest one checked is 2048. `config.json`
+gives the settings of the text model in `text_config` and leaves out those
+that have transformers' defaults. The weights name the tensors
+`language_model.model.` in most files and `model.language_model.` in newer
+ones. frugl reads both.
+
+`frugl export` writes the text model alone: the tensors under the names of a
+`Gemma3ForCausalLM` and a `config.json` for it. transformers loads it
+without a missing or unexpected tensor. If it kept the config of the whole
+model, transformers would start the image part from random weights.
+llama.cpp's `convert_hf_to_gguf.py` takes the folder too. `frugl export
+--gguf` does not support Gemma 3 yet.
+
+### Checked against transformers
+
+On a 16-core cloud CPU with transformers 5.27 and PyTorch 2.15 in float32:
+
+| | largest difference | largest value |
+|---|---|---|
+| logits, 1x128 tokens | 1.1e-4 | 45.5 |
+| loss | 1.2e-6 | 3.650 |
+| gradients | 2.3e-4 | 1.60 |
+| logits at 4 positions of 256 tokens | 8.4e-5 | 34.4 |
+| logits at 20 positions of 1280 tokens | 1.1e-4 | 31.5 |
+| logits at 32 positions of 2048 tokens | 3.4e-4 | 31.0 |
+
+The first three rows are from a model exported without training, whose 444
+tensors have the values of the downloaded ones. For the four prompts of
+[Gemma 3 270M](#gemma-3-270m-from-hugging-face) frugl wrote the same 40
+tokens as `generate` and the same 40 after prompts of 190, 1215 and 1964
+tokens. Three replies of `frugl serve` with bf16 weights had 184 tokens. Each
+was the one that transformers would pick, with a log probability within
+4.8e-5 of transformers'. One of the prompts had 2040 tokens. A file with the
+newer tensor names gave the same reply as the older one. The tests are the
+ones of Gemma 3 270M, with the files of the 4B model in DIR.
+
+With q4 weights the replies differ more than with bf16 ones. Over three
+replies 135 of the 156 tokens were the ones that transformers would pick in
+float32. The C backend and CUDA wrote the same three replies. On a Tesla T4
+`frugl serve` used 2,846 MiB of GPU memory at a context of 4096.
+
+### LoRA
+
+A rank-16 LoRA on the pirate conversations of
+[examples/chat](#fine-tuning-on-conversations) ran for 30 steps at batch
+4x128 and a rate of 2e-4:
+
+| | planned | loss on `val.jsonl` before | after 30 steps |
+|---|---|---|---|
+| bf16 weights on the CPU | 16.21 GiB | 16.015 | 1.009 |
+| `--weights q4` on a Tesla T4 | 11.01 GiB | 14.584 | 1.069 |
+
+A step on the T4 took 2.7 seconds. The first loss is high because the model
+is sure of its own way to answer. frugl averages the loss of 10 batches.
+Over all 550 tokens of the same replies transformers gives 15.487 for the
+downloaded model and 1.034 for the CPU run exported with `--merge-lora`.
+Asked for the capital of Norway, the exported model answers "Oslo, matey."
+in transformers, frugl and llama.cpp v1.2.0.
+
+Not checked yet: a full fine-tune, a context above 2048 tokens and the 12B
+and 27B models. The programs that frugl writes for those two have the tensor
+names and shapes of the files on Hugging Face. Neither has been run.
 
 ## Against PyTorch
 
@@ -2759,7 +2849,7 @@ the two PyTorch models.
 - Only GPT-style models that predict the next token and have sizes fixed when the
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B, and
-  Gemma 3 270M.
+  Gemma 3 270M and 4B. frugl reads only text, so Gemma 3 4B cannot take images.
 - Training data is text or conversations. Chat knows five formats (templates):
   ChatML (SmolLM2, Qwen2.5), Qwen3's with thinking off, Llama 3, Gemma 3 and
   Mistral 7B Instruct v0.3. Only Qwen3's writes tool calls.
