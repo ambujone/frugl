@@ -50,7 +50,36 @@ tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
 export PATH="$PWD:$PATH"
 ```
 
-To build from source instead, install Rust 1.88 or newer from
+### Windows
+
+On Windows frugl runs in WSL 2, the Linux that Microsoft makes for Windows. It
+needs Windows 11 or Windows 10 version 2004 or newer. Open PowerShell as
+administrator and run:
+
+```
+wsl --install -d Ubuntu-24.04
+```
+
+Restart the computer if it asks for that. Then open Ubuntu from the Start menu
+and run the Linux steps above in its window, first the line that installs the C
+compiler and then the download. Keep your files in the Linux home folder.
+
+WSL gives Linux half of the computer's memory, so `frugl fit` plans for that
+half. To change it, see `memory` in
+[Microsoft's page on .wslconfig](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
+
+We tested these Linux steps with frugl 0.5.7 on Windows Server 2025 (build
+26100) in Ubuntu 24.04. The tiny example trained, saved and sampled. A LoRA
+fine-tune of SmolLM2-135M-Instruct ran 3 steps and answered in `frugl chat`.
+
+NVIDIA says that CUDA works in WSL 2 with GeForce and RTX cards. Install the
+NVIDIA driver in Windows only and the CUDA toolkit in Ubuntu, as
+[its guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows. We
+have not tested frugl on an NVIDIA card in WSL yet.
+
+### From source
+
+Install Rust 1.88 or newer from
 [rustup.rs](https://rustup.rs) and run:
 
 ```
