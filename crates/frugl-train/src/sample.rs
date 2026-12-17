@@ -1,6 +1,6 @@
 //! Generating text with a trained model.
 
-use crate::{Kv, Rng, Saved, Tokenizer, Trainer, Vocab, forward_model};
+use crate::{Kv, Placed, Rng, Saved, Tokenizer, Trainer, Vocab, forward_model};
 use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf};
@@ -729,6 +729,13 @@ pub trait Predict {
     /// Runs the model on what it is fed and gives the logits of the next
     /// token, one for each of its classes.
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String>;
+
+    /// Makes `pictures` those among the tokens that the model is fed from
+    /// now on, each at its place in the conversation. At first there are
+    /// none.
+    fn show(&mut self, pictures: &[Placed]) -> Result<(), String> {
+        crate::pictures::show(&mut None, pictures)
+    }
 
     /// Generates up to `steps` tokens at temperature 0 with a model that
     /// keeps a KV cache: feeds `token` at position `pos`, and then each

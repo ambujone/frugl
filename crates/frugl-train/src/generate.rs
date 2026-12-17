@@ -3,7 +3,7 @@
 
 use crate::chat::End;
 use crate::sample::pick;
-use crate::{Device, Feed, Kv, Logits, Rng};
+use crate::{Device, Feed, Kv, Logits, Placed, Rng};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -118,6 +118,8 @@ pub enum Read {
 #[derive(Clone, Debug)]
 pub struct Context {
     tokens: Vec<u32>,
+    /// The pictures among the tokens, in order.
+    pictures: Vec<Placed>,
     /// How many of `tokens` the model's cache holds.
     fed: usize,
     /// The tokens the model sees, its `T`.
@@ -143,6 +145,7 @@ impl Context {
     pub fn new(t: usize, chunk: usize, classes: usize, device: Device) -> Context {
         Context {
             tokens: Vec::new(),
+            pictures: Vec::new(),
             fed: 0,
             t,
             chunk: chunk.clamp(1, t.max(1)),
@@ -185,10 +188,12 @@ impl Context {
         self.tokens.extend_from_slice(tokens);
     }
 
-    /// Keeps the first `n` tokens. The cache keeps what it holds of them,
-    /// and that of a recurrent model nothing if it held more.
+    /// Keeps the first `n` tokens and the pictures that end among them. The
+    /// cache keeps what it holds of them, and that of a recurrent model
+    /// nothing if it held more.
     pub fn truncate(&mut self, n: usize) {
         self.tokens.truncate(n);
+        self.pictures.retain(|x| x.end() <= n);
         self.fed = match self.recurrent && n < self.fed {
             true => 0,
             false => self.fed.min(n),
@@ -204,12 +209,27 @@ impl Context {
     /// whose logits give the first token of a reply. Returns the number
     /// of tokens that the cache holds.
     pub fn reuse(&mut self, prompt: &[u32]) -> usize {
+        self.reuse_with(prompt, Vec::new())
+    }
+
+    /// As [`Context::reuse`] for a prompt with `pictures`, in order. Where
+    /// the prompt has another picture than the cache the kept prefix ends.
+    pub fn reuse_with(&mut self, prompt: &[u32], pictures: Vec<Placed>) -> usize {
         let shared = (self.tokens[..self.fed].iter().zip(prompt))
             .take_while(|(a, b)| a == b)
             .count();
-        let kept = shared.min(prompt.len().saturating_sub(1));
+        let differ = (0..self.pictures.len().max(pictures.len()))
+            .map(|i| [self.pictures.get(i), pictures.get(i)])
+            .find(|[a, b]| a != b);
+        let same = (differ.into_iter().flatten().flatten())
+            .map(|x| x.start)
+            .min();
+        let kept = shared
+            .min(same.unwrap_or(shared))
+            .min(prompt.len().saturating_sub(1));
         self.truncate(kept);
         self.append(&prompt[kept..]);
+        self.pictures = pictures;
         self.fed
     }
 
@@ -260,6 +280,7 @@ impl Context {
         rng: &mut Rng,
         on_token: &mut dyn FnMut(u32, Option<&[f64]>) -> bool,
     ) -> Result<(End, Read), String> {
+        logits.show(&self.pictures)?;
         // A call of a prefill that reads `w` tokens costs about as much as
         // feeding `w / prefill` tokens one at a time.
         let new = self.tokens.len() - self.fed;
@@ -360,6 +381,8 @@ fn prefill(device: Device) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Picture;
+    use std::sync::Arc;
 
     /// A model whose next token is always the one after the token it was
     /// fed, and which records the positions it reads.
@@ -438,6 +461,34 @@ mod tests {
 
     /// A recurrent model goes on after the tokens it holds and starts over
     /// when one of them changes.
+    #[test]
+    fn another_picture_is_read_again() {
+        let picture = |x: f32| Arc::new(Picture::new(1, 2, vec![x; 2]).unwrap());
+        let at = |start, x| Placed {
+            start,
+            picture: picture(x),
+        };
+        let mut read = Vec::new();
+        let mut c = Context::new(20, 8, 10, Device::Cpu);
+        // Token 9 stands for a token of a picture.
+        let prompt = [1, 9, 9, 2, 9, 9, 3];
+        let mut say = |c: &mut Context, pictures: Vec<Placed>| {
+            let kept = c.reuse_with(&prompt, pictures);
+            c.fed = c.tokens.len();
+            read.push(kept);
+        };
+        say(&mut c, vec![at(1, 0.5), at(4, 0.25)]);
+        say(&mut c, vec![at(1, 0.5), at(4, 0.25)]);
+        say(&mut c, vec![at(1, 0.5), at(4, 0.75)]);
+        say(&mut c, vec![at(1, 0.25), at(4, 0.75)]);
+        say(&mut c, vec![at(1, 0.25)]);
+        say(&mut c, vec![]);
+        assert_eq!(read, [0, 6, 4, 1, 4, 1]);
+        c.reuse_with(&prompt, vec![at(1, 0.5), at(4, 0.25)]);
+        c.truncate(5);
+        assert_eq!(c.pictures, [at(1, 0.5)]);
+    }
+
     #[test]
     fn a_recurrent_model_reads_a_changed_prompt_from_the_start() {
         let mut read = Vec::new();

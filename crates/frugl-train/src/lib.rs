@@ -30,6 +30,7 @@ mod lora;
 mod modelfile;
 mod native;
 mod nfc;
+mod pictures;
 mod reward;
 mod rows;
 pub mod safetensors;
@@ -58,6 +59,7 @@ pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
     check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
+pub use pictures::{Picture, Placed};
 pub use reward::{Reward, Scores};
 use sample::Each;
 pub use sample::{
@@ -72,6 +74,7 @@ use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op, Output, dropout};
 use frugl_plan::{quantizable, store_params};
 use frugl_sched::Target;
+use pictures::Shown;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
@@ -198,6 +201,11 @@ fn forward_model(
         chunk.unwrap_or_else(|| prefill_chunk(t)),
         cache,
     );
+    if let (Some(_), Err(e)) = (pictures::channels(&fwd), &kv) {
+        return Err(format!(
+            "a program that reads pictures needs a KV cache: {e}"
+        ));
+    }
     Ok((fwd, classes, kv))
 }
 
@@ -964,6 +972,11 @@ impl Trainer {
         if !self.has_data {
             return Err("training needs the data files, which were not read".into());
         }
+        if pictures::channels(&self.fwd).is_some() {
+            return Err(
+                "the program reads pictures, which frugl runs but does not train yet".into(),
+            );
+        }
         for (_, s) in &self.sources {
             let (file, what) = match s {
                 Source::Chats(c) if !c.ready() => (&c.file, "conversations"),
@@ -1267,36 +1280,13 @@ impl Trainer {
             .iter()
             .map(|st| Tensor::full(st.ty.shape.clone(), zero))
             .collect();
-        let recurrent = kv.recurrent.then_some(self.shape[1]);
-        let mut run = |g: &Graph, idx: &[f64], pos: usize, from: usize| {
-            kenv.inputs = vec![None; g.inputs.len()];
-            set(g, &mut kenv, "idx", vec![1, idx.len()], idx)?;
-            set(g, &mut kenv, "pos", vec![1], &[pos as f64])?;
-            if g.lookup("from").is_some() {
-                set(g, &mut kenv, "from", vec![1], &[from as f64])?;
-            }
-            let outs = eval_graph(g, &mut kenv).map_err(|e| e.0)?;
-            Ok::<_, String>(outs[0].data.iter().map(|v| v.to_f64()).collect())
+        let mut model = Cached {
+            kv,
+            env: kenv,
+            recurrent: kv.recurrent.then_some(self.shape[1]),
+            shown: Shown::of(&kv.step),
         };
-        let mut logits = |feed: Feed| match feed {
-            Feed::Window(ctx, from) => {
-                let mut row = Vec::new();
-                for (width, start, pos) in Kv::reads(kv.chunk, None, recurrent, from, ctx.len()) {
-                    let mut idx = vec![0.0; width];
-                    for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
-                        *d = k as f64;
-                    }
-                    let g = match width {
-                        1 => &kv.step,
-                        _ => &kv.prefill,
-                    };
-                    row = run(g, &idx, pos, start)?;
-                }
-                Ok(row)
-            }
-            Feed::Next(k, pos) => run(&kv.step, &[k as f64], pos, pos),
-        };
-        f(&mut logits, true)
+        f(&mut model, true)
     }
 
     /// As [`Trainer::with_env`], running the whole forward graph for every
@@ -1332,6 +1322,72 @@ impl Trainer {
                 .collect())
         };
         f(&mut logits, false)
+    }
+}
+
+/// The graphs of [`Kv`] in the interpreter. They share the params and the
+/// states of one environment.
+struct Cached<'a, F> {
+    kv: &'a Kv,
+    env: Env<F>,
+    /// The context of a [`Kv::recurrent`] model.
+    recurrent: Option<usize>,
+    /// The pictures among the tokens, if the model reads any.
+    shown: Option<Shown>,
+}
+
+impl<F: Float> Cached<'_, F> {
+    /// The logits after the token at `pos`, with `g` reading the tokens
+    /// `idx` from position `from`.
+    fn run(&mut self, g: &Graph, idx: &[f64], pos: usize, from: usize) -> Result<Vec<f64>, String> {
+        let env = &mut self.env;
+        env.inputs = vec![None; g.inputs.len()];
+        set(g, env, "idx", vec![1, idx.len()], idx)?;
+        set(g, env, "pos", vec![1], &[pos as f64])?;
+        if g.lookup("from").is_some() {
+            set(g, env, "from", vec![1], &[from as f64])?;
+        }
+        if let Some(shown) = &mut self.shown {
+            shown.fill(from, idx.len());
+            for (name, values) in pictures::INPUTS.into_iter().zip([&shown.image, &shown.at]) {
+                if let Some(i) = g.inputs.iter().find(|i| i.name == name) {
+                    let values: Vec<f64> = values.iter().map(|&x| x.into()).collect();
+                    set(g, env, name, i.ty.shape.clone(), &values)?;
+                }
+            }
+        }
+        let outs = eval_graph(g, env).map_err(|e| e.0)?;
+        Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
+    }
+}
+
+impl<F: Float> Predict for Cached<'_, F> {
+    fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+        let kv = self.kv;
+        match feed {
+            Feed::Window(ctx, from) => {
+                let mut row = Vec::new();
+                for (width, start, pos) in
+                    Kv::reads(kv.chunk, None, self.recurrent, from, ctx.len())
+                {
+                    let mut idx = vec![0.0; width];
+                    for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
+                        *d = k as f64;
+                    }
+                    let g = match width {
+                        1 => &kv.step,
+                        _ => &kv.prefill,
+                    };
+                    row = self.run(g, &idx, pos, start)?;
+                }
+                Ok(row)
+            }
+            Feed::Next(k, pos) => self.run(&kv.step, &[k as f64], pos, pos),
+        }
+    }
+
+    fn show(&mut self, placed: &[Placed]) -> Result<(), String> {
+        pictures::show(&mut self.shown, placed)
     }
 }
 

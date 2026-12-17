@@ -25,6 +25,7 @@
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
 use crate::learned::Learned;
+use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
@@ -348,7 +349,7 @@ const NEXT_ROWS: &str = "frugl_train_next_rows";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
-const TOKENS: &[&str] = &["idx", "pos", "from"];
+const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
@@ -993,14 +994,14 @@ fn decode_on_rows(
         let m = match feeds {
             Feeds::Windows(w) => {
                 for (idx, pos) in row_chunks(kv, w) {
-                    pre.run_tokens(&idx, &pos, 0)?;
+                    pre.run_tokens(&idx, &pos, 0, None)?;
                 }
                 0
             }
             Feeds::Next(n) => {
                 let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                next.run_tokens(&idx, &pos, 0)?;
+                next.run_tokens(&idx, &pos, 0, None)?;
                 1
             }
         };
@@ -1026,6 +1027,8 @@ struct Decoder<'a> {
     idx: Vec<i32>,
     /// The context of a [`Kv::recurrent`] model.
     recurrent: Option<usize>,
+    /// The pictures among the tokens, if the model reads any.
+    shown: Option<Shown>,
 }
 
 impl<'a> Decoder<'a> {
@@ -1063,6 +1066,7 @@ impl<'a> Decoder<'a> {
             short,
             idx: vec![0; kv.chunk],
             recurrent: kv.recurrent.then_some(t.shape[1]),
+            shown: Shown::of(&kv.step),
         })
     }
 }
@@ -1086,7 +1090,7 @@ impl Predict for Decoder<'_> {
                         Some((m, _)) if width < chunk => m,
                         _ => &mut self.prefill,
                     };
-                    m.run_tokens(idx, &[pos as i32], start)?;
+                    m.run_tokens(idx, &[pos as i32], start, self.shown.as_mut())?;
                     last = width;
                 }
                 match &self.short {
@@ -1096,11 +1100,16 @@ impl Predict for Decoder<'_> {
                 }
             }
             Feed::Next(k, pos) => {
-                self.next.run_tokens(&[k as i32], &[pos as i32], pos)?;
+                let shown = self.shown.as_mut();
+                (self.next).run_tokens(&[k as i32], &[pos as i32], pos, shown)?;
                 (&self.next, self.outs[1])
             }
         };
         Ok(m.output_data(out).iter().map(|&v| v as f64).collect())
+    }
+
+    fn show(&mut self, placed: &[Placed]) -> Result<(), String> {
+        pictures::show(&mut self.shown, placed)
     }
 
     /// With a greedy model, keeps [`AHEAD`] steps queued on the GPU, so
@@ -2249,13 +2258,27 @@ impl<'a> Model<'a> {
     }
 
     /// Runs a model with the inputs of [`TOKENS`], of which only the prefill
-    /// of a recurrent model reads `from`, the first position.
-    fn run_tokens(&mut self, idx: &[i32], pos: &[i32], from: usize) -> Result<f64, String> {
-        let from = [from as i32];
+    /// of a recurrent model reads `from`, the first position. A model that
+    /// reads pictures needs `shown`.
+    fn run_tokens(
+        &mut self,
+        idx: &[i32],
+        pos: &[i32],
+        from: usize,
+        shown: Option<&mut Shown>,
+    ) -> Result<f64, String> {
+        let first = [from as i32];
+        let [mut image, mut at] = [std::ptr::null::<f32>(); 2];
+        if let Some(shown) = shown {
+            shown.fill(from, idx.len());
+            (image, at) = (shown.image.as_ptr(), shown.at.as_ptr());
+        }
         self.run(&[
             idx.as_ptr().cast(),
             pos.as_ptr().cast(),
-            from.as_ptr().cast(),
+            first.as_ptr().cast(),
+            image.cast(),
+            at.cast(),
         ])
     }
 
