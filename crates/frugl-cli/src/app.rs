@@ -77,6 +77,15 @@ const MODELS: &[Model] = &[
         bytes: 1_514_733_675,
         weights: &WEIGHTS,
     },
+    // With weights in 4 bits it made up the result of a tool that it should
+    // have called.
+    Model {
+        id: "Qwen/Qwen3.5-0.8B",
+        name: "Qwen3.5 0.8B",
+        about: "The newest one here. We trained it with frugl on a graphics card and not with this page yet.",
+        bytes: 1_759_828_853,
+        weights: &[Weights::Bf16, Weights::Q8],
+    },
 ];
 
 /// Models that the page offers to check before the first search, the newest
