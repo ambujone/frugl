@@ -13,10 +13,11 @@
  *                        or FRUGL_CBLAS_BLIS the pool sets that library to
  *                        one thread when it starts.
  *   FRUGL_NO_THREADS     run every kernel on the calling thread. Otherwise,
- *                        with GCC or Clang on a POSIX system, large
- *                        parallel kernels split their outer loop, and large
- *                        portable GEMMs their tiles of C, over a thread
- *                        pool (link with -pthread where needed).
+ *                        with GCC or Clang on a POSIX system or on Windows
+ *                        with MinGW-w64, large parallel kernels split their
+ *                        outer loop, and large portable GEMMs their tiles
+ *                        of C, over a thread pool (link with -pthread where
+ *                        needed).
  *
  * The pool has FRUGL_THREADS threads, the caller included, if that
  * environment variable is a positive number. Otherwise it has one thread
@@ -38,10 +39,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !defined(FRUGL_NO_THREADS) && defined(__GNUC__) && (defined(__unix__) || defined(__APPLE__))
+#if !defined(FRUGL_NO_THREADS) && defined(__GNUC__) &&                                             \
+    (defined(__unix__) || defined(__APPLE__) || defined(__MINGW32__))
 #define FRUGL_POOL_THREADS 1
 #include <pthread.h>
+#if defined(_WIN32)
+__declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(const char *name, char *value,
+                                                                      unsigned long size);
+#else
 #include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
@@ -375,7 +382,15 @@ typedef struct {
 
 static inline int frugl_default_threads(void)
 {
+#if defined(_WIN32)
+    /* getenv reads the C library's copy of the environment, which misses
+     * what `frugl --threads` set after the program started. */
+    char var[16];
+    unsigned long len = GetEnvironmentVariableA("FRUGL_THREADS", var, sizeof var);
+    const char *s = len > 0 && len < sizeof var ? var : NULL;
+#else
     const char *s = getenv("FRUGL_THREADS");
+#endif
     long n = s ? strtol(s, NULL, 10) : 0;
 #if defined(__APPLE__)
     if (n <= 0) {
@@ -385,8 +400,13 @@ static inline int frugl_default_threads(void)
             n = v;
     }
 #endif
+#if defined(_WIN32)
+    if (n <= 0)
+        n = pthread_num_processors_np();
+#else
     if (n <= 0)
         n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     return n < 1 ? 1 : n > FRUGL_MAX_THREADS ? FRUGL_MAX_THREADS : (int)n;
 }
 
@@ -530,13 +550,24 @@ static inline void frugl_pool_stop(frugl_pool *p)
         pthread_join(p->tid[i], NULL);
 }
 
+/* Who stops the pool. Windows holds a lock while it runs the destructors
+ * of a library and a thread needs that lock to end, so a destructor that
+ * joins the workers would wait forever. There the library exports
+ * <pool>_stop, which its user calls before unloading it. A program that
+ * exits needs no call because Windows ends the workers first. */
+#if defined(_WIN32)
+#define FRUGL_POOL_STOP void
+#else
+#define FRUGL_POOL_STOP __attribute__((destructor)) static void
+#endif
+
 /* Defines the pool of a model's kernels, which all files of the model use. */
 #define FRUGL_POOL(name)                                                                     \
     FRUGL_HIDDEN frugl_pool name = {.busy = PTHREAD_MUTEX_INITIALIZER,                       \
                                     .mu = PTHREAD_MUTEX_INITIALIZER,                         \
                                     .wake = PTHREAD_COND_INITIALIZER,                        \
                                     .done = PTHREAD_COND_INITIALIZER};                       \
-    __attribute__((destructor)) static void name##stop(void)                                 \
+    FRUGL_POOL_STOP name##_stop(void)                                                        \
     {                                                                                        \
         frugl_pool_stop(&name);                                                              \
     }
