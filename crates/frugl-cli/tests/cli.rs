@@ -58,7 +58,7 @@ fn command_help_prints_its_options() {
     );
     for cmd in [
         "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "export",
-        "encode", "new", "fit", "download",
+        "encode", "new", "fit", "download", "app",
     ] {
         let out = frugl(&["help", cmd]);
         assert!(out.status.success(), "{cmd}: {out:?}");

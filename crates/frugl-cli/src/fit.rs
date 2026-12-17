@@ -414,6 +414,39 @@ impl Planner {
     }
 }
 
+/// Whether a LoRA of a model can train in the memory there is.
+pub enum Room {
+    /// It trains in `bytes` with its frozen weights stored as `weights`.
+    Fits { weights: Weights, bytes: u64 },
+    /// Even the smallest plan, of `least` bytes, is too large.
+    TooBig { least: u64 },
+}
+
+/// The room for the LoRA of `model` that `frugl fit --task lora` plans in
+/// `limit` bytes, with the first of bf16, q8 and q4 weights that fits.
+pub fn lora_room(model: &str, limit: Option<u64>) -> Result<Room, String> {
+    let planner = Planner::find(model)?;
+    let mut least = u64::MAX;
+    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+        let step = Step {
+            lora: true,
+            weights,
+            batch: 1,
+            context: CONTEXT,
+            accumulate: 1,
+        };
+        match planner.plan(step, limit)? {
+            Ok(fit) => {
+                let bytes = fit.total_bytes();
+                return Ok(Room::Fits { weights, bytes });
+            }
+            Err(FitError::TooBig { best, .. }) => least = least.min(best.total_bytes()),
+            Err(_) => unreachable!("plan gives the other errors as text"),
+        }
+    }
+    Ok(Room::TooBig { least })
+}
+
 /// A training step that `frugl fit` plans.
 #[derive(Clone, Copy)]
 struct Step {

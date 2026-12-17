@@ -78,17 +78,33 @@ pub fn local_checked(
             .into_string()
             .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
     };
-    let mut dir = model_dir(&cache, path);
-    if !complete(&dir, need) {
-        match hf_home().and_then(|h| hf_snapshot(&hf_hub(h), path)) {
-            Some(d) => dir = d,
-            None => fetch(path, &dir, need, || fits(&utf8(dir.clone())?))?,
+    let dir = match kept(&cache, path, need) {
+        Some(dir) => dir,
+        None => {
+            let dir = model_dir(&cache, path);
+            fetch(path, &dir, need, || fits(&utf8(dir.clone())?))?;
+            dir
         }
-    }
+    };
     match need {
         Need::Config => utf8(dir.join("config.json")),
         Need::Model => utf8(dir),
     }
+}
+
+/// The directory that has every file of model `id` that `need` reads: in
+/// frugl's cache directory `cache`, or in that of Hugging Face's library.
+fn kept(cache: &Path, id: &str, need: Need) -> Option<PathBuf> {
+    let dir = model_dir(cache, id);
+    if complete(&dir, need) {
+        return Some(dir);
+    }
+    hf_home().and_then(|h| hf_snapshot(&hf_hub(h), id))
+}
+
+/// The directory of model `id` if all its files are on this computer.
+pub fn downloaded(id: &str) -> Option<PathBuf> {
+    kept(&frugl_train::default_cache()?, id, Need::Model)
 }
 
 /// The value of the environment variable `name`, unless it is empty.
@@ -678,7 +694,7 @@ fn resumes(code: Option<i32>) -> bool {
 }
 
 /// `bytes` in megabytes or gigabytes, as Hugging Face's pages show sizes.
-fn megabytes(bytes: u64) -> String {
+pub fn megabytes(bytes: u64) -> String {
     match bytes {
         b if b >= 1_000_000_000 => format!("{:.2} GB", b as f64 / 1e9),
         b if b >= 1_000_000 => format!("{:.0} MB", b as f64 / 1e6),
