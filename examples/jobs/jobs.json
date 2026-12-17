@@ -49,5 +49,22 @@
    "test.jsonl": "f36c1cf8fde8b311acb6b7e34255854c7078c87389673c4888692bd26424eb87",
    "prompts.json": "12d4d7653d18a2ec7b92310f14cb445435e1302a577416200ec9fbf2b7e81ea1"
   }
+ },
+ "report": {
+  "steps": 2200,
+  "batch": 2,
+  "context": 1024,
+  "answer_tokens": 80,
+  "serve_context": 8192,
+  "long_prompt": "notes",
+  "pass_right": 45,
+  "pass_ahead": 10,
+  "sha256": {
+   "train.jsonl": "125f13f99e7d97d7ad68a52a7a0c79472a23bdd8db8c9505345716c086772bcd",
+   "val.jsonl": "405c529362013eae60e5a2b3e1a2a9c365bf26c7866b6c34500c87f670f21c6d",
+   "dev.jsonl": "f1dbd3dee46004b518952c0cdc7f03ecb764b9dfcab279d1cccda173db0ba8d1",
+   "test.jsonl": "20548c2b44dd025fdc134cde5ba9806603c8f91a492c8f2ddb5f7277066bbe62",
+   "prompts.json": "22f34df3326076b6dc8919b28f865f74cf88e24cb1567d32fe33f9fd5d38afd0"
+  }
  }
 }
