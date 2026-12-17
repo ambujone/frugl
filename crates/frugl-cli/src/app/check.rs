@@ -8,9 +8,9 @@ use frugl_train::{Lora, NewOptions, Template, Tune};
 use std::path::Path;
 
 /// The kinds of models that the page can train, as their names say them. Of
-/// Gemma 4 only E2B has been run.
-const KINDS: &str =
-    "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Gemma 3 and Gemma 4 E2B";
+/// Gemma 4 only E2B and E4B have been run.
+const KINDS: &str = "Llama, Mistral, Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Gemma 3, \
+                     Gemma 4 E2B and Gemma 4 E4B";
 
 /// What Hugging Face says some models are for that share a kind with chat
 /// models but do not answer in words.
@@ -249,7 +249,8 @@ mod tests {
         assert_eq!(
             phi,
             "frugl cannot train this kind of model yet: Phi3. It can train Llama, Mistral, \
-             Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Gemma 3 and Gemma 4 E2B models."
+             Qwen 2, Qwen 2.5, Qwen 3, Qwen 3.5, Qwen 3.8, Gemma 3, Gemma 4 E2B and \
+             Gemma 4 E4B models."
         );
         assert!(!base);
         let llama = r#""architectures": ["LlamaForCausalLM"], "hidden_size": 64,
