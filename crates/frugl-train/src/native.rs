@@ -358,7 +358,7 @@ const NEXT_ROWS: &str = "frugl_train_next_rows";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
-const TOKENS: &[&str] = &["idx", "pos"];
+const TOKENS: &[&str] = &["idx", "pos", "from"];
 
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
@@ -995,14 +995,14 @@ fn decode_on_rows(
         let m = match feeds {
             Feeds::Windows(w) => {
                 for (idx, pos) in row_chunks(kv, w) {
-                    pre.run_tokens(&idx, &pos)?;
+                    pre.run_tokens(&idx, &pos, 0)?;
                 }
                 0
             }
             Feeds::Next(n) => {
                 let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                next.run_tokens(&idx, &pos)?;
+                next.run_tokens(&idx, &pos, 0)?;
                 1
             }
         };
@@ -1026,6 +1026,8 @@ struct Decoder<'a> {
     outs: [usize; 2],
     /// The tokens of a prefill.
     idx: Vec<i32>,
+    /// The context of a [`Kv::recurrent`] model.
+    recurrent: Option<usize>,
 }
 
 impl<'a> Decoder<'a> {
@@ -1036,6 +1038,7 @@ impl<'a> Decoder<'a> {
         t: &Trainer,
         arena: &Rc<Arena>,
     ) -> Result<Decoder<'a>, String> {
+        let kv = t.kv.as_ref().map_err(Clone::clone)?;
         let names = sampler_names(models);
         let model = |k: usize| {
             let (name, inputs) = names[k];
@@ -1060,7 +1063,8 @@ impl<'a> Decoder<'a> {
             next,
             greedy,
             short,
-            idx: vec![0; t.kv.as_ref().map_err(Clone::clone)?.chunk],
+            idx: vec![0; kv.chunk],
+            recurrent: kv.recurrent.then_some(t.shape[1]),
         })
     }
 }
@@ -1072,26 +1076,29 @@ impl Predict for Decoder<'_> {
                 let chunk = self.idx.len();
                 let short = self.short.as_ref().map(|_| crate::kv::SHORT);
                 let mut last = chunk;
-                for (width, start, pos) in Kv::reads(chunk, short, from, ctx.len()) {
+                for (width, start, pos) in Kv::reads(chunk, short, self.recurrent, from, ctx.len())
+                {
                     let idx = &mut self.idx[..width];
                     idx.fill(0);
                     for (d, &k) in idx.iter_mut().zip(&ctx[start..]) {
                         *d = k as i32;
                     }
                     let m = match &mut self.short {
+                        _ if width == 1 => &mut self.next,
                         Some((m, _)) if width < chunk => m,
                         _ => &mut self.prefill,
                     };
-                    m.run_tokens(idx, &[pos as i32])?;
+                    m.run_tokens(idx, &[pos as i32], start)?;
                     last = width;
                 }
                 match &self.short {
+                    _ if last == 1 => (&self.next, self.outs[1]),
                     Some((m, out)) if last < chunk => (m, *out),
                     _ => (&self.prefill, self.outs[0]),
                 }
             }
             Feed::Next(k, pos) => {
-                self.next.run_tokens(&[k as i32], &[pos as i32])?;
+                self.next.run_tokens(&[k as i32], &[pos as i32], pos)?;
                 (&self.next, self.outs[1])
             }
         };
@@ -2213,9 +2220,15 @@ impl<'a> Model<'a> {
         ])
     }
 
-    /// Runs a model with the inputs of [`TOKENS`].
-    fn run_tokens(&mut self, idx: &[i32], pos: &[i32]) -> Result<f64, String> {
-        self.run(&[idx.as_ptr().cast(), pos.as_ptr().cast()])
+    /// Runs a model with the inputs of [`TOKENS`], of which only the prefill
+    /// of a recurrent model reads `from`, the first position.
+    fn run_tokens(&mut self, idx: &[i32], pos: &[i32], from: usize) -> Result<f64, String> {
+        let from = [from as i32];
+        self.run(&[
+            idx.as_ptr().cast(),
+            pos.as_ptr().cast(),
+            from.as_ptr().cast(),
+        ])
     }
 
     /// Runs one step on `data`, the inputs named as [`Model::new`] was

@@ -263,7 +263,13 @@ impl Context {
         // A call of a prefill that reads `w` tokens costs about as much as
         // feeding `w / prefill` tokens one at a time.
         let new = self.tokens.len() - self.fed;
-        let calls = Kv::reads(self.chunk, self.short, self.fed, self.tokens.len());
+        let calls = Kv::reads(
+            self.chunk,
+            self.short,
+            self.recurrent.then_some(self.t),
+            self.fed,
+            self.tokens.len(),
+        );
         let read: usize = calls.iter().map(|c| c.0).sum();
         let steps = cache && new * self.prefill <= read;
         let (mut row, read) = match steps {
