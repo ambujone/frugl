@@ -232,8 +232,9 @@ the program that `frugl new` writes. `frugl new` takes `--batch` and
 `--context` as `frugl fit` does.
 
 You can also [check a model in your browser](https://ambujone.github.io/frugl/)
-with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3 or text-only
-Gemma 3 model of up to about 8B.
+with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5
+or Gemma 3 model of up to about 8B. Gemma 4 E2B has a table that is too large for
+the browser, so use `frugl fit` for it.
 
 ## Commands
 

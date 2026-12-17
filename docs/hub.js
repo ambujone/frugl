@@ -68,14 +68,11 @@ async function readConfig(id) {
 // kind frugl takes and for a context it cannot have.
 function refusal(q, error) {
   const start = `frugl cannot plan ${q.model}`;
-  const kinds = "frugl takes Llama, Mistral, Qwen2, Qwen3 and text-only Gemma 3 models.";
+  const kinds = "frugl takes Llama, Mistral, Qwen2, Qwen3, Qwen 3.5, Gemma 3 and Gemma 4 E2B models.";
   if (error.includes("the config has no `architectures`")) {
     return `${start}: its config.json does not say what kind of model it is. If this is a GGUF copy, try the id of the original model. ${kinds}`;
   }
   const arch = error.match(/^`architectures` is (\w+)\./);
-  if (arch?.[1] === "Gemma3ForConditionalGeneration") {
-    return `${start} yet: it is a Gemma 3 model that also reads images. ${kinds} Try google/gemma-3-1b-it.`;
-  }
   if (arch) {
     const moe = /moe|mixtral|deepseek|gptoss/i.test(arch[1]) ? "a mixture-of-experts model" : "another kind of model";
     return `${start} yet: it is ${moe} (${arch[1]}). ${kinds}`;
@@ -97,7 +94,7 @@ function refusal(q, error) {
     if (/tensor \w+\[1,/.test(error)) {
       return `${q.model} at ${q.context} tokens is too large to plan on this page. Pick a shorter context, or plan it with frugl on your computer:`;
     }
-    return `${q.model} is too large to plan on this page, which plans models up to about 8B. frugl on your computer can plan it:`;
+    return `${q.model} is too large to plan on this page, which plans most models up to about 8B. frugl on your computer can plan it:`;
   }
   return `${start}: ${error}`;
 }
