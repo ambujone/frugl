@@ -61,7 +61,7 @@ async function check() {
   } catch (error) {
     if (me !== checks) return;
     const large = error.message.includes(", too large for this page");
-    const kind = /`architectures`|rope_type|sliding_window|not supported yet/.test(error.message);
+    const kind = /`architectures`|rope_type|sliding_window|not supported yet|cannot write a program/.test(error.message);
     say("no", kind ? "frugl cannot train this kind yet" : large ? "Too large to check on this page" : "No answer",
       error.refused ? refusal({ model: found.id, context: 1024 }, error.message).replace(/:$/, ".") : error.message);
   }
