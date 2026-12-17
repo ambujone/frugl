@@ -21,6 +21,8 @@
 <link rel="stylesheet" href="app/site.css">
 <script src="app/playback.js" defer></script>
 <script src="app/app.js" defer></script>
+<script src="hub.js" defer></script>
+<script src="app/check.js" defer></script>
 </head>
 <body>
 <header class="hero">
@@ -53,6 +55,20 @@
   <fieldset class="models" id="models">
     <legend class="hide">Model</legend>
   </fieldset>
+  <form class="check" id="check">
+    <h3>Will your model train on your computer?</h3>
+    <p class="muted">Type the name of a model on Hugging Face. The planner of frugl answers in this browser and downloads no weights.</p>
+    <p class="ask-model">
+      <label>Model<input id="check-id" type="text" value="Qwen/Qwen3-0.6B" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
+      <label>Memory<select id="check-memory"><option value="8">8 GB</option><option value="16" selected>16 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="64">64 GB</option></select></label>
+      <button class="button" type="submit">Check</button>
+    </p>
+    <div role="status">
+      <p id="check-title"></p>
+      <p class="muted" id="check-more"></p>
+    </div>
+    <p class="muted">frugl app lists 3 models today. The <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations">guide</a> shows how to train others.</p>
+  </form>
 </section>
 
 <section class="card" id="give" aria-labelledby="give-title">

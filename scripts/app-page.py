@@ -42,6 +42,8 @@ HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
 <link rel="stylesheet" href="app/site.css">
 <script src="app/playback.js" defer></script>
 <script src="app/app.js" defer></script>
+<script src="hub.js" defer></script>
+<script src="app/check.js" defer></script>
 """
 
 TOP = f"""<p class="lede">A small AI model learned to sort requests to a home assistant. These are its scores on {TESTS} requests that it had not seen.</p>
@@ -51,6 +53,23 @@ TOP = f"""<p class="lede">A small AI model learned to sort requests to a home as
   </div>
   <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
   <p class="how">You see a recording of a real run on {RUN["machine"]}. It took {TIME}.</p>"""
+
+CHECK = f"""  </fieldset>
+  <form class="check" id="check">
+    <h3>Will your model train on your computer?</h3>
+    <p class="muted">Type the name of a model on Hugging Face. The planner of frugl answers in this browser and downloads no weights.</p>
+    <p class="ask-model">
+      <label>Model<input id="check-id" type="text" value="Qwen/Qwen3-0.6B" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
+      <label>Memory<select id="check-memory"><option value="8">8 GB</option><option value="16" selected>16 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="64">64 GB</option></select></label>
+      <button class="button" type="submit">Check</button>
+    </p>
+    <div role="status">
+      <p id="check-title"></p>
+      <p class="muted" id="check-more"></p>
+    </div>
+    <p class="muted">frugl app lists {len(RUN["state"]["models"])} models today. The <a href="{GUIDE}#fine-tuning-on-conversations">guide</a> shows how to train others.</p>
+  </form>
+"""
 
 ANSWERS = f"""    <p class="tape"><b>Recording</b> <span id="tape"></span></p>
     <div id="answers" hidden>
@@ -118,6 +137,7 @@ INDEX = [
     ("Pick a model</h2>", "The model</h2>"),
     ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
      "It already knows how to chat. The examples teach it how to answer."),
+    ("  </fieldset>\n", CHECK),
     ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>',
      '<button class="button" type="button" id="file">Choose a file</button>'),
     ("Or drop the file here.", "Your own file works on your own computer or on Colab."),

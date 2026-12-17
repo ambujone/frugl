@@ -16,6 +16,19 @@ nav .brand { margin-right: auto; }
 .how { margin: 14px 0 0; font-size: 15px; color: #b4b4ba; }
 
 .models { grid-template-columns: minmax(0, 1fr); }
+.check { margin: 26px 0 0; }
+.ask-model { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin: 14px 0 0; }
+.ask-model label { font-size: 15px; font-weight: 600; }
+.ask-model label:first-child { flex: 1 1 260px; min-width: 0; }
+.ask-model input, .ask-model select { display: block; width: 100%; min-height: 46px; margin: 4px 0 0; padding: 8px 12px;
+  font: inherit; font-size: 16px; font-weight: 400; color: var(--fg); background: var(--card); border: 1px solid var(--axis); border-radius: 10px; }
+#check-title { font-weight: 700; margin: 16px 0 0; }
+#check-title:empty { display: none; }
+#check-more { overflow-wrap: anywhere; }
+#check-more:empty { display: none; }
+.check > .muted:last-child { margin: 12px 0 0; font-size: 15px; }
+.yes { color: var(--good); }
+.no { color: var(--bad); }
 
 .actions [aria-pressed=true] { border: 2px solid var(--s2); }
 .tape { border: 1px solid var(--s2); border-radius: 12px; padding: 10px 14px; margin: 16px 0 0; font-size: 15px; }
