@@ -1,0 +1,494 @@
+//! `frugl app`: a page in the browser that trains a small model on the
+//! user's own examples, on this computer.
+//!
+//! The page and its parts are built into the program. The server listens
+//! on 127.0.0.1 and takes requests only from its own page: the `Host` and
+//! `Origin` headers must name this server, and everything but the page
+//! itself needs a token that is made at each start and that only the page
+//! holds. So another website cannot read or start anything here.
+
+use crate::fit::{self, Room};
+use crate::http::{HttpError, Request, read_request, respond, respond_as};
+use crate::hub;
+use frugl_train::json::quote;
+use frugl_train::{Device, Weights};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// The port without `--port`. The address stays the same from one start to
+/// the next, so a bookmark of the page works.
+const PORT: u16 = 8090;
+
+/// How long a connection may take to send its request or take the reply.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A model that the page offers.
+struct Model {
+    /// Its id on Hugging Face.
+    id: &'static str,
+    name: &'static str,
+    about: &'static str,
+    /// The size of the files that frugl downloads.
+    bytes: u64,
+}
+
+/// Chat models that frugl trains, the smallest first. None of them asks
+/// for a login or for a license to be accepted. All are under Apache 2.0.
+const MODELS: [Model; 4] = [
+    Model {
+        id: "HuggingFaceTB/SmolLM2-135M-Instruct",
+        name: "SmolLM2 135M",
+        about: "The smallest one. Good for a first try. It gets many facts wrong.",
+        bytes: 271_169_865,
+    },
+    Model {
+        id: "HuggingFaceTB/SmolLM2-360M-Instruct",
+        name: "SmolLM2 360M",
+        about: "Larger than the first one and still small. It also gets many facts wrong.",
+        bytes: 725_784_210,
+    },
+    Model {
+        id: "Qwen/Qwen3-0.6B",
+        name: "Qwen3 0.6B",
+        about: "The one that learned support, receipts and SQL in frugl's own examples.",
+        bytes: 1_514_733_675,
+    },
+    Model {
+        id: "Qwen/Qwen3-1.7B",
+        name: "Qwen3 1.7B",
+        about: "The largest one here. It needs the most memory and the most time.",
+        bytes: 4_074_974_548,
+    },
+];
+
+const INDEX: &str = include_str!("app/page/index.html");
+const STYLE: &str = include_str!("app/page/style.css");
+const SCRIPT: &str = include_str!("app/page/app.js");
+
+/// How the page tells its server from another one on the same port.
+const TITLE: &str = "<title>frugl app</title>";
+
+/// What the server knows, which every request reads.
+struct App {
+    port: u16,
+    token: String,
+    /// The folder of the runs.
+    dir: PathBuf,
+    /// The memory that a training step may take.
+    limit: Option<u64>,
+    state: Mutex<State>,
+}
+
+/// What changes while the server runs.
+struct State {
+    /// Whether this computer has a C compiler.
+    cc: bool,
+    /// What `frugl fit` says about each model, once it has planned it.
+    rooms: [Option<Result<Room, String>>; MODELS.len()],
+}
+
+/// `frugl app`: serves the page until the process ends.
+pub fn command(args: &[String]) -> Result<(), String> {
+    let (mut port, mut dir, mut open) = (None, None, true);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--port" => {
+                port = Some(
+                    crate::num(a, rest.next())?
+                        .try_into()
+                        .map_err(|_| "--port must be from 0 to 65535")?,
+                )
+            }
+            "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
+            "--no-open" => open = false,
+            _ => return Err(crate::unknown_option("app", a)),
+        }
+    }
+    let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    let listener = match (bind(port.unwrap_or(PORT)), port) {
+        (Ok(l), _) => l,
+        (Err(_), p) if is_app(p.unwrap_or(PORT)) => {
+            let url = format!("http://127.0.0.1:{}", p.unwrap_or(PORT));
+            println!("frugl app is already running at {url}");
+            if open {
+                open_browser(&url);
+            }
+            return Ok(());
+        }
+        // Another program has the usual port, so any free one will do.
+        (Err(_), None) => bind(0).map_err(|e| format!("no free port: {e}"))?,
+        (Err(e), Some(p)) => {
+            let e = frugl_train::io_message(&e);
+            return Err(format!("port {p}: {e}. Leave out --port to use a free one"));
+        }
+    };
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let dir = match dir {
+        Some(d) => d,
+        None => std::env::home_dir()
+            .ok_or("frugl cannot find your home folder. Pass --dir FOLDER")?
+            .join("frugl-runs"),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| crate::file_error(&dir, &e))?;
+    // Full paths, as the page shows them and the commands it starts use
+    // them.
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| crate::file_error(&dir, &e))?;
+    let app = App {
+        port,
+        token: new_token()?,
+        dir,
+        limit: crate::serve_budget(Device::Cpu).limit,
+        state: Mutex::new(State {
+            cc: crate::have_cc(),
+            rooms: [const { None }; MODELS.len()],
+        }),
+    };
+    let url = format!("http://127.0.0.1:{port}");
+    println!("frugl app is running at {url}");
+    println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
+    if open {
+        open_browser(&url);
+    }
+    std::thread::scope(|s| {
+        let app = &app;
+        s.spawn(move || {
+            for (i, m) in MODELS.iter().enumerate() {
+                let room = fit::lora_room(m.id, app.limit);
+                app.lock().rooms[i] = Some(room);
+            }
+        });
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else { continue };
+            s.spawn(move || app.accept(conn));
+        }
+    });
+    Ok(())
+}
+
+/// 128 random bits that another website cannot guess.
+fn new_token() -> Result<String, String> {
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("/dev/urandom: {}", frugl_train::io_message(&e)))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Opens `url` in the browser. If that fails the user still has the
+/// address in the terminal.
+fn open_browser(url: &str) {
+    let program = match cfg!(target_os = "macos") {
+        true => "open",
+        false => "xdg-open",
+    };
+    let _ = Command::new(program)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Whether the server on `port` is another `frugl app`.
+fn is_app(port: u16) -> bool {
+    let ask = || -> std::io::Result<String> {
+        let mut conn = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+        conn.set_read_timeout(Some(Duration::from_secs(2)))?;
+        write!(conn, "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")?;
+        let mut text = Vec::new();
+        conn.take(4096).read_to_end(&mut text)?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    };
+    ask().is_ok_and(|t| t.contains(TITLE))
+}
+
+impl App {
+    /// The state. A thread that panicked while it held the lock left
+    /// nothing half done that a reader would trip over.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn accept(&self, mut conn: TcpStream) {
+        let _ = conn.set_read_timeout(Some(TIMEOUT));
+        let _ = conn.set_write_timeout(Some(TIMEOUT));
+        let sent = match read_request(&mut conn).and_then(|r| self.answer(&r)) {
+            Ok(Answer::Json(body)) => respond(&mut conn, 200, &body),
+            Ok(Answer::Page(kind, body)) => respond_as(&mut conn, 200, &page_headers(kind), &body),
+            Err(e) => {
+                let body = format!(r#"{{"error":{}}}"#, quote(&e.message));
+                respond(&mut conn, e.status, &body)
+            }
+        };
+        // The browser left, which needs no answer.
+        let _ = sent;
+    }
+
+    /// Answers a request of the page.
+    fn answer(&self, r: &Request) -> Result<Answer, HttpError> {
+        check_origin(r, self.port)?;
+        if r.path.starts_with("/api/") && r.header("x-frugl-token") != Some(&self.token) {
+            return Err(HttpError::new(
+                403,
+                "this page is from an earlier start of frugl app. Load it again".into(),
+            ));
+        }
+        match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/") => {
+                // Someone who just installed a compiler loads the page
+                // again.
+                let missing = !self.lock().cc;
+                if missing && crate::have_cc() {
+                    self.lock().cc = true;
+                }
+                let page = INDEX.replace("{{token}}", &self.token);
+                Ok(Answer::Page("text/html", page))
+            }
+            ("GET", "/style.css") => Ok(Answer::Page("text/css", STYLE.into())),
+            ("GET", "/app.js") => Ok(Answer::Page("text/javascript", SCRIPT.into())),
+            ("GET", "/api/state") => Ok(Answer::Json(self.state_json())),
+            _ => Err(HttpError::new(404, "there is nothing here".into())),
+        }
+    }
+
+    /// All that the page shows, as JSON.
+    fn state_json(&self) -> String {
+        let state = self.lock();
+        let models: Vec<String> = (MODELS.iter().zip(&state.rooms))
+            .map(|(m, room)| {
+                let (fits, text) = self.room_text(room.as_ref());
+                format!(
+                    r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"room":{}}}"#,
+                    quote(m.id),
+                    quote(m.name),
+                    quote(m.about),
+                    quote(&hub::megabytes(m.bytes)),
+                    hub::downloaded(m.id).is_some(),
+                    quote(&text)
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}]}}"#,
+            state.cc,
+            cfg!(target_os = "macos"),
+            quote(&self.dir.display().to_string()),
+            models.join(",")
+        )
+    }
+
+    /// Whether a model fits, `null` while that is not known, and how to say
+    /// it.
+    fn room_text(&self, room: Option<&Result<Room, String>>) -> (&'static str, String) {
+        let most = gigabytes(self.limit.unwrap_or(0));
+        match room {
+            None => ("null", "Checking if it fits".into()),
+            Some(Err(e)) => ("false", format!("frugl could not check this model: {e}")),
+            Some(Ok(Room::TooBig { least })) => (
+                "false",
+                format!(
+                    "Does not fit. Training needs {} GB of memory and may use {most} GB here. \
+                     Pick a smaller model.",
+                    gigabytes(*least)
+                ),
+            ),
+            Some(Ok(Room::Fits { weights, bytes })) => {
+                let how = match weights {
+                    Weights::Q8 => " with its weights stored in 8 bits",
+                    Weights::Q4 => " with its weights stored in 4 bits",
+                    _ => "",
+                };
+                let of = match self.limit {
+                    Some(_) => format!(" of the {most} GB"),
+                    None => " GB".into(),
+                };
+                let text = format!(
+                    "Fits{how}. Training needs up to {}{of} of memory that it may use.",
+                    gigabytes(*bytes)
+                );
+                ("true", text)
+            }
+        }
+    }
+}
+
+/// `bytes` of memory as computers are sold, where 16 GB are 16 GiB, with
+/// one digit after the point unless it is 0.
+fn gigabytes(bytes: u64) -> String {
+    let tenths = (bytes as f64 / (1u64 << 30) as f64 * 10.0).ceil() / 10.0;
+    tenths.to_string()
+}
+
+/// What the server sends back.
+enum Answer {
+    Json(String),
+    /// A part of the page and its type.
+    Page(&'static str, String),
+}
+
+/// The headers of the page's parts. The page may load only its own parts,
+/// and no other page may show it in a frame.
+fn page_headers(kind: &str) -> String {
+    format!(
+        "Content-Type: {kind}; charset=utf-8\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; \
+         connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; \
+         frame-ancestors 'none'\r\n\
+         X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
+         Cache-Control: no-store\r\n"
+    )
+}
+
+/// Refuses a request that names another host, as one from a website whose
+/// name was pointed at this computer does, or that another website sent.
+fn check_origin(r: &Request, port: u16) -> Result<(), HttpError> {
+    let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    let refuse = |what: &str| {
+        let e = format!("frugl app takes requests only from its own page, not from {what}");
+        Err(HttpError::new(403, e))
+    };
+    match r.header("host") {
+        Some(h) if hosts.iter().any(|ours| ours == h) => {}
+        _ => return refuse("another address"),
+    }
+    let origins = r.headers.iter().filter(|h| h.0 == "origin");
+    for (_, origin) in origins {
+        let host = origin.strip_prefix("http://");
+        if !host.is_some_and(|h| hosts.iter().any(|ours| ours == h)) {
+            return refuse("another website");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        App {
+            port: 8090,
+            token: "secret".into(),
+            dir: std::env::temp_dir(),
+            limit: Some(12 << 30),
+            state: Mutex::new(State {
+                cc: true,
+                rooms: [const { None }; MODELS.len()],
+            }),
+        }
+    }
+
+    /// The status of the answer to a request with `headers`.
+    fn status(app: &App, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
+        let r = Request {
+            method: method.into(),
+            path: path.into(),
+            headers: (headers.iter())
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body: Vec::new(),
+        };
+        app.answer(&r).map_or_else(|e| e.status, |_| 200)
+    }
+
+    #[test]
+    fn only_its_own_page_gets_an_answer() {
+        let app = app();
+        let host = ("host", "127.0.0.1:8090");
+        let token = ("x-frugl-token", "secret");
+        assert_eq!(status(&app, "GET", "/", &[host]), 200);
+        assert_eq!(status(&app, "GET", "/", &[("host", "localhost:8090")]), 200);
+        assert_eq!(status(&app, "GET", "/api/state", &[host, token]), 200);
+        // A website whose name points at this computer.
+        for bad in ["evil.example:8090", "127.0.0.1", "127.0.0.1:80", ""] {
+            for path in ["/", "/api/state"] {
+                assert_eq!(status(&app, "GET", path, &[("host", bad), token]), 403);
+            }
+        }
+        assert_eq!(status(&app, "GET", "/", &[]), 403);
+        assert_eq!(
+            status(&app, "GET", "/", &[host, ("host", "evil.example")]),
+            403
+        );
+        // A request that another website sent.
+        for bad in [
+            "http://evil.example",
+            "https://127.0.0.1:8090",
+            "http://127.0.0.1:80",
+            "null",
+        ] {
+            let headers = [host, token, ("origin", bad)];
+            assert_eq!(status(&app, "GET", "/api/state", &headers), 403, "{bad}");
+        }
+        let ours = ("origin", "http://127.0.0.1:8090");
+        assert_eq!(status(&app, "GET", "/api/state", &[host, token, ours]), 200);
+        // No token, an old one or two of them.
+        for bad in [
+            &[][..],
+            &[("x-frugl-token", "old")],
+            &[("x-frugl-token", "")],
+            &[token, token],
+        ] {
+            let headers = [&[host][..], bad].concat();
+            for path in ["/api/state", "/api/none"] {
+                assert_eq!(status(&app, "GET", path, &headers), 403, "{bad:?}");
+            }
+        }
+        assert_eq!(status(&app, "GET", "/../main.rs", &[host]), 404);
+    }
+
+    #[test]
+    fn every_start_has_its_own_token() {
+        let (a, b) = (new_token().unwrap(), new_token().unwrap());
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn the_room_of_a_model_is_said_in_plain_words() {
+        let app = app();
+        let text = |room| app.room_text(Some(&room));
+        let gib = 1 << 30;
+        let (weights, bytes) = (Weights::Bf16, 3 * gib + 1);
+        assert_eq!(
+            text(Ok(Room::Fits { weights, bytes })).1,
+            "Fits. Training needs up to 3.1 of the 12 GB of memory that it may use."
+        );
+        let (weights, bytes) = (Weights::Q4, 5 * gib);
+        assert_eq!(
+            text(Ok(Room::Fits { weights, bytes })).1,
+            "Fits with its weights stored in 4 bits. Training needs up to 5 of the 12 GB of \
+             memory that it may use."
+        );
+        assert_eq!(
+            text(Ok(Room::TooBig { least: 14 * gib })),
+            (
+                "false",
+                "Does not fit. Training needs 14 GB of memory and may use 12 GB here. Pick a \
+                 smaller model."
+                    .into()
+            )
+        );
+        assert_eq!(text(Err("no network".into())).0, "false");
+        assert_eq!(app.room_text(None).0, "null");
+    }
+
+    /// The page loads nothing from the web, and the server knows it again.
+    #[test]
+    fn the_page_is_whole() {
+        assert!(INDEX.contains(TITLE));
+        assert_eq!(INDEX.matches("{{token}}").count(), 1);
+        for text in [INDEX, STYLE, SCRIPT] {
+            for out in ["src=\"http", "url(", "@import", "import "] {
+                assert!(!text.contains(out), "{out}");
+            }
+        }
+    }
+}

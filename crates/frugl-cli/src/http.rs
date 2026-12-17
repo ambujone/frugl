@@ -13,7 +13,21 @@ pub struct Request {
     pub method: String,
     /// The path, without a query.
     pub path: String,
+    /// The names, in lower case, and the values of the headers.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Request {
+    /// The value of the header `name`, given in lower case, if the request
+    /// has it just once.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let mut values = self.headers.iter().filter(|h| h.0 == name);
+        match (values.next(), values.next()) {
+            (Some(h), None) => Some(&h.1),
+            _ => None,
+        }
+    }
 }
 
 /// Why a request could not be read, with the status to answer.
@@ -53,8 +67,8 @@ pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, H
             break;
         }
     }
-    let (method, path, length, expect) = parse_head(&head)?;
-    let mut body = Vec::new();
+    let (mut request, length, expect) = parse_head(&head)?;
+    let body = &mut request.body;
     if length > 0 {
         if expect {
             let w = r.get_mut();
@@ -63,16 +77,16 @@ pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, H
                 .and_then(|_| w.flush());
         }
         body.resize(length, 0);
-        r.read_exact(&mut body)
+        r.read_exact(body)
             .map_err(|e| HttpError::new(400, format!("reading the request's body: {e}")))?;
     }
-    Ok(Request { method, path, body })
+    Ok(request)
 }
 
-/// The method, the path without a query, the length of the body and
-/// whether the client waits to be told to send it, from the request line
-/// and headers `head`.
-fn parse_head(head: &[u8]) -> Result<(String, String, usize, bool), HttpError> {
+/// The request without its body, the length of the body and whether the
+/// client waits to be told to send it, from the request line and headers
+/// `head`.
+fn parse_head(head: &[u8]) -> Result<(Request, usize, bool), HttpError> {
     let bad = |m: &str| HttpError::new(400, m.to_string());
     let head = std::str::from_utf8(head).map_err(|_| bad("the request's headers are not UTF-8"))?;
     let mut lines = head.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
@@ -88,12 +102,13 @@ fn parse_head(head: &[u8]) -> Result<(String, String, usize, bool), HttpError> {
     }
     let path = target.split('?').next().unwrap_or("");
     let (mut length, mut expect) = (None, false);
+    let mut headers = Vec::new();
     for line in lines.take_while(|l| !l.is_empty()) {
         let Some((name, value)) = line.split_once(':') else {
             return Err(bad("a header without a `:`"));
         };
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        match name.as_str() {
             "content-length" => {
                 let n: usize = value.parse().map_err(|_| bad("a bad Content-Length"))?;
                 if length.is_some_and(|l| l != n) {
@@ -110,6 +125,7 @@ fn parse_head(head: &[u8]) -> Result<(String, String, usize, bool), HttpError> {
             "expect" => expect = value.eq_ignore_ascii_case("100-continue"),
             _ => {}
         }
+        headers.push((name, value.to_string()));
     }
     let length = length.unwrap_or(0);
     if length > MAX_BODY {
@@ -118,15 +134,31 @@ fn parse_head(head: &[u8]) -> Result<(String, String, usize, bool), HttpError> {
             format!("the body is longer than {MAX_BODY} bytes"),
         ));
     }
-    Ok((method.to_string(), path.to_string(), length, expect))
+    let request = Request {
+        method: method.to_string(),
+        path: path.to_string(),
+        headers,
+        body: Vec::new(),
+    };
+    Ok((request, length, expect))
 }
 
 /// Writes a whole JSON response, after which the connection closes.
 pub fn respond(conn: &mut impl Write, status: u16, body: &str) -> std::io::Result<()> {
+    respond_as(conn, status, "Content-Type: application/json\r\n", body)
+}
+
+/// As [`respond`], with the `headers` that say what `body` is, each ended
+/// by a newline.
+pub fn respond_as(
+    conn: &mut impl Write,
+    status: u16,
+    headers: &str,
+    body: &str,
+) -> std::io::Result<()> {
     write!(
         conn,
-        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         reason(status),
         body.len()
     )?;
@@ -137,8 +169,10 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         411 => "Length Required",
         413 => "Content Too Large",
         431 => "Request Header Fields Too Large",
@@ -188,6 +222,10 @@ mod tests {
         let want = Request {
             method: "POST".into(),
             path: "/v1/chat/completions".into(),
+            headers: vec![
+                ("host".into(), "a".into()),
+                ("content-length".into(), "4".into()),
+            ],
             body: b"abcd".to_vec(),
         };
         assert_eq!(r, Ok(want));
@@ -200,6 +238,10 @@ mod tests {
         // Bare newlines end lines too, and a GET has no body.
         let (r, _) = read("GET /v1/models HTTP/1.0\nAccept: */*\n\n");
         assert_eq!(r.unwrap().path, "/v1/models");
+        // A header that comes twice has no value that can be trusted.
+        let (r, _) = read("GET / HTTP/1.1\r\nHOST: a\r\nX: 1\r\nx: 2\r\n\r\n");
+        let r = r.unwrap();
+        assert_eq!((r.header("host"), r.header("x")), (Some("a"), None));
     }
 
     #[test]

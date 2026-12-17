@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{token}}">
+<title>frugl app</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="hero">
+<div class="wrap">
+  <p class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</p>
+  <h1>Teach an AI model with your own examples</h1>
+  <p class="lede">It all happens on this computer. Your examples are not uploaded.</p>
+</div>
+</header>
+
+<main class="wrap">
+<p class="alert" id="alert" role="alert" hidden></p>
+<noscript><p class="alert">This page needs JavaScript.</p></noscript>
+
+<section class="card" id="pick" aria-labelledby="pick-title">
+  <h2 id="pick-title"><span class="num">1</span>Pick a model</h2>
+  <p class="sub">Each one already knows how to chat. Your examples teach it how you want it to answer.</p>
+  <fieldset class="models" id="models">
+    <legend class="hide">Model</legend>
+  </fieldset>
+</section>
+
+<footer>
+  <p>Runs are kept in <b id="dir"></b>. frugl never deletes your files.</p>
+</footer>
+</main>
+</body>
+</html>

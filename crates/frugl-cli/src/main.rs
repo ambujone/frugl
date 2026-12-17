@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
+mod app;
 mod fit;
 mod http;
 mod hub;
@@ -20,6 +21,9 @@ usage:
   frugl help, frugl --help     print this help
   frugl version, frugl --version
                                print the version
+  frugl app [options]          open a page in the browser that trains a
+                               small model on your own examples, on this
+                               computer
   frugl check FILE             check a .frugl program or a .fgir graph,
                                print a summary
   frugl lower FILE.frugl [--step]
@@ -113,6 +117,12 @@ usage:
                                ~/.cache/frugl/hf, or find them there, and
                                print their directory. frugl chat and serve
                                do this on their own
+options for app:
+  --port N                     the port on 127.0.0.1 (default: 8090, or a
+                               free one if another program has it)
+  --dir FOLDER                 keep the runs here (default: frugl-runs in
+                               your home folder)
+  --no-open                    do not open the browser
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
@@ -408,6 +418,7 @@ options for export:
 const SHORT_USAGE: &str = "\
 usage: frugl COMMAND FILE [options]
 commands:
+  app      train a small model on your own examples in the browser
   check    check a .frugl program or a .fgir graph
   train    train a program and print a sample
   sample   generate text with a trained checkpoint
@@ -487,6 +498,9 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(format!(
             "unknown command `{c}`\n{hint}Run `frugl --help` for the commands"
         ));
+    }
+    if args[0] == "app" {
+        return app::command(&args[1..]);
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
@@ -819,8 +833,8 @@ fn training_step(
 }
 
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 18] = [
-    "help", "version", "check", "lower", "print", "grad", "run", "plan", "build", "train",
+const COMMANDS: [&str; 19] = [
+    "help", "version", "app", "check", "lower", "print", "grad", "run", "plan", "build", "train",
     "sample", "chat", "serve", "export", "encode", "new", "fit", "download",
 ];
 
