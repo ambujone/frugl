@@ -131,6 +131,9 @@ pub struct Context {
     prefill: usize,
     /// The tokens a reply draws from.
     classes: usize,
+    /// Whether the model is [`Kv::recurrent`], so that its cache cannot go
+    /// back to a shorter prefix.
+    recurrent: bool,
 }
 
 impl Context {
@@ -146,7 +149,15 @@ impl Context {
             short: None,
             prefill: prefill(device),
             classes,
+            recurrent: false,
         }
+    }
+
+    /// The context of a [`Kv::recurrent`] model: one whose tokens change
+    /// before the end of what the cache holds is read from the start.
+    pub fn recurrent(mut self) -> Context {
+        self.recurrent = true;
+        self
     }
 
     /// The context of a model that also has a prefill of `short` tokens
@@ -174,10 +185,14 @@ impl Context {
         self.tokens.extend_from_slice(tokens);
     }
 
-    /// Keeps the first `n` tokens. The cache keeps what it holds of them.
+    /// Keeps the first `n` tokens. The cache keeps what it holds of them,
+    /// and that of a recurrent model nothing if it held more.
     pub fn truncate(&mut self, n: usize) {
         self.tokens.truncate(n);
-        self.fed = self.fed.min(n);
+        self.fed = match self.recurrent && n < self.fed {
+            true => 0,
+            false => self.fed.min(n),
+        };
     }
 
     pub fn reset(&mut self) {
@@ -187,7 +202,7 @@ impl Context {
     /// Makes `prompt` the tokens, keeping the longest prefix that the
     /// cache holds and that leaves at least one token of `prompt` to read,
     /// whose logits give the first token of a reply. Returns the number
-    /// of tokens kept.
+    /// of tokens that the cache holds.
     pub fn reuse(&mut self, prompt: &[u32]) -> usize {
         let shared = (self.tokens[..self.fed].iter().zip(prompt))
             .take_while(|(a, b)| a == b)
@@ -195,7 +210,7 @@ impl Context {
         let kept = shared.min(prompt.len().saturating_sub(1));
         self.truncate(kept);
         self.append(&prompt[kept..]);
-        kept
+        self.fed
     }
 
     /// Generates a reply after the tokens with `logits`, which keeps a KV
@@ -226,6 +241,25 @@ impl Context {
         if self.fed == self.tokens.len() {
             return Err("internal error: no token to read before a reply".into());
         }
+        let reply = self.reply(logits, cache, draw, stops, rng, on_token);
+        if reply.is_err() {
+            // A step that failed may have changed the cache.
+            self.fed = 0;
+        }
+        reply
+    }
+
+    /// Reads the new tokens and draws a reply, as [`Context::generate`]
+    /// says.
+    fn reply(
+        &mut self,
+        logits: &mut Logits,
+        cache: bool,
+        draw: &Draw,
+        stops: &[u32],
+        rng: &mut Rng,
+        on_token: &mut dyn FnMut(u32, Option<&[f64]>) -> bool,
+    ) -> Result<(End, Read), String> {
         // A call of a prefill that reads `w` tokens costs about as much as
         // feeding `w / prefill` tokens one at a time.
         let new = self.tokens.len() - self.fed;
@@ -242,9 +276,7 @@ impl Context {
                 (row, Read::Steps(new))
             }
             false => {
-                // If the prefill fails, the cache holds nothing for sure.
                 let from = if cache { self.fed } else { 0 };
-                self.fed = 0;
                 let row = logits.logits(Feed::Window(&self.tokens, from))?;
                 self.fed = self.tokens.len();
                 (row, Read::Prefill(self.tokens.len() - from))
@@ -396,6 +428,29 @@ mod tests {
         assert_eq!(read[..2], [(22, 22), (23, 23)]);
         ctx.reset();
         assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
+    }
+
+    /// A recurrent model goes on after the tokens it holds and starts over
+    /// when one of them changes.
+    #[test]
+    fn a_recurrent_model_reads_a_changed_prompt_from_the_start() {
+        let mut read = Vec::new();
+        let mut ctx = Context::new(64, 1, 100, Device::Cpu).recurrent();
+        let mut run = |prompt: &[u32]| {
+            let kept = ctx.reuse(prompt);
+            read.clear();
+            let mut logits = counting(&mut read);
+            let draw = greedy(3);
+            ctx.generate(&mut logits, true, &draw, &[], &mut Rng(0), &mut |_, _| true)
+                .unwrap();
+            drop(logits);
+            (kept, read[0], read.len())
+        };
+        // The last token of a reply is not read.
+        assert_eq!(run(&[1, 2, 3]), (0, (1, 0), 5));
+        assert_eq!(run(&[1, 2, 3, 4, 5, 6, 7]), (5, (6, 5), 4));
+        assert_eq!(run(&[1, 2, 9]), (0, (1, 0), 5));
+        assert_eq!(run(&[1, 2, 9]), (0, (1, 0), 5));
     }
 
     /// A few new tokens are read one at a time and more in chunks. On Metal
