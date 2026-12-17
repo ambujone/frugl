@@ -471,6 +471,22 @@ def assistant():
         result="In our own run on free Colab it took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
 
 
+def report():
+    job("report", "Teach a small AI to work with company reports",
+        "The model reads a page of a company's yearly report and learns to write the calculation that answers a question about it.",
+        "The data is [FinQA](https://github.com/czyssrs/FinQA) under the [MIT licence](https://github.com/czyssrs/FinQA/blob/main/LICENSE). The pages are from yearly reports of large US companies.",
+        noun="questions", counts=(5849, 400), steps=400, minutes=18,
+        right="A calculator works out each answer. It is right if the number is within 1% of the right one. The sign and a factor of 100 do not count.",
+        limits="It still gets many questions wrong. Check each number before you use it. Some answers in the data are wrong too.",
+        talk="Change the page and the question and run this cell as often as you like.",
+        question="""Sales of the shop by year (in thousands).
+year | online | stores
+2024 | 420 | 1380
+2025 | 530 | 1310
+Question: by what percentage did online sales grow from 2024 to 2025?""",
+        result="")
+
+
 def receipt():
     job("receipt", "Teach a small AI to read receipts",
         "The model learns to turn the words on a receipt into a clean list: each item with its count and price and the total.",
@@ -494,3 +510,4 @@ if __name__ == "__main__":
     receipt()
     sql()
     assistant()
+    report()
