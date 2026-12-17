@@ -2,9 +2,10 @@
 //! has a program of its own and runs once for each input.
 
 use crate::checkpoint::Params;
-use crate::pictures::{Picture, Rgb};
+use crate::pictures::Picture;
 use crate::{COptions, Device, Vision, Weights, native};
 use frugl_front::Function;
+use frugl_image::Rgb;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use std::path::Path;
 
@@ -15,6 +16,23 @@ pub(crate) enum Values {
 }
 
 impl Vision {
+    /// The bytes of memory that [`Vision::see`] takes for a picture of up to
+    /// `tokens` tokens on `device`: the params stored as `store`, the memory
+    /// that the program works in and its inputs.
+    pub fn memory(&self, tokens: usize, device: Device, store: Weights) -> Result<u64, String> {
+        let g = self.compiled(self.patches(tokens))?.graph;
+        let (_, _, plan) = native::plan_once(&g, device, store)?;
+        let inputs: u64 = g.inputs.iter().map(|i| i.ty.bytes()).sum();
+        Ok(plan.layout.persistent_bytes + plan.layout.transient_bytes + inputs)
+    }
+
+    /// The program for `n` patches.
+    fn compiled(&self, n: usize) -> Result<Function, String> {
+        let src = self.program(n);
+        frugl_front::compile_fn(&src, "see")
+            .map_err(|e| frugl_front::render_all(&e, "vision.frugl", &src))
+    }
+
     /// The vectors that the vision model, whose weights are in the model
     /// file or index `weights`, gives for `picture`. It is compiled for
     /// `device`, or taken from the cache, with its params stored as
@@ -70,11 +88,9 @@ impl Vision {
         weights: &Path,
         run: impl FnOnce(&Function, Params, Vec<(&'static str, Values)>) -> Result<Vec<f32>, String>,
     ) -> Result<Picture, String> {
-        let [rows, cols] = self.grid(picture.width, picture.height)?;
+        let [rows, cols] = self.grid(picture.width(), picture.height())?;
         let n = self.patches(rows * cols);
-        let src = self.program(n);
-        let f = frugl_front::compile_fn(&src, "see")
-            .map_err(|e| frugl_front::render_all(&e, "vision.frugl", &src))?;
+        let f = self.compiled(n)?;
         let params = Params::of_part(weights, &f.graph.params, &f.tensors)
             .map_err(|e| format!("{}: {e}", weights.display()))?;
         let mut vectors = run(&f, params, self.inputs(picture, n))?;

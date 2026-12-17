@@ -15,6 +15,7 @@ publish = false
 frugl-ir = { path = "crates/frugl-ir" }
 frugl-interp = { path = "crates/frugl-interp" }
 frugl-autodiff = { path = "crates/frugl-autodiff" }
+frugl-image = { path = "crates/frugl-image" }
 frugl-front = { path = "crates/frugl-front" }
 frugl-train = { path = "crates/frugl-train" }
 frugl-sched = { path = "crates/frugl-sched" }

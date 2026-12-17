@@ -39,8 +39,9 @@ use frugl_codegen_cuda::Widen;
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
 use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
-use frugl_plan::prepare;
+use frugl_plan::{Plan, prepare};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -1373,6 +1374,18 @@ fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'sta
         .collect()
 }
 
+/// `g` with its params stored as `weights`, and the program and plan of it
+/// that [`run_once`] runs on `device`.
+pub(crate) fn plan_once(
+    g: &Graph,
+    device: Device,
+    weights: Weights,
+) -> Result<(Cow<'_, Graph>, KernelProgram, Plan), String> {
+    let g = stored(g, weights, &weights.dtypes(&[g]));
+    let (p, _, plan) = prepare(&g, device.target()).map_err(|e| e.to_string())?;
+    Ok((g, p, plan))
+}
+
 /// Compiles `g` for `device`, runs it once on `inputs` with `params`, all of
 /// which it needs, stored as `weights`, and gives its output.
 pub(crate) fn run_once(
@@ -1385,8 +1398,7 @@ pub(crate) fn run_once(
     compiling: impl FnOnce(),
 ) -> Result<Vec<f32>, String> {
     check_device(device)?;
-    let g = stored(g, weights, &weights.dtypes(&[g]));
-    let (p, _, plan) = prepare(&g, device.target()).map_err(|e| e.to_string())?;
+    let (g, p, plan) = plan_once(g, device, weights)?;
     let (lib, ..) = load(
         opts,
         device,

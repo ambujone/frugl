@@ -50,6 +50,7 @@ pub use data::{
 };
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_metal::GemmKernel;
+pub use frugl_image::Rgb;
 pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
 pub use hf::{
@@ -63,7 +64,7 @@ pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
     check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
-pub use pictures::{Picture, Placed, Rgb};
+pub use pictures::{Picture, Placed};
 pub use reward::{Reward, Scores};
 use sample::Each;
 pub use sample::{

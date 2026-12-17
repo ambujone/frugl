@@ -372,7 +372,8 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
     text_program(&j, o)
 }
 
-const ONLY_QWEN3_5: &str = "frugl reads pictures with Qwen3_5ForConditionalGeneration only for now";
+const ONLY_QWEN3_5: &str =
+    "frugl reads pictures only with the models of Qwen 3.5 for now, such as Qwen/Qwen3.5-0.8B";
 
 /// As [`hf_program`] for the text model of a model that reads pictures. The
 /// program takes the vectors of a picture in the place of the embeddings of
