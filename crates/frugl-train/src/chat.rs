@@ -84,7 +84,8 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
                      that of Qwen3 and Qwen 3.5 with thinking off, the headers of Llama 3 Instruct, \
-                     the turns of Gemma 3 and the [INST] tokens of Mistral 7B Instruct v0.3";
+                     the turns of Gemma 3, those of Gemma 4 E2B and E4B with thinking off \
+                     and the [INST] tokens of Mistral 7B Instruct v0.3";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
 /// which raises an exception for it in transformers.
@@ -135,6 +136,13 @@ pub enum Template {
     /// its content and two newlines start the first user message. The
     /// messages after it must alternate user, assistant, user and so on.
     Gemma3,
+    /// The turns of Gemma 4 E2B and E4B with thinking turned off. The text
+    /// starts with `<bos>` and each message is
+    /// `<|turn>ROLE\nCONTENT<turn|>\n`, with the content trimmed and
+    /// `model` for the assistant. A reply starts with `<|turn>model\n`, and
+    /// replies in a row are one turn. The template drops the thoughts of a
+    /// reply, which `<|channel>` and `<channel|>` enclose.
+    Gemma4,
     /// The `[INST]` tokens of Mistral 7B Instruct v0.3. The text starts
     /// with `<s>`, a user message is `[INST] CONTENT[/INST]` and a reply is
     /// a space, its content trimmed and `</s>`. Nothing starts a reply.
@@ -203,6 +211,24 @@ impl Template {
             return Err(format!(
                 "the chat template writes Gemma's turns in a way that frugl cannot write, \
                  such as one that refuses a system message. {KNOWN}"
+            ));
+        }
+        if has("<|turn>") || has("<turn|>") {
+            // The larger models start a reply with an empty thought when
+            // thinking is off.
+            let gemma4 = ["<|turn>", "<|turn>system\n", "<|turn>model\n", "<turn|>\n"];
+            if has("bos_token")
+                && has("strip_thinking(message['content'])")
+                && has("continues_into_next")
+                && gemma4.iter().all(|s| lit(s))
+                && !lit("<|channel>thought\n<channel|>")
+            {
+                need(&["<bos>", "<|turn>", "<turn|>"])?;
+                return Ok(Template::Gemma4);
+            }
+            return Err(format!(
+                "the chat template writes Gemma 4's turns in a way that frugl cannot write, \
+                 such as a reply that starts with an empty thought. {KNOWN}"
             ));
         }
         if has("[INST]") {
@@ -335,6 +361,7 @@ impl Template {
             Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 => "<|im_end|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
+            Template::Gemma4 => "<turn|>",
             Template::Mistral => "</s>",
         }
     }
@@ -347,6 +374,7 @@ impl Template {
             Template::Qwen3 | Template::Qwen3_5 => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
+            Template::Gemma4 => "<|turn>model\n",
             Template::Mistral => "",
         }
     }
@@ -384,6 +412,7 @@ impl Template {
             Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 => "<|im_end|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
+            Template::Gemma4 => "<turn|>\n",
             Template::Mistral => "</s>",
         }
     }
@@ -435,6 +464,10 @@ impl Template {
                 format!("<|begin_of_text|>{}", first.unwrap_or_default())
             }
             Template::Gemma3 => "<bos>".into(),
+            Template::Gemma4 => match system {
+                Some(s) => format!("<bos><|turn>system\n{}<turn|>\n", strip(s)),
+                None => "<bos>".into(),
+            },
             Template::Mistral => "<s>".into(),
         }
     }
@@ -459,6 +492,7 @@ impl Template {
         if let (Template::Qwen3_5, Role::Tool) = (self, role) {
             return vec![(tool_response(strip(&m.content), true, true), false)];
         }
+        let spoken;
         let (head, content) = match self {
             Template::ChatMl { .. } => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
             Template::Qwen3 => (
@@ -489,6 +523,11 @@ impl Template {
                 ),
                 strip(&m.content),
             ),
+            Template::Gemma4 if role == Role::Assistant => {
+                spoken = without_thoughts(&m.content);
+                ("<|turn>model\n".to_string(), strip(&spoken))
+            }
+            Template::Gemma4 => (format!("<|turn>{}\n", role.name()), strip(&m.content)),
             // The model writes the space before the content of a reply.
             Template::Mistral => {
                 return match role {
@@ -500,9 +539,11 @@ impl Template {
         let head = head + prefix;
         let end = self.end();
         let tail = match self {
-            Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 | Template::Gemma3 => {
-                "\n"
-            }
+            Template::ChatMl { .. }
+            | Template::Qwen3
+            | Template::Qwen3_5
+            | Template::Gemma3
+            | Template::Gemma4 => "\n",
             Template::Llama3 { .. } | Template::Mistral => "",
         };
         let mut pieces = match role {
@@ -619,6 +660,21 @@ impl Template {
                 && m.role == Role::User
             {
                 pieces.extend(self.turn(m, &format!("{s}\n\n")));
+                continue;
+            }
+            if *self == Template::Gemma4 && m.role == Role::Assistant {
+                // Replies in a row are one turn.
+                let reply = |i: usize| messages.get(i).is_some_and(|m| m.role == Role::Assistant);
+                let mut turn = self.message(m);
+                if reply(i + 1) {
+                    turn.pop();
+                    let text = &mut turn[1].0;
+                    text.truncate(text.len() - self.end().len());
+                }
+                if i > 0 && reply(i - 1) {
+                    turn.remove(0);
+                }
+                pieces.extend(turn);
                 continue;
             }
             let (reasoning, content) = match self {
@@ -883,6 +939,14 @@ fn think(reply: &str) -> (&str, &str) {
         reasoning.trim_start_matches('\n'),
         after.trim_start_matches('\n'),
     )
+}
+
+/// `reply` without its thoughts, as Gemma 4's template strips them: in each
+/// part before a `<channel|>` or the end, what follows `<|channel>`.
+fn without_thoughts(reply: &str) -> String {
+    (reply.split("<channel|>"))
+        .map(|part| part.split("<|channel>").next().unwrap_or(part))
+        .collect()
 }
 
 /// `s` without the whitespace at its ends, as Jinja's `trim` and Python's
@@ -1513,6 +1577,7 @@ mod tests {
             "Qwen3-0.6B" => Template::Qwen3,
             "Qwen3.5-0.8B" => Template::Qwen3_5,
             "gemma-3-270m-it" => Template::Gemma3,
+            "gemma-4-E2B-it" => Template::Gemma4,
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             m => panic!("no template for {m}"),
         }
@@ -1583,7 +1648,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 8);
+        assert_eq!(models.len(), 9);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -1621,7 +1686,7 @@ mod tests {
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
     /// merges `merges` and the added tokens of ChatML, Qwen3, Llama 3,
-    /// Gemma 3 and Mistral.
+    /// Gemma 3, Gemma 4 and Mistral.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
@@ -1642,6 +1707,8 @@ mod tests {
             "<bos>",
             "<start_of_turn>",
             "<end_of_turn>",
+            "<|turn>",
+            "<turn|>",
             "<s>",
             "</s>",
             "[INST]",
@@ -1733,6 +1800,13 @@ mod tests {
         // Gemma 2's template refuses a system message.
         let gemma2 = gemma3.replace("first_user_prefix", "prefix");
         assert!(parse(&gemma2).unwrap_err().contains("Gemma's turns"));
+        let gemma4 = "{{- bos_token -}}{{- '<|turn>system\n' -}}{{- '<|turn>' + role + '\n' }}\
+            {{- strip_thinking(message['content']) -}}{%- if continues_into_next -%}\
+            {%- else -%}{{- '<turn|>\n' -}}{%- endif -%}{{- '<|turn>model\n' -}}";
+        assert_eq!(parse(gemma4), Ok(Template::Gemma4));
+        // The larger models write an empty thought when thinking is off.
+        let empty = format!("{gemma4}{{{{- '<|channel>thought\\n<channel|>' -}}}}");
+        assert!(parse(&empty).unwrap_err().contains("Gemma 4's turns"));
         let mistral = "{%- if loop.last and system_message is defined %}\
             {{- \"[INST] \" + system_message + \"\\n\\n\" + message[\"content\"] + \"[/INST]\" }}{%- endif %}\
             {{- bos_token }}{{- \" \" + message[\"content\"]|trim + eos_token}}";

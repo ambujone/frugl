@@ -563,8 +563,9 @@ impl Tokenizer {
             (start, [end].into_iter().chain(ends).collect())
         } else if let (Some(start), Some(end)) = (added_id("<bos>"), added_id("<eos>")) {
             // Gemma's added tokens also hold HTML's `<s>` and `</s>`.
-            let turn = added_id("<end_of_turn>");
-            (start, [end].into_iter().chain(turn).collect())
+            let turns = ["<end_of_turn>", "<turn|>"].map(added_id);
+            let turns = turns.into_iter().flatten();
+            (start, [end].into_iter().chain(turns).collect())
         } else if let (Some(start), Some(end)) = (added_id("<s>"), added_id("</s>")) {
             (start, vec![end])
         } else {
