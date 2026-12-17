@@ -158,13 +158,14 @@ struct Counts {
     elementwise: usize,
     rows: usize,
     threads: usize,
+    scans: usize,
     serial: usize,
     gemm: usize,
 }
 
 impl Counts {
     fn loops(self) -> usize {
-        self.elementwise + self.rows + self.threads + self.serial
+        self.elementwise + self.rows + self.threads + self.scans + self.serial
     }
 }
 
@@ -175,6 +176,7 @@ fn counts(p: &KernelProgram, layout: &Layout) -> Counts {
             Some(Launch::Elementwise) => c.elementwise += 1,
             Some(Launch::Rows { .. }) => c.rows += 1,
             Some(Launch::Threads) => c.threads += 1,
+            Some(Launch::Scan) => c.scans += 1,
             Some(Launch::Serial) => c.serial += 1,
             None => c.gemm += 1,
         }
@@ -292,7 +294,7 @@ fn slice_pad_permute_reshape() {
 
 #[test]
 fn decay_scans() {
-    check(Case {
+    let n = check(Case {
         name: "decay",
         src: include_str!("../../frugl-codegen-c/tests/graphs/decay.fgir"),
         steps: 1,
@@ -300,6 +302,7 @@ fn decay_scans() {
         int_bounds: &[],
         scalars: &[],
     });
+    assert_eq!((n.scans, n.serial), (7, 0));
 }
 
 #[test]

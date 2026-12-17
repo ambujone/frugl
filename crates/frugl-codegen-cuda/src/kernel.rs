@@ -6,7 +6,7 @@
 //! common subset of C99 and CUDA C++, with the macros of `frugl_cuda.h`
 //! for what only CUDA has.
 
-use crate::{BLOCK, Launch, MAX_GRID, inner};
+use crate::{BLOCK, Launch, MAX_GRID, SCAN_BLOCK, inner};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::{element, inst, reg_ty, storage_ty, store};
 use frugl_ir::ReduceOp;
@@ -73,11 +73,16 @@ pub fn kernel(
             )
         }
         Launch::Threads => {
-            in_order(&mut w, p, &ptrs, l, Some(rows));
+            in_order(&mut w, p, &ptrs, l, l.outer.len(), BLOCK);
             (rows, BLOCK, 1)
         }
+        Launch::Scan => {
+            let lead = l.outer.len() - l.ordered;
+            in_order(&mut w, p, &ptrs, l, lead, SCAN_BLOCK);
+            (l.outer[..lead].iter().product(), SCAN_BLOCK, 1)
+        }
         Launch::Serial => {
-            in_order(&mut w, p, &ptrs, l, None);
+            in_order(&mut w, p, &ptrs, l, 0, 1);
             (1, 1, 1)
         }
     };
@@ -122,6 +127,11 @@ struct Ptrs {
     /// The quantized buffers. Each has one pointer, to its start, since a
     /// quantized element is found from its index in the buffer.
     whole: Vec<BufferId>,
+    /// The states of a scan that a thread keeps in arrays of its own, which
+    /// have the numbers after those of the pointers, and their lengths.
+    own: Vec<(BufferId, usize)>,
+    /// The outer loops, which an index in such an array leaves out.
+    outer: usize,
 }
 
 /// The limit that a row kernel stops `pass` at, if it has one inner loop.
@@ -145,6 +155,8 @@ impl Ptrs {
         let mut ptrs = Ptrs {
             list: Vec::new(),
             whole,
+            own: p.private(l),
+            outer: l.outer.len(),
         };
         for pass in &l.passes {
             if let Some(a) = limit(pass).filter(|_| limits) {
@@ -171,6 +183,9 @@ impl Ptrs {
     }
 
     fn add(&mut self, a: &Access, written: bool) {
+        if self.own.iter().any(|o| o.0 == a.buf) {
+            return;
+        }
         let at = self.base(a);
         match self.list.iter_mut().find(|e| (e.0, e.1) == (a.buf, at)) {
             Some(e) => e.2 |= written,
@@ -180,6 +195,16 @@ impl Ptrs {
 
     /// `a` relative to its pointer.
     fn local(&self, a: &Access) -> Access {
+        if let Some(i) = self.own.iter().position(|o| o.0 == a.buf) {
+            let mut strides = a.strides.clone();
+            strides[..self.outer].fill(0);
+            return Access {
+                buf: BufferId((self.list.len() + i) as u32),
+                offset: 0,
+                strides,
+                index: None,
+            };
+        }
         let at = self.base(a);
         let k = self
             .list
@@ -200,6 +225,10 @@ impl Ptrs {
             let ty = storage_ty(p.buffer(b).dtype);
             let q = if written { "" } else { "const " };
             writeln!(w, "    {q}{ty} *b{k} = ({q}{ty} *)(A_ + o{k});").unwrap();
+        }
+        for (i, &(b, n)) in self.own.iter().enumerate() {
+            let ty = storage_ty(p.buffer(b).dtype);
+            writeln!(w, "    {ty} b{}[{n}];", self.list.len() + i).unwrap();
         }
         if indexed(l) {
             writeln!(w, "    int *status_ = (int *)A_;").unwrap();
@@ -237,9 +266,9 @@ fn digits(w: &mut String, pad: &str, v: &str, extents: &[usize], first: usize, s
 }
 
 /// Defines `t_`, the number of this thread among the `n` that have work,
-/// and returns from the others. Returns the suffix of constants of its
-/// type.
-fn thread(w: &mut String, n: usize) -> &'static str {
+/// and returns from the others, in blocks of `block`. Returns the suffix of
+/// constants of its type.
+fn thread(w: &mut String, n: usize, block: usize) -> &'static str {
     let (ty, sfx) = if n > u32::MAX as usize {
         ("unsigned long long", "ull")
     } else {
@@ -247,7 +276,7 @@ fn thread(w: &mut String, n: usize) -> &'static str {
     };
     writeln!(
         w,
-        "    {ty} t_ = ({ty})blockIdx.x * {BLOCK}u + threadIdx.x;"
+        "    {ty} t_ = ({ty})blockIdx.x * {block}u + threadIdx.x;"
     )
     .unwrap();
     writeln!(w, "    if (t_ >= {n}{sfx})\n        return;").unwrap();
@@ -332,7 +361,7 @@ fn elementwise(
     ext: &[usize],
     n: usize,
 ) {
-    let sfx = thread(w, n);
+    let sfx = thread(w, n, BLOCK);
     digits(w, "    ", "t_", ext, 0, sfx);
     ptrs.declare(w, p, l);
     iteration(w, "    ", p, ptrs, l, &l.passes[0], &mut 0);
@@ -494,28 +523,34 @@ fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads
     phase + 1
 }
 
-/// One thread per outer iteration, `rows` in all, or without `rows` one
-/// thread for the whole kernel. A thread runs the passes and their inner
+/// One thread per iteration of the first `split` outer loops, in blocks of
+/// `block`. A thread runs the other outer loops, the passes and their inner
 /// loops in order, as C does, so it may accumulate into memory and store
 /// through a runtime index.
-fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, rows: Option<usize>) {
+fn in_order(
+    w: &mut String,
+    p: &KernelProgram,
+    ptrs: &Ptrs,
+    l: &LoopNest,
+    split: usize,
+    block: usize,
+) {
     let mut depth = 1;
     let ind = |d: usize| "    ".repeat(d);
-    if let Some(rows) = rows {
-        let sfx = thread(w, rows);
-        digits(w, "    ", "t_", &l.outer, 0, sfx);
+    if split > 0 {
+        let threads = &l.outer[..split];
+        let sfx = thread(w, threads.iter().product(), block);
+        digits(w, "    ", "t_", threads, 0, sfx);
     }
     ptrs.declare(w, p, l);
-    if rows.is_none() {
-        for (k, &n) in l.outer.iter().enumerate() {
-            writeln!(
-                w,
-                "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{",
-                ind(depth)
-            )
-            .unwrap();
-            depth += 1;
-        }
+    for (k, &n) in l.outer.iter().enumerate().skip(split) {
+        writeln!(
+            w,
+            "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{",
+            ind(depth)
+        )
+        .unwrap();
+        depth += 1;
     }
     let mut ix = 0;
     for pass in &l.passes {

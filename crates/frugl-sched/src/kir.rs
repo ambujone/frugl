@@ -173,6 +173,15 @@ pub struct Pass {
 }
 
 impl Pass {
+    /// Every access of its loads and stores.
+    pub fn accesses(&self) -> impl Iterator<Item = &Access> {
+        let loads = self.insts.iter().filter_map(|(_, i)| match i {
+            Inst::Load(a) => Some(a),
+            _ => None,
+        });
+        loads.chain(self.stores.iter().map(|s| &s.access))
+    }
+
     /// The pass with `base` added to each of its registers.
     pub fn renumbered(&self, base: u32) -> Pass {
         let r = |reg: &Reg| Reg(reg.0 + base);
@@ -409,6 +418,42 @@ pub struct KernelProgram {
 impl KernelProgram {
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
+    }
+
+    /// The temps that hold the state of the scan `l` and the number of
+    /// elements that each parallel iteration has in one. Nothing else reads
+    /// them, so a backend can keep the elements of an iteration in the
+    /// memory of the thread that runs it. An access reaches the element
+    /// that the index of its pass's one loop gives.
+    pub fn private(&self, l: &LoopNest) -> Vec<(BufferId, usize)> {
+        let lead = l.outer.len() - l.ordered;
+        let mut own: Vec<(&Access, usize)> = Vec::new();
+        for pass in &l.passes {
+            for a in pass.accesses() {
+                let row = (a.index.is_none()
+                    && a.strides[lead..l.outer.len()] == vec![0; l.ordered])
+                .then(|| pass.inner.iter().product())
+                .filter(|_| a.strides[l.outer.len()..] == [1]);
+                if l.ordered > 0 && self.buffer(a.buf).kind == BufKind::Temp {
+                    match (own.iter().position(|(b, _)| b.buf == a.buf), row) {
+                        (None, Some(n)) => own.push((a, n)),
+                        (Some(i), Some(n)) if own[i] == (a, n) => {}
+                        // Not private: 0 elements never match a later access.
+                        (Some(i), _) => own[i].1 = 0,
+                        (None, None) => own.push((a, 0)),
+                    }
+                }
+            }
+        }
+        let others = |b: BufferId| {
+            (self.kernels.iter()).any(|k| match &k.body {
+                KernelBody::Loop(o) if o == l => false,
+                KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
+                KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
+            })
+        };
+        own.retain(|(a, n)| *n > 0 && !others(a.buf));
+        own.iter().map(|(a, n)| (a.buf, *n)).collect()
     }
 
     /// The byte address of the element `a` reaches, with buffers at the
