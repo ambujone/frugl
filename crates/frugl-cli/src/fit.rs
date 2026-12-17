@@ -3,7 +3,7 @@
 
 use crate::{count, hub};
 use frugl_front::Module;
-use frugl_ir::DType;
+use frugl_ir::{DType, Graph, ParamSource};
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
 use frugl_sched::Target;
 use frugl_train::{
@@ -398,6 +398,12 @@ impl Planner {
 
     /// The plan of step `s` in `limit` bytes, or why it does not fit.
     fn plan(&self, s: Step, limit: Option<u64>) -> Result<Result<Fit, FitError>, String> {
+        let (g, allow) = self.graph(s)?;
+        self.fit(&g, limit, allow)
+    }
+
+    /// The graph of step `s` and what its program allows.
+    fn graph(&self, s: Step) -> Result<(Graph, Allow), String> {
         let lora = s
             .lora
             .then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
@@ -406,8 +412,17 @@ impl Planner {
             train.accumulate = s.accumulate;
         }
         let (g, train, _) = crate::training_step(&self.name, m, Some(s.weights))?;
-        let allow = Allow::of(&train.allow).0;
-        match crate::noting_slow_plan(limit, || frugl_plan::fit(&g, limit, allow)) {
+        Ok((g, Allow::of(&train.allow).0))
+    }
+
+    /// The plan of the step `g` in `limit` bytes, or why it does not fit.
+    fn fit(
+        &self,
+        g: &Graph,
+        limit: Option<u64>,
+        allow: Allow,
+    ) -> Result<Result<Fit, FitError>, String> {
+        match crate::noting_slow_plan(limit, || frugl_plan::fit(g, limit, allow)) {
             r @ (Ok(_) | Err(FitError::TooBig { .. })) => Ok(r),
             Err(e) => Err(format!("{}: {e}", self.name)),
         }
@@ -418,12 +433,14 @@ impl Planner {
 pub enum Room {
     /// It trains in `bytes` with its frozen weights stored as `weights`.
     Fits { weights: Weights, bytes: u64 },
-    /// Even the smallest plan, of `least` bytes, is too large.
+    /// Every plan is too large. The smallest takes at least `least` bytes.
     TooBig { least: u64 },
 }
 
 /// The room for the LoRA of `model` that `frugl fit --task lora` plans in
-/// `limit` bytes, with the first of bf16, q8 and q4 weights that fits.
+/// `limit` bytes, with the first of bf16, q8 and q4 weights that fits. The
+/// search for the smallest plan of a large model takes minutes, so it is
+/// left out where the weights alone are larger than `limit`.
 pub fn lora_room(model: &str, limit: Option<u64>) -> Result<Room, String> {
     let planner = Planner::find(model)?;
     let mut least = u64::MAX;
@@ -435,7 +452,13 @@ pub fn lora_room(model: &str, limit: Option<u64>) -> Result<Room, String> {
             context: CONTEXT,
             accumulate: 1,
         };
-        match planner.plan(step, limit)? {
+        let (g, allow) = planner.graph(step)?;
+        let params = stored(&g);
+        if limit.is_some_and(|l| params > l) {
+            least = least.min(params);
+            continue;
+        }
+        match planner.fit(&g, limit, allow)? {
             Ok(fit) => {
                 let bytes = fit.total_bytes();
                 return Ok(Room::Fits { weights, bytes });
@@ -445,6 +468,13 @@ pub fn lora_room(model: &str, limit: Option<u64>) -> Result<Room, String> {
         }
     }
     Ok(Room::TooBig { least })
+}
+
+/// The bytes of the params of `g`. Those of each layer are views of one
+/// param with all layers.
+fn stored(g: &Graph) -> u64 {
+    let roots = (g.params.iter()).filter(|p| matches!(p.source, ParamSource::Init(_)));
+    roots.map(|p| p.ty.bytes()).sum()
 }
 
 /// A training step that `frugl fit` plans.
@@ -971,5 +1001,57 @@ mod tests {
             let why = why(t, longest, limited);
             assert!(why.contains(want), "{why}");
         }
+    }
+
+    /// The models too large for a search are refused without one, and the
+    /// answer for every other model stays that of the planner.
+    #[test]
+    fn weights_that_do_not_fit_are_not_planned() {
+        let dir = std::env::temp_dir().join(format!("frugl-fit-room-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 256,
+            "intermediate_size": 512, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "num_hidden_layers": 3, "vocab_size": 20000, "tie_word_embeddings": true}"#;
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        let model = dir.to_str().unwrap();
+        let planner = Planner::find(model).unwrap();
+        let all = [Weights::Bf16, Weights::Q8, Weights::Q4];
+        let smallest = all.map(|weights| {
+            let step = Step {
+                lora: true,
+                weights,
+                batch: 1,
+                context: CONTEXT,
+                accumulate: 1,
+            };
+            let (g, _) = planner.graph(step).unwrap();
+            let r = planner.plan(step, Some(1)).unwrap();
+            let smallest = plans(r.as_ref())[0].1;
+            let params = stored(&g);
+            // What lasts from step to step is the params, the state of the
+            // optimizer and less than 64 bytes of padding for each.
+            let states: u64 = g.states.iter().map(|s| s.ty.bytes()).sum();
+            let padding = smallest.plan.layout.persistent_bytes - states - params;
+            assert!(padding < 64 * (g.params.len() + g.states.len()) as u64);
+            (weights, smallest.total_bytes(), params)
+        });
+        for (_, bytes, params) in smallest {
+            assert!(params < bytes);
+            for limit in [params - 1, bytes - 1, bytes] {
+                let want = smallest.iter().find(|s| s.1 <= limit).map(|s| s.0);
+                let got = match lora_room(model, Some(limit)).unwrap() {
+                    Room::Fits { weights, bytes } => {
+                        assert!(bytes <= limit);
+                        Some(weights)
+                    }
+                    Room::TooBig { least } => {
+                        assert!(limit < least && least <= smallest[2].1);
+                        None
+                    }
+                };
+                assert_eq!(got, want, "{limit}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
