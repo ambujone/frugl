@@ -2182,13 +2182,20 @@ fn train_with_a_reward_runs_grpo() {
 /// sea to salt, and exports it as a Hugging Face directory, `dir/model`.
 /// Leaves the program `tiny.frugl` and its checkpoint `tiny.ck` in `dir`.
 fn tiny_chat_model(dir: &Path) {
-    std::fs::create_dir_all(dir).unwrap();
-    let model = dir.join("model");
-    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
         "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    let copied = "copied config.json, tokenizer.json and tokenizer_config.json";
+    assert!(tiny_chat_model_of(dir, config).contains(copied));
+}
+
+/// As [`tiny_chat_model`] for the model of `config`, which must have the 259
+/// tokens of the tokenizer. Gives what the export printed.
+fn tiny_chat_model_of(dir: &Path, config: &str) -> String {
+    std::fs::create_dir_all(dir).unwrap();
+    let model = dir.join("model");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let template = r#"{"chat_template": "{% for m in messages %}{% if loop.first and m['role'] != 'system' %}{{ '<|im_start|>system\nBe brief.<|im_end|>\n' }}{% endif %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}"}"#;
     std::fs::write(path("config.json"), config).unwrap();
     std::fs::write(path("tokenizer.json"), chatml_tokenizer()).unwrap();
@@ -2213,7 +2220,7 @@ fn tiny_chat_model(dir: &Path) {
     let src = std::fs::read_to_string(path("tiny.frugl")).unwrap();
     std::fs::write(path("export.frugl"), &src).unwrap();
     let src = src
-        .replace(r#"Llama from "model.safetensors""#, "Llama")
+        .replace(r#" from "model.safetensors""#, "")
         .replace("lr = 1e-5", "lr = 1e-2")
         .replace("every 50 on val batches 10", "every 100 on val batches 1");
     std::fs::write(path("tiny.frugl"), src).unwrap();
@@ -2241,14 +2248,13 @@ fn tiny_chat_model(dir: &Path) {
     let export = path("export.frugl");
     let run = frugl(&["export", &export, "--load", &ck, "-o", st.to_str().unwrap()]);
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(
-        String::from_utf8(run.stdout).unwrap(),
-        format!(
-            "wrote {}\ncopied config.json, tokenizer.json and tokenizer_config.json from {}\n",
-            st.display(),
-            dir.display()
-        )
+    let out = String::from_utf8(run.stdout).unwrap();
+    let (wrote, from) = (
+        format!("wrote {}\n", st.display()),
+        format!(" from {}\n", dir.display()),
     );
+    assert!(out.starts_with(&wrote) && out.ends_with(&from), "{out}");
+    out
 }
 
 /// The export of a multimodal model is its text model: the weights under the
@@ -3076,13 +3082,18 @@ impl AppServer {
 
     /// Trains the tiny model on a table of 20 rows, one of them long.
     fn train(&self) {
+        let rows: String = (0..19).map(|i| format!("ping {i},pong {i}\n")).collect();
+        let rows = format!("{rows}sea,{}\n", "salt ".repeat(60));
+        self.train_on("/api/examples", &format!("my.csv\n{rows}"));
+    }
+
+    /// Sends `body` to `path` for the examples and starts to train on them.
+    fn train_on(&self, path: &str, body: &str) {
         self.wait(|s| match s.get("models") {
             Some(Json::Arr(m)) => m[0].get("fits") == Some(&Json::Bool(true)),
             _ => false,
         });
-        let rows: String = (0..19).map(|i| format!("ping {i},pong {i}\n")).collect();
-        let rows = format!("{rows}sea,{}\n", "salt ".repeat(60));
-        let (status, text) = self.send("POST", "/api/examples", &format!("my.csv\n{rows}"));
+        let (status, text) = self.send("POST", path, body);
         assert_eq!(status, 200, "{text}");
         let model = r#"{"model":"HuggingFaceTB/SmolLM2-135M-Instruct"}"#;
         let (status, text) = self.send("POST", "/api/train", model);
@@ -3187,6 +3198,35 @@ fn app_trains_on_a_table() {
         text.contains("chat.completion.chunk") && text.ends_with("data: [DONE]\n\n"),
         "{text}"
     );
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A recurrent model answers one question after another, so it gets only
+/// some of those kept aside.
+#[cfg(unix)]
+#[test]
+fn app_tests_a_recurrent_model() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-qwen-{}", std::process::id()));
+    let config = include_str!("../../frugl-train/tests/qwen3_5_config.json")
+        .replace(r#""vocab_size": 64"#, r#""vocab_size": 259"#)
+        .replace(
+            r#""max_position_embeddings": 64"#,
+            r#""max_position_embeddings": 2048"#,
+        );
+    tiny_chat_model_of(&dir, &config);
+    let app = AppServer::start(&dir, "2");
+    app.train_on("/api/own-example", r#"{"example":"requests"}"#);
+    let state = app.wait(|s| !matches!(phase(s), "prepare" | "train" | "test"));
+    assert_eq!(phase(&state), "done", "{state:?}");
+    let run = state.get("run").unwrap();
+    let Some(Json::Arr(rows)) = run.get("compare").and_then(|c| c.get("rows")) else {
+        panic!("{run:?}");
+    };
+    assert_eq!(rows.len(), 16);
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }
