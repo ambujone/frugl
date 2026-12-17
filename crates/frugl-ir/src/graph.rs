@@ -256,6 +256,21 @@ pub enum Op {
     /// an operand of rank 2 is shared across the other operand's batch.
     /// Accumulation is in f32, in an order fixed as for `Reduce`.
     MatMul { ta: bool, tb: bool },
+    /// Args `(a, b, x, g)`, float, same dtype, with `a` and `b` of type
+    /// `[..N, T, K]`, `x` `[..N, T, V]` and `g` `[..N, T]`. Result is
+    /// `[..N, T, V]`: the product `M x` with the lower triangular matrix
+    /// `M[t, i] = exp(g[i+1] + .. + g[t]) * dot(a[t], b[i])` for `i <= t`.
+    /// `g` is the log of the decay of each step, at most 0, and `g[0]` has
+    /// no effect. It is computed as a scan over `t` with a `[K, V]` state
+    /// `s`, which starts from 0:
+    /// `s = exp(g[t]) * s + b[t] x[t]^T` and then `out[t] = a[t] s`.
+    /// Linear attention and state space layers are such products.
+    DecayMul,
+    /// Args as for `DecayMul`. The `e` that solves `x = e + M' e`, with
+    /// `M'` the `M` of `DecayMul` without its diagonal. As a scan:
+    /// `s = exp(g[t]) * s`, `out[t] = x[t] - a[t] s` and then
+    /// `s = s + b[t] out[t]^T`. The delta rule writes such values.
+    DecaySolve,
     /// Args `(table, idx)` with i32 `idx`. NumPy `take`:
     /// `out.shape = table.shape[..axis] ++ idx.shape ++ table.shape[axis+1..]`
     /// and `out[p, j, s] = table[p, idx[j], s]`. Indices must lie in
@@ -344,6 +359,8 @@ impl Op {
                 op: ReduceOp::Max, ..
             } => "reduce_max",
             Op::MatMul { .. } => "matmul",
+            Op::DecayMul => "decay_mul",
+            Op::DecaySolve => "decay_solve",
             Op::Gather { .. } => "gather",
             Op::ScatterAdd { .. } => "scatter_add",
             Op::PutAlongAxis { .. } => "put_along_axis",
@@ -388,6 +405,7 @@ impl Op {
             | Op::PutAlongAxis { .. }
             | Op::SoftmaxXentBwd { .. }
             | Op::Dropout { .. } => 3,
+            Op::DecayMul | Op::DecaySolve => 4,
         }
     }
 

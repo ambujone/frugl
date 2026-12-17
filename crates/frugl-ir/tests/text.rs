@@ -18,8 +18,8 @@ fn every_op_round_trips() {
     let mut names: Vec<&str> = g.nodes.iter().map(|n| n.op.name()).collect();
     names.sort();
     names.dedup();
-    // 4 leaves, const, iota, 10 unary, 13 binary and 20 others.
-    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 20);
+    // 4 leaves, const, iota, 10 unary, 13 binary and 22 others.
+    assert_eq!(names.len(), 4 + 2 + 10 + 13 + 22);
     assert_eq!(
         g.nodes.last().unwrap().op,
         Op::Dropout {

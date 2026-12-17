@@ -29,6 +29,8 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::Concat { .. }
         | Op::Reduce { .. }
         | Op::MatMul { .. }
+        | Op::DecayMul
+        | Op::DecaySolve
         | Op::Softmax
         | Op::CausalMask { .. }
         | Op::SoftmaxBwd
@@ -158,7 +160,9 @@ pub(crate) fn vjp(
         // The op is linear in `x`, so its gradient is the same op on `dy`:
         // the same seeds and step make the same mask again.
         Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
-        Op::PutAlongAxis { .. } => return Err("no VJP rule for put_along_axis".into()),
+        Op::PutAlongAxis { .. } | Op::DecayMul | Op::DecaySolve => {
+            return Err(format!("no VJP rule for {}", n.op.name()));
+        }
         Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
             return Err(format!(
                 "no VJP rule for {}: second derivatives are not supported",

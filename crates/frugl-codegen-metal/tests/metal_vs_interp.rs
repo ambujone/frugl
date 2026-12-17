@@ -277,6 +277,21 @@ fn concat() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// The scans of `decay_mul` and `decay_solve` run as C in shared memory,
+/// between kernels that run on the GPU.
+#[test]
+fn decay_scans_run_on_the_cpu() {
+    let n = check(Case {
+        name: "decay",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/decay.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.all() - n.gpu, 4);
+}
+
 #[test]
 fn mlp_trains_like_the_interpreter() {
     let n = check(Case {
@@ -1137,6 +1152,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         KernelBody::Loop(LoopNest {
             outer: vec![elems],
             parallel: true,
+            ordered: 0,
             regs: vec![DType::F32],
             passes: vec![Pass {
                 insts: vec![(Reg(0), Inst::Load(access(old.buf)))],
@@ -1366,6 +1382,7 @@ fn bf16_b(p: &mut KernelProgram, i: usize, b: &Matrix) {
             body: KernelBody::Loop(LoopNest {
                 outer: vec![elems],
                 parallel: true,
+                ordered: 0,
                 regs: vec![DType::F32],
                 passes: vec![Pass {
                     insts: vec![(Reg(0), Inst::Load(access(b.buf)))],

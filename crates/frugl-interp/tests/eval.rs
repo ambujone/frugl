@@ -422,6 +422,50 @@ fn unbound_input_is_an_error() {
     );
 }
 
+/// `decay_mul` is the product with the matrix its docs define, and
+/// `decay_solve` inverts it without the diagonal.
+#[test]
+fn decay_ops_are_products_and_solves() {
+    const N: usize = 2;
+    const T: usize = 5;
+    const K: usize = 3;
+    const V: usize = 4;
+    let g = text::parse(
+        "input a: f32[2,5,3]\ninput b: f32[2,5,3]\ninput x: f32[2,5,4]\ninput g: f32[2,5]\n\
+         %a = input(a) : f32[2,5,3]\n%b = input(b) : f32[2,5,3]\n\
+         %x = input(x) : f32[2,5,4]\n%g = input(g) : f32[2,5]\n\
+         %y = decay_mul(%a, %b, %x, %g) : f32[2,5,4]\n\
+         %e = decay_solve(%a, %b, %x, %g) : f32[2,5,4]\n\
+         output y = %y\noutput e = %e\n",
+    )
+    .unwrap();
+    let wave = |n: usize, f: f64| -> Vec<f64> { (0..n).map(|i| (i as f64 * f).sin()).collect() };
+    let (a, b) = (wave(N * T * K, 0.7), wave(N * T * K, 1.3));
+    let (x, d) = (wave(N * T * V, 2.1), wave(N * T, 0.9));
+    let d: Vec<f64> = d.iter().map(|v| -v.abs()).collect();
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(&g, "a", Tensor::from_f64([N, T, K], &a)).unwrap();
+    env.set(&g, "b", Tensor::from_f64([N, T, K], &b)).unwrap();
+    env.set(&g, "x", Tensor::from_f64([N, T, V], &x)).unwrap();
+    env.set(&g, "g", Tensor::from_f64([N, T], &d)).unwrap();
+    let out = eval_graph(&g, &mut env).unwrap();
+    let (y, e) = (&out[0].data, &out[1].data);
+    let m = |n: usize, t: usize, i: usize| {
+        let decay: f64 = d[n * T + i + 1..=n * T + t].iter().sum();
+        let dot: f64 = (0..K)
+            .map(|k| a[(n * T + t) * K + k] * b[(n * T + i) * K + k])
+            .sum();
+        decay.exp() * dot
+    };
+    for (n, t, v) in (0..N * T * V).map(|j| (j / (T * V), j / V % T, j % V)) {
+        let at = |i: usize| (n * T + i) * V + v;
+        let want: f64 = (0..=t).map(|i| m(n, t, i) * x[at(i)]).sum();
+        assert!((y[at(t)] - want).abs() < 1e-12, "{} vs {want}", y[at(t)]);
+        let back: f64 = e[at(t)] + (0..t).map(|i| m(n, t, i) * e[at(i)]).sum::<f64>();
+        assert!((back - x[at(t)]).abs() < 1e-12, "{back} vs {}", x[at(t)]);
+    }
+}
+
 fn all_ops<F: Float>() -> Vec<Tensor<F>> {
     let g = text::parse(include_str!("../../frugl-ir/tests/all_ops.fgir")).unwrap();
     let mut env = Env::<F>::new(&g, 7);

@@ -291,6 +291,18 @@ fn slice_pad_permute_reshape() {
 }
 
 #[test]
+fn decay_scans() {
+    check(Case {
+        name: "decay",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/decay.fgir"),
+        steps: 1,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+}
+
+#[test]
 fn concat() {
     let n = check(Case {
         name: "concat",
@@ -1288,6 +1300,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         KernelBody::Loop(LoopNest {
             outer: vec![elems],
             parallel: true,
+            ordered: 0,
             regs: vec![DType::F32],
             passes: vec![Pass {
                 insts: vec![(Reg(0), Inst::Load(access(old.buf)))],

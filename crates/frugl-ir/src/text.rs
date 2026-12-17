@@ -165,6 +165,8 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
             | Op::Cast
             | Op::Reshape
             | Op::Broadcast
+            | Op::DecayMul
+            | Op::DecaySolve
             | Op::Softmax
             | Op::SoftmaxBwd => {}
         }
@@ -788,6 +790,8 @@ fn node_op(
                 ta: take_flag(&mut attrs.flags, "ta"),
                 tb: take_flag(&mut attrs.flags, "tb"),
             },
+            "decay_mul" => Op::DecayMul,
+            "decay_solve" => Op::DecaySolve,
             "softmax" => Op::Softmax,
             "softmax_bwd" => Op::SoftmaxBwd,
             "causal_mask" => match attrs.floats.remove("fill") {

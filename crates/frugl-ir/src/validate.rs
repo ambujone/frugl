@@ -280,6 +280,24 @@ pub fn infer_type(
             shape.extend([m, n]);
             a.with_shape(shape)
         }
+        Op::DecayMul | Op::DecaySolve => {
+            let (a, b, x, g) = (args[0], args[1], args[2], args[3]);
+            float(op, x)?;
+            let r = x.rank();
+            let ok = r >= 2
+                && a.rank() == r
+                && a.shape[..r - 1] == x.shape[..r - 1]
+                && a == b
+                && a.dtype == x.dtype
+                && *g == x.with_shape(&x.shape[..r - 1]);
+            if !ok {
+                return Err(format!(
+                    "{} needs a and b [..N, T, K], x [..N, T, V] and g [..N, T], got {a}, {b}, {x} and {g}",
+                    op.name()
+                ));
+            }
+            x.clone()
+        }
         Op::Gather { axis: ax } => {
             let (table, idx) = (args[0], args[1]);
             axis(op, *ax, table.rank())?;

@@ -54,6 +54,8 @@ scalar lr
 %rmax = reduce_max(%pd, axes=[2], keep) : f32[2,3,1]
 %mm = matmul(%r, %s0, tb) : f32[6,4]
 %mm3 = matmul(%w, %e, ta) : f32[2,4,4]
+%dm = decay_mul(%w, %w, %e, %ci) : f32[2,3,4]
+%ds = decay_solve(%w, %w, %dm, %ci) : f32[2,3,4]
 %sa = scatter_add(%w, %i, axis=0) : f32[5,4]
 %sb = scatter_add(%w, %i, %sa, axis=0) : f32[5,4]
 %pa = put_along_axis(%io, %io, %io, axis=1) : i32[2,3]

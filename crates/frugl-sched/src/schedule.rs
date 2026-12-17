@@ -251,6 +251,7 @@ impl Lb {
         LoopNest {
             outer,
             parallel,
+            ordered: 0,
             regs: self.regs,
             passes: self.passes,
         }
@@ -635,6 +636,8 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
             | Op::Concat { .. }
             | Op::Reduce { .. }
             | Op::MatMul { .. }
+            | Op::DecayMul
+            | Op::DecaySolve
             | Op::Softmax
             | Op::SoftmaxBwd
             | Op::CausalMask { .. }
@@ -952,6 +955,95 @@ impl Sched<'_> {
         out
     }
 
+    /// The scan of a [`Op::DecayMul`] or [`Op::DecaySolve`] `n`: time is an
+    /// ordered loop and each index of the axes before it has a state of its
+    /// own.
+    fn decay(
+        &mut self,
+        n: &Node,
+        args: &[Val],
+        src: &Src,
+        label: String,
+        name: String,
+    ) -> BufferId {
+        let (ty, dt) = (&n.ty, n.ty.dtype);
+        let solve = n.op == Op::DecaySolve;
+        let time = ty.rank() - 2;
+        let (k, v) = (self.g.ty(n.args[0]).shape[time + 1], ty.shape[time + 1]);
+        let lead: Vec<usize> = (0..time).filter(|&a| ty.shape[a] > 1).collect();
+        let mut outer: Vec<usize> = lead.iter().map(|&a| ty.shape[a]).collect();
+        let sty = ty.with_shape([&outer[..], &[k, v]].concat());
+        let state = self.temp(format!("{name}.state"), &sty, &src.origin);
+        let out = self.temp(name, ty, &src.origin);
+        outer.push(ty.shape[time]);
+
+        // Accesses with the strides `s` over the outer loops and `inner`
+        // over those of the pass.
+        let strides = |s: &[isize], inner: &[isize]| -> Vec<isize> {
+            let outer = lead.iter().chain([&time]).map(|&a| s[a]);
+            outer.chain(inner.iter().copied()).collect()
+        };
+        let ss = contiguous(&sty.shape);
+        let at = |kv: [isize; 2]| [&ss[..lead.len()], &[0], &kv].concat();
+        let state = || access(state, 0, at([v as isize, 1]));
+        let os = contiguous(&ty.shape);
+        let y = |inner: &[isize]| access(out, 0, strides(&os, inner));
+        let [a, b, x, g] = args else {
+            unreachable!("a decay op has 4 args")
+        };
+        let column = |w: &View| strides(&w.strides, &[w.strides[time + 1], 0]);
+
+        let mut lb = Lb::default();
+        // A reduction over one iteration hands the decay to later passes.
+        lb.pass(vec![]);
+        let g = lb.load(g, dt, |w| strides(&w.strides, &[]));
+        let d = lb.un(UnaryOp::Exp, g);
+        let d = lb.reduce(ReduceOp::Sum, d);
+
+        lb.pass(vec![v]);
+        let zero = lb.def(DType::F32, Inst::Const(0.0));
+        lb.store(y(&[1]), zero, false);
+
+        lb.pass(vec![k, v]);
+        let s = lb.def(DType::F32, Inst::Load(state()));
+        let s = lb.bin(BinaryOp::Mul, s, d);
+        let t = lb.def(DType::I32, Inst::Index(lead.len()));
+        let first = lb.def(DType::I32, Inst::Const(0.0));
+        let first = lb.bin(BinaryOp::Eq, t, first);
+        let zero = lb.def(DType::F32, Inst::Const(0.0));
+        let mut s = lb.def(DType::F32, Inst::Select(first, zero, s));
+        if !solve {
+            let x = lb.load(x, dt, |w| strides(&w.strides, &[0, w.strides[time + 1]]));
+            let b = lb.load(b, dt, column);
+            let bx = lb.bin(BinaryOp::Mul, b, x);
+            s = lb.bin(BinaryOp::Add, s, bx);
+        }
+        lb.store(state(), s, false);
+        let a = lb.load(a, dt, column);
+        let read = lb.bin(BinaryOp::Mul, a, s);
+        lb.store(y(&[0, 1]), read, true);
+
+        if solve {
+            lb.pass(vec![v]);
+            let x = lb.load(x, dt, |w| strides(&w.strides, &[w.strides[time + 1]]));
+            let read = lb.def(DType::F32, Inst::Load(y(&[1])));
+            let e = lb.bin(BinaryOp::Sub, x, read);
+            lb.store(y(&[1]), e, false);
+
+            lb.pass(vec![k, v]);
+            let b = lb.load(b, dt, column);
+            let e = lb.def(DType::F32, Inst::Load(y(&[0, 1])));
+            let be = lb.bin(BinaryOp::Mul, b, e);
+            lb.store(state(), be, true);
+        }
+        let nest = LoopNest {
+            ordered: 1,
+            ..lb.finish(outer, !lead.is_empty())
+        };
+        self.push(src, label, KernelBody::Loop(nest));
+        out
+    }
+
     /// The limit at the value of node `p`, a stored i32 of one element, if
     /// node `id`, which is scheduled now, can read it.
     fn limit(&self, p: NodeId, id: NodeId) -> Option<Limit> {
@@ -1265,6 +1357,7 @@ impl Sched<'_> {
                 self.push(&src, label(), KernelBody::Gemm(gemm));
                 ew_view(out)
             }
+            Op::DecayMul | Op::DecaySolve => ew_view(self.decay(n, &args, &src, label(), name())),
             Op::Gather { .. } if self.picked[id.index()] => {
                 let table = self.view_of(&arg(0), aty(0), &src, "gather");
                 let idx = self.view_of(&arg(1), aty(1), &src, "gather");
