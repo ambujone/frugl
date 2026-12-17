@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Writes docs/app.html and docs/app from the page of `frugl app`.
+
+    python3 scripts/app-page.py           # after a change in crates/frugl-cli/src/app/page
+    python3 scripts/app-page.py --check   # what CI runs
+
+The web page is the same page with recordings in place of the server: docs/app/playback.js
+answers what app.js asks. The lists below hold all that differs, which is mostly the text that
+is true only on the user's own computer. Each text must be there exactly once, so a change of
+the page that needs a new text here stops this script.
+"""
+import json, pathlib, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PAGE = ROOT / "crates/frugl-cli/src/app/page"
+SITE = "https://ambujone.github.io/frugl/"
+GITHUB = "https://github.com/ambujone/frugl"
+GUIDE = GITHUB + "/blob/main/docs/guide.md"
+COLAB = "https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb"
+
+# The result at the top comes from the recording.
+RUN = json.loads((ROOT / "docs/app/requests.json").read_text())
+TESTS = len(RUN["answers"])
+BEFORE, AFTER = (sum(a[when].strip() == a["right"].strip() for a in RUN["answers"]) for when in ("before", "after"))
+TIME = f"{int(RUN['seconds']) // 60} min {round(RUN['seconds'] % 60)} s"
+
+HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
+<link rel="canonical" href="{SITE}app.html">
+<meta name="description" content="A small AI model sorted {BEFORE} of {TESTS} new requests right before it was taught and {AFTER} after. Watch a recording of the real run and do it with your own examples.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{SITE}app.html">
+<meta property="og:title" content="Teach an AI model with your own examples">
+<meta property="og:description" content="{BEFORE} of {TESTS} right before and {AFTER} after. Press one button and watch a recording of the real run.">
+<meta property="og:image" content="{SITE}app.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A small AI model sorted {BEFORE} of {TESTS} requests right before it was taught and {AFTER} of {TESTS} after.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app/style.css">
+<link rel="stylesheet" href="app/site.css">
+<script src="app/playback.js" defer></script>
+<script src="app/app.js" defer></script>
+"""
+
+TOP = f"""<p class="lede">A small AI model learned to sort requests to a home assistant. These are its scores on {TESTS} requests that it had not seen.</p>
+  <div class="proof">
+    <p><b>{BEFORE} of {TESTS}</b><span>right before</span></p>
+    <p><b>{AFTER} of {TESTS}</b><span>right after</span></p>
+  </div>
+  <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
+  <p class="how">You see a recording of a real run on {RUN["machine"]}. It took {TIME}.</p>"""
+
+ANSWERS = f"""    <p class="tape"><b>Recording</b> <span id="tape"></span></p>
+    <div id="answers" hidden>
+      <div class="three" id="score">
+        <p><b id="score-before"></b><span>right before</span></p>
+        <p><b id="score-after"></b><span>right after</span></p>
+      </div>
+      <p class="muted" id="answers-from"></p>
+      <div id="answers-all"></div>
+      <p id="answers-note"></p>
+      <p class="actions"><a class="button primary" href="#yours">Do this with your own examples</a></p>
+      <p class="star"><a href="{GITHUB}">Star frugl on GitHub</a></p>
+    </div>
+"""
+
+
+def command(id, text):
+    """Lines for a terminal with the copy button of the page."""
+    return (f'<div class="command"><pre id="{id}">{text}</pre>'
+            f'<button class="button" type="button" data-copy="{id}" aria-label="Copy the lines">Copy</button></div>')
+
+
+OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
+  <h2 id="yours-title" tabindex="-1"><span class="num">4</span>Do this with your own examples</h2>
+  <p class="sub">This web page only plays recordings and cannot read your file. There are two ways to train for real.</p>
+  <h3>With nothing to install</h3>
+  <p>This free notebook on Google Colab teaches a small model to answer support chats and has a place for your own. You need a Google account and your chats go to Google's computer.</p>
+  <p class="actions"><a class="button primary" href="{COLAB}">Open it on Colab</a></p>
+  <h3>On your own computer</h3>
+  <p><b>frugl app</b> opens a page like this one and trains for real. Your file stays on your computer. On an M4 MacBook Air 100 steps with the model above and 207 of the pirate chats took 48 seconds.</p>
+  <ol>
+    <li><b>Get a C compiler.</b> Open a terminal and paste the line for your computer.
+      <p>On a Mac with Apple silicon:</p>
+      {command("mac", "xcode-select --install")}
+      <p>On Ubuntu or Debian:</p>
+      {command("linux", "sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev")}</li>
+    <li><b>Get Rust</b> from <a href="https://rustup.rs">rustup.rs</a>. It builds frugl. Then open a new terminal.</li>
+    <li><b>Get frugl and start it.</b>
+      {command("frugl", f"cargo install --git {GITHUB} frugl-cli{chr(10)}frugl app")}</li>
+  </ol>
+  <p class="muted">frugl app is new and the Homebrew version does not have it yet. On Windows it needs <a href="{GUIDE}#windows">WSL 2</a>.</p>
+  <p class="muted">Do you only want to play? <a href="teach.html">Teach a tiny AI in your browser</a>. There your own computer does the work.</p>
+</section>
+
+<footer>
+  <p>Made by Ambuj A. with <a href="{SITE}">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT or Apache-2.0</p>
+  <p>On your computer frugl app keeps its runs in <b id="dir"></b> and never deletes your files.</p>
+</footer>"""
+
+INDEX = [
+    ("""<meta name="token" content="{{token}}">
+<title>frugl app</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+""", HEAD),
+    ('<p class="brand">', f'<nav aria-label="Page">\n  <a class="brand" href="{SITE}">'),
+    ("</svg>frugl</p>", f"""</svg>frugl</a>
+  <a class="wide" href="#yours">Use your own examples</a>
+  <a class="wide" href="teach.html">Teach a tiny AI here</a>
+  <a class="wide" href="business.html">For teams</a>
+  <a href="{GITHUB}">Star on GitHub</a>
+  </nav>"""),
+    ('<p class="lede">It all happens on this computer. Your examples are not uploaded.</p>', TOP),
+    ("Pick a model</h2>", "The model</h2>"),
+    ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
+     "It already knows how to chat. The examples teach it how to answer."),
+    ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>',
+     '<button class="button" type="button" id="file">Choose a file</button>'),
+    ("Or drop the file here.", "Your own file works on your own computer or on Colab."),
+    ("No file yet? Try one of ours:", "This page has a recording with each of ours:"),
+    (">Train the model</button>", ">Watch it train</button>"),
+    ('    <div class="result"', ANSWERS + '    <div class="result"'),
+    ("<span>time left</span>", "<span>real time left</span>"),
+    ("What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:",
+     "On your own computer you keep the model. It is in a folder like this one:"),
+    ("To talk to it open a terminal and paste this:", "Lines like these in a terminal talk to it:"),
+    ("How far its answers are from yours", "How far its answers are from the examples"),
+    (">Train another one</button>", ">Play it again</button>"),
+    ("""<footer>
+  <p>Runs are kept in <b id="dir"></b>. frugl never deletes your files.</p>
+</footer>""", OWN),
+]
+
+SCRIPT = [
+    ('const token = document.querySelector("meta[name=token]").content;\n', ""),
+    ("/** Asks the server. The token shows that the request comes from this page. */",
+     "/** Asks playback.js, which answers in place of the server of frugl app. */"),
+    ('fetch(path, { ...options, headers: { "X-Frugl-Token": token } })', "playback(path, options.body)"),
+    ("frugl app has stopped. Start it again with the command frugl app.", "The recording did not load. Check your connection and load this page again."),
+    ('if (type === "drop") giveFile(e.dataTransfer.files[0]);', 'if (type === "drop") $("file").click();'),
+    ('"Give it examples first. Then you can train " + m.name + "."', '"Give it examples first. Then you can watch " + m.name + " learn."'),
+    ('m.downloaded ? "It is on this computer already." : "First frugl downloads " + m.size + " from Hugging Face."',
+     '"You see a recording of it. Nothing is downloaded to your computer."'),
+    ("It stays on this computer, so this happens once.", "Nothing is downloaded to your computer."),
+    ('["Training " + r.name, "You can close this page and come back. Keep the computer awake and the terminal window open."]',
+     '["Playing the training of " + r.name, "Nothing is trained on your computer."]'),
+    ("Stopped. This run kept nothing.", "Stopped."),
+    ("Your examples are still here.", "You can play the recording again."),
+    ("""  if (now.run.phase !== "train" || !now.run.step) return stop(false);
+  asking = true;
+  show();
+  $("keep").focus();
+""", "  stop(false);\n"),
+    ("This says how far its answers are from yours.", "This says how far its answers are from the examples."),
+    # The recording plays faster than the run was, so the page looks more often.
+    ("if (now.models.every((m) => m.fits !== null) && !running()) wait = 4000;", "wait = running() ? 150 : 500;"),
+]
+
+
+def changed(name, changes):
+    text = (PAGE / name).read_text()
+    for old, new in changes:
+        if text.count(old) != 1:
+            sys.exit(f"{PAGE / name} has this text {text.count(old)} times and not once:\n{old}\n"
+                     "Change it in scripts/app-page.py too.")
+        text = text.replace(old, new)
+    return text
+
+
+def main():
+    files = {
+        "app.html": changed("index.html", INDEX),
+        "app/app.js": changed("app.js", SCRIPT),
+        "app/style.css": changed("style.css", []),
+    }
+    for name, text in files.items():
+        path = ROOT / "docs" / name
+        if "--check" not in sys.argv:
+            path.write_text(text)
+        elif path.read_text() != text:
+            sys.exit(f"docs/{name} is old. Run python3 scripts/app-page.py")
+
+
+if __name__ == "__main__":
+    main()
