@@ -153,7 +153,12 @@ options for train:
   --warmup N                   also report the time of the steps after the
                                first N
   --save FILE                  write the trained params and optimizer state
-                               to a checkpoint
+                               to a checkpoint. If FILE ends in
+                               .safetensors, write only the params that
+                               trained, which --load of sample, chat, serve
+                               and export reads together with the model the
+                               program starts from. No run can resume from
+                               that small file
   --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB,
                                a byte count like 594304 or none)
                                instead of the train block's budget
@@ -197,7 +202,9 @@ options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file, a
                                safetensors file or the index of weights in
-                               several safetensors files
+                               several safetensors files. A .safetensors
+                               file from train --save also needs the model
+                               that the program starts from
   --tokens N                   number of tokens (default: 200). With a
                                tokenizer, a sample stops at a token
                                that ends a document, such as
@@ -1453,11 +1460,23 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     if let Some(p) = save {
         std::fs::create_dir_all(dir_of(p)).map_err(|e| file_error(dir_of(p), &e))?;
     }
+    // A file that ends in .safetensors holds only what trained. This says
+    // what that is before the run.
+    let file = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    let file = file.filter(|_| o.load.is_none());
+    let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
+    let mut learned = match small {
+        Some(_) if file.is_none() => Some(t.learned(None)?),
+        _ => None,
+    };
     let resume = o.checkpoint()?;
-    let from = match m.train.as_ref().and_then(|t| t.checkpoint.as_ref()) {
-        Some(file) if resume.is_none() => {
+    let from = match file {
+        Some(file) => {
             let file = program_dir(path).join(file);
-            let params = t.open_from(&file)?;
+            let mut params = t.open_from(&file)?;
+            if small.is_some() {
+                learned = Some(t.learned(Some(&mut params))?);
+            }
             println!("starting from {}", file.display());
             if let Some(line) = missing_line(&t, &params) {
                 println!("{line}");
@@ -1482,7 +1501,35 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
+    let save = save.map(|path| Save { path, learned });
     train_with(&t, &engine, run, from, warmup, &s, save)
+}
+
+/// Where a run saves the trained model: to a checkpoint, or only the params
+/// that `learned` names.
+struct Save<'a> {
+    path: &'a Path,
+    learned: Option<frugl_train::Learned>,
+}
+
+impl Save<'_> {
+    fn native(&self, run: &mut frugl_train::NativeRun, step: u64) -> Result<(), String> {
+        match &self.learned {
+            Some(l) => run.save_learned(l, self.path),
+            None => run.save(self.path, step),
+        }
+    }
+
+    fn checkpoint(
+        &self,
+        t: &frugl_train::Trainer,
+        ck: frugl_train::Checkpoint,
+    ) -> Result<(), String> {
+        match &self.learned {
+            Some(l) => t.write_learned(&ck.params, l, self.path),
+            None => ck.write(self.path),
+        }
+    }
 }
 
 enum Engine<'a> {
@@ -1493,9 +1540,9 @@ enum Engine<'a> {
 }
 
 /// Trains, from the params `from` if they are given, and prints the losses,
-/// writes the checkpoint of the trained model to `save` if it is given,
-/// then prints the time and a sample of `s.tokens` tokens. The checkpoint
-/// comes first so that a failed sample does not lose the run.
+/// writes the trained model to `save` if it is given, then prints the time
+/// and a sample of `s.tokens` tokens. The file comes first so that a
+/// failed sample does not lose the run.
 fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
@@ -1503,7 +1550,7 @@ fn train_with(
     from: Option<frugl_train::Params>,
     warmup: u64,
     s: &frugl_train::Sampling,
-    save: Option<&Path>,
+    save: Option<Save>,
 ) -> Result<(), String> {
     let elems: usize = t.fwd.params.iter().map(|p| p.ty.elems()).sum();
     let [b, bt] = t.shape;
@@ -1662,8 +1709,8 @@ fn train_with(
                 Some(params) => t.train_from(c, params, o, log)?,
                 None => t.train_c(c, o, log)?,
             };
-            if let Some(path) = save {
-                run.save(path, last)?;
+            if let Some(save) = &save {
+                save.native(&mut run, last)?;
             }
             let text = sample.then(|| run.sample(s)).transpose()?;
             (run.times, run.wall, text)
@@ -1671,8 +1718,8 @@ fn train_with(
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
             let wall = wall.elapsed();
-            if let Some(path) = save {
-                t.checkpoint(run.env.clone(), last)?.write(path)?;
+            if let Some(save) = &save {
+                save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
             }
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
             (run.times, wall, text)
@@ -1680,8 +1727,8 @@ fn train_with(
         _ => {
             let run = t.run::<f64>(o, log)?;
             let wall = wall.elapsed();
-            if let Some(path) = save {
-                t.checkpoint(run.env.clone(), last)?.write(path)?;
+            if let Some(save) = &save {
+                save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
             }
             let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
             (run.times, wall, text)
@@ -1707,8 +1754,18 @@ fn train_with(
         println!("sample at temperature {}:", s.temperature);
         println!("{}{text}", s.prompt);
     }
-    if let Some(path) = save {
-        println!("saved step {last} to {}", path.display());
+    if let Some(Save { path, learned }) = save {
+        let path = path.display();
+        match learned.map(|l| (l.params.len(), t.fwd.params.len())) {
+            None => println!("saved step {last} to {path}"),
+            Some((n, all)) => {
+                let what = match n == all {
+                    true => format!("all {all} params"),
+                    false => format!("the {n} of {all} params that trained"),
+                };
+                println!("saved {what} to {path}. No run can resume from this file");
+            }
+        }
     }
     Ok(())
 }

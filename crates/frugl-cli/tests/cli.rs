@@ -1210,8 +1210,14 @@ fn lora_params_start_from_their_init_and_plan_less() {
 
     // Training creates the folder of the file it saves.
     let lora_ck = path("new/lora.ck");
-    let train = ["train", &path("lora.frugl"), "--save", &lora_ck];
-    let out = frugl(&[&train[..], &args[..]].concat());
+    // The model is f32, so a run that keeps it in bf16 saves rounded values
+    // of it in the full checkpoint.
+    let lora = path("lora.frugl");
+    let train = |save: &str| {
+        let train = ["train", &lora, "--weights", "f32", "--save", save];
+        frugl(&[&train[..], &args[..]].concat())
+    };
+    let out = train(&lora_ck);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     let want = format!(
@@ -1248,6 +1254,40 @@ fn lora_params_start_from_their_init_and_plan_less() {
         sample("lora.frugl", &lora_ck),
         sample("tiny.frugl", &merged)
     );
+
+    // A name that ends in .safetensors saves only what trained. It samples
+    // and exports as the full checkpoint does.
+    let small = path("lora.safetensors");
+    let run = train(&small);
+    assert!(run.status.success(), "{run:?}");
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    let n = stdout
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("saved the 2 of ");
+    assert!(
+        n.is_some_and(|n| n.ends_with(&format!(
+            " params that trained to {small}. No run can resume from this file"
+        ))),
+        "{stdout}"
+    );
+    let size = |file: &str| std::fs::metadata(file).unwrap().len();
+    assert!(size(&small) * 20 < size(&lora_ck));
+    assert_eq!(sample("lora.frugl", &small), sample("lora.frugl", &lora_ck));
+    let again = path("again.safetensors");
+    let export = ["export", &path("lora.frugl"), "--merge-lora", "-o", &again];
+    let run = frugl(&[&export[..], &["--load", &small]].concat());
+    assert!(run.status.success(), "{run:?}");
+    assert!(std::fs::read(&again).unwrap() == std::fs::read(&merged).unwrap());
+
+    // Without the model it was trained on it does not load.
+    std::fs::rename(&ck, path("moved.ck")).unwrap();
+    let run = frugl(&["sample", &path("lora.frugl"), "--load", &small]);
+    assert_eq!(run.status.code(), Some(1));
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(err.contains(&format!("but there is no {ck}")), "{err}");
+    std::fs::rename(path("moved.ck"), &ck).unwrap();
 
     // The bytes of the plan report line that starts with `what`, with
     // the frozen params stored as `weights`.
@@ -2178,38 +2218,47 @@ fn sample_draws_replies_to_a_file_of_prompts() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Starts `frugl serve` on a free port in the interpreter at temperature 0
+/// and waits until it serves. Gives its process, its port and the lines it
+/// writes from then on. The caller stops it.
+#[allow(clippy::zombie_processes)]
+fn server(
+    args: &[&str],
+) -> (
+    std::process::Child,
+    u16,
+    std::io::Lines<std::io::BufReader<std::process::ChildStderr>>,
+) {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .arg("serve")
+        .args(args)
+        .args(["--port", "0", "--temperature", "0", "--backend", "interp"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut log = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    loop {
+        let line = log.next().expect("frugl serve ended").unwrap();
+        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+            return (child, rest.split('/').next().unwrap().parse().unwrap(), log);
+        }
+    }
+}
+
 /// `frugl serve` answers chat completions with what a model learned,
 /// streamed or not, and reads a conversation that continues the one
 /// before only from where it changed.
 #[test]
 fn serve_answers_chat_completions() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::Stdio;
+    use std::io::{Read, Write};
     let dir = std::env::temp_dir().join(format!("frugl-cli-serve-{}", std::process::id()));
     tiny_chat_model(&dir);
     let model = dir.join("model");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
-        .args([
-            "serve",
-            model.to_str().unwrap(),
-            "--context",
-            "256",
-            "--port",
-            "0",
-        ])
-        .args(["--temperature", "0", "--backend", "interp"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+    let (mut child, port, mut log) = server(&[model.to_str().unwrap(), "--context", "256"]);
     let mut next_line = || log.next().expect("frugl serve ended").unwrap();
-    let port: u16 = loop {
-        let line = next_line();
-        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
-            break rest.split('/').next().unwrap().parse().unwrap();
-        }
-    };
     // A second server on the same port says how to pick another one.
     let taken = frugl(&[
         "serve",
@@ -2228,7 +2277,7 @@ fn serve_answers_chat_completions() {
         )),
         "{taken}"
     );
-    let send = |head: &str, body: &str| {
+    let send_to = |port: u16, head: &str, body: &str| {
         let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let len = body.len();
         write!(
@@ -2240,6 +2289,7 @@ fn serve_answers_chat_completions() {
         conn.read_to_string(&mut out).unwrap();
         out
     };
+    let send = |head: &str, body: &str| send_to(port, head, body);
     let post = |body: &str| send("POST /v1/chat/completions", body);
     let ping = r#"{"role": "user", "content": "ping"}"#;
     let out = post(&format!(r#"{{"messages": [{ping}]}}"#));
@@ -2309,6 +2359,30 @@ fn serve_answers_chat_completions() {
         assert!(out.starts_with(want), "{out}");
         assert!(out.contains(r#"{"error":{"message":"#), "{out}");
     }
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // A program with the params that a run trained, and the model it
+    // started from, which knows the answer.
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    let src = src
+        .replace("\"model.safetensors\"", "\"model/model.safetensors\"")
+        .replace("  optimizer", "  freeze    wte, *_w;\n  optimizer");
+    std::fs::write(path("norms.frugl"), src).unwrap();
+    let (prog, tk, small) = (
+        path("norms.frugl"),
+        path("tokenizer.json"),
+        path("norms.safetensors"),
+    );
+    let load = ["--tokenizer", &tk, "--backend", "interp"];
+    let train = ["train", &prog, "--f32", "--steps", "1", "--save", &small];
+    let run = frugl(&[&train[..], &load].concat());
+    assert!(run.status.success(), "{run:?}");
+    let (mut child, port, _log) = server(&[&prog, "--load", &small, "--tokenizer", &tk]);
+    let body = format!(r#"{{"messages": [{ping}]}}"#);
+    let out = send_to(port, "POST /v1/chat/completions", &body);
+    assert!(out.contains(r#""content":"pong"}"#), "{out}");
     child.kill().unwrap();
     child.wait().unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -2560,6 +2634,52 @@ fn chat_answers_what_a_fine_tune_taught() {
     assert!(out.contains("\n   0          val "), "{out}");
     let out = train(&["--steps", "1", "--load", &ck]);
     assert!(!out.contains("\n   0  "), "{out}");
+
+    // The params that trained and the model they started from chat as the
+    // full checkpoint, with the program and with the model's directory.
+    let norms = src_with(
+        &tune,
+        "norms",
+        "  optimizer",
+        "  freeze    wte, *_w;\n  optimizer",
+    );
+    let mut texts = Vec::new();
+    for file in [path("norms.ck"), path("norms.safetensors")] {
+        let run = frugl(&[
+            "train",
+            &norms,
+            "--backend",
+            "interp",
+            "--f32",
+            "--tokenizer",
+            &tk,
+            "--steps",
+            "2",
+            "--save",
+            &file,
+        ]);
+        assert!(run.status.success(), "{run:?}");
+        for from in [&[&norms[..]][..], &[m, "--context", "64"]] {
+            let hot = [
+                "--tokenizer",
+                &tk,
+                "--backend",
+                "interp",
+                "--temperature",
+                "2",
+            ];
+            let load = ["--load", &file, "--tokens", "40"];
+            let run = chat(&[from, &load, &hot].concat(), input);
+            assert!(run.status.success(), "{run:?}");
+            texts.push(run.stdout);
+        }
+    }
+    assert!(texts.iter().all(|t| *t == texts[0]), "{texts:?}");
+    let run = chat(
+        &[m, "--context", "64", "--temperature", "2", "--tokens", "40"],
+        input,
+    );
+    assert_ne!(run.stdout, texts[0]);
     let run = chat(&[m, "--context", "64", "--temperature", "0"], input);
     assert!(run.status.success(), "{run:?}");
     assert_eq!(String::from_utf8(run.stdout).unwrap(), want);
