@@ -1612,6 +1612,7 @@ mod tests {
             "Meta-Llama-3-8B-Instruct" => Template::Llama3 { date: None },
             "Qwen3-0.6B" => Template::Qwen3,
             "Qwen3.5-0.8B" => Template::Qwen3_5,
+            "Qwen3.8-27B" => Template::Qwen3_8,
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E2B-it" => Template::Gemma4,
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
@@ -1684,7 +1685,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 9);
+        assert_eq!(models.len(), 10);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2168,7 +2169,6 @@ mod tests {
     /// writes.
     #[test]
     fn qwen3_leaves_the_think_block_out_of_past_replies() {
-        let tk = tokenizer(false, &[]);
         let template = Template::Qwen3;
         let message = Message::new;
         let targets = |m: &[Message]| -> Vec<String> {
@@ -2184,11 +2184,27 @@ mod tests {
         let plain = message(Role::Assistant, "hi");
         assert_eq!(targets(&[q.clone(), plain]), ["hi<|im_end|>"]);
         assert_eq!(targets(&[q.clone(), a, q.clone()]), ["hi<|im_end|>"]);
+        dialog_reads(&template, false);
+    }
 
+    /// Qwen 3.8's template writes every reply with its empty think block, so
+    /// a dialog never goes back and a recurrent model reads only the new
+    /// turn.
+    #[test]
+    fn qwen3_8_keeps_the_think_block_of_past_replies() {
+        dialog_reads(&Template::Qwen3_8, true);
+    }
+
+    /// Checks that a dialog feeds the model the tokens that `template`
+    /// writes for the conversation so far, and with `forward` that it never
+    /// feeds a position twice.
+    fn dialog_reads(template: &Template, forward: bool) {
+        let tk = tokenizer(false, &[]);
+        let message = Message::new;
         let end = tk.added("<|im_end|>").unwrap();
         let prompt = tk.encoder().encode(template.reply()).unwrap();
         let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
-        let mut d = Dialog::new(&tk, &template, Some("s".into()), context, 0.0, 0, 16).unwrap();
+        let mut d = Dialog::new(&tk, template, Some("s".into()), context, 0.0, 0, 16).unwrap();
         let mut messages = vec![message(Role::System, "s")];
         // The tokens the model has read, by position.
         let mut read: Vec<u32> = Vec::new();
@@ -2198,7 +2214,7 @@ mod tests {
                 let crate::Feed::Next(k, pos) = f else {
                     panic!("a prefill of the whole conversation")
                 };
-                assert!(pos <= read.len());
+                assert!(pos == read.len() || !forward && pos < read.len());
                 read.truncate(pos);
                 read.push(k);
                 // The reply so far follows the last start of a reply.
