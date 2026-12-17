@@ -117,5 +117,23 @@ that your team took:
 {"messages": [{"role": "system", "content": "Write the next step."}, {"role": "user", "content": "Customer: Hi, I forgot my password. I am Jane Doe."}, {"role": "assistant", "content": "Pull up Account: Jane Doe"}]}
 ```
 
-Keep some chats out of training for the test. Fewer than 6,000 chats were
-not tried.
+Keep some chats out of training for the test.
+
+## How many chats it needs
+
+The same program trained again on a part of the chats, with 1,500 steps each
+time. Every run was scored on the same 400 chats:
+
+| Chats | Right | Share | Against 6,000 chats, with the 95% interval |
+|---|---|---|---|
+| none, best prompt | 190 of 400 | 47.5% | -31.0 points (-36.25 to -25.75) |
+| 250 | 282 of 400 | 70.5% | -8.0 points (-11.5 to -4.5) |
+| 1,000 | 289 of 400 | 72.2% | -6.25 points (-9.75 to -3.0) |
+| 3,000 | 304 of 400 | 76.0% | -2.5 points (-5.75 to 1.0) |
+| 6,000 | 314 of 400 | 78.5% | |
+
+- This is one run for each size. Fewer than 250 chats were not tried.
+- The steps stayed the same, so the model read each of 250 chats about 24
+  times. Fewer steps might do better there.
+- frugl picks the chats of each step at random. The run with 6,000 saw about
+  3,800 different ones and the one with 3,000 about 2,600.
