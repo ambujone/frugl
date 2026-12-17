@@ -16,7 +16,7 @@ use frugl_ir::{Init, Phase};
 use std::collections::{HashMap, HashSet};
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 16] = [
+const BUILTINS: [&str; 19] = [
     "sum",
     "mean",
     "max",
@@ -29,6 +29,9 @@ const BUILTINS: [&str; 16] = [
     "reshape",
     "permute",
     "concat",
+    "shift",
+    "decay_mul",
+    "decay_solve",
     "arange",
     "normal",
     "zeros",
@@ -560,6 +563,7 @@ pub(crate) fn unknown_fn(name: &str) -> String {
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
         "cat" | "concatenate" => ", write `concat(a, b, axis = n)`",
         "stack" => ", reshape each tensor to have a new axis of size 1 and `concat` them",
+        "roll" => ", write `shift(x, n, axis = k)`, which moves in zeros",
         "maximum" => ", write `max(a, b)`",
         "minimum" => ", write `min(a, b)`",
         _ => "",

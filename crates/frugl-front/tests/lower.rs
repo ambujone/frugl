@@ -889,6 +889,48 @@ fn dropout_checks_without_an_optimizer() {
     compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
 }
 
+/// A causal convolution written with `shift`, and a running sum over the
+/// rows written with `decay_mul`, give the values written out by hand.
+#[test]
+fn shift_and_decay_mul_run_along_an_axis() {
+    let src = "\
+const T = 4;  const C = 2;
+model M { param x: f32[T, C] = zeros; }
+fn conv(x: f32[T, C]) -> f32[T, C] {
+  return 2.0 * x + 0.5 * shift(x, 1, axis = 0) + shift(x, 3, axis = 0) + shift(x, 4, axis = 0);
+}
+fn cumsum(x: f32[T, C]) -> f32[T, C] {
+  let one = 0.0 * x[:, :1] + 1.0;
+  return decay_mul(one, one, x, 0.0 * x[:, 0]);
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+train run {
+  model M;
+  data d = tokens(\"d.bin\", 1, 2);
+  loss sum(exp(conv(model.x))) + sum(exp(cumsum(model.x)));
+  optimizer SGD(lr = 0.1);
+}
+";
+    let m = compile(src).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t", src)));
+    let g = &m.graph;
+    let x: Vec<f64> = (0..8).map(|i| (i as f64 * 1.7).sin()).collect();
+    let mut env = Env::<f64>::new(g, 0);
+    env.set(g, "x", Tensor::from_f64([4, 2], &x)).unwrap();
+    for name in ["idx", "tgt"] {
+        env.set(g, name, Tensor::from_f64([1, 2], &[0.0, 0.0]))
+            .unwrap();
+    }
+    let loss = eval_graph(g, &mut env).unwrap()[0].data[0];
+    let at = |t: usize, c: usize| x[t * 2 + c];
+    let mut want = 0.0;
+    for (t, c) in (0..8).map(|i| (i / 2, i % 2)) {
+        let back = |k: usize| if t >= k { at(t - k, c) } else { 0.0 };
+        want += (2.0 * at(t, c) + 0.5 * back(1) + back(3)).exp();
+        want += (0..=t).map(|i| at(i, c)).sum::<f64>().exp();
+    }
+    assert!((loss - want).abs() < 1e-12, "{loss} vs {want}");
+}
+
 /// A rotation of the two halves of each row, as RoPE does, joined with
 /// `concat`, and clipped with elementwise `max` and `min`. It lowers to one
 /// concat node and gives the values written out by hand.

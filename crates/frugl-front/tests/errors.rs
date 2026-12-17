@@ -271,6 +271,53 @@ fn concat_arguments() {
 }
 
 #[test]
+fn shift_and_decay_arguments() {
+    let f = |body: &str| {
+        format!(
+            "fn f(x: f32[2, 5, 3], k: f32[2, 5, 4], g: f32[2, 5]) -> f32[2, 5, 3] {{ return {body}; }}"
+        )
+    };
+    compile(&f("shift(x, 1, axis = 1)")).unwrap();
+    compile(&f("x.shift(9, -1)")).unwrap();
+    compile(&f("decay_mul(k, k[0], x, 0.0 * g[0])")).unwrap();
+    fails(
+        &f("shift(x, 1)"),
+        "shift",
+        "`shift` needs an axis, as in `shift(x, 1, axis = 0)`",
+    );
+    fails(
+        &f("shift(x, 1, 1, axis = 1)"),
+        "1, axis",
+        "the axis is given twice",
+    );
+    fails(
+        &f("shift(x, -1, axis = 1)"),
+        "-1",
+        "the shift -1 is negative",
+    );
+    fails(
+        &f("decay_mul(k, k, g, x)"),
+        "x); }",
+        "the axes before time of `decay_mul` do not broadcast: f32[2,5,3] differs at axis 1 (2 vs 5)",
+    );
+    fails(
+        &f("decay_solve(k, x, x, g)"),
+        "decay_solve",
+        "decay_solve needs a and b [..N, T, K], x [..N, T, V] and g [..N, T], got f32[2,5,4], f32[2,5,3], f32[2,5,3] and f32[2,5]",
+    );
+    fails(
+        &f("decay_mul(k, k, g[0], g)"),
+        "g[0]",
+        "`decay_mul` needs a, b and x of rank 2 or more and g of rank 1 or more, got f32[5]",
+    );
+    fails(
+        "optimizer O(lr: f32) { step(p, g, t) { p = shift(p, 1, axis = 0); } }",
+        "shift",
+        "`shift` cannot be used in `step`",
+    );
+}
+
+#[test]
 fn dropout_arguments() {
     let f = |body: &str| format!("fn f(x: f32[2, 3]) -> f32[2, 3] {{ return {body}; }}");
     compile(&f("dropout(x, 0.1)")).unwrap();
