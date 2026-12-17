@@ -3,8 +3,6 @@
 const $ = (id) => document.getElementById(id);
 // The last state of the server.
 let now = null;
-// The model that the user picked. Until then it is the first that fits.
-let picked = null;
 // Whether the user closed the last run to start another one.
 let closed = false;
 // Whether the page asks if a stopped run keeps what it learned.
@@ -56,33 +54,113 @@ const running = () => ["download", "prepare", "train", "test"].includes(now.run?
 function choice() {
   const models = now.models;
   if (now.run && !closed) return models.find((m) => m.id === now.run.model);
-  return models.find((m) => m.id === picked) || models.find((m) => m.fits);
+  return models.find((m) => m.id === now.pick) || models.find((m) => m.fits);
 }
 
 function showModels() {
   const models = now.models;
   const busy = running();
-  if (!models.some((m) => m.id === picked && m.fits !== false)) picked = null;
   const chosen = choice()?.id;
-  const box = $("models");
+  // A model that the user found goes when another one takes its place.
+  for (const card of [...$("found").querySelectorAll(".model")]) {
+    if (!models.some((m) => m.id === card.id)) card.remove();
+  }
+  $("words").disabled = $("search").disabled = busy;
+  for (const b of $("hits-all").querySelectorAll("button")) b.disabled = busy;
   for (const m of models) {
     let card = document.getElementById(m.id);
     if (!card) {
       const input = el("input", { type: "radio", name: "model", value: m.id });
-      input.addEventListener("change", () => { picked = m.id; show(); });
+      input.addEventListener("change", () => pick(m.id));
       card = el("label", { id: m.id }, input,
         el("b", {}, m.name, el("span")), el("p", {}, m.about), el("p"));
-      box.append(card);
+      if (m.found) card.append(el("p", { className: "links" }));
+      $(m.found ? "found" : "models").append(card);
     }
-    const [input, title, , room] = card.children;
+    const [input, title, about, room, links] = card.children;
+    about.textContent = m.about;
     input.checked = m.id === chosen;
     input.disabled = busy || m.fits === false;
     card.className = m.fits === false ? "model off" : "model";
-    title.lastChild.textContent = m.downloaded ? "on this computer" : m.size + " download";
+    title.lastChild.textContent = m.downloaded ? "on this computer" : m.size && m.size + " download";
     room.className = m.fits === null ? "room" : m.fits ? "room yes" : "room no";
     room.textContent = m.room;
+    if (links) showLinks(links, m, busy);
   }
 }
+
+/** What to do next with a model that the user found: its page, where to get a token and the original of a copy. */
+function showLinks(box, m, busy) {
+  const key = [m.page, m.tokens, m.base, busy].join(" ");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  const link = (text, href) => el("a", { href, target: "_blank", rel: "noreferrer" }, text);
+  box.replaceChildren(...(m.page ? [link("Its page on Hugging Face", m.page)] : []));
+  if (m.tokens) box.append(link("Make an access token", m.tokens));
+  if (m.base) {
+    const b = el("button", { className: "button", type: "button", disabled: busy }, "Check " + m.base);
+    b.addEventListener("click", () => look(m.base));
+    box.prepend(b);
+  }
+}
+
+/** Picks a model to train next. The server keeps the pick, so it is still there after the page loads again. */
+async function pick(id) {
+  now.pick = id;
+  show();
+  try {
+    now = await ask("/api/pick", { method: "POST", body: JSON.stringify({ model: id }) });
+    show();
+  } catch (e) {
+    showFindBad(e.message);
+  }
+}
+
+/** Checks a model of Hugging Face and picks it if it can train here. */
+async function look(id) {
+  $("words").value = id;
+  $("hits").hidden = true;
+  showFindBad("");
+  await pick(id);
+  refresh();
+  $("found").scrollIntoView({ block: "nearest" });
+}
+
+function showFindBad(text) {
+  $("find-bad").textContent = text;
+  $("find-bad").hidden = !text;
+}
+
+/** Lists models of Hugging Face to check. Each one is checked only when the user picks it. */
+function showHits(what, hits) {
+  $("hits-what").textContent = what;
+  $("hits-all").replaceChildren(...hits.map((h) => {
+    const more = [h.size, h.gated && "needs a license"].filter(Boolean).join(", ");
+    const b = el("button", { className: "hit", type: "button" }, el("b", {}, h.id), el("span", {}, more));
+    b.addEventListener("click", () => look(h.id));
+    return el("li", {}, b);
+  }));
+  $("hits").hidden = false;
+}
+
+$("find").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const words = $("words").value;
+  showFindBad("");
+  $("search").disabled = true;
+  $("search").textContent = "Searching";
+  try {
+    const found = await ask("/api/search", { method: "POST", body: JSON.stringify({ words }) });
+    if (found.id) await look(found.id);
+    else if (found.hits.length) showHits("Press one to see if it can train here. The most downloaded come first.", found.hits);
+    else showHits("Nothing found. Try fewer words or another spelling.", []);
+  } catch (e) {
+    $("hits").hidden = true;
+    showFindBad(e.message);
+  }
+  $("search").textContent = "Search";
+  $("search").disabled = running();
+});
 
 const count = (n, one, more) => n.toLocaleString("en-US") + " " + (n === 1 ? one : more);
 
@@ -150,7 +228,8 @@ function showReady() {
   const m = choice(), e = now.examples;
   $("go").disabled = !(m?.fits && e && now.cc);
   let plan = "Pick a model and give it examples first.";
-  if (m && e) {
+  if (m?.fits === null) plan = "frugl still checks if " + m.name + " can train here.";
+  else if (m && e) {
     plan = m.name + " learns from " + count(e.train, "example", "examples") + ". ";
     plan += "You see a recording of it. Nothing is downloaded to your computer.";
   } else if (m) plan = "Give it examples first. Then you can watch " + m.name + " learn.";
@@ -410,7 +489,6 @@ $("all").addEventListener("click", () => {
   show();
 });
 $("again").addEventListener("click", () => {
-  picked = now.run.model;
   closed = true;
   show();
 });
@@ -449,7 +527,9 @@ function show() {
   $("dir").textContent = now.dir;
 }
 
+let timer;
 async function refresh() {
+  clearTimeout(timer);
   let wait = 1000;
   try {
     now = await ask("/api/state");
@@ -461,7 +541,8 @@ async function refresh() {
     showAlert(e.message);
     wait = 3000;
   }
-  setTimeout(refresh, wait);
+  clearTimeout(timer);
+  timer = setTimeout(refresh, wait);
 }
 refresh();
 }

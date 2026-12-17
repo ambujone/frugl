@@ -92,7 +92,7 @@ CHECK = f"""  </fieldset>
       <p id="check-title"></p>
       <p class="muted" id="check-more"></p>
     </div>
-    <p class="muted">frugl app offers some of these models. The <a href="{GUIDE}#fine-tuning-on-conversations">guide</a> shows how to train the others.</p>
+    <p class="muted">You can search for any of these models in frugl app. Some need a license that you accept on Hugging Face first.</p>
   </form>
 """
 
@@ -155,7 +155,9 @@ INDEX = [
     ("Pick a model</h2>", "The model</h2>"),
     ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
      "It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others."),
-    ("  </fieldset>\n", CHECK),
+    # The search needs the server of frugl app. It stays for app.js, which fills it.
+    ('  </fieldset>\n  <form class="find"', CHECK + '  <div hidden>\n  <form class="find"'),
+    ('Models you found</legend>\n  </fieldset>\n', 'Models you found</legend>\n  </fieldset>\n  </div>\n'),
     ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>',
      '<button class="button" type="button" id="file">Choose a file</button>'),
     ("Or drop the file here.", "Your own file works on your own computer or on Colab."),

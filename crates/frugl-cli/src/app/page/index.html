@@ -28,6 +28,22 @@
   <fieldset class="models" id="models">
     <legend class="hide">Model</legend>
   </fieldset>
+  <form class="find" id="find">
+    <label for="words">Or find another one on Hugging Face</label>
+    <div class="row">
+      <input type="search" id="words" placeholder="Type a name or paste a link" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300">
+      <button class="button" type="submit" id="search">Search</button>
+    </div>
+    <p class="muted">Only what you type here goes to Hugging Face. Your examples stay on this computer.</p>
+  </form>
+  <p class="bad" id="find-bad" role="alert" hidden></p>
+  <div id="hits" hidden>
+    <p class="muted" id="hits-what" role="status"></p>
+    <ul class="hits" id="hits-all"></ul>
+  </div>
+  <fieldset class="models" id="found" aria-live="polite">
+    <legend class="hide">Models you found</legend>
+  </fieldset>
 </section>
 
 <section class="card" id="give" aria-labelledby="give-title">
