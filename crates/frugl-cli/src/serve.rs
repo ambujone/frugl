@@ -498,14 +498,19 @@ impl Logprobs {
 }
 
 /// The content and the tool calls of the reply `text` of the `n`th
-/// request, which reads tool calls if `tools` is set. A reply whose tool
+/// request, which reads calls of the `tools` if it gives any. A reply whose tool
 /// calls `template` cannot read is all content, as a client can still
 /// show it.
-fn reply_of(template: &Template, text: &str, tools: bool, n: usize) -> (String, Vec<ToolCall>) {
-    if !tools {
+fn reply_of(
+    template: &Template,
+    text: &str,
+    tools: &[String],
+    n: usize,
+) -> (String, Vec<ToolCall>) {
+    if tools.is_empty() {
         return (text.to_string(), Vec::new());
     }
-    match template.read_reply(text) {
+    match template.read_reply(text, tools) {
         Ok(m) => (m.content, m.tool_calls),
         Err(e) => {
             eprintln!("request {n}: the reply's tool calls do not read, so it is all content: {e}");
@@ -663,7 +668,7 @@ fn answer(
     text.push(&lead.push(&utf8.finish()));
     text.push(&lead.finish());
     text.finish();
-    let (content_text, calls) = reply_of(model.template, &text.text, !r.tools.is_empty(), n);
+    let (content_text, calls) = reply_of(model.template, &text.text, &r.tools, n);
     // The tokens of a stop string or of tool calls are not content.
     if text.hit || !calls.is_empty() {
         logprobs.tokens.retain(|t| t.0 < content_text.len());

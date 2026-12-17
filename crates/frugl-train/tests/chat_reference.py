@@ -6,9 +6,11 @@ tokens that transformers' apply_chat_template gives for a list of
 conversations, and the mask of the tokens that a fine-tune trains on: those
 that end in the content of a reply or in the token that ends it. Llama 3's
 date_string is set to the template's own date, 26 Jul 2024, as frugl sets
-it, and Qwen3's thinking is turned off with enable_thinking=False. Qwen3
-also gets the conversations of QWEN3_CASES, about its think blocks, and
-those of TOOL_CASES, with tools, tool calls and their results. Gemma 3
+it, and Qwen's thinking is turned off with enable_thinking=False. Qwen3 and
+Qwen 3.5 also get the conversations of QWEN3_CASES, about their think blocks,
+and those of TOOL_CASES, with tools, tool calls and their results. Qwen 3.5
+also gets QWEN3_5_CASES, about the values that it writes in a call. Its
+template takes the arguments of a call only as an object. Gemma 3
 gets those of GEMMA3_CASES and Mistral those of MISTRAL_CASES, about their
 system messages and the order of roles. A conversation that the template
 refuses gets the error instead of the text.
@@ -19,7 +21,7 @@ The directory's name names the model in OUT.json. The models checked are
 HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
-meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B,
+meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
 google/gemma-3-270m-it and mistralai/Mistral-7B-Instruct-v0.3.
 """
 
@@ -280,6 +282,48 @@ TOOL_CASES = [
     ),
 ]
 
+VALUES = {
+    "text": "two\nlines ",
+    "float": 1.5,
+    "large": 1e16,
+    "int": -3,
+    "yes": True,
+    "no": False,
+    "none": None,
+    "list": [1, "é", None],
+    "object": {"a": {"b": 1.0}},
+    "empty": "",
+}
+
+QWEN3_5_CASES = [
+    (
+        [
+            {"role": "system", "content": " \n"},
+            {"role": "user", "content": " Every type. "},
+            {
+                "role": "assistant",
+                "content": "<think> Why? </think>\n Sure. \n",
+                "tool_calls": [call("odd", VALUES), call("now", {})],
+            },
+            {"role": "tool", "content": " padded "},
+            {"role": "assistant", "content": "One."},
+            {"role": "assistant", "content": "Two."},
+        ],
+        [ODD],
+        False,
+    ),
+]
+
+
+def with_objects(messages):
+    """The messages with the arguments of each call as an object."""
+    out = json.loads(json.dumps(messages))
+    for c in (c for m in out for c in m.get("tool_calls", [])):
+        f = c.get("function", c)
+        if isinstance(f["arguments"], str):
+            f["arguments"] = json.loads(f["arguments"])
+    return out
+
 
 def render(tok, messages, reply, tools=None):
     return tok.apply_chat_template(
@@ -332,20 +376,24 @@ def main():
         qwen3 = "enable_thinking" in tok.chat_template
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
+        qwen3_5 = "<function=" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in QWEN3_CASES]
             chats += TOOL_CASES
+        if qwen3_5:
+            chats += QWEN3_5_CASES
         if gemma3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
         if mistral:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in MISTRAL_CASES]
-        for messages, tools, reply in chats:
+        for given, tools, reply in chats:
+            messages = with_objects(given) if qwen3_5 else given
             try:
                 text = render(tok, messages, reply, tools)
             except jinja2.TemplateError as e:
-                case = {"messages": messages}
+                case = {"messages": given}
                 if tools is not None:
                     case["tools"] = tools
                 case.update(reply=reply, error=str(e))
@@ -384,7 +432,7 @@ def main():
             if mistral:
                 spans = mistral_spans(text, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
-            case = {"messages": messages}
+            case = {"messages": given}
             if tools is not None:
                 case["tools"] = tools
             case.update(reply=reply, text=text, tokens=tokens, mask=[int(m) for m in mask])
