@@ -20,6 +20,7 @@
 mod chat;
 mod checkpoint;
 mod data;
+mod encoder;
 mod generate;
 mod grpo;
 mod hf;
@@ -52,7 +53,7 @@ pub use frugl_codegen_metal::GemmKernel;
 pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
 pub use hf::{
-    Lora, NewOptions, Tune, hf_image_program, hf_longest, hf_lora_targets, hf_program,
+    Lora, NewOptions, Tune, Vision, hf_image_program, hf_longest, hf_lora_targets, hf_program,
     hf_text_config,
 };
 pub use kv::{Kv, prefill_chunk};
@@ -62,7 +63,7 @@ pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
     check_metal, cuda_memory, default_cache, metal_max_buffer,
 };
-pub use pictures::{Picture, Placed};
+pub use pictures::{Picture, Placed, Rgb};
 pub use reward::{Reward, Scores};
 use sample::Each;
 pub use sample::{

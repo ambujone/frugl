@@ -23,11 +23,12 @@
 //! state.
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
+use crate::encoder::Values;
 use crate::kv::{CLASSES, PICKED};
 use crate::learned::Learned;
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::safetensors::bf16_to_f32;
-use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short};
+use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short, stored};
 use crate::{
     Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampled, Sampling,
     TokenSampling, Trainer, row_chunks, sys,
@@ -37,7 +38,8 @@ use frugl_codegen_c::{CC, GemmLib, Options, emit};
 use frugl_codegen_cuda::Widen;
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
-use frugl_ir::{DType, Persistent, QBLOCK, dropout};
+use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
+use frugl_plan::prepare;
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
 use std::cell::Cell;
 use std::convert::Infallible;
@@ -346,6 +348,7 @@ const GREEDY: &str = "frugl_train_greedy";
 const SHORT: &str = "frugl_train_short";
 const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
+const ONCE: &str = "frugl_train_once";
 /// The inputs of the forward model and of the models of [`Kv`]. A forward
 /// model reads the mask and the weights only if its loss does.
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
@@ -1368,6 +1371,49 @@ fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'sta
         .into_iter()
         .chain(more)
         .collect()
+}
+
+/// Compiles `g` for `device`, runs it once on `inputs` with `params`, all of
+/// which it needs, stored as `weights`, and gives its output.
+pub(crate) fn run_once(
+    g: &Graph,
+    mut params: Params,
+    inputs: Vec<(&'static str, Values)>,
+    opts: &COptions,
+    device: Device,
+    weights: Weights,
+    compiling: impl FnOnce(),
+) -> Result<Vec<f32>, String> {
+    check_device(device)?;
+    let g = stored(g, weights, &weights.dtypes(&[g]));
+    let (p, _, plan) = prepare(&g, device.target()).map_err(|e| e.to_string())?;
+    let (lib, ..) = load(
+        opts,
+        device,
+        [(ONCE, &p, &plan.layout)].into_iter(),
+        compiling,
+    )?;
+    let bytes = unsafe { lib.sym::<ArenaBytesFn>(ONCE, "arena_bytes")?() };
+    let arena = Rc::new(Arena::new(bytes)?);
+    let names: Vec<&str> = inputs.iter().map(|i| i.0).collect();
+    let mut m = Model::new(&lib, device, ONCE, &p, &arena, None, &names)?;
+    for (i, (x, ty, _)) in persistents(&g).enumerate() {
+        let Persistent::Param(k) = x else { break };
+        let name = &g.params[k as usize].name;
+        let mut f = m.fill(&p, i, ty.elems())?;
+        let value = params.take(name, &ty.shape)?;
+        let value = value.ok_or_else(|| format!("the model file has no param `{name}`"))?;
+        value.pieces(|x| f.put(x))?;
+        f.finish();
+    }
+    let data: Vec<*const c_void> = (inputs.iter())
+        .map(|(_, v)| match v {
+            Values::F32(v) => v.as_ptr().cast(),
+            Values::I32(v) => v.as_ptr().cast(),
+        })
+        .collect();
+    m.run(&data)?;
+    Ok(m.output_data(0).to_vec())
 }
 
 /// Emits `models`, each a name, a program and its memory layout, for
