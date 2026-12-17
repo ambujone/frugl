@@ -67,7 +67,7 @@ CHECK = f"""  </fieldset>
       <p id="check-title"></p>
       <p class="muted" id="check-more"></p>
     </div>
-    <p class="muted">frugl app lists {len(RUN["state"]["models"])} models today. The <a href="{GUIDE}#fine-tuning-on-conversations">guide</a> shows how to train others.</p>
+    <p class="muted">frugl app offers some models. The <a href="{GUIDE}#fine-tuning-on-conversations">guide</a> shows how to train others.</p>
   </form>
 """
 
@@ -136,7 +136,7 @@ INDEX = [
     ('<p class="lede">It all happens on this computer. Your examples are not uploaded.</p>', TOP),
     ("Pick a model</h2>", "The model</h2>"),
     ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
-     "It already knows how to chat. The examples teach it how to answer."),
+     "It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model."),
     ("  </fieldset>\n", CHECK),
     ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>',
      '<button class="button" type="button" id="file">Choose a file</button>'),
