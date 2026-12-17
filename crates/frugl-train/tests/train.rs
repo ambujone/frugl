@@ -203,6 +203,8 @@ fn compiled_steps_are_kept_in_the_cache() {
     let run = |c| t.run_c(c, RunOptions::new(5, 1), |_| {}).unwrap().losses;
     assert_eq!(run(&a), run(&b));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // Windows does not remove a library that is loaded.
+    drop((a, b));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
