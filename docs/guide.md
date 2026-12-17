@@ -143,6 +143,33 @@ model without training it, run
 `frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl`
 ([on Hugging Face](https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl)).
 
+## Training in the browser
+
+```
+frugl app
+```
+
+This opens a page at `http://127.0.0.1:8090` that trains a small chat model on
+your own examples. Everything runs on your computer. The page works while the
+command runs and Ctrl-C stops both.
+
+1. **Pick a model.** Each one says whether a LoRA fine-tune fits in memory. The
+   answer comes from the planner of `frugl fit`. If the weights do not fit in 16
+   bits it tries 8 and then 4.
+2. **Give it examples.** A CSV file with a question and an answer in each row, or
+   a JSONL file as in [Fine-tuning on conversations](#fine-tuning-on-conversations).
+   One example in eight is kept aside as a test, at most 50.
+3. **Train.** The page shows the loss and the time left. You can close it and come
+   back. Stop ends the run and saves no model.
+
+Each run has its own folder in `~/frugl-runs` with the program, the examples, the
+trained model and all that the commands printed. `--dir` picks another folder.
+Every example is read twice, in at least 60 and at most 1,500 steps. `--steps`
+sets another number.
+
+The page needs a C compiler. It trains on the CPU. Only programs on this computer
+can reach it and it refuses requests from other websites.
+
 ## Will training fit?
 
 Training repeats one step many times: read some text and update the weights.
