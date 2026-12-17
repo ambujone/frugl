@@ -277,10 +277,8 @@ fn concat() {
     assert_eq!(n.gpu, n.all());
 }
 
-/// The scans of `decay_mul` and `decay_solve` run as C in shared memory,
-/// between kernels that run on the GPU.
 #[test]
-fn decay_scans_run_on_the_cpu() {
+fn decay_scans() {
     let n = check(Case {
         name: "decay",
         src: include_str!("../../frugl-codegen-c/tests/graphs/decay.fgir"),
@@ -289,7 +287,7 @@ fn decay_scans_run_on_the_cpu() {
         int_bounds: &[],
         scalars: &[],
     });
-    assert_eq!(n.all() - n.gpu, 7);
+    assert_eq!(n.gpu, n.all());
 }
 
 #[test]

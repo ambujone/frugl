@@ -213,6 +213,11 @@ struct Ptrs {
     list: Vec<(BufferId, isize, bool)>,
     /// The quantized buffers.
     whole: Vec<BufferId>,
+    /// The states of a scan that a thread keeps in arrays of its own, which
+    /// have the numbers after those of the pointers, and their lengths.
+    own: Vec<(BufferId, usize)>,
+    /// The outer loops, which an index in such an array leaves out.
+    outer: usize,
 }
 
 /// The limit that a row kernel stops `pass` at, if it has one inner loop.
@@ -232,6 +237,8 @@ impl Ptrs {
         let mut ptrs = Ptrs {
             list: Vec::new(),
             whole: Vec::new(),
+            own: p.private(l),
+            outer: l.outer.len(),
         };
         for pass in &l.passes {
             if let Some(a) = row_limit(pass).filter(|_| limits) {
@@ -262,6 +269,9 @@ impl Ptrs {
     }
 
     fn add(&mut self, a: &Access, written: bool) {
+        if self.own.iter().any(|o| o.0 == a.buf) {
+            return;
+        }
         let at = (a.buf, self.base(a));
         match self.list.iter_mut().find(|e| (e.0, e.1) == at) {
             Some(e) => e.2 |= written,
@@ -271,6 +281,16 @@ impl Ptrs {
 
     /// `a` relative to its pointer.
     fn local(&self, a: &Access) -> Access {
+        if let Some(i) = self.own.iter().position(|o| o.0 == a.buf) {
+            let mut strides = a.strides.clone();
+            strides[..self.outer].fill(0);
+            return Access {
+                buf: BufferId((self.list.len() + i) as u32),
+                offset: 0,
+                strides,
+                index: None,
+            };
+        }
         let at = (a.buf, self.base(a));
         let k = self.list.iter().position(|e| (e.0, e.1) == at).unwrap();
         Access {
@@ -285,6 +305,10 @@ impl Ptrs {
             let ty = storage_ty(p.buffer(b).dtype);
             let q = if written { "device " } else { "device const " };
             writeln!(w, "    {q}{ty} *b{k} = ({q}{ty} *)(A_ + o_[{k}]);").unwrap();
+        }
+        for (i, &(b, n)) in self.own.iter().enumerate() {
+            let ty = storage_ty(p.buffer(b).dtype);
+            writeln!(w, "    {ty} b{}[{n}];", self.list.len() + i).unwrap();
         }
     }
 
@@ -349,7 +373,9 @@ fn kernel(
     match launch {
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads, zeros),
-        Launch::Threads | Launch::Serial => in_order(&mut w, p, &ptrs, l, launch),
+        Launch::Threads => in_order(&mut w, p, &ptrs, l, l.outer.len()),
+        Launch::Scan => in_order(&mut w, p, &ptrs, l, l.outer.len() - l.ordered),
+        Launch::Serial => in_order(&mut w, p, &ptrs, l, 0),
         Launch::Gemm | Launch::Gemv | Launch::TiledGemm | Launch::MpsGemm => {
             unreachable!("a loop kernel is not a GEMM")
         }
@@ -636,35 +662,29 @@ fn rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: u
     writeln!(w, "}}").unwrap();
 }
 
-/// One thread per outer iteration, or with `Launch::Serial` one thread for
-/// the whole kernel. A thread runs the passes and their inner loops in
-/// order, as C does, so it may accumulate into memory and store through a
-/// runtime index.
-fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, launch: Launch) {
-    let rows: usize = l.outer.iter().product();
+/// One thread per iteration of the first `split` outer loops. A thread runs
+/// the other outer loops, the passes and their inner loops in order, as C
+/// does, so it may accumulate into memory and store through a runtime
+/// index.
+fn in_order(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, split: usize) {
+    let threads: usize = l.outer[..split].iter().product();
     writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
     let mut depth = 1;
     let ind = |d: usize| "    ".repeat(d);
-    if launch == Launch::Serial {
-        writeln!(w, "    if (t_ != 0)\n        return;").unwrap();
-    } else {
-        writeln!(w, "    if (t_ >= {rows}u)\n        return;").unwrap();
-        digits(w, "    ", "t_", &l.outer, 0);
-    }
+    writeln!(w, "    if (t_ >= {threads}u)\n        return;").unwrap();
+    digits(w, "    ", "t_", &l.outer[..split], 0);
     ptrs.declare(w, p);
     if indexed(l) {
         writeln!(w, "    device int *status_ = (device int *)A_;").unwrap();
     }
-    if launch == Launch::Serial {
-        for (k, &n) in l.outer.iter().enumerate() {
-            writeln!(
-                w,
-                "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{",
-                ind(depth)
-            )
-            .unwrap();
-            depth += 1;
-        }
+    for (k, &n) in l.outer.iter().enumerate().skip(split) {
+        writeln!(
+            w,
+            "{}for (long i{k} = 0; i{k} < {n}; i{k}++) {{",
+            ind(depth)
+        )
+        .unwrap();
+        depth += 1;
     }
     let mut ix = 0;
     for pass in &l.passes {
