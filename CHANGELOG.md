@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.8 (2026-12-17)
+
+`frugl app` trains a small chat model on your own examples in the browser, on your own computer. frugl fine-tunes Qwen3.8-27B on one 24 GB NVIDIA GPU and runs on Windows without WSL. It also runs Gemma 4 E2B, Qwen 3.5 and Gemma 3 4B, text only.
+
 - New command `frugl app`: a page in the browser that trains a small chat model on your own examples, on your own computer. Pick one of five models that need no login or find another one on Hugging Face, drop in a CSV or JSONL file and press a button. It says whether each model can train and fits in memory before its weights download, names the lines of the file that have a problem and shows the loss and the time left. Then the model answers questions that were kept aside, before and after the training next to each other, with a score if the answers are short labels, and you can talk to it on the page. The [guide](docs/guide.md#training-in-the-browser) has the details.
 - Qwen3.8-27B: frugl runs its text model and fine-tunes it with LoRA on one 24 GB GPU. With q4 weights a rank-16 LoRA of 1 x 1,024 tokens trained on an NVIDIA A10 in a plan of 19.97 GiB, and the most GPU memory in use was 20,720 MiB. `frugl serve` read the saved LoRA on the same GPU. frugl writes the chat template of Qwen 3.8. For 5 conversations the greedy replies started with the same tokens as those of transformers. The [guide](docs/guide.md#qwen38-27b) has the details.
 - frugl runs on Windows on the CPU. `frugl train`, `fit`, `sample`, `chat`, `serve` and `app` work without WSL. It needs the C compiler that `winget install MartinStorsjo.LLVM-MinGW.UCRT` installs and says so when it is missing. The release has a zip for it. An NVIDIA card still needs WSL 2. The [guide](docs/guide.md#windows) has the steps.
