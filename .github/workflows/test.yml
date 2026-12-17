@@ -26,6 +26,7 @@ jobs:
           - { os: ubuntu-latest, part: 1, parts: 2 }
           - { os: ubuntu-latest, part: 2, parts: 2 }
           - { os: macos-latest, part: 1, parts: 1 }
+          - { os: windows-latest, part: 1, parts: 1 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +34,12 @@ jobs:
       - name: Install OpenBLAS
         if: runner.os == 'Linux'
         run: scripts/ci-install-openblas.sh
+      # The compiler that frugl's own message tells Windows users to install.
+      - name: Install the C compiler
+        if: runner.os == 'Windows'
+        run: |
+          winget install MartinStorsjo.LLVM-MinGW.UCRT --accept-source-agreements --accept-package-agreements --disable-interactivity
+          [Environment]::GetEnvironmentVariable("Path", "User").Split(";") | Where-Object { $_ -match "LLVM-MinGW" } >> $env:GITHUB_PATH
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -55,6 +62,7 @@ jobs:
         run: cargo test --workspace --doc
       - name: Check that the web demo's copies of the examples are current
         if: matrix.part == 1
+        shell: bash
         run: |
           for f in tiny.frugl rhymes.txt rhymes_val.txt; do
             cmp examples/tiny/$f docs/tiny/$f
