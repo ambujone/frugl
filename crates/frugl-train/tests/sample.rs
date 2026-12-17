@@ -135,15 +135,28 @@ fn qwen2() -> Trainer {
 /// of 16 channels, 4 query heads over 2 key/value heads of 6 channels, a
 /// sliding window of 3 tokens in layers 0 and 2 and a context of 8.
 fn gemma3() -> Trainer {
-    let config = r#"{"architectures": ["Gemma3ForCausalLM"], "vocab_size": 32,
+    gemma(
+        r#"{"architectures": ["Gemma3ForCausalLM"], "vocab_size": 32,
         "hidden_size": 16, "intermediate_size": 24, "num_hidden_layers": 3,
         "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 6,
         "sliding_window": 3,
-        "layer_types": ["sliding_attention", "full_attention", "sliding_attention"]}"#;
+        "layer_types": ["sliding_attention", "full_attention", "sliding_attention"]}"#,
+    )
+}
+
+/// As [`gemma3`] for the model of gemma4.rs: 8 layers of 32 channels, the
+/// last 3 of which read the keys and values of layers 3 and 4, and a
+/// sliding window of 3 tokens in 5 of them.
+fn gemma4() -> Trainer {
+    let config = include_str!("gemma4_config.json");
+    gemma(&config.replace("\": 64", "\": 32"))
+}
+
+fn gemma(config: &str) -> Trainer {
     let o = NewOptions {
         batch: 2,
         context: 8,
-        file: "gemma3.frugl".into(),
+        file: "gemma.frugl".into(),
         sharded: false,
         lora: None,
         tune: frugl_train::Tune::Text,
@@ -330,6 +343,7 @@ fn kv_graphs_give_the_forward_logits() {
         llama_concat(),
         qwen2(),
         gemma3(),
+        gemma4(),
         qwen3_moe(),
     ] {
         same_logits::<f32>(&t);
@@ -760,6 +774,7 @@ fn compiled_samples_match_the_forward_model() {
         (shakespeare(), without_kv(shakespeare()), 100),
         (qwen2(), without_kv(qwen2()), 40),
         (gemma3(), without_kv(gemma3()), 40),
+        (gemma4(), without_kv(gemma4()), 40),
     ] {
         let (c, cfull) = (t.build_c(&opts).unwrap(), full.build_c(&opts).unwrap());
         let env = Env::<f32>::new(&t.step, 1);
@@ -789,13 +804,15 @@ fn long_prompts_sample_as_the_forward_model() {
         devices.push(Device::Metal);
     }
     for device in devices {
-        let models: [fn() -> Trainer; 6] = [
+        let models: [fn() -> Trainer; 8] = [
             shakespeare,
             qwen2,
             gemma3,
+            gemma4,
             || chunked(shakespeare(), 16),
             || chunked(qwen2(), 3),
             || chunked(gemma3(), 3),
+            || chunked(gemma4(), 3),
         ];
         for model in models {
             let (t, full) = (model(), without_kv(model()));
@@ -838,6 +855,7 @@ fn compiled_prefill_reads_after_the_cache() {
             chunked(shakespeare(), 16),
             chunked(qwen2(), 3),
             chunked(gemma3(), 3),
+            chunked(gemma4(), 3),
         ] {
             let sampler = t.build_sampler(&opts, device, Weights::F32, || {}).unwrap();
             let n = t.shape[1] - 1;
@@ -984,6 +1002,7 @@ fn metal_steps_run_ahead_with_the_same_text() {
         (shakespeare(), Weights::Bf16, 100),
         (qwen2(), Weights::Q8, 40),
         (gemma3(), Weights::Q4, 40),
+        (gemma4(), Weights::Q4, 40),
     ];
     for (t, weights, tokens) in cases {
         let mut sampler = t
@@ -1244,7 +1263,7 @@ fn same_logits_on_rows<F: Float>(t: &Trainer) {
 
 #[test]
 fn row_graphs_give_the_logits_of_each_row_alone() {
-    for t in [tiny(), llama(), llama_concat(), qwen2(), gemma3()] {
+    for t in [tiny(), llama(), llama_concat(), qwen2(), gemma3(), gemma4()] {
         same_logits_on_rows::<f32>(&t);
         same_logits_on_rows::<f64>(&t);
     }
@@ -1498,6 +1517,7 @@ fn compiled_samples_rows_as_each_row_alone() {
         (trainer(LLAMA, &llama_blocks()), Weights::Q8),
         (qwen2(), Weights::Bf16),
         (gemma3(), Weights::F32),
+        (gemma4(), Weights::F32),
     ];
     for (t, weights) in &cases {
         let params = drawn(t);
