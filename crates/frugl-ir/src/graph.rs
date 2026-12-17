@@ -265,12 +265,17 @@ pub enum Op {
     /// `s`, which starts from 0:
     /// `s = exp(g[t]) * s + b[t] x[t]^T` and then `out[t] = a[t] s`.
     /// Linear attention and state space layers are such products.
-    DecayMul,
+    ///
+    /// With `reverse` the scan runs from the last `t` to the first, so it is
+    /// the op on args reversed along `T` with its result reversed. The sums
+    /// in `M` are then over `i >= t` and `exp(g[t] + .. + g[i-1])`. The
+    /// gradients of both scans are such scans.
+    DecayMul { reverse: bool },
     /// Args as for `DecayMul`. The `e` that solves `x = e + M' e`, with
     /// `M'` the `M` of `DecayMul` without its diagonal. As a scan:
     /// `s = exp(g[t]) * s`, `out[t] = x[t] - a[t] s` and then
     /// `s = s + b[t] out[t]^T`. The delta rule writes such values.
-    DecaySolve,
+    DecaySolve { reverse: bool },
     /// Args `(table, idx)` with i32 `idx`. NumPy `take`:
     /// `out.shape = table.shape[..axis] ++ idx.shape ++ table.shape[axis+1..]`
     /// and `out[p, j, s] = table[p, idx[j], s]`. Indices must lie in
@@ -359,8 +364,8 @@ impl Op {
                 op: ReduceOp::Max, ..
             } => "reduce_max",
             Op::MatMul { .. } => "matmul",
-            Op::DecayMul => "decay_mul",
-            Op::DecaySolve => "decay_solve",
+            Op::DecayMul { .. } => "decay_mul",
+            Op::DecaySolve { .. } => "decay_solve",
             Op::Gather { .. } => "gather",
             Op::ScatterAdd { .. } => "scatter_add",
             Op::PutAlongAxis { .. } => "put_along_axis",
@@ -405,7 +410,7 @@ impl Op {
             | Op::PutAlongAxis { .. }
             | Op::SoftmaxXentBwd { .. }
             | Op::Dropout { .. } => 3,
-            Op::DecayMul | Op::DecaySolve => 4,
+            Op::DecayMul { .. } | Op::DecaySolve { .. } => 4,
         }
     }
 

@@ -24,7 +24,6 @@ mod template;
 
 pub use gather::{ACCUM, MICRO, StepOptions};
 pub use optim::{Optimizer, Step, build_step};
-pub use rules::has_vjp;
 pub use split::split_params;
 pub use sweep::{grad, vjp};
 pub use template::{build_template_step, build_template_step_with};

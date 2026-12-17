@@ -1173,8 +1173,8 @@ impl<'a> Lowerer<'a> {
                     *x = self.broadcast_to(*x, &full, span)?;
                 }
                 let op = match name {
-                    "decay_mul" => Op::DecayMul,
-                    _ => Op::DecaySolve,
+                    "decay_mul" => Op::DecayMul { reverse: false },
+                    _ => Op::DecaySolve { reverse: false },
                 };
                 self.emit(op, &xs, None, span).map(Val::Tensor)
             }

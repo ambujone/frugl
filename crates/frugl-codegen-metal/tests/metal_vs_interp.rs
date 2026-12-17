@@ -289,7 +289,7 @@ fn decay_scans_run_on_the_cpu() {
         int_bounds: &[],
         scalars: &[],
     });
-    assert_eq!(n.all() - n.gpu, 4);
+    assert_eq!(n.all() - n.gpu, 7);
 }
 
 #[test]

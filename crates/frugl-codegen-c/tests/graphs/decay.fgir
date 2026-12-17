@@ -1,6 +1,6 @@
 // decay: the two scans with a state. The delta rule over two axes of heads,
 // with the keys of one head read by three, operands permuted in memory and
-// a scan large enough for the thread pool. Then a running sum, which has no
+// a scan large enough for the thread pool, also from the last step. Then a running sum, which has no
 // axis before time, and a decay that underflows to 0.
 param w: f32[2,40,16] = normal(0.5)
 input x: f32[2,40,48]
@@ -26,7 +26,14 @@ input gate: f32[2,3,40]
 %gone = mul(%ga, %c) : f32[2,3,40]
 %last = decay_mul(%xh, %k, %xh, %gone) : f32[2,3,40,16] loc("fwd/gone")
 
+%er = decay_solve(%k, %xh, %xh, %g, reverse) : f32[2,3,40,16] loc("bwd/delta")
+%yr = decay_mul(%xh, %k, %er, %g, reverse) : f32[2,3,40,16] loc("bwd/delta")
+%cumr = decay_mul(%one, %one, %flat, %zero, reverse) : f32[40,48] loc("bwd/cumsum")
+
 output e = %e
 output y = %y
 output cum = %cum
 output last = %last
+output er = %er
+output yr = %yr
+output cumr = %cumr

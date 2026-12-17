@@ -111,8 +111,8 @@ pub(crate) fn is_costly(op: &Op) -> bool {
         ),
         Op::Binary(b) => *b == BinaryOp::Pow,
         Op::MatMul { .. }
-        | Op::DecayMul
-        | Op::DecaySolve
+        | Op::DecayMul { .. }
+        | Op::DecaySolve { .. }
         | Op::Softmax
         | Op::SoftmaxXent { .. } => true,
         _ => false,
@@ -294,7 +294,7 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
             2 * out * k as u64
         }
         // Each step decays the state, adds to it and multiplies it.
-        Op::DecayMul | Op::DecaySolve => {
+        Op::DecayMul { .. } | Op::DecaySolve { .. } => {
             let k = *g.ty(n.args[0]).shape.last().unwrap();
             5 * out * k as u64
         }

@@ -142,6 +142,11 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                     parts.push("tb".into());
                 }
             }
+            Op::DecayMul { reverse } | Op::DecaySolve { reverse } => {
+                if *reverse {
+                    parts.push("reverse".into());
+                }
+            }
             Op::CausalMask { fill, window } => {
                 let mut t = String::from("fill=");
                 write_f64(&mut t, *fill);
@@ -165,8 +170,6 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
             | Op::Cast
             | Op::Reshape
             | Op::Broadcast
-            | Op::DecayMul
-            | Op::DecaySolve
             | Op::Softmax
             | Op::SoftmaxBwd => {}
         }
@@ -790,8 +793,12 @@ fn node_op(
                 ta: take_flag(&mut attrs.flags, "ta"),
                 tb: take_flag(&mut attrs.flags, "tb"),
             },
-            "decay_mul" => Op::DecayMul,
-            "decay_solve" => Op::DecaySolve,
+            "decay_mul" => Op::DecayMul {
+                reverse: take_flag(&mut attrs.flags, "reverse"),
+            },
+            "decay_solve" => Op::DecaySolve {
+                reverse: take_flag(&mut attrs.flags, "reverse"),
+            },
             "softmax" => Op::Softmax,
             "softmax_bwd" => Op::SoftmaxBwd,
             "causal_mask" => match attrs.floats.remove("fill") {

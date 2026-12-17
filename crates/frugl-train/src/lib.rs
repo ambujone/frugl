@@ -63,7 +63,7 @@ pub use sample::{
 };
 pub use tokenizer::{Encoder, Tokenizer};
 
-use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with, has_vjp};
+use frugl_autodiff::{AdError, MICRO, StepOptions, build_template_step_with};
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op, Output, dropout};
@@ -520,16 +520,7 @@ impl Trainer {
     /// give the vocabulary. The params stay f32, and the models that sample
     /// store them as they ask.
     pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
-        // The step of a model without a backward pass trains no param.
-        let mut module = module.clone();
-        if !module.graph.nodes.iter().all(|n| has_vjp(&n.op))
-            && let Some(train) = &mut module.train
-        {
-            train.frozen = (module.graph.params.iter())
-                .map(|p| p.name.clone())
-                .collect();
-        }
-        let mut t = Trainer::build(&module, Weights::F32, |k, file| {
+        let mut t = Trainer::build(module, Weights::F32, |k, file| {
             let path = data_path(dir, data, k, file);
             // Sampling needs no conversations either.
             let ext = path.extension().and_then(|e| e.to_str());
@@ -541,7 +532,7 @@ impl Trainer {
             };
             Ok((path.display().to_string(), d))
         })?;
-        t.set_dir(&module, dir);
+        t.set_dir(module, dir);
         Ok(t)
     }
 
