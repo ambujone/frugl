@@ -2614,7 +2614,7 @@ and gradients match those of transformers. Qwen3.5-27B has not been run.
 ### Qwen3.8-27B
 
 [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) has the layers of
-Qwen 3.5. Its text model has 64 layers and 26,996,137,472 params. A LoRA
+Qwen 3.5. Its text model has 64 layers and 26,895,998,464 params. A LoRA
 fine-tune with q4 weights ran on one GPU with 24 GB, an NVIDIA A10. The
 `qwen3.8` directory holds the model's files and the conversations:
 
