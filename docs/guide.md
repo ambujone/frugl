@@ -1848,8 +1848,8 @@ config, its tokenizer and its chat template, taken from the folder of the
 program's `model ... from` file. After the README's pirate fine-tune:
 
 ```
-frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf
-echo "FROM ./pirate.gguf" > Modelfile
+frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf \
+    --modelfile Modelfile
 ollama create pirate -f Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
@@ -1860,22 +1860,13 @@ names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
 Exported without a fine-tune, SmolLM2-135M-Instruct gives the same
 tensors, tokens and merges, byte for byte, as Ollama's `smollm2:135m`.
 
-Ollama picks a chat template of its own that matches the one in the file.
-For SmolLM2 it leaves out the system message that SmolLM2's template adds
-to a conversation without one, so `ollama run` answers differently from
-`frugl chat`. With the system message and greedy sampling in the
-Modelfile, it gives the same reply:
-
-```
-FROM ./pirate.gguf
-SYSTEM You are a helpful AI assistant named SmolLM, trained by Hugging Face
-PARAMETER temperature 0
-```
-
-```
-ollama run pirate "Where should I go on holiday?"
-Arr, choose a port on the open sea, or a small island on the mainland.
-```
+`--modelfile` writes the Modelfile that `ollama create` reads. It has the chat
+format that `frugl chat` uses and the same temperature, 0.2. `--system TEXT`
+adds a system message for every chat that has none. With only a `FROM` line
+Ollama picks the format itself and the answers differ: it leaves out the
+system message that SmolLM2's format starts with, lets Qwen3 think before it
+answers and gives Llama 3.2 today's date. The Modelfile has no format for
+tools.
 
 Checked with Ollama 0.40.21 on an M4 MacBook Air: given the same prompt
 text, the pirate model's greedy reply in Ollama was the same text in the
@@ -1885,8 +1876,12 @@ params, trained from scratch on the pirate chats. A small Llama with
 Llama 3's RoPE scaling loaded in Ollama and gave the same replies as
 frugl, but the prompts were too short for the scaling to change them.
 
-Not checked yet: Llama 3.2 and full-size Qwen3 models in Ollama, other
-versions of Ollama, llama.cpp and LM Studio.
+With the Modelfile and Ollama 0.40.23 on Linux the prompts had as many tokens
+as those of `frugl serve` and the greedy replies were the same for all 51
+chats: 31 to a fine-tuned SmolLM2-135M and 10 each to Qwen3-0.6B and
+Llama-3.2-1B without a fine-tune. Replies were cut at 40 tokens.
+
+Not checked yet: other versions of Ollama, llama.cpp and LM Studio.
 
 Without `--gguf`, `frugl export` writes a folder that `frugl chat` and
 transformers load. When the file holds only the model's tensors under

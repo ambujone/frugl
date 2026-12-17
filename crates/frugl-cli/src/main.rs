@@ -90,7 +90,7 @@ usage:
                                request runs at a time and the others wait
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf]]
-                [--weights f32|bf16]
+                [--weights f32|bf16] [--modelfile FILE]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
@@ -416,6 +416,10 @@ options for export:
                                model must be a Llama or a Qwen3 and the
                                file must hold only its tensors, as with
                                --merge-lora. Matrices are written in f16
+  --modelfile FILE             with --gguf, also write the Modelfile for
+                               ollama create. It has the chat format that
+                               frugl chat uses and the same temperature
+  --system TEXT                the system message in that Modelfile
   --hf-gpt2                    name and lay out the params as Hugging
                                Face's GPT-2 does, for a program whose
                                params are GPT-2's in llm.c's order
@@ -2753,7 +2757,7 @@ fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Optio
 fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
-    let mut bf16 = None;
+    let (mut bf16, mut modelfile, mut system) = (None, None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -2763,6 +2767,10 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
             "--merge-lora" => merge = true,
+            "--modelfile" => {
+                modelfile = Some(Path::new(rest.next().ok_or("--modelfile needs a file")?))
+            }
+            "--system" => system = Some(rest.next().ok_or("--system needs text")?.as_str()),
             "--weights" => {
                 bf16 = Some(match parse_weights(rest.next()) {
                     Ok(frugl_train::Weights::Bf16) => true,
@@ -2785,6 +2793,12 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     if bf16.is_some() && (gguf || !merge) {
         return Err("--weights goes with --merge-lora and not with --gguf".into());
     }
+    if modelfile.is_some() && !gguf {
+        return Err("--modelfile goes with --gguf".into());
+    }
+    if system.is_some() && modelfile.is_none() {
+        return Err("--system goes with --modelfile".into());
+    }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
     // A file under Hugging Face's names, with only the model's tensors,
@@ -2798,10 +2812,26 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "--gguf writes the model of `model ... from FILE`, so the file needs only its \
              tensors: the params must all be named with `from`, or LoRA ones merged with --merge-lora",
         )?;
+        let modelfile = modelfile.map(|path| {
+            // Ollama looks for it from the folder of the Modelfile.
+            let dir = match dir_of(path) == dir_of(out) {
+                true => PathBuf::from("."),
+                false => (dir_of(out).canonicalize()).map_err(|e| file_error(out, &e))?,
+            };
+            let name = dir.join(out.file_name().ok_or("-o needs a file")?);
+            let name = name.display().to_string();
+            let text = frugl_train::modelfile(&model, &name, system, CHAT_TEMPERATURE)?;
+            Ok::<_, String>((path, text))
+        });
+        let modelfile = modelfile.transpose()?;
         for line in t.write_gguf(&params, merge, &model, out)? {
             println!("merged {line}");
         }
         println!("wrote {}", out.display());
+        if let Some((path, text)) = modelfile {
+            std::fs::write(path, text).map_err(|e| file_error(path, &e))?;
+            println!("wrote {}", path.display());
+        }
         return Ok(());
     }
     if merge {
