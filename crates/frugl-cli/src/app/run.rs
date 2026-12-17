@@ -106,13 +106,16 @@ impl Run {
 
     /// The commands that talk to the trained model in a terminal.
     pub fn chat_command(&self) -> String {
-        let system = match self.system {
-            true => r#" --system "$(cat system.txt)""#,
-            false => "",
+        let (dir, system) = if cfg!(windows) {
+            let system = " --system (Get-Content system.txt -Raw -Encoding UTF8).Trim()";
+            (quoted_for_powershell(&self.dir), system)
+        } else {
+            let dir = quoted(&self.dir, std::env::home_dir().as_deref());
+            (dir, r#" --system "$(cat system.txt)""#)
         };
+        let system = if self.system { system } else { "" };
         format!(
-            "cd {}\nfrugl chat model.frugl --load {LEARNED} --tokenizer tokenizer.json{system}",
-            quoted(&self.dir, std::env::home_dir().as_deref())
+            "cd {dir}\nfrugl chat model.frugl --load {LEARNED} --tokenizer tokenizer.json{system}"
         )
     }
 }
@@ -129,6 +132,11 @@ fn quoted(path: &Path, home: Option<&Path>) -> String {
         true => format!("{start}{rest}"),
         false => format!("{start}'{}'", rest.replace('\'', r"'\''")),
     }
+}
+
+/// `path` as PowerShell reads it.
+fn quoted_for_powershell(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "''"))
 }
 
 /// Starts training the model at `model` in the app's state on the examples.
@@ -491,12 +499,19 @@ fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Result
     // Its own group has the compilers and downloads that it starts too.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut command,
+        crate::windows::CREATE_NEW_PROCESS_GROUP,
+    );
     let copies = app.run(|run| {
         if run.stop {
             return Err("stopped".to_string());
         }
         let mut child = command.spawn().map_err(|e| frugl_train::io_message(&e))?;
         GROUP.store(child.id() as i32, Ordering::SeqCst);
+        #[cfg(windows)]
+        crate::windows::own(&child);
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         run.child = Some(child);
         let (mut a, mut b) = (output.try_clone().map_err(at)?, output);
@@ -547,8 +562,12 @@ fn end(child: &mut Child) {
     unsafe {
         kill(-(child.id() as i32), SIGTERM);
     }
-    #[cfg(not(unix))]
-    let _ = child.kill();
+    #[cfg(windows)]
+    {
+        crate::windows::end_owned();
+        // In case it is in no job.
+        let _ = child.kill();
+    }
 }
 
 /// Presses Ctrl-C in a command.
@@ -558,8 +577,8 @@ fn interrupt(child: &Child) {
     unsafe {
         kill(child.id() as i32, SIGINT);
     }
-    #[cfg(not(unix))]
-    let _ = child;
+    #[cfg(windows)]
+    crate::windows::interrupt(child);
 }
 
 #[cfg(unix)]
@@ -598,7 +617,9 @@ pub fn end_with_this_process() {
     }
 }
 
-#[cfg(not(unix))]
+/// Windows ends the commands with this process as [`crate::windows::own`]
+/// says.
+#[cfg(windows)]
 pub fn end_with_this_process() {}
 
 #[cfg(test)]
@@ -683,6 +704,14 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    #[test]
+    fn powershell_reads_the_folder() {
+        let path = |p: &str| quoted_for_powershell(Path::new(p));
+        assert_eq!(path(r"C:\Users\me\frugl-runs"), r"'C:\Users\me\frugl-runs'");
+        assert_eq!(path(r"D:\it's $x"), r"'D:\it''s $x'");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_shell_reads_the_command() {
         let home = Some(Path::new("/home/me"));

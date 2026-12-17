@@ -3,6 +3,8 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
+use std::process::Child;
+use std::sync::OnceLock;
 
 const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
 const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
@@ -26,6 +28,14 @@ struct MemoryStatus {
     other: [u64; 6],
 }
 
+/// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` of 64-bit Windows.
+#[repr(C)]
+struct JobLimits {
+    times: [i64; 2],
+    flags: u32,
+    other: [usize; 15],
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LockFileEx(
@@ -37,6 +47,21 @@ unsafe extern "system" {
         at: *mut Overlapped,
     ) -> i32;
     fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+    fn CreateJobObjectW(security: *const c_void, name: *const u16) -> *mut c_void;
+    fn SetInformationJobObject(
+        job: *mut c_void,
+        class: i32,
+        info: *const JobLimits,
+        bytes: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn TerminateJobObject(job: *mut c_void, code: u32) -> i32;
+    fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+}
+
+#[link(name = "bcrypt")]
+unsafe extern "system" {
+    fn BCryptGenRandom(algorithm: *mut c_void, bytes: *mut u8, len: u32, flags: u32) -> i32;
 }
 
 /// Locks `file` until it is closed. If another program has it, calls
@@ -71,4 +96,70 @@ pub fn memory_bytes() -> Option<u64> {
     };
     // SAFETY: `length` is the size of the struct.
     (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.total)
+}
+
+/// Fills `bytes` with random ones that nobody can guess.
+pub fn random(bytes: &mut [u8]) -> Result<(), String> {
+    const USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+    let len = bytes.len() as u32;
+    // SAFETY: `bytes` has `len` bytes.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            len,
+            USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    match status {
+        0 => Ok(()),
+        e => Err(format!("Windows gave no random numbers ({e:#x})")),
+    }
+}
+
+/// The flag of a process that gets the Ctrl-Break of [`interrupt`] and not
+/// the Ctrl-C that the user presses for this process.
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+
+/// The job of the processes that [`own`] got and of all that they start.
+/// Windows ends them when this process ends, however it does, because that
+/// closes the job.
+fn job() -> *mut c_void {
+    const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = JOB.get_or_init(|| {
+        let limits = JobLimits {
+            times: [0; 2],
+            flags: KILL_ON_JOB_CLOSE,
+            other: [0; 15],
+        };
+        let bytes = size_of::<JobLimits>() as u32;
+        // SAFETY: `bytes` is the size of the struct of this class.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            SetInformationJobObject(job, EXTENDED_LIMIT_INFORMATION, &limits, bytes);
+            job as usize
+        }
+    });
+    *job as *mut c_void
+}
+
+/// Puts a process that just started in the [`job`].
+pub fn own(child: &Child) {
+    // SAFETY: both handles are open.
+    unsafe { AssignProcessToJobObject(job(), child.as_raw_handle()) };
+}
+
+/// Ends the processes of the [`job`].
+pub fn end_owned() {
+    // SAFETY: the job is open.
+    unsafe { TerminateJobObject(job(), 1) };
+}
+
+/// Presses Ctrl-Break in a process with [`CREATE_NEW_PROCESS_GROUP`].
+pub fn interrupt(child: &Child) {
+    const CTRL_BREAK_EVENT: u32 = 1;
+    // SAFETY: the call takes two numbers.
+    unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, child.id()) };
 }
