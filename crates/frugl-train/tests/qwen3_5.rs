@@ -615,8 +615,19 @@ fn a_model_of_the_hub_matches_transformers() {
             failed.push(format!("{name:?}: the tokens differ"));
         }
 
-        // The whole text in one pass.
-        let t = Trainer::for_model(&program(&config, 1, n), &dir, None).unwrap();
+        // The whole text in one pass. The step that is built with the forward
+        // model trains a LoRA update, which is 0 at first, so that it needs no
+        // memory for training the model's own params.
+        let batch = Batch {
+            idx: tokens.iter().map(|&k| k as f64).collect(),
+            tgt: vec![0.0; n],
+            mask: None,
+            adv: None,
+        };
+        let lora = Some(Lora::new(1, Lora::targets("q").unwrap()));
+        let data = self::dir("qwen3-5-forward");
+        let t = trainer(&tuned(&config, 1, n, lora, true), &data, &batch);
+        std::fs::remove_dir_all(&data).unwrap();
         let weights = dir.join("model.safetensors.index.json");
         let params = &*params.get_or_insert_with(|| t.load_from(&weights).unwrap());
         let start = RunOptions {
@@ -624,12 +635,6 @@ fn a_model_of_the_hub_matches_transformers() {
             ..RunOptions::new(0, 0)
         };
         let env = t.start_env::<f32>(start).unwrap();
-        let batch = Batch {
-            idx: tokens.iter().map(|&k| k as f64).collect(),
-            tgt: vec![0.0; n],
-            mask: None,
-            adv: None,
-        };
         let c = t.build_native(&opts, device(), || {}).unwrap();
         let (_, full) = t.forward_c(&c, &env, &batch).unwrap();
         drop((c, env));
