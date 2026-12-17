@@ -1133,9 +1133,22 @@ static inline void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb,
     frugl_narrow_split(pool, &g, fn, count);
 }
 
+/* Moves the file `from` to `to` and replaces a file that is there. rename
+ * does that on POSIX systems but fails on Windows. Returns 0 on success. */
+#if defined(_WIN32)
+__declspec(dllimport) int __stdcall MoveFileExA(const char *from, const char *to,
+                                                unsigned long flags);
+static inline int frugl_replace(const char *from, const char *to)
+{
+    return MoveFileExA(from, to, 1 /* MOVEFILE_REPLACE_EXISTING */) ? 0 : -1;
+}
+#else
+#define frugl_replace rename
+#endif
+
 /* Saves or loads tensors as raw native-endian bytes after an 8-byte magic
  * and the total byte count. Returns 0 on success. Saving writes to
- * `path` with ".tmp" added and then renames that file to `path`, so a
+ * `path` with ".tmp" added and then moves that file to `path`, so a
  * failed save leaves the old file as it was. */
 static inline int frugl_save(const char *path, const frugl_tensor_info *t, int count,
                              const uint8_t *const *data)
@@ -1159,7 +1172,7 @@ static inline int frugl_save(const char *path, const frugl_tensor_info *t, int c
     ok = fwrite("FRUGLP01", 1, 8, f) == 8 && fwrite(&total, sizeof total, 1, f) == 1;
     for (i = 0; ok && i < count; i++)
         ok = fwrite(data[i], 1, t[i].bytes, f) == t[i].bytes;
-    ok = fclose(f) == 0 && ok && rename(tmp, path) == 0;
+    ok = fclose(f) == 0 && ok && frugl_replace(tmp, path) == 0;
     if (!ok)
         remove(tmp);
     free(tmp);
