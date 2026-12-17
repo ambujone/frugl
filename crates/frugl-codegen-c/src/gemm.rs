@@ -11,6 +11,7 @@
 //! must not start threads under it. The probe also finds the function
 //! that sets the library to one thread, which the pool then calls.
 
+use crate::CC;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -225,13 +226,13 @@ fn probe_in(dir: &Path, lib: &Cblas) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(io)?;
     std::fs::write(dir.join("probe.c"), PROBE).map_err(io)?;
     let exe = dir.join("probe");
-    let out = Command::new("cc")
+    let out = Command::new(CC)
         .current_dir(dir)
         .args(["-std=c99", "probe.c", "-o"])
         .arg(&exe)
         .args(&GemmLib::Cblas(lib.clone()).flags()[1..])
         .output()
-        .map_err(|e| format!("cannot run `cc`: {e}"))?;
+        .map_err(|e| format!("cannot run `{CC}`: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let why = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -282,7 +283,7 @@ mod tests {
     /// and `auto` never fails.
     #[test]
     fn a_missing_library_fails_only_when_named() {
-        if !Command::new("cc")
+        if !Command::new(CC)
             .arg("--version")
             .output()
             .is_ok_and(|o| o.status.success())

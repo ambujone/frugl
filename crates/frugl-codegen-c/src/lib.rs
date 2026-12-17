@@ -22,6 +22,16 @@ pub use gemm::{BLAS_VAR, Cblas, GemmLib, LibThreads};
 use frugl_sched::{KernelProgram, Layout};
 use std::fmt;
 
+/// The program that compiles the generated C. On Windows it is clang with
+/// the MinGW-w64 headers, under a name that no other compiler has. GCC
+/// crashes there with AVX, since it does not align vectors on the stack
+/// (GCC bug 54412), and MSVC has no pthreads.
+pub const CC: &str = if cfg!(windows) {
+    "x86_64-w64-mingw32-clang"
+} else {
+    "cc"
+};
+
 /// The runtime header included by every generated model.
 pub const RUNTIME: &str = include_str!("frugl_rt.h");
 

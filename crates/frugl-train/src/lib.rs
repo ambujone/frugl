@@ -298,6 +298,8 @@ pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
 /// How to get a C compiler on this system.
 pub const CC_HINT: &str = if cfg!(target_os = "macos") {
     "To install one, run `xcode-select --install`"
+} else if cfg!(windows) {
+    "To install a C compiler, run `winget install MartinStorsjo.LLVM-MinGW.UCRT` and then open a new terminal"
 } else {
     "To install one on Debian or Ubuntu, run `sudo apt install build-essential`"
 };

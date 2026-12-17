@@ -1,6 +1,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_codegen_c::CC;
 use frugl_train::json::Json;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -700,7 +701,7 @@ fn train_runs_the_c_step_by_default() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         format!(
-            "note: no C compiler (`cc`) found, so this runs in the slower interpreter. {}\n",
+            "note: no C compiler (`{CC}`) found, so this runs in the slower interpreter. {}\n",
             frugl_train::CC_HINT
         )
     );
@@ -711,7 +712,7 @@ fn train_runs_the_c_step_by_default() {
         assert!(out.status.success(), "{out:?}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(
-            stderr.starts_with("compiling the C step with cc (cached in ")
+            stderr.starts_with(&format!("compiling the C step with {CC} (cached in "))
                 && stderr.ends_with("frugl)...\n")
                 && stderr.lines().count() == 1,
             "{stderr}"
@@ -942,7 +943,9 @@ fn build_of_a_program_emits_its_training_step() {
     // The printed command keeps contraction off, as the C backend does.
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("build: cc -std=c99 -O2 -ffp-contract=off tiny.c tiny_main.c -o tiny"),
+        stdout.contains(&format!(
+            "build: {CC} -std=c99 -O2 -ffp-contract=off tiny.c tiny_main.c -o tiny"
+        )),
         "{stdout}"
     );
     let header = std::fs::read_to_string(dir.join("tiny.h")).unwrap();
@@ -965,7 +968,7 @@ fn build_of_a_program_emits_its_training_step() {
         let run = t.run::<f32>(o.clone(), |_| {}).unwrap();
         run.losses.iter().map(|&l| l as f32).collect()
     };
-    let cc = Command::new("cc")
+    let cc = Command::new(CC)
         .current_dir(&dir)
         .args([
             "-std=c99",
@@ -1078,7 +1081,7 @@ fn driver_names_the_scalars_it_sets_to_zero() {
     let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
     let out = frugl(&["build", mlp, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
-    let cc = Command::new("cc")
+    let cc = Command::new(CC)
         .current_dir(&dir)
         .args([
             "-std=c99",
