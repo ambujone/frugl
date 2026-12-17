@@ -14,6 +14,18 @@ fn frugl(args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// What frugl says of the file at `path`, which does not exist, in the
+/// words of this system.
+fn missing(path: &str) -> String {
+    let e = std::fs::metadata(path).unwrap_err();
+    format!("{path}: {}", frugl_train::io_message(&e))
+}
+
+/// The stderr of a C program, which ends lines with CRLF on Windows.
+fn c_stderr(out: Output) -> String {
+    String::from_utf8(out.stderr).unwrap().replace("\r\n", "\n")
+}
+
 /// `frugl train ... | head` stops without a panic when the reader closes
 /// the pipe.
 #[cfg(unix)]
@@ -138,7 +150,7 @@ fn unknown_command_is_a_short_error() {
         ),
         (
             &["train", "x.frugll"],
-            "error: x.frugll: No such file or directory\n",
+            &format!("error: {}\n", missing("x.frugll")),
         ),
         (
             &["chat"],
@@ -147,14 +159,17 @@ fn unknown_command_is_a_short_error() {
         ),
         (
             &["serve", "no-such-dir"],
-            "error: no-such-dir: No such file or directory\n\
-             frugl serve takes a Hugging Face model's id, such as \
-             HuggingFaceTB/SmolLM2-135M-Instruct, which it downloads, or a directory with the \
-             model's files\n",
+            &format!(
+                "error: {}\n\
+                 frugl serve takes a Hugging Face model's id, such as \
+                 HuggingFaceTB/SmolLM2-135M-Instruct, which it downloads, or a directory with the \
+                 model's files\n",
+                missing("no-such-dir")
+            ),
         ),
         (
             &["new", "no/such/config.json"],
-            "error: no/such/config.json: No such file or directory\n",
+            &format!("error: {}\n", missing("no/such/config.json")),
         ),
     ];
     for (args, want) in cases {
@@ -313,7 +328,7 @@ fn file_errors_leave_out_the_error_code() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "error: nope.bin: No such file or directory\n"
+        format!("error: {}\n", missing("nope.bin"))
     );
 }
 
@@ -1028,7 +1043,7 @@ fn build_of_a_program_emits_its_training_step() {
         .output()
         .unwrap();
     assert_eq!(
-        String::from_utf8(run.stderr).unwrap(),
+        c_stderr(run),
         "note: no --feed, so every step uses all-zero inputs (see the top of tiny_main.c)\n"
     );
     assert!(losses.windows(2).all(|w| w[1] < w[0]), "{losses:?}");
@@ -1063,7 +1078,7 @@ fn build_of_a_program_emits_its_training_step() {
         .current_dir(&dir)
         .output()
         .unwrap();
-    let stderr = String::from_utf8(out.stderr).unwrap();
+    let stderr = c_stderr(out);
     assert!(stderr.ends_with("\ncannot save d.ck\n"), "{stderr}");
     assert!(!dir.join("c.ck.tmp").exists() && !dir.join("d.ck.tmp").exists());
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1096,7 +1111,7 @@ fn driver_names_the_scalars_it_sets_to_zero() {
     let run = |args: &[&str]| {
         let out = Command::new(dir.join("mlp")).args(args).output().unwrap();
         assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stderr).unwrap()
+        c_stderr(out)
     };
     let zeros = "note: no --feed, so every step uses all-zero inputs (see the top of mlp_main.c)\n";
     assert_eq!(
@@ -1208,7 +1223,8 @@ fn cuda_backend_trains_or_says_why_not() {
     let _ = std::fs::remove_dir_all(&cache);
     let stderr = String::from_utf8(out.stderr).unwrap();
     if let Err(e) = frugl_train::check_cuda() {
-        assert!(e.contains("`nvcc`") || e.contains("NVIDIA driver"), "{e}");
+        let whys = ["`nvcc`", "NVIDIA driver", "WSL 2"];
+        assert!(whys.iter().any(|w| e.contains(w)), "{e}");
         assert_eq!(out.status.code(), Some(1));
         assert_eq!(stderr, format!("error: --backend cuda: {e}\n"));
         return;
@@ -2514,9 +2530,11 @@ fn serve_answers_chat_completions() {
     ]);
     assert_eq!(taken.status.code(), Some(1));
     let taken = String::from_utf8(taken.stderr).unwrap();
+    let in_use = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap_err();
+    let in_use = frugl_train::io_message(&in_use);
     assert!(
         taken.ends_with(&format!(
-            "error: 127.0.0.1:{port}: Address already in use. Pick another port with --port N, \
+            "error: 127.0.0.1:{port}: {in_use}. Pick another port with --port N, \
              or any free one with --port 0\n"
         )),
         "{taken}"
@@ -3784,7 +3802,7 @@ fn a_hugging_face_id_downloads_the_model() {
     let (ok, out, err) = run(&chat, &url, None);
     assert!(ok, "{err}");
     assert_eq!(out, "pong\n");
-    let kept = cache.join("frugl/hf/owner/tiny");
+    let kept = cache.join("frugl").join("hf").join("owner").join("tiny");
     assert!(
         err.starts_with(&format!(
             "Downloading owner/tiny to {}. If it stops, run the same command again to resume.\n",
