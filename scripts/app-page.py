@@ -124,11 +124,10 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
       {command("mac", "xcode-select --install")}
       <p>On Ubuntu or Debian:</p>
       {command("linux", "sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev")}</li>
-    <li><b>Get Rust</b> from <a href="https://rustup.rs">rustup.rs</a>. It builds frugl. Then open a new terminal.</li>
-    <li><b>Get frugl and start it.</b>
-      {command("frugl", f"cargo install --git {GITHUB} frugl-cli{chr(10)}frugl app")}</li>
+    <li><b>Get frugl and start it.</b> This needs <a href="https://brew.sh">Homebrew</a>.
+      {command("frugl", "brew install ambujone/tap/frugl" + chr(10) + "frugl app")}</li>
   </ol>
-  <p class="muted">frugl app is new and the Homebrew version does not have it yet. On Windows you can download it and do not need Rust. <a href="{GUIDE}#windows">The guide has the steps</a>.</p>
+  <p class="muted">No Homebrew or on Windows? <a href="{SITE}#install">Download frugl</a>.</p>
   <p class="muted">Do you only want to play? <a href="teach.html">Teach a tiny AI in your browser</a>. There your own computer does the work.</p>
 </section>
 
