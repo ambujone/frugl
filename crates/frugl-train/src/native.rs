@@ -32,7 +32,7 @@ use crate::{
     TokenSampling, Trainer, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
-use frugl_codegen_c::{GemmLib, Options, emit};
+use frugl_codegen_c::{CC, GemmLib, Options, emit};
 use frugl_codegen_cuda::Widen;
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
@@ -1362,6 +1362,7 @@ fn load<'p>(
     compiling: impl FnOnce(),
 ) -> Result<(Library, bool, GemmLib), String> {
     let mut files = Vec::new();
+    let mut names = Vec::new();
     // The C of a CUDA step runs no GEMM.
     let gemm_lib = if opts.portable_gemm || device == Device::Cuda {
         GemmLib::Portable
@@ -1374,6 +1375,7 @@ fn load<'p>(
         opts.gpu_gemm
     };
     for (name, p, layout) in models {
+        names.push(name);
         let opts = Options {
             name: name.to_string(),
             emit_main: false,
@@ -1423,9 +1425,13 @@ fn load<'p>(
             compile.extend(frugl_codegen_metal::COMPILE_FLAGS);
             link.extend(frugl_codegen_metal::LINK_FLAGS);
         }
+        if cfg!(windows) {
+            // The step then needs no DLL of the compiler to load.
+            link.extend(["-static", "-pthread"]);
+        }
         link.push("-lm");
         Compiler {
-            program: "cc",
+            program: CC,
             first: match device {
                 Device::CudaEmulated => frugl_codegen_cuda::EMULATE_FLAGS,
                 _ => &[],
@@ -1448,12 +1454,10 @@ fn load<'p>(
         .cache
         .as_ref()
         .map(|d| d.join(format!("step-{:016x}.so", key.0)));
-    let (lib, cached) = match kept {
+    let (mut lib, cached) = match kept {
         Some(path) if path.exists() => {
             // Mark it as used, so that pruning keeps it longer.
-            if let Ok(f) = std::fs::File::open(&path) {
-                let _ = f.set_modified(std::time::SystemTime::now());
-            }
+            sys::touch(&path);
             (Library::open(&path)?, true)
         }
         kept => {
@@ -1465,6 +1469,7 @@ fn load<'p>(
             (lib, false)
         }
     };
+    lib.find_pools(&names);
     Ok((lib, cached, gemm_lib))
 }
 
@@ -1530,9 +1535,14 @@ fn compile(
         std::process::id(),
         BUILDS.fetch_add(1, Ordering::Relaxed)
     ));
-    let lib = compile_in(&dir, files, cc, keep);
-    // A loaded library no longer needs its files.
-    let _ = std::fs::remove_dir_all(&dir);
+    let mut lib = compile_in(&dir, files, cc, keep);
+    // A loaded library no longer needs its files, but Windows removes them
+    // only once it is unloaded.
+    if std::fs::remove_dir_all(&dir).is_err()
+        && let Ok(lib) = &mut lib
+    {
+        lib.dir = Some(dir);
+    }
     lib
 }
 
@@ -1560,7 +1570,7 @@ fn compile_in(
     let run = |cc: &mut Command| {
         let out = cc.output().map_err(|e| {
             let hint = match compiler.program {
-                "cc" => format!(". {}", crate::CC_HINT),
+                CC => format!(". {}", crate::CC_HINT),
                 _ => String::new(),
             };
             format!(
@@ -1633,7 +1643,14 @@ fn compile_in(
     std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
     let part = keep.with_extension(format!("part{}", std::process::id()));
     std::fs::copy(&lib, &part).map_err(|e| io(&part, e))?;
-    std::fs::rename(&part, keep).map_err(|e| io(keep, e))?;
+    if let Err(e) = std::fs::rename(&part, keep) {
+        let _ = std::fs::remove_file(&part);
+        // Windows does not replace a library that a program has loaded. The
+        // one there is the same step, compiled by another frugl.
+        if !keep.exists() {
+            return Err(io(keep, e));
+        }
+    }
     Library::open(keep)
 }
 
@@ -1932,6 +1949,7 @@ type DataFn = unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void;
 type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
+type StopFn = unsafe extern "C" fn();
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 
 /// One generated model in an arena, which other models may share.
@@ -2484,12 +2502,33 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
 }
 
 /// A compiled step, loaded as a shared library.
-struct Library(*mut c_void);
+struct Library {
+    handle: *mut c_void,
+    /// Stop the threads of the models' pools. Only a step on Windows has
+    /// them: elsewhere a destructor of the library does it.
+    stop_pools: Vec<StopFn>,
+    /// The directory of the library, to remove once it is unloaded.
+    dir: Option<PathBuf>,
+}
 
 impl Library {
     fn open(path: &Path) -> Result<Library, String> {
         let h = sys::open(path).map_err(|e| format!("cannot load the C step: {e}"))?;
-        Ok(Library(h))
+        Ok(Library {
+            handle: h,
+            stop_pools: Vec::new(),
+            dir: None,
+        })
+    }
+
+    /// Finds the thread pools of the models `names`, so that dropping the
+    /// library stops them first. A model without parallel kernels has none.
+    fn find_pools(&mut self, names: &[&str]) {
+        if cfg!(windows) {
+            // SAFETY: frugl_rt.h defines `<model>_pool_stop` as a StopFn.
+            let stop = |n: &&str| unsafe { self.sym(n, "pool_stop") }.ok();
+            self.stop_pools = names.iter().filter_map(stop).collect();
+        }
     }
 
     /// The function `<model>_<name>`.
@@ -2501,7 +2540,7 @@ impl Library {
     unsafe fn sym<F: Copy>(&self, model: &str, name: &str) -> Result<F, String> {
         assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
         let c = CString::new(format!("{model}_{name}")).unwrap();
-        let p = sys::symbol(self.0, &c)
+        let p = sys::symbol(self.handle, &c)
             .map_err(|e| format!("the C step has no `{model}_{name}`: {e}"))?;
         Ok(unsafe { std::mem::transmute_copy(&p) })
     }
@@ -2509,7 +2548,13 @@ impl Library {
 
 impl Drop for Library {
     fn drop(&mut self) {
-        unsafe { sys::close(self.0) };
+        for stop in &self.stop_pools {
+            unsafe { stop() };
+        }
+        unsafe { sys::close(self.handle) };
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -2525,7 +2570,7 @@ mod tests {
         let keep =
             std::env::temp_dir().join(format!("frugl-broken-{}/step.so", std::process::id()));
         let cc = Compiler {
-            program: "cc",
+            program: CC,
             first: &[],
             compile: vec!["-fPIC"],
             link: vec!["-shared"],
@@ -2623,7 +2668,7 @@ mod tests {
     /// As [`tiny_on_metal`], on Metal or with the CUDA step compiled as C,
     /// which needs only `cc`.
     fn tiny_on(device: Device) -> Option<(Trainer, Sampler, Rc<Arena>)> {
-        let cc = Command::new("cc").arg("--version").output();
+        let cc = Command::new(CC).arg("--version").output();
         let metal = device == Device::Metal;
         if !cc.is_ok_and(|o| o.status.success()) || (metal && check_metal().is_err()) {
             let required = (cfg!(target_os = "macos") || !metal)
