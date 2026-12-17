@@ -3165,6 +3165,28 @@ fn app_trains_on_a_table() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{chat}: {out:?}");
+    // The page talks to the model too. A model whose file is gone or
+    // another one says so.
+    let hello = r#"{"messages":[{"role":"user","content":"ping"}]}"#;
+    let model = dir.join("my runs/run-1/model.safetensors");
+    let bytes = std::fs::read(&model).unwrap();
+    std::fs::remove_file(&model).unwrap();
+    let (status, text) = app.send("POST", "/api/chat", hello);
+    assert_eq!(status, 500);
+    assert!(text.contains("has no model.safetensors any more"), "{text}");
+    let mut other = bytes.clone();
+    *other.last_mut().unwrap() ^= 1;
+    std::fs::write(&model, other).unwrap();
+    let (status, text) = app.send("POST", "/api/chat", hello);
+    assert_eq!(status, 500);
+    assert!(text.contains("is not the model that it started"), "{text}");
+    std::fs::write(&model, bytes).unwrap();
+    let (status, text) = app.send("POST", "/api/chat", hello);
+    assert_eq!(status, 200, "{text}");
+    assert!(
+        text.contains("chat.completion.chunk") && text.ends_with("data: [DONE]\n\n"),
+        "{text}"
+    );
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }

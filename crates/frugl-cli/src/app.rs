@@ -7,6 +7,7 @@
 //! itself needs a token that is made at each start and that only the page
 //! holds. So another website cannot read or start anything here.
 
+mod chat;
 mod compare;
 mod examples;
 mod run;
@@ -14,6 +15,7 @@ mod run;
 use crate::fit::{self, Room};
 use crate::http::{HttpError, Request, read_request, respond, respond_as};
 use crate::hub;
+use chat::{Chat, Reply};
 use examples::Examples;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
@@ -115,6 +117,8 @@ struct State {
     examples: Option<Examples>,
     /// The last run, which may still go on.
     run: Option<Run>,
+    /// The trained model that the page talks to.
+    chat: Option<Chat>,
 }
 
 /// `frugl app`: serves the page until the process ends.
@@ -180,6 +184,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             rooms: MODELS.iter().map(|_| None).collect(),
             examples: None,
             run: None,
+            chat: None,
         }),
     }));
     run::end_with_this_process();
@@ -263,6 +268,7 @@ impl App {
         let sent = match read_request(&mut conn).and_then(|r| self.answer(&r)) {
             Ok(Answer::Json(body)) => respond(&mut conn, 200, &body),
             Ok(Answer::Page(kind, body)) => respond_as(&mut conn, 200, &page_headers(kind), &body),
+            Ok(Answer::Chat(reply)) => reply.send(&mut conn),
             Err(e) => {
                 let body = format!(r#"{{"error":{}}}"#, quote(&e.message));
                 respond(&mut conn, e.status, &body)
@@ -330,6 +336,7 @@ impl App {
                 run::stop(self, keep == Some(&Json::Bool(true)))?;
                 Ok(Answer::Json(self.state_json()))
             }
+            ("POST", "/api/chat") => chat::ask(self, &r.body).map(Answer::Chat),
             _ => Err(HttpError::new(404, "there is nothing here".into())),
         }
     }
@@ -466,6 +473,8 @@ enum Answer {
     Json(String),
     /// A part of the page and its type.
     Page(&'static str, String),
+    /// What the trained model says.
+    Chat(Reply),
 }
 
 /// The headers of the page's parts. The page may load only its own parts,
@@ -520,6 +529,7 @@ mod tests {
                 rooms: MODELS.iter().map(|_| None).collect(),
                 examples: None,
                 run: None,
+                chat: None,
             }),
         }))
     }
@@ -546,7 +556,7 @@ mod tests {
         let headers = [("host", "127.0.0.1:8090"), ("x-frugl-token", "secret")];
         match app.answer(&request("POST", path, &headers, body))? {
             Answer::Json(text) => Ok(Json::parse(text.as_bytes()).unwrap()),
-            Answer::Page(..) => panic!("a page"),
+            _ => panic!("not JSON"),
         }
     }
 
@@ -605,6 +615,7 @@ mod tests {
             "/api/examples",
             "/api/train",
             "/api/stop",
+            "/api/chat",
         ] {
             assert_eq!(
                 status(app, "POST", path, &[("host", "127.0.0.1:8090")]),
@@ -634,6 +645,8 @@ mod tests {
         }));
         assert!(train(id).1.contains("examples first"));
         assert!(app.lock().run.is_none());
+        let hello = br#"{"messages":[{"role":"user","content":"hello"}]}"#;
+        assert_eq!(post(app, "/api/chat", hello).unwrap_err().status, 409);
         // Stopping nothing is fine.
         assert!(post(app, "/api/stop", b"").is_ok());
     }

@@ -168,6 +168,9 @@ command runs and Ctrl-C stops both.
    the same text. Capitals and a period at the end do not count. Fewer than 10
    questions give no score. For other answers the page shows the first 5
    questions and the error before and after.
+5. **Use it.** Talk to the model on the page or copy the command for a terminal.
+   The page starts `frugl serve` with the first message and stops it when you
+   train again or end `frugl app`.
 
 Two examples come with the page. One has requests to a home assistant to sort by
 kind and the other has chats with a pirate.
