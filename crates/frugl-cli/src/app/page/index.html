@@ -71,15 +71,23 @@ Where is my order?,It left our shop on Monday.
   <div id="run" hidden>
     <p class="state" id="state" role="status"></p>
     <p class="muted" id="state-more"></p>
-    <div class="result" id="result" hidden>
-      <h3>Error on examples it has not seen</h3>
-      <div class="three">
-        <p><b id="before"></b><span>before</span></p>
-        <p><b id="after"></b><span id="after-what">after</span></p>
-      </div>
-      <p class="muted" id="result-more"></p>
-    </div>
     <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div id="result" hidden>
+      <div class="result">
+        <h3 id="result-what"></h3>
+        <div class="three">
+          <p><b id="before"></b><span>before</span></p>
+          <p><b id="after"></b><span id="after-what">after</span></p>
+        </div>
+        <p class="muted" id="result-more"></p>
+      </div>
+      <div id="compare" hidden>
+        <h3>The same questions before and after</h3>
+        <p class="muted" id="compare-more"></p>
+        <div id="answers"></div>
+        <p class="actions"><button class="button" type="button" id="all"></button></p>
+      </div>
+    </div>
     <div id="curve" hidden>
       <div class="three" id="progress-now">
         <p><b id="step"></b><span>steps</span></p>
@@ -92,12 +100,6 @@ Where is my order?,It left our shop on Monday.
       <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
     </div>
     <p class="note" id="note" hidden></p>
-    <div id="saved" hidden>
-      <p>What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:</p>
-      <pre id="saved-dir"></pre>
-      <p>To talk to it open a terminal and paste this:</p>
-      <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
-    </div>
     <div class="ask" id="ask" hidden>
       <p>Stop now? It can keep what it learned until this step.</p>
       <p class="actions">
@@ -111,6 +113,14 @@ Where is my order?,It left our shop on Monday.
       <button class="button" type="button" id="again">Train another one</button>
     </p>
   </div>
+</section>
+
+<section class="card" id="saved" aria-labelledby="saved-title" hidden>
+  <h2 id="saved-title"><span class="num">4</span>Use it</h2>
+  <p class="sub">What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:</p>
+  <pre id="saved-dir"></pre>
+  <p>To talk to it open a terminal and paste this:</p>
+  <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
 </section>
 
 <footer>

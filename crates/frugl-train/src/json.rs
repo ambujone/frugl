@@ -69,7 +69,7 @@ impl Json {
     /// a chat template: Python's `json.dumps` with `ensure_ascii=False`,
     /// which puts `, ` and `: ` between items, keeps text that is not
     /// ASCII and writes numbers as Python reads and writes them.
-    pub(crate) fn tojson(&self) -> String {
+    pub fn tojson(&self) -> String {
         let mut out = String::new();
         self.write_python(&mut out);
         out

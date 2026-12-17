@@ -3089,7 +3089,7 @@ fn app_trains_on_a_table() {
     tiny_chat_model(&dir);
     let app = AppServer::start(&dir, "6");
     app.train();
-    let state = app.wait(|s| !matches!(phase(s), "prepare" | "train"));
+    let state = app.wait(|s| !matches!(phase(s), "prepare" | "train" | "test"));
     assert_eq!(phase(&state), "done", "{state:?}");
     let run = state.get("run").unwrap();
     let points = |name| match run.get(name) {
@@ -3106,6 +3106,19 @@ fn app_trains_on_a_table() {
         "{program}"
     );
     assert!(program.contains("  accumulate 2;\n"), "{program}");
+    // The two rows kept aside are asked before the training and after it.
+    // Their answers are all different, so they have no score.
+    let compare = run.get("compare").unwrap();
+    let Some(Json::Arr(rows)) = compare.get("rows") else {
+        panic!("{run:?}");
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(compare.get("score").is_none());
+    for row in rows {
+        let text = |name| row.get(name).and_then(Json::as_str).unwrap();
+        assert_eq!(text("right"), text("question").replace("ping", "pong"));
+        assert!(!text("before").is_empty() && !text("after").is_empty());
+    }
     let chat = run.get("chat").and_then(Json::as_str).unwrap();
     // Only what trained is saved. The folder keeps the rest of the model
     // when the downloaded one is gone.
@@ -3159,7 +3172,7 @@ fn app_stops_what_it_started() {
     app.train();
     app.wait(steps);
     assert_eq!(app.send("POST", "/api/stop", r#"{"keep":true}"#).0, 200);
-    let state = app.wait(|s| phase(s) != "train");
+    let state = app.wait(|s| !matches!(phase(s), "train" | "test"));
     assert_eq!(phase(&state), "done", "{state:?}");
     assert!(learned(2).exists());
     app.train();
