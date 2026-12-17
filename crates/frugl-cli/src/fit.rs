@@ -438,13 +438,13 @@ pub enum Room {
 }
 
 /// The room for the LoRA of `model` that `frugl fit --task lora` plans in
-/// `limit` bytes, with the first of bf16, q8 and q4 weights that fits. The
+/// `limit` bytes, with the first of `weights` that fits. The
 /// search for the smallest plan of a large model takes minutes, so it is
 /// left out where the weights alone are larger than `limit`.
-pub fn lora_room(model: &str, limit: Option<u64>) -> Result<Room, String> {
+pub fn lora_room(model: &str, limit: Option<u64>, weights: &[Weights]) -> Result<Room, String> {
     let planner = Planner::find(model)?;
     let mut least = u64::MAX;
-    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+    for &weights in weights {
         let step = Step {
             lora: true,
             weights,
@@ -1039,7 +1039,7 @@ mod tests {
             assert!(params < bytes);
             for limit in [params - 1, bytes - 1, bytes] {
                 let want = smallest.iter().find(|s| s.1 <= limit).map(|s| s.0);
-                let got = match lora_room(model, Some(limit)).unwrap() {
+                let got = match lora_room(model, Some(limit), &all).unwrap() {
                     Room::Fits { weights, bytes } => {
                         assert!(bytes <= limit);
                         Some(weights)

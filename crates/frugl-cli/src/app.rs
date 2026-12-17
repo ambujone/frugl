@@ -8,6 +8,7 @@
 //! holds. So another website cannot read or start anything here.
 
 mod chat;
+mod check;
 mod compare;
 mod examples;
 mod run;
@@ -42,7 +43,12 @@ struct Model {
     about: &'static str,
     /// The size of the files that frugl downloads.
     bytes: u64,
+    /// How it may store the weights that do not train, the best first.
+    weights: &'static [Weights],
 }
+
+/// The ways to store the weights of a model that needs no exception.
+const WEIGHTS: [Weights; 3] = [Weights::Bf16, Weights::Q8, Weights::Q4];
 
 /// Chat models that someone has trained with frugl, the smallest first. None
 /// of them asks for a login or for a license to be accepted. All are under
@@ -53,18 +59,21 @@ const MODELS: &[Model] = &[
         name: "SmolLM2 135M",
         about: "The smallest one. Good for a first try. It gets many facts wrong.",
         bytes: 271_169_865,
+        weights: &WEIGHTS,
     },
     Model {
         id: "HuggingFaceTB/SmolLM2-360M-Instruct",
         name: "SmolLM2 360M",
         about: "Larger than the first one and still small. It also gets many facts wrong.",
         bytes: 725_784_210,
+        weights: &WEIGHTS,
     },
     Model {
         id: "Qwen/Qwen3-0.6B",
         name: "Qwen3 0.6B",
-        about: "The largest one here. It learned support, receipts and SQL in frugl's own examples.",
+        about: "Larger than SmolLM2. It learned support, receipts and SQL in frugl's own examples.",
         bytes: 1_514_733_675,
+        weights: &WEIGHTS,
     },
 ];
 
@@ -111,14 +120,99 @@ struct App {
 struct State {
     /// Whether this computer has a C compiler.
     cc: bool,
-    /// What `frugl fit` says about each model, once it has planned it.
-    rooms: Vec<Option<Result<Room, String>>>,
+    /// The models of [`MODELS`] and then those that the user looked at. None
+    /// is ever taken out, so a place in it stays right.
+    models: Vec<Offer>,
+    /// The place of the model that the user picked to train next.
+    pick: Option<usize>,
+    /// The place of the last model that the user found and looked at.
+    looked: Option<usize>,
     /// The examples to train on.
     examples: Option<Examples>,
     /// The last run, which may still go on.
     run: Option<Run>,
     /// The trained model that the page talks to.
     chat: Option<Chat>,
+}
+
+impl State {
+    fn new(cc: bool) -> State {
+        State {
+            cc,
+            models: MODELS.iter().map(Offer::of).collect(),
+            pick: None,
+            looked: None,
+            examples: None,
+            run: None,
+            chat: None,
+        }
+    }
+}
+
+/// A model on the page: one of [`MODELS`], or one of Hugging Face that the
+/// user looked at and nobody has tested.
+struct Offer {
+    id: String,
+    name: String,
+    /// What the page says about one of [`MODELS`].
+    about: Option<&'static str>,
+    bytes: u64,
+    /// Whether it trains on this computer, once that is known.
+    room: Option<Result<Room, Refusal>>,
+}
+
+impl Offer {
+    fn of(m: &Model) -> Offer {
+        Offer {
+            id: m.id.into(),
+            name: m.name.into(),
+            about: Some(m.about),
+            bytes: m.bytes,
+            room: None,
+        }
+    }
+
+    fn found(id: &str) -> Offer {
+        Offer {
+            id: id.into(),
+            name: name_of(id).into(),
+            about: None,
+            bytes: 0,
+            room: None,
+        }
+    }
+
+    fn fits(&self) -> bool {
+        matches!(self.room, Some(Ok(Room::Fits { .. })))
+    }
+}
+
+/// The name in the id `OWNER/NAME`.
+fn name_of(id: &str) -> &str {
+    id.split_once('/').map_or(id, |(_, name)| name)
+}
+
+/// Why the page cannot train a model, in words for the person who picked
+/// it.
+struct Refusal {
+    text: String,
+    /// Whether its license has to be accepted on Hugging Face first.
+    locked: bool,
+    /// Whether Hugging Face has a page for it.
+    missing: bool,
+    /// The model to look at in its place.
+    base: Option<String>,
+}
+
+impl Refusal {
+    fn new(text: String) -> Refusal {
+        Refusal {
+            text,
+            locked: false,
+            missing: false,
+            base: None,
+        }
+    }
 }
 
 /// `frugl app`: serves the page until the process ends.
@@ -179,13 +273,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         limit: crate::serve_budget(Device::Cpu).limit,
         memory: crate::memory_bytes(),
         steps,
-        state: Mutex::new(State {
-            cc: crate::have_cc(),
-            rooms: MODELS.iter().map(|_| None).collect(),
-            examples: None,
-            run: None,
-            chat: None,
-        }),
+        state: Mutex::new(State::new(crate::have_cc())),
     }));
     run::end_with_this_process();
     let url = format!("http://127.0.0.1:{port}");
@@ -196,8 +284,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     }
     std::thread::spawn(|| {
         for (i, m) in MODELS.iter().enumerate() {
-            let room = fit::lora_room(m.id, app.limit);
-            app.lock().rooms[i] = Some(room);
+            let room = fit::lora_room(m.id, app.limit, m.weights)
+                .map_err(|e| Refusal::new(format!("frugl could not check this model: {e}")));
+            app.lock().models[i].room = Some(room);
         }
     });
     for conn in listener.incoming() {
@@ -324,10 +413,19 @@ impl App {
             ("POST", "/api/train") => {
                 let body = Json::parse(&r.body).ok();
                 let id = body.as_ref().and_then(|b| b.get("model")?.as_str());
-                let model = MODELS.iter().position(|m| Some(m.id) == id);
+                let model = self.lock().models.iter().position(|m| Some(&*m.id) == id);
                 let model = model
                     .ok_or_else(|| HttpError::new(400, "there is no such model here".into()))?;
                 run::start(self, model)?;
+                Ok(Answer::Json(self.state_json()))
+            }
+            ("POST", "/api/pick") => {
+                let body = Json::parse(&r.body).ok();
+                let id = body.as_ref().and_then(|b| b.get("model")?.as_str());
+                let id = id
+                    .filter(|id| hub::is_id(id))
+                    .ok_or_else(|| HttpError::new(400, "this is not the id of a model".into()))?;
+                self.pick(id);
                 Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/stop") => {
@@ -341,22 +439,80 @@ impl App {
         }
     }
 
+    /// Picks model `id` to train next. One that is not on the page yet is
+    /// checked first, and so is one that was refused, as its license may be
+    /// accepted by now. If frugl cannot train it the pick of before is back.
+    fn pick(&'static self, id: &str) {
+        let mut state = self.lock();
+        let known = (state.models.iter()).position(|m| m.id.eq_ignore_ascii_case(id));
+        let i = match known {
+            Some(i) if state.models[i].about.is_some() || state.models[i].fits() => {
+                // A model of the list that does not fit cannot be picked.
+                if !matches!(state.models[i].room, Some(Err(_) | Ok(Room::TooBig { .. }))) {
+                    state.pick = Some(i);
+                }
+                return;
+            }
+            Some(i) if state.models[i].room.is_none() => {
+                state.looked = Some(i);
+                return;
+            }
+            Some(i) => i,
+            None => {
+                state.models.push(Offer::found(id));
+                state.models.len() - 1
+            }
+        };
+        state.models[i].room = None;
+        state.looked = Some(i);
+        let before = state.pick.replace(i).filter(|&p| p != i);
+        drop(state);
+        let id = id.to_string();
+        std::thread::spawn(move || {
+            let check = std::panic::AssertUnwindSafe(|| check::check(&id, self.limit));
+            let checked = std::panic::catch_unwind(check).unwrap_or_else(|_| check::Checked {
+                id: id.clone(),
+                bytes: 0,
+                room: Err(Refusal::new(
+                    "frugl hit a bug with this model. The terminal shows where.".into(),
+                )),
+            });
+            let mut state = self.lock();
+            // The old name of a model leads to the new one, which may be
+            // here already.
+            let mut others = state.models.iter().enumerate();
+            let twin = others.position(|(k, m)| k != i && m.id == checked.id);
+            let m = &mut state.models[i];
+            if twin.is_none() {
+                m.name = name_of(&checked.id).into();
+                m.id = checked.id;
+            }
+            m.bytes = checked.bytes;
+            m.room = Some(checked.room);
+            let to = match twin {
+                Some(_) => twin,
+                None if m.fits() => Some(i),
+                None => before,
+            };
+            if twin.is_some() && state.looked == Some(i) {
+                state.looked = twin;
+            }
+            if state.pick == Some(i) {
+                state.pick = to;
+            }
+        });
+    }
+
     /// All that the page shows, as JSON.
     fn state_json(&self) -> String {
         let state = self.lock();
-        let models: Vec<String> = (MODELS.iter().zip(&state.rooms))
-            .map(|(m, room)| {
-                let (fits, text) = self.room_text(room.as_ref());
-                format!(
-                    r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"room":{}}}"#,
-                    quote(m.id),
-                    quote(m.name),
-                    quote(m.about),
-                    quote(&hub::megabytes(m.bytes)),
-                    hub::downloaded(m.id).is_some(),
-                    quote(&text)
-                )
-            })
+        // Of the models that the user looked at, those that train stay.
+        let shown = |i: usize, m: &Offer| {
+            m.about.is_some() || m.fits() || state.looked == Some(i) || state.pick == Some(i)
+        };
+        let models: Vec<String> = (state.models.iter().enumerate())
+            .filter(|(i, m)| shown(*i, m))
+            .map(|(_, m)| self.offer_json(m))
             .collect();
         let examples = state.examples.as_ref().map_or("null".into(), |e| {
             let preview: Vec<String> = (e.preview.iter())
@@ -372,30 +528,72 @@ impl App {
             )
         });
         format!(
-            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"examples":{examples},"run":{}}}"#,
+            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"pick":{},"examples":{examples},"run":{}}}"#,
             state.cc,
             cfg!(target_os = "macos"),
             quote(&self.dir.display().to_string()),
             models.join(","),
-            state.run.as_ref().map_or("null".into(), run_json)
+            (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),
+            (state.run.as_ref()).map_or("null".into(), |r| run_json(r, &state.models[r.model]))
+        )
+    }
+
+    /// A model as the page reads it.
+    fn offer_json(&self, m: &Offer) -> String {
+        let (fits, text) = self.room_text(m.room.as_ref());
+        let refusal = m.room.as_ref().and_then(|r| r.as_ref().err());
+        let found = m.about.is_none();
+        let about = m.about.map_or_else(
+            || {
+                let owner = m.id.split('/').next().unwrap_or("");
+                let tested = match m.fits() {
+                    true => " It should work but we have not tested it with this page.",
+                    false => "",
+                };
+                format!("By {owner} on Hugging Face.{tested}")
+            },
+            String::from,
+        );
+        let size = match m.bytes {
+            0 => String::new(),
+            n => hub::megabytes(n),
+        };
+        let endpoint = hub::Hub::from_env().endpoint;
+        let link = |there: bool, path: &str| match there {
+            true => quote(&format!("{endpoint}/{path}")),
+            false => "null".into(),
+        };
+        format!(
+            r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"room":{},"found":{found},"page":{},"tokens":{},"base":{}}}"#,
+            quote(&m.id),
+            quote(&m.name),
+            quote(&about),
+            quote(&size),
+            hub::downloaded(&m.id).is_some(),
+            quote(&text),
+            link(found && !refusal.is_some_and(|r| r.missing), &m.id),
+            link(refusal.is_some_and(|r| r.locked), "settings/tokens"),
+            (refusal.and_then(|r| r.base.as_ref())).map_or("null".into(), |b| quote(b)),
         )
     }
 
     /// Whether a model fits, `null` while that is not known, and how to say
     /// it.
-    fn room_text(&self, room: Option<&Result<Room, String>>) -> (&'static str, String) {
+    fn room_text(&self, room: Option<&Result<Room, Refusal>>) -> (&'static str, String) {
         match room {
             None => ("null", "Checking if it fits".into()),
-            Some(Err(e)) => ("false", format!("frugl could not check this model: {e}")),
+            Some(Err(e)) => ("false", e.text.clone()),
             Some(Ok(Room::TooBig { least })) => {
                 let least = gigabytes(*least);
                 let text = match (self.limit, self.memory) {
                     (Some(limit), Some(all)) => format!(
-                        "Does not fit: needs {least} GB and training can use {} of your {} GB.",
+                        "Does not fit: needs at least {least} GB and training can use {} of \
+                         your {} GB. Try a smaller model. The number before the B in a name \
+                         says how large it is.",
                         gigabytes(limit),
                         gigabytes(all)
                     ),
-                    _ => format!("Does not fit: needs {least} GB."),
+                    _ => format!("Does not fit: needs at least {least} GB."),
                 };
                 ("false", text)
             }
@@ -403,13 +601,29 @@ impl App {
                 let of = self
                     .memory
                     .map(|all| format!(" of your {} GB", gigabytes(all)));
-                let how = match weights {
-                    Weights::Q8 => " Its weights are stored in 8 bits.",
-                    Weights::Q4 => " Its weights are stored in 4 bits.",
-                    _ => "",
+                let bits = match weights {
+                    Weights::Q8 => Some(8),
+                    Weights::Q4 => Some(4),
+                    _ => None,
+                };
+                let (fits, how) = match bits {
+                    Some(n) => (
+                        "Fits with smaller weights",
+                        format!(
+                            " Each weight takes {n} bits in place of 16, which can make the \
+                             answers a little worse."
+                        ),
+                    ),
+                    None => ("Fits", String::new()),
+                };
+                // The system and the browser need some memory too.
+                let tight = self.memory.is_some_and(|all| *bytes > all / 3 * 2);
+                let close = match tight {
+                    true => " Close other large programs before you train.",
+                    false => "",
                 };
                 let text = format!(
-                    "Fits: needs {} GB{}.{how}",
+                    "{fits}: needs {} GB{}.{how}{close}",
                     gigabytes(*bytes),
                     of.unwrap_or_default()
                 );
@@ -419,9 +633,8 @@ impl App {
     }
 }
 
-/// The run as the page reads it.
-fn run_json(run: &Run) -> String {
-    let m = &MODELS[run.model];
+/// The run of model `m` as the page reads it.
+fn run_json(run: &Run, m: &Offer) -> String {
     let (phase, error) = match &run.phase {
         Phase::Download => ("download", ""),
         Phase::Prepare => ("prepare", ""),
@@ -439,13 +652,13 @@ fn run_json(run: &Run) -> String {
     };
     // How much of the download is there.
     let have = match run.phase {
-        Phase::Download => hub::downloaded_bytes(m.id).min(m.bytes) as f64 / m.bytes as f64,
+        Phase::Download => hub::downloaded_bytes(&m.id).min(m.bytes) as f64 / m.bytes.max(1) as f64,
         _ => 1.0,
     };
     format!(
         r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"chat":{}}}"#,
-        quote(m.id),
-        quote(m.name),
+        quote(&m.id),
+        quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
         quote(&run.dir.display().to_string()),
         run.keep,
@@ -524,13 +737,7 @@ mod tests {
             limit: Some(12 << 30),
             memory: Some(16 << 30),
             steps: None,
-            state: Mutex::new(State {
-                cc: true,
-                rooms: MODELS.iter().map(|_| None).collect(),
-                examples: None,
-                run: None,
-                chat: None,
-            }),
+            state: Mutex::new(State::new(true)),
         }))
     }
 
@@ -616,13 +823,16 @@ mod tests {
             "/api/train",
             "/api/stop",
             "/api/chat",
+            "/api/pick",
         ] {
             assert_eq!(
                 status(app, "POST", path, &[("host", "127.0.0.1:8090")]),
                 403
             );
         }
-        assert!(app.lock().examples.is_none());
+        let state = app.lock();
+        assert!(state.examples.is_none() && state.pick.is_none());
+        assert_eq!(state.models.len(), MODELS.len());
     }
 
     /// A run starts only with a model of the list that fits and examples.
@@ -637,9 +847,9 @@ mod tests {
         assert_eq!(train("../../etc/passwd").0, 400);
         let id = MODELS[0].id;
         assert!(train(id).1.contains("still checks"));
-        app.lock().rooms[0] = Some(Ok(Room::TooBig { least: 1 }));
+        app.lock().models[0].room = Some(Ok(Room::TooBig { least: 1 }));
         assert!(train(id).1.contains("does not fit"));
-        app.lock().rooms[0] = Some(Ok(Room::Fits {
+        app.lock().models[0].room = Some(Ok(Room::Fits {
             weights: Weights::Bf16,
             bytes: 1,
         }));
@@ -688,16 +898,25 @@ mod tests {
         let (weights, bytes) = (Weights::Q4, 5 * gib);
         assert_eq!(
             text(Ok(Room::Fits { weights, bytes })).1,
-            "Fits: needs 5 GB of your 16 GB. Its weights are stored in 4 bits."
+            "Fits with smaller weights: needs 5 GB of your 16 GB. Each weight takes 4 bits \
+             in place of 16, which can make the answers a little worse."
+        );
+        let (weights, bytes) = (Weights::Bf16, 12 * gib);
+        assert_eq!(
+            text(Ok(Room::Fits { weights, bytes })).1,
+            "Fits: needs 12 GB of your 16 GB. Close other large programs before you train."
         );
         assert_eq!(
             text(Ok(Room::TooBig { least: 14 * gib })),
             (
                 "false",
-                "Does not fit: needs 14 GB and training can use 12 of your 16 GB.".into()
+                "Does not fit: needs at least 14 GB and training can use 12 of your 16 GB. Try \
+                 a smaller model. The number before the B in a name says how large it is."
+                    .into()
             )
         );
-        assert_eq!(text(Err("no network".into())).0, "false");
+        let refused = text(Err(Refusal::new("It is locked.".into())));
+        assert_eq!(refused, ("false", "It is locked.".into()));
         assert_eq!(app.room_text(None).0, "null");
     }
 

@@ -2,8 +2,8 @@
 //! process of its own, so stopping a run is stopping a process and a
 //! crash leaves the page alive.
 
+use super::App;
 use super::compare::{self, Compare};
-use super::{App, MODELS};
 use crate::fit::Room;
 use crate::http::HttpError;
 use crate::hub;
@@ -55,7 +55,7 @@ pub enum Phase {
 }
 
 pub struct Run {
-    /// The model's place in [`MODELS`].
+    /// The model's place in the models of the app's state.
     pub model: usize,
     /// The folder with all its files.
     pub dir: PathBuf,
@@ -131,7 +131,7 @@ fn quoted(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// Starts training the model at `model` in [`MODELS`] on the examples.
+/// Starts training the model at `model` in the app's state on the examples.
 pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     let busy = |e: &str| HttpError::new(409, e.into());
     let mut state = app.lock();
@@ -141,9 +141,14 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     if !state.cc {
         return Err(busy("frugl needs a C compiler first."));
     }
-    let weights = match &state.rooms[model] {
+    let weights = match &state.models[model].room {
         Some(Ok(Room::Fits { weights, .. })) => *weights,
-        Some(_) => return Err(busy("This model does not fit. Pick another one.")),
+        Some(Ok(Room::TooBig { .. })) => {
+            return Err(busy("This model does not fit. Pick another one."));
+        }
+        Some(Err(_)) => {
+            return Err(busy("frugl cannot train this model. Pick another one."));
+        }
         None => {
             return Err(busy(
                 "frugl still checks if this model fits. Wait a moment.",
@@ -188,6 +193,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         stop: false,
         child: None,
     });
+    state.pick = Some(model);
     drop(state);
     let work = move || {
         let stages = std::panic::AssertUnwindSafe(|| stages(app, &dir, model, weights, steps));
@@ -272,13 +278,13 @@ fn stages(
     weights: frugl_train::Weights,
     steps: u64,
 ) -> Result<(), String> {
-    let id = MODELS[model].id;
-    if hub::downloaded(id).is_none() {
+    let id = app.lock().models[model].id.clone();
+    if hub::downloaded(&id).is_none() {
         app.run(|r| r.phase = Phase::Download);
-        frugl(app, dir, &["download", id], || ())?;
+        frugl(app, dir, &["download", &id], || ())?;
         app.run(|r| r.phase = Phase::Prepare);
     }
-    let files = hub::downloaded(id).ok_or("the model's files are not where frugl keeps them")?;
+    let files = hub::downloaded(&id).ok_or("the model's files are not where frugl keeps them")?;
     bring_model(&files, dir)?;
     let (context, cut) = context_for(dir)?;
     let batch = (BATCH_TOKENS / context).min(ROWS);
