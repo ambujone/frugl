@@ -234,6 +234,10 @@ pub struct LoopNest {
     /// True if outer iterations are independent and may run in parallel.
     /// Each iteration still runs its passes and inner loops in order.
     pub parallel: bool,
+    /// The number of last outer loops that are scans: their iterations run
+    /// in order, since each reads what the ones before it stored. Only the
+    /// outer loops before them are independent if `parallel` is set.
+    pub ordered: usize,
     /// Compute dtype of each register.
     pub regs: Vec<DType>,
     pub passes: Vec<Pass>,

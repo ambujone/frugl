@@ -110,7 +110,11 @@ pub(crate) fn is_costly(op: &Op) -> bool {
             UnaryOp::Exp | UnaryOp::Log | UnaryOp::Tanh | UnaryOp::Sin | UnaryOp::Cos
         ),
         Op::Binary(b) => *b == BinaryOp::Pow,
-        Op::MatMul { .. } | Op::Softmax | Op::SoftmaxXent { .. } => true,
+        Op::MatMul { .. }
+        | Op::DecayMul
+        | Op::DecaySolve
+        | Op::Softmax
+        | Op::SoftmaxXent { .. } => true,
         _ => false,
     }
 }
@@ -288,6 +292,11 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
             let r = a.rank();
             let k = if *ta { a.shape[r - 2] } else { a.shape[r - 1] };
             2 * out * k as u64
+        }
+        // Each step decays the state, adds to it and multiplies it.
+        Op::DecayMul | Op::DecaySolve => {
+            let k = *g.ty(n.args[0]).shape.last().unwrap();
+            5 * out * k as u64
         }
         Op::Softmax | Op::SoftmaxBwd => 5 * out,
         Op::Reduce { .. } => arg(0),

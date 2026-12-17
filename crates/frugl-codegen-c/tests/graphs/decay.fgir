@@ -1,0 +1,32 @@
+// decay: the two scans with a state. The delta rule over two axes of heads,
+// with the keys of one head read by three, operands permuted in memory and
+// a scan large enough for the thread pool. Then a running sum, which has no
+// axis before time, and a decay that underflows to 0.
+param w: f32[2,40,16] = normal(0.5)
+input x: f32[2,40,48]
+input gate: f32[2,3,40]
+
+%x = input(x) : f32[2,40,48]
+%gate = input(gate) : f32[2,3,40]
+%w = param(w) : f32[2,40,16]
+%xr = reshape(%x) : f32[2,40,3,16]
+%xh = permute(%xr, perm=[0,2,1,3]) : f32[2,3,40,16] loc("fwd/heads")
+%kr = reshape(%w) : f32[2,1,40,16]
+%k = broadcast(%kr) : f32[2,3,40,16]
+%ga = abs(%gate) : f32[2,3,40]
+%g = neg(%ga) : f32[2,3,40] loc("fwd/gate")
+%e = decay_solve(%k, %k, %xh, %g) : f32[2,3,40,16] loc("fwd/delta")
+%y = decay_mul(%xh, %k, %e, %g) : f32[2,3,40,16] loc("fwd/delta")
+%one = const(1.0) : f32[40,1]
+%zero = const(0.0) : f32[40]
+%row = slice(%x, start=[1,0,0], end=[2,40,48]) : f32[1,40,48]
+%flat = reshape(%row) : f32[40,48]
+%cum = decay_mul(%one, %one, %flat, %zero) : f32[40,48] loc("fwd/cumsum")
+%c = const(-200.0) : f32[2,3,40]
+%gone = mul(%ga, %c) : f32[2,3,40]
+%last = decay_mul(%xh, %k, %xh, %gone) : f32[2,3,40,16] loc("fwd/gone")
+
+output e = %e
+output y = %y
+output cum = %cum
+output last = %last

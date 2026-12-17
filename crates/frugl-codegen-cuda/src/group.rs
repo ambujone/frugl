@@ -140,6 +140,7 @@ fn single(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Option<(Kernel, Option
     let body = LoopNest {
         outer: Vec::new(),
         parallel: true,
+        ordered: 0,
         regs: l.regs.clone(),
         passes: passes.collect(),
     };

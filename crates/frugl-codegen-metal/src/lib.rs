@@ -234,6 +234,8 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
     let max = u32::MAX as usize;
     let l = match &k.body {
+        // A scan has no kernel yet.
+        KernelBody::Loop(l) if l.ordered > 0 => return None,
         KernelBody::Loop(l) => l,
         KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
             // A GEMM that picks its B from a table has no kernel yet.

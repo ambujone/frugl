@@ -113,6 +113,7 @@ fn outermost(k: &Kernel, ext: &[usize]) -> Kernel {
         body: KernelBody::Loop(LoopNest {
             outer: ext.to_vec(),
             parallel: true,
+            ordered: 0,
             regs: l.regs.clone(),
             passes: vec![pass],
         }),

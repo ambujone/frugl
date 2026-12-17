@@ -231,6 +231,7 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             Tensor::new(shape, out)
         }
+        Op::DecayMul | Op::DecaySolve => decay(a, *op == Op::DecaySolve),
         Op::Gather { axis } => {
             let (t, idx) = (a[0], a[1]);
             let outer: usize = t.shape[..*axis].iter().product();
@@ -351,6 +352,42 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             Tensor::new(shape, data.collect())
         }
     })
+}
+
+/// `Op::DecayMul`, or `Op::DecaySolve` with `solve`, as the scan that their
+/// docs give.
+fn decay<F: Float>(args: &[&Tensor<F>], solve: bool) -> Tensor<F> {
+    let (a, b, x, g) = (args[0], args[1], args[2], args[3]);
+    let r = x.shape.len();
+    let (t, k, v) = (x.shape[r - 2], a.shape[r - 1], x.shape[r - 1]);
+    let mut out = Tensor::full(x.shape.clone(), F::ZERO);
+    let mut s = vec![F::ZERO; k * v];
+    for row in 0..x.data.len() / v {
+        let (ar, br) = (&a.data[row * k..][..k], &b.data[row * k..][..k]);
+        let (xr, y) = (&x.data[row * v..][..v], &mut out.data[row * v..][..v]);
+        if row % t == 0 {
+            s.fill(F::ZERO);
+        } else {
+            let d = g.data[row].exp();
+            s.iter_mut().for_each(|s| *s = *s * d);
+        }
+        let add = |s: &mut [F], x: &[F]| {
+            for (s, &b) in s.chunks_mut(v).zip(br) {
+                s.iter_mut().zip(x).for_each(|(s, &x)| *s = *s + b * x);
+            }
+        };
+        if !solve {
+            add(&mut s, xr);
+        }
+        for (s, &a) in s.chunks(v).zip(ar) {
+            y.iter_mut().zip(s).for_each(|(y, &s)| *y = *y + a * s);
+        }
+        if solve {
+            y.iter_mut().zip(xr).for_each(|(y, &x)| *y = x - *y);
+            add(&mut s, y);
+        }
+    }
+    out
 }
 
 fn softmax_row<F: Float>(row: &mut [F]) {

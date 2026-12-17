@@ -406,6 +406,13 @@ fn slice_pad_permute_reshape() {
     });
 }
 
+/// The scans of `decay_mul` and `decay_solve` give the interpreter's bits.
+#[test]
+fn decay_scans() {
+    let g = text::parse(include_str!("graphs/decay.fgir")).unwrap();
+    same_bits_each_step("decay", &g, 2, &[]);
+}
+
 /// A training step through concats, forward and backward, gives the
 /// interpreter's bits.
 #[test]

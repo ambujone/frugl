@@ -493,6 +493,10 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// anything earlier passes stored. A runtime index is checked, but a load
 /// through one must not read memory the kernel stores.
 fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
+    // A scan has no kernel of its own yet, so one thread runs it.
+    if l.ordered > 0 {
+        return Launch::Serial;
+    }
     let bytes = |a: &Access| {
         let b = p.buffer(a.buf);
         (addr[a.buf.index()], addr[a.buf.index()] + b.bytes())
