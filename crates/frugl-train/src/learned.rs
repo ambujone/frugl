@@ -8,9 +8,17 @@
 //! with the weights it was trained on. [`Trainer::open_from`] reads the
 //! rest from the file of the program's `model ... from` clause.
 //!
-//! The tensors have the names of [`Trainer::write_safetensors`].
+//! The tensors have the names of [`Trainer::write_safetensors`], except
+//! the params of LoRA updates of a model under Hugging Face's names. Those
+//! have the names and shapes of a PEFT adapter: `lora_A` is `[r, in]` and
+//! `lora_B` is `[out, r]`, as frugl's `a` and `b` are. PEFT reads a
+//! directory that holds the file as `adapter_model.safetensors` and the
+//! rank and scale in `adapter_config.json`, so a file saved under that
+//! name gets the other one next to it.
 
 use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, write_values};
+use crate::json::quote;
+use crate::lora::{Part, Update, updates};
 use crate::native::Fnv;
 use crate::safetensors::{SafeTensors, write_head};
 use crate::{Saved, Trainer, io_message, write_file};
@@ -26,6 +34,11 @@ pub(crate) const BASE_KEY: &str = "frugl.base";
 /// reading them takes no time next to reading the model.
 const HASHED: usize = 64;
 
+/// What PEFT puts before the name of the module that an update adapts.
+const PEFT_PREFIX: &str = "base_model.model.";
+const PEFT_FILE: &str = "adapter_model.safetensors";
+const PEFT_CONFIG: &str = "adapter_config.json";
+
 /// What a run saves to a learned file, as [`Trainer::learned`] finds it
 /// before the run.
 #[derive(Clone, PartialEq, Debug)]
@@ -34,6 +47,8 @@ pub struct Learned {
     pub params: Vec<String>,
     /// The hash of the others, or `None` if the file holds every param.
     base: Option<u64>,
+    /// The `adapter_config.json` of a file saved as PEFT names it.
+    config: Option<String>,
 }
 
 /// Whether `a` and `b` are the same file, which exists.
@@ -42,11 +57,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Trainer {
-    /// What a run that starts from `from` saves to a learned file:
+    /// What a run that starts from `from` saves to the learned file `path`:
     /// every param but the frozen ones that `from` holds, which stay as
     /// they are there. Without `from` the run starts from no file, and the
     /// learned file holds every param.
-    pub fn learned(&self, from: Option<&mut Params>) -> Result<Learned, String> {
+    pub fn learned(&self, path: &Path, from: Option<&mut Params>) -> Result<Learned, String> {
+        let shown = path.display();
         let held = from.as_ref().map_or(Vec::new(), |f| f.names());
         let kept = |p: &str| held.contains(&p) && self.frozen.iter().any(|f| f == p);
         let params: Vec<String> = (self.fwd.params.iter())
@@ -59,7 +75,22 @@ impl Trainer {
             }
             _ => None,
         };
-        Ok(Learned { params, base })
+        let config = match path.file_name().is_some_and(|f| f == PEFT_FILE) {
+            true => Some(self.peft_config(&params).ok_or_else(|| {
+                format!(
+                    "{shown}: PEFT reads a file of this name as a LoRA adapter, but the program \
+                     does not train only LoRA of one rank and scale on weights that `from` \
+                     names. Save to another name, such as {}",
+                    path.with_file_name("learned.safetensors").display()
+                )
+            })?),
+            false => None,
+        };
+        Ok(Learned {
+            params,
+            base,
+            config,
+        })
     }
 
     /// A hash of the first values of each tensor of the params of `base`
@@ -80,6 +111,99 @@ impl Trainer {
             }
         }
         Ok(hash.0)
+    }
+
+    /// The names and shape of the tensors of each root param in a learned
+    /// file: those that PEFT gives the params of a LoRA update of a weight
+    /// that the program names with `from`, and otherwise those of
+    /// [`Trainer::file_tensors`].
+    fn learned_tensors(&self) -> Vec<(Vec<String>, Vec<usize>)> {
+        let updates = updates(&self.fwd).unwrap_or_default();
+        (self.fwd.params.iter().enumerate())
+            .map(|(k, p)| {
+                let adapter = match self.tensors.iter().any(|t| t.0 == p.name) {
+                    true => None,
+                    false => (self.peft_tensors(&updates, k, |u| u.a, "lora_A"))
+                        .or_else(|| self.peft_tensors(&updates, k, |u| u.b, "lora_B")),
+                };
+                match adapter {
+                    Some(names) => (names, p.ty.shape[p.ty.rank() - 2..].to_vec()),
+                    None => self.file_tensors(p),
+                }
+            })
+            .collect()
+    }
+
+    /// PEFT's names of the tensors of root param `k`, if it is the `side`
+    /// of exactly one update at each index of its first axis, or of one
+    /// update as a whole.
+    fn peft_tensors(
+        &self,
+        updates: &[Update],
+        k: usize,
+        side: impl Fn(&Update) -> Part,
+        name: &str,
+    ) -> Option<Vec<String>> {
+        let mine: Vec<&Update> = updates.iter().filter(|u| side(u).param == k).collect();
+        let n = match side(mine.first()?).index {
+            Some(_) => self.fwd.params[k].ty.shape[0],
+            None => 1,
+        };
+        if mine.len() != n {
+            return None;
+        }
+        (0..n)
+            .map(|i| {
+                let u = mine.iter().find(|u| side(u).index.unwrap_or(0) == i)?;
+                Some(format!("{PEFT_PREFIX}{}.{name}.weight", self.module(u.w)?))
+            })
+            .collect()
+    }
+
+    /// The Hugging Face module whose weight is `w`, if the program names
+    /// the weight's tensor with `from`.
+    fn module(&self, w: Part) -> Option<String> {
+        let p = &self.fwd.params[w.param];
+        self.tensors.iter().find(|t| t.0 == p.name)?;
+        let (names, shape) = self.file_tensors(p);
+        let name = names.get(w.index.unwrap_or(0))?;
+        (shape.len() == 2).then(|| name.strip_suffix(".weight").map(String::from))?
+    }
+
+    /// The `adapter_config.json` of a file that holds `params`, if they are
+    /// all LoRA params under PEFT's names and share a rank and a scale.
+    fn peft_config(&self, params: &[String]) -> Option<String> {
+        let tensors = self.learned_tensors();
+        let peft = |(p, t): (&frugl_ir::ParamInfo, &(Vec<String>, Vec<usize>))| {
+            !params.contains(&p.name) || t.0.iter().all(|n| n.starts_with(PEFT_PREFIX))
+        };
+        if !self.fwd.params.iter().zip(&tensors).all(peft) {
+            return None;
+        }
+        let updates = updates(&self.fwd).ok()?;
+        let rank = |u: &Update| tensors[u.a.param].1[0];
+        let first = updates.first()?;
+        let (r, scale) = (rank(first), first.scale);
+        let mut targets: Vec<String> = Vec::new();
+        for u in &updates {
+            let module = self.module(u.w)?;
+            let target = quote(module.rsplit('.').next()?);
+            if rank(u) != r || u.scale != scale {
+                return None;
+            }
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        // PEFT multiplies the update by lora_alpha / r.
+        Some(format!(
+            "{{\n  \"peft_type\": \"LORA\",\n  \"task_type\": \"CAUSAL_LM\",\n  \
+             \"base_model_name_or_path\": null,\n  \"r\": {r},\n  \"lora_alpha\": {},\n  \
+             \"lora_dropout\": 0.0,\n  \"bias\": \"none\",\n  \"inference_mode\": true,\n  \
+             \"target_modules\": [{}]\n}}\n",
+            scale * r as f64,
+            targets.join(", ")
+        ))
     }
 
     /// Writes the params of `params` that `learned` names to the learned
@@ -106,7 +230,12 @@ impl Trainer {
         path: &Path,
         mut values: impl FnMut(&str, &mut PieceOut) -> Result<(), String>,
     ) -> Result<(), String> {
-        let tensors = self.own_tensors();
+        // A file with every param is a plain model file, as `frugl export`
+        // writes it.
+        let tensors = match learned.base {
+            Some(_) => self.learned_tensors(),
+            None => self.own_tensors(),
+        };
         let kept: Vec<_> = (self.fwd.params.iter().zip(&tensors))
             .filter(|(p, _)| learned.params.contains(&p.name))
             .collect();
@@ -123,7 +252,15 @@ impl Trainer {
             // values.
             let params = kept.iter().map(|(p, _)| (&p.name[..], &p.ty.shape[..]));
             write_values(file, path, params, |i, out| values(&kept[i].0.name, out))
-        })
+        })?;
+        if let Some(config) = &learned.config {
+            let path = path.with_file_name(PEFT_CONFIG);
+            write_file(&path, |file| {
+                std::io::Write::write_all(file, config.as_bytes())
+                    .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
+            })?;
+        }
+        Ok(())
     }
 
     /// The params of the learned file `st` at `path`, whose metadata has
@@ -159,7 +296,7 @@ impl Trainer {
             }
         };
         self.check_vocab(&st).map_err(at)?;
-        let params = self.named_params(&mut st);
+        let params = self.named_params(&mut st, &self.learned_tensors());
         let params = params.map_err(|e| {
             at(format!(
                 "{e}. Load the file with the program that trained it: {ONLY}"

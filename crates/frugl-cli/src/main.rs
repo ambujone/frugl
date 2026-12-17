@@ -1461,12 +1461,12 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         std::fs::create_dir_all(dir_of(p)).map_err(|e| file_error(dir_of(p), &e))?;
     }
     // A file that ends in .safetensors holds only what trained. This says
-    // what that is before the run.
+    // what that is, or why it cannot, before the run.
     let file = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
     let file = file.filter(|_| o.load.is_none());
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
     let mut learned = match small {
-        Some(_) if file.is_none() => Some(t.learned(None)?),
+        Some(p) if file.is_none() => Some(t.learned(p, None)?),
         _ => None,
     };
     let resume = o.checkpoint()?;
@@ -1474,8 +1474,8 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         Some(file) => {
             let file = program_dir(path).join(file);
             let mut params = t.open_from(&file)?;
-            if small.is_some() {
-                learned = Some(t.learned(Some(&mut params))?);
+            if let Some(p) = small {
+                learned = Some(t.learned(p, Some(&mut params))?);
             }
             println!("starting from {}", file.display());
             if let Some(line) = missing_line(&t, &params) {

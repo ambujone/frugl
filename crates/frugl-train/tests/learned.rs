@@ -116,7 +116,7 @@ fn opts() -> COptions {
 /// saves both the full checkpoint and the learned file.
 fn train(t: &Trainer, dir: &Path, device: Device, learned: &Path) -> Checkpoint {
     let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
-    let what = t.learned(Some(&mut from)).unwrap();
+    let what = t.learned(learned, Some(&mut from)).unwrap();
     let c = t.build_native(&opts(), device, || {}).unwrap();
     let mut run = t
         .train_from(&c, from, RunOptions::new(3, 1), |_| {})
@@ -175,15 +175,16 @@ fn base_and_learned_file_give_the_logits_of_the_checkpoint() {
             let t = trainer(&dir, &src, weights);
             let ck = train(&t, &dir, Device::Cpu, &learned);
 
-            // Only the LoRA params are in the file, with their trained
-            // values.
+            // Only the LoRA params are in the file, under PEFT's names,
+            // with their trained values.
             let mut st = SafeTensors::open(&learned).unwrap();
-            assert_eq!(st.tensors.len(), 2 * 7);
-            let b = st.get("k_lora_b").unwrap().clone();
+            assert_eq!(st.tensors.len(), 2 * 7 * 2);
+            let name = "base_model.model.model.layers.1.self_attn.k_proj.lora_B.weight";
+            let b = st.get(name).unwrap().clone();
             let saved = ck.params.iter().find(|p| p.name == "k_lora_b").unwrap();
-            let b_values = st.read(&b).unwrap();
-            assert_eq!(b.shape, saved.shape);
-            assert!(b_values == saved.data.to_f32()[..]);
+            let (b_values, all) = (st.read(&b).unwrap(), saved.data.to_f32());
+            assert_eq!(b.shape, saved.shape[1..]);
+            assert!(b_values == all[all.len() / 2..]);
             assert!(b_values.iter().any(|&x| x != 0.0));
 
             let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, weights);
@@ -279,15 +280,20 @@ fn params_without_lora_keep_their_names() {
     train(&t, &dir, Device::Cpu, &learned);
     let st = SafeTensors::open(&learned).unwrap();
     let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names.len(), 4, "{names:?}");
+    assert_eq!(names.len(), 6, "{names:?}");
     assert!(names.contains(&"model.layers.0.mlp.up_proj.weight"));
-    assert!(names.contains(&"q_lora_a"));
+    assert!(names.contains(&"base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight"));
     // A run that keeps the frozen params in f32 saves their exact values.
     for weights in [Weights::Bf16, Weights::F32] {
         train(&trainer(&dir, &src, weights), &dir, Device::Cpu, &learned);
         let full = logits(&src, &dir, &dir.join("full.ck"), Device::Cpu, weights);
         assert!(full == logits(&src, &dir, &learned, Device::Cpu, weights));
     }
+
+    // PEFT would not read a file that also has other params.
+    let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
+    let e = (t.learned(&dir.join("adapter_model.safetensors"), Some(&mut from))).unwrap_err();
+    assert!(e.contains("does not train only LoRA"), "{e}");
 
     // Without `freeze` the file holds the whole model and needs no base.
     let all = src.lines().filter(|l| !l.contains("freeze    "));
@@ -299,6 +305,36 @@ fn params_without_lora_keep_their_names() {
     let mut whole: Vec<Saved> = t.load_from(&learned).unwrap();
     whole.sort_by_key(|p| ck.params.iter().position(|c| c.name == p.name));
     assert_eq!(whole, ck.params);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file named as PEFT names an adapter gets its config.
+#[test]
+fn an_adapter_gets_its_config() {
+    let dir = temp_dir("peft");
+    let src = program(CONFIGS[2], 2, "q,v");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::Q4);
+    let file = dir.join("adapter_model.safetensors");
+    let mut from = t.open_from(&dir.join("model.safetensors")).unwrap();
+    let learned = t.learned(&file, Some(&mut from)).unwrap();
+    assert_eq!(
+        learned.params,
+        ["q_lora_a", "q_lora_b", "v_lora_a", "v_lora_b"]
+    );
+    let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
+    t.write_learned(&t.checkpoint(env, 0).unwrap().params, &learned, &file)
+        .unwrap();
+    let config = std::fs::read_to_string(dir.join("adapter_config.json")).unwrap();
+    frugl_train::json::Json::parse(config.as_bytes()).unwrap();
+    for line in [
+        "\"peft_type\": \"LORA\"",
+        "\"r\": 2,",
+        "\"lora_alpha\": 6,",
+        "\"target_modules\": [\"q_proj\", \"v_proj\"]",
+    ] {
+        assert!(config.contains(line), "{config}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -325,11 +361,11 @@ fn a_learned_file_needs_its_base_and_program() {
     // Another rank, other layers adapted and no LoRA at all.
     let e = open(&program(CONFIGS[2], 4, "q,v"));
     assert!(
-        e.contains("is [2, 2, 32] in the file, param `q_lora_a` needs [2, 4, 32]"),
+        e.contains("is [2, 32] in the file, param `q_lora_a` needs [4, 32]"),
         "{e}"
     );
     let e = open(&program(CONFIGS[2], 2, "q"));
-    assert!(e.contains("v_lora_a"), "{e}");
+    assert!(e.contains("v_proj.lora_A.weight"), "{e}");
     let e = open(&program(CONFIGS[2], 2, "q,v,o"));
     assert!(e.contains("no file holds param `o_lora_a`"), "{e}");
     let e = open(&src.replace(
