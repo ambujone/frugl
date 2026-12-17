@@ -43,6 +43,7 @@ HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
 <script src="app/playback.js" defer></script>
 <script src="app/app.js" defer></script>
 <script src="hub.js" defer></script>
+<script src="app/fit.js" defer></script>
 <script src="app/check.js" defer></script>
 """
 

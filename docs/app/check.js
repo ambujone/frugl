@@ -14,44 +14,21 @@ function end() {
   worker = null;
 }
 
-/** The next message of the worker. */
-function answer() {
-  return new Promise((done, failed) => {
-    const lost = () => failed(new Error("The planner did not load. Load this page again."));
-    worker.onerror = lost;
-    worker.onmessage = ({ data }) => {
-      if (data.failed) failed(Object.assign(new Error(data.error), { refused: true }));
-      else if (data.type === "error") lost();
-      else done(data);
-    };
-  });
-}
-
-/** Plans one training step. `request` is a message of worker.js without its budget. */
-function plan(request, budget) {
-  worker.postMessage({ ...request, id: 1, budget, add: 0 });
-  return answer();
-}
-
-/** Tries weights in 16, 8 and 4 bits, as frugl app does. `frugl new --weights q8` writes the same line. */
-async function fit(model, config, memory) {
-  const limit = memory / 4 * 3, budget = limit + "GiB";
-  const first = await plan({ type: "fit", model, config, batch: 1, context: 1024, lora: 16, targets: "all" }, budget);
-  let least = first.plan.plan.total;
-  if (first.plan.fits) return { bytes: least, bits: 16 };
-  for (const bits of [8, 4]) {
-    const src = first.src.replace("\n  steps     ", "\n  store     q" + bits + " for frozen;\n  steps     ");
-    const { plan: p } = await plan({ type: "plan", src }, budget);
-    if (p.fits) return { bytes: p.plan.total, bits };
-    least = Math.min(least, p.plan.total);
-  }
-  return { least, limit };
-}
-
 function say(kind, title, more = "") {
   $("check-title").className = kind;
   $("check-title").textContent = title;
   $("check-more").textContent = more;
+}
+
+/** Shows an answer of loraRoom. */
+function tell({ bytes, bits, least, limit }, memory, note) {
+  if (bits) {
+    say("yes", "Fits: training uses " + gigabytes(bytes) + " GB of your " + memory + " GB",
+      (bits < 16 ? "Its weights are stored in " + bits + " bits. " : "") + note);
+  } else {
+    say("no", "Does not fit: needs " + gigabytes(least) + " GB and training can use " + gigabytes(limit * GIB)
+      + " of your " + memory + " GB", note);
+  }
 }
 
 /** Checks the chosen model. It takes the place of a check that still runs. */
@@ -72,16 +49,9 @@ async function check() {
   if (me !== checks) return;
   try {
     worker = new Worker("worker.js");
-    await answer(); // It is ready.
-    const { bytes, bits, least, limit } = await fit(found.id, found.config, memory);
+    const room = await loraRoom(worker, found.id, found.config, memory);
     if (me !== checks) return;
-    if (bits) {
-      say("yes", "Fits: training uses " + gigabytes(bytes) + " GB of your " + memory + " GB",
-        (bits < 16 ? "Its weights are stored in " + bits + " bits. " : "") + found.note);
-    } else {
-      say("no", "Does not fit: needs " + gigabytes(least) + " GB and training can use " + gigabytes(limit * GIB)
-        + " of your " + memory + " GB", found.note);
-    }
+    tell(room, memory, found.note);
   } catch (error) {
     if (me !== checks) return;
     const large = error.message.includes(", too large for this page");
