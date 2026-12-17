@@ -22,7 +22,7 @@ mod print;
 mod train;
 
 pub use ast::*;
-pub use check::tensor_names;
+pub use check::{Function, tensor_names};
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use parse::parse;
 pub use print::print;
@@ -32,4 +32,13 @@ pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size
 pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
     let prog = parse(src).map_err(|d| vec![d])?;
     check::compile(src, &prog)
+}
+
+/// Parses a program and compiles its function `name` on its own, as a graph
+/// whose inputs are the function's tensor parameters. The program needs no
+/// `train` block. This is how a part of a model that never trains alone
+/// runs, such as the one that reads pictures.
+pub fn compile_fn(src: &str, name: &str) -> Result<Function, Vec<Diagnostic>> {
+    let prog = parse(src).map_err(|d| vec![d])?;
+    check::compile_fn(src, &prog, name)
 }
