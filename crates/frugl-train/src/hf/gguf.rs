@@ -37,8 +37,8 @@ pub(crate) fn write_gguf(path: &Path, dir: &Path, tensors: &[Out]) -> Result<(),
     let config_path = dir.join("config.json");
     let err = |e: String| format!("{}: {e}", config_path.display());
     let bytes = std::fs::read(&config_path).map_err(|e| err(io_message(&e)))?;
-    let (c, arch) = model(&bytes).map_err(err)?;
     let config = Json::parse(&bytes).map_err(err)?;
+    let (c, arch) = model(&config).map_err(err)?;
     let tk_path = dir.join("tokenizer.json");
     let tk = Tokenizer::read(&tk_path)?;
     let mut meta = model_meta(&c, arch, hf_longest(&bytes).map_err(err)?)?;
@@ -49,14 +49,14 @@ pub(crate) fn write_gguf(path: &Path, dir: &Path, tensors: &[Out]) -> Result<(),
     })
 }
 
-/// The config of `bytes`, a `config.json`, and llama.cpp's name of its
-/// architecture.
-fn model(bytes: &[u8]) -> Result<(Config, &'static str), String> {
+/// What [`read`] gives for `config`, a `config.json`, and llama.cpp's name
+/// of its architecture.
+fn model(config: &Json) -> Result<(Config, &'static str), String> {
     let supported = "GGUF export supports llama and qwen3 models";
-    if super::gemma3::is_gemma3(bytes) {
+    if super::gemma3::is_gemma3(config) {
         return Err(format!("the model is Gemma3ForCausalLM. {supported}"));
     }
-    let c = read(bytes)?;
+    let c = read(config)?;
     let arch = match c.arch {
         Arch::Llama => "llama",
         Arch::Qwen3 => "qwen3",

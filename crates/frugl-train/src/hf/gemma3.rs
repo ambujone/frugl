@@ -10,8 +10,10 @@
 //! attention scores are scaled by `query_pre_attn_scalar ** -0.5`. Layers
 //! with a sliding window turn RoPE with base `rope_local_base_freq` and
 //! see the last `sliding_window` tokens, and the layers with full
-//! attention turn it with base `rope_theta`. RoPE scaling, logit
-//! soft-capping and bidirectional attention are refused.
+//! attention turn it with base `rope_theta`. The larger sizes also scale
+//! the positions of the layers with full attention down by a factor, which
+//! is linear RoPE scaling. Other RoPE scaling, logit soft-capping and
+//! bidirectional attention are refused.
 
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
@@ -21,13 +23,16 @@ use crate::json::Json;
 
 const ARCH: &str = "Gemma3ForCausalLM";
 
+/// The `max_position_embeddings` of a config that has none.
+pub(super) const POSITIONS: u64 = 131_072;
+
+/// The token of `<image_soft_token>` in the tokenizer of every Gemma 3
+/// model.
+const IMAGE_TOKEN: u64 = 262_144;
+
 /// Whether `config` is a JSON object whose `architectures` is Gemma 3's.
-pub(super) fn is_gemma3(config: &[u8]) -> bool {
-    match Json::parse(config)
-        .ok()
-        .as_ref()
-        .and_then(|j| j.get("architectures"))
-    {
+pub(super) fn is_gemma3(config: &Json) -> bool {
+    match config.get("architectures") {
         Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
         _ => false,
     }
@@ -46,21 +51,31 @@ struct Config {
     /// Whether each layer has full attention rather than a sliding window.
     full: Vec<bool>,
     window: u64,
-    theta: f64,
-    local_theta: f64,
+    /// RoPE of the layers with full attention.
+    rope: Rope,
+    /// RoPE of the layers with a sliding window.
+    local_rope: Rope,
     scalar: f64,
     eps: f64,
     tied: bool,
 }
 
-pub(super) fn program(config: &[u8], o: &NewOptions) -> Result<String, String> {
+/// RoPE of the layers of one kind.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Rope {
+    base: f64,
+    /// Linear scaling divides each position by this. 1 without scaling.
+    factor: f64,
+}
+
+pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
     Ok(write(&read(config)?, o))
 }
 
 /// A positive whole number of `obj`, or `default` if it has none.
-fn count(obj: &Json, name: &str, default: Option<u64>) -> Result<u64, String> {
+fn count(obj: &Json, name: &str, default: u64) -> Result<u64, String> {
     match obj.get(name) {
-        None => default.ok_or_else(|| format!("the config has no `{name}`")),
+        None => Ok(default),
         Some(v) => v
             .as_u64()
             .filter(|&n| n > 0)
@@ -79,44 +94,59 @@ fn positive(obj: &Json, at: &str, name: &str, default: f64) -> Result<f64, Strin
     }
 }
 
-/// Refuses a RoPE scaling in `v`, the object of the config's `field`.
-fn plain_rope(field: &str, v: &Json) -> Result<(), String> {
-    match v
-        .get("rope_type")
-        .or_else(|| v.get("type"))
-        .map(Json::as_str)
-    {
-        None | Some(Some("default")) => {}
-        Some(Some(k)) => return Err(refused(&format!("{field}.rope_type"), &format!("is {k}"))),
-        Some(None) => return Err(refused(&format!("{field}.rope_type"), "is not a name")),
+impl Rope {
+    /// Reads `v`, the object of the config's `field`, over this RoPE.
+    fn update(&mut self, field: &str, v: &Json) -> Result<(), String> {
+        let at = |name: &str| format!("{field}.{name}");
+        match v
+            .get("rope_type")
+            .or_else(|| v.get("type"))
+            .map(Json::as_str)
+        {
+            None => {}
+            Some(Some("default")) => self.factor = 1.0,
+            Some(Some("linear")) if v.get("factor").is_none() => {
+                return Err(refused(&at("rope_type"), "is linear without `factor`"));
+            }
+            Some(Some("linear")) => {
+                self.factor = positive(v, &at(""), "factor", 1.0)?;
+            }
+            Some(Some(k)) => return Err(refused(&at("rope_type"), &format!("is {k}"))),
+            Some(None) => return Err(refused(&at("rope_type"), "is not a name")),
+        }
+        self.base = positive(v, &at(""), "rope_theta", self.base)?;
+        match v.get("partial_rotary_factor").map(Json::as_f64) {
+            None | Some(Some(1.0)) => Ok(()),
+            Some(_) => Err(refused(&at("partial_rotary_factor"), "is not 1")),
+        }
     }
-    match v.get("partial_rotary_factor").map(Json::as_f64) {
-        None | Some(Some(1.0)) => Ok(()),
-        Some(_) => Err(refused(
-            &format!("{field}.partial_rotary_factor"),
-            "is not 1",
-        )),
+
+    /// What the header comment says about it.
+    fn note(&self) -> String {
+        match self.factor {
+            1.0 => format!("base {}", self.base),
+            f => format!("base {} and positions scaled down by {f}", self.base),
+        }
     }
 }
 
 /// Reads `config` as transformers' `Gemma3TextConfig` does, with its
 /// defaults for the fields that a config leaves out.
-fn read(config: &[u8]) -> Result<Config, String> {
-    let j = Json::parse(config)?;
+fn read(j: &Json) -> Result<Config, String> {
     let (vocab, hidden, layers, heads, mlp) = (
-        count(&j, "vocab_size", None)?,
-        count(&j, "hidden_size", None)?,
-        count(&j, "num_hidden_layers", None)?,
-        count(&j, "num_attention_heads", None)?,
-        count(&j, "intermediate_size", None)?,
+        count(j, "vocab_size", 262_208)?,
+        count(j, "hidden_size", 2304)?,
+        count(j, "num_hidden_layers", 26)?,
+        count(j, "num_attention_heads", 8)?,
+        count(j, "intermediate_size", 9216)?,
     );
-    let kv_heads = count(&j, "num_key_value_heads", Some(4))?;
+    let kv_heads = count(j, "num_key_value_heads", 4)?;
     if heads % kv_heads != 0 {
         return Err(format!(
             "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
         ));
     }
-    let head = count(&j, "head_dim", Some(256))?;
+    let head = count(j, "head_dim", 256)?;
     if head % 2 != 0 {
         return Err(format!(
             "`head_dim` is {head}. RoPE turns pairs of channels, so it needs an even number"
@@ -151,7 +181,7 @@ fn read(config: &[u8]) -> Result<Config, String> {
     {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    not_quantized(&j)?;
+    not_quantized(j)?;
 
     // Layer i has full attention when `layer_types` says so. Older configs
     // give only `sliding_window_pattern`: every sixth layer by default.
@@ -175,36 +205,41 @@ fn read(config: &[u8]) -> Result<Config, String> {
         }
         Some(_) => return Err(refused("layer_types", "is not a list")),
         None => {
-            let p = count(&j, "sliding_window_pattern", Some(6))?;
+            let p = count(j, "sliding_window_pattern", 6)?;
             (1..=layers).map(|i| i % p == 0).collect()
         }
     };
-    let window = count(&j, "sliding_window", Some(4096))?;
+    let window = count(j, "sliding_window", 4096)?;
 
     // transformers takes each base from `rope_parameters` first, then from
     // `rope_theta` and `rope_local_base_freq`. `rope_scaling` applies to
     // the layers with full attention.
-    let mut theta = positive(&j, "", "rope_theta", 1_000_000.0)?;
-    let mut local_theta = positive(&j, "", "rope_local_base_freq", 10_000.0)?;
+    let mut rope = Rope {
+        base: positive(j, "", "rope_theta", 1_000_000.0)?,
+        factor: 1.0,
+    };
+    let mut local_rope = Rope {
+        base: positive(j, "", "rope_local_base_freq", 10_000.0)?,
+        factor: 1.0,
+    };
     if let Some(p) = j.get("rope_parameters") {
         let Json::Obj(members) = p else {
             return Err(refused("rope_parameters", "is not an object"));
         };
         for (k, v) in members {
             let at = format!("rope_parameters.{k}");
-            let base = match k.as_str() {
-                "full_attention" => &mut theta,
-                "sliding_attention" => &mut local_theta,
+            let rope = match k.as_str() {
+                "full_attention" => &mut rope,
+                "sliding_attention" => &mut local_rope,
                 _ => return Err(refused(&at, "is not full_attention or sliding_attention")),
             };
             if *v != Json::Null {
-                plain_rope(&at, v)?;
-                *base = positive(v, &format!("{at}."), "rope_theta", *base)?;
+                rope.update(&at, v)?;
             }
         }
     }
     if let Some(s) = j.get("rope_scaling") {
-        plain_rope("rope_scaling", s)?;
+        rope.update("rope_scaling", s)?;
     }
     if j.get("partial_rotary_factor")
         .is_some_and(|f| f.as_f64() != Some(1.0))
@@ -221,10 +256,10 @@ fn read(config: &[u8]) -> Result<Config, String> {
         mlp,
         full,
         window,
-        theta,
-        local_theta,
-        scalar: positive(&j, "", "query_pre_attn_scalar", 256.0)?,
-        eps: positive(&j, "", "rms_norm_eps", 1e-6)?,
+        rope,
+        local_rope,
+        scalar: positive(j, "", "query_pre_attn_scalar", 256.0)?,
+        eps: positive(j, "", "rms_norm_eps", 1e-6)?,
         tied: flag("tie_word_embeddings", true)?,
     })
 }
@@ -256,18 +291,19 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let n_full = full.len() as u64;
     let rope = match n_full {
         0 => format!(
-            "RoPE with base {} and a sliding window of {} tokens in every layer",
-            c.local_theta, c.window
+            "RoPE with {} and a sliding window of {} tokens in every layer",
+            c.local_rope.note(),
+            c.window
         ),
         n if n == c.layers => format!(
-            "RoPE with base {} and full attention in every layer",
-            c.theta
+            "RoPE with {} and full attention in every layer",
+            c.rope.note()
         ),
         n => format!(
-            "RoPE with base {} in the {n} layers with full attention and base {} in the {} \
+            "RoPE with {} in the {n} layers with full attention and {} in the {} \
              with a sliding window of {} tokens",
-            c.theta,
-            c.local_theta,
+            c.rope.note(),
+            c.local_rope.note(),
             c.layers - n,
             c.window
         ),
@@ -295,9 +331,18 @@ fn write(c: &Config, o: &NewOptions) -> String {
         &w,
         lora.is_some(),
         o.tune,
-        "The loss covers all V rows of the embedding, as in transformers. \
-         The tokenizer's image token has no row, so a prompt or a token file \
-         with it is refused.",
+        match c.vocab <= IMAGE_TOKEN {
+            true => {
+                "The loss covers all V rows of the embedding, as in transformers. \
+                 The tokenizer's image token has no row, so a prompt or a token file \
+                 with it is refused."
+            }
+            false => {
+                "The loss covers all V rows of the embedding, as in transformers. \
+                 The tokenizer's image token has a row, but the model gets no image \
+                 in its place."
+            }
+        },
     );
 
     s += &format!(
@@ -316,12 +361,24 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.head,
         c.kv_heads,
         c.mlp,
-        c.theta,
-        c.local_theta,
+        c.rope.base,
+        c.local_rope.base,
         c.scalar,
         o.batch,
         o.context
     );
+    if c.rope.factor != 1.0 {
+        s += &format!(
+            "const FACTOR = {:?};   // linear RoPE scaling of the layers with full attention\n",
+            c.rope.factor
+        );
+    }
+    if c.local_rope.factor != 1.0 {
+        s += &format!(
+            "const LOCAL_FACTOR = {:?};   // linear RoPE scaling of the layers with a sliding window\n",
+            c.local_rope.factor
+        );
+    }
     if full.len() < c.full.len() {
         s += &format!("const WINDOW = {};   // sliding_window\n", c.window);
     }
@@ -446,7 +503,13 @@ fn gelu[..S](x: f32[..S]) -> f32[..S] {
 /// The layer function and the forward function. `full` holds the layers
 /// with full attention.
 fn forward(c: &Config, full: &[u64], lora: Option<&Lora>) -> String {
-    let angle = |base: &str| format!("pos * exp(arange(R) * (-log({base}) / R))");
+    let angle = |local: &str, rope: &Rope| {
+        let angle = format!("pos * exp(arange(R) * (-log({local}THETA) / R))");
+        match rope.factor {
+            1.0 => angle,
+            _ => format!("{angle} / {local}FACTOR"),
+        }
+    };
     let n_full = full.len() as u64;
     // The lines of the shared helpers are indented for a loop body.
     let qk_norm: String = (qk_norm_lines(lora).lines())
@@ -489,14 +552,17 @@ fn forward(m: Gemma3, idx: i32[B, T]) -> f32[B, T, V] {{
   let ct_g = cos(global);  let st_g = sin(global);
   let ct_l = cos(local);  let st_l = sin(local);
 ",
-            angle("THETA"),
-            angle("LOCAL_THETA"),
+            angle("", &c.rope),
+            angle("LOCAL_", &c.local_rope),
         );
     } else {
-        let base = if n_full == 0 { "LOCAL_THETA" } else { "THETA" };
+        let angle = match n_full {
+            0 => angle("LOCAL_", &c.local_rope),
+            _ => angle("", &c.rope),
+        };
         s += &format!(
             "  let angle = {};   // [T, R]\n  let ct = cos(angle);\n  let st = sin(angle);\n",
-            angle(base)
+            angle
         );
     }
     s += "  var x = m.wte[idx] * sqrt(C);                                  // scaled as transformers scales it\n";
@@ -666,6 +732,25 @@ mod tests {
         assert_eq!(hf_program(newer.as_bytes(), &opts()).unwrap(), want);
     }
 
+    /// Newer configs give the scaling in `rope_parameters`, for either kind
+    /// of layer.
+    #[test]
+    fn linear_rope_scaling_is_read_from_either_field() {
+        let scaled = |edit: &str| hf_program(edited(edit).as_bytes(), &opts()).unwrap();
+        let old = scaled(r#""rope_scaling": {"rope_type": "linear", "factor": 8.0}"#);
+        assert!(old.contains("const FACTOR = 8.0;") && !old.contains("LOCAL_FACTOR"));
+        let new = scaled(
+            r#""rope_parameters": {"full_attention": {"rope_type": "linear", "factor": 8.0}}"#,
+        );
+        assert_eq!(new, old);
+        let local = scaled(
+            r#""rope_parameters": {"sliding_attention": {"rope_type": "linear", "factor": 2}}"#,
+        );
+        assert!(local.contains("(-log(LOCAL_THETA) / R)) / LOCAL_FACTOR;"));
+        assert!(!local.contains("const FACTOR"));
+        compile(&local);
+    }
+
     #[test]
     fn untied_and_uniform_models_compile() {
         let untied = edited(r#""tie_word_embeddings": false"#);
@@ -713,12 +798,20 @@ mod tests {
     fn refusals_name_the_field() {
         for (edit, field) in [
             (
-                r#""rope_scaling": {"rope_type": "linear", "factor": 8.0}"#,
-                "`rope_scaling.rope_type` is linear",
+                r#""rope_scaling": {"rope_type": "dynamic", "factor": 8.0}"#,
+                "`rope_scaling.rope_type` is dynamic",
             ),
             (
-                r#""rope_parameters": {"full_attention": {"rope_type": "linear", "factor": 8.0}}"#,
-                "`rope_parameters.full_attention.rope_type` is linear",
+                r#""rope_scaling": {"rope_type": "linear"}"#,
+                "`rope_scaling.rope_type` is linear without `factor`",
+            ),
+            (
+                r#""rope_scaling": {"rope_type": "linear", "factor": 0}"#,
+                "`rope_scaling.factor` is not a number above 0",
+            ),
+            (
+                r#""rope_parameters": {"full_attention": {"rope_type": "yarn", "factor": 8.0}}"#,
+                "`rope_parameters.full_attention.rope_type` is yarn",
             ),
             (
                 r#""rope_parameters": {"rope_type": "default"}"#,
