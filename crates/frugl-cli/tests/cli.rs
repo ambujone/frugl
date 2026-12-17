@@ -2131,6 +2131,69 @@ fn tiny_chat_model(dir: &Path) {
     );
 }
 
+/// The export of a multimodal model is its text model: the weights under the
+/// text model's own names and a `config.json` that says so, from which
+/// `frugl new` writes the same program.
+#[test]
+fn export_of_a_multimodal_model_is_its_text_model() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-multimodal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = include_str!("../../frugl-train/tests/gemma3_multimodal_config.json");
+    std::fs::write(path("config.json"), config).unwrap();
+    std::fs::write(path("generation_config.json"), "{}").unwrap();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &[7; 64], 32).unwrap();
+    }
+    let new = |config: &str, out: &str| {
+        let run = frugl(&["new", config, "-o", out, "--batch", "1", "--context", "8"]);
+        assert!(run.status.success(), "{run:?}");
+        std::fs::read_to_string(out).unwrap()
+    };
+    let src = new(&path("config.json"), &path("m.frugl"));
+    // The one that trains starts from the init.
+    let init = src.replace(r#"Gemma3 from "model.safetensors""#, "Gemma3");
+    std::fs::write(path("init.frugl"), init).unwrap();
+    let (init, ck) = (path("init.frugl"), path("m.ck"));
+    let run = frugl(&[
+        "train",
+        &init,
+        "--backend",
+        "interp",
+        "--steps",
+        "1",
+        "--sample",
+        "0",
+        "--save",
+        &ck,
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let export = |out: &str| {
+        let run = frugl(&["export", &path("m.frugl"), "--load", &ck, "-o", out]);
+        assert!(run.status.success(), "{run:?}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let out = path("text/model.safetensors");
+    assert_eq!(
+        export(&out),
+        format!(
+            "wrote {out}\nwrote config.json for the text model, without the parts that read \
+             images\ncopied generation_config.json from {}\n",
+            dir.display()
+        )
+    );
+    let alone = new(&path("text/config.json"), &path("text/m.frugl"));
+    assert!(src.ends_with(&alone) && alone.starts_with("// A Gemma3ForCausalLM model"));
+    // Next to the model it started from, its config.json stays as it is.
+    let out = path("tuned.safetensors");
+    assert_eq!(export(&out), format!("wrote {out}\n"));
+    assert_eq!(
+        std::fs::read_to_string(path("config.json")).unwrap(),
+        config
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl sample --prompts` writes each prompt of a JSONL file with the
 /// chat template and a JSON line for each reply: the tiny chat model
 /// answers ping with pong and sea with salt and stops at the end of the

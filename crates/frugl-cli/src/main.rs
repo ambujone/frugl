@@ -2689,7 +2689,10 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     println!("wrote {}", out.display());
     if let Some(model) = model {
-        let copied = copy_model_files(&model, dir_of(out))?;
+        let (copied, text) = copy_model_files(&model, dir_of(out))?;
+        if text {
+            println!("wrote config.json for the text model, without the parts that read images");
+        }
         if !copied.is_empty() {
             println!("copied {} from {}", list(&copied), model.display());
         }
@@ -2721,21 +2724,32 @@ const MODEL_META: [&str; 6] = [
 ];
 
 /// Copies those of [`MODEL_META`] that `src` has to `dst`, unless the two
-/// are the same directory, and returns their names.
-fn copy_model_files(src: &Path, dst: &Path) -> Result<Vec<&'static str>, String> {
+/// are the same directory, and returns their names. The weights that frugl
+/// writes for a multimodal model are its text model's, so `dst` gets the
+/// `config.json` of that in place of a copy. Returns whether it did.
+fn copy_model_files(src: &Path, dst: &Path) -> Result<(Vec<&'static str>, bool), String> {
     let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
     if same(src, dst) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
+    let config = src.join("config.json");
+    let text = match std::fs::read(&config) {
+        Ok(bytes) => {
+            frugl_train::hf_text_config(&bytes).map_err(|e| format!("{}: {e}", config.display()))?
+        }
+        Err(_) => None,
+    };
     let mut copied = Vec::new();
     for f in MODEL_META {
         let from = src.join(f);
-        if from.is_file() {
+        if let ("config.json", Some(text)) = (f, &text) {
+            std::fs::write(dst.join(f), text).map_err(|e| file_error(&dst.join(f), &e))?;
+        } else if from.is_file() {
             std::fs::copy(&from, dst.join(f)).map_err(|e| file_error(&dst.join(f), &e))?;
             copied.push(f);
         }
     }
-    Ok(copied)
+    Ok((copied, text.is_some()))
 }
 
 /// The directory of file `path`, `.` for a bare file name.

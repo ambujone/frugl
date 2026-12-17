@@ -48,7 +48,7 @@ pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_metal::GemmKernel;
 pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
-pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program};
+pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program, hf_text_config};
 pub use kv::{Kv, prefill_chunk};
 pub use learned::Learned;
 pub use native::{
