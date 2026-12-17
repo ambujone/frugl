@@ -143,7 +143,11 @@ pub struct Tokens(Store);
 enum Store {
     Short(Vec<u16>),
     Long(Vec<u32>),
-    #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+    #[cfg(all(
+        any(unix, windows),
+        target_endian = "little",
+        target_pointer_width = "64"
+    ))]
     Mapped(map::Map),
 }
 
@@ -179,7 +183,11 @@ impl Tokens {
         match &self.0 {
             Store::Short(v) => Ids::Short(v),
             Store::Long(v) => Ids::Long(v),
-            #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+            #[cfg(all(
+                any(unix, windows),
+                target_endian = "little",
+                target_pointer_width = "64"
+            ))]
             Store::Mapped(m) => m.tokens(),
         }
     }
@@ -206,7 +214,11 @@ impl Tokens {
         match &self.0 {
             Store::Short(v) => Ok(v.iter().position(|&k| at_least(k as u32))),
             Store::Long(v) => Ok(v.iter().position(|&k| at_least(k))),
-            #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+            #[cfg(all(
+                any(unix, windows),
+                target_endian = "little",
+                target_pointer_width = "64"
+            ))]
             Store::Mapped(m) => m.first_at_least(limit).map_err(|e| crate::io_message(&e)),
         }
     }
@@ -316,7 +328,11 @@ fn read_tokens(path: &Path) -> Result<Tokens, String> {
             width * n
         ));
     }
-    #[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+    #[cfg(all(
+        any(unix, windows),
+        target_endian = "little",
+        target_pointer_width = "64"
+    ))]
     let mut file = match map::Map::new(file, n, width) {
         Ok(m) => return Ok(Tokens(Store::Mapped(m))),
         Err(file) => file,
@@ -383,34 +399,21 @@ pub fn write_tokens(path: &Path, tokens: &[u32], vocab: usize) -> Result<(), Str
     })
 }
 
-/// A read-only `mmap` of a token file. The file's little-endian tokens are
+/// A read-only mapping of a token file. The file's little-endian tokens are
 /// used in place, so this needs a little-endian machine.
-#[cfg(all(unix, target_endian = "little", target_pointer_width = "64"))]
+#[cfg(all(
+    any(unix, windows),
+    target_endian = "little",
+    target_pointer_width = "64"
+))]
 mod map {
-    use std::ffi::{c_int, c_void};
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::FileExt;
-
-    const PROT_READ: c_int = 1;
-    const MAP_PRIVATE: c_int = 2;
-
-    unsafe extern "C" {
-        fn mmap(
-            addr: *mut c_void,
-            len: usize,
-            prot: c_int,
-            flags: c_int,
-            fd: c_int,
-            off: i64,
-        ) -> *mut c_void;
-        fn munmap(addr: *mut c_void, len: usize) -> c_int;
-    }
+    use crate::sys;
 
     /// Bytes read at a time when a scan reads the file.
     const CHUNK: usize = 4 << 20;
 
     pub struct Map {
-        ptr: *mut c_void,
+        ptr: *const u8,
         bytes: usize,
         tokens: usize,
         /// The bytes of a token: 2 or 4.
@@ -427,12 +430,9 @@ mod map {
         /// or gives the file back if the system cannot map it.
         pub fn new(file: std::fs::File, tokens: usize, width: usize) -> Result<Map, std::fs::File> {
             let bytes = super::HEADER + width * tokens;
-            let fd = file.as_raw_fd();
-            let ptr = unsafe { mmap(std::ptr::null_mut(), bytes, PROT_READ, MAP_PRIVATE, fd, 0) };
-            // MAP_FAILED is -1.
-            if ptr as isize == -1 {
+            let Some(ptr) = sys::map_file(&file, bytes) else {
                 return Err(file);
-            }
+            };
             Ok(Map {
                 ptr,
                 bytes,
@@ -451,8 +451,7 @@ mod map {
             while done < self.tokens {
                 let n = (self.tokens - done).min(CHUNK / w);
                 let chunk = &mut buf[..w * n];
-                self.file
-                    .read_exact_at(chunk, (super::HEADER + w * done) as u64)?;
+                sys::read_exact_at(&self.file, chunk, (super::HEADER + w * done) as u64)?;
                 let found = match w {
                     2 => chunk
                         .as_chunks()
@@ -477,7 +476,7 @@ mod map {
             // The header is 1024 bytes and mappings start on a page, so the
             // tokens are aligned.
             unsafe {
-                let start = self.ptr.cast::<u8>().add(super::HEADER);
+                let start = self.ptr.add(super::HEADER);
                 match self.width {
                     2 => super::Ids::Short(std::slice::from_raw_parts(start.cast(), self.tokens)),
                     _ => super::Ids::Long(std::slice::from_raw_parts(start.cast(), self.tokens)),
@@ -488,7 +487,7 @@ mod map {
 
     impl Drop for Map {
         fn drop(&mut self) {
-            unsafe { munmap(self.ptr, self.bytes) };
+            unsafe { sys::unmap_file(self.ptr, self.bytes) };
         }
     }
 }

@@ -2,20 +2,40 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
 const MEM_DECOMMIT: u32 = 0x4000;
 const MEM_RELEASE: u32 = 0x8000;
+const PAGE_READONLY: u32 = 2;
 const PAGE_READWRITE: u32 = 4;
+const FILE_MAP_READ: u32 = 4;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn VirtualAlloc(addr: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
     fn VirtualFree(addr: *mut c_void, size: usize, kind: u32) -> i32;
+    fn CreateFileMappingW(
+        file: *mut c_void,
+        security: *const c_void,
+        protect: u32,
+        size_high: u32,
+        size_low: u32,
+        name: *const u16,
+    ) -> *mut c_void;
+    fn MapViewOfFile(
+        mapping: *mut c_void,
+        access: u32,
+        offset_high: u32,
+        offset_low: u32,
+        bytes: usize,
+    ) -> *mut c_void;
+    fn UnmapViewOfFile(addr: *const c_void) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
     fn LoadLibraryW(path: *const u16) -> *mut c_void;
     fn GetProcAddress(lib: *mut c_void, name: *const c_char) -> *mut c_void;
     fn FreeLibrary(lib: *mut c_void) -> i32;
@@ -100,4 +120,49 @@ pub fn touch(path: &Path) {
     if let Ok(f) = file {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
+}
+
+/// Maps the first `bytes` bytes of `file` to read them, or gives `None` if
+/// the system cannot.
+pub fn map_file(file: &std::fs::File, bytes: usize) -> Option<*const u8> {
+    let (file, none) = (file.as_raw_handle(), std::ptr::null());
+    unsafe {
+        // A mapping of size 0 has the size of the file.
+        let mapping = CreateFileMappingW(file, none, PAGE_READONLY, 0, 0, std::ptr::null());
+        if mapping.is_null() {
+            return None;
+        }
+        let ptr = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, bytes);
+        // The view keeps the mapping open.
+        CloseHandle(mapping);
+        (!ptr.is_null()).then_some(ptr.cast_const().cast())
+    }
+}
+
+/// Frees a mapping of a file.
+///
+/// # Safety
+///
+/// `ptr` must be that of a mapping that [`map_file`] made and nothing may
+/// use it afterwards.
+pub unsafe fn unmap_file(ptr: *const u8, _bytes: usize) {
+    unsafe { UnmapViewOfFile(ptr.cast()) };
+}
+
+/// Fills `buf` with the bytes of `file` from `offset` on.
+pub fn read_exact_at(
+    file: &std::fs::File,
+    mut buf: &mut [u8],
+    mut offset: u64,
+) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+        }
+    }
+    Ok(())
 }
