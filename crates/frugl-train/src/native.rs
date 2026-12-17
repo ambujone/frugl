@@ -29,7 +29,7 @@ use crate::safetensors::bf16_to_f32;
 use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
     Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampled, Sampling,
-    TokenSampling, Trainer, row_chunks,
+    TokenSampling, Trainer, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{GemmLib, Options, emit};
@@ -99,9 +99,8 @@ pub fn check_metal() -> Result<(), String> {
 /// a larger arena does not run, though the computer may have the memory.
 pub fn metal_max_buffer() -> Result<u64, String> {
     let (h, dev) = metal_device()?;
-    let sym = |name: &CStr| match unsafe { dlsym(h, name.as_ptr()) } {
-        f if f.is_null() => Err(format!("no {}: {}", name.to_string_lossy(), dl_error())),
-        f => Ok(f),
+    let sym = |name: &CStr| {
+        sys::symbol(h, name).map_err(|e| format!("no {}: {e}", name.to_string_lossy()))
     };
     type Sel = unsafe extern "C" fn(*const c_char) -> *mut c_void;
     type Get = unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize;
@@ -119,16 +118,11 @@ fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
     if !cfg!(target_os = "macos") {
         return Err("Metal needs macOS and a Metal GPU".into());
     }
-    let path = c"/System/Library/Frameworks/Metal.framework/Metal";
+    let path = Path::new("/System/Library/Frameworks/Metal.framework/Metal");
     // The handle stays open: the step loads the same framework.
-    let h = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-    if h.is_null() {
-        return Err(format!("cannot load the Metal framework: {}", dl_error()));
-    }
-    let f = unsafe { dlsym(h, c"MTLCreateSystemDefaultDevice".as_ptr()) };
-    if f.is_null() {
-        return Err(format!("the Metal framework has no device: {}", dl_error()));
-    }
+    let h = sys::open(path).map_err(|e| format!("cannot load the Metal framework: {e}"))?;
+    let f = sys::symbol(h, c"MTLCreateSystemDefaultDevice")
+        .map_err(|e| format!("the Metal framework has no device: {e}"))?;
     let create: unsafe extern "C" fn() -> *mut c_void = unsafe { std::mem::transmute(f) };
     match unsafe { create() } {
         dev if dev.is_null() => Err("this Mac has no Metal device".into()),
@@ -148,19 +142,11 @@ pub fn check_cuda() -> Result<(), String> {
         );
     }
     // The handle stays open: the step loads the same driver.
-    let h = unsafe { dlopen(c"libcuda.so.1".as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-    if h.is_null() {
-        return Err(format!("cannot load the NVIDIA driver: {}", dl_error()));
-    }
-    let (init, count) = unsafe {
-        (
-            dlsym(h, c"cuInit".as_ptr()),
-            dlsym(h, c"cuDeviceGetCount".as_ptr()),
-        )
-    };
-    if init.is_null() || count.is_null() {
-        return Err(format!("the NVIDIA driver has no CUDA: {}", dl_error()));
-    }
+    let h = sys::open(Path::new("libcuda.so.1"))
+        .map_err(|e| format!("cannot load the NVIDIA driver: {e}"))?;
+    let sym =
+        |name| sys::symbol(h, name).map_err(|e| format!("the NVIDIA driver has no CUDA: {e}"));
+    let (init, count) = (sym(c"cuInit")?, sym(c"cuDeviceGetCount")?);
     let init: unsafe extern "C" fn(u32) -> c_int = unsafe { std::mem::transmute(init) };
     let count: unsafe extern "C" fn(*mut c_int) -> c_int = unsafe { std::mem::transmute(count) };
     let mut gpus = 0;
@@ -182,17 +168,11 @@ pub fn check_cuda() -> Result<(), String> {
 /// reports them. Free memory counts what other programs hold.
 pub fn cuda_memory() -> Result<(u64, u64), String> {
     // The handle stays open: the step loads the same driver.
-    let h = unsafe { dlopen(c"libcuda.so.1".as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-    if h.is_null() {
-        return Err(format!("cannot load the NVIDIA driver: {}", dl_error()));
-    }
-    let sym = |name: &CStr| match unsafe { dlsym(h, name.as_ptr()) } {
-        f if f.is_null() => Err(format!(
-            "the NVIDIA driver has no {}: {}",
-            name.to_string_lossy(),
-            dl_error()
-        )),
-        f => Ok(f),
+    let h = sys::open(Path::new("libcuda.so.1"))
+        .map_err(|e| format!("cannot load the NVIDIA driver: {e}"))?;
+    let sym = |name: &CStr| {
+        sys::symbol(h, name)
+            .map_err(|e| format!("the NVIDIA driver has no {}: {e}", name.to_string_lossy()))
     };
     type Init = unsafe extern "C" fn(u32) -> c_int;
     type Get = unsafe extern "C" fn(*mut c_int, c_int) -> c_int;
@@ -2407,31 +2387,10 @@ struct Arena {
     device_copy: Cell<Option<ReleaseFn>>,
 }
 
-/// A new zeroed mapping of `bytes` bytes, or null if the system has no
-/// room for it.
-fn map(bytes: usize) -> *mut u8 {
-    let ptr = unsafe {
-        mmap(
-            std::ptr::null_mut(),
-            bytes,
-            PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANON,
-            -1,
-            0,
-        )
-    };
-    // MAP_FAILED is -1.
-    if ptr as isize == -1 {
-        std::ptr::null_mut()
-    } else {
-        ptr.cast()
-    }
-}
-
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
         let bytes = bytes.max(1).next_multiple_of(PAGE);
-        let ptr = map(bytes);
+        let ptr = sys::map(bytes);
         if ptr.is_null() {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
         }
@@ -2454,18 +2413,7 @@ impl Arena {
     fn discard(&self, offset: usize, len: usize) {
         let (start, end) = (offset.next_multiple_of(PAGE), (offset + len) / PAGE * PAGE);
         if start < end {
-            // Fresh pages mapped over the old ones replace them. If that
-            // fails, the old pages stay until the arena is dropped.
-            unsafe {
-                mmap(
-                    self.ptr.add(start).cast(),
-                    end - start,
-                    PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANON | MAP_FIXED,
-                    -1,
-                    0,
-                )
-            };
+            unsafe { sys::discard(self.ptr.add(start), end - start) };
         }
     }
 }
@@ -2473,7 +2421,7 @@ impl Arena {
 impl Drop for Arena {
     fn drop(&mut self) {
         self.release_device_copy();
-        unsafe { munmap(self.ptr.cast(), self.bytes) };
+        unsafe { sys::unmap(self.ptr, self.bytes) };
     }
 }
 
@@ -2497,7 +2445,7 @@ fn mapped(l: std::alloc::Layout) -> bool {
 unsafe impl std::alloc::GlobalAlloc for MapLarge {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
         if mapped(l) {
-            map(l.size())
+            sys::map(l.size())
         } else {
             unsafe { std::alloc::System.alloc(l) }
         }
@@ -2505,7 +2453,7 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
 
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
         if mapped(l) {
-            map(l.size())
+            sys::map(l.size())
         } else {
             unsafe { std::alloc::System.alloc_zeroed(l) }
         }
@@ -2513,7 +2461,7 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
 
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
         if mapped(l) {
-            unsafe { munmap(p.cast(), l.size()) };
+            unsafe { sys::unmap(p, l.size()) };
         } else {
             unsafe { std::alloc::System.dealloc(p, l) }
         }
@@ -2535,57 +2483,12 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
     }
 }
 
-/// A shared library opened with `dlopen`.
+/// A compiled step, loaded as a shared library.
 struct Library(*mut c_void);
-
-#[cfg(target_os = "macos")]
-const RTLD_LOCAL: c_int = 4;
-#[cfg(not(target_os = "macos"))]
-const RTLD_LOCAL: c_int = 0;
-const RTLD_NOW: c_int = 2;
-
-const PROT_READ: c_int = 1;
-const PROT_WRITE: c_int = 2;
-const MAP_PRIVATE: c_int = 2;
-const MAP_FIXED: c_int = 0x10;
-#[cfg(target_os = "macos")]
-const MAP_ANON: c_int = 0x1000;
-#[cfg(not(target_os = "macos"))]
-const MAP_ANON: c_int = 0x20;
-
-unsafe extern "C" {
-    fn mmap(
-        addr: *mut c_void,
-        len: usize,
-        prot: c_int,
-        flags: c_int,
-        fd: c_int,
-        off: i64,
-    ) -> *mut c_void;
-    fn munmap(addr: *mut c_void, len: usize) -> c_int;
-    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-    fn dlclose(handle: *mut c_void) -> c_int;
-    fn dlerror() -> *mut c_char;
-}
-
-fn dl_error() -> String {
-    let e = unsafe { dlerror() };
-    if e.is_null() {
-        "unknown error".into()
-    } else {
-        unsafe { CStr::from_ptr(e) }.to_string_lossy().into_owned()
-    }
-}
 
 impl Library {
     fn open(path: &Path) -> Result<Library, String> {
-        let c = CString::new(path.as_os_str().as_encoded_bytes())
-            .map_err(|_| format!("{}: bad path", path.display()))?;
-        let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
-        if h.is_null() {
-            return Err(format!("cannot load the C step: {}", dl_error()));
-        }
+        let h = sys::open(path).map_err(|e| format!("cannot load the C step: {e}"))?;
         Ok(Library(h))
     }
 
@@ -2598,20 +2501,15 @@ impl Library {
     unsafe fn sym<F: Copy>(&self, model: &str, name: &str) -> Result<F, String> {
         assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
         let c = CString::new(format!("{model}_{name}")).unwrap();
-        let p = unsafe { dlsym(self.0, c.as_ptr()) };
-        if p.is_null() {
-            return Err(format!(
-                "the C step has no `{model}_{name}`: {}",
-                dl_error()
-            ));
-        }
+        let p = sys::symbol(self.0, &c)
+            .map_err(|e| format!("the C step has no `{model}_{name}`: {e}"))?;
         Ok(unsafe { std::mem::transmute_copy(&p) })
     }
 }
 
 impl Drop for Library {
     fn drop(&mut self) {
-        unsafe { dlclose(self.0) };
+        unsafe { sys::close(self.0) };
     }
 }
 

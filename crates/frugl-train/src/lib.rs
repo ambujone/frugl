@@ -33,6 +33,7 @@ mod reward;
 mod rows;
 pub mod safetensors;
 mod sample;
+mod sys;
 mod tokenizer;
 
 pub use chat::{
