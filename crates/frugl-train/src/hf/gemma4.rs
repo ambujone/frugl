@@ -893,6 +893,47 @@ mod tests {
         assert_eq!(hf_longest(e2b.as_bytes()), Ok(Some(131_072)));
     }
 
+    /// E4B has one more layer with a sliding window before each with full
+    /// attention, two key/value heads and the same MLP in every layer.
+    #[test]
+    fn e4b_compiles_with_its_param_count() {
+        let mut e4b = config("", "");
+        for (from, edit) in [
+            (
+                r#""sliding_attention", "full_attention""#,
+                r#""sliding_attention", "sliding_attention", "full_attention""#,
+            ),
+            (r#""hidden_size": 1536"#, r#""hidden_size": 2560"#),
+            (
+                r#""intermediate_size": 6144"#,
+                r#""intermediate_size": 10240"#,
+            ),
+            (r#""num_hidden_layers": 35"#, r#""num_hidden_layers": 42"#),
+            (r#""num_key_value_heads": 1"#, r#""num_key_value_heads": 2"#),
+            (
+                r#""num_kv_shared_layers": 20"#,
+                r#""num_kv_shared_layers": 18"#,
+            ),
+            (
+                r#""use_double_wide_mlp": true"#,
+                r#""use_double_wide_mlp": false"#,
+            ),
+        ] {
+            assert!(e4b.contains(from), "{from}");
+            e4b = e4b.replace(from, edit);
+        }
+        let src = hf_program(e4b.as_bytes(), &opts()).unwrap();
+        let header = src.replace("\n//", "");
+        assert!(header.contains("7,463,013,418 params"), "{header}");
+        assert!(header.contains("18 layers read the keys and values of layers 22 and 23. Each"));
+        assert!(
+            src.contains("\"model.layers.{0..5,6..11,12..17,18..23}.self_attn.k_proj.weight\"")
+        );
+        assert!(src.contains("\"model.layers.{5,11,17,23}.self_attn.v_proj.weight\""));
+        assert!(src.contains("\"model.layers.{}.mlp.gate_proj.weight\""));
+        assert_eq!(params(&compile(&src)), 7_463_013_418);
+    }
+
     /// Without `use_double_wide_mlp` every layer has the same MLP, and
     /// without `num_kv_shared_layers` every layer has its own keys.
     #[test]
