@@ -560,9 +560,9 @@ counts as a letter or a number follows the Unicode version of the Rust
 toolchain that built frugl, so it can split words differently there.
 
 `--tokenizer` also takes a Hugging Face `tokenizer.json` with a BPE model,
-which lists its merges. The model is byte-level, as in GPT-2 and Llama 3,
-or SentencePiece's, as in Llama 2, Mistral and Gemma 3. The sections on
-[SmolLM2](#smollm2-135m-from-hugging-face) and
+which lists its merges. The model is byte-level, as in GPT-2 and Llama 3, or
+SentencePiece's, as in Llama 2, Mistral, Gemma 3 and Gemma 4. The sections
+on [SmolLM2](#smollm2-135m-from-hugging-face) and
 [TinyLlama](#tinyllama-11b-from-hugging-face) say which files frugl reads.
 There is no Unigram, WordPiece or other tokenizer.
 
@@ -1264,21 +1264,21 @@ The capital of Italy is Rome.
 ```
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows six kinds of templates: ChatML, which
+`tokenizer_config.json`. frugl knows seven kinds of templates: ChatML, which
 SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, that of Llama 3 and
-3.2 Instruct, Gemma 3's and that of Mistral 7B Instruct v0.3. Another template
-is an error. frugl writes the template in Rust instead of running its
-Jinja code, and its tokens are those of transformers'
+3.2 Instruct, Gemma 3's, that of Gemma 4 E2B and that of Mistral 7B Instruct
+v0.3. Another template is an error. frugl writes the template in Rust
+instead of running its Jinja code, and its tokens are those of transformers'
 `apply_chat_template` on 10 conversations for each of SmolLM2-135M,
-Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B,
-on 26 for Qwen3.5-0.8B, on 13 for gemma-3-270m-it and on 15 for Mistral-7B-Instruct-v0.3. With a
-SentencePiece
-tokenizer, they were checked on NeuralHermes-2.5-Mistral-7B, a ChatML
-fine-tune of Mistral: the tokens and masks are those that transformers'
-`PreTrainedTokenizerFast` gives. Llama 3.2's template
-writes today's date into the system message in transformers. frugl writes
-the date the template falls back to, 26 Jul 2024, so the tokens do not
-change from day to day. The check gave transformers that date.
+Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on
+26 for Qwen3.5-0.8B, on 13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it and
+on 15 for Mistral-7B-Instruct-v0.3. With a SentencePiece tokenizer, they
+were checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral:
+the tokens and masks are those that transformers' `PreTrainedTokenizerFast`
+gives. Llama 3.2's template writes today's date into the system message in
+transformers. frugl writes the date the template falls back to, 26 Jul 2024,
+so the tokens do not change from day to day. The check gave transformers
+that date.
 
 Qwen3 can think before it answers. frugl turns thinking off, as
 `enable_thinking=False` does in transformers: the start of a reply ends
@@ -1313,6 +1313,12 @@ at `<end_of_turn>`.
 ```
 frugl chat gemma-3-270m-it
 ```
+
+Gemma 4's template writes the system message as a turn of its own and ends
+each turn with `<turn|>`. frugl turns thinking off, as transformers does
+unless you set `enable_thinking`, and leaves the thoughts in `<|channel>`
+blocks out of the replies it writes. The templates of the larger Gemma 4
+models start a reply with an empty thought and are an error.
 
 Mistral 7B Instruct v0.3's template writes each user message between
 `[INST]` and `[/INST]`, and nothing starts a reply, so the model writes
@@ -1838,6 +1844,7 @@ what was not checked.
 | [TinyLlama 1.1B](#tinyllama-11b-from-hugging-face) | 5.3e-5 | 7 GiB |
 | [Gemma 3 270M](#gemma-3-270m-from-hugging-face) | 1.1e-4 | 4.5 GiB |
 | [Gemma 3 4B](#gemma-3-4b-from-hugging-face), on a 16-core cloud CPU | 3.4e-4 | only LoRA was run |
+| [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) | 4.0e-4 | only LoRA was run |
 
 Qwen2.5-7B has not been run.
 
@@ -1890,7 +1897,8 @@ Otherwise it stops and names the config field it cannot follow: a
 `rope_scaling` other than Llama 3's, a `sliding_window` shorter than the
 context, an activation other than SiLU and extra biases. It also refuses
 other architectures. `Gemma3ForCausalLM` gets a program of its own,
-described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face), and so does
+described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face). So do Gemma 4
+E2B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
 `Qwen3MoeForCausalLM`, described in
 [Mixture-of-experts models](#mixture-of-experts-models), and
 `Qwen3_5ForConditionalGeneration`, described in [Qwen 3.5](#qwen-35). The
@@ -2771,6 +2779,111 @@ Not checked yet: a full fine-tune, a context above 2048 tokens and the 12B
 and 27B models. The programs that frugl writes for those two have the tensor
 names and shapes of the files on Hugging Face. Neither has been run.
 
+## Gemma 4 E2B from Hugging Face
+
+[Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) reads text,
+images and sound. frugl runs its text model, which has 4,628,569,379
+params. The download is 10.2 GB and needs no sign-in. frugl skips the
+tensors of the other parts and the 60 key and value tensors of layers 15 to
+34, which the model never reads.
+
+```
+frugl chat google/gemma-4-E2B-it --weights q4
+```
+
+The program computes these as transformers' `modeling_gemma4.py` does, and
+the rest as for [Gemma 3](#gemma-3-270m-from-hugging-face):
+
+- Each layer takes 256 channels of its own for each token. They come from a
+  table of 262,144 rows, which holds half of the params.
+- 28 layers have a sliding window of 512 tokens and heads of 256 channels. 7
+  layers see all earlier tokens with heads of 512 channels, and RoPE turns
+  the first 128 of them.
+- The last 20 layers have no keys and values. They read those of layer 13 or
+  14, so the KV cache holds 15 layers instead of 35.
+- The values go through an RMSNorm without a weight.
+- The logits go through `30 * tanh(logits / 30)`.
+
+Layers of different sizes have params of their own, so the program has one
+loop body for each kind of layer.
+
+`frugl new` refuses the Gemma 4 models without the table and those with a
+mixture of experts. The other size with a table, E4B, has not been run.
+
+### Checked against transformers
+
+Transformers 5.27 and PyTorch 2.15 in float32 gave the reference, and frugl
+ran its C backend in f32 on 6 prompts: English, code, a story, German, Hindi
+with numbers and the first 1,200 tokens of `docs/language.md`, more than
+twice the sliding window. The logits were within 2.1e-4 at every position of
+the short prompts (the largest is 30.0) and within 4.0e-4 at 19 positions of
+the long one. Reading a token at a time with the KV cache gave the logits of
+the whole text within 1.3e-4, for the long prompt at its last 33 positions
+after reading the rest at once. Greedy decoding added the same 24 tokens as
+transformers to each prompt.
+
+`frugl serve` was checked on a Tesla T4 at a context of 2048. Two greedy
+replies went past the window: 300 tokens after a prompt of 405 and 150 after
+one of 1,472. Transformers read each whole text in float32. The table counts
+the tokens of the replies that it also gives the highest probability, and how
+far the log probabilities of the replies' tokens are from its own:
+
+| weights | memory planned | same token | mean gap | largest gap |
+|---|---|---|---|---|
+| bf16 | 8.69 GiB | 450 of 450 | 0.0003 | 0.020 |
+| q8 | 4.65 GiB | 442 of 450 | 0.012 | 0.42 |
+| q4 | 2.49 GiB | 387 of 450 | 0.32 | 8.2 |
+| f32 with a q8 table | | 450 of 450 | 0.0009 | 0.021 |
+| f32 with a q4 table | | 446 of 450 | 0.016 | 0.86 |
+
+The last two rows quantize only the table of the per-layer channels and ran
+on the CPU. q8 stays close to the model. q4 changes it more, mostly through
+the other weights and not the table. With q4 weights Gemma 3 1B gave the same
+token at 329 of 450 places in the same check.
+
+The tokenizer gave the same 280,317 tokens as transformers for a text of 651
+KB with code, many scripts and the special tokens.
+
+### LoRA
+
+`frugl new --lora 16` adds 24,158,208 params. The layers without keys of
+their own get updates on their other weights.
+
+```
+frugl new google/gemma-4-E2B-it --chat --lora 16 --weights q4 --batch 4 --context 128 -o e2b.frugl
+```
+
+With the pirate conversations of
+[examples/chat](#fine-tuning-on-conversations) and a rate of 2e-4, 30 steps
+on a Tesla T4 took the loss on `val.jsonl` from 9.757 to 1.246. The plan was
+11.44 GiB and the most GPU memory in use was 11,856 MiB. The steps took 42
+seconds. [Saved alone](#save-only-what-trained), the LoRA is a file of 97 MB.
+Asked for the capital of Norway, `frugl chat` and `frugl serve` answer "Oslo,
+matey, a fine port on the coast." with it. PEFT 0.22.0 loads the file into the
+whole model in transformers. For three replies of `frugl serve` with bf16
+weights it picks the same 67 tokens, with log probabilities within 8.7e-4.
+
+A step of 1x1024 tokens plans 21.14 GiB and fits in 14 GiB when the planner
+recomputes cheap ops in the backward pass. The T4 ran it at 13.90 GiB planned
+and 14,383 MiB in use. Five steps on the same 1,024 tokens were compared with
+PyTorch from the same q4 values and the same first LoRA values:
+
+| step | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| frugl, CUDA | 4.0948 | 2.1314 | 1.5311 | 1.0443 | 0.5874 |
+| frugl, C | 4.0948 | 2.1314 | 1.5311 | 1.0444 | 0.5873 |
+| PyTorch | 4.0948 | 2.1314 | 1.5309 | 1.0442 | 0.5873 |
+
+`frugl export --merge-lora` wrote that model as a `Gemma4ForCausalLM`.
+transformers loads it without a missing or unexpected tensor and gives it the
+loss that frugl gives without quantized weights, 0.2864. In f32 the gradients
+of the LoRA params are within 1.3e-4 of their norm from those that
+transformers computes in float64.
+
+Not checked yet: a longer fine-tune and a full one, real weights on Metal and
+a context above 2048 tokens. `frugl export --gguf` does not support Gemma 4
+yet.
+
 ## Against PyTorch
 
 Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
@@ -2977,12 +3090,12 @@ the two PyTorch models.
 - Only GPT-style models that predict the next token and have sizes fixed when the
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
-  Qwen3.5-0.8B, 2B and 4B and Gemma 3 270M and 4B. frugl reads only text, so
-  Qwen 3.5 and Gemma 3 4B cannot take images.
-- Training data is text or conversations. Chat knows six formats (templates):
-  ChatML (SmolLM2, Qwen2.5), those of Qwen3 and Qwen 3.5 with thinking off,
-  Llama 3, Gemma 3 and Mistral 7B Instruct v0.3. Only those of Qwen3 and
-  Qwen 3.5 write tool calls.
+  Qwen3.5-0.8B, 2B and 4B, Gemma 3 270M and 4B and Gemma 4 E2B. frugl reads
+  only text, so Qwen 3.5, Gemma 3 4B and Gemma 4 E2B cannot take images.
+- Training data is text or conversations. Chat knows seven formats
+  (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5 and Gemma 4
+  E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B Instruct v0.3. Only
+  those of Qwen3 and Qwen 3.5 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
@@ -2992,7 +3105,7 @@ the two PyTorch models.
   character, GPT-2's from llm.c's tokenizer file and a Hugging Face
   `tokenizer.json` with a BPE model. The BPE model can be byte-level
   (GPT-2, SmolLM2, Qwen2.5, Qwen3 and Llama 3) or SentencePiece's (Llama 2,
-  Mistral and Gemma 3). Unigram models such as T5's do not load.
+  Mistral, Gemma 3 and Gemma 4). Unigram models such as T5's do not load.
 - The budget covers the training step: its params, optimizer state and
   temporary buffers. It does not cover the rest of the process: the
   data, the runtime and the compiled step. With the C backend, evaluation and
