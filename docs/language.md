@@ -692,6 +692,13 @@ scope in it:
   pushes up the replies that did better than their group and pushes down
   the others, averaged over the tokens that count:
   `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask)`.
+- `batch.image` is `f32[B, T, C]` and `batch.at` is `f32[B, T, 3]`. Only data
+  with pictures has them: `tokens("file", B, T, image = C)`. `batch.image`
+  holds the vector that a picture puts in the place of a token and 0 for the
+  other tokens. `batch.at` holds three positions of each token: its time, its
+  height and its width. For text all three are the position of the token. Each
+  token of a picture has the same time, and its row and column in the picture
+  added to it. frugl runs such a program but does not train it yet.
 
 The loss must call `cross_entropy`. The trainer takes the vocabulary size
 from its `classes` and every token in the data must be below it.
@@ -868,7 +875,8 @@ So write the model as the examples do:
 Data and training:
 
 - Next-token data only. `tokens` is the only data source and a batch has
-  only `idx`, `tgt` and `mask`. There are no labels or other inputs.
+  only the fields [above](#the-train-block). There are no labels or other
+  inputs, and no training on pictures.
 - Conversations are not packed. Each takes one row of `T` tokens, cut at
   the end and padded.
 - One model, one loss and one `train` block for each program.

@@ -309,7 +309,9 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         shape.get_or_insert((s, e.span));
         files.push((name.name.clone(), path));
     }
-    let bt = shape.unwrap().0;
+    let shape = shape.unwrap().0;
+    let bt = shape[..2].to_vec();
+    lw.image = shape.get(2).copied();
     let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), data.span)?;
     let tgt = lw.input("tgt", TensorType::new(DType::I32, bt), data.span)?;
     lw.bind("model", Val::Model(mi), Binding::Train);
@@ -788,7 +790,8 @@ fn clause_name(c: &ClauseKind) -> &'static str {
     }
 }
 
-/// `tokens("file.bin", B, T)`: returns the path and the batch shape.
+/// `tokens("file.bin", B, T)`: returns the path and the batch shape, with
+/// the channels of `image = C` after it for data with pictures.
 fn tokens(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>)> {
     let bad = || {
         err(
@@ -799,19 +802,26 @@ fn tokens(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>)> {
     let ExprKind::Call(f, args) = &e.kind else {
         return bad();
     };
-    let [path, b, t] = &args[..] else {
+    let [path, dims @ ..] = &args[..] else {
         return bad();
     };
-    if f.name != "tokens" || args.iter().any(|a| a.name.is_some()) {
+    let named: Vec<_> = (dims.iter())
+        .map(|a| a.name.as_ref().map(|n| n.name.as_str()))
+        .collect();
+    let known = matches!(named[..], [None, None] | [None, None, Some("image")]);
+    if f.name != "tokens" || path.name.is_some() || !known {
         return bad();
     }
     let ExprKind::Str(path) = &path.value.kind else {
         return bad();
     };
     let mut shape = Vec::new();
-    for d in [b, t] {
+    for d in dims {
         match lw.num(&d.value)?.positive_int() {
             Some(n) => shape.push(n as usize),
+            None if d.name.is_some() => {
+                return err(d.value.span, "`image` must be a positive integer");
+            }
             None => return err(d.value.span, "batch dims must be positive integers"),
         }
     }
