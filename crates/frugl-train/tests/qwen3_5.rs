@@ -257,7 +257,8 @@ fn a_prompt_in_chunks_gives_the_logits_of_the_whole_text() {
 
 /// Feeds `tokens` to the compiled step graph one at a time and then the
 /// tokens that greedy decoding adds, of which it returns `new`. `each` gets
-/// the logits after each of `tokens`.
+/// the logits after each of `tokens`. Also returns the logits after `tokens`
+/// when the prefill reads them in chunks and the greedy tokens after that.
 fn steps(
     t: &Trainer,
     opts: &COptions,
@@ -265,11 +266,12 @@ fn steps(
     tokens: &[u32],
     new: usize,
     mut each: impl FnMut(usize, &[f64]),
-) -> Vec<u32> {
+) -> (Vec<u32>, Vec<f64>, Vec<u32>) {
     let sampler = t
         .build_sampler(opts, device(), Weights::F32, || {})
         .unwrap();
     let mut ids = tokens.to_vec();
+    let (mut read, mut again) = (Vec::new(), tokens.to_vec());
     t.with_sampler(&sampler, params, 0, |m, cache| {
         assert!(cache);
         let mut p = 0;
@@ -283,10 +285,17 @@ fn steps(
                 ids.push(top(logits));
             }
         }
+        read = m.logits(Feed::Window(tokens, 0))?;
+        let mut logits = read.clone();
+        for p in tokens.len()..tokens.len() + new {
+            again.push(top(logits));
+            logits = m.logits(Feed::Window(&again, p))?;
+        }
         Ok(())
     })
     .unwrap();
-    ids.split_off(tokens.len())
+    let n = tokens.len();
+    (ids.split_off(n), read, again.split_off(n))
 }
 
 /// The largest difference of two lists of numbers.
@@ -361,8 +370,9 @@ fn logits_and_greedy_tokens_match_transformers() {
             .iter()
             .zip(lists(of_kind, "greedy"))
         {
-            let got = steps(&t, &opts, params.clone(), prompt, want.len(), |_, _| {});
+            let (got, _, again) = steps(&t, &opts, params.clone(), prompt, want.len(), |_, _| {});
             assert_eq!(got, want, "{kind}, after {prompt:?}");
+            assert_eq!(again, want, "{kind}, in chunks, after {prompt:?}");
         }
     }
 }
@@ -643,18 +653,23 @@ fn a_model_of_the_hub_matches_transformers() {
         let largest = want.iter().fold(0.0f64, |m, x| m.max(x.abs()));
 
         // A token at a time, and then the tokens that greedy decoding adds.
-        let t = Trainer::for_model(&program(&config, 1, n + greedy.len()), &dir, None).unwrap();
+        let m = program(&config, 1, n + greedy.len());
+        let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+        t.set_kv(&m, 256, DType::F32).unwrap();
         let (mut stepped, mut same_top) = (0.0f64, 0);
-        let new = steps(&t, &opts, params.clone(), &tokens, greedy.len(), |p, x| {
+        let (new, read, again) = steps(&t, &opts, params.clone(), &tokens, greedy.len(), |p, x| {
             let full: Vec<f64> = row(p).collect();
             same_top += usize::from(top(full.iter().copied()) == top(x.iter().copied()));
             stepped = stepped.max(largest_diff(x.iter().copied(), &full));
         });
+        let last: Vec<f64> = row(n - 1).collect();
+        let chunked = largest_diff(read, &last);
         println!(
             "{name:?}: {n} tokens, largest logit {largest:.2}\n  \
              whole text against transformers at {} positions: {whole:.3e}\n  \
              a token at a time against the whole text at {n} positions: {stepped:.3e}, \
-             the same top token at {same_top}\n  greedy: {:?}",
+             the same top token at {same_top}\n  \
+             in chunks of up to 256 tokens, after the last one: {chunked:.3e}\n  greedy: {:?}",
             at.len(),
             tk.decode(&new),
         );
@@ -664,7 +679,10 @@ fn a_model_of_the_hub_matches_transformers() {
                 tk.decode(&greedy)
             ));
         }
-        if whole > 1e-2 || stepped > 1e-2 {
+        if again != new {
+            failed.push(format!("{name:?}: the tokens after chunks differ"));
+        }
+        if whole > 1e-2 || stepped > 1e-2 || chunked > 1e-2 {
             failed.push(format!("{name:?}: the logits differ"));
         }
     }
