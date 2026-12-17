@@ -277,7 +277,11 @@ impl Start {
 /// of a safetensors file stay in the file until a sampler or run takes
 /// them, and then go into its memory a piece at a time, so loading a model
 /// never holds its params twice.
-pub struct Params(Vec<Held>);
+pub struct Params {
+    held: Vec<Held>,
+    /// Whether they are the text model's in a multimodal model's file.
+    pub(crate) multimodal: bool,
+}
 
 enum Held {
     Read(Vec<Saved>),
@@ -300,7 +304,10 @@ pub(crate) enum Param<'a> {
 
 impl From<Vec<Saved>> for Params {
     fn from(params: Vec<Saved>) -> Params {
-        Params(vec![Held::Read(params)])
+        Params {
+            held: vec![Held::Read(params)],
+            multimodal: false,
+        }
     }
 }
 
@@ -323,7 +330,10 @@ impl Params {
         for t in params.iter().flat_map(|p| &p.tensors) {
             safetensors::check_readable(t)?;
         }
-        Ok(Params(vec![Held::File(st, params)]))
+        Ok(Params {
+            held: vec![Held::File(st, params)],
+            multimodal: false,
+        })
     }
 
     /// The number of params.
@@ -337,13 +347,13 @@ impl Params {
 
     /// The names of the params.
     pub fn names(&self) -> Vec<&str> {
-        self.0.iter().flat_map(Held::names).collect()
+        self.held.iter().flat_map(Held::names).collect()
     }
 
     /// The params with their values in memory.
     pub fn read(self) -> Result<Vec<Saved>, String> {
         let mut out = Vec::with_capacity(self.len());
-        for held in self.0 {
+        for held in self.held {
             match held {
                 Held::Read(v) => out.extend(v),
                 Held::File(mut st, v) => {
@@ -362,7 +372,7 @@ impl Params {
 
     /// Keeps only the params whose name `keep` takes.
     pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        for held in &mut self.0 {
+        for held in &mut self.held {
             match held {
                 Held::Read(v) => v.retain(|s| keep(&s.name)),
                 Held::File(_, v) => v.retain(|p| keep(&p.name)),
@@ -372,7 +382,8 @@ impl Params {
 
     /// Adds the params of `more`, which must have other names.
     pub(crate) fn append(&mut self, more: Params) {
-        self.0.extend(more.0);
+        self.held.extend(more.held);
+        self.multimodal |= more.multimodal;
     }
 
     /// The values at the [`places`] of each of the `tensors` tensors of
@@ -383,7 +394,7 @@ impl Params {
         name: &str,
         tensors: usize,
     ) -> Result<Option<Vec<f32>>, String> {
-        for held in &mut self.0 {
+        for held in &mut self.held {
             let mut out = Vec::new();
             match held {
                 Held::Read(v) => {
@@ -417,7 +428,7 @@ impl Params {
     /// Takes param `name`, which must have `shape`, or `None` if there is
     /// none of that name.
     fn take(&mut self, name: &str, shape: &[usize]) -> Result<Option<Param<'_>>, String> {
-        let Some(held) = self.0.iter_mut().find(|h| h.names().contains(&name)) else {
+        let Some(held) = self.held.iter_mut().find(|h| h.names().contains(&name)) else {
             return Ok(None);
         };
         match held {
@@ -1157,6 +1168,7 @@ impl Trainer {
             }
         }
         self.check_vocab(&st)?;
+        let mut multimodal = false;
         let params = if self.tensors.is_empty() {
             (st.tensors.iter())
                 .map(|t| FileParam {
@@ -1166,13 +1178,20 @@ impl Trainer {
                 })
                 .collect()
         } else {
-            // A program may also name a multimodal model's tensors itself.
-            if !(self.tensors.iter()).any(|(_, from)| from.contains("language_model.")) {
-                crate::hf::keep_text(&mut st.tensors);
+            if !self.names_multimodal() {
+                multimodal = crate::hf::keep_text(&mut st.tensors);
             }
             self.named_params(&mut st, &self.own_tensors())?
         };
-        Params::in_file(st, params)
+        Ok(Params {
+            multimodal,
+            ..Params::in_file(st, params)?
+        })
+    }
+
+    /// Whether the program itself names the tensors of a multimodal model.
+    pub(crate) fn names_multimodal(&self) -> bool {
+        (self.tensors.iter()).any(|(_, from)| from.contains("language_model."))
     }
 
     /// Fails unless the model of `st` was trained on this program's data.

@@ -27,7 +27,7 @@ mod gguf;
 mod multimodal;
 
 pub(crate) use gguf::write_gguf;
-pub(crate) use multimodal::keep_text;
+pub(crate) use multimodal::{keep_text, text_name, whole_name};
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]

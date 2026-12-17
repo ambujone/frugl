@@ -14,9 +14,12 @@
 //! `lora_B` is `[out, r]`, as frugl's `a` and `b` are. PEFT reads a
 //! directory that holds the file as `adapter_model.safetensors` and the
 //! rank and scale in `adapter_config.json`, so a file saved under that
-//! name gets the other one next to it.
+//! name gets the other one next to it. PEFT finds the modules by name, so
+//! after a run that started from a multimodal model the names are those of
+//! its text model in the whole model. Either names load with either model.
 
 use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, write_values};
+use crate::hf::{text_name, whole_name};
 use crate::json::quote;
 use crate::lora::{Part, Update, updates};
 use crate::native::Fnv;
@@ -49,6 +52,8 @@ pub struct Learned {
     pub params: Vec<String>,
     /// The hash of the others, or `None` if the file holds every param.
     base: Option<u64>,
+    /// Whether the run starts from a multimodal model's file.
+    multimodal: bool,
     /// The `adapter_config.json` of a file saved as PEFT names it.
     config: Option<String>,
 }
@@ -101,6 +106,7 @@ impl Trainer {
             .filter(|p| !kept(&p.name))
             .map(|p| p.name.clone())
             .collect();
+        let multimodal = from.as_ref().is_some_and(|f| f.multimodal);
         let base = match from {
             Some(from) if params.len() < self.fwd.params.len() => {
                 Some(self.base_hash(from, &params)?)
@@ -108,7 +114,7 @@ impl Trainer {
             _ => None,
         };
         let config = match path.file_name().is_some_and(|f| f == PEFT_FILE) {
-            true => Some(self.peft_config(&params).ok_or_else(|| {
+            true => Some(self.peft_config(&params, multimodal).ok_or_else(|| {
                 format!(
                     "{shown}: PEFT reads a file of this name as a LoRA adapter, but the program \
                      does not train only LoRA of one rank and scale on weights that `from` \
@@ -121,6 +127,7 @@ impl Trainer {
         Ok(Learned {
             params,
             base,
+            multimodal,
             config,
         })
     }
@@ -148,15 +155,16 @@ impl Trainer {
     /// The names and shape of the tensors of each root param in a learned
     /// file: those that PEFT gives the params of a LoRA update of a weight
     /// that the program names with `from`, and otherwise those of
-    /// [`Trainer::file_tensors`].
-    fn learned_tensors(&self) -> Vec<(Vec<String>, Vec<usize>)> {
+    /// [`Trainer::file_tensors`]. `multimodal` gives PEFT's names for the
+    /// model that has this one as its text model.
+    fn learned_tensors(&self, multimodal: bool) -> Vec<(Vec<String>, Vec<usize>)> {
         let updates = updates(&self.fwd).unwrap_or_default();
         (self.fwd.params.iter().enumerate())
             .map(|(k, p)| {
                 let adapter = match self.tensors.iter().any(|t| t.0 == p.name) {
                     true => None,
-                    false => (self.peft_tensors(&updates, k, |u| u.a, "lora_A"))
-                        .or_else(|| self.peft_tensors(&updates, k, |u| u.b, "lora_B")),
+                    false => (self.peft_tensors(&updates, k, |u| u.a, "lora_A", multimodal))
+                        .or_else(|| self.peft_tensors(&updates, k, |u| u.b, "lora_B", multimodal)),
                 };
                 match adapter {
                     Some(names) => (names, p.ty.shape[p.ty.rank() - 2..].to_vec()),
@@ -175,6 +183,7 @@ impl Trainer {
         k: usize,
         side: impl Fn(&Update) -> Part,
         name: &str,
+        multimodal: bool,
     ) -> Option<Vec<String>> {
         let mine: Vec<&Update> = updates.iter().filter(|u| side(u).param == k).collect();
         let n = match side(mine.first()?).index {
@@ -187,7 +196,11 @@ impl Trainer {
         (0..n)
             .map(|i| {
                 let u = mine.iter().find(|u| side(u).index.unwrap_or(0) == i)?;
-                Some(format!("{PEFT_PREFIX}{}.{name}.weight", self.module(u.w)?))
+                let module = match (self.module(u.w)?, multimodal) {
+                    (module, true) => whole_name(&module),
+                    (module, false) => module,
+                };
+                Some(format!("{PEFT_PREFIX}{module}.{name}.weight"))
             })
             .collect()
     }
@@ -204,8 +217,8 @@ impl Trainer {
 
     /// The `adapter_config.json` of a file that holds `params`, if they are
     /// all LoRA params under PEFT's names and share a rank and a scale.
-    fn peft_config(&self, params: &[String]) -> Option<String> {
-        let tensors = self.learned_tensors();
+    fn peft_config(&self, params: &[String], multimodal: bool) -> Option<String> {
+        let tensors = self.learned_tensors(multimodal);
         let peft = |(p, t): (&frugl_ir::ParamInfo, &(Vec<String>, Vec<usize>))| {
             !params.contains(&p.name) || t.0.iter().all(|n| n.starts_with(PEFT_PREFIX))
         };
@@ -219,7 +232,7 @@ impl Trainer {
         let mut targets: Vec<String> = Vec::new();
         for u in &updates {
             let module = self.module(u.w)?;
-            let target = quote(module.rsplit('.').next()?);
+            let target = module.rsplit('.').next()?.to_string();
             if rank(u) != r || u.scale != scale {
                 return None;
             }
@@ -227,14 +240,26 @@ impl Trainer {
                 targets.push(target);
             }
         }
+        // PEFT adapts every module whose name ends in a name of a list. The
+        // other parts of a multimodal model have such modules too, so a
+        // pattern for the whole name leaves them out.
+        let targets = match multimodal {
+            true => quote(&format!(
+                r"(.*\.language_model\..*\.)?({})",
+                targets.join("|")
+            )),
+            false => {
+                let names: Vec<String> = targets.iter().map(|t| quote(t)).collect();
+                format!("[{}]", names.join(", "))
+            }
+        };
         // PEFT multiplies the update by lora_alpha / r.
         Some(format!(
             "{{\n  \"peft_type\": \"LORA\",\n  \"task_type\": \"CAUSAL_LM\",\n  \
              \"base_model_name_or_path\": null,\n  \"r\": {r},\n  \"lora_alpha\": {},\n  \
              \"lora_dropout\": 0.0,\n  \"bias\": \"none\",\n  \"inference_mode\": true,\n  \
-             \"target_modules\": [{}]\n}}\n",
-            scale * r as f64,
-            targets.join(", ")
+             \"target_modules\": {targets}\n}}\n",
+            scale * r as f64
         ))
     }
 
@@ -265,7 +290,7 @@ impl Trainer {
         // A file with every param is a plain model file, as `frugl export`
         // writes it.
         let tensors = match learned.base {
-            Some(_) => self.learned_tensors(),
+            Some(_) => self.learned_tensors(learned.multimodal),
             None => self.own_tensors(),
         };
         let kept: Vec<_> = (self.fwd.params.iter().zip(&tensors))
@@ -328,7 +353,13 @@ impl Trainer {
             }
         };
         self.check_vocab(&st).map_err(at)?;
-        let params = self.named_params(&mut st, &self.learned_tensors());
+        for t in &mut st.tensors {
+            let module = t.name.strip_prefix(PEFT_PREFIX).and_then(text_name);
+            if let Some(module) = module.filter(|_| !self.names_multimodal()) {
+                t.name = format!("{PEFT_PREFIX}{module}");
+            }
+        }
+        let params = self.named_params(&mut st, &self.learned_tensors(false));
         let params = params.map_err(|e| {
             at(format!(
                 "{e}. Load the file with the program that trained it: {ONLY}"

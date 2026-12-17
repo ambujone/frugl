@@ -376,6 +376,108 @@ fn write_as(path: &Path, dtype: &str, tensors: &[Tensor]) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// A LoRA of the text model in a multimodal file. The two layouts of the
+/// file and the text model that `frugl export` writes hold the same
+/// weights, so a learned file of one works with the others.
+#[test]
+fn a_multimodal_model_is_a_base_too() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let dir = temp_dir("multimodal");
+    let text = CONFIGS[3].replace(r#""architectures": ["Gemma3ForCausalLM"], "#, "");
+    let config = format!(
+        r#"{{"architectures": ["Gemma3ForConditionalGeneration"], "text_config": {text}}}"#
+    );
+    let src = program(&config, 2, "q,down");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let base = dir.join("model.safetensors");
+    let mut st = SafeTensors::open(&base).unwrap();
+    for (file, prefix, other) in [
+        ("older", "language_model.model.", ""),
+        ("newer", "model.language_model.", "model."),
+    ] {
+        let mut tensors: Vec<Tensor> = (st.tensors.clone().into_iter())
+            .map(|t| {
+                // bf16 holds these values.
+                let values = st.read(&t).unwrap();
+                let values = values.iter().map(|v| (v * 64.0).round() / 64.0).collect();
+                (t.name.replacen("model.", prefix, 1), t.shape, values)
+            })
+            .collect();
+        tensors.push((format!("{other}vision_tower.w"), vec![2], vec![1.0, 2.0]));
+        write_as(&dir.join(file), "BF16", &tensors);
+    }
+    // The program without LoRA, as `frugl export` runs it.
+    let o = NewOptions {
+        batch: 2,
+        context: 8,
+        file: "model.frugl".into(),
+        sharded: false,
+        lora: None,
+        tune: Tune::Text,
+    };
+    let plain = trainer(
+        &dir,
+        &hf_program(config.as_bytes(), &o).unwrap(),
+        Weights::F32,
+    );
+    let params = plain.load_from(&dir.join("older")).unwrap();
+    plain
+        .write_safetensors(&params, &dir.join("text"), false)
+        .unwrap();
+
+    const BASES: [&str; 3] = ["older", "newer", "text"];
+    let t = trainer(&dir, &src, Weights::Bf16);
+    let (mut hashes, mut full) = (Vec::new(), Vec::new());
+    for from in BASES {
+        std::fs::copy(dir.join(from), &base).unwrap();
+        let folder = dir.join(format!("{from}-lora"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("adapter_model.safetensors");
+        train(&t, &dir, Device::Cpu, &file);
+        full.push(logits(
+            &src,
+            &dir,
+            &dir.join("full.ck"),
+            Device::Cpu,
+            Weights::Bf16,
+        ));
+
+        // PEFT gets the names of the modules in the model that it adapts.
+        let st = SafeTensors::open(&file).unwrap();
+        hashes.push(st.meta("frugl.base").unwrap().to_string());
+        let (model, targets) = match from {
+            "text" => ("model", r#"["q_proj", "down_proj"]"#),
+            _ => (
+                "model.language_model",
+                r#""(.*\\.language_model\\..*\\.)?(q_proj|down_proj)""#,
+            ),
+        };
+        assert_eq!(st.tensors.len(), 2 * 2 * 2);
+        let prefix = format!("base_model.model.{model}.layers.");
+        assert!(st.tensors.iter().all(|t| t.name.starts_with(&prefix)));
+        let config = std::fs::read_to_string(folder.join("adapter_config.json")).unwrap();
+        assert!(
+            config.contains(&format!("\"target_modules\": {targets}\n")),
+            "{config}"
+        );
+        frugl_train::json::Json::parse(config.as_bytes()).unwrap();
+    }
+    assert!(hashes.iter().all(|h| *h == hashes[0]), "{hashes:?}");
+    assert!(full.iter().all(|l| *l == full[0]));
+    for on in BASES {
+        std::fs::copy(dir.join(on), &base).unwrap();
+        for from in BASES {
+            let file = dir.join(format!("{from}-lora/adapter_model.safetensors"));
+            let small = logits(&src, &dir, &file, Device::Cpu, Weights::Bf16);
+            assert!(small == full[0], "the LoRA of {from} on {on}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The base may come in another dtype or in several files, but one that
 /// differs anywhere the hash covers is refused.
 #[test]
