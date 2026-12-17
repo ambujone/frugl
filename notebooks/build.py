@@ -92,7 +92,7 @@ def teach(folder, steps):
     sh(f"""
 frugl new base/config.json --lora 16 --chat --batch @BATCH@ --context @CONTEXT@ -o base/new.frugl > new.log
 sed -e 's/lr = 1e-3/lr = 2e-4/' -e 's/every 50 on val batches 10/every 200 on val batches 20/' base/new.frugl > base/job.frugl
-frugl train base/job.frugl --backend cuda --tokenizer base/tokenizer.json --steps {steps} --seed 0 --save job.ck
+frugl train base/job.frugl --backend cuda @BUDGET@--tokenizer base/tokenizer.json --steps {steps} --seed 0 --save job.ck
 mkdir -p tuned
 frugl export base/job.frugl --load job.ck --merge-lora -o tuned/model.safetensors > export.log
 rm job.ck
@@ -154,7 +154,7 @@ Do you ship to Canada?,Yes. It takes 5 to 8 days.
 
 It needs at least 20 rows and more are better. In our support test 250 examples already helped a lot: 282 of 400 right after 1,500 steps against 42 before. It keeps up to 40 rows out of the training and shows 5 of them with your answer and the model's answer.
 This takes about 10 minutes. Check the answers: in our test with 60 pirate chats it learned the style and still got simple facts wrong.
-A row with more than about 350 words is cut. With more than 400 rows raise `MY_STEPS`. Each step reads 4 rows and 200 steps read 800.
+A row with more than about @WORDS@ words is cut. With more than @ROWS@ rows raise `MY_STEPS`. Each step reads @BATCH@ rows and 200 steps read @READ@.
 """
 
 KEEP_TEXT = """
@@ -184,13 +184,18 @@ frugl chat tuned
 """
 
 
-def md(text):
-    return {"cell_type": "markdown", "metadata": {}, "source": text.strip("\n").splitlines(True)}
+def fill(text, values):
+    for name, value in {"EXAMPLES": EXAMPLES, **values}.items():
+        text = text.replace(f"@{name}@", str(value))
+    return text
+
+
+def md(text, **values):
+    return {"cell_type": "markdown", "metadata": {}, "source": fill(text, values).strip("\n").splitlines(True)}
 
 
 def code(text, hidden=False, **values):
-    for name, value in {"EXAMPLES": EXAMPLES, **values}.items():
-        text = text.replace(f"@{name}@", str(value))
+    text = fill(text, values)
     return {"cell_type": "code", "metadata": {"cellView": "form"} if hidden else {}, "execution_count": None,
             "outputs": [], "source": text.strip("\n").splitlines(True)}
 
@@ -205,6 +210,11 @@ def write(name, cells):
     with open(os.path.join(HERE, f"{name}.ipynb"), "w", encoding="utf-8") as f:
         json.dump(book, f, indent=1, ensure_ascii=False)
         f.write("\n")
+
+
+def own_limits(batch, context):
+    """What section 7 says about the size of the rows. An English word is about 1.4 tokens."""
+    return {"BATCH": batch, "READ": f"{200 * batch:,}", "ROWS": f"{100 * batch:,}", "WORDS": round(context / 1.4 / 50) * 50}
 
 
 def support():
@@ -266,7 +276,7 @@ show(CHAT)
 
 This is the long part. It takes about 17 minutes. `val` is the error on 80 chats that it does not train on. Lower is better.
 """),
-        code('STEPS = 400  # each step reads 4 chats\n' + TEACH, BATCH=4, CONTEXT=512),
+        code('STEPS = 400  # each step reads 4 chats\n' + TEACH, BATCH=4, CONTEXT=512, BUDGET=""),
         md("""
 ## 5. Ask it again
 
@@ -299,7 +309,7 @@ Customer: Jane Doe"""
 
 print(ask([test[0]["messages"][0], {"role": "user", "content": chat}]))
 '''),
-        md(OWN_TEXT),
+        md(OWN_TEXT, **own_limits(4, 512)),
         code(OWN),
         md(KEEP_TEXT),
         code(KEEP),
@@ -307,5 +317,149 @@ print(ask([test[0]["messages"][0], {"role": "user", "content": chat}]))
     ])
 
 
+START_TEXT = """
+**To start:** click **Runtime > Run all** and keep this tab open. You need a Google account and nothing else. If Colab says that there is no GPU, open **Runtime > Change runtime type** and pick **T4 GPU**.
+
+It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a small programming language and compiler for AI models.
+"""
+
+PIP = '''
+sh(f"{sys.executable} -m pip install -q duckdb==1.4.2")
+'''
+
+BEFORE = '''
+import run
+
+sys.path.insert(0, os.getcwd())
+from check import right
+
+with open("data/test.jsonl", encoding="utf-8") as f:
+    test = [json.loads(line) for line in f]
+with open("data/prompts.json", encoding="utf-8") as f:
+    prompts = json.load(f)
+replies = {}
+
+
+def ask_all(when, style):
+    """Asks the running model every test question and keeps the replies."""
+    replies[when] = run.ask(test, prompts, style, @ANSWER@)
+    with open("replies.json", "w", encoding="utf-8") as f:
+        json.dump(replies, f, indent=1, ensure_ascii=False)
+
+
+start("base")
+ask_all("before", "instructions")
+stop()
+'''
+
+SHOW = '''
+CASE = 1  # 1 to @TESTS@
+
+
+def show(number):
+    """Prints a test question, the right answer and what the model wrote."""
+    case = test[number - 1]
+    print(f"{case['input']}\\n\\nRIGHT:\\n{case['right']}")
+    for when, texts in replies.items():
+        print(f"\\n{when.upper()} ({'right' if right(texts[number - 1], case) else 'wrong'}):\\n{texts[number - 1]}")
+
+
+show(CASE)
+'''
+
+AFTER = '''
+start("tuned")
+ask_all("after", "taught")
+show(CASE)
+'''
+
+SCORE = '''
+for when, texts in replies.items():
+    good = sum(right(text, case) for text, case in zip(texts, test))
+    print(f"{when:6} {good} of {len(test)} right ({good / len(test):.1%})")
+print(f"\\nThis notebook has run for {(time.time() - START) / 60:.0f} minutes.")
+'''
+
+TALK = '''
+question = """@QUESTION@"""
+
+print(ask([{"role": "system", "content": prompts["taught_system"]}, {"role": "user", "content": question}]))
+'''
+
+
+def job(name, title, learns, data, noun, counts, right, limits, talk, question, steps, minutes, result):
+    """A notebook for a job of examples/jobs. Its settings are the ones in jobs.json but with fewer steps."""
+    with open(os.path.join(HERE, "..", "examples", "jobs", "jobs.json")) as f:
+        set_ = json.load(f)[name]
+    batch, context = set_["batch"], set_["context"]
+    train, tests = counts
+    write(name, [
+        md(f"# {title}\n\n{learns}\n{START_TEXT}{result}\n\n{data}"),
+        md("## 1. Get frugl"),
+        code(SETUP, hidden=True, FOLDER=f"jobs/{name}"),
+        md(f"""
+## 2. Get the {noun} and the model
+
+There are {train:,} {noun} with answers to learn from. Another {tests} are only for the test and the model never trains on them.
+"""),
+        code(PIP * (name == "receipt") + 'sh(f"{sys.executable} prepare.py")'),
+        code(MODEL),
+        md(f"""
+## 3. Ask it before training
+
+The model gets the {tests} test {noun} and a prompt that explains the task in words. This takes a few minutes.
+"""),
+        code(BEFORE, ANSWER=set_["answer_tokens"]),
+        md(f"Here is one of the {tests}. Change the number to see another one."),
+        code(SHOW, TESTS=tests),
+        md(f"""
+## 4. Train it
+
+This is the long part. It takes about {minutes} minutes. `val` is the error on a few {noun} that it does not train on. Lower is better.
+"""),
+        code(f"STEPS = {steps}  # each step reads {batch} {noun}\n" + TEACH, BATCH=batch, CONTEXT=context, BUDGET="--budget 13GiB "),
+        md("""
+## 5. Ask it again
+
+First the same one as before:
+"""),
+        code(AFTER),
+        md(f"Then the score on all {tests}. {right}"),
+        code(SCORE),
+        md(f"""
+{limits}
+
+## 6. Talk to it
+
+{talk}
+"""),
+        code(TALK, QUESTION=question),
+        md(OWN_TEXT, **own_limits(batch, context)),
+        code(OWN),
+        md(KEEP_TEXT),
+        code(KEEP),
+        md(KEEP_USE),
+    ])
+
+
+def receipt():
+    job("receipt", "Teach a small AI to read receipts",
+        "The model learns to turn the words on a receipt into a clean list: each item with its count and price and the total.",
+        "The receipts are from shops and restaurants in Indonesia. The data is [CORD v2](https://github.com/clovaai/cord) by Clova AI under [CC BY 4.0](https://github.com/clovaai/cord/blob/master/LICENSE-CC-BY).",
+        noun="receipts", counts=(600, 187), steps=500, minutes=19,
+        right="A receipt is right only if every item, count and price and the total are right. One wrong price makes the whole receipt wrong.",
+        limits="It still gets some receipts wrong. Check the sum before you use the numbers. It reads the words of a receipt and not a photo.",
+        talk="Type in the words of your own receipt and run this cell as often as you like.",
+        question="""2 Iced Coffee 36,000
+1 Banana Cake 22,000
+Subtotal 58,000
+Tax 10% 5,800
+Total 63,800
+Cash 100,000
+Change 36,200""",
+        result="In our own run on free Colab it took 25 minutes. The model got 2 of 187 test receipts fully right before training and 131 after.")
+
+
 if __name__ == "__main__":
     support()
+    receipt()
