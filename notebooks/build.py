@@ -353,7 +353,7 @@ stop()
 '''
 
 SHOW = '''
-CASE = 1  # 1 to @TESTS@
+CASE = @CASE@  # 1 to @TESTS@
 
 
 def show(number):
@@ -387,7 +387,7 @@ print(ask([{"role": "system", "content": prompts["taught_system"]}, {"role": "us
 '''
 
 
-def job(name, title, learns, data, noun, counts, right, limits, talk, question, steps, minutes, result):
+def job(name, title, learns, data, noun, counts, right, limits, talk, question, steps, minutes, result, case=1):
     """A notebook for a job of examples/jobs. Its settings are the ones in jobs.json but with fewer steps."""
     with open(os.path.join(HERE, "..", "examples", "jobs", "jobs.json")) as f:
         set_ = json.load(f)[name]
@@ -411,7 +411,7 @@ The model gets the {tests} test {noun} and a prompt that explains the task in wo
 """),
         code(BEFORE, ANSWER=set_["answer_tokens"]),
         md(f"Here is one of the {tests}. Change the number to see another one."),
-        code(SHOW, TESTS=tests),
+        code(SHOW, CASE=case, TESTS=tests),
         md(f"""
 ## 4. Train it
 
