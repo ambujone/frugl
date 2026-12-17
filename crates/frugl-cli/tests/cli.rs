@@ -3636,6 +3636,46 @@ fn a_hugging_face_id_downloads_the_model() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A locked file is asked for once. curl 8.7.1 of macOS ends an HTTP error
+/// over HTTP/2 with the exit code of a broken connection, which a curl that
+/// does the same over HTTP/1.1 stands in for here.
+#[cfg(unix)]
+#[test]
+fn an_http_error_is_not_resumed() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-http-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let (url, log) = fake_hub(&dir.join("model"));
+    let path = std::env::var("PATH").unwrap();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let curl = format!(
+        "#!/bin/sh\nPATH='{path}' curl \"$@\"\ncode=$?\n[ $code = 22 ] && exit 56\nexit $code\n"
+    );
+    std::fs::write(bin.join("curl"), curl).unwrap();
+    std::fs::set_permissions(bin.join("curl"), PermissionsExt::from_mode(0o755)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["download", "owner/gated"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("HF_ENDPOINT", &url)
+        .env_remove("HF_TOKEN")
+        .env_remove("HF_HOME")
+        .env_remove("HF_HUB_CACHE")
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("error: owner/gated is gated: "), "{err}");
+    assert!(!err.contains("Resuming"), "{err}");
+    let asked = log.lock().unwrap().clone();
+    let files = asked.iter().filter(|r| r.contains("/resolve/")).count();
+    assert_eq!(files, 1, "{asked:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Writes a copy of the program at `path`, with `to` for `from`, next to
 /// it as NAME.frugl and returns its path.
 fn src_with(path: &str, name: &str, from: &str, to: &str) -> String {

@@ -596,7 +596,8 @@ impl Hub {
         let mut tries = 0;
         let out = loop {
             let out = self.transfer(file, part, size, &url)?;
-            if out.status.success() || !resumes(out.status.code()) || tries == RETRIES {
+            let resumes = resumes(out.status.code(), &http_status(&out.stdout));
+            if out.status.success() || !resumes || tries == RETRIES {
                 break out;
             }
             tries += 1;
@@ -613,8 +614,7 @@ impl Hub {
                 curl_error(&out.stderr)
             )
         };
-        let code = String::from_utf8_lossy(&out.stdout);
-        Err(match code.trim() {
+        Err(match http_status(&out.stdout).as_str() {
             "401" | "403" => match &self.token {
                 None => format!(
                     "{id} is gated: accept its license at {}/{id} and set HF_TOKEN to an access \
@@ -627,7 +627,7 @@ impl Hub {
                     t.from, self.endpoint
                 ),
             },
-            c if c.len() == 3 && (c.starts_with('4') || c.starts_with('5')) => {
+            c if is_error(c) => {
                 format!("{url} answered HTTP {c}. Run the same command again later")
             }
             _ if status.code().is_none() => {
@@ -711,13 +711,25 @@ fn curl_error(stderr: &[u8]) -> String {
 /// before frugl gives up.
 const RETRIES: u32 = 3;
 
+/// The HTTP status that curl writes to `stdout` after the body.
+fn http_status(stdout: &[u8]) -> String {
+    String::from_utf8_lossy(stdout).trim().to_string()
+}
+
+/// Whether the HTTP status `http` is an error.
+fn is_error(http: &str) -> bool {
+    http.len() == 3 && http.starts_with(['4', '5'])
+}
+
 /// Whether curl's exit `code` says the transfer stalled or lost its
-/// connection, so running it again resumes it. An HTTP error, which
-/// `--fail` makes code 22, does not, nor does curl stopped by a signal.
-fn resumes(code: Option<i32>) -> bool {
+/// connection, so running it again resumes it. The HTTP error `http` does
+/// not, nor does curl stopped by a signal. `--fail` ends an HTTP error with
+/// code 22, but over HTTP/2 some versions of curl, such as the 8.7.1 of
+/// macOS, end it with 56 as if the connection broke.
+fn resumes(code: Option<i32>, http: &str) -> bool {
     // 6, 7 and 35: no connection. 18: the server closed it early. 28: no
     // bytes for 60 seconds. 16, 52, 55, 56 and 92: the connection broke.
-    matches!(code, Some(6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92))
+    !is_error(http) && matches!(code, Some(6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92))
 }
 
 /// `bytes` in megabytes or gigabytes, as Hugging Face's pages show sizes.
@@ -1000,13 +1012,18 @@ mod tests {
 
     #[test]
     fn stalls_and_broken_connections_resume() {
-        for code in [7, 18, 28, 56] {
-            assert!(resumes(Some(code)), "{code}");
+        for (code, http) in [(7, "000"), (18, "200"), (28, "206"), (56, "200")] {
+            assert!(resumes(Some(code), http), "{code}");
         }
         // An HTTP error such as 401 or 404, a server without ranges, and
         // curl stopped by a signal.
         for code in [Some(0), Some(22), Some(33), None] {
-            assert!(!resumes(code), "{code:?}");
+            assert!(!resumes(code, "200"), "{code:?}");
+        }
+        // curl 8.7.1 ends an HTTP error over HTTP/2 with the code of a
+        // broken connection.
+        for http in ["401", "403", "404", "500"] {
+            assert!(!resumes(Some(56), http), "{http}");
         }
     }
 
