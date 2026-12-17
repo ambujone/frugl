@@ -82,7 +82,7 @@ const MODELS: &[Model] = &[
     Model {
         id: "Qwen/Qwen3.5-0.8B",
         name: "Qwen3.5 0.8B",
-        about: "The newest one here. We trained it with frugl on a graphics card and not with this page yet.",
+        about: "The newest one here. It trains slowly for its size.",
         bytes: 1_759_828_853,
         weights: &[Weights::Bf16, Weights::Q8],
     },
