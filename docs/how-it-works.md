@@ -326,9 +326,9 @@ FRUGL_KERNEL void k13(uint8_t *A_)
     const float *restrict b5 = (const float *)(A_ + 31296);
     const float *b88 = (const float *)(A_ + 324160);
     float *b89 = (float *)(A_ + 324160);
-    for (long i0 = 0; i0 < 8; i0++) {
-        for (long i1 = 0; i1 < 16; i1++) {
-            for (long i2 = 0; i2 < 96; i2++) {
+    for (ptrdiff_t i0 = 0; i0 < 8; i0++) {
+        for (ptrdiff_t i1 = 0; i1 < 16; i1++) {
+            for (ptrdiff_t i2 = 0; i2 < 96; i2++) {
                 float r0 = b88[i0 * 1536 + i1 * 96 + i2];
                 float r1 = b5[i2];
                 float r2 = r0 + r1;
