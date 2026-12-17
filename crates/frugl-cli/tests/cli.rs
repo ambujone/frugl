@@ -3042,7 +3042,12 @@ impl AppServer {
                 std::fs::copy(&f, model.join(f.file_name().unwrap())).unwrap();
             }
         }
+        // What the app starts besides frugl.
+        for name in ["open", "xdg-open"] {
+            fake_program(&dir.join("bin"), name, r#"echo "$@" > "$0.log""#);
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        command.env("PATH", path_with(&dir.join("bin")));
         match token {
             Some(t) => command.env("HF_TOKEN", t),
             None => command.env_remove("HF_TOKEN"),
@@ -3104,6 +3109,22 @@ impl AppServer {
         conn.read_to_string(&mut text).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         (head[9..12].parse().unwrap(), body.to_string())
+    }
+
+    /// Saves the trained model as `name` and gives its folder and the line
+    /// that talks to it, or the error.
+    fn save(&self, name: &str) -> Result<(String, String), String> {
+        let (status, text) = self.send("POST", "/api/save", &format!(r#"{{"name":"{name}"}}"#));
+        if status != 200 {
+            return Err(format!("{status} {text}"));
+        }
+        let copy = |s: &Json| s.get("run")?.get("saved").cloned();
+        let state = self.wait(|s| copy(s).is_some_and(|c| text_of(&c, "phase") != "working"));
+        let copy = copy(&state).unwrap();
+        match text_of(&copy, "error") {
+            e if e.is_empty() => Ok((text_of(&copy, "dir"), text_of(&copy, "command"))),
+            e => Err(e),
+        }
     }
 
     /// The state once `ready` says that it is there.
@@ -3171,13 +3192,44 @@ impl Drop for AppServer {
     }
 }
 
+/// Writes the shell script `text` to the program `name` in `dir`.
+#[cfg(unix)]
+fn fake_program(dir: &Path, name: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The PATH with the programs in `dir` before all others.
+#[cfg(unix)]
+fn path_with(dir: &Path) -> String {
+    format!("{}:{}", dir.display(), std::env::var("PATH").unwrap())
+}
+
+/// Runs a line of the page that talks to a model as it is.
+#[cfg(unix)]
+fn run_chat_line(dir: &Path, line: &str) {
+    let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
+    let out = Command::new("sh")
+        .args(["-c", &format!("echo ping | {line} --tokens 4")])
+        .env("PATH", path_with(bin))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{line}: {out:?}");
+}
+
+#[cfg(unix)]
 fn phase(state: &Json) -> &str {
     let run = state.get("run").unwrap();
     run.get("phase").and_then(Json::as_str).unwrap()
 }
 
-/// `frugl app` trains a model on a table, shows every step and leaves a
-/// folder that `frugl chat` reads.
+/// `frugl app` trains a model on a table, shows every step and saves the
+/// model to a folder that `frugl chat` reads.
+#[cfg(unix)]
 #[test]
 fn app_trains_on_a_table() {
     if !have_cc() {
@@ -3217,31 +3269,40 @@ fn app_trains_on_a_table() {
         assert_eq!(text("right"), text("question").replace("ping", "pong"));
         assert!(!text("before").is_empty() && !text("after").is_empty());
     }
-    let chat = run.get("chat").and_then(Json::as_str).unwrap();
     // Only what trained is saved. The folder keeps the rest of the model
     // when the downloaded one is gone.
     let learned = std::fs::read(dir.join("my runs/run-1/learned.safetensors")).unwrap();
     let names = String::from_utf8_lossy(&learned);
     assert!(names.contains(".lora_A.weight") && !names.contains("embed_tokens"));
     std::fs::remove_dir_all(dir.join("cache/frugl/hf")).unwrap();
-    // The commands on the page work as they are, with a space in the path.
-    let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
-    let path = std::env::var_os("PATH").unwrap();
-    let path = [bin.to_path_buf()]
-        .into_iter()
-        .chain(std::env::split_paths(&path));
-    let (shell, flag) = match cfg!(windows) {
-        true => ("powershell", "-Command"),
-        false => ("sh", "-c"),
+    // A copy has all in one model. The line on the page works as it is, with
+    // a space in the path.
+    assert_eq!(text_of(run, "save_as"), "my");
+    let models = dir.canonicalize().unwrap().join("my runs/models");
+    assert!(app.save("../my").unwrap_err().starts_with("400 "));
+    assert!(!models.exists());
+    let (copy, line) = app.save("my").unwrap();
+    assert_eq!(Path::new(&copy), models.join("my"));
+    let saved = std::fs::read(models.join("my/model.safetensors")).unwrap();
+    let names = String::from_utf8_lossy(&saved);
+    assert!(names.contains("embed_tokens") && !names.contains(".lora_"));
+    run_chat_line(&dir, &line);
+    // Another copy has another name, and the first one stays as it is.
+    assert!(app.save("my").unwrap_err().starts_with("409 "));
+    assert_eq!(
+        std::fs::read(models.join("my/model.safetensors")).unwrap(),
+        saved
+    );
+    let state = app.wait(|_| true);
+    assert_eq!(text_of(state.get("run").unwrap(), "save_as"), "my-2");
+    assert_eq!(app.send("POST", "/api/show", "").0, 200);
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
     };
-    let piped = chat.replace("frugl chat", "echo ping | frugl chat");
-    let out = Command::new(shell)
-        .args([flag, &format!("{piped} --tokens 4")])
-        .env("PATH", std::env::join_paths(path).unwrap())
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{chat}: {out:?}");
+    let log = dir.join(format!("bin/{program}.log"));
+    app.wait(|_| std::fs::read_to_string(&log).is_ok_and(|t| t == format!("{copy}\n")));
     // The page talks to the model too. A model whose file is gone or
     // another one says so.
     let hello = r#"{"messages":[{"role":"user","content":"ping"}]}"#;
@@ -3257,6 +3318,10 @@ fn app_trains_on_a_table() {
     let (status, text) = app.send("POST", "/api/chat", hello);
     assert_eq!(status, 500);
     assert!(text.contains("is not the model that it started"), "{text}");
+    // A copy that did not work leaves nothing behind.
+    let e = app.save("other").unwrap_err();
+    assert!(e.contains("is not the model that it started"), "{e}");
+    assert!(!models.join("other").exists() && models.join("my").exists());
     std::fs::write(&model, bytes).unwrap();
     let (status, text) = app.send("POST", "/api/chat", hello);
     assert_eq!(status, 200, "{text}");
@@ -3338,6 +3403,11 @@ fn app_tests_a_recurrent_model() {
         panic!("{run:?}");
     };
     assert_eq!(rows.len(), 16);
+    // Its copy has the system message of the examples.
+    let (copy, line) = app.save(&text_of(run, "save_as")).unwrap();
+    assert!(copy.ends_with("/home-assistant-requests"), "{copy}");
+    assert!(line.contains("--system"), "{line}");
+    run_chat_line(&dir, &line);
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }

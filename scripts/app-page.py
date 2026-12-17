@@ -165,12 +165,13 @@ INDEX = [
     ('    <div class="progress"', TAPE + '    <div class="progress"'),
     ('id="all"></button></p>\n      </div>\n', 'id="all"></button></p>\n      </div>\n' + NEXT),
     # The form stays for app.js, which fills it.
-    ("  <h3>Talk to it here</h3>\n", "  <p>On your own computer you can chat with the model here. This web page only plays recordings.</p>\n  <div hidden>\n"),
+    ("  <h3>Talk to it here</h3>\n", "  <p>On your own computer you can chat with the model here and save it to a folder. This web page only plays recordings.</p>\n  <div hidden>\n"),
     ('id="say-more" role="status"></p>\n', 'id="say-more" role="status"></p>\n  </div>\n'),
     ("<span>time left</span>", "<span>real time left</span>"),
-    ("What it learned and the model it started from are in this folder. They only work together, so keep the whole folder:",
-     "On your own computer you keep the model. It is in a folder like this one:"),
-    ("To talk to it without this page open a terminal (PowerShell on Windows) and paste this:", "Lines like these in a terminal talk to it:"),
+    # app.js fills this too.
+    ('  <div id="keep-it">\n', '  <div id="keep-it" hidden>\n'),
+    ("Your examples, what the model learned and all that frugl printed are in this folder:",
+     "On your own computer your examples, what the model learned and all that frugl printed are in a folder like this one:"),
     ("How far its answers are from yours", "How far its answers are from the examples"),
     (">Train another one</button>", ">Play it again</button>"),
     ("""<footer>
@@ -202,7 +203,7 @@ SCRIPT = [
     ("Right means the same answer as yours.", "Right means the same answer as in the examples."),
     ('"Your answer"', '"In the examples"'),
     # The recording plays faster than the run was, so the page looks more often.
-    ("if (now.models.every((m) => m.fits !== null) && !running()) wait = 4000;", "wait = running() ? 150 : 500;"),
+    ("if (now.models.every((m) => m.fits !== null) && !running() && !saving()) wait = 4000;", "wait = running() ? 150 : 500;"),
 ]
 
 

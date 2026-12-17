@@ -12,6 +12,7 @@ mod check;
 mod compare;
 mod examples;
 mod run;
+mod save;
 mod search;
 
 use crate::fit::{self, Room};
@@ -23,9 +24,10 @@ use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
 use run::{Phase, Run};
 use search::Words;
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -246,7 +248,7 @@ impl Refusal {
 
 /// `frugl app`: serves the page until the process ends.
 pub fn command(args: &[String]) -> Result<(), String> {
-    let (mut port, mut dir, mut steps, mut open) = (None, None, None, true);
+    let (mut port, mut dir, mut steps, mut show) = (None, None, None, true);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -259,7 +261,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             }
             "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
             "--steps" => steps = Some(crate::count(a, rest.next())? as u64),
-            "--no-open" => open = false,
+            "--no-open" => show = false,
             _ => return Err(crate::unknown_option("app", a)),
         }
     }
@@ -269,8 +271,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         (Err(_), p) if is_app(p.unwrap_or(PORT)) => {
             let url = format!("http://127.0.0.1:{}", p.unwrap_or(PORT));
             println!("frugl app is already running at {url}");
-            if open {
-                open_browser(&url);
+            if show {
+                open(&url);
             }
             return Ok(());
         }
@@ -307,8 +309,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}");
     println!("frugl app is running at {url}");
     println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
-    if open {
-        open_browser(&url);
+    if show {
+        open(&url);
     }
     std::thread::spawn(|| {
         for (i, m) in MODELS.iter().enumerate() {
@@ -342,19 +344,15 @@ fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Opens `url` in the browser. If that fails the user still has the
-/// address in the terminal.
-fn open_browser(url: &str) {
-    let program: &[&str] = if cfg!(target_os = "macos") {
-        &["open"]
-    } else if cfg!(windows) {
-        &["rundll32", "url.dll,FileProtocolHandler"]
-    } else {
-        &["xdg-open"]
+/// Opens an address or a folder in the program that the user has for it. If
+/// that fails the user still sees the address or the path.
+fn open(what: impl AsRef<OsStr>) {
+    let program = match cfg!(target_os = "macos") {
+        true => "open",
+        false => "xdg-open",
     };
-    let _ = Command::new(program[0])
-        .args(&program[1..])
-        .arg(url)
+    let _ = Command::new(program)
+        .arg(what)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -486,6 +484,14 @@ impl App {
                 run::stop(self, keep == Some(&Json::Bool(true)))?;
                 Ok(Answer::Json(self.state_json()))
             }
+            ("POST", "/api/save") => {
+                save::start(self, &r.body)?;
+                Ok(Answer::Json(self.state_json()))
+            }
+            ("POST", "/api/show") => {
+                save::show(self)?;
+                Ok(Answer::Json(self.state_json()))
+            }
             ("POST", "/api/chat") => chat::ask(self, &r.body).map(Answer::Chat),
             _ => Err(HttpError::new(404, "there is nothing here".into())),
         }
@@ -595,7 +601,11 @@ impl App {
             models.join(","),
             (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),
             suggested.join(","),
-            (state.run.as_ref()).map_or("null".into(), |r| run_json(r, &state.models[r.model]))
+            (state.run.as_ref()).map_or("null".into(), |r| run_json(
+                &self.dir,
+                r,
+                &state.models[r.model]
+            ))
         )
     }
 
@@ -704,8 +714,8 @@ fn hit_json(h: &search::Hit) -> String {
     )
 }
 
-/// The run of model `m` as the page reads it.
-fn run_json(run: &Run, m: &Offer) -> String {
+/// The run of model `m` as the page reads it, with the runs in `dir`.
+fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
     let (phase, error) = match &run.phase {
         Phase::Download => ("download", ""),
         Phase::Prepare => ("prepare", ""),
@@ -726,8 +736,13 @@ fn run_json(run: &Run, m: &Offer) -> String {
         Phase::Download => hub::downloaded_bytes(&m.id).min(m.bytes) as f64 / m.bytes.max(1) as f64,
         _ => 1.0,
     };
+    // Once it is trained, a name for a copy of it.
+    let save_as = match run.phase {
+        Phase::Done => save::suggest(dir, &run.examples),
+        _ => String::new(),
+    };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"chat":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"save_as":{},"saved":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
@@ -741,7 +756,8 @@ fn run_json(run: &Run, m: &Offer) -> String {
         points(|s| s.loss),
         points(|s| s.kept),
         (run.compare.as_ref()).map_or("null".into(), |c| c.json()),
-        quote(&run.chat_command())
+        quote(&save_as),
+        (run.saved.as_ref()).map_or("null".into(), |c| c.json(run.system))
     )
 }
 
@@ -894,6 +910,8 @@ mod tests {
             "/api/train",
             "/api/stop",
             "/api/chat",
+            "/api/save",
+            "/api/show",
             "/api/pick",
             "/api/search",
         ] {
@@ -929,6 +947,11 @@ mod tests {
         assert!(app.lock().run.is_none());
         let hello = br#"{"messages":[{"role":"user","content":"hello"}]}"#;
         assert_eq!(post(app, "/api/chat", hello).unwrap_err().status, 409);
+        let save = |name| post(app, "/api/save", name).unwrap_err().status;
+        assert_eq!(save(br#"{"name":"x"}"#), 409);
+        assert_eq!(save(br#"{"name":"../x"}"#), 400);
+        assert_eq!(save(b"x"), 400);
+        assert_eq!(post(app, "/api/show", b"").unwrap_err().status, 409);
         // Stopping nothing is fine.
         assert!(post(app, "/api/stop", b"").is_ok());
     }

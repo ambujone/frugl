@@ -10,6 +10,7 @@ User-visible changes in each release. A pull request that changes what users see
 - CUDA: a LoRA training step takes less than half the time. Matmuls that read frozen bf16 or q4 weights now run in f16 on the GPU's tensor cores with their sums in f32. Before, they ran in f32. Sums over a few values also run one thread each instead of a block of 32 threads. On a Modal Tesla T4 a rank-16 LoRA step of Qwen3-0.6B at batch 4x128 took 217 ms against 475 ms before (medians of 3 runs in one session). The small sums alone gave 433 ms. The f16 matmuls round the step's activations to f16, so the loss differed by 0.0001 in the first steps and by at most 0.009 in 30 steps. The most GPU memory in use went from 3,846 MiB to 3,990 MiB. `--weights f32` keeps the matmuls in f32. The held-out loss and the CPU and Metal backends are unchanged.
 - `frugl export` needs less memory. It merges and writes one tensor at a time. Before, it held the whole model in f32 next to the one it read. The files are the same, byte for byte. A GGUF file of Qwen3-0.6B took 2.2 GB of memory at the peak against 3.7 GB before.
 - `frugl export --merge-lora --weights bf16` stores the merged model in half the space of f32.
+- `frugl app` saves the trained model to a folder that `frugl chat` reads, with what it learned merged in, and shows the one line that talks to it. Before, the model worked only with the files of its run.
 
 ## 0.5.8 (2026-12-17)
 

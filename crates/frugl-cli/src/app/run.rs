@@ -4,6 +4,7 @@
 
 use super::App;
 use super::compare::{self, Compare};
+use super::save::Copy;
 use crate::fit::Room;
 use crate::http::HttpError;
 use crate::hub;
@@ -59,6 +60,8 @@ pub struct Run {
     pub model: usize,
     /// The folder with all its files.
     pub dir: PathBuf,
+    /// What the page calls its examples.
+    pub examples: String,
     pub phase: Phase,
     pub steps: u64,
     /// A line of the log for each step so far.
@@ -75,6 +78,8 @@ pub struct Run {
     pub keep: bool,
     /// Whether the user asked to stop it and to keep nothing.
     stop: bool,
+    /// The last copy of the trained model that the user asked for.
+    pub saved: Option<Copy>,
     /// The command that runs now.
     child: Option<Child>,
 }
@@ -95,6 +100,18 @@ impl Run {
         matches!(self.phase, Download | Prepare | Train | Test)
     }
 
+    /// Whether the trained model is being saved.
+    pub fn saving(&self) -> bool {
+        self.saved.as_ref().is_some_and(Copy::working)
+    }
+
+    /// Starts the copy `to` of the trained model. Skipping the test stopped
+    /// the commands of the run, and this one may run again.
+    pub fn save(&mut self, to: Copy) {
+        self.stop = false;
+        self.saved = Some(to);
+    }
+
     /// The seconds until the last step, once a few steps show the pace.
     pub fn seconds_left(&self) -> Option<f64> {
         let first = self.log.iter().find(|s| s.step > 0)?;
@@ -103,40 +120,6 @@ impl Run {
         let left = self.steps.saturating_sub(last.step);
         (done >= 3).then(|| (last.seconds - first.seconds) / done as f64 * left as f64)
     }
-
-    /// The commands that talk to the trained model in a terminal.
-    pub fn chat_command(&self) -> String {
-        let (dir, system) = if cfg!(windows) {
-            let system = " --system (Get-Content system.txt -Raw -Encoding UTF8).Trim()";
-            (quoted_for_powershell(&self.dir), system)
-        } else {
-            let dir = quoted(&self.dir, std::env::home_dir().as_deref());
-            (dir, r#" --system "$(cat system.txt)""#)
-        };
-        let system = if self.system { system } else { "" };
-        format!(
-            "cd {dir}\nfrugl chat model.frugl --load {LEARNED} --tokenizer tokenizer.json{system}"
-        )
-    }
-}
-
-/// `path` as a shell reads it, with `~` for the folder `home`.
-fn quoted(path: &Path, home: Option<&Path>) -> String {
-    let (start, rest) = match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rest) => ("~/", rest),
-        None => ("", path),
-    };
-    let rest = rest.display().to_string();
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
-    match rest.chars().all(plain) {
-        true => format!("{start}{rest}"),
-        false => format!("{start}'{}'", rest.replace('\'', r"'\''")),
-    }
-}
-
-/// `path` as PowerShell reads it.
-fn quoted_for_powershell(path: &Path) -> String {
-    format!("'{}'", path.display().to_string().replace('\'', "''"))
 }
 
 /// Starts training the model at `model` in the app's state on the examples.
@@ -145,6 +128,9 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     let mut state = app.lock();
     if state.run.as_ref().is_some_and(Run::active) {
         return Err(busy("A run is going already. Stop it first."));
+    }
+    if state.run.as_ref().is_some_and(Run::saving) {
+        return Err(busy("The last model is being saved. Wait a moment."));
     }
     if !state.cc {
         return Err(busy("frugl needs a C compiler first."));
@@ -191,6 +177,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     state.run = Some(Run {
         model,
         dir: dir.clone(),
+        examples: examples.name.clone(),
         phase: Phase::Prepare,
         steps,
         log: Vec::new(),
@@ -199,6 +186,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         system: examples.system.is_some(),
         keep: false,
         stop: false,
+        saved: None,
         child: None,
     });
     state.pick = Some(model);
@@ -476,7 +464,7 @@ static GROUP: AtomicI32 = AtomicI32::new(0);
 /// Runs the command `frugl args` and waits for it, with a `tick` now and
 /// then and one at the end. All it prints goes to output.txt in `dir`. A
 /// command that fails gives its error.
-fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Result<(), String> {
+pub fn frugl(app: &App, dir: &Path, args: &[&str], mut tick: impl FnMut()) -> Result<(), String> {
     let path = dir.join("output.txt");
     let at = |e: std::io::Error| crate::file_error(&path, &e);
     let mut output = File::options()
@@ -630,6 +618,7 @@ mod tests {
         Run {
             model: 0,
             dir: "/a b/run-1".into(),
+            examples: String::new(),
             phase: Phase::Train,
             steps,
             log,
@@ -638,6 +627,7 @@ mod tests {
             system: false,
             keep: false,
             stop: false,
+            saved: None,
             child: None,
         }
     }
@@ -702,35 +692,5 @@ mod tests {
         assert_eq!(tail.read()[0].loss, Some(1.5));
         assert_eq!(tail.read(), []);
         std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn powershell_reads_the_folder() {
-        let path = |p: &str| quoted_for_powershell(Path::new(p));
-        assert_eq!(path(r"C:\Users\me\frugl-runs"), r"'C:\Users\me\frugl-runs'");
-        assert_eq!(path(r"D:\it's $x"), r"'D:\it''s $x'");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_shell_reads_the_command() {
-        let home = Some(Path::new("/home/me"));
-        let path = |p: &str| quoted(Path::new(p), home);
-        assert_eq!(path("/a/run-1"), "/a/run-1");
-        assert_eq!(path("/a b/it's"), r"'/a b/it'\''s'");
-        assert_eq!(path("/home/me/runs/run-1"), "~/runs/run-1");
-        assert_eq!(path("/home/me/my runs"), "~/'my runs'");
-        assert_eq!(path("/home/me2/runs"), "/home/me2/runs");
-        let mut run = run(1, vec![]);
-        assert_eq!(
-            run.chat_command(),
-            "cd '/a b/run-1'\nfrugl chat model.frugl --load learned.safetensors --tokenizer \
-             tokenizer.json"
-        );
-        run.system = true;
-        assert!(
-            run.chat_command()
-                .ends_with(r#"tokenizer.json --system "$(cat system.txt)""#)
-        );
     }
 }
