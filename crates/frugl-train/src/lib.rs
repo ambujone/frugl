@@ -308,12 +308,14 @@ pub const CC_HINT: &str = if cfg!(target_os = "macos") {
 /// disks read small pieces many times slower than large ones.
 pub(crate) const READ: usize = 16 << 20;
 
-/// The message of `e` without the OS error code that std adds to it.
+/// The message of `e` without the OS error code that std adds to it, nor
+/// the period that Windows ends its messages with.
 pub fn io_message(e: &std::io::Error) -> String {
     let s = e.to_string();
     match e.raw_os_error() {
         Some(code) => s
             .trim_end_matches(&format!(" (os error {code})"))
+            .trim_end_matches('.')
             .to_string(),
         None => s,
     }
