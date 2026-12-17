@@ -19,7 +19,8 @@
 //! it runs one block per outer iteration, whose threads split the inner
 //! iterations of each pass and combine their reductions in a fixed order.
 //! Any other parallel kernel runs one thread per outer iteration, which
-//! runs the passes in order as C does. A kernel whose outer iterations may
+//! runs the passes in order as C does, and a scan one thread per iteration
+//! of the loops before its ordered ones. A kernel whose outer iterations may
 //! depend on each other runs on one thread.
 //! Small kernels that follow each other then run as one kernel of one
 //! block (see `group.rs`).
@@ -70,6 +71,11 @@ pub const EMULATE_FLAGS: &[&str] = &["-x", "c", "-std=c99", "-DFRUGL_CUDA_EMULAT
 /// outer iteration, `FRUGL_CUDA_BLOCK` in the host.
 const BLOCK: usize = 256;
 
+/// Threads per block of a scan. The states of 64 threads, 128 values each
+/// for Qwen3.5-0.8B, fit in the 64 KiB of L1 cache of a T4's processor, and
+/// more threads would leave some of its processors without a block.
+const SCAN_BLOCK: usize = 64;
+
 /// The fewest threads of a block that splits the inner iterations of an
 /// outer iteration. The most is [`BLOCK`].
 const MIN_ROW: usize = 32;
@@ -88,6 +94,10 @@ pub enum Launch {
     Rows { threads: usize },
     /// One thread per outer iteration, which runs its passes in order.
     Threads,
+    /// One thread per iteration of the outer loops before the ordered ones
+    /// of a scan. It runs the ordered loops and keeps the state of the scan
+    /// in memory of its own.
+    Scan,
     /// One thread runs the whole kernel.
     Serial,
 }
@@ -493,9 +503,12 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// anything earlier passes stored. A runtime index is checked, but a load
 /// through one must not read memory the kernel stores.
 fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
-    // A scan has no kernel of its own yet, so one thread runs it.
     if l.ordered > 0 {
-        return Launch::Serial;
+        return if l.parallel {
+            Launch::Scan
+        } else {
+            Launch::Serial
+        };
     }
     let bytes = |a: &Access| {
         let b = p.buffer(a.buf);

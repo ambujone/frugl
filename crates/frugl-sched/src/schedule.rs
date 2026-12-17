@@ -247,6 +247,18 @@ impl Lb {
         self.load(v, dtype, |w| w.strides.clone())
     }
 
+    /// The element `s` of the state of a scan times the decay `d`, or 0 at
+    /// the first iteration of the loop `time`.
+    fn decayed(&mut self, s: Access, d: Reg, time: usize) -> Reg {
+        let s = self.def(DType::F32, Inst::Load(s));
+        let s = self.bin(BinaryOp::Mul, s, d);
+        let t = self.def(DType::I32, Inst::Index(time));
+        let first = self.def(DType::I32, Inst::Const(0.0));
+        let first = self.bin(BinaryOp::Eq, t, first);
+        let zero = self.def(DType::F32, Inst::Const(0.0));
+        self.def(DType::F32, Inst::Select(first, zero, s))
+    }
+
     /// Calls `f` on the access of every load and store.
     fn accesses(&mut self, mut f: impl FnMut(&mut Access)) {
         for pass in &mut self.passes {
@@ -268,6 +280,143 @@ impl Lb {
             passes: self.passes,
         }
     }
+}
+
+/// The passes of one step of [`Sched::decay`], whose loops are the axes
+/// `outer` of the result of type `ty`, the last of them time.
+fn scan_rows(
+    outer: &[usize],
+    args: &[Val],
+    solve: bool,
+    state: &View,
+    out: BufferId,
+    ty: &TensorType,
+) -> Lb {
+    let (dt, time) = (ty.dtype, ty.rank() - 2);
+    let [k, v] = state.shape[outer.len() - 1..] else {
+        unreachable!("the state of a step is a matrix")
+    };
+    // Accesses with the strides `s` over the outer loops and `inner`
+    // over those of the pass.
+    let strides = |s: &[isize], inner: &[isize]| -> Vec<isize> {
+        let outer = outer.iter().map(|&a| s[a]);
+        outer.chain(inner.iter().copied()).collect()
+    };
+    let at = [&state.strides[..outer.len() - 1], &[0, v as isize, 1]].concat();
+    let state = || access(state.buf, 0, at.clone());
+    let os = contiguous(&ty.shape);
+    let y = |inner: &[isize]| access(out, 0, strides(&os, inner));
+    let [a, b, x, g] = args else {
+        unreachable!("a decay op has 4 args")
+    };
+    let column = |w: &View| strides(&w.strides, &[w.strides[time + 1], 0]);
+
+    let mut lb = Lb::default();
+    // A reduction over one iteration hands the decay to later passes.
+    lb.pass(vec![]);
+    let g = lb.load(g, dt, |w| strides(&w.strides, &[]));
+    let d = lb.un(UnaryOp::Exp, g);
+    let d = lb.reduce(ReduceOp::Sum, d);
+
+    lb.pass(vec![v]);
+    let zero = lb.def(DType::F32, Inst::Const(0.0));
+    lb.store(y(&[1]), zero, false);
+
+    lb.pass(vec![k, v]);
+    let mut s = lb.decayed(state(), d, outer.len() - 1);
+    if !solve {
+        let x = lb.load(x, dt, |w| strides(&w.strides, &[0, w.strides[time + 1]]));
+        let b = lb.load(b, dt, column);
+        let bx = lb.bin(BinaryOp::Mul, b, x);
+        s = lb.bin(BinaryOp::Add, s, bx);
+    }
+    lb.store(state(), s, false);
+    let a = lb.load(a, dt, column);
+    let read = lb.bin(BinaryOp::Mul, a, s);
+    lb.store(y(&[0, 1]), read, true);
+
+    if solve {
+        lb.pass(vec![v]);
+        let x = lb.load(x, dt, |w| strides(&w.strides, &[w.strides[time + 1]]));
+        let read = lb.def(DType::F32, Inst::Load(y(&[1])));
+        let e = lb.bin(BinaryOp::Sub, x, read);
+        lb.store(y(&[1]), e, false);
+
+        lb.pass(vec![k, v]);
+        let b = lb.load(b, dt, column);
+        let e = lb.def(DType::F32, Inst::Load(y(&[0, 1])));
+        let be = lb.bin(BinaryOp::Mul, b, e);
+        lb.store(state(), be, true);
+    }
+    lb
+}
+
+/// As [`scan_rows`] for one column: the axis of the columns is
+/// one of the `outer` axes too. It adds the same values in the same
+/// order.
+fn scan_column(
+    outer: &[usize],
+    args: &[Val],
+    solve: bool,
+    state: &View,
+    out: BufferId,
+    ty: &TensorType,
+) -> Lb {
+    let (dt, time) = (ty.dtype, ty.rank() - 2);
+    let k = state.shape[outer.len() - 1];
+    let at = [&state.strides[..outer.len() - 1], &[0, 1]].concat();
+    let state = || access(state.buf, 0, at.clone());
+    let [a, b, x, g] = args else {
+        unreachable!("a decay op has 4 args")
+    };
+    // `a` and `b` have the rows of the state where `x` has its columns.
+    let of_row = |w: &View| -> Vec<isize> {
+        let outer = outer
+            .iter()
+            .map(|&a| if a > time { 0 } else { w.strides[a] });
+        outer.chain([w.strides[time + 1]]).collect()
+    };
+    let of_step = |w: &View| -> Vec<isize> { outer.iter().map(|&a| w.strides[a]).collect() };
+    let y = access(out, 0, of_step(&View::whole(out, &ty.shape)));
+
+    let mut lb = Lb::default();
+    // Reductions over one iteration hand values to later passes.
+    lb.pass(vec![]);
+    let g = lb.load(g, dt, |w| {
+        let stride = |&a: &usize| if a > time { 0 } else { w.strides[a] };
+        outer.iter().map(stride).collect()
+    });
+    let d = lb.un(UnaryOp::Exp, g);
+    let d = lb.reduce(ReduceOp::Sum, d);
+    let x = lb.load(x, dt, of_step);
+    let x = lb.reduce(ReduceOp::Sum, x);
+
+    lb.pass(vec![k]);
+    let mut s = lb.decayed(state(), d, outer.len() - 1);
+    if !solve {
+        let b = lb.load(b, dt, of_row);
+        let bx = lb.bin(BinaryOp::Mul, b, x);
+        s = lb.bin(BinaryOp::Add, s, bx);
+    }
+    lb.store(state(), s, false);
+    let a = lb.load(a, dt, of_row);
+    let read = lb.bin(BinaryOp::Mul, a, s);
+    let read = lb.reduce(ReduceOp::Sum, read);
+
+    lb.pass(vec![]);
+    if !solve {
+        lb.store(y, read, false);
+        return lb;
+    }
+    let e = lb.bin(BinaryOp::Sub, x, read);
+    lb.store(y, e, false);
+    let e = lb.reduce(ReduceOp::Sum, e);
+
+    lb.pass(vec![k]);
+    let b = lb.load(b, dt, of_row);
+    let be = lb.bin(BinaryOp::Mul, b, e);
+    lb.store(state(), be, true);
+    lb
 }
 
 /// True if the dim of `x` with the smallest stride is kept by a reduction
@@ -970,6 +1119,11 @@ impl Sched<'_> {
     /// The scan of a [`Op::DecayMul`] or [`Op::DecaySolve`] `n`: time is an
     /// ordered loop and each index of the axes before it has a state of its
     /// own. A reversed scan goes through time from the end.
+    ///
+    /// A column of the state, and of `x` and the result, never reads
+    /// another one. The loops of a GPU go over the columns too, so that each
+    /// thread scans one column. Those of a CPU go through all columns at
+    /// each step, along which the C compiler vectorizes.
     fn decay(
         &mut self,
         n: &Node,
@@ -978,83 +1132,38 @@ impl Sched<'_> {
         label: String,
         name: String,
     ) -> BufferId {
-        let (ty, dt) = (&n.ty, n.ty.dtype);
+        let ty = &n.ty;
         let (solve, reverse) = match n.op {
             Op::DecaySolve { reverse } => (true, reverse),
             Op::DecayMul { reverse } => (false, reverse),
             _ => unreachable!("not a scan"),
         };
         let time = ty.rank() - 2;
-        let (k, v) = (self.g.ty(n.args[0]).shape[time + 1], ty.shape[time + 1]);
-        let lead: Vec<usize> = (0..time).filter(|&a| ty.shape[a] > 1).collect();
-        let mut outer: Vec<usize> = lead.iter().map(|&a| ty.shape[a]).collect();
-        let sty = ty.with_shape([&outer[..], &[k, v]].concat());
+        let mut axes: Vec<usize> = (0..time).filter(|&a| ty.shape[a] > 1).collect();
+        let columns = self.target == Target::Gpu;
+        if columns {
+            axes.push(time + 1);
+        }
+        let mut outer: Vec<usize> = axes.iter().map(|&a| ty.shape[a]).collect();
+        let parallel = outer.iter().any(|&n| n > 1);
+        let mut state = [&outer[..], &[self.g.ty(n.args[0]).shape[time + 1]]].concat();
+        if !columns {
+            state.push(ty.shape[time + 1]);
+        }
+        let sty = ty.with_shape(state);
         let state = self.temp(format!("{name}.state"), &sty, &src.origin);
+        let state = View::whole(state, &sty.shape);
         let out = self.temp(name, ty, &src.origin);
+        axes.push(time);
         outer.push(ty.shape[time]);
 
-        // Accesses with the strides `s` over the outer loops and `inner`
-        // over those of the pass.
-        let strides = |s: &[isize], inner: &[isize]| -> Vec<isize> {
-            let outer = lead.iter().chain([&time]).map(|&a| s[a]);
-            outer.chain(inner.iter().copied()).collect()
+        let mut lb = match columns {
+            true => scan_column(&axes, args, solve, &state, out, ty),
+            false => scan_rows(&axes, args, solve, &state, out, ty),
         };
-        let ss = contiguous(&sty.shape);
-        let at = |kv: [isize; 2]| [&ss[..lead.len()], &[0], &kv].concat();
-        let state = || access(state, 0, at([v as isize, 1]));
-        let os = contiguous(&ty.shape);
-        let y = |inner: &[isize]| access(out, 0, strides(&os, inner));
-        let [a, b, x, g] = args else {
-            unreachable!("a decay op has 4 args")
-        };
-        let column = |w: &View| strides(&w.strides, &[w.strides[time + 1], 0]);
-
-        let mut lb = Lb::default();
-        // A reduction over one iteration hands the decay to later passes.
-        lb.pass(vec![]);
-        let g = lb.load(g, dt, |w| strides(&w.strides, &[]));
-        let d = lb.un(UnaryOp::Exp, g);
-        let d = lb.reduce(ReduceOp::Sum, d);
-
-        lb.pass(vec![v]);
-        let zero = lb.def(DType::F32, Inst::Const(0.0));
-        lb.store(y(&[1]), zero, false);
-
-        lb.pass(vec![k, v]);
-        let s = lb.def(DType::F32, Inst::Load(state()));
-        let s = lb.bin(BinaryOp::Mul, s, d);
-        let t = lb.def(DType::I32, Inst::Index(lead.len()));
-        let first = lb.def(DType::I32, Inst::Const(0.0));
-        let first = lb.bin(BinaryOp::Eq, t, first);
-        let zero = lb.def(DType::F32, Inst::Const(0.0));
-        let mut s = lb.def(DType::F32, Inst::Select(first, zero, s));
-        if !solve {
-            let x = lb.load(x, dt, |w| strides(&w.strides, &[0, w.strides[time + 1]]));
-            let b = lb.load(b, dt, column);
-            let bx = lb.bin(BinaryOp::Mul, b, x);
-            s = lb.bin(BinaryOp::Add, s, bx);
-        }
-        lb.store(state(), s, false);
-        let a = lb.load(a, dt, column);
-        let read = lb.bin(BinaryOp::Mul, a, s);
-        lb.store(y(&[0, 1]), read, true);
-
-        if solve {
-            lb.pass(vec![v]);
-            let x = lb.load(x, dt, |w| strides(&w.strides, &[w.strides[time + 1]]));
-            let read = lb.def(DType::F32, Inst::Load(y(&[1])));
-            let e = lb.bin(BinaryOp::Sub, x, read);
-            lb.store(y(&[1]), e, false);
-
-            lb.pass(vec![k, v]);
-            let b = lb.load(b, dt, column);
-            let e = lb.def(DType::F32, Inst::Load(y(&[0, 1])));
-            let be = lb.bin(BinaryOp::Mul, b, e);
-            lb.store(state(), be, true);
-        }
         if reverse {
             // Iteration `i` is at time `T - 1 - i`. The state has no time.
-            let (at, last) = (lead.len(), ty.shape[time] as isize - 1);
+            let (at, last) = (axes.len() - 1, ty.shape[time] as isize - 1);
             lb.accesses(|a| {
                 a.offset += a.strides[at] * last;
                 a.strides[at] = -a.strides[at];
@@ -1062,7 +1171,7 @@ impl Sched<'_> {
         }
         let nest = LoopNest {
             ordered: 1,
-            ..lb.finish(outer, !lead.is_empty())
+            ..lb.finish(outer, parallel)
         };
         self.push(src, label, KernelBody::Loop(nest));
         out
