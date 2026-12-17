@@ -506,7 +506,8 @@ fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
     let files =
         frugl_train::safetensors::index_files(bytes).map_err(|e| format!("{id}: {INDEX}: {e}"))?;
     for f in &files {
-        let plain = !f.starts_with('.') && !f.contains(['/', '\\']);
+        // Windows reads `c:x` as a file on drive C.
+        let plain = !f.starts_with('.') && !f.contains(['/', '\\', ':']);
         if !plain || !repo.has(f) {
             return Err(format!(
                 "{id}: {INDEX} names `{f}`, which is not a file of the model"
@@ -1062,10 +1063,16 @@ mod tests {
     fn the_index_names_the_weights_to_download() {
         let a = "model-00001-of-00002.safetensors";
         let b = "model-00002-of-00002.safetensors";
-        let repo = answer(&[(a, 1), (b, 1), (INDEX, 1)]);
+        let drive = "c:x.safetensors";
+        let repo = answer(&[(a, 1), (b, 1), (drive, 1), (INDEX, 1)]);
         let index = format!(r#"{{"weight_map": {{"x": "{a}", "y": "{b}", "z": "{a}"}}}}"#);
         assert_eq!(shards("o/m", index.as_bytes(), &repo).unwrap(), [a, b]);
-        for bad in ["../../.bashrc", "onnx/model.onnx", "other.safetensors"] {
+        for bad in [
+            "../../.bashrc",
+            "onnx/model.onnx",
+            drive,
+            "other.safetensors",
+        ] {
             let index = format!(r#"{{"weight_map": {{"x": "{bad}"}}}}"#);
             assert_eq!(
                 shards("o/m", index.as_bytes(), &repo).unwrap_err(),
