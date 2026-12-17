@@ -9,7 +9,7 @@
 //! layout. Its params start with the same bits. Build all `.c` and `.m`
 //! files with `cc`, [`COMPILE_FLAGS`] and [`LINK_FLAGS`].
 //!
-//! Loop kernels run on the GPU in one of four ways. A parallel kernel
+//! Loop kernels run on the GPU in one of five ways. A parallel kernel
 //! whose passes store each element at most once, never accumulate into
 //! memory and never store through a runtime index that differs between
 //! iterations runs one thread per element if it has one pass and no
@@ -19,7 +19,9 @@
 //! number of threads per outer iteration, which split the inner iterations
 //! of each pass and combine their reductions in a fixed order. Any other
 //! parallel kernel runs one thread per outer iteration, which runs the
-//! passes in order as C does. A kernel whose outer iterations may depend on
+//! passes in order as C does. A scan runs one thread per iteration of the
+//! loops outside its ordered ones, which keeps the state in memory of its
+//! own. A kernel whose outer iterations may depend on
 //! each other runs on one thread. Programs for the GPU should be scheduled
 //! for [`frugl_sched::Target::Gpu`], so that few kernels need one thread.
 //! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
@@ -168,6 +170,10 @@ enum Launch {
     Rows { threads: usize },
     /// One thread per outer iteration, which runs its passes in order.
     Threads,
+    /// One thread per iteration of the outer loops before the ordered ones
+    /// of a scan. It runs the ordered loops and keeps the state of the scan
+    /// in memory of its own.
+    Scan,
     /// One thread runs the whole kernel.
     Serial,
     /// One thread per element of the GEMM's C.
@@ -199,6 +205,7 @@ impl Launch {
                     Launch::Elementwise => rows * inner(l, 0),
                     Launch::Rows { threads } => rows * threads,
                     Launch::Threads => rows,
+                    Launch::Scan => l.outer[..l.outer.len() - l.ordered].iter().product(),
                     Launch::Serial
                     | Launch::Gemm
                     | Launch::Gemv
@@ -234,8 +241,11 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
     let max = u32::MAX as usize;
     let l = match &k.body {
-        // A scan has no kernel yet.
-        KernelBody::Loop(l) if l.ordered > 0 => return None,
+        // A scan that one thread would run is faster in C.
+        KernelBody::Loop(l) if l.ordered > 0 => {
+            let threads: usize = l.outer[..l.outer.len() - l.ordered].iter().product();
+            return (l.parallel && threads <= max).then_some(Launch::Scan);
+        }
         KernelBody::Loop(l) => l,
         KernelBody::Gemm(g @ Gemm { batch, m, n, .. }) => {
             // A GEMM that picks its B from a table has no kernel yet.
