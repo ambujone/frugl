@@ -1181,7 +1181,10 @@ impl Trainer {
             if !self.names_multimodal() {
                 multimodal = crate::hf::keep_text(&mut st.tensors);
             }
-            self.named_params(&mut st, &self.own_tensors())?
+            let tensors = self.own_tensors();
+            let names = tensors.iter().flat_map(|t| t.0.iter().cloned()).collect();
+            (st.tensors).retain(|t| !crate::hf::unread_key(&t.name, &names));
+            self.named_params(&mut st, &tensors)?
         };
         Ok(Params {
             multimodal,

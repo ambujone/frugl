@@ -31,6 +31,7 @@ mod gguf;
 mod multimodal;
 mod qwen3_5;
 
+pub(crate) use gemma4::unread_key;
 pub(crate) use gguf::write_gguf;
 pub(crate) use multimodal::{keep_text, text_name, whole_name};
 
