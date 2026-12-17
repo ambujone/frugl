@@ -90,6 +90,7 @@ usage:
                                request runs at a time and the others wait
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf]]
+                [--weights f32|bf16]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
@@ -424,6 +425,9 @@ options for export:
                                An update is x @ w.T + (x @ a.T) @ b.T * s
                                in the program, and w becomes
                                w + s * b @ a
+  --weights f32|bf16           how --merge-lora stores the weights. bf16
+                               takes half the space and is what frugl
+                               chat and frugl serve use (default: f32)
   --data FILE                  as for train
 ";
 
@@ -2749,6 +2753,7 @@ fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> Optio
 fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
+    let mut bf16 = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -2758,6 +2763,13 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--hf-gpt2" => hf = true,
             "--merge-lora" => merge = true,
+            "--weights" => {
+                bf16 = Some(match parse_weights(rest.next()) {
+                    Ok(frugl_train::Weights::Bf16) => true,
+                    Ok(frugl_train::Weights::F32) => false,
+                    _ => return Err("--weights of export needs f32 or bf16".into()),
+                })
+            }
             "--gguf" => gguf = true,
             _ => return Err(unknown_option("export", a)),
         }
@@ -2769,6 +2781,9 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     }
     if hf && gguf {
         return Err("--gguf does not go with --hf-gpt2".into());
+    }
+    if bf16.is_some() && (gguf || !merge) {
+        return Err("--weights goes with --merge-lora and not with --gguf".into());
     }
     let t = o.trainer(path, src, m, false)?;
     let params = t.load_from(load)?;
@@ -2790,7 +2805,7 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         return Ok(());
     }
     if merge {
-        for line in t.write_merged(&params, out)? {
+        for line in t.write_merged(&params, out, bf16 == Some(true))? {
             println!("merged {line}");
         }
     } else {

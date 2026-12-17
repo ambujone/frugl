@@ -14,6 +14,8 @@
 //! the index.
 
 use crate::json::{Json, quote};
+use frugl_interp::to_bf16;
+use frugl_ir::DType;
 use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -456,12 +458,17 @@ pub type Values<'a> = Box<dyn Fn() -> Cow<'a, [f32]> + 'a>;
 
 /// Writes the start of a safetensors file with `metadata` to `w`: all of it
 /// but the values of `tensors`, given by name and shape, which must follow
-/// as f32 in that order.
+/// in that order as `dtype`, which is f32 or bf16.
 pub(crate) fn write_head<'a>(
     w: &mut impl Write,
     metadata: &[(&str, &str)],
+    dtype: DType,
     tensors: impl Iterator<Item = (&'a str, &'a [usize])>,
 ) -> std::io::Result<()> {
+    let of = match dtype {
+        DType::BF16 => "BF16",
+        _ => "F32",
+    };
     let mut head = String::from("{");
     if !metadata.is_empty() {
         head += &format!("{}:{{", quote(METADATA));
@@ -474,10 +481,10 @@ pub(crate) fn write_head<'a>(
     }
     let mut at = 0;
     for (name, shape) in tensors {
-        let end = at + 4 * shape.iter().product::<usize>();
+        let end = at + dtype.size() * shape.iter().product::<usize>();
         let shape: Vec<String> = shape.iter().map(usize::to_string).collect();
         head += &format!(
-            "{}:{{\"dtype\":\"F32\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}},",
+            "{}:{{\"dtype\":\"{of}\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}},",
             quote(name),
             shape.join(",")
         );
@@ -501,8 +508,19 @@ pub fn write(
     metadata: &[(&str, &str)],
     tensors: &[Out],
 ) -> std::io::Result<()> {
+    write_as(w, metadata, DType::F32, tensors)
+}
+
+/// As [`write`], with the values as `dtype`, which is f32 or bf16. To bf16
+/// they are rounded to nearest even.
+pub(crate) fn write_as(
+    w: &mut impl Write,
+    metadata: &[(&str, &str)],
+    dtype: DType,
+    tensors: &[Out],
+) -> std::io::Result<()> {
     let heads = tensors.iter().map(|t| (&t.name[..], &t.shape[..]));
-    write_head(w, metadata, heads)?;
+    write_head(w, metadata, dtype, heads)?;
     let mut buf = Vec::with_capacity(1 << 16);
     for t in tensors {
         let data = (t.data)();
@@ -514,7 +532,10 @@ pub fn write(
         );
         for chunk in data.chunks(1 << 14) {
             buf.clear();
-            buf.extend(chunk.iter().flat_map(|v| v.to_le_bytes()));
+            match dtype {
+                DType::BF16 => buf.extend(chunk.iter().flat_map(|&v| to_bf16(v).to_le_bytes())),
+                _ => buf.extend(chunk.iter().flat_map(|v| v.to_le_bytes())),
+            }
             w.write_all(&buf)?;
         }
     }

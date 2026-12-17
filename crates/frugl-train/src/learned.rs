@@ -25,6 +25,7 @@ use crate::lora::{Part, Update, updates};
 use crate::native::Fnv;
 use crate::safetensors::{SafeTensors, write_head};
 use crate::{Saved, Trainer, io_message, write_file};
+use frugl_ir::DType;
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
@@ -304,7 +305,7 @@ impl Trainer {
         meta.extend(base.as_deref().map(|h| (BASE_KEY, h)));
         let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
         write_file(path, |file| {
-            write_head(file, &meta, heads).map_err(io)?;
+            write_head(file, &meta, DType::F32, heads).map_err(io)?;
             // The tensors of a param follow each other, in the order of its
             // values.
             let params = kept.iter().map(|(p, _)| (&p.name[..], &p.ty.shape[..]));
