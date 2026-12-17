@@ -997,4 +997,26 @@ mod tests {
             }
         }
     }
+
+    /// The script finds each part of the page by an id that no other part
+    /// has.
+    #[test]
+    fn the_script_finds_every_part_of_the_page() {
+        let names = |text: &str, before: &str| -> Vec<String> {
+            let parts = text.split(before).skip(1);
+            parts
+                .filter_map(|p| Some(p.split_once('"')?.0.to_string()))
+                .collect()
+        };
+        let mut ids = names(INDEX, " id=\"");
+        ids.sort();
+        let all = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), all, "an id is there twice");
+        let used = names(SCRIPT, "$(\"");
+        assert!(used.len() > 50, "{used:?}");
+        for id in used {
+            assert!(ids.contains(&id), "{id}");
+        }
+    }
 }
