@@ -60,6 +60,9 @@ jobs:
             cmp examples/tiny/$f docs/tiny/$f
           done
           cmp examples/gpt2-124m/gpt2.frugl docs/gpt2/gpt2.frugl
+      - name: Check that the web copy of the page of frugl app is current
+        if: matrix.part == 1
+        run: python3 scripts/app-page.py --check
 
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
