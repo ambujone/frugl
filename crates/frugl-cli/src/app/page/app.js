@@ -6,6 +6,8 @@ const token = document.querySelector("meta[name=token]").content;
 let now = null;
 // The model that the user picked. Until then it is the first that fits.
 let picked = null;
+// Whether the user closed the last run to start another one.
+let closed = false;
 
 function el(tag, props, ...kids) {
   const node = Object.assign(document.createElement(tag), props);
@@ -26,10 +28,20 @@ async function ask(path, options = {}) {
   return body;
 }
 
+const running = () => ["download", "prepare", "train"].includes(now.run?.phase);
+
+/** The model of the run that is on the page, or the one to train next. */
+function choice() {
+  const models = now.models;
+  if (now.run && !closed) return models.find((m) => m.id === now.run.model);
+  return models.find((m) => m.id === picked) || models.find((m) => m.fits);
+}
+
 function showModels() {
   const models = now.models;
+  const busy = running();
   if (!models.some((m) => m.id === picked && m.fits !== false)) picked = null;
-  const chosen = picked || models.find((m) => m.fits)?.id;
+  const chosen = choice()?.id;
   const box = $("models");
   for (const m of models) {
     let card = document.getElementById(m.id);
@@ -42,7 +54,7 @@ function showModels() {
     }
     const [input, title, , room] = card.children;
     input.checked = m.id === chosen;
-    input.disabled = m.fits === false;
+    input.disabled = busy || m.fits === false;
     card.className = m.fits === false ? "model off" : "model";
     title.lastChild.textContent = m.downloaded ? "on this computer" : m.size + " download";
     room.className = m.fits === null ? "room" : m.fits ? "room yes" : "room no";
@@ -103,6 +115,137 @@ for (const type of ["dragover", "dragleave", "drop"]) {
   });
 }
 
+function time(seconds) {
+  if (seconds < 60) return Math.max(1, Math.round(seconds)) + " s";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
+}
+
+function showReady() {
+  const m = choice(), e = now.examples;
+  $("go").disabled = !(m?.fits && e && now.cc);
+  let plan = "Pick a model and give it examples first.";
+  if (m && e) {
+    plan = m.name + " learns from " + count(e.train, "example", "examples") + ". ";
+    plan += m.downloaded ? "It is on this computer already." : "First frugl downloads " + m.size + " from Hugging Face.";
+  } else if (m) plan = "Give it examples first. Then you can train " + m.name + ".";
+  $("plan").textContent = plan;
+}
+
+function showRun() {
+  const r = now.run, busy = running(), here = r && !closed;
+  $("ready").hidden = here;
+  $("run").hidden = !here;
+  for (const id of ["file", "own"]) $(id).disabled = busy;
+  if (!here) return showReady();
+  const started = r.step > 0, last = r.step === r.steps;
+  const states = {
+    download: ["Downloading " + r.name + " (" + r.size + ")", "It stays on this computer, so this happens once."],
+    prepare: ["Getting ready", ""],
+    train: !started ? ["Getting ready", "frugl builds the program that trains this model. The first time takes longer."]
+      : last ? ["Saving the trained model", ""]
+      : ["Training " + r.name, "You can close this page and come back. Keep the computer awake and the terminal window open."],
+    done: ["Done. " + r.name + " learned from the examples.", ""],
+    stopped: ["Stopped. This run saved no model.", "Your examples are still here."],
+    failed: ["This did not work.", r.error],
+  };
+  const [title, more] = states[r.phase];
+  if ($("state").textContent !== title) $("state").textContent = title;
+  $("state-more").textContent = more;
+  $("state-more").className = r.phase === "failed" ? "bad" : "muted";
+  const part = r.phase === "download" ? r.have : r.step / r.steps;
+  $("progress").hidden = !busy;
+  $("bar").style.width = 100 * part + "%";
+  $("progress").setAttribute("aria-valuenow", Math.round(100 * part));
+  $("curve").hidden = !r.loss.length && !r.kept.length;
+  $("step").textContent = r.step + " of " + r.steps;
+  $("left").parentElement.hidden = !busy;
+  $("left").textContent = r.left === null ? "..." : time(r.left);
+  $("note").hidden = !r.note;
+  $("note").textContent = r.note;
+  $("saved").hidden = r.phase !== "done";
+  $("saved-dir").textContent = r.dir;
+  $("saved-chat").textContent = r.chat;
+  $("stop").hidden = !busy;
+  $("again").hidden = busy;
+  draw(r);
+}
+
+/** The error at each step: a line for the examples it learns from and dots for those kept aside. */
+function draw(r) {
+  const c = $("plot"), ratio = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (!w) return;
+  c.width = w * ratio;
+  c.height = h * ratio;
+  const g = c.getContext("2d");
+  g.scale(ratio, ratio);
+  const color = (name) => getComputedStyle(c).getPropertyValue(name);
+  const left = 34, bottom = h - 26;
+  const highest = Math.max(1, ...r.loss.map((p) => p[1]), ...r.kept.map((p) => p[1]));
+  const unit = [0.5, 1, 2, 5, 10, 20].find((u) => highest / u <= 5) || highest / 4;
+  const top = Math.ceil(highest / unit) * unit;
+  const x = (step) => left + (w - left - 8) * step / r.steps, y = (v) => bottom - (bottom - 10) * v / top;
+  g.font = "13px system-ui, sans-serif";
+  g.textBaseline = "middle";
+  for (let v = 0; v <= top + 1e-9; v += unit) {
+    g.strokeStyle = color(v ? "--line" : "--axis");
+    g.beginPath(); g.moveTo(left, y(v)); g.lineTo(w, y(v)); g.stroke();
+    g.fillStyle = color("--muted");
+    g.fillText(+v.toFixed(1), 0, y(v));
+  }
+  g.fillText("step 0", left, h - 8);
+  g.textAlign = "right";
+  g.fillText(r.steps, w, h - 8);
+  const line = (points, style, width) => {
+    g.strokeStyle = color(style);
+    g.lineWidth = width;
+    g.lineJoin = "round";
+    g.beginPath();
+    for (const [step, v] of points) g.lineTo(x(step), y(v));
+    g.stroke();
+  };
+  // Each step reads other examples, so the error jumps. The thick line is its average.
+  let mean = 0, weight = 0;
+  const smooth = r.loss.map(([step, v]) => {
+    mean = 0.85 * mean + 0.15 * v;
+    weight = 0.85 * weight + 0.15;
+    return [step, mean / weight];
+  });
+  $("loss").textContent = smooth.length ? smooth.at(-1)[1].toFixed(2) : "...";
+  line(r.loss, "--soft", 1.5);
+  line(smooth, "--s2", 3);
+  g.fillStyle = color("--s1");
+  for (const [step, v] of r.kept) {
+    g.beginPath(); g.arc(x(step), y(v), 5, 0, 7); g.fill();
+  }
+}
+
+$("go").addEventListener("click", async () => {
+  $("go").disabled = true;
+  $("go-bad").hidden = true;
+  try {
+    now = await ask("/api/train", { method: "POST", body: JSON.stringify({ model: choice().id }) });
+    closed = false;
+    show();
+    $("train").scrollIntoView({ block: "start" });
+  } catch (e) {
+    $("go-bad").textContent = e.message;
+    $("go-bad").hidden = false;
+    $("go").disabled = false;
+  }
+});
+$("stop").addEventListener("click", async () => {
+  if (now.run.phase === "train" && !confirm("Stop the training? What the model learned in this run is lost.")) return;
+  now = await ask("/api/stop", { method: "POST" }).catch(() => now);
+  show();
+});
+$("again").addEventListener("click", () => {
+  picked = now.run.model;
+  closed = true;
+  show();
+});
+addEventListener("resize", () => now?.run && !closed && draw(now.run));
+
 function showAlert(error) {
   const box = $("alert");
   box.hidden = !error && now.cc;
@@ -118,6 +261,7 @@ function show() {
   showAlert();
   showModels();
   showExamples();
+  showRun();
   $("dir").textContent = now.dir;
 }
 
@@ -126,7 +270,7 @@ async function refresh() {
   try {
     now = await ask("/api/state");
     show();
-    if (now.models.every((m) => m.fits !== null)) wait = 4000;
+    if (now.models.every((m) => m.fits !== null) && !running()) wait = 4000;
   } catch (e) {
     // frugl app was started again, so this page has an old token.
     if (e.status === 403) return location.reload();

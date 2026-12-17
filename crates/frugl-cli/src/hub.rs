@@ -107,6 +107,33 @@ pub fn downloaded(id: &str) -> Option<PathBuf> {
     kept(&frugl_train::default_cache()?, id, Need::Model)
 }
 
+/// The files in the model directory `dir` that hold its weights, with
+/// their index if there are several.
+pub fn weight_files(dir: &Path) -> Result<Vec<String>, String> {
+    if dir.join(WEIGHTS).is_file() {
+        return Ok(vec![WEIGHTS.into()]);
+    }
+    let index = dir.join(INDEX);
+    let bytes = std::fs::read(&index).map_err(|e| crate::file_error(&index, &e))?;
+    let files = frugl_train::safetensors::index_files(&bytes)
+        .map_err(|e| format!("{}: {e}", index.display()))?;
+    Ok([vec![INDEX.into()], files].concat())
+}
+
+/// The bytes of model `id` that a download has brought so far, with those
+/// of a file that is not whole yet.
+pub fn downloaded_bytes(id: &str) -> u64 {
+    let Some(cache) = frugl_train::default_cache() else {
+        return 0;
+    };
+    let Ok(files) = std::fs::read_dir(model_dir(&cache, id)) else {
+        return 0;
+    };
+    files
+        .filter_map(|f| Some(f.ok()?.metadata().ok()?.len()))
+        .sum()
+}
+
 /// The value of the environment variable `name`, unless it is empty.
 fn var(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(name).filter(|v| !v.is_empty())

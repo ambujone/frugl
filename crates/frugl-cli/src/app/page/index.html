@@ -56,6 +56,42 @@ Where is my order?,It left our shop on Monday.
   </details>
 </section>
 
+<section class="card" id="train" aria-labelledby="train-title">
+  <h2 id="train-title"><span class="num">3</span>Train it</h2>
+  <div id="ready">
+    <p class="sub" id="plan"></p>
+    <p class="actions"><button class="button primary" type="button" id="go" disabled>Train the model</button></p>
+    <p class="bad" id="go-bad" role="alert" hidden></p>
+  </div>
+  <div id="run" hidden>
+    <p class="state" id="state" role="status"></p>
+    <p class="muted" id="state-more"></p>
+    <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div id="curve" hidden>
+      <div class="three">
+        <p><b id="step"></b><span>steps</span></p>
+        <p><b id="left"></b><span>time left</span></p>
+        <p><b id="loss"></b><span>average error</span></p>
+      </div>
+      <h3>How far its answers are from yours</h3>
+      <canvas id="plot" role="img" aria-label="A curve of the error at each step. It falls as the model learns."></canvas>
+      <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
+      <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
+    </div>
+    <p class="note" id="note" hidden></p>
+    <div id="saved" hidden>
+      <p>The trained model and all its files are in this folder:</p>
+      <pre id="saved-dir"></pre>
+      <p>To talk to it open a terminal and paste this:</p>
+      <pre id="saved-chat"></pre>
+    </div>
+    <p class="actions">
+      <button class="button" type="button" id="stop">Stop</button>
+      <button class="button" type="button" id="again">Train another one</button>
+    </p>
+  </div>
+</section>
+
 <footer>
   <p>Runs are kept in <b id="dir"></b>. frugl never deletes your files.</p>
 </footer>

@@ -1,6 +1,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
+use frugl_train::json::Json;
 use std::path::Path;
 use std::process::{Command, Output};
 use tools::{have_cc, have_curl, have_metal};
@@ -2898,6 +2899,204 @@ fn chat_answers_what_a_fine_tune_taught() {
         let err = String::from_utf8(run.stderr).unwrap();
         assert!(err.contains(&want), "{args:?}: {err}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `frugl app` with the tiny chat model in the place of its smallest one.
+#[cfg(unix)]
+struct AppServer {
+    process: std::process::Child,
+    port: u16,
+    token: String,
+}
+
+#[cfg(unix)]
+impl AppServer {
+    fn start(dir: &Path, steps: &str) -> AppServer {
+        use std::io::BufRead;
+        let cache = dir.join("cache");
+        let model = cache.join("frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct");
+        if !model.exists() {
+            std::fs::create_dir_all(&model).unwrap();
+            for f in std::fs::read_dir(dir.join("model")).unwrap() {
+                let f = f.unwrap().path();
+                std::fs::copy(&f, model.join(f.file_name().unwrap())).unwrap();
+            }
+        }
+        let mut process = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["app", "--no-open", "--port", "0", "--steps", steps, "--dir"])
+            .arg(dir.join("my runs"))
+            .env("XDG_CACHE_HOME", &cache)
+            // The other models are not there and nothing downloads them.
+            .env("HF_ENDPOINT", "http://127.0.0.1:9")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(process.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port = line.trim().rsplit_once(':').unwrap().1.parse().unwrap();
+        let mut app = AppServer {
+            process,
+            port,
+            token: String::new(),
+        };
+        let (status, page) = app.send("GET", "/", "");
+        assert_eq!(status, 200);
+        let at = page.find("name=\"token\" content=\"").unwrap() + 22;
+        app.token = page[at..at + 32].to_string();
+        app
+    }
+
+    /// The status and the body of the answer to a request.
+    fn send(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        write!(
+            conn,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Frugl-Token: {}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            self.port,
+            self.token,
+            body.len()
+        )
+        .unwrap();
+        let mut text = String::new();
+        conn.read_to_string(&mut text).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        (head[9..12].parse().unwrap(), body.to_string())
+    }
+
+    /// The state once `ready` says that it is there.
+    fn wait(&self, ready: impl Fn(&Json) -> bool) -> Json {
+        let start = std::time::Instant::now();
+        loop {
+            let (status, text) = self.send("GET", "/api/state", "");
+            assert_eq!(status, 200, "{text}");
+            let state = Json::parse(text.as_bytes()).unwrap();
+            if ready(&state) {
+                return state;
+            }
+            assert!(start.elapsed().as_secs() < 120, "{text}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Trains the tiny model on a table of 20 rows, one of them long.
+    fn train(&self) {
+        self.wait(|s| match s.get("models") {
+            Some(Json::Arr(m)) => m[0].get("fits") == Some(&Json::Bool(true)),
+            _ => false,
+        });
+        let rows: String = (0..19).map(|i| format!("ping {i},pong {i}\n")).collect();
+        let rows = format!("{rows}sea,{}\n", "salt ".repeat(60));
+        let (status, text) = self.send("POST", "/api/examples", &format!("my.csv\n{rows}"));
+        assert_eq!(status, 200, "{text}");
+        let model = r#"{"model":"HuggingFaceTB/SmolLM2-135M-Instruct"}"#;
+        let (status, text) = self.send("POST", "/api/train", model);
+        assert_eq!(status, 200, "{text}");
+        // One run at a time.
+        assert_eq!(self.send("POST", "/api/train", model).0, 409);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for AppServer {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[cfg(unix)]
+fn phase(state: &Json) -> &str {
+    let run = state.get("run").unwrap();
+    run.get("phase").and_then(Json::as_str).unwrap()
+}
+
+/// `frugl app` trains a model on a table, shows every step and leaves a
+/// folder that `frugl chat` reads.
+#[cfg(unix)]
+#[test]
+fn app_trains_on_a_table() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let app = AppServer::start(&dir, "6");
+    app.train();
+    let state = app.wait(|s| !matches!(phase(s), "prepare" | "train"));
+    assert_eq!(phase(&state), "done", "{state:?}");
+    let run = state.get("run").unwrap();
+    let points = |name| match run.get(name) {
+        Some(Json::Arr(points)) => points.len(),
+        _ => 0,
+    };
+    // Every step, and the test before the first and after each second.
+    assert_eq!((points("loss"), points("kept")), (6, 4), "{run:?}");
+    // The long row makes the rows of a batch longer, so there are fewer of
+    // them and more batches for each step.
+    let program = std::fs::read_to_string(dir.join("my runs/run-1/model.frugl")).unwrap();
+    assert!(
+        program.contains("const B = 2;  const T = 512;"),
+        "{program}"
+    );
+    assert!(program.contains("  accumulate 2;\n"), "{program}");
+    let chat = run.get("chat").and_then(Json::as_str).unwrap();
+    // The command in the page works as it is, with a space in the path.
+    let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("sh")
+        .args(["-c", &format!("echo ping | {chat} --tokens 4")])
+        .env("PATH", path)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{chat}: {out:?}");
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Stop ends the training process of `frugl app`, and so does the end of
+/// `frugl app` itself.
+#[cfg(unix)]
+#[test]
+fn app_stops_what_it_started() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-stop-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let mut app = AppServer::start(&dir, "100000000");
+    // Whether the training of run `n` still writes its log.
+    let grows = |n: u32| {
+        let log = dir.join(format!("my runs/run-{n}/log.jsonl"));
+        let size = || std::fs::metadata(&log).unwrap().len();
+        let before = size();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        size() > before
+    };
+    let steps = |s: &Json| s.get("run").unwrap().get("step").and_then(Json::as_u64) > Some(0);
+    app.train();
+    app.wait(steps);
+    assert!(grows(1));
+    assert_eq!(app.send("POST", "/api/stop", "").0, 200);
+    app.wait(|s| phase(s) == "stopped");
+    assert!(!grows(1));
+    // The next run has its own folder.
+    app.train();
+    app.wait(steps);
+    assert!(grows(2));
+    let pid = app.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    app.process.wait().unwrap();
+    assert!(!grows(2));
+    drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

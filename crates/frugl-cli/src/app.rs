@@ -8,13 +8,15 @@
 //! holds. So another website cannot read or start anything here.
 
 mod examples;
+mod run;
 
 use crate::fit::{self, Room};
 use crate::http::{HttpError, Request, read_request, respond, respond_as};
 use crate::hub;
 use examples::Examples;
-use frugl_train::json::quote;
+use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
+use run::{Phase, Run};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -89,6 +91,8 @@ struct App {
     dir: PathBuf,
     /// The memory that a training step may take.
     limit: Option<u64>,
+    /// The steps of each run, if `--steps` gives them.
+    steps: Option<u64>,
     state: Mutex<State>,
 }
 
@@ -100,11 +104,13 @@ struct State {
     rooms: [Option<Result<Room, String>>; MODELS.len()],
     /// The examples to train on.
     examples: Option<Examples>,
+    /// The last run, which may still go on.
+    run: Option<Run>,
 }
 
 /// `frugl app`: serves the page until the process ends.
 pub fn command(args: &[String]) -> Result<(), String> {
-    let (mut port, mut dir, mut open) = (None, None, true);
+    let (mut port, mut dir, mut steps, mut open) = (None, None, None, true);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -116,6 +122,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
                 )
             }
             "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
+            "--steps" => steps = Some(crate::count(a, rest.next())? as u64),
             "--no-open" => open = false,
             _ => return Err(crate::unknown_option("app", a)),
         }
@@ -151,36 +158,37 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let dir = dir
         .canonicalize()
         .map_err(|e| crate::file_error(&dir, &e))?;
-    let app = App {
+    // The server and its threads run until the process ends.
+    let app: &'static App = Box::leak(Box::new(App {
         port,
         token: new_token()?,
         dir,
         limit: crate::serve_budget(Device::Cpu).limit,
+        steps,
         state: Mutex::new(State {
             cc: crate::have_cc(),
             rooms: [const { None }; MODELS.len()],
             examples: None,
+            run: None,
         }),
-    };
+    }));
+    run::end_with_this_process();
     let url = format!("http://127.0.0.1:{port}");
     println!("frugl app is running at {url}");
     println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
     if open {
         open_browser(&url);
     }
-    std::thread::scope(|s| {
-        let app = &app;
-        s.spawn(move || {
-            for (i, m) in MODELS.iter().enumerate() {
-                let room = fit::lora_room(m.id, app.limit);
-                app.lock().rooms[i] = Some(room);
-            }
-        });
-        for conn in listener.incoming() {
-            let Ok(conn) = conn else { continue };
-            s.spawn(move || app.accept(conn));
+    std::thread::spawn(|| {
+        for (i, m) in MODELS.iter().enumerate() {
+            let room = fit::lora_room(m.id, app.limit);
+            app.lock().rooms[i] = Some(room);
         }
     });
+    for conn in listener.incoming() {
+        let Ok(conn) = conn else { continue };
+        std::thread::spawn(|| app.accept(conn));
+    }
     Ok(())
 }
 
@@ -232,7 +240,12 @@ impl App {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn accept(&self, mut conn: TcpStream) {
+    /// Gives `f` the run, which is there once it was started.
+    fn run<R>(&self, f: impl FnOnce(&mut Run) -> R) -> R {
+        f(self.lock().run.as_mut().expect("a run was started"))
+    }
+
+    fn accept(&'static self, mut conn: TcpStream) {
         let _ = conn.set_read_timeout(Some(TIMEOUT));
         let _ = conn.set_write_timeout(Some(TIMEOUT));
         let sent = match read_request(&mut conn).and_then(|r| self.answer(&r)) {
@@ -248,7 +261,7 @@ impl App {
     }
 
     /// Answers a request of the page.
-    fn answer(&self, r: &Request) -> Result<Answer, HttpError> {
+    fn answer(&'static self, r: &Request) -> Result<Answer, HttpError> {
         check_origin(r, self.port)?;
         if r.path.starts_with("/api/") && r.header("x-frugl-token") != Some(&self.token) {
             return Err(HttpError::new(
@@ -283,6 +296,19 @@ impl App {
             }
             ("POST", "/api/own-example") => {
                 self.lock().examples = Some(own_example());
+                Ok(Answer::Json(self.state_json()))
+            }
+            ("POST", "/api/train") => {
+                let body = Json::parse(&r.body).ok();
+                let id = body.as_ref().and_then(|b| b.get("model")?.as_str());
+                let model = MODELS.iter().position(|m| Some(m.id) == id);
+                let model = model
+                    .ok_or_else(|| HttpError::new(400, "there is no such model here".into()))?;
+                run::start(self, model)?;
+                Ok(Answer::Json(self.state_json()))
+            }
+            ("POST", "/api/stop") => {
+                run::stop(self);
                 Ok(Answer::Json(self.state_json()))
             }
             _ => Err(HttpError::new(404, "there is nothing here".into())),
@@ -320,11 +346,12 @@ impl App {
             )
         });
         format!(
-            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"examples":{examples}}}"#,
+            r#"{{"cc":{},"mac":{},"dir":{},"models":[{}],"examples":{examples},"run":{}}}"#,
             state.cc,
             cfg!(target_os = "macos"),
             quote(&self.dir.display().to_string()),
-            models.join(",")
+            models.join(","),
+            state.run.as_ref().map_or("null".into(), run_json)
         )
     }
 
@@ -361,6 +388,45 @@ impl App {
             }
         }
     }
+}
+
+/// The run as the page reads it.
+fn run_json(run: &Run) -> String {
+    let m = &MODELS[run.model];
+    let (phase, error) = match &run.phase {
+        Phase::Download => ("download", ""),
+        Phase::Prepare => ("prepare", ""),
+        Phase::Train => ("train", ""),
+        Phase::Done => ("done", ""),
+        Phase::Stopped => ("stopped", ""),
+        Phase::Failed(e) => ("failed", e.as_str()),
+    };
+    let points = |of: fn(&run::Step) -> Option<f64>| {
+        let points: Vec<String> = (run.log.iter())
+            .filter_map(|s| Some(format!("[{},{:.4}]", s.step, of(s)?)))
+            .collect();
+        points.join(",")
+    };
+    // How much of the download is there.
+    let have = match run.phase {
+        Phase::Download => hub::downloaded_bytes(m.id).min(m.bytes) as f64 / m.bytes as f64,
+        _ => 1.0,
+    };
+    format!(
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"chat":{}}}"#,
+        quote(m.id),
+        quote(m.name),
+        quote(&hub::megabytes(m.bytes)),
+        quote(&run.dir.display().to_string()),
+        quote(error),
+        quote(&run.note),
+        run.steps,
+        run.log.last().map_or(0, |s| s.step),
+        (run.seconds_left()).map_or("null".into(), |s| format!("{s:.0}")),
+        points(|s| s.loss),
+        points(|s| s.kept),
+        quote(&run.chat_command())
+    )
 }
 
 /// `bytes` of memory as computers are sold, where 16 GB are 16 GiB, with
@@ -415,20 +481,21 @@ fn check_origin(r: &Request, port: u16) -> Result<(), HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frugl_train::json::Json;
 
-    fn app() -> App {
-        App {
+    fn app() -> &'static App {
+        Box::leak(Box::new(App {
             port: 8090,
             token: "secret".into(),
             dir: std::env::temp_dir(),
             limit: Some(12 << 30),
+            steps: None,
             state: Mutex::new(State {
                 cc: true,
                 rooms: [const { None }; MODELS.len()],
                 examples: None,
+                run: None,
             }),
-        }
+        }))
     }
 
     fn request(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Request {
@@ -443,13 +510,13 @@ mod tests {
     }
 
     /// The status of the answer to a request with `headers`.
-    fn status(app: &App, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
+    fn status(app: &'static App, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
         let r = request(method, path, headers, b"");
         app.answer(&r).map_or_else(|e| e.status, |_| 200)
     }
 
     /// The answer to a request of the page itself.
-    fn post(app: &App, path: &str, body: &[u8]) -> Result<Json, HttpError> {
+    fn post(app: &'static App, path: &str, body: &[u8]) -> Result<Json, HttpError> {
         let headers = [("host", "127.0.0.1:8090"), ("x-frugl-token", "secret")];
         match app.answer(&request("POST", path, &headers, body))? {
             Answer::Json(text) => Ok(Json::parse(text.as_bytes()).unwrap()),
@@ -462,18 +529,18 @@ mod tests {
         let app = app();
         let host = ("host", "127.0.0.1:8090");
         let token = ("x-frugl-token", "secret");
-        assert_eq!(status(&app, "GET", "/", &[host]), 200);
-        assert_eq!(status(&app, "GET", "/", &[("host", "localhost:8090")]), 200);
-        assert_eq!(status(&app, "GET", "/api/state", &[host, token]), 200);
+        assert_eq!(status(app, "GET", "/", &[host]), 200);
+        assert_eq!(status(app, "GET", "/", &[("host", "localhost:8090")]), 200);
+        assert_eq!(status(app, "GET", "/api/state", &[host, token]), 200);
         // A website whose name points at this computer.
         for bad in ["evil.example:8090", "127.0.0.1", "127.0.0.1:80", ""] {
             for path in ["/", "/api/state"] {
-                assert_eq!(status(&app, "GET", path, &[("host", bad), token]), 403);
+                assert_eq!(status(app, "GET", path, &[("host", bad), token]), 403);
             }
         }
-        assert_eq!(status(&app, "GET", "/", &[]), 403);
+        assert_eq!(status(app, "GET", "/", &[]), 403);
         assert_eq!(
-            status(&app, "GET", "/", &[host, ("host", "evil.example")]),
+            status(app, "GET", "/", &[host, ("host", "evil.example")]),
             403
         );
         // A request that another website sent.
@@ -484,10 +551,10 @@ mod tests {
             "null",
         ] {
             let headers = [host, token, ("origin", bad)];
-            assert_eq!(status(&app, "GET", "/api/state", &headers), 403, "{bad}");
+            assert_eq!(status(app, "GET", "/api/state", &headers), 403, "{bad}");
         }
         let ours = ("origin", "http://127.0.0.1:8090");
-        assert_eq!(status(&app, "GET", "/api/state", &[host, token, ours]), 200);
+        assert_eq!(status(app, "GET", "/api/state", &[host, token, ours]), 200);
         // No token, an old one or two of them.
         for bad in [
             &[][..],
@@ -497,23 +564,52 @@ mod tests {
         ] {
             let headers = [&[host][..], bad].concat();
             for path in ["/api/state", "/api/none"] {
-                assert_eq!(status(&app, "GET", path, &headers), 403, "{bad:?}");
+                assert_eq!(status(app, "GET", path, &headers), 403, "{bad:?}");
             }
         }
-        assert_eq!(status(&app, "GET", "/../main.rs", &[host]), 404);
+        assert_eq!(status(app, "GET", "/../main.rs", &[host]), 404);
     }
 
     /// A website that posts without the token changes nothing.
     #[test]
     fn a_change_needs_the_token() {
         let app = app();
-        for path in ["/api/own-example", "/api/examples"] {
+        for path in [
+            "/api/own-example",
+            "/api/examples",
+            "/api/train",
+            "/api/stop",
+        ] {
             assert_eq!(
-                status(&app, "POST", path, &[("host", "127.0.0.1:8090")]),
+                status(app, "POST", path, &[("host", "127.0.0.1:8090")]),
                 403
             );
         }
         assert!(app.lock().examples.is_none());
+    }
+
+    /// A run starts only with a model of the list that fits and examples.
+    #[test]
+    fn a_run_needs_a_model_and_examples() {
+        let app = app();
+        let train = |id: &str| {
+            let body = format!("{{\"model\":{}}}", quote(id));
+            let e = post(app, "/api/train", body.as_bytes()).unwrap_err();
+            (e.status, e.message)
+        };
+        assert_eq!(train("../../etc/passwd").0, 400);
+        let id = MODELS[0].id;
+        assert!(train(id).1.contains("still checks"));
+        app.lock().rooms[0] = Some(Ok(Room::TooBig { least: 1 }));
+        assert!(train(id).1.contains("does not fit"));
+        app.lock().rooms[0] = Some(Ok(Room::Fits {
+            weights: Weights::Bf16,
+            bytes: 1,
+        }));
+        assert!(train(id).1.contains("examples first"));
+        assert!(app.lock().run.is_none());
+        // Stopping nothing is fine.
+        assert!(post(app, "/api/stop", b"").is_ok());
     }
 
     /// The name of a file is text to show and never a path.
@@ -522,12 +618,12 @@ mod tests {
         let app = app();
         let rows: String = (0..20).map(|i| format!("q{i},a{i}\n")).collect();
         let name = "../../<b>x\".csv";
-        let state = post(&app, "/api/examples", format!("{name}\n{rows}").as_bytes()).unwrap();
+        let state = post(app, "/api/examples", format!("{name}\n{rows}").as_bytes()).unwrap();
         let examples = state.get("examples").unwrap();
         assert_eq!(examples.get("name").and_then(Json::as_str), Some(name));
         assert_eq!(examples.get("train").and_then(Json::as_u64), Some(18));
         // A bad file says why and leaves the good one in place.
-        let e = post(&app, "/api/examples", b"bad.csv\na,b\nc\n").unwrap_err();
+        let e = post(app, "/api/examples", b"bad.csv\na,b\nc\n").unwrap_err();
         assert_eq!(e.status, 400);
         assert!(e.message.starts_with("Line 2: "), "{}", e.message);
         assert_eq!(app.lock().examples.as_ref().unwrap().name, name);
