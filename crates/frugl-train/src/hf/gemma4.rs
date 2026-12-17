@@ -1,0 +1,1012 @@
+//! The program of a Gemma 4 text model with per-layer embeddings,
+//! `Gemma4ForCausalLM`, as transformers' `modeling_gemma4.py` computes it.
+//! The models on the Hub have it inside a `Gemma4ForConditionalGeneration`.
+//!
+//! It differs from Gemma 3 in these ways. RMSNorm scales by `w`, and the
+//! values of attention go through one without a weight. The layers with
+//! full attention have wider heads than those with a sliding window, and
+//! RoPE turns only the first pairs of their channels. The last layers have
+//! no keys and values of their own: each reads those of the last earlier
+//! layer of its kind, and their MLP may be twice as wide. Every layer also
+//! takes an input of its own, made from the tokens and the embedding, and
+//! scales its output by a constant. The logits go through a soft cap.
+//!
+//! Layers with different sizes have params of their own, stacked over the
+//! layers with those sizes. Models with a mixture of experts and those
+//! without per-layer embeddings are refused.
+
+use super::gemma3::{count, positive};
+use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
+use super::{not_quantized, refused, train_block, usage};
+use crate::json::Json;
+
+const ARCH: &str = "Gemma4ForCausalLM";
+
+/// The `max_position_embeddings` of a config that has none.
+pub(super) const POSITIONS: u64 = 131_072;
+
+/// Whether `config` is a JSON object whose `architectures` is Gemma 4's.
+pub(super) fn is_gemma4(config: &Json) -> bool {
+    match config.get("architectures") {
+        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
+        _ => false,
+    }
+}
+
+/// A linear layer with LoRA: its name, the program's number of them and its
+/// sizes of input and output.
+type Adapted = (&'static str, &'static str, &'static str, &'static str);
+
+/// What the program needs from a config.
+#[derive(Debug)]
+struct Config {
+    vocab: u64,
+    hidden: u64,
+    heads: u64,
+    kv_heads: u64,
+    /// Channels of a head with a sliding window and of one with full
+    /// attention.
+    head: [u64; 2],
+    /// Channels of the MLP, and of that of the layers that share keys.
+    mlp: [u64; 2],
+    /// Channels of the input that each layer has of its own.
+    side: u64,
+    /// Whether each layer has full attention rather than a sliding window.
+    full: Vec<bool>,
+    /// The first layer that reads the keys and values of an earlier one.
+    shared: usize,
+    window: u64,
+    /// The base of RoPE with a sliding window and with full attention.
+    theta: [f64; 2],
+    /// Pairs of channels that RoPE turns with full attention.
+    turned: u64,
+    cap: Option<f64>,
+    eps: f64,
+    tied: bool,
+}
+
+pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
+    Ok(write(&read(config)?, o))
+}
+
+/// Reads `config` as transformers' `Gemma4TextConfig` does, with its
+/// defaults for the fields that a config leaves out.
+fn read(j: &Json) -> Result<Config, String> {
+    let layers = count(j, "num_hidden_layers", 30)?;
+    let (heads, kv_heads) = (
+        count(j, "num_attention_heads", 8)?,
+        count(j, "num_key_value_heads", 4)?,
+    );
+    if !heads.is_multiple_of(kv_heads) {
+        return Err(format!(
+            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
+        ));
+    }
+    let head = [
+        count(j, "head_dim", 256)?,
+        count(j, "global_head_dim", 512)?,
+    ];
+    for (name, n) in ["head_dim", "global_head_dim"].iter().zip(head) {
+        if !n.is_multiple_of(2) {
+            return Err(format!(
+                "`{name}` is {n}. RoPE turns pairs of channels, so it needs an even number"
+            ));
+        }
+    }
+    let flag = |name: &str, default: bool| -> Result<bool, String> {
+        match j.get(name) {
+            None => Ok(default),
+            Some(Json::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("`{name}` is not true or false")),
+        }
+    };
+    if j.get("hidden_activation")
+        .is_some_and(|a| a.as_str() != Some("gelu_pytorch_tanh"))
+    {
+        return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
+    }
+    for field in ["enable_moe_block", "attention_k_eq_v", "attention_bias"] {
+        if flag(field, false)? {
+            return Err(refused(field, "is true"));
+        }
+    }
+    // With `vision` only the tokens of an image see later ones.
+    if j.get("use_bidirectional_attention")
+        .is_some_and(|b| b.as_str() != Some("vision"))
+    {
+        return Err(refused("use_bidirectional_attention", "is set"));
+    }
+    if j.get("attention_dropout")
+        .is_some_and(|p| p.as_f64() != Some(0.0))
+    {
+        return Err(refused("attention_dropout", "is not 0"));
+    }
+    not_quantized(j)?;
+
+    let vocab = count(j, "vocab_size", 262_144)?;
+    if j.get("hidden_size_per_layer_input").map(Json::as_u64) == Some(Some(0)) {
+        return Err(refused("hidden_size_per_layer_input", "is 0"));
+    }
+    if count(j, "vocab_size_per_layer_input", 262_144)? != vocab {
+        return Err(refused("vocab_size_per_layer_input", "is not `vocab_size`"));
+    }
+
+    let full: Vec<bool> = match j.get("layer_types") {
+        Some(Json::Arr(types)) => {
+            if types.len() as u64 != layers {
+                return Err(refused(
+                    "layer_types",
+                    &format!("does not name the {layers} layers"),
+                ));
+            }
+            let kind = |t: &Json| match t.as_str() {
+                Some("full_attention") => Ok(true),
+                Some("sliding_attention") => Ok(false),
+                _ => Err(refused(
+                    "layer_types",
+                    "names a layer other than full_attention or sliding_attention",
+                )),
+            };
+            types.iter().map(kind).collect::<Result<_, _>>()?
+        }
+        Some(_) => return Err(refused("layer_types", "is not a list")),
+        None => (1..=layers).map(|i| i % 6 == 0).collect(),
+    };
+    // transformers changes the last layer of such a config.
+    if full.last() != Some(&true) {
+        return Err(refused("layer_types", "does not end with full_attention"));
+    }
+    let shared = match j.get("num_kv_shared_layers").map(Json::as_u64) {
+        None => 0,
+        Some(Some(n)) if n < layers => n,
+        Some(_) => return Err(refused("num_kv_shared_layers", "is not below the layers")),
+    };
+    let shared = (layers - shared) as usize;
+    for kind in [false, true] {
+        if !full[..shared].contains(&kind) {
+            return Err(refused(
+                "layer_types",
+                "gives a kind of layer no keys and values of its own",
+            ));
+        }
+    }
+    let mlp = count(j, "intermediate_size", 9216)?;
+    let wide = flag("use_double_wide_mlp", false)?;
+
+    let mut theta = [10_000.0, 1_000_000.0];
+    let mut part = 0.25;
+    if let Some(p) = j.get("rope_parameters") {
+        let kinds = [
+            ("sliding_attention", "default"),
+            ("full_attention", "proportional"),
+        ];
+        for ((name, kind), theta) in kinds.into_iter().zip(&mut theta) {
+            let at = format!("rope_parameters.{name}");
+            let Some(rope) = p.get(name) else {
+                return Err(refused(&at, "is not set"));
+            };
+            if rope.get("rope_type").map(Json::as_str) != Some(Some(kind)) {
+                let field = format!("{at}.rope_type");
+                return Err(refused(&field, &format!("is not {kind}")));
+            }
+            if rope.get("factor").is_some_and(|f| f.as_f64() != Some(1.0)) {
+                return Err(refused(&format!("{at}.factor"), "is not 1"));
+            }
+            *theta = positive(rope, &format!("{at}."), "rope_theta", *theta)?;
+        }
+        let rope = p.get("full_attention").expect("read above");
+        let at = "rope_parameters.full_attention.";
+        part = positive(rope, at, "partial_rotary_factor", 1.0)?;
+    }
+    let turned = (head[1] as f64 * part / 2.0) as u64;
+    if part > 1.0 || turned == 0 {
+        return Err(refused(
+            "partial_rotary_factor",
+            &format!(
+                "is {part}: RoPE turns pairs of a head's {} channels",
+                head[1]
+            ),
+        ));
+    }
+    Ok(Config {
+        vocab,
+        hidden: count(j, "hidden_size", 2304)?,
+        heads,
+        kv_heads,
+        head,
+        mlp: [mlp, if wide { 2 * mlp } else { mlp }],
+        side: count(j, "hidden_size_per_layer_input", 256)?,
+        full,
+        shared,
+        window: count(j, "sliding_window", 512)?,
+        theta,
+        turned,
+        cap: match j.get("final_logit_softcapping") {
+            None => None,
+            Some(_) => Some(positive(j, "", "final_logit_softcapping", 1.0)?),
+        },
+        eps: positive(j, "", "rms_norm_eps", 1e-6)?,
+        tied: flag("tie_word_embeddings", true)?,
+    })
+}
+
+/// A run of layers of one kind that the program writes one loop for.
+struct Run {
+    full: bool,
+    /// The first layer and the one after the last.
+    layers: [usize; 2],
+    /// Whether they read the keys and values of an earlier layer.
+    shared: bool,
+    /// Whether later layers read the keys and values of this one layer.
+    read: bool,
+}
+
+impl Config {
+    /// How many layers there are of the sizes of each param: all, those
+    /// with a sliding window and with full attention, then those of the two
+    /// that have their own keys.
+    fn counts(&self) -> [u64; 5] {
+        let count = |kind, layers: &[bool]| layers.iter().filter(|&&f| f == kind).count() as u64;
+        let own = &self.full[..self.shared];
+        [
+            self.full.len() as u64,
+            count(false, &self.full),
+            count(true, &self.full),
+            count(false, own),
+            count(true, own),
+        ]
+    }
+
+    /// Whether the layers that share keys have an MLP of their own sizes.
+    fn wide(&self) -> bool {
+        self.mlp[0] != self.mlp[1] && self.shared < self.full.len()
+    }
+
+    /// The channels of the queries and of the keys, of the layers with a
+    /// sliding window and of those with full attention.
+    fn channels(&self) -> [[u64; 2]; 2] {
+        self.head.map(|hs| [self.heads * hs, self.kv_heads * hs])
+    }
+
+    fn params(&self) -> u64 {
+        let (v, c, p) = (self.vocab, self.hidden, self.side);
+        let [l, local, full, own_local, own_full] = self.counts();
+        let attention: u64 = [(local, own_local), (full, own_full)]
+            .into_iter()
+            .zip(self.channels())
+            .zip(self.head)
+            .map(|(((n, own), [qc, kc]), hs)| n * (2 * qc * c + hs) + own * (2 * kc * c + hs))
+            .sum();
+        let own = self.shared as u64;
+        let mlp = 3 * c * (own * self.mlp[0] + (l - own) * self.mlp[1]);
+        let side = v * l * p + l * p * c + p + l * 2 * p * c;
+        let head = if self.tied { 0 } else { v * c };
+        // Five norms and the scale of a layer.
+        v * c + side + attention + mlp + l * (5 * c + 1) + c + head
+    }
+
+    /// The linear layers that `lora` adapts, as [`adapted_block`] takes
+    /// them, each with the inputs and outputs of all of them together.
+    fn adapted(&self, lora: Option<&Lora>) -> Vec<(Adapted, u64)> {
+        let Some(lora) = lora else {
+            return Vec::new();
+        };
+        let c = self.hidden;
+        let [l, local, full, own_local, own_full] = self.counts();
+        let [[qc, kc], [fqc, fkc]] = self.channels();
+        let [h, wh] = self.mlp;
+        let (narrow, wide) = match self.wide() {
+            true => (self.shared as u64, l - self.shared as u64),
+            false => (l, 0),
+        };
+        let n = if wide > 0 { "LN" } else { "L" };
+        let all: [(&str, Adapted, u64); 14] = [
+            ("q", ("q", "LS", "C", "QC"), local * (c + qc)),
+            ("k", ("k", "KS", "C", "KC"), own_local * (c + kc)),
+            ("v", ("v", "KS", "C", "KC"), own_local * (c + kc)),
+            ("o", ("o", "LS", "QC", "C"), local * (qc + c)),
+            ("q", ("full_q", "LF", "C", "FQC"), full * (c + fqc)),
+            ("k", ("full_k", "KF", "C", "FKC"), own_full * (c + fkc)),
+            ("v", ("full_v", "KF", "C", "FKC"), own_full * (c + fkc)),
+            ("o", ("full_o", "LF", "FQC", "C"), full * (fqc + c)),
+            ("gate", ("gate", n, "C", "H"), narrow * (c + h)),
+            ("up", ("up", n, "C", "H"), narrow * (c + h)),
+            ("down", ("down", n, "H", "C"), narrow * (h + c)),
+            ("gate", ("wide_gate", "LW", "C", "WH"), wide * (c + wh)),
+            ("up", ("wide_up", "LW", "C", "WH"), wide * (c + wh)),
+            ("down", ("wide_down", "LW", "WH", "C"), wide * (wh + c)),
+        ];
+        let adapted = all.into_iter().filter(|a| lora.adapts(a.0) && a.2 > 0);
+        adapted.map(|(_, layer, sizes)| (layer, sizes)).collect()
+    }
+
+    /// The layer whose keys and values the shared layers of a kind read.
+    fn source(&self, full: bool) -> usize {
+        let own = &self.full[..self.shared];
+        own.iter().rposition(|&f| f == full).expect("read checks")
+    }
+
+    fn runs(&self) -> Vec<Run> {
+        let shares = self.shared < self.full.len();
+        let read = |l| shares && (l == self.source(false) || l == self.source(true));
+        let kind = |l| (self.full[l], l >= self.shared, read(l));
+        let mut runs = Vec::new();
+        let mut l = 0;
+        while l < self.full.len() {
+            let (full, shared, read) = kind(l);
+            let same = (l..self.full.len()).take_while(|&i| kind(i) == (full, shared, read));
+            let end = if read { l + 1 } else { l + same.count() };
+            runs.push(Run {
+                full,
+                layers: [l, end],
+                shared,
+                read,
+            });
+            l = end;
+        }
+        runs
+    }
+
+    /// The layers below `end` with full attention, or the others, as a list
+    /// of indices for a tensor's name.
+    fn layers(&self, full: bool, end: usize) -> String {
+        let mut list: Vec<String> = Vec::new();
+        let mut l = 0;
+        while l < end {
+            let n = (self.full[l..end].iter())
+                .take_while(|&&f| f == self.full[l])
+                .count();
+            if self.full[l] == full {
+                list.push(match n {
+                    1 => l.to_string(),
+                    n => format!("{l}..{}", l + n),
+                });
+            }
+            l += n;
+        }
+        list.join(",")
+    }
+}
+
+fn write(c: &Config, o: &NewOptions) -> String {
+    let [l, local, full, own_local, own_full] = c.counts();
+    let (shares, wide) = (c.shared < c.full.len(), c.wide());
+    let lm_head = match c.tied {
+        true => "an LM head tied to the embedding",
+        false => "a separate LM head",
+    };
+    let w = WeightFiles::new(o.sharded);
+    let lora = o.lora.as_ref();
+    let adapted = c.adapted(lora);
+    let sizes = adapted.iter().map(|a| a.1).sum();
+    let sharing = match shares {
+        true => format!(
+            " The last {} layers read the keys and values of layers {} and {}{}.",
+            c.full.len() - c.shared,
+            c.source(false).min(c.source(true)),
+            c.source(false).max(c.source(true)),
+            if wide { " and have a wider MLP" } else { "" }
+        ),
+        false => String::new(),
+    };
+    let mut s = comment(&format!(
+        "A {ARCH} model, written by `frugl new` from the model's config.json: \
+         {l} layers, {} channels, {} query heads over {} key/value {}, RMSNorm \
+         with norms before and after attention and the MLP, query, key and value \
+         norms, GeGLU and {lm_head}. {local} layers have a sliding window of {} \
+         tokens, heads of {} channels and RoPE with base {}. {full} layers have \
+         full attention, heads of {} channels and RoPE with base {} on {} of \
+         them.{sharing} Each layer also takes {} channels of its own for each \
+         token. {} params.{}",
+        c.hidden,
+        c.heads,
+        c.kv_heads,
+        if c.kv_heads == 1 { "head" } else { "heads" },
+        c.window,
+        c.head[0],
+        c.theta[0],
+        c.head[1],
+        c.theta[1],
+        2 * c.turned,
+        c.side,
+        grouped(c.params()),
+        lora.map_or(String::new(), |l| l.adds(sizes)),
+    ));
+    s += "//\n";
+    s += &comment(
+        "Layers of different sizes have params of their own. A list in the braces of \
+         a tensor name, such as `{0..4,5..9}`, gives the layers that a param holds.",
+    );
+    s += &usage(&o.file, &w, lora.is_some(), o.tune, "");
+    s += &format!(
+        "const V = {};\n\
+         const C = {};  const L = {l};  const H = {};\n\
+         const NH = {};  const NKV = {};  const G = NH / NKV;   // query heads, key/value heads and group size\n\
+         const P = {};   // channels of the input that each layer has of its own\n\
+         // Layers with a sliding window: how many, those with their own keys, head size.\n\
+         const LS = {local};  const KS = {own_local};  const HS = {};  const R = HS / 2;\n\
+         const QC = NH * HS;  const KC = NKV * HS;\n\
+         const THETA = {:?};  const WINDOW = {};   // rope_theta, sliding_window\n\
+         // Layers with full attention. RoPE turns the first FT pairs of a head.\n\
+         const LF = {full};  const KF = {own_full};  const FHS = {};  const FR = FHS / 2;\n\
+         const FQC = NH * FHS;  const FKC = NKV * FHS;\n\
+         const FULL_THETA = {:?};  const FT = {};\n",
+        c.vocab,
+        c.hidden,
+        c.mlp[0],
+        c.heads,
+        c.kv_heads,
+        c.side,
+        c.head[0],
+        c.theta[0],
+        c.window,
+        c.head[1],
+        c.theta[1],
+        c.turned,
+    );
+    if wide {
+        s += &format!(
+            "const LN = {};  const LW = {};  const WH = {};   // layers with an MLP of H and of WH channels\n",
+            c.shared,
+            c.full.len() - c.shared,
+            c.mlp[1]
+        );
+    }
+    if let Some(cap) = c.cap {
+        s += &format!("const CAP = {cap:?};   // final_logit_softcapping\n");
+    }
+    s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
+    if let Some(lora) = lora {
+        s += &lora_consts(lora);
+    }
+    s += "\n";
+
+    s += &adapted_block("Gemma4", &model(c), &adapters(&adapted));
+    s += &functions(c, &adapters(&adapted));
+    s += &forward(c);
+    let names = "wte, ple, *_norm, *_w, layer_scale";
+    let head = if c.tied { "" } else { ", lm_head" };
+    let frozen = lora.map(|l| (format!("{names}{head}"), l.weights));
+    let train = train_block("Gemma4", w.weights, frozen, o.tune);
+    s += &match lora {
+        Some(_) => train,
+        // It is not a param in transformers either.
+        None => {
+            let steps = "  steps     200;\n";
+            train.replacen(steps, &format!("  freeze    layer_scale;\n{steps}"), 1)
+        }
+    };
+    s
+}
+
+fn adapters(adapted: &[(Adapted, u64)]) -> Vec<Adapted> {
+    adapted.iter().map(|a| a.0).collect()
+}
+
+/// The params of the model: the name, the type, the initializer and the
+/// tensor of each.
+fn model(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> {
+    let std = "normal(0.02)";
+    let whole = |w: &str| format!("\"model.{w}\"");
+    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
+    let mut params = vec![
+        ("wte", "f32[V, C]", std, whole("embed_tokens.weight")),
+        (
+            "ple",
+            "f32[V, L * P]",
+            std,
+            whole("embed_tokens_per_layer.weight"),
+        ),
+        (
+            "ple_w",
+            "f32[L * P, C]",
+            std,
+            whole("per_layer_model_projection.weight"),
+        ),
+        (
+            "ple_norm",
+            "f32[P]",
+            "ones",
+            whole("per_layer_projection_norm.weight"),
+        ),
+        (
+            "attn_norm",
+            "f32[L, C]",
+            "ones",
+            layer("input_layernorm.weight"),
+        ),
+    ];
+    for full in [false, true] {
+        let names = match full {
+            false => ATTENTION,
+            true => FULL_ATTENTION,
+        };
+        let all = c.layers(full, c.full.len());
+        let own = c.layers(full, c.shared);
+        for ((name, ty), tensor) in names.into_iter().zip(ATTENTION_TENSORS) {
+            let key = tensor.starts_with(['k', 'v']);
+            let layers = if key { &own } else { &all };
+            let init = if tensor.ends_with("norm") {
+                "ones"
+            } else {
+                std
+            };
+            let from = format!("\"model.layers.{{{layers}}}.self_attn.{tensor}.weight\"");
+            params.push((name, ty, init, from));
+        }
+    }
+    params.push((
+        "attn_out_norm",
+        "f32[L, C]",
+        "ones",
+        layer("post_attention_layernorm.weight"),
+    ));
+    params.push((
+        "mlp_norm",
+        "f32[L, C]",
+        "ones",
+        layer("pre_feedforward_layernorm.weight"),
+    ));
+    let (n, shared) = (c.full.len(), c.shared);
+    let mlps = match c.wide() {
+        true => vec![
+            (NARROW_MLP, format!("0..{shared}")),
+            (WIDE_MLP, format!("{shared}..{n}")),
+        ],
+        false => vec![(MLP, String::new())],
+    };
+    for (names, layers) in mlps {
+        for ((name, ty), tensor) in names.into_iter().zip(["gate_proj", "up_proj", "down_proj"]) {
+            let from = format!("\"model.layers.{{{layers}}}.mlp.{tensor}.weight\"");
+            params.push((name, ty, std, from));
+        }
+    }
+    params.extend([
+        (
+            "mlp_out_norm",
+            "f32[L, C]",
+            "ones",
+            layer("post_feedforward_layernorm.weight"),
+        ),
+        (
+            "ple_gate_w",
+            "f32[L, P, C]",
+            std,
+            layer("per_layer_input_gate.weight"),
+        ),
+        (
+            "ple_out_w",
+            "f32[L, C, P]",
+            std,
+            layer("per_layer_projection.weight"),
+        ),
+        (
+            "ple_out_norm",
+            "f32[L, C]",
+            "ones",
+            layer("post_per_layer_input_norm.weight"),
+        ),
+        ("layer_scale", "f32[L, 1]", "ones", layer("layer_scalar")),
+        ("norm_w", "f32[C]", "ones", whole("norm.weight")),
+    ]);
+    if !c.tied {
+        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+    }
+    params
+}
+
+/// The params of attention and their types, in the order of
+/// [`ATTENTION_TENSORS`].
+const ATTENTION: [(&str, &str); 6] = [
+    ("q_w", "f32[LS, QC, C]"),
+    ("k_w", "f32[KS, KC, C]"),
+    ("v_w", "f32[KS, KC, C]"),
+    ("q_norm", "f32[LS, HS]"),
+    ("k_norm", "f32[KS, HS]"),
+    ("o_w", "f32[LS, C, QC]"),
+];
+const FULL_ATTENTION: [(&str, &str); 6] = [
+    ("full_q_w", "f32[LF, FQC, C]"),
+    ("full_k_w", "f32[KF, FKC, C]"),
+    ("full_v_w", "f32[KF, FKC, C]"),
+    ("full_q_norm", "f32[LF, FHS]"),
+    ("full_k_norm", "f32[KF, FHS]"),
+    ("full_o_w", "f32[LF, C, FQC]"),
+];
+const ATTENTION_TENSORS: [&str; 6] = ["q_proj", "k_proj", "v_proj", "q_norm", "k_norm", "o_proj"];
+
+/// The params of the MLP and their types: of all layers, or of those with
+/// their own keys and of the others.
+const MLP: [(&str, &str); 3] = [
+    ("gate_w", "f32[L, H, C]"),
+    ("up_w", "f32[L, H, C]"),
+    ("down_w", "f32[L, C, H]"),
+];
+const NARROW_MLP: [(&str, &str); 3] = [
+    ("gate_w", "f32[LN, H, C]"),
+    ("up_w", "f32[LN, H, C]"),
+    ("down_w", "f32[LN, C, H]"),
+];
+const WIDE_MLP: [(&str, &str); 3] = [
+    ("wide_gate_w", "f32[LW, WH, C]"),
+    ("wide_up_w", "f32[LW, WH, C]"),
+    ("wide_down_w", "f32[LW, C, WH]"),
+];
+
+/// The functions that `forward` calls, with LoRA on the linear layers
+/// `adapters`.
+fn functions(c: &Config, adapters: &[Adapted]) -> String {
+    // Linear layer `t`, number `i`, on `x`.
+    let linear = |t: &str, x: &str| {
+        let lora = match adapters.iter().any(|a| a.0 == t) {
+            true => format!(" + lora({x}, m.{t}_lora_a[i], m.{t}_lora_b[i])"),
+            false => String::new(),
+        };
+        format!("{x} @ m.{t}_w[i].T{lora}")
+    };
+    let mut s = format!(
+        r#"
+// RMSNorm without a weight, and with one that scales.
+fn unit[..N, D](x: f32[..N, D]) -> f32[..N, D] {{
+  return x * rsqrt(mean(x * x, -1, keep) + {:e});
+}}
+
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
+  return unit(x) * w;
+}}
+
+// GELU with the tanh approximation, transformers' gelu_pytorch_tanh.
+fn gelu[..S](x: f32[..S]) -> f32[..S] {{
+  return 0.5 * x * (1.0 + tanh(sqrt(2.0 / pi) * (x + 0.044715 * x * x * x)));
+}}
+
+// RoPE: the pair (x[i], x[i+N]) of a head with D = 2N channels turns by the
+// angle of cosine ct[i] and sine st[i].
+fn rope[M, D, N](x: f32[B, NKV, M, T, D], ct: f32[T, N], st: f32[T, N]) -> f32[B, NKV, M, T, D] {{
+  return concat(x[:, :, :, :, 0:N] * ct - x[:, :, :, :, N:D] * st,
+                x[:, :, :, :, N:D] * ct + x[:, :, :, :, 0:N] * st, axis = -1);
+}}
+
+// Query head h reads key/value head h / G. The scores are not scaled: the
+// norms of the queries and keys learn the scale.
+fn attend[D](q: f32[B, NKV, G, T, D], k: f32[B, NKV, 1, T, D], v: f32[B, NKV, 1, T, D], window: int) -> f32[B, T, NKV, G, D] {{
+  let p = softmax(causal_mask(q @ k.T, window = window), -1);   // [B,NKV,G,T,T]
+  return (p @ v).permute(0, 3, 1, 2, 4);
+}}
+"#,
+        c.eps
+    );
+    if !adapters.is_empty() {
+        s += LORA_FN;
+    }
+    for (pre, title, hs, r, qc, window) in [
+        ("", "a sliding window", "HS", "R", "QC", "WINDOW"),
+        ("full_", "full attention", "FHS", "FR", "FQC", "T"),
+    ] {
+        let [q, k, v] = ["q", "k", "v"].map(|t| linear(&format!("{pre}{t}"), "h"));
+        let o = linear(&format!("{pre}o"), "a");
+        s += &format!(
+            r#"
+// The turned keys, the values and the attention of the layers with
+// {title}, from the normalized input h. i is the number among them.
+fn {pre}keys(m: Gemma4, h: f32[B, T, C], i: int, ct: f32[T, {r}], st: f32[T, {r}]) -> f32[B, NKV, 1, T, {hs}] {{
+  let k = rmsnorm(({k}).reshape(B, T, NKV, 1, {hs}), m.{pre}k_norm[i]);
+  return rope(k.permute(0, 2, 3, 1, 4), ct, st);
+}}
+
+fn {pre}values(m: Gemma4, h: f32[B, T, C], i: int) -> f32[B, NKV, 1, T, {hs}] {{
+  return unit(({v}).reshape(B, T, NKV, 1, {hs})).permute(0, 2, 3, 1, 4);
+}}
+
+fn {pre}attention(m: Gemma4, h: f32[B, T, C], i: int, k: f32[B, NKV, 1, T, {hs}], v: f32[B, NKV, 1, T, {hs}], ct: f32[T, {r}], st: f32[T, {r}]) -> f32[B, T, C] {{
+  let q = rmsnorm(({q}).reshape(B, T, NKV, G, {hs}), m.{pre}q_norm[i]);
+  let a = attend(rope(q.permute(0, 2, 3, 1, 4), ct, st), k, v, {window}).reshape(B, T, {qc});
+  return {o};
+}}
+"#
+        );
+    }
+    let mlps: &[&str] = if c.wide() { &["", "wide_"] } else { &[""] };
+    for pre in mlps {
+        let [gate, up] = ["gate", "up"].map(|t| linear(&format!("{pre}{t}"), "h"));
+        s += &format!(
+            r#"
+fn {pre}mlp(m: Gemma4, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {{
+  let h = rmsnorm(x, m.mlp_norm[l]);
+  let g = gelu({gate}) * ({up});
+  return x + rmsnorm({}, m.mlp_out_norm[l]);
+}}
+"#,
+            linear(&format!("{pre}down"), "g")
+        );
+    }
+    s += r#"
+// The input that each layer has of its own, from the token and from its
+// scaled embedding x.
+fn own_inputs(m: Gemma4, idx: i32[B, T], x: f32[B, T, C]) -> f32[B, T, L, P] {
+  let token = (m.ple[idx] * sqrt(P)).reshape(B, T, L, P);
+  let h = (x @ m.ple_w.T * (1.0 / sqrt(C))).reshape(B, T, L, P);
+  return (rmsnorm(h, m.ple_norm) + token) * (1.0 / sqrt(2.0));
+}
+
+// The end of layer l: it takes its own input e[l], then scales.
+fn finish(m: Gemma4, x: f32[B, T, C], e: f32[B, T, L, P], l: int) -> f32[B, T, C] {
+  let h = gelu(x @ m.ple_gate_w[l].T) * e[:, :, l, :];
+  return (x + rmsnorm(h @ m.ple_out_w[l].T, m.ple_out_norm[l])) * m.layer_scale[l];
+}
+"#;
+    s
+}
+
+fn forward(c: &Config) -> String {
+    let turned = "exp(arange(FT) * (-log(FULL_THETA) / FR))";
+    let frequencies = match c.turned == c.head[1] / 2 {
+        true => turned.to_string(),
+        false => format!("concat({turned}, 0.0 * arange(FR - FT), axis = 0)"),
+    };
+    let mut s = format!(
+        "
+fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
+  let pos = arange(T).reshape(T, 1);
+  let angle = pos * exp(arange(R) * (-log(THETA) / R));   // [T, R]
+  let ct = cos(angle);  let st = sin(angle);
+  let full_angle = pos * {frequencies};   // [T, FR]
+  let full_ct = cos(full_angle);  let full_st = sin(full_angle);
+  var x = m.wte[idx] * sqrt(C);                           // scaled as transformers scales it
+  let e = own_inputs(m, idx, x);
+"
+    );
+    // One loop for each run of layers of one kind.
+    for run in c.runs() {
+        let [a, b] = run.layers;
+        let pre = if run.full { "full_" } else { "" };
+        let turn = format!("{pre}ct, {pre}st");
+        let others = c.full[..a].iter().filter(|&&f| f != run.full).count();
+        let number = |l: &str, before: usize| match before {
+            0 => l.to_string(),
+            n => format!("{l} - {n}"),
+        };
+        // A layer that later ones read stands alone.
+        let (l, i) = match run.read {
+            true => (a.to_string(), (a - others).to_string()),
+            false => ("l".to_string(), number("l", others)),
+        };
+        let mlp = match run.shared && c.wide() {
+            true => format!("wide_mlp(m, x, {l}, {})", number(&l, c.shared)),
+            false => format!("mlp(m, x, {l}, {l})"),
+        };
+        let (keys, values) = (
+            format!("{pre}keys(m, h, {i}, {turn})"),
+            format!("{pre}values(m, h, {i})"),
+        );
+        let kv = match run.shared || run.read {
+            true => format!("{pre}k, {pre}v"),
+            false => format!("{keys}, {values}"),
+        };
+        let mut lines = vec![format!("let h = rmsnorm(x, m.attn_norm[{l}]);")];
+        if run.read {
+            lines.push(format!("let {pre}k = {keys};"));
+            lines.push(format!("let {pre}v = {values};"));
+        }
+        lines.push(format!(
+            "x = x + rmsnorm({pre}attention(m, h, {i}, {kv}, {turn}), m.attn_out_norm[{l}]);"
+        ));
+        lines.push(format!("x = finish(m, {mlp}, e, {l});"));
+        if run.read {
+            s += &format!("  // Layer {a}, whose keys and values later layers read too.\n");
+            lines.iter().for_each(|line| s += &format!("  {line}\n"));
+        } else {
+            s += &format!("  for l in {a}..{b} {{\n");
+            lines.iter().for_each(|line| s += &format!("    {line}\n"));
+            s += "  }\n";
+        }
+    }
+    let head = if c.tied { "wte" } else { "lm_head" };
+    let logits = format!("rmsnorm(x, m.norm_w) @ m.{head}.T");
+    s += &match c.cap {
+        None => format!("  return {logits};\n}}\n"),
+        Some(_) => format!("  return CAP * tanh(({logits}) / CAP);\n}}\n"),
+    };
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{hf_longest, hf_program};
+    use super::*;
+
+    fn opts() -> NewOptions {
+        NewOptions {
+            batch: 1,
+            context: 128,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: crate::Tune::Text,
+        }
+    }
+
+    /// The config.json of Gemma 4 E2B, without the fields of its tokens and
+    /// of its other parts, with `edit` in place of `from` in it.
+    fn config(from: &str, edit: &str) -> String {
+        let local = r#""sliding_attention", "#.repeat(4) + r#""full_attention""#;
+        let types = vec![local; 7].join(", ");
+        let config = format!(
+            r#"{{"architectures": ["Gemma4ForConditionalGeneration"], "model_type": "gemma4",
+                "tie_word_embeddings": true, "text_config": {{"attention_bias": false,
+                "attention_dropout": 0.0, "attention_k_eq_v": false, "enable_moe_block": false,
+                "final_logit_softcapping": 30.0, "global_head_dim": 512, "head_dim": 256,
+                "hidden_activation": "gelu_pytorch_tanh", "hidden_size": 1536,
+                "hidden_size_per_layer_input": 256, "intermediate_size": 6144,
+                "layer_types": [{types}], "max_position_embeddings": 131072,
+                "model_type": "gemma4_text", "num_attention_heads": 8, "num_hidden_layers": 35,
+                "num_key_value_heads": 1, "num_kv_shared_layers": 20, "rms_norm_eps": 1e-06,
+                "rope_parameters": {{"full_attention": {{"partial_rotary_factor": 0.25,
+                  "rope_theta": 1000000.0, "rope_type": "proportional"}},
+                  "sliding_attention": {{"rope_theta": 10000.0, "rope_type": "default"}}}},
+                "sliding_window": 512, "tie_word_embeddings": true,
+                "use_bidirectional_attention": null, "use_double_wide_mlp": true,
+                "vocab_size": 262144, "vocab_size_per_layer_input": 262144}}}}"#
+        );
+        assert!(config.contains(from), "{from}");
+        config.replacen(from, edit, 1)
+    }
+
+    fn compile(src: &str) -> frugl_front::Module {
+        frugl_front::compile(src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "new.frugl", src)))
+    }
+
+    fn params(m: &frugl_front::Module) -> usize {
+        m.graph.params.iter().map(|p| p.ty.elems()).sum()
+    }
+
+    /// The count is that of the text tensors in the model's file without
+    /// the keys and values that no layer reads.
+    #[test]
+    fn e2b_compiles_with_its_param_count() {
+        let e2b = config("", "");
+        let src = hf_program(e2b.as_bytes(), &opts()).unwrap();
+        let header = src.replace("\n//", "");
+        assert!(header.contains("4,628,569,379 params"), "{header}");
+        assert!(header.contains("20 layers read the keys and values of layers 13 and 14 and have"));
+        assert!(src.contains("\"model.layers.{0..4,5..9,10..14}.self_attn.k_proj.weight\""));
+        assert!(src.contains("\"model.layers.{4,9,14}.self_attn.v_proj.weight\""));
+        assert!(src.contains("\"model.layers.{15..35}.mlp.gate_proj.weight\""));
+        assert!(src.contains("  freeze    layer_scale;\n"));
+        let m = compile(&src);
+        assert_eq!(params(&m), 4_628_569_379);
+        assert_eq!(hf_longest(e2b.as_bytes()), Ok(Some(131_072)));
+    }
+
+    /// Without `use_double_wide_mlp` every layer has the same MLP, and
+    /// without `num_kv_shared_layers` every layer has its own keys.
+    #[test]
+    fn other_shapes_compile_with_their_param_count() {
+        for (from, edit) in [
+            (r#""use_double_wide_mlp": true"#, r#""num_key": 1"#),
+            (r#""num_kv_shared_layers": 20"#, r#""num_key": 1"#),
+            (r#""num_key_value_heads": 1"#, r#""num_key_value_heads": 2"#),
+            (
+                r#""partial_rotary_factor": 0.25"#,
+                r#""partial_rotary_factor": 1.0"#,
+            ),
+            (r#""final_logit_softcapping": 30.0, "#, ""),
+        ] {
+            let config = config(from, edit);
+            let m = compile(&hf_program(config.as_bytes(), &opts()).unwrap());
+            let c = Json::parse(config.as_bytes()).unwrap();
+            let c = read(c.get("text_config").unwrap()).unwrap();
+            assert_eq!(params(&m) as u64, c.params(), "{edit}");
+        }
+    }
+
+    #[test]
+    fn refusals_name_the_field() {
+        for (from, edit, want) in [
+            ("gelu_pytorch_tanh", "silu", "`hidden_activation`"),
+            (
+                r#""attention_bias": false"#,
+                r#""attention_bias": true"#,
+                "`attention_bias`",
+            ),
+            (
+                r#""attention_dropout": 0.0"#,
+                r#""attention_dropout": 0.1"#,
+                "`attention_dropout`",
+            ),
+            (
+                r#""attention_k_eq_v": false"#,
+                r#""attention_k_eq_v": true"#,
+                "`attention_k_eq_v`",
+            ),
+            (
+                r#""enable_moe_block": false"#,
+                r#""enable_moe_block": true"#,
+                "`enable_moe_block`",
+            ),
+            (
+                r#"_attention": null"#,
+                r#"_attention": "all""#,
+                "`use_bidirectional_attention`",
+            ),
+            (
+                r#"_layer_input": 256"#,
+                r#"_layer_input": 0"#,
+                "`hidden_size_per_layer_input`",
+            ),
+            (
+                r#"_layer_input": 262144"#,
+                r#"_layer_input": 64"#,
+                "`vocab_size_per_layer_input`",
+            ),
+            (
+                r#""num_hidden_layers": 35"#,
+                r#""num_hidden_layers": 34"#,
+                "`layer_types`",
+            ),
+            (
+                r#""num_kv_shared_layers": 20"#,
+                r#""num_kv_shared_layers": 35"#,
+                "`num_kv_shared_layers`",
+            ),
+            (
+                r#""num_kv_shared_layers": 20"#,
+                r#""num_kv_shared_layers": 32"#,
+                "`layer_types`",
+            ),
+            (
+                r#""num_key_value_heads": 1"#,
+                r#""num_key_value_heads": 3"#,
+                "`num_attention_heads`",
+            ),
+            (
+                r#""rope_type": "default""#,
+                r#""rope_type": "linear""#,
+                "sliding_attention.rope_type`",
+            ),
+            (
+                r#""rope_type": "proportional""#,
+                r#""rope_type": "default""#,
+                "full_attention.rope_type`",
+            ),
+            (
+                r#""partial_rotary_factor": 0.25"#,
+                r#""partial_rotary_factor": 2.0"#,
+                "`partial_rotary_factor`",
+            ),
+        ] {
+            let e = hf_program(config(from, edit).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(want), "{edit}: {e}");
+        }
+    }
+
+    /// LoRA on every linear layer adds an update to each that
+    /// `frugl export --merge-lora` finds and freezes every param of the
+    /// program without LoRA.
+    #[test]
+    fn lora_adapts_the_linear_layers() {
+        let base = compile(&hf_program(config("", "").as_bytes(), &opts()).unwrap());
+        // q and o (1536 and 2048, or 4096 with full attention) in 28 and 7
+        // layers, k and v (1536 to 256 or 512) in 12 and 3 and gate, up and
+        // down (1536 and 6144 or 12288) in 15 and 20.
+        let q = 28 * 3584 + 7 * 5632;
+        let v = 12 * 1792 + 3 * 2048;
+        let mlp = 3 * (15 * 7680 + 20 * 13824);
+        for (targets, sizes, updates) in [
+            ("all", 2 * q + 2 * v + mlp, 2 * 35 + 2 * 15 + 3 * 35),
+            ("q,v", q + v, 35 + 15),
+        ] {
+            let lora = Some(Lora::new(16, Lora::targets(targets).unwrap()));
+            let o = NewOptions { lora, ..opts() };
+            let src = hf_program(config("", "").as_bytes(), &o).unwrap();
+            let m = compile(&src);
+            assert_eq!(params(&m), params(&base) + 16 * sizes);
+            let header = src.replace("\n//", "");
+            assert!(header.contains(&format!("adds {} params", grouped(16 * sizes as u64))));
+            let names: Vec<&str> = base.graph.params.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(m.train.as_ref().unwrap().frozen, names);
+            assert_eq!(crate::lora::updates(&m.graph).unwrap().len(), updates);
+        }
+    }
+}

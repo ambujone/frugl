@@ -13,9 +13,10 @@
 //! another RoPE scaling or a sliding window shorter than the context, is
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
-//! has a program of its own, written by [`gemma3`], and so does
-//! `Qwen3_5ForCausalLM`, written by [`qwen3_5`]. [`multimodal`] takes the
-//! same text models out of `Gemma3ForConditionalGeneration` and
+//! has a program of its own, written by [`gemma3`], and so do
+//! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM`,
+//! written by [`qwen3_5`]. [`multimodal`] takes the same text models out of
+//! `Gemma3ForConditionalGeneration`, `Gemma4ForConditionalGeneration` and
 //! `Qwen3_5ForConditionalGeneration`. Any program but that of a mixture of
 //! experts may add LoRA to the linear layers that [`Lora`] picks.
 //! [`gguf`] writes a trained Llama or Qwen3 as a GGUF file for llama.cpp,
@@ -25,6 +26,7 @@ use crate::Weights;
 use crate::json::Json;
 
 mod gemma3;
+mod gemma4;
 mod gguf;
 mod multimodal;
 mod qwen3_5;
@@ -365,6 +367,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if gemma3::is_gemma3(config) {
         return gemma3::program(config, o);
     }
+    if gemma4::is_gemma4(config) {
+        return gemma4::program(config, o);
+    }
     if qwen3_5::is_qwen3_5(config) {
         return qwen3_5::program(config, o);
     }
@@ -382,12 +387,15 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// The longest context of the model of `config`, the bytes of a
 /// `config.json`: its `max_position_embeddings`, or the sliding window of a
 /// Llama-family model if that is shorter, since [`hf_program`] takes no
-/// longer context there. Gemma 3 masks its window. Its longest context and
-/// that of Qwen 3.5 have a default. `None` if the config gives neither.
+/// longer context there. Gemma 3 and Gemma 4 mask their window. Their
+/// longest context and that of Qwen 3.5 have a default. `None` if the
+/// config gives neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     let j = text_config(config)?;
     let (window, default) = if gemma3::is_gemma3(&j) {
         (None, Some(gemma3::POSITIONS))
+    } else if gemma4::is_gemma4(&j) {
+        (None, Some(gemma4::POSITIONS))
     } else if qwen3_5::is_qwen3_5(&j) {
         (None, Some(qwen3_5::POSITIONS))
     } else {
@@ -441,7 +449,8 @@ fn read(j: &Json) -> Result<Config, String> {
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Gemma3ForCausalLM, \
-                     Qwen3_5ForCausalLM, Gemma3ForConditionalGeneration and \
+                     Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
+                     Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration and \
                      Qwen3_5ForConditionalGeneration";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
