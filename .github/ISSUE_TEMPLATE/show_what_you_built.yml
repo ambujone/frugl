@@ -1,0 +1,39 @@
+name: Show what you built
+description: Add your model or project to the "Built with frugl" list
+labels: [built-with-frugl]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Issues are public. Leave out private data. I may add your project to
+        the list in the README with the name and link you give here.
+  - type: input
+    id: name
+    attributes:
+      label: Name
+      description: What is it called?
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Link
+      description: A page, a repository, a notebook or a model that people can open.
+      placeholder: https://
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What it does
+      description: One or two sentences. If you have a score from before and after training then add it.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Which model
+      description: The model you started from, or "from nothing".
+      placeholder: Qwen3-0.6B
+    validations:
+      required: true
