@@ -180,6 +180,20 @@ A training run is one file that frugl writes for you and you can change. frugl
 runs on Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA
 GPU. It is pre-alpha with one author.
 
+## Built with frugl
+
+These are all our own so far:
+
+- [Teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html):
+  it learns from a list of names and invents new ones
+- [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
+  every test answer before and after training
+- [A support desk's rules](examples/support): a small model that writes the next
+  step for a support agent
+
+Made something with frugl? [Show it here](https://github.com/ambujone/frugl/issues/new?template=show_what_you_built.yml)
+and I will add it to this list.
+
 ## When to use something else
 
 - **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our test on
