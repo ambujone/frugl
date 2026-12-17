@@ -88,13 +88,10 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
 /// Keeps the text model's tensors of a multimodal model's file, under the
 /// names they have in the text model alone. A file without such tensors
 /// stays as it is, and so does a tensor of a part that frugl does not know.
-pub(crate) fn keep_text(tensors: &mut Vec<TensorInfo>) {
-    let text_name = |name: &str| match name.strip_prefix(NEW_PREFIX) {
-        Some(rest) => Some(format!("model.{rest}")),
-        None => name.strip_prefix(OLD_PREFIX).map(String::from),
-    };
+/// Gives whether the file is a multimodal model's.
+pub(crate) fn keep_text(tensors: &mut Vec<TensorInfo>) -> bool {
     if !tensors.iter().any(|t| text_name(&t.name).is_some()) {
-        return;
+        return false;
     }
     tensors.retain(|t| {
         let name = t.name.strip_prefix("model.").unwrap_or(&t.name);
@@ -104,5 +101,24 @@ pub(crate) fn keep_text(tensors: &mut Vec<TensorInfo>) {
         if let Some(name) = text_name(&t.name) {
             t.name = name;
         }
+    }
+    true
+}
+
+/// The name that the text model alone has for `name`, a tensor or module of
+/// the text model in a multimodal model. `None` for any other name.
+pub(crate) fn text_name(name: &str) -> Option<String> {
+    match name.strip_prefix(NEW_PREFIX) {
+        Some(rest) => Some(format!("model.{rest}")),
+        None => name.strip_prefix(OLD_PREFIX).map(String::from),
+    }
+}
+
+/// The name that transformers gives the module `name` of a text model in a
+/// multimodal model.
+pub(crate) fn whole_name(name: &str) -> String {
+    match name.strip_prefix("model.") {
+        Some(rest) => format!("{NEW_PREFIX}{rest}"),
+        None => name.into(),
     }
 }
