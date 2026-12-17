@@ -315,7 +315,7 @@ function showAnswers(r) {
   $("compare").hidden = !c;
   if (!c) return;
   $("all").hidden = all || c.rows.length <= FIRST;
-  $("compare-more").textContent = "The model did not learn from these." + (c.score && $("all").hidden ? "" : " They are the first ones that were kept aside.")
+  $("compare-more").textContent = "The model did not learn from these. They come in the order of the file."
     + (c.few ? " There are too few of them for a score." : "");
   $("all").textContent = "Show all " + c.rows.length;
   const rows = all ? c.rows : c.rows.slice(0, FIRST);

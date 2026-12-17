@@ -164,10 +164,11 @@ command runs and Ctrl-C stops both.
 4. **See what changed.** The model answers questions that were kept aside as it
    was before the training and as it is now. If the answers of your examples are
    a few short ones that come again and again, such as the kinds of a request,
-   it gets all the questions and the page counts the right answers. Right means
-   the same text. Capitals and a period at the end do not count. Fewer than 10
-   questions give no score. For other answers the page shows the first 5
-   questions and the error before and after.
+   it gets all the questions and the page counts the right answers. A model with
+   a recurrent state such as Qwen 3.5 gets the first 16 because it answers one
+   after another. Right means the same text. Capitals and a period at the end do
+   not count. Fewer than 10 questions give no score. For other answers the page
+   shows the first 5 questions and the error before and after.
 5. **Use it.** Talk to the model on the page or copy the command for a terminal.
    The page starts `frugl serve` with the first message and stops it when you
    train again or end `frugl app`.

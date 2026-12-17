@@ -4,7 +4,7 @@
 
 use super::run::BATCH_TOKENS;
 use frugl_train::json::{Json, quote};
-use frugl_train::{Message, Role, Template, Tokenizer};
+use frugl_train::{Message, Role, Template, Tokenizer, Trainer};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -19,6 +19,10 @@ const SHOWN: usize = 5;
 /// The fewest questions that give a score. One answer of fewer would move
 /// it by more than a tenth.
 const FEWEST: usize = 10;
+
+/// The most questions to a model that answers one after another, where
+/// others answer 16 at once.
+const IN_TURN: usize = 16;
 
 /// The most characters of an answer that is compared with the right one.
 const LABEL: usize = 40;
@@ -98,9 +102,14 @@ pub fn write_questions(dir: &Path) -> Result<Option<usize>, String> {
     let (train, kept) = (chats(dir, "train.jsonl")?, chats(dir, "val.jsonl")?);
     let answers: Vec<&str> = train.iter().chain(&kept).map(|c| answer(&c.1)).collect();
     let labels = are_labels(&answers);
+    let most = match (labels, in_turn(dir)?) {
+        (false, _) => SHOWN,
+        (true, true) => IN_TURN,
+        (true, false) => kept.len(),
+    };
     let (mut lines, mut longest) = (Vec::new(), 0);
     for (json, messages) in &kept {
-        if !labels && lines.len() == SHOWN {
+        if lines.len() == most {
             break;
         }
         let (right, asked) = messages.split_last().ok_or("an example without messages")?;
@@ -132,6 +141,17 @@ pub fn write_questions(dir: &Path) -> Result<Option<usize>, String> {
     std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| crate::file_error(&path, &e))?;
     // Room to see an answer that goes on for too long.
     Ok(Some((longest * 3 / 2 + 8).clamp(32, 256)))
+}
+
+/// Whether the model of the run in `dir` answers one question after
+/// another.
+fn in_turn(dir: &Path) -> Result<bool, String> {
+    let path = dir.join("model.frugl");
+    let src = std::fs::read_to_string(&path).map_err(|e| crate::file_error(&path, &e))?;
+    let name = path.display().to_string();
+    let module =
+        frugl_front::compile(&src).map_err(|e| frugl_front::render_all(&e, &name, &src))?;
+    Ok(Trainer::for_model(&module, dir, None)?.one_row())
 }
 
 impl Compare {
