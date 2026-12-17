@@ -105,7 +105,10 @@ function giveFile(file) {
 }
 
 $("file").addEventListener("change", (e) => { giveFile(e.target.files[0]); e.target.value = ""; });
-$("own").addEventListener("click", () => give("/api/own-example", "", "the example"));
+const own = document.querySelectorAll("[data-own]");
+for (const b of own) {
+  b.addEventListener("click", () => give("/api/own-example", JSON.stringify({ example: b.dataset.own }), "the example"));
+}
 // A file that misses the box would otherwise replace the page.
 for (const type of ["dragover", "dragleave", "drop"]) {
   document.addEventListener(type, (e) => {
@@ -136,7 +139,7 @@ function showRun() {
   const r = now.run, busy = running(), here = r && !closed;
   $("ready").hidden = here;
   $("run").hidden = !here;
-  for (const id of ["file", "own"]) $(id).disabled = busy;
+  for (const input of [$("file"), ...own]) input.disabled = busy;
   if (!here) return showReady();
   const started = r.step > 0, last = r.step === r.steps;
   const states = {

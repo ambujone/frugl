@@ -69,11 +69,23 @@ const INDEX: &str = include_str!("app/page/index.html");
 const STYLE: &str = include_str!("app/page/style.css");
 const SCRIPT: &str = include_str!("app/page/app.js");
 
-/// The example on the page: 247 short chats in which a pirate answers.
-const OWN: &str = concat!(
-    include_str!("../../../examples/chat/train.jsonl"),
-    include_str!("../../../examples/chat/val.jsonl")
-);
+/// The examples on the page: what the page calls each, the name of its file
+/// and the file. The first has short answers, which are right or wrong.
+const OWN: [(&str, &str, &str); 2] = [
+    (
+        "requests",
+        "the home assistant requests",
+        include_str!("../../../examples/requests/requests.jsonl"),
+    ),
+    (
+        "pirates",
+        "the pirate chats",
+        concat!(
+            include_str!("../../../examples/chat/train.jsonl"),
+            include_str!("../../../examples/chat/val.jsonl")
+        ),
+    ),
+];
 
 /// How the page tells its server from another one on the same port.
 const TITLE: &str = "<title>frugl app</title>";
@@ -189,8 +201,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn own_example() -> Examples {
-    examples::read("the pirate chats", OWN.as_bytes()).expect("the example that comes with frugl")
+/// The example of [`OWN`] that the page calls `id`.
+fn own_example(id: &str) -> Option<Examples> {
+    let (_, name, text) = OWN.iter().find(|o| o.0 == id)?;
+    Some(examples::read(name, text.as_bytes()).expect("an example that comes with frugl"))
 }
 
 /// 128 random bits that another website cannot guess.
@@ -292,7 +306,12 @@ impl App {
                 Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/own-example") => {
-                self.lock().examples = Some(own_example());
+                let body = Json::parse(&r.body).ok();
+                let id = body.as_ref().and_then(|b| b.get("example")?.as_str());
+                let own = id
+                    .and_then(own_example)
+                    .ok_or_else(|| HttpError::new(400, "there is no such example here".into()))?;
+                self.lock().examples = Some(own);
                 Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/train") => {

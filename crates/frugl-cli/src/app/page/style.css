@@ -65,6 +65,8 @@ main { margin-top: -40px !important; padding-bottom: 40px !important; }
 .drop { border: 2px dashed var(--axis); border-radius: 14px; padding: 22px; }
 .drop.over { border-color: var(--s2); background: var(--bg); }
 .drop .muted { font-size: 15px; margin-top: 12px; }
+.drop .own { margin: 18px 0 10px; }
+a { color: var(--link); }
 .good, .bad { margin: 16px 0 0; }
 .good::before { content: "\2713\00a0"; color: var(--good); font-weight: 800; }
 .bad { color: var(--bad); overflow-wrap: anywhere; }

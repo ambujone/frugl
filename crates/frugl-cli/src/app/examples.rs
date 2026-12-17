@@ -26,6 +26,9 @@ pub struct Examples {
     pub preview: Vec<(String, String)>,
     /// The examples that are in the file more than once.
     pub repeated: usize,
+    /// The system message, if every example has the same one. The model
+    /// answers best when it gets that message later too.
+    pub system: Option<String>,
 }
 
 /// An example of the file.
@@ -271,6 +274,11 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
         })
         .collect();
     let repeated = all - rows.len();
+    let system = |r: &Row| {
+        let first = r.messages.first().filter(|m| m.role == Role::System)?;
+        Some(first.content.clone())
+    };
+    let system = system(&rows[0]).filter(|s| rows.iter().all(|r| system(r).as_ref() == Some(s)));
     let (mut train, mut kept) = (Vec::new(), Vec::new());
     for (i, r) in rows.into_iter().enumerate() {
         match test.contains(&i) {
@@ -284,6 +292,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
         kept,
         preview,
         repeated,
+        system,
     })
 }
 
@@ -403,8 +412,34 @@ mod tests {
     }
 
     #[test]
-    fn the_example_of_the_page_is_good() {
-        let e = super::super::own_example();
+    fn the_examples_of_the_page_are_good() {
+        let own = |id| super::super::own_example(id).unwrap();
+        let e = own("pirates");
         assert_eq!((e.train.len() + e.kept.len(), e.repeated), (247, 0));
+        assert_eq!(e.system, None);
+        let e = own("requests");
+        assert_eq!((e.train.len() + e.kept.len(), e.repeated), (254, 0));
+        assert!(e.system.unwrap().starts_with("Sort the request."));
+    }
+
+    /// Only a system message that all examples have is that of the model.
+    #[test]
+    fn the_system_message_is_the_same_in_all() {
+        let file = |system: &dyn Fn(usize) -> &'static str| {
+            let chat = |i| {
+                format!(
+                    r#"{{"messages": [{{"role": "system", "content": "{}"}}, {{"role": "user", "content": "q{i}"}}, {{"role": "assistant", "content": "a"}}]}}"#,
+                    system(i)
+                )
+            };
+            let text: Vec<String> = (0..12).map(chat).collect();
+            read("f", text.join("\n").as_bytes()).unwrap().system
+        };
+        assert_eq!(file(&|_| "Be short."), Some("Be short.".into()));
+        assert_eq!(
+            file(&|i| if i == 7 { "Be long." } else { "Be short." }),
+            None
+        );
+        assert_eq!(read("f", csv("", 12).as_bytes()).unwrap().system, None);
     }
 }
