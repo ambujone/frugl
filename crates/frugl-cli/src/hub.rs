@@ -36,6 +36,33 @@ pub enum Need {
     Model,
 }
 
+/// Why a model did not come from Hugging Face, with the message of the
+/// commands that take an id.
+#[derive(Debug)]
+pub enum Miss {
+    /// Hugging Face has no such model, or it is private.
+    Unknown(String),
+    /// Its files need a license to be accepted with a login.
+    Locked(String),
+    /// Hugging Face did not answer.
+    Offline(String),
+    Other(String),
+}
+
+impl From<String> for Miss {
+    fn from(e: String) -> Miss {
+        Miss::Other(e)
+    }
+}
+
+impl From<Miss> for String {
+    fn from(m: Miss) -> String {
+        match m {
+            Miss::Unknown(e) | Miss::Locked(e) | Miss::Offline(e) | Miss::Other(e) => e,
+        }
+    }
+}
+
 /// Whether `s` reads as a Hugging Face model id, `OWNER/NAME`. A missing
 /// file that frugl reads, such as `models/config.json`, does not.
 pub fn is_id(s: &str) -> bool {
@@ -237,18 +264,21 @@ fn fetch(
     }
     check(id, dir, split)?;
     fits()?;
-    let weights = match split {
-        true => {
-            let index = dir.join(INDEX);
-            let bytes = std::fs::read(&index).map_err(|e| crate::file_error(&index, &e))?;
-            shards(id, &bytes, &repo)?
-        }
-        false => vec![WEIGHTS.to_string()],
-    };
-    for f in &weights {
+    for f in &weights(id, &repo, split, dir)? {
         hub.download(id, &repo, f, dir)?;
     }
     Ok(())
+}
+
+/// The files with the weights of model `id`. Their index is in `dir`
+/// already if they are `split`.
+fn weights(id: &str, repo: &Repo, split: bool, dir: &Path) -> Result<Vec<String>, String> {
+    if !split {
+        return Ok(vec![WEIGHTS.to_string()]);
+    }
+    let index = dir.join(INDEX);
+    let bytes = std::fs::read(&index).map_err(|e| crate::file_error(&index, &e))?;
+    shards(id, &bytes, repo)
 }
 
 /// Locks the directory `dir` of model `id` until the file this returns is
@@ -496,19 +526,32 @@ impl Hub {
         Ok(child)
     }
 
-    /// The files of model `id` at its latest commit.
-    fn repo(&self, id: &str) -> Result<Repo, String> {
-        let url = format!("{}/api/models/{id}?blobs=true", self.endpoint);
+    /// What the API answers at `path`: the HTTP status and the body.
+    fn ask(&self, path: &str) -> Result<(String, Vec<u8>), Miss> {
+        let url = format!("{}/api/{path}", self.endpoint);
         let out = self
             .curl(&[url.as_ref()])?
             .wait_with_output()
             .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
-        let stdout = &out.stdout[..];
-        let at = stdout.iter().rposition(|&b| b == b'\n').unwrap_or(0);
-        let (body, code) = (&stdout[..at], String::from_utf8_lossy(&stdout[at..]));
-        match code.trim() {
-            "200" => parse_repo(body),
-            "401" | "403" | "404" => Err(match &self.token {
+        let mut body = out.stdout;
+        let at = body.iter().rposition(|&b| b == b'\n').unwrap_or(0);
+        let status = http_status(&body.split_off(at));
+        match status.as_str() {
+            "000" | "" => Err(Miss::Offline(format!(
+                "could not reach {}: {}. Check the internet connection and run this again",
+                self.endpoint,
+                curl_error(&out.stderr)
+            ))),
+            _ => Ok((status, body)),
+        }
+    }
+
+    /// The files of model `id` at its latest commit.
+    fn repo(&self, id: &str) -> Result<Repo, Miss> {
+        let (status, body) = self.ask(&format!("models/{id}?blobs=true"))?;
+        match status.as_str() {
+            "200" => Ok(parse_repo(&body)?),
+            "401" | "403" | "404" => Err(Miss::Unknown(match &self.token {
                 None => format!(
                     "no directory {id} here, and Hugging Face has no public model {id}. \
                      Check the spelling, or set HF_TOKEN for a private model"
@@ -518,21 +561,16 @@ impl Hub {
                      read. Check the spelling and the token",
                     t.from
                 ),
-            }),
-            "000" | "" => Err(format!(
-                "could not reach {}: {}. Check the internet connection and run this again",
-                self.endpoint,
-                curl_error(&out.stderr)
-            )),
-            c => Err(format!(
+            })),
+            c => Err(Miss::Other(format!(
                 "{} answered HTTP {c} for {id}. Try again later",
                 self.endpoint
-            )),
+            ))),
         }
     }
 
     /// Downloads `file` of model `id` to `dir` unless `dir` has it.
-    fn download(&self, id: &str, repo: &Repo, file: &str, dir: &Path) -> Result<(), String> {
+    fn download(&self, id: &str, repo: &Repo, file: &str, dir: &Path) -> Result<(), Miss> {
         let dest = dir.join(file);
         if dest.is_file() {
             return Ok(());
@@ -559,10 +597,10 @@ impl Hub {
             if got > n {
                 let _ = std::fs::remove_file(&part);
             }
-            return Err(format!(
+            return Err(Miss::Other(format!(
                 "the download of {file} ended at {got} of {n} bytes. Run the same command \
                  again to resume it"
-            ));
+            )));
         }
         if let Some(want) = known.and_then(|r| r.sha256.as_deref()) {
             // Hashing takes seconds a gigabyte, so a large file says so.
@@ -572,13 +610,13 @@ impl Hub {
             let got = crate::sha256::file(&part).map_err(|e| crate::file_error(&part, &e))?;
             if got != want {
                 let _ = std::fs::remove_file(&part);
-                return Err(format!(
+                return Err(Miss::Other(format!(
                     "the download of {file} does not match the SHA-256 that Hugging Face lists \
                      for it, so frugl deleted it. Run the same command again to download it again"
-                ));
+                )));
             }
         }
-        std::fs::rename(&part, &dest).map_err(|e| crate::file_error(&dest, &e))
+        Ok(std::fs::rename(&part, &dest).map_err(|e| crate::file_error(&dest, &e))?)
     }
 
     /// Runs curl to download `file` to `part`, resuming from the bytes
@@ -591,7 +629,7 @@ impl Hub {
         file: &str,
         part: &Path,
         size: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Miss> {
         let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
         let mut tries = 0;
         let out = loop {
@@ -615,7 +653,7 @@ impl Hub {
             )
         };
         Err(match http_status(&out.stdout).as_str() {
-            "401" | "403" => match &self.token {
+            "401" | "403" => Miss::Locked(match &self.token {
                 None => format!(
                     "{id} is gated: accept its license at {}/{id} and set HF_TOKEN to an access \
                      token from {}/settings/tokens",
@@ -626,14 +664,14 @@ impl Hub {
                      the account of the token",
                     t.from, self.endpoint
                 ),
-            },
-            c if is_error(c) => {
-                format!("{url} answered HTTP {c}. Run the same command again later")
-            }
+            }),
+            c if is_error(c) => Miss::Other(format!(
+                "{url} answered HTTP {c}. Run the same command again later"
+            )),
             _ if status.code().is_none() => {
-                "the download stopped. Run the same command again to resume it".into()
+                Miss::Other("the download stopped. Run the same command again to resume it".into())
             }
-            _ => stopped(),
+            _ => Miss::Other(stopped()),
         })
     }
 
