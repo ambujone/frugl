@@ -53,10 +53,9 @@ async function readStream(body, each) {
 
 const running = () => ["download", "prepare", "train", "test"].includes(now.run?.phase);
 
-/** The model of the run that is on the page, or the one to train next. */
+/** The model to train next. While a run goes on it is the model of that run. */
 function choice() {
   const models = now.models;
-  if (now.run && !closed) return models.find((m) => m.id === now.run.model);
   return models.find((m) => m.id === now.pick) || models.find((m) => m.fits);
 }
 
