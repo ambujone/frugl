@@ -16,8 +16,8 @@
 //! has a program of its own, written by [`gemma3`], and so does
 //! `Qwen3_5ForCausalLM`, written by [`qwen3_5`]. [`multimodal`] takes the
 //! same text models out of `Gemma3ForConditionalGeneration` and
-//! `Qwen3_5ForConditionalGeneration`. The other programs and Gemma 3's may
-//! add LoRA to the linear layers that [`Lora`] picks.
+//! `Qwen3_5ForConditionalGeneration`. Any program but that of a mixture of
+//! experts may add LoRA to the linear layers that [`Lora`] picks.
 //! [`gguf`] writes a trained Llama or Qwen3 as a GGUF file for llama.cpp,
 //! Ollama and LM Studio.
 
@@ -149,6 +149,12 @@ impl Lora {
         };
         let adapted = LINEAR.iter().filter(|l| self.adapts(l.0));
         let sizes: u64 = adapted.map(|&(_, i, o)| size(i) + size(o)).sum();
+        self.adds(layers * sizes)
+    }
+
+    /// As [`Lora::note`] for a model whose adapted layers have `sizes`
+    /// inputs and outputs in all.
+    fn adds(&self, sizes: u64) -> String {
         let names = match &self.targets[..] {
             [one] => one.to_string(),
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
@@ -159,7 +165,7 @@ impl Lora {
              model's own params stay frozen. `frugl export --merge-lora` adds \
              the updates to the weights, so the tuned model loads without LoRA.",
             self.rank,
-            grouped(layers * self.rank as u64 * sizes)
+            grouped(self.rank as u64 * sizes)
         )
     }
 }
@@ -200,17 +206,31 @@ fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -> f32[..N, O]
 /// and the tensor it reads, then the LoRA params of `lora`, which the
 /// weights do not hold.
 fn model_block(m: &str, params: &[(&str, &str, &str, String)], lora: Option<&Lora>) -> String {
-    let mut adapters = Vec::new();
-    for &(t, i, o) in LINEAR
-        .iter()
+    let adapted = (LINEAR.iter())
         .filter(|l| lora.is_some_and(|x| x.adapts(l.0)))
-    {
+        .map(|&(t, i, o)| (t, "L", i, o));
+    adapted_block(m, params, &adapted.collect::<Vec<_>>())
+}
+
+/// As [`model_block`] with LoRA on the linear layers `adapted`: the name of
+/// each, the program's number of them and their sizes of input and output.
+fn adapted_block(
+    m: &str,
+    params: &[(&str, &str, &str, String)],
+    adapted: &[(&str, &str, &str, &str)],
+) -> String {
+    let mut adapters = Vec::new();
+    for (t, l, i, o) in adapted {
         adapters.push((
             format!("{t}_lora_a"),
-            format!("f32[L, RANK, {i}]"),
+            format!("f32[{l}, RANK, {i}]"),
             "normal(0.02)",
         ));
-        adapters.push((format!("{t}_lora_b"), format!("f32[L, {o}, RANK]"), "zeros"));
+        adapters.push((
+            format!("{t}_lora_b"),
+            format!("f32[{l}, {o}, RANK]"),
+            "zeros",
+        ));
     }
     let names = params.iter().map(|p| p.0.len());
     let wn = names

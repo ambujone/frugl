@@ -10,6 +10,7 @@ pub fn value(name: &str, i: usize) -> f32 {
         n if n.contains("norm") => (1.0, 0.25),
         n if n.contains("embed_tokens") => (0.0, 1.0),
         n if n.ends_with("mlp.gate.weight") => (0.0, 0.5),
+        n if n.contains("lora") => (0.0, 0.02),
         _ => (0.0, 0.3),
     };
     let h = (name.bytes()).fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));

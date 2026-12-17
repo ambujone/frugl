@@ -4,6 +4,7 @@ crates/frugl-train/tests/qwen3_5.rs.
 
     python qwen3_5_reference.py > qwen3_5_golden.json
     python qwen3_5_reference.py --model DIR TEXT
+    python qwen3_5_reference.py --grads DIR TEXT
 
 The model is that of qwen3_5_config.json, next to this file. It needs no
 weights file: value i of a tensor is `value(name, i)` of
@@ -13,7 +14,12 @@ alone. Needs torch, transformers and safetensors.
 The JSON holds the tokens `idx` of a batch of 2 rows of 12 tokens and for a
 model whose LM head is `tied` and one whose head is `untied` the `logits` of
 the batch, row by row, and for each of `prompts`, 3 tokens each, the 5 tokens
-that greedy decoding adds, in `greedy`.
+that greedy decoding adds, in `greedy`. For each of the two models with a LoRA
+update of rank 2 on every linear layer that `frugl new --lora` adapts, `lora`
+holds the `loss` of the batch, whose targets are the tokens (i * 5 + 1) % 64,
+and the gradient in float64 of each tensor: its norm and 8 of its values,
+evenly spaced from the first. The LoRA matrices of the layer `x.weight` are
+`x.lora_a` and `x.lora_b` and have the values of the formula too.
 
 With --model, DIR has the files of a model of the Hub and TEXT is a UTF-8
 file of at least 1,200 tokens. DIR/prompts.bin then holds what transformers
@@ -24,6 +30,12 @@ the logits at those positions as f32[n, V] and the tokens that greedy
 decoding adds. A list of tokens or positions is its length and its values, as
 u32. The positions are all of a short prompt, and every 64th and the last of
 the long one.
+
+With --grads, DIR/grads.bin holds the gradients of LoRA updates of rank 16 on
+the model of DIR, computed in float64 on one row of the first 1,025 tokens of
+TEXT: the tokens as above, the loss (f64), the number of tensors (u32) and for
+each the length of its name (u32), the name, its number of values (u32) and
+the values as f32. It also prints how far float32 is from float64.
 """
 
 import copy
@@ -46,6 +58,41 @@ TEXTS = [
     "\u092d\u093e\u0930\u0924 \u0915\u0940 \u0930\u093e\u091c\u0927\u093e\u0928\u0940 12,345 + 678 =",
 ]
 LONG, NEW_TOKENS = 1200, 24
+ADAPTED = (
+    "in_proj_qkv linear_attn.out_proj q_proj k_proj v_proj self_attn.o_proj "
+    "gate_proj up_proj down_proj"
+).split()
+
+
+class Lora(torch.nn.Module):
+    """A linear layer with a LoRA update, scaled by 2 as `frugl new` does."""
+
+    def __init__(self, name, base, rank):
+        super().__init__()
+        self.base = base
+        for x, shape in [("a", (rank, base.in_features)), ("b", (base.out_features, rank))]:
+            flat = [value(f"{name}.lora_{x}", i) for i in range(math.prod(shape))]
+            p = torch.tensor(flat, dtype=torch.float32).to(base.weight.dtype).view(shape)
+            setattr(self, f"lora_{x}", torch.nn.Parameter(p))
+
+    def forward(self, x):
+        return self.base(x) + (x @ self.lora_a.T) @ self.lora_b.T * 2.0
+
+
+def add_lora(model, rank):
+    for name, m in list(model.named_modules()):
+        if isinstance(m, torch.nn.Linear) and name.endswith(tuple(ADAPTED)):
+            at, last = name.rsplit(".", 1)
+            setattr(model.get_submodule(at), last, Lora(name, m, rank))
+
+
+def backward(model, idx, tgt):
+    """The loss and the gradient of each tensor, by its name in the file."""
+    logits = model(idx, use_cache=False).logits
+    loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), tgt.flatten())
+    loss.backward()
+    grads = {n.replace(".base.", "."): p.grad for n, p in model.named_parameters() if p.requires_grad}
+    return loss.item(), grads
 
 
 def main():
@@ -70,6 +117,13 @@ def main():
                     ids.append(int(last.argmax()))
                 greedy.append(ids[len(prompt) :])
         out[kind] = {"logits": [float(f"{x:.9g}") for x in logits.flatten().tolist()], "greedy": greedy}
+        model = model.double()
+        add_lora(model, 2)
+        tgt = torch.tensor([(i * 5 + 1) % v for i in range(B * T)]).view(B, T)
+        loss, grads = backward(model, idx, tgt)
+        some = lambda g: [g.norm().item(), *(g.flatten()[i * g.numel() // 8].item() for i in range(8))]
+        short = lambda g: [float(f"{x:.6g}") for x in some(g)]
+        out[kind]["lora"] = {"loss": loss, "grads": {n: short(g) for n, g in grads.items()}}
     print(json.dumps(out))
 
 
@@ -105,8 +159,32 @@ def real(name, text):
     out.close()
 
 
+def real_grads(name, text):
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(name)
+    ids = tok(pathlib.Path(text).read_text(encoding="utf-8"))["input_ids"][:1025]
+    idx, tgt = torch.tensor([ids[:-1]]), torch.tensor([ids[1:]])
+    got = {}
+    for dtype in [torch.float32, torch.float64]:
+        model = Qwen3_5ForCausalLM.from_pretrained(name, dtype=torch.float32).to(dtype).eval()
+        model.requires_grad_(False)
+        add_lora(model, 16)
+        got[dtype] = backward(model, idx, tgt)
+    (near, rounded), (loss, grads) = got[torch.float32], got[torch.float64]
+    worst = max(((rounded[n] - g).norm() / g.norm()).item() for n, g in grads.items())
+    print(f"loss {loss:.7f}, {near:.7f} in float32, whose gradients are up to {worst:.2e} of their norm off")
+    with open(f"{name}/grads.bin", "wb") as out:
+        out.write(struct.pack(f"<I{len(ids)}I", len(ids), *ids) + struct.pack("<dI", loss, len(grads)))
+        for n, g in grads.items():
+            out.write(struct.pack("<I", len(n)) + n.encode() + struct.pack("<I", g.numel()))
+            out.write(g.float().numpy().tobytes())
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--model"]:
         real(*sys.argv[2:])
+    elif sys.argv[1:2] == ["--grads"]:
+        real_grads(*sys.argv[2:])
     else:
         main()
