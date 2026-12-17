@@ -1922,6 +1922,7 @@ what was not checked.
 | [Gemma 3 270M](#gemma-3-270m-from-hugging-face) | 1.1e-4 | 4.5 GiB |
 | [Gemma 3 4B](#gemma-3-4b-from-hugging-face), on a 16-core cloud CPU | 3.4e-4 | only LoRA was run |
 | [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) | 4.0e-4 | only LoRA was run |
+| [Gemma 4 E4B](#gemma-4-e4b), on a 16-core cloud CPU | 3.6e-4 | only LoRA was run |
 
 Qwen2.5-7B has not been run.
 
@@ -2915,7 +2916,7 @@ Layers of different sizes have params of their own, so the program has one
 loop body for each kind of layer.
 
 `frugl new` refuses the Gemma 4 models without the table and those with a
-mixture of experts. The other size with a table, E4B, has not been run.
+mixture of experts. The other size with a table is [E4B](#gemma-4-e4b).
 
 ### Checked against transformers
 
@@ -2990,6 +2991,50 @@ transformers computes in float64.
 Not checked yet: a longer fine-tune and a full one, real weights on Metal and
 a context above 2048 tokens. `frugl export --gguf` does not support Gemma 4
 yet.
+
+### Gemma 4 E4B
+
+The text model of [Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it)
+has 7,463,013,418 params in 42 layers of 2560 channels. It has 2 key/value
+heads where E2B has 1, and the MLP has the same size in every layer. The last
+18 layers read the keys and values of layer 22 or 23. The download is 16.0 GB
+and needs no sign-in.
+
+```
+frugl chat google/gemma-4-E4B-it --weights q4
+```
+
+The checks of E2B were repeated with the same versions and the same 6 prompts.
+The logits were within 3.6e-4 of those of transformers at every position of the
+short prompts (the largest is 29.7) and within 1.9e-4 at 19 positions of the
+1,200 tokens. Reading a token at a time gave the logits of the whole text within
+2.0e-4. Greedy decoding added the same 24 tokens as transformers to each prompt.
+
+`frugl serve` wrote the two long replies on an NVIDIA L4 with 24 GB at a context
+of 2048, and transformers read them in float32:
+
+| weights | memory planned | most in use | same token | mean gap | largest gap |
+|---|---|---|---|---|---|
+| bf16 | 14.05 GiB | 14,629 MiB | 450 of 450 | 0.0001 | 0.0013 |
+| q8 | 7.53 GiB | 7,953 MiB | 449 of 450 | 0.010 | 0.11 |
+| q4 | 4.06 GiB | 4,399 MiB | 387 of 450 | 0.24 | 5.7 |
+
+`--lora 16` adds 34,881,536 params. The fine-tune on the pirate conversations
+with q4 weights, at batch 4x128 and a rate of 2e-4, took the loss on `val.jsonl`
+from 5.878 to 1.019 in 30 steps. The plan was 15.54 GiB and the most GPU memory
+in use was 16,147 MiB. The steps took 45 seconds and the LoRA is a file of 140
+MB. Asked for the capital of Norway, `frugl serve` answers "Oslo, matey. A city
+of lakes and fjords." with it. PEFT 0.22.0 loads the file. For three replies of
+`frugl serve` with bf16 weights it picks the same 47 tokens, with log
+probabilities within 5.7e-4.
+
+The C backend's loss at 1x1024 was within 1.7e-6 of the one that transformers
+computes in float64. The gradients of the LoRA params were within 2.5e-3 of
+their norm, further off than for E2B. Those of transformers in float32 were
+within 4.1e-4.
+
+A step of 1x1024 tokens plans 27.93 GiB, or 13.99 GiB with `--budget 14GiB`.
+That step and `frugl export` of E4B have not been run.
 
 ## Against PyTorch
 
@@ -3198,8 +3243,8 @@ the two PyTorch models.
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
-  E2B. frugl reads only text, so Qwen 3.5, Qwen 3.8, Gemma 3 4B and Gemma 4
-  E2B cannot take images.
+  E2B and E4B. frugl reads only text, so Qwen 3.5, Qwen 3.8, Gemma 3 4B and
+  Gemma 4 cannot take images.
 - Training data is text or conversations. Chat knows nine formats
   (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.6,
   Qwen 3.8 and Gemma 4 E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B
