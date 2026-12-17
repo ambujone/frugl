@@ -3,10 +3,10 @@
 //!
 //! A fine-tune with `freeze` changes few of the model's values, so a
 //! checkpoint mostly holds a copy of a file that is already there. A
-//! learned file leaves those params out. Its metadata [`BASE_KEY`] holds a
-//! hash of some values of each param it leaves out, so that it only loads
-//! with the weights it was trained on. [`Trainer::open_from`] reads the
-//! rest from the file of the program's `model ... from` clause.
+//! learned file leaves those params out. [`Trainer::open_from`] reads them
+//! from the file of the program's `model ... from` clause. To find a file
+//! with other weights than the run started from, the metadata [`BASE_KEY`]
+//! holds a hash of the values at the [`places`] of each tensor left out.
 //!
 //! The tensors have the names of [`Trainer::write_safetensors`], except
 //! the params of LoRA updates of a model under Hugging Face's names. Those
@@ -23,16 +23,18 @@ use crate::native::Fnv;
 use crate::safetensors::{SafeTensors, write_head};
 use crate::{Saved, Trainer, io_message, write_file};
 use std::fs::File;
+use std::ops::Range;
 use std::path::Path;
 
 /// The metadata key of the hash of the params that a learned file leaves
 /// out.
 pub(crate) const BASE_KEY: &str = "frugl.base";
 
-/// The first values of each tensor that the hash covers. A model has
-/// hundreds of tensors, so a fine-tune of it differs in some of them, and
-/// reading them takes no time next to reading the model.
-const HASHED: usize = 64;
+/// The number of places in a tensor whose values the hash covers, and the
+/// number of values at each. Files hold the hash, so a change of either
+/// makes the files that exist useless.
+const PLACES: usize = 16;
+const AT_PLACE: usize = 64;
 
 /// What PEFT puts before the name of the module that an update adapts.
 const PEFT_PREFIX: &str = "base_model.model.";
@@ -49,6 +51,20 @@ pub struct Learned {
     base: Option<u64>,
     /// The `adapter_config.json` of a file saved as PEFT names it.
     config: Option<String>,
+}
+
+/// The values that the hash covers of a tensor with `len` values: all of a
+/// small tensor, and otherwise [`PLACES`] ranges at even distances, from
+/// the first value to the last. Reading them takes little time next to
+/// reading the model. An edit between two places goes unnoticed.
+pub(crate) fn places(len: usize) -> Vec<Range<usize>> {
+    if len <= PLACES * AT_PLACE {
+        return std::iter::once(0..len).collect();
+    }
+    (0..PLACES)
+        .map(|i| i * (len - AT_PLACE) / (PLACES - 1))
+        .map(|at| at..at + AT_PLACE)
+        .collect()
 }
 
 /// Whether `a` and `b` are the same file, which exists.
@@ -109,9 +125,9 @@ impl Trainer {
         })
     }
 
-    /// A hash of the first values of each tensor of the params of `base`
-    /// that are not in `learned`. It is the same for any file that holds
-    /// the same values. Fails if `base` lacks one of them.
+    /// A hash of the values at the [`places`] of each tensor of the params
+    /// of `base` that are not in `learned`. It is the same for any file
+    /// that holds the same values. Fails if `base` lacks one of the params.
     fn base_hash(&self, base: &mut Params, learned: &[String]) -> Result<u64, String> {
         let mut hash = Fnv::default();
         for p in &self.fwd.params {
@@ -119,7 +135,7 @@ impl Trainer {
                 continue;
             }
             let tensors = self.file_tensors(p).0.len();
-            let values = (base.first_values(&p.name, tensors, HASHED)?)
+            let values = (base.values_at_places(&p.name, tensors)?)
                 .ok_or_else(|| format!("no file holds param `{}`", p.name))?;
             hash.write(p.name.as_bytes());
             for v in values {
@@ -336,5 +352,27 @@ impl Trainer {
         }
         learned.append(rest);
         Ok(learned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::places;
+
+    #[test]
+    fn places_reach_both_ends_of_a_tensor() {
+        for len in [0, 1, 1024] {
+            let p = places(len);
+            assert_eq!((p.len(), p[0].clone()), (1, 0..len));
+        }
+        for len in [1025, 2048, 151_936 * 4096] {
+            let p = places(len);
+            assert_eq!((p.len(), p[0].start, p[15].end), (16, 0, len));
+            assert!(p.iter().all(|r| r.len() == 64));
+            let gaps: Vec<usize> = p.windows(2).map(|w| w[1].start - w[0].end).collect();
+            assert!(gaps.iter().max().unwrap() - gaps.iter().min().unwrap() <= 1);
+        }
+        // The hash in the files that exist depends on these.
+        assert_eq!(places(2048)[7..9], [925..989, 1058..1122]);
     }
 }

@@ -278,16 +278,19 @@ impl<R: Read + Seek> SafeTensors<R> {
         Ok(())
     }
 
-    /// The first `n` values of `t`, a tensor of these files, or all of
-    /// them if it has fewer, as [`SafeTensors::read`] gives them.
-    pub(crate) fn first(&mut self, t: &TensorInfo, n: usize) -> Result<Vec<f32>, String> {
-        check_readable(t)?;
+    /// The values `range` of `t`, a tensor of these files, as
+    /// [`SafeTensors::read`] gives them.
+    pub(crate) fn read_range(
+        &mut self,
+        t: &TensorInfo,
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<f32>, String> {
         let elems: usize = t.shape.iter().product();
-        let n = n.min(elems);
         let bytes = (t.end - t.start) / elems.max(1) as u64;
         self.read(&TensorInfo {
-            shape: vec![n],
-            end: t.start + n as u64 * bytes,
+            shape: vec![range.len()],
+            start: t.start + range.start as u64 * bytes,
+            end: t.start + range.end as u64 * bytes,
             ..t.clone()
         })
     }
