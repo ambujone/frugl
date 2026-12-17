@@ -22,6 +22,7 @@ mod print;
 mod train;
 
 pub use ast::*;
+pub use check::tensor_names;
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use parse::parse;
 pub use print::print;

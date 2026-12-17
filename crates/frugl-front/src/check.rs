@@ -154,23 +154,66 @@ fn is_int(p: &FnParam) -> bool {
     p.ty.kind == TypeKind::Int
 }
 
-/// Checks the tensor name `from` of a param of rank `rank`: it is not
-/// empty and it has no brace but those of `{}`. Each `{}` is the index of
-/// one of the param's first axes, in order, so the param needs an axis
-/// for each.
-fn tensor_name(from: &str, rank: usize) -> Result<(), String> {
-    let parts: Vec<&str> = from.split("{}").collect();
-    if from.is_empty() || parts.iter().any(|s| s.contains(['{', '}'])) {
-        return Err("a tensor name is not empty and has no brace but those of `{}`".into());
+/// The names of the tensors that `from`, the tensor name of a param of
+/// shape `shape`, stands for, in the order of the param's values, and the
+/// shape of each. Each `{}` is the index of one of the param's first axes,
+/// in order. A list in the braces, such as `{0..3,4..7}`, gives the index
+/// in the name for each index of the axis.
+pub fn tensor_names(from: &str, shape: &[usize]) -> Result<(Vec<String>, Vec<usize>), String> {
+    let bad = || {
+        "a tensor name is not empty and has no brace but those of `{}` and of lists of indices, \
+         such as `{0..3,4..7}`"
+            .to_string()
+    };
+    let (n, rank) = (from.matches('{').count(), shape.len());
+    if from.is_empty() || n != from.matches('}').count() {
+        return Err(bad());
     }
-    let n = parts.len() - 1;
     if n > rank {
         let axes = if rank == 1 { "axis" } else { "axes" };
         return Err(format!(
             "each `{{}}` is the index of one of the first axes and this param has {rank} {axes}"
         ));
     }
-    Ok(())
+    let mut names = vec![String::new()];
+    let mut rest = from;
+    for (axis, &d) in shape[..n].iter().enumerate() {
+        let (part, after) = rest.split_once('{').ok_or_else(bad)?;
+        let (list, after) = after.split_once('}').ok_or_else(bad)?;
+        if part.contains('}') {
+            return Err(bad());
+        }
+        let all = format!("0..{d}");
+        let runs = indices(if list.is_empty() { &all } else { list }).ok_or_else(bad)?;
+        let listed = runs.iter().fold(0, |n: usize, r| n.saturating_add(r.len()));
+        if listed != d {
+            return Err(format!(
+                "`{{{list}}}` lists {listed} indices and axis {axis} of this param has {d}"
+            ));
+        }
+        let indices: Vec<usize> = runs.into_iter().flatten().collect();
+        names = (names.iter())
+            .flat_map(|name| indices.iter().map(move |i| format!("{name}{part}{i}")))
+            .collect();
+        rest = after;
+    }
+    if rest.contains(['{', '}']) {
+        return Err(bad());
+    }
+    for name in &mut names {
+        name.push_str(rest);
+    }
+    Ok((names, shape[n..].to_vec()))
+}
+
+/// The runs of indices of a list such as `0..3,5`, or `None` if it is not
+/// one.
+fn indices(list: &str) -> Option<Vec<std::ops::Range<usize>>> {
+    let run = |item: &str| match item.split_once("..") {
+        Some((a, b)) => Some(a.parse().ok()?..b.parse().ok()?),
+        None => item.parse().ok().map(|i: usize| i..i + 1),
+    };
+    list.split(',').map(run).collect()
 }
 
 /// Collects items, evaluates constants and model params.
@@ -252,7 +295,7 @@ fn tables<'a>(
                 ));
             }
             if let Some((from, span)) = &p.from {
-                tensor_name(from, ty.shape.len()).map_err(|e| Diagnostic::new(*span, e))?;
+                tensor_names(from, &ty.shape).map_err(|e| Diagnostic::new(*span, e))?;
             }
             params.push((ty, init(&mut lw, &p.init)?));
         }
