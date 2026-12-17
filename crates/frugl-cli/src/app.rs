@@ -41,9 +41,10 @@ struct Model {
     bytes: u64,
 }
 
-/// Chat models that frugl trains, the smallest first. None of them asks
-/// for a login or for a license to be accepted. All are under Apache 2.0.
-const MODELS: [Model; 4] = [
+/// Chat models that someone has trained with frugl, the smallest first. None
+/// of them asks for a login or for a license to be accepted. All are under
+/// Apache 2.0.
+const MODELS: &[Model] = &[
     Model {
         id: "HuggingFaceTB/SmolLM2-135M-Instruct",
         name: "SmolLM2 135M",
@@ -59,14 +60,8 @@ const MODELS: [Model; 4] = [
     Model {
         id: "Qwen/Qwen3-0.6B",
         name: "Qwen3 0.6B",
-        about: "The one that learned support, receipts and SQL in frugl's own examples.",
+        about: "The largest one here. It learned support, receipts and SQL in frugl's own examples.",
         bytes: 1_514_733_675,
-    },
-    Model {
-        id: "Qwen/Qwen3-1.7B",
-        name: "Qwen3 1.7B",
-        about: "The largest one here. It needs the most memory and the most time.",
-        bytes: 4_074_974_548,
     },
 ];
 
@@ -89,8 +84,9 @@ struct App {
     token: String,
     /// The folder of the runs.
     dir: PathBuf,
-    /// The memory that a training step may take.
+    /// The memory that a training step may take and that of the computer.
     limit: Option<u64>,
+    memory: Option<u64>,
     /// The steps of each run, if `--steps` gives them.
     steps: Option<u64>,
     state: Mutex<State>,
@@ -101,7 +97,7 @@ struct State {
     /// Whether this computer has a C compiler.
     cc: bool,
     /// What `frugl fit` says about each model, once it has planned it.
-    rooms: [Option<Result<Room, String>>; MODELS.len()],
+    rooms: Vec<Option<Result<Room, String>>>,
     /// The examples to train on.
     examples: Option<Examples>,
     /// The last run, which may still go on.
@@ -164,10 +160,11 @@ pub fn command(args: &[String]) -> Result<(), String> {
         token: new_token()?,
         dir,
         limit: crate::serve_budget(Device::Cpu).limit,
+        memory: crate::memory_bytes(),
         steps,
         state: Mutex::new(State {
             cc: crate::have_cc(),
-            rooms: [const { None }; MODELS.len()],
+            rooms: MODELS.iter().map(|_| None).collect(),
             examples: None,
             run: None,
         }),
@@ -358,31 +355,34 @@ impl App {
     /// Whether a model fits, `null` while that is not known, and how to say
     /// it.
     fn room_text(&self, room: Option<&Result<Room, String>>) -> (&'static str, String) {
-        let most = gigabytes(self.limit.unwrap_or(0));
         match room {
             None => ("null", "Checking if it fits".into()),
             Some(Err(e)) => ("false", format!("frugl could not check this model: {e}")),
-            Some(Ok(Room::TooBig { least })) => (
-                "false",
-                format!(
-                    "Does not fit. Training needs {} GB of memory and may use {most} GB here. \
-                     Pick a smaller model.",
-                    gigabytes(*least)
-                ),
-            ),
+            Some(Ok(Room::TooBig { least })) => {
+                let least = gigabytes(*least);
+                let text = match (self.limit, self.memory) {
+                    (Some(limit), Some(all)) => format!(
+                        "Does not fit: needs {least} GB and training can use {} of your {} GB.",
+                        gigabytes(limit),
+                        gigabytes(all)
+                    ),
+                    _ => format!("Does not fit: needs {least} GB."),
+                };
+                ("false", text)
+            }
             Some(Ok(Room::Fits { weights, bytes })) => {
+                let of = self
+                    .memory
+                    .map(|all| format!(" of your {} GB", gigabytes(all)));
                 let how = match weights {
-                    Weights::Q8 => " with its weights stored in 8 bits",
-                    Weights::Q4 => " with its weights stored in 4 bits",
+                    Weights::Q8 => " Its weights are stored in 8 bits.",
+                    Weights::Q4 => " Its weights are stored in 4 bits.",
                     _ => "",
                 };
-                let of = match self.limit {
-                    Some(_) => format!(" of the {most} GB"),
-                    None => " GB".into(),
-                };
                 let text = format!(
-                    "Fits{how}. Training needs up to {}{of} of memory that it may use.",
-                    gigabytes(*bytes)
+                    "Fits: needs {} GB{}.{how}",
+                    gigabytes(*bytes),
+                    of.unwrap_or_default()
                 );
                 ("true", text)
             }
@@ -488,10 +488,11 @@ mod tests {
             token: "secret".into(),
             dir: std::env::temp_dir(),
             limit: Some(12 << 30),
+            memory: Some(16 << 30),
             steps: None,
             state: Mutex::new(State {
                 cc: true,
-                rooms: [const { None }; MODELS.len()],
+                rooms: MODELS.iter().map(|_| None).collect(),
                 examples: None,
                 run: None,
             }),
@@ -644,21 +645,18 @@ mod tests {
         let (weights, bytes) = (Weights::Bf16, 3 * gib + 1);
         assert_eq!(
             text(Ok(Room::Fits { weights, bytes })).1,
-            "Fits. Training needs up to 3.1 of the 12 GB of memory that it may use."
+            "Fits: needs 3.1 GB of your 16 GB."
         );
         let (weights, bytes) = (Weights::Q4, 5 * gib);
         assert_eq!(
             text(Ok(Room::Fits { weights, bytes })).1,
-            "Fits with its weights stored in 4 bits. Training needs up to 5 of the 12 GB of \
-             memory that it may use."
+            "Fits: needs 5 GB of your 16 GB. Its weights are stored in 4 bits."
         );
         assert_eq!(
             text(Ok(Room::TooBig { least: 14 * gib })),
             (
                 "false",
-                "Does not fit. Training needs 14 GB of memory and may use 12 GB here. Pick a \
-                 smaller model."
-                    .into()
+                "Does not fit: needs 14 GB and training can use 12 of your 16 GB.".into()
             )
         );
         assert_eq!(text(Err("no network".into())).0, "false");
