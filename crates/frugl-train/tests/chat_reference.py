@@ -10,10 +10,10 @@ it, and Qwen's thinking is turned off with enable_thinking=False. Qwen3 and
 Qwen 3.5 also get the conversations of QWEN3_CASES, about their think blocks,
 and those of TOOL_CASES, with tools, tool calls and their results. Qwen 3.5
 also gets QWEN3_5_CASES, about the values that it writes in a call. Its
-template takes the arguments of a call only as an object. Gemma 3
-gets those of GEMMA3_CASES and Mistral those of MISTRAL_CASES, about their
-system messages and the order of roles. A conversation that the template
-refuses gets the error instead of the text.
+template takes the arguments of a call only as an object. Gemma 3 gets those
+of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and Mistral those of
+MISTRAL_CASES, about their system messages and the order of roles. A
+conversation that the template refuses gets the error instead of the text.
 
     python chat_reference.py OUT.json DIR...
 
@@ -22,7 +22,8 @@ HuggingFaceTB/SmolLM2-135M-Instruct, Qwen/Qwen2.5-0.5B-Instruct,
 unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
 meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
-google/gemma-3-270m-it and mistralai/Mistral-7B-Instruct-v0.3.
+google/gemma-3-270m-it, google/gemma-4-E2B-it and
+mistralai/Mistral-7B-Instruct-v0.3.
 """
 
 import json
@@ -129,6 +130,16 @@ GEMMA3_CASES = [
     ([("system", "S"), ("assistant", "A reply after the system message.")], False),
     ([("user", "hi"), ("assistant", "One."), ("assistant", "Two.")], False),
     ([("user", "hi"), ("user", "again")], True),
+]
+
+# Gemma 4 writes the system message as a turn of its own, drops the thoughts
+# of every reply and writes replies in a row as one turn.
+GEMMA4_CASES = GEMMA3_CASES + [
+    ([("user", "Hi"), ("assistant", "<|channel>thought\nThey greet me.\n<channel|> Hello! ")], False),
+    ([("user", "Hi"), ("assistant", "a<|channel>b<channel|>c<channel|>d<|channel>e<|channel>f")], False),
+    ([("user", "Hi"), ("assistant", " One. "), ("assistant", ""), ("assistant", "Three.")], False),
+    ([("user", "Hi"), ("assistant", "One."), ("assistant", "Two."), ("user", "Go on.")], True),
+    ([("assistant", "One."), ("system", "S"), ("assistant", "Two.")], False),
 ]
 
 # Mistral 7B Instruct v0.3 writes the system message in the last message
@@ -368,12 +379,33 @@ def mistral_spans(text, messages):
     return spans
 
 
+def gemma4_spans(tok, messages):
+    """The text of each reply that a fine-tune trains on, in Gemma 4's text.
+    Replies in a row are one turn, whose end token is in the last one."""
+    end_token, spans = "<turn|>", []
+    for i, m in enumerate(messages):
+        if m["role"] != "assistant":
+            continue
+        if i == 0:
+            start = len("<bos><|turn>model\n")
+        elif messages[i - 1]["role"] == "assistant":
+            start = spans[-1][1]
+        else:
+            start = len(render(tok, messages[:i], True))
+        end = render(tok, messages[: i + 1], False).rindex(end_token)
+        if i + 1 == len(messages) or messages[i + 1]["role"] != "assistant":
+            end += len(end_token)
+        spans.append((start, end))
+    return spans
+
+
 def main():
     out, dirs = sys.argv[1], sys.argv[2:]
     models = []
     for d in dirs:
         tok = AutoTokenizer.from_pretrained(d)
-        qwen3 = "enable_thinking" in tok.chat_template
+        gemma4 = "<|turn>" in tok.chat_template
+        qwen3 = "enable_thinking" in tok.chat_template and not gemma4
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
         qwen3_5 = "<function=" in tok.chat_template
@@ -386,6 +418,8 @@ def main():
             chats += QWEN3_5_CASES
         if gemma3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA3_CASES]
+        if gemma4:
+            chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA4_CASES]
         if mistral:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in MISTRAL_CASES]
         for given, tools, reply in chats:
@@ -417,7 +451,7 @@ def main():
             end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
-                if m["role"] != "assistant" or qwen3 or mistral:
+                if m["role"] != "assistant" or qwen3 or gemma4 or mistral:
                     continue
                 start = len(render(tok, messages[:i], True))
                 upto = render(tok, messages[: i + 1], False)
@@ -429,6 +463,8 @@ def main():
                 # its think block, so the text of the conversation up to a
                 # reply is not always the start of the whole text.
                 spans = qwen3_spans(text, messages)
+            if gemma4:
+                spans = gemma4_spans(tok, messages)
             if mistral:
                 spans = mistral_spans(text, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
