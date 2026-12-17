@@ -789,11 +789,13 @@ fn long_prompts_sample_as_the_forward_model() {
         devices.push(Device::Metal);
     }
     for device in devices {
-        let models: [fn() -> Trainer; 4] = [
+        let models: [fn() -> Trainer; 6] = [
             shakespeare,
             qwen2,
+            gemma3,
             || chunked(shakespeare(), 16),
             || chunked(qwen2(), 3),
+            || chunked(gemma3(), 3),
         ];
         for model in models {
             let (t, full) = (model(), without_kv(model()));
@@ -832,7 +834,11 @@ fn compiled_prefill_reads_after_the_cache() {
     }
     let bits = |row: Vec<f64>| row.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     for device in devices {
-        for t in [chunked(shakespeare(), 16), chunked(qwen2(), 3)] {
+        for t in [
+            chunked(shakespeare(), 16),
+            chunked(qwen2(), 3),
+            chunked(gemma3(), 3),
+        ] {
             let sampler = t.build_sampler(&opts, device, Weights::F32, || {}).unwrap();
             let n = t.shape[1] - 1;
             let prompt: Vec<u32> = (0..n).map(|i| (i * 7 + 3) as u32 % 20).collect();
