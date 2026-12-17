@@ -1,7 +1,7 @@
 // Trains the model of names.frugl away from the page, so the page never freezes.
 // Sign 0 starts and ends a name. Signs 1 to 63 are the most common characters of the list.
 const V = 64, T = 32, B = 16, WEIGHTS = 108864;
-const RATE = 0.006, SLICE = 40, SHOW = 900, LIMIT = 75000;
+const RATE = 0.006, SLICE = 40, SHOW = 900, LIMIT = 60000;
 let net, chars = [], ids = new Map(), names = [], order = [], at = 0, run = 0;
 
 async function load() {
@@ -82,7 +82,7 @@ async function train(list, seed) {
   const steps = Math.min(1600, Math.max(250, Math.round(signs * 22 / (B * T))));
   postMessage({ type: "begin", me, steps, dropped, signs: chars.length, names: write() });
   const begin = performance.now();
-  let loss = Math.log(V), shown = begin, step = 0, done = 0;
+  let loss = Math.log(V), shown = begin, wait = SHOW, step = 0, done = 0;
   while (done < 1) {
     const slice = performance.now();
     do {
@@ -95,7 +95,8 @@ async function train(list, seed) {
     } while (done < 1 && performance.now() - slice < SLICE);
     const t = performance.now();
     const m = { type: "step", me, step, steps, done, loss, seconds: (t - begin) / 1000 };
-    if (t - shown > SHOW || done === 1) { m.names = write(); shown = performance.now(); }
+    // Writing takes at most about a tenth of the time.
+    if (t - shown > wait || done === 1) { m.names = write(); shown = performance.now(); wait = Math.max(SHOW, 9 * (shown - t)); }
     postMessage(m);
     await pause();
     if (me !== run) return;

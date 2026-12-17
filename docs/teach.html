@@ -286,16 +286,16 @@
 {
 const PAGE = "https://ambujone.github.io/frugl/teach.html", LONGEST = 31, FEWEST = 10, MOST = 100000;
 const KINDS = {
-  dinosaurs: { noun: "dinosaurs", one: "dinosaur", start: "Tyr" },
-  villages: { noun: "English villages", one: "village", start: "Little " },
-  names: { noun: "baby names", one: "name", start: "Am" },
-  own: { noun: "names from my own list", one: "name", start: "" },
+  dinosaurs: { noun: "dinosaurs", from: "dinosaurs", start: "Tyr" },
+  villages: { noun: "English villages", from: "places in England", start: "Little " },
+  names: { noun: "baby names", from: "first names", start: "Am" },
+  own: { noun: "new names from my own list", from: "names", start: "" },
 };
 const $ = (id) => document.getElementById(id);
 const files = {};
 const worker = new Worker("teach/worker.js");
 let ready = false, busy = false, me = 0, kind = "dinosaurs", list = [], known = new Set(), capital = true;
-let curve = [], story = [], last = null, want = "";
+let curve = [], story = [], last = null, want = "", left = 0;
 
 function el(tag, props, ...kids) {
   const node = Object.assign(document.createElement(tag), props);
@@ -303,6 +303,7 @@ function el(tag, props, ...kids) {
   return node;
 }
 const count = (n) => n.toLocaleString("en-US");
+const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const picked = () => document.querySelector("input[name=list]:checked").value;
 const SMALL = new Set(["of", "on", "in", "the", "and", "by", "le", "la", "under", "upon", "with", "cum", "next", "at", "de", "en", "sub"]);
 const nice = (s) => !capital ? s : s.replace(/[^\s-]+/gu, (w, at) => at && SMALL.has(w) ? w : w[0].toUpperCase() + w.slice(1));
@@ -381,14 +382,14 @@ async function teach() {
     notes.push("Learning from " + count(list.length) + " names.");
     if (got.long) notes.push(count(got.long) + " lines were longer than " + LONGEST + " letters and are left out.");
     if (list.length < 200) notes.push("This is a short list, so expect copies.");
-  } else notes.push("Learning from " + count(list.length) + " " + KINDS[kind].noun + ".");
+  } else notes.push("Learning from " + count(list.length) + " " + KINDS[kind].from + ".");
   say(notes.join(" "));
   reset();
   busy = true;
   last = null;
   $("go").textContent = "Stop";
   worker.postMessage({ type: "train", list, seed: Math.floor(Math.random() * 2 ** 31) });
-  $("stage").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+  $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
 }
 
 function unsure(loss) {
@@ -470,7 +471,10 @@ function result(all) {
   const star = star3(fresh.length ? fresh : names)[0];
   $("x").href = "https://x.com/intent/post?text=" + encodeURIComponent("I taught a tiny AI to make up " + k.noun + " in my browser tab. It came up with " + nice(star) + ".\n\nTeach your own:") +
     "&url=" + encodeURIComponent(PAGE);
-  $("done-title").focus({ preventScroll: true });
+  say("Done. It learned from " + count(list.length - left) + " " + k.from + ". Its names are below.");
+  const head = $("done-title");
+  head.focus({ preventScroll: true });
+  if (head.getBoundingClientRect().bottom > innerHeight) $("done").scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" });
 }
 const star3 = (names) => { const n = names.filter((s) => [...s].length >= 4 && [...s].length <= 18); return n.length >= 3 ? n : names; };
 
@@ -507,6 +511,7 @@ worker.onmessage = ({ data: m }) => {
   else if (m.type === "peeked") { if (!busy && !last) title(middle(m.names)); }
   else if (m.type === "begin") {
     me = m.me;
+    left = m.dropped;
     if (m.dropped) $("say").textContent += " " + count(m.dropped) + (m.dropped === 1 ? " name has a rare sign and is" : " names have rare signs and are") + " left out.";
     story = [{ seconds: 0, step: 0, names: middle(m.names) }];
     title(story[0].names);
