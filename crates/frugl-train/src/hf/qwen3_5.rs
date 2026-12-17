@@ -1,0 +1,624 @@
+//! The program of a Qwen 3.5 text model, `Qwen3_5ForCausalLM`, as
+//! transformers' `modeling_qwen3_5.py` computes it. The models on the Hub
+//! have it inside a `Qwen3_5ForConditionalGeneration`.
+//!
+//! Most layers have a Gated DeltaNet in place of attention: each head keeps
+//! a matrix that decays at each token and takes the part of the token's
+//! value that the matrix does not give for its key yet. `decay_solve` and
+//! `decay_mul` compute it. The queries, keys and values go through a causal
+//! convolution over a few tokens first, written with `shift`. Every fourth
+//! layer has full attention as in Qwen3, with two changes: RoPE turns only
+//! the first channels of a head, and a gate scales the output. RMSNorm
+//! scales by `1 + w`, except the one of the Gated DeltaNet.
+//!
+//! The two kinds of layers have params of their own, stacked over the
+//! layers of that kind. There is no backward pass for the scans yet, so
+//! LoRA is refused.
+
+use super::gemma3::{count, positive};
+use super::train_block;
+use super::{NewOptions, Tune, WeightFiles, comment, grouped, model_block, not_quantized, refused};
+use crate::json::Json;
+
+const ARCH: &str = "Qwen3_5ForCausalLM";
+
+/// The `max_position_embeddings` of a config that has none.
+pub(super) const POSITIONS: u64 = 32_768;
+
+/// Whether `config` is a JSON object whose `architectures` is Qwen 3.5's.
+pub(super) fn is_qwen3_5(config: &Json) -> bool {
+    match config.get("architectures") {
+        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
+        _ => false,
+    }
+}
+
+/// What the program needs from a config.
+#[derive(Debug)]
+struct Config {
+    vocab: u64,
+    hidden: u64,
+    heads: u64,
+    kv_heads: u64,
+    head: u64,
+    mlp: u64,
+    /// Whether each layer has full attention rather than a Gated DeltaNet.
+    full: Vec<bool>,
+    /// Channels of a head that RoPE turns.
+    rotary: u64,
+    theta: f64,
+    eps: f64,
+    tied: bool,
+    /// The Gated DeltaNet's key heads and their channels.
+    key: [u64; 2],
+    /// Its value heads and their channels.
+    value: [u64; 2],
+    /// The tokens that its convolution reads.
+    conv: u64,
+}
+
+pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
+    let c = read(config)?;
+    if o.lora.is_some() || o.tune != Tune::Text {
+        return Err(format!(
+            "the model is {ARCH}: frugl runs it but cannot train it yet"
+        ));
+    }
+    Ok(write(&c, o))
+}
+
+/// Reads `config` as transformers' `Qwen3_5TextConfig` does, with its
+/// defaults for the fields that a config leaves out.
+fn read(j: &Json) -> Result<Config, String> {
+    let layers = count(j, "num_hidden_layers", 32)?;
+    let (heads, kv_heads) = (
+        count(j, "num_attention_heads", 16)?,
+        count(j, "num_key_value_heads", 4)?,
+    );
+    let key = [
+        count(j, "linear_num_key_heads", 16)?,
+        count(j, "linear_key_head_dim", 128)?,
+    ];
+    let value = [
+        count(j, "linear_num_value_heads", 32)?,
+        count(j, "linear_value_head_dim", 128)?,
+    ];
+    for (name, n, by, d) in [
+        (
+            "num_attention_heads",
+            heads,
+            "num_key_value_heads",
+            kv_heads,
+        ),
+        (
+            "linear_num_value_heads",
+            value[0],
+            "linear_num_key_heads",
+            key[0],
+        ),
+    ] {
+        if !n.is_multiple_of(d) {
+            return Err(format!("`{name}` {n} is not a multiple of `{by}` {d}"));
+        }
+    }
+    let flag = |name: &str, default: bool| -> Result<bool, String> {
+        match j.get(name) {
+            None => Ok(default),
+            Some(Json::Bool(b)) => Ok(*b),
+            Some(_) => Err(format!("`{name}` is not true or false")),
+        }
+    };
+    // transformers does not read `output_gate_type`. It is SiLU either way.
+    for (name, names) in [
+        ("hidden_act", ["silu", "swish"]),
+        ("output_gate_type", ["silu", "swish"]),
+    ] {
+        if j.get(name)
+            .is_some_and(|v| !v.as_str().is_some_and(|v| names.contains(&v)))
+        {
+            return Err(refused(name, "is not silu"));
+        }
+    }
+    if flag("attention_bias", false)? {
+        return Err(refused("attention_bias", "is true"));
+    }
+    if !flag("attn_output_gate", true)? {
+        return Err(refused("attn_output_gate", "is false"));
+    }
+    if j.get("attention_dropout")
+        .is_some_and(|p| p.as_f64() != Some(0.0))
+    {
+        return Err(refused("attention_dropout", "is not 0"));
+    }
+    match j.get("mlp_only_layers") {
+        None => {}
+        Some(Json::Arr(layers)) if layers.is_empty() => {}
+        Some(_) => return Err(refused("mlp_only_layers", "is set")),
+    }
+    not_quantized(j)?;
+
+    let full: Vec<bool> = match j.get("layer_types") {
+        Some(Json::Arr(types)) => {
+            if types.len() as u64 != layers {
+                return Err(refused(
+                    "layer_types",
+                    &format!("does not name the {layers} layers"),
+                ));
+            }
+            let kind = |t: &Json| match t.as_str() {
+                Some("full_attention") => Ok(true),
+                Some("linear_attention") => Ok(false),
+                _ => Err(refused(
+                    "layer_types",
+                    "names a layer other than full_attention or linear_attention",
+                )),
+            };
+            types.iter().map(kind).collect::<Result<_, _>>()?
+        }
+        Some(_) => return Err(refused("layer_types", "is not a list")),
+        None => {
+            let every = count(j, "full_attention_interval", 4)?;
+            (1..=layers).map(|i| i % every == 0).collect()
+        }
+    };
+    if !full.contains(&true) || !full.contains(&false) {
+        return Err(refused("layer_types", "names only one kind of layer"));
+    }
+
+    let mut theta = positive(j, "", "rope_theta", 10_000.0)?;
+    let mut part = positive(j, "", "partial_rotary_factor", 0.25)?;
+    if let Some(rope) = j.get("rope_parameters") {
+        // Text has the same position on each of the axes of `mrope_section`,
+        // which then gives plain RoPE.
+        match rope.get("rope_type").map(Json::as_str) {
+            None | Some(Some("default")) => {}
+            _ => return Err(refused("rope_parameters.rope_type", "is not default")),
+        }
+        theta = positive(rope, "rope_parameters.", "rope_theta", theta)?;
+        part = positive(rope, "rope_parameters.", "partial_rotary_factor", part)?;
+    }
+    if j.get("rope_scaling").is_some() {
+        return Err(refused("rope_scaling", "is set"));
+    }
+    let head = count(j, "head_dim", 256)?;
+    let rotary = (head as f64 * part) as u64;
+    if part > 1.0 || rotary == 0 || !rotary.is_multiple_of(2) {
+        return Err(refused(
+            "partial_rotary_factor",
+            &format!("is {part}: RoPE turns pairs of a head's {head} channels"),
+        ));
+    }
+    Ok(Config {
+        vocab: count(j, "vocab_size", 248_320)?,
+        hidden: count(j, "hidden_size", 4096)?,
+        heads,
+        kv_heads,
+        head,
+        mlp: count(j, "intermediate_size", 12_288)?,
+        full,
+        rotary,
+        theta,
+        eps: positive(j, "", "rms_norm_eps", 1e-6)?,
+        tied: flag("tie_word_embeddings", false)?,
+        key,
+        value,
+        conv: count(j, "linear_conv_kernel_dim", 4)?,
+    })
+}
+
+impl Config {
+    fn params(&self) -> u64 {
+        let (v, c) = (self.vocab, self.hidden);
+        let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
+        let attention = 3 * qc * c + 2 * kc * c + 2 * self.head;
+        let [k, hk] = self.key;
+        let [n, hv] = self.value;
+        let d = 2 * k * hk + n * hv;
+        let delta = d * c + d * self.conv + 2 * n * hv * c + 2 * n * c + 2 * n + hv;
+        let full = self.full.iter().filter(|&&f| f).count() as u64;
+        let layers = self.full.len() as u64;
+        let head = if self.tied { 0 } else { v * c };
+        let shared = 2 * c + 3 * self.mlp * c;
+        v * c + layers * shared + full * attention + (layers - full) * delta + c + head
+    }
+
+    /// The runs of layers of one kind, each with whether they have full
+    /// attention, the first layer, the one after the last and how many
+    /// layers of the other kind come before.
+    fn runs(&self) -> Vec<(bool, usize, usize, usize)> {
+        let mut runs = Vec::new();
+        let mut l = 0;
+        while l < self.full.len() {
+            let kind = self.full[l];
+            let n = self.full[l..].iter().take_while(|&&f| f == kind).count();
+            let others = self.full[..l].iter().filter(|&&f| f != kind).count();
+            runs.push((kind, l, l + n, others));
+            l += n;
+        }
+        runs
+    }
+
+    /// The layers with full attention, or the others, as a list of indices
+    /// for a tensor's name.
+    fn layers(&self, full: bool) -> String {
+        let runs = self.runs().into_iter().filter(|r| r.0 == full);
+        let list: Vec<String> = runs
+            .map(|(_, a, b, _)| match b - a {
+                1 => a.to_string(),
+                _ => format!("{a}..{b}"),
+            })
+            .collect();
+        list.join(",")
+    }
+}
+
+fn write(c: &Config, o: &NewOptions) -> String {
+    let ([k, hk], [n, hv]) = (c.key, c.value);
+    let layers = c.full.len();
+    let full = c.full.iter().filter(|&&f| f).count();
+    let lm_head = match c.tied {
+        true => "an LM head tied to the embedding",
+        false => "a separate LM head",
+    };
+    let w = WeightFiles::new(o.sharded);
+    let mut s = comment(&format!(
+        "A {ARCH} model, written by `frugl new` from the model's config.json: \
+         {layers} layers, {} channels, SwiGLU, RMSNorm that scales by 1 + w and \
+         {lm_head}. {} layers have a Gated DeltaNet with {n} value heads over {k} \
+         key heads of {hk} channels. {full} layers have full attention with {} \
+         query heads over {} key/value heads of {} channels, query and key norms, \
+         an output gate and RoPE with base {} on {} channels of each head. {} \
+         params.",
+        c.hidden,
+        layers - full,
+        c.heads,
+        c.kv_heads,
+        c.head,
+        c.theta,
+        c.rotary,
+        grouped(c.params()),
+    ));
+    s += "//\n";
+    s += &comment(&format!(
+        "Each param names its tensor in the model's {} with `from`. {} A list in the \
+         braces, such as `{{0..3,4..7}}`, gives the layers of one kind. frugl runs this \
+         model but cannot train it yet: its Gated DeltaNet has no backward pass.",
+        w.tensors, w.names
+    ));
+    s += "//\n";
+    s += &comment(
+        "Planning reads no weights. To see whether generating text, with a KV cache of \
+         T tokens, fits in 8 GiB:",
+    );
+    s += &format!(
+        "//\n//   frugl plan {} --sample --budget 8GiB\n//\n",
+        o.file
+    );
+    s += &format!(
+        "const V = {};\n\
+         const C = {};  const L = {layers};  const H = {};\n\
+         // Full attention: layers, heads, key/value heads and group size.\n\
+         const LA = {full};  const NH = {};  const HS = {};  const NKV = {};  const G = NH / NKV;\n\
+         const QC = NH * HS;  const KC = NKV * HS;   // query and key/value channels\n\
+         const R = {};   // pairs of channels that RoPE turns\n\
+         const THETA = {:?};   // rope_theta\n\
+         // Gated DeltaNet: layers, key heads and their channels, value heads and theirs.\n\
+         const LD = {};  const NK = {k};  const HK = {hk};  const NV = {n};  const HV = {hv};\n\
+         const GV = NV / NK;  const K = NK * HK;  const D = 2 * K + NV * HV;   // value heads of a key head, key channels, channels of the convolution\n\
+         const W = {};   // tokens that the convolution reads\n\
+         const B = {};  const T = {};\n\n",
+        c.vocab,
+        c.hidden,
+        c.mlp,
+        c.heads,
+        c.head,
+        c.kv_heads,
+        c.rotary / 2,
+        c.theta,
+        layers - full,
+        c.conv,
+        o.batch,
+        o.context
+    );
+
+    let std = "normal(0.02)";
+    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
+    let (linear, attention) = (c.layers(false), c.layers(true));
+    let delta = |w: &str| format!("\"model.layers.{{{linear}}}.linear_attn.{w}\"");
+    let attn = |w: &str| format!("\"model.layers.{{{attention}}}.self_attn.{w}\"");
+    let mut params: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "wte",
+            "f32[V, C]",
+            std,
+            "\"model.embed_tokens.weight\"".into(),
+        ),
+        (
+            "attn_norm",
+            "f32[L, C]",
+            "zeros",
+            layer("input_layernorm.weight"),
+        ),
+        (
+            "mlp_norm",
+            "f32[L, C]",
+            "zeros",
+            layer("post_attention_layernorm.weight"),
+        ),
+        ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj.weight")),
+        ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj.weight")),
+        ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj.weight")),
+        ("qkv_w", "f32[LD, D, C]", std, delta("in_proj_qkv.weight")),
+        ("conv", "f32[LD, D, 1, W]", std, delta("conv1d.weight")),
+        ("z_w", "f32[LD, NV * HV, C]", std, delta("in_proj_z.weight")),
+        ("beta_w", "f32[LD, NV, C]", std, delta("in_proj_b.weight")),
+        ("decay_w", "f32[LD, NV, C]", std, delta("in_proj_a.weight")),
+        ("decay_b", "f32[LD, NV]", "ones", delta("dt_bias")),
+        ("decay_log", "f32[LD, NV]", "zeros", delta("A_log")),
+        ("delta_norm", "f32[LD, HV]", "ones", delta("norm.weight")),
+        (
+            "out_w",
+            "f32[LD, C, NV * HV]",
+            std,
+            delta("out_proj.weight"),
+        ),
+        ("q_w", "f32[LA, 2 * QC, C]", std, attn("q_proj.weight")),
+        ("k_w", "f32[LA, KC, C]", std, attn("k_proj.weight")),
+        ("v_w", "f32[LA, KC, C]", std, attn("v_proj.weight")),
+        ("q_norm", "f32[LA, HS]", "zeros", attn("q_norm.weight")),
+        ("k_norm", "f32[LA, HS]", "zeros", attn("k_norm.weight")),
+        ("o_w", "f32[LA, C, QC]", std, attn("o_proj.weight")),
+        ("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()),
+    ];
+    if !c.tied {
+        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+    }
+    s += &model_block("Qwen3_5", &params, None);
+
+    // The convolution adds the channels of W tokens, the last one first.
+    let conv: Vec<String> = (0..c.conv)
+        .map(|by| match by {
+            0 => "x * w[:, 0, W - 1]".into(),
+            _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
+        })
+        .collect();
+    s += &format!(
+        r#"
+// RMSNorm without its weight.
+fn unit[..N, D](x: f32[..N, D]) -> f32[..N, D] {{
+  return x * rsqrt(mean(x * x, -1, keep) + {eps:e});
+}}
+
+// This RMSNorm scales by 1 + w, so a weight of 0 keeps the normalized value.
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
+  return unit(x) * (1.0 + w);
+}}
+
+fn l2norm[..N, D](x: f32[..N, D]) -> f32[..N, D] {{
+  return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
+}}
+
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
+  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
+}}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] {{
+  return x * sigmoid(x);
+}}
+
+fn softplus[..S](x: f32[..S]) -> f32[..S] {{
+  return max(x, 0.0) + log(1.0 + exp(-abs(x)));
+}}
+
+// A causal convolution over time, for each channel alone.
+fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
+  return {conv};
+}}
+
+// Gated DeltaNet. Each value head keeps an HK x HV matrix that is 0 before
+// the first token. At each token it decays by exp(g), then takes the key
+// times the part of the value that it does not give for that key yet,
+// scaled by beta. The query then reads it. Value head h uses query and key
+// head h / GV.
+fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
+  let qkv = silu(conv(x @ m.qkv_w[i].T, m.conv[i]));
+  let q = l2norm(qkv[:, :, :K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4) * (1.0 / sqrt(HK));
+  let k = l2norm(qkv[:, :, K:2 * K].reshape(B, T, NK, 1, HK)).permute(0, 2, 3, 1, 4);
+  let v = qkv[:, :, 2 * K:].reshape(B, T, NK, GV, HV).permute(0, 2, 3, 1, 4);   // [B,NK,GV,T,HV]
+  let g = -exp(m.decay_log[i]) * softplus(x @ m.decay_w[i].T + m.decay_b[i]);
+  let g = g.reshape(B, T, NK, GV).permute(0, 2, 3, 1);                          // [B,NK,GV,T]
+  let beta = sigmoid(x @ m.beta_w[i].T).reshape(B, T, NK, GV, 1).permute(0, 2, 3, 1, 4);
+  let w = k * beta;
+  let y = decay_mul(q, w, decay_solve(k, w, v, g), g).permute(0, 3, 1, 2, 4);
+  let y = (unit(y) * m.delta_norm[i]).reshape(B, T, NV * HV);
+  return (y * silu(x @ m.z_w[i].T)) @ m.out_w[i].T;
+}}
+
+// RoPE: the pair (x[i], x[i+R]) of a head turns by the angle
+// pos * THETA^(-i/R). The channels from 2R on stay.
+fn rope[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, HS] {{
+  return {rope};
+}}
+
+// Full attention. The first half of each query head is the query and the
+// second half the gate of the output. Query head h reads key/value head
+// h / G.
+fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {{
+  let qg = (x @ m.q_w[i].T).reshape(B, T, NH, 2 * HS);
+  let q = rmsnorm(qg[:, :, :, :HS], m.q_norm[i]).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
+  let k = rmsnorm((x @ m.k_w[i].T).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
+  let v = (x @ m.v_w[i].T).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let p = softmax(causal_mask(rope(q, ct, st) @ rope(k, ct, st).T * (1.0 / sqrt(HS))), -1);   // [B,NKV,G,T,T]
+  let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
+  return (y * sigmoid(qg[:, :, :, HS:].reshape(B, T, QC))) @ m.o_w[i].T;
+}}
+
+fn mlp(m: Qwen3_5, x: f32[B, T, C], l: int) -> f32[B, T, C] {{
+  let h = rmsnorm(x, m.mlp_norm[l]);
+  return x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+}}
+
+// Layer l, whose Gated DeltaNet is number i.
+fn linear_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int) -> f32[B, T, C] {{
+  return mlp(m, x + delta_net(m, rmsnorm(x, m.attn_norm[l]), i), l);
+}}
+
+// Layer l, whose full attention is number i.
+fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {{
+  return mlp(m, x + attention(m, rmsnorm(x, m.attn_norm[l]), i, ct, st), l);
+}}
+
+fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {{
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));   // [T, R]
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+"#,
+        eps = c.eps,
+        conv = conv.join("\n       + "),
+        rope = match c.rotary == c.head {
+            true => {
+                "concat(x[:, :, :, :, :R] * ct - x[:, :, :, :, R:] * st,\n                x[:, :, :, :, R:] * ct + x[:, :, :, :, :R] * st, axis = -1)"
+            }
+            false => {
+                "concat(x[:, :, :, :, :R] * ct - x[:, :, :, :, R:2 * R] * st,\n                x[:, :, :, :, R:2 * R] * ct + x[:, :, :, :, :R] * st,\n                x[:, :, :, :, 2 * R:], axis = -1)"
+            }
+        },
+    );
+    for (full, a, b, others) in c.runs() {
+        let i = match others {
+            0 => "l".to_string(),
+            n => format!("l - {n}"),
+        };
+        s += &match full {
+            true => format!("  for l in {a}..{b} {{ x = full_layer(m, x, l, {i}, ct, st); }}\n"),
+            false => format!("  for l in {a}..{b} {{ x = linear_layer(m, x, l, {i}); }}\n"),
+        };
+    }
+    let head = match c.tied {
+        true => "m.wte.T;               // tied LM head",
+        false => "m.lm_head.T;",
+    };
+    s += &format!("  return rmsnorm(x, m.norm_w) @ {head}\n}}\n");
+    s += &train_block("Qwen3_5", w.weights, None, o.tune);
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Lora, hf_longest, hf_program};
+    use super::*;
+
+    fn opts() -> NewOptions {
+        NewOptions {
+            batch: 1,
+            context: 128,
+            file: "model.frugl".into(),
+            sharded: true,
+            lora: None,
+            tune: Tune::Text,
+        }
+    }
+
+    /// The config.json of a model with the sizes in `text`. What all the
+    /// sizes of the family share is here.
+    fn config(text: &str) -> String {
+        format!(
+            r#"{{"architectures": ["Qwen3_5ForConditionalGeneration"], "model_type": "qwen3_5",
+                "vision_config": {{"model_type": "qwen3_5"}}, "text_config": {{{text},
+                "attention_bias": false, "attention_dropout": 0.0, "attn_output_gate": true,
+                "full_attention_interval": 4, "head_dim": 256, "hidden_act": "silu",
+                "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128,
+                "linear_num_key_heads": 16, "linear_value_head_dim": 128,
+                "max_position_embeddings": 262144, "mlp_only_layers": [],
+                "model_type": "qwen3_5_text", "rms_norm_eps": 1e-06, "vocab_size": 248320,
+                "rope_parameters": {{"mrope_interleaved": true, "mrope_section": [11, 11, 10],
+                  "rope_type": "default", "rope_theta": 10000000,
+                  "partial_rotary_factor": 0.25}}}}}}"#
+        )
+    }
+
+    const QWEN3_5_0_8B: &str = r#""hidden_size": 1024, "intermediate_size": 3584,
+        "num_hidden_layers": 24, "num_attention_heads": 8, "num_key_value_heads": 2,
+        "linear_num_value_heads": 16, "tie_word_embeddings": true"#;
+
+    const QWEN3_5_9B: &str = r#""hidden_size": 4096, "intermediate_size": 12288,
+        "num_hidden_layers": 32, "num_attention_heads": 16, "num_key_value_heads": 4,
+        "linear_num_value_heads": 32, "tie_word_embeddings": false"#;
+
+    fn compile(src: &str) -> frugl_front::Module {
+        frugl_front::compile(src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "new.frugl", src)))
+    }
+
+    /// The count is that of the text tensors in the model's file.
+    #[test]
+    fn qwen3_5_0_8b_compiles_with_its_param_count() {
+        let src = hf_program(config(QWEN3_5_0_8B).as_bytes(), &opts()).unwrap();
+        assert!(
+            src.contains("752,393,024\n") || src.contains("752,393,024 "),
+            "{src}"
+        );
+        assert!(src.contains("\"model.layers.{0..3,4..7,8..11,12..15,16..19,20..23}.linear_attn."));
+        assert!(src.contains("\"model.layers.{3,7,11,15,19,23}.self_attn.q_proj.weight\""));
+        assert!(src.contains("  for l in 4..7 { x = linear_layer(m, x, l, l - 1); }\n"));
+        assert!(src.contains("  for l in 7..8 { x = full_layer(m, x, l, l - 6, ct, st); }\n"));
+        let m = compile(&src);
+        let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
+        assert_eq!(n, 752_393_024);
+        let longest = hf_longest(config(QWEN3_5_0_8B).as_bytes());
+        assert_eq!(longest, Ok(Some(262_144)));
+    }
+
+    /// The 9B has an LM head of its own and two value heads to a key head.
+    #[test]
+    fn the_9b_compiles_with_its_param_count() {
+        let src = hf_program(config(QWEN3_5_9B).as_bytes(), &opts()).unwrap();
+        let m = compile(&src);
+        let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
+        let c = Json::parse(config(QWEN3_5_9B).as_bytes()).unwrap();
+        let c = read(c.get("text_config").unwrap()).unwrap();
+        assert_eq!(n as u64, c.params());
+        assert!(src.contains("\"lm_head.weight\""));
+    }
+
+    #[test]
+    fn refusals_name_the_field() {
+        for (edit, want) in [
+            (r#""hidden_act": "gelu""#, "`hidden_act`"),
+            (r#""attention_bias": true"#, "`attention_bias`"),
+            (r#""attention_dropout": 0.1"#, "`attention_dropout`"),
+            (r#""attn_output_gate": false"#, "`attn_output_gate`"),
+            (r#""output_gate_type": "tanh""#, "`output_gate_type`"),
+            (r#""mlp_only_layers": [1]"#, "`mlp_only_layers`"),
+            (r#""linear_num_key_heads": 5"#, "`linear_num_value_heads`"),
+            (r#""num_key_value_heads": 3"#, "`num_attention_heads`"),
+            (r#""layer_types": ["full_attention"]"#, "`layer_types`"),
+            (r#""num_hidden_layers": 3"#, "`layer_types`"),
+            (
+                r#""rope_parameters": {"rope_type": "yarn"}"#,
+                "`rope_parameters.rope_type`",
+            ),
+            (
+                r#""partial_rotary_factor": 0.001"#,
+                "`partial_rotary_factor`",
+            ),
+        ] {
+            let text = format!(r#"{{"architectures": ["Qwen3_5ForCausalLM"], {edit}}}"#);
+            let e = hf_program(text.as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(want), "{edit}: {e}");
+        }
+        let lora = NewOptions {
+            lora: Some(Lora::new(8, Lora::targets("q,v").unwrap())),
+            ..opts()
+        };
+        let chat = NewOptions {
+            tune: Tune::Chat,
+            ..opts()
+        };
+        for o in [lora, chat] {
+            let e = hf_program(config(QWEN3_5_0_8B).as_bytes(), &o).unwrap_err();
+            assert!(e.ends_with("frugl runs it but cannot train it yet"), "{e}");
+        }
+    }
+}

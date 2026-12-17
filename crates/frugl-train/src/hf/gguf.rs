@@ -56,6 +56,9 @@ fn model(config: &Json) -> Result<(Config, &'static str), String> {
     if super::gemma3::is_gemma3(config) {
         return Err(format!("the model is Gemma3ForCausalLM. {supported}"));
     }
+    if super::qwen3_5::is_qwen3_5(config) {
+        return Err(format!("the model is Qwen3_5ForCausalLM. {supported}"));
+    }
     let c = read(config)?;
     let arch = match c.arch {
         Arch::Llama => "llama",

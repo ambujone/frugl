@@ -74,7 +74,7 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 }
 
 /// A positive whole number of `obj`, or `default` if it has none.
-fn count(obj: &Json, name: &str, default: u64) -> Result<u64, String> {
+pub(super) fn count(obj: &Json, name: &str, default: u64) -> Result<u64, String> {
     match obj.get(name) {
         None => Ok(default),
         Some(v) => v
@@ -85,7 +85,7 @@ fn count(obj: &Json, name: &str, default: u64) -> Result<u64, String> {
 }
 
 /// A finite number of `obj` above 0, or `default` if it has none.
-fn positive(obj: &Json, at: &str, name: &str, default: f64) -> Result<f64, String> {
+pub(super) fn positive(obj: &Json, at: &str, name: &str, default: f64) -> Result<f64, String> {
     match obj.get(name) {
         None => Ok(default),
         Some(v) => v
