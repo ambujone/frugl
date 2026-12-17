@@ -7,6 +7,7 @@
 //! itself needs a token that is made at each start and that only the page
 //! holds. So another website cannot read or start anything here.
 
+mod compare;
 mod examples;
 mod run;
 
@@ -418,6 +419,7 @@ fn run_json(run: &Run) -> String {
         Phase::Download => ("download", ""),
         Phase::Prepare => ("prepare", ""),
         Phase::Train => ("train", ""),
+        Phase::Test => ("test", ""),
         Phase::Done => ("done", ""),
         Phase::Stopped => ("stopped", ""),
         Phase::Failed(e) => ("failed", e.as_str()),
@@ -434,7 +436,7 @@ fn run_json(run: &Run) -> String {
         _ => 1.0,
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"chat":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"chat":{}}}"#,
         quote(m.id),
         quote(m.name),
         quote(&hub::megabytes(m.bytes)),
@@ -447,6 +449,7 @@ fn run_json(run: &Run) -> String {
         (run.seconds_left()).map_or("null".into(), |s| format!("{s:.0}")),
         points(|s| s.loss),
         points(|s| s.kept),
+        (run.compare.as_ref()).map_or("null".into(), |c| c.json()),
         quote(&run.chat_command())
     )
 }

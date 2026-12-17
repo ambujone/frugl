@@ -2,6 +2,7 @@
 //! process of its own, so stopping a run is stopping a process and a
 //! crash leaves the page alive.
 
+use super::compare::{self, Compare};
 use super::{App, MODELS};
 use crate::fit::Room;
 use crate::http::HttpError;
@@ -25,7 +26,7 @@ const ROWS: usize = 4;
 
 /// The tokens of a batch. `frugl fit` planned a step of one row of 1024,
 /// and shorter rows with as many tokens take no more memory.
-const BATCH_TOKENS: usize = 1024;
+pub const BATCH_TOKENS: usize = 1024;
 
 /// The lengths of a row, in tokens.
 const CONTEXTS: [usize; 4] = [128, 256, 512, BATCH_TOKENS];
@@ -43,6 +44,8 @@ pub enum Phase {
     Download,
     Prepare,
     Train,
+    /// The model is saved and answers the questions kept aside.
+    Test,
     Done,
     Stopped,
     Failed(String),
@@ -57,8 +60,10 @@ pub struct Run {
     pub steps: u64,
     /// A line of the log for each step so far.
     pub log: Vec<Step>,
-    /// What the user should know about the examples.
+    /// What the user should know about the examples or the test.
     pub note: String,
+    /// What the training changed.
+    pub compare: Option<Compare>,
     /// Whether the folder has a system.txt with the system message of the
     /// examples.
     system: bool,
@@ -83,7 +88,8 @@ pub struct Step {
 
 impl Run {
     pub fn active(&self) -> bool {
-        matches!(self.phase, Phase::Download | Phase::Prepare | Phase::Train)
+        use Phase::*;
+        matches!(self.phase, Download | Prepare | Train | Test)
     }
 
     /// The seconds until the last step, once a few steps show the pace.
@@ -170,6 +176,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         steps,
         log: Vec::new(),
         note: String::new(),
+        compare: None,
         system: examples.system.is_some(),
         keep: false,
         stop: false,
@@ -178,8 +185,19 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
     drop(state);
     let work = move || {
         let stages = std::panic::AssertUnwindSafe(|| stages(app, &dir, model, weights, steps));
-        let result = std::panic::catch_unwind(stages)
+        let mut result = std::panic::catch_unwind(stages)
             .unwrap_or_else(|_| Err("frugl hit a bug. The terminal shows where".into()));
+        // A model that is saved stays, whatever becomes of its test.
+        if app.run(|run| run.phase == Phase::Test)
+            && let Err(e) = std::mem::replace(&mut result, Ok(()))
+        {
+            app.run(|run| {
+                run.note = match run.stop {
+                    true => "You skipped the test.".into(),
+                    false => format!("The model is saved but its test did not work: {e}"),
+                }
+            });
+        }
         app.run(|run| {
             run.phase = match result {
                 Ok(()) => Phase::Done,
@@ -193,12 +211,16 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
 }
 
 /// Stops the run if there is one. What it wrote so far stays. With `keep`
-/// the training ends after the step it is in and saves what it learned.
+/// the training ends after the step it is in and saves what it learned. A
+/// model that is saved already stays, and stopping skips its test.
 pub fn stop(app: &App, keep: bool) -> Result<(), HttpError> {
     let mut state = app.lock();
     let Some(run) = state.run.as_mut().filter(|r| r.active()) else {
         return Ok(());
     };
+    if keep && run.phase == Phase::Test {
+        return Ok(());
+    }
     if keep {
         // `frugl train` takes Ctrl-C this way once it trains.
         if run.log.last().is_none_or(|s| s.step == 0) {
@@ -292,7 +314,25 @@ fn stages(
     frugl(app, dir, &train, || {
         let new = tail.read();
         app.run(|r| r.log.extend(new));
-    })
+    })?;
+    app.run(|r| r.phase = Phase::Test);
+    let Some(tokens) = compare::write_questions(dir)? else {
+        return Ok(());
+    };
+    let (model, questions) = (path("model.frugl"), path(compare::QUESTIONS));
+    let tokens = tokens.to_string();
+    for (params, answers) in [
+        (path("model.safetensors"), path(compare::BEFORE)),
+        (learned, path(compare::AFTER)),
+    ] {
+        let mut sample = vec!["sample", &model, "--load", &params];
+        sample.extend(["--tokenizer", &tokenizer, "--prompts", &questions]);
+        sample.extend(["--temperature", "0", "--tokens", &tokens, "-o", &answers]);
+        frugl(app, dir, &sample, || ())?;
+    }
+    let compare = Compare::read(dir)?;
+    app.run(|r| r.compare = Some(compare));
+    Ok(())
 }
 
 /// Puts the files of the model in `from` in the folder of a run, which
@@ -556,6 +596,7 @@ mod tests {
             steps,
             log,
             note: String::new(),
+            compare: None,
             system: false,
             keep: false,
             stop: false,

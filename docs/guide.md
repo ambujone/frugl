@@ -160,8 +160,14 @@ command runs and Ctrl-C stops both.
    a JSONL file as in [Fine-tuning on conversations](#fine-tuning-on-conversations).
    One example in eight is kept aside as a test, at most 50.
 3. **Train.** The page shows the loss and the time left. You can close it and come
-   back. Stop asks whether to keep what the model learned until then. The end
-   compares the error on the examples kept aside before and after.
+   back. Stop asks whether to keep what the model learned until then.
+4. **See what changed.** The model answers questions that were kept aside as it
+   was before the training and as it is now. If the answers of your examples are
+   a few short ones that come again and again, such as the kinds of a request,
+   it gets all the questions and the page counts the right answers. Right means
+   the same text. Capitals and a period at the end do not count. Fewer than 10
+   questions give no score. For other answers the page shows the first 5
+   questions and the error before and after.
 
 Two examples come with the page. One has requests to a home assistant to sort by
 kind and the other has chats with a pirate.
