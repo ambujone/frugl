@@ -3155,15 +3155,22 @@ impl AppServer {
     /// Saves the trained model as `name` and gives its folder and the line
     /// that talks to it, or the error.
     fn save(&self, name: &str) -> Result<(String, String), String> {
-        let (status, text) = self.send("POST", "/api/save", &format!(r#"{{"name":"{name}"}}"#));
+        let copy = self.save_as(name, "saved")?;
+        Ok((text_of(&copy, "dir"), text_of(&copy, "command")))
+    }
+
+    /// Saves the trained model as `name` for what the page calls `to`.
+    fn save_as(&self, name: &str, to: &str) -> Result<Json, String> {
+        let body = format!(r#"{{"name":"{name}","ollama":{}}}"#, to == "ollama");
+        let (status, text) = self.send("POST", "/api/save", &body);
         if status != 200 {
             return Err(format!("{status} {text}"));
         }
-        let copy = |s: &Json| s.get("run")?.get("saved").cloned();
+        let copy = |s: &Json| s.get("run")?.get(to).cloned();
         let state = self.wait(|s| copy(s).is_some_and(|c| text_of(&c, "phase") != "working"));
         let copy = copy(&state).unwrap();
         match text_of(&copy, "error") {
-            e if e.is_empty() => Ok((text_of(&copy, "dir"), text_of(&copy, "command"))),
+            e if e.is_empty() => Ok(copy),
             e => Err(e),
         }
     }
@@ -3344,6 +3351,38 @@ fn app_trains_on_a_table() {
     };
     let log = dir.join(format!("bin/{program}.log"));
     app.wait(|_| std::fs::read_to_string(&log).is_ok_and(|t| t == format!("{copy}\n")));
+    // Ollama gets a GGUF file with its Modelfile, if it is there.
+    let ollama = dir.join("bin/ollama");
+    let to_ollama = |name: &str| app.save_as(name, "ollama");
+    let made = |name: &str| models.join(format!("{name}-ollama"));
+    fake_program(&dir.join("bin"), "ollama", "exit 1");
+    let copy = to_ollama("my").unwrap();
+    assert_eq!(text_of(&copy, "phase"), "stopped");
+    assert_eq!(Path::new(&text_of(&copy, "dir")), made("my"));
+    let file = std::fs::read(made("my").join("my.gguf")).unwrap();
+    assert_eq!(&file[..4], b"GGUF");
+    let text = std::fs::read_to_string(made("my").join("Modelfile")).unwrap();
+    assert!(text.starts_with("FROM ./my.gguf\n"), "{text}");
+    let lines = text_of(&copy, "command");
+    assert!(lines.starts_with("ollama create my -f '/"), "{lines}");
+    assert!(lines.ends_with("/Modelfile'\nollama run my"), "{lines}");
+    let list = r#"[ "$1" = list ] && printf 'NAME ID\nTaken:latest 1\n' && exit
+echo "$@" >> "$0.log"
+[ "$2" != bad ] || { echo "Error: no space left" >&2; exit 1; }"#;
+    fake_program(&dir.join("bin"), "ollama", list);
+    // A name that Ollama has would be written over.
+    let e = to_ollama("taken").unwrap_err();
+    assert!(e.contains("has a model with the name taken already"), "{e}");
+    assert!(!made("taken").exists());
+    let e = to_ollama("bad").unwrap_err();
+    assert_eq!(e, "Ollama did not take the model: no space left");
+    assert!(!made("bad").exists());
+    let copy = to_ollama("good").unwrap();
+    assert_eq!(text_of(&copy, "phase"), "done");
+    assert_eq!(text_of(&copy, "command"), "ollama run good");
+    let log = std::fs::read_to_string(ollama.with_extension("log")).unwrap();
+    let created = format!("create good -f {}/Modelfile", made("good").display());
+    assert_eq!(log.lines().last(), Some(created.as_str()));
     // The page talks to the model too. A model whose file is gone or
     // another one says so.
     let hello = r#"{"messages":[{"role":"user","content":"ping"}]}"#;
@@ -3449,6 +3488,12 @@ fn app_tests_a_recurrent_model() {
     assert!(copy.ends_with("/home-assistant-requests"), "{copy}");
     assert!(line.contains("--system"), "{line}");
     run_chat_line(&dir, &line);
+    // frugl writes no GGUF file of this kind, which the page says from the
+    // start.
+    let (model, _) = app.look(id);
+    assert_eq!(model.get("gguf"), Some(&Json::Bool(false)));
+    assert_eq!(run.get("gguf"), Some(&Json::Bool(false)));
+    assert!(app.save_as("x", "ollama").unwrap_err().starts_with("409 "));
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();
 }

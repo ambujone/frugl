@@ -190,6 +190,8 @@ struct Offer {
     bytes: u64,
     /// Whether it trains on this computer, once that is known.
     room: Option<Result<Room, Refusal>>,
+    /// Whether frugl can write it for Ollama, once that is known.
+    gguf: Option<bool>,
 }
 
 impl Offer {
@@ -200,6 +202,7 @@ impl Offer {
             about: Some(m.about),
             bytes: m.bytes,
             room: None,
+            gguf: None,
         }
     }
 
@@ -210,6 +213,7 @@ impl Offer {
             about: None,
             bytes: 0,
             room: None,
+            gguf: None,
         }
     }
 
@@ -316,7 +320,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
         for (i, m) in MODELS.iter().enumerate() {
             let room = fit::lora_room(m.id, app.limit, m.weights)
                 .map_err(|e| Refusal::new(format!("frugl could not check this model: {e}")));
-            app.lock().models[i].room = Some(room);
+            let gguf = check::runs_in_ollama(m.id);
+            let mut state = app.lock();
+            state.models[i].room = Some(room);
+            state.models[i].gguf = gguf;
         }
     });
     for conn in listener.incoming() {
@@ -534,6 +541,7 @@ impl App {
                 room: Err(Refusal::new(
                     "frugl hit a bug with this model. The terminal shows where.".into(),
                 )),
+                gguf: None,
             });
             let mut state = self.lock();
             // The old name of a model leads to the new one, which may be
@@ -547,6 +555,7 @@ impl App {
             }
             m.bytes = checked.bytes;
             m.room = Some(checked.room);
+            m.gguf = checked.gguf;
             let to = match twin {
                 Some(_) => twin,
                 None if m.fits() => Some(i),
@@ -635,7 +644,7 @@ impl App {
             false => "null".into(),
         };
         format!(
-            r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"room":{},"found":{found},"page":{},"tokens":{},"base":{}}}"#,
+            r#"{{"id":{},"name":{},"about":{},"size":{},"downloaded":{},"fits":{fits},"room":{},"found":{found},"page":{},"tokens":{},"base":{},"gguf":{}}}"#,
             quote(&m.id),
             quote(&m.name),
             quote(&about),
@@ -645,6 +654,7 @@ impl App {
             link(found && !refusal.is_some_and(|r| r.missing), &m.id),
             link(refusal.is_some_and(|r| r.locked), "settings/tokens"),
             (refusal.and_then(|r| r.base.as_ref())).map_or("null".into(), |b| quote(b)),
+            known(m.gguf),
         )
     }
 
@@ -742,7 +752,7 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         _ => String::new(),
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"save_as":{},"saved":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
@@ -756,9 +766,16 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         points(|s| s.loss),
         points(|s| s.kept),
         (run.compare.as_ref()).map_or("null".into(), |c| c.json()),
+        known(run.gguf),
         quote(&save_as),
-        (run.saved.as_ref()).map_or("null".into(), |c| c.json(run.system))
+        (run.saved.as_ref()).map_or("null".into(), save::Copy::json),
+        (run.ollama.as_ref()).map_or("null".into(), save::Copy::json)
     )
+}
+
+/// `null` for what is not known yet.
+fn known(answer: Option<bool>) -> String {
+    answer.map_or("null".into(), |a| a.to_string())
 }
 
 /// `bytes` of memory as computers are sold, where 16 GB are 16 GiB, with

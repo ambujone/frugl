@@ -43,6 +43,17 @@ pub fn modelfile(
     Ok(text)
 }
 
+/// Whether `frugl export --gguf --modelfile` can write the model in `dir` for
+/// Ollama. Without a tokenizer.json only its config says so.
+pub fn runs_in_ollama(dir: &Path) -> Result<(), String> {
+    let tokenizer = dir.join("tokenizer.json").exists();
+    crate::hf::known_gguf(dir, tokenizer)?;
+    if tokenizer {
+        modelfile(dir, "", None, 0.0)?;
+    }
+    Ok(())
+}
+
 /// What `template` writes, as a template of Ollama. `first` is what Ollama
 /// puts before it.
 fn go_template(template: &Template, first: &str) -> Result<String, String> {

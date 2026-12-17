@@ -238,6 +238,15 @@ model and works without the run. A name that is taken is refused and nothing is
 written over. If your examples share a system message it is in `system.txt` and
 the line for the terminal passes it on.
 
+**Use it in Ollama** writes a GGUF file and its Modelfile to
+`~/frugl-runs/models/NAME-ollama`, as
+[`frugl export --gguf --modelfile`](#use-your-model-in-ollama) does. If Ollama runs
+on this computer it also gets the model under that name. Ollama keeps a copy of its
+own. If Ollama is missing or not running the page says so and shows the lines to run
+later. frugl does not install Ollama and sends the model nowhere. This works for Llama
+and Qwen3 models. For the others, such as Qwen3.5, the page says before you train that
+they cannot go to Ollama.
+
 A run reads twice as many examples as it learns from, picked at random, in at
 least 60 and at most 1,500 steps of 4. `--steps` sets another number.
 

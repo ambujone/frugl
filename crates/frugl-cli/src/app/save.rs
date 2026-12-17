@@ -1,6 +1,10 @@
 //! Copies of a trained model. The folder of a run has the model that it
 //! started from and what it learned next to each other. A copy has both in
 //! one model and works without the run.
+//!
+//! A copy for Ollama is a GGUF file with its Modelfile. If Ollama runs it
+//! gets the model too. frugl never installs Ollama and sends no model
+//! anywhere.
 
 use super::App;
 use super::chat::changed;
@@ -8,6 +12,7 @@ use super::run::{self, LEARNED, Phase, SYSTEM};
 use crate::http::HttpError;
 use frugl_train::json::{Json, quote};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// The folder of the copies, next to those of the runs.
 const FOLDER: &str = "models";
@@ -18,8 +23,16 @@ const LONGEST: usize = 60;
 /// A copy that the user asked for.
 pub struct Copy {
     dir: PathBuf,
-    /// Whether it worked, or nothing while it is written.
-    done: Option<Result<(), String>>,
+    /// What became of it, or nothing while it is written.
+    done: Option<Result<Done, String>>,
+}
+
+/// A copy that is there.
+struct Done {
+    /// Whether it is ready to use, or else why Ollama does not have it.
+    phase: &'static str,
+    /// The lines for a terminal that talk to it.
+    command: String,
 }
 
 impl Copy {
@@ -27,19 +40,22 @@ impl Copy {
         self.done.is_none()
     }
 
-    /// The copy as the page reads it. `system` says whether it has a
-    /// system.txt.
-    pub fn json(&self, system: bool) -> String {
-        let (phase, error) = match &self.done {
-            None => ("working", ""),
-            Some(Ok(())) => ("done", ""),
-            Some(Err(e)) => ("failed", e.as_str()),
+    pub fn failed(&self) -> bool {
+        matches!(self.done, Some(Err(_)))
+    }
+
+    /// The copy as the page reads it.
+    pub fn json(&self) -> String {
+        let (phase, error, command) = match &self.done {
+            None => ("working", "", ""),
+            Some(Ok(d)) => (d.phase, "", d.command.as_str()),
+            Some(Err(e)) => ("failed", e.as_str(), ""),
         };
         format!(
             r#"{{"dir":{},"phase":"{phase}","error":{},"command":{}}}"#,
             quote(&self.dir.display().to_string()),
             quote(error),
-            quote(&chat_command(&self.dir, system))
+            quote(command)
         )
     }
 }
@@ -83,6 +99,11 @@ fn folder(runs: &Path, name: &str) -> Result<PathBuf, HttpError> {
     Ok(runs.join(FOLDER).join(name))
 }
 
+/// The name of the folder of the copy `name` for Ollama.
+fn for_ollama(name: &str) -> String {
+    format!("{name}-ollama")
+}
+
 /// A name for a copy of a model that learned from the examples `from`. No
 /// copy in `runs` has it yet.
 pub fn suggest(runs: &Path, from: &str) -> String {
@@ -96,20 +117,26 @@ pub fn suggest(runs: &Path, from: &str) -> String {
         "" => "my-model",
         n => n,
     };
-    let free = |n: &String| !runs.join(FOLDER).join(n).exists();
+    let there = |n: String| runs.join(FOLDER).join(n).exists();
+    let free = |n: &String| !there(n.clone()) && !there(for_ollama(n));
     let more = (2..).map(|n| format!("{name}-{n}"));
     let mut names = std::iter::once(name.to_string()).chain(more);
     names.find(free).expect("one of them is free")
 }
 
 /// Starts to write a copy of the model of the run on the page, with the name
-/// in the JSON `body`.
+/// in the JSON `body` and for Ollama if that says so.
 pub fn start(app: &'static App, body: &[u8]) -> Result<(), HttpError> {
     let busy = |e: &str| HttpError::new(409, e.into());
     let body = Json::parse(body).ok();
     let name = body.as_ref().and_then(|b| b.get("name")?.as_str());
     let name = name.unwrap_or("");
-    let dir = folder(&app.dir, name)?;
+    let ollama = body.as_ref().and_then(|b| b.get("ollama")) == Some(&Json::Bool(true));
+    let name = name.to_string();
+    let dir = match ollama {
+        true => folder(&app.dir, &name)?.with_file_name(for_ollama(&name)),
+        false => folder(&app.dir, &name)?,
+    };
     let mut state = app.lock();
     let state = &mut *state;
     let run = match &mut state.run {
@@ -118,6 +145,11 @@ pub fn start(app: &'static App, body: &[u8]) -> Result<(), HttpError> {
         Some(run) if run.active() => return Err(busy("Wait until the training is done.")),
         _ => return Err(busy("Train a model first.")),
     };
+    if ollama && run.gguf == Some(false) {
+        return Err(busy(
+            "frugl cannot write this kind of model for Ollama yet.",
+        ));
+    }
     let failed = |e| HttpError::new(500, crate::file_error(&dir, &e));
     std::fs::create_dir_all(app.dir.join(FOLDER)).map_err(failed)?;
     // Only a new folder, so a copy never writes over another one.
@@ -129,39 +161,124 @@ pub fn start(app: &'static App, body: &[u8]) -> Result<(), HttpError> {
     })?;
     // Merging needs the memory of the model that the page talks to.
     state.chat = None;
-    run.save(Copy {
+    let copy = Copy {
         dir: dir.clone(),
         done: None,
-    });
+    };
+    run.save(copy, ollama);
     let (from, system) = (run.dir.clone(), run.system);
     std::thread::spawn(move || {
-        let write = std::panic::AssertUnwindSafe(|| write(app, &from, &dir, system));
+        let write = std::panic::AssertUnwindSafe(|| match ollama {
+            true => write_for_ollama(app, &from, &dir, system, &name),
+            false => write(app, &from, &dir, system),
+        });
         let done = std::panic::catch_unwind(write)
             .unwrap_or_else(|_| Err("frugl hit a bug. The terminal shows where".into()));
         if done.is_err() {
             // It was made for this copy a moment ago.
             let _ = std::fs::remove_dir_all(&dir);
         }
-        app.run(|run| run.saved.as_mut().expect("it was started").done = Some(done));
+        app.run(|run| run.copy(ollama).as_mut().expect("it was started").done = Some(done));
     });
     Ok(())
 }
 
 /// Writes the model of the run in `from` to the new folder `to`.
-fn write(app: &App, from: &Path, to: &Path, system: bool) -> Result<(), String> {
-    let path = |dir: &Path, name: &str| dir.join(name).display().to_string();
-    let (program, learned) = (path(from, "model.frugl"), path(from, LEARNED));
-    let out = path(to, "model.safetensors");
-    let mut export = vec!["export", &program, "--load", &learned, "--merge-lora"];
-    export.extend(["--weights", "bf16", "-o", &out]);
-    run::frugl(app, from, &export, || ()).map_err(|e| {
-        changed(from, &e).unwrap_or_else(|| format!("frugl could not save the model: {e}"))
-    })?;
+fn write(app: &App, from: &Path, to: &Path, system: bool) -> Result<Done, String> {
+    let out = to.join("model.safetensors");
+    export(app, from, &out, &["--weights", "bf16"])?;
     if system {
         let to = to.join(SYSTEM);
         std::fs::copy(from.join(SYSTEM), &to).map_err(|e| crate::file_error(&to, &e))?;
     }
-    Ok(())
+    Ok(Done {
+        phase: "done",
+        command: chat_command(to, system),
+    })
+}
+
+/// Merges what the run in `from` learned into its model and writes that to
+/// the file `out`, as `more` says.
+fn export(app: &App, from: &Path, out: &Path, more: &[&str]) -> Result<(), String> {
+    let path = |p: &Path| p.display().to_string();
+    let (program, learned) = (path(&from.join("model.frugl")), path(&from.join(LEARNED)));
+    let out = path(out);
+    let mut export = vec!["export", &program, "--load", &learned, "--merge-lora"];
+    export.extend(["-o", &out]);
+    export.extend(more);
+    run::frugl(app, from, &export, || ()).map_err(|e| {
+        changed(from, &e).unwrap_or_else(|| format!("frugl could not save the model: {e}"))
+    })
+}
+
+/// Writes the model of the run in `from` for Ollama to the new folder `to`
+/// and gives it to Ollama as `name` if that runs here.
+fn write_for_ollama(
+    app: &App,
+    from: &Path,
+    to: &Path,
+    system: bool,
+    name: &str,
+) -> Result<Done, String> {
+    let names = ollama_models();
+    if let Ok(names) = &names
+        && names.iter().any(|n| n.eq_ignore_ascii_case(name))
+    {
+        return Err(format!(
+            "Ollama has a model with the name {name} already. Pick another name."
+        ));
+    }
+    let system = match system {
+        true => {
+            let path = from.join(SYSTEM);
+            let text = std::fs::read_to_string(&path).map_err(|e| crate::file_error(&path, &e))?;
+            Some(text.trim_end_matches('\n').to_string())
+        }
+        false => None,
+    };
+    let modelfile = to.join("Modelfile");
+    let file = modelfile.display().to_string();
+    let mut more = vec!["--gguf", "--modelfile", &file];
+    if let Some(text) = &system {
+        more.extend(["--system", text]);
+    }
+    export(app, from, &to.join(format!("{name}.gguf")), &more)?;
+    let run = format!("ollama run {name}");
+    match names {
+        Ok(_) => {
+            let create = ["create", name, "-f", &file];
+            run::execute(app, from, Path::new("ollama"), &create, || ())
+                .map_err(|e| format!("Ollama did not take the model: {e}"))?;
+            Ok(Done {
+                phase: "done",
+                command: run,
+            })
+        }
+        Err(phase) => {
+            let file = quoted(&modelfile, std::env::home_dir().as_deref());
+            Ok(Done {
+                phase,
+                command: format!("ollama create {name} -f {file}\n{run}"),
+            })
+        }
+    }
+}
+
+/// The names of the models that Ollama has here, or why it does not say.
+fn ollama_models() -> Result<Vec<String>, &'static str> {
+    let list = Command::new("ollama")
+        .arg("list")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| "missing")?;
+    if !list.status.success() {
+        return Err("stopped");
+    }
+    let names = String::from_utf8_lossy(&list.stdout);
+    let names = names.lines().filter_map(|l| l.split_whitespace().next());
+    Ok(names
+        .map(|n| n.strip_suffix(":latest").unwrap_or(n).to_string())
+        .collect())
 }
 
 /// Shows the folder of the last copy in the program of the system for files.
@@ -208,6 +325,8 @@ mod tests {
         name(&"long name ".repeat(20));
         std::fs::create_dir_all(dir.join("models/pirate-chats")).unwrap();
         assert_eq!(name("the pirate chats"), "pirate-chats-2");
+        std::fs::create_dir_all(dir.join("models/pirate-chats-2-ollama")).unwrap();
+        assert_eq!(name("the pirate chats"), "pirate-chats-3");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

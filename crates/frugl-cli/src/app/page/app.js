@@ -52,7 +52,7 @@ async function readStream(body, each) {
 }
 
 const running = () => ["download", "prepare", "train", "test"].includes(now.run?.phase);
-const saving = () => now.run?.saved?.phase === "working";
+const saving = () => [now.run?.saved, now.run?.ollama].some((copy) => copy?.phase === "working");
 
 /** The model to train next. While a run goes on it is the model of that run. */
 function choice() {
@@ -235,6 +235,9 @@ function time(seconds) {
   return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
 }
 
+// What frugl cannot do with some models, which the page says before the training and not after it.
+const NOT_OLLAMA = "frugl cannot write this kind of model for Ollama yet. You can talk to it here and in a terminal.";
+
 function showReady() {
   const m = choice(), e = now.examples;
   $("go").disabled = !(m?.fits && e && now.cc);
@@ -243,6 +246,7 @@ function showReady() {
   else if (m && e) {
     plan = m.name + " learns from " + count(e.train, "example", "examples") + ". ";
     plan += m.downloaded ? "It is on this computer already." : "First frugl downloads " + m.size + " from Hugging Face.";
+    if (m.gguf === false) plan += " " + NOT_OLLAMA;
   } else if (m) plan = "Give it examples first. Then you can train " + m.name + ".";
   $("plan").textContent = plan;
 }
@@ -272,6 +276,8 @@ function showRun() {
   if ($("state").textContent !== title) $("state").textContent = title;
   $("state-more").textContent = more;
   $("state-more").className = r.phase === "failed" ? "bad" : "muted";
+  $("state-ollama").hidden = !busy || r.gguf !== false;
+  $("state-ollama").textContent = NOT_OLLAMA;
   const part = r.phase === "download" ? r.have : r.step / r.steps;
   $("progress").hidden = !busy;
   $("bar").style.width = 100 * part + "%";
@@ -354,23 +360,40 @@ $("over").addEventListener("click", () => {
   $("message").focus();
 });
 
-// The folder of the run that the name of the copy is for, and why the server did not take the name.
+// The folder of the run that the name of the copies is for, and why the server did not take the name.
 let nameDir = null, saveBad = "";
 
-/** The copy of the model that the user asked for: its folder and the line that talks to it. */
+/** The copies of the model that the user asked for: where each one is and the lines that talk to it. */
 function showSaved(r) {
   if (nameDir !== r.dir && r.save_as) {
     [nameDir, saveBad] = [r.dir, ""];
     $("name").value = r.save_as;
   }
-  const copy = r.saved, bad = saveBad || copy?.error;
-  $("name").disabled = $("save-go").disabled = saving();
-  $("save-go").textContent = saving() ? "Saving" : "Save to a folder";
+  const copy = r.saved, mine = r.ollama, bad = saveBad || copy?.error || mine?.error;
+  $("keep-how").textContent = "Save the model to a folder of its own. Then it works without this page. "
+    + (r.gguf === false ? NOT_OLLAMA : "Or use it in Ollama. That is a free program that runs models on your own computer.");
+  $("name").disabled = $("save-go").disabled = $("ollama-go").disabled = saving();
+  $("save-go").textContent = copy?.phase === "working" ? "Saving" : "Save to a folder";
+  $("ollama-go").textContent = mine?.phase === "working" ? "Getting it ready" : "Use it in Ollama";
+  $("ollama-go").hidden = r.gguf === false;
   $("save-bad").hidden = !bad;
   $("save-bad").textContent = bad;
   $("folder").hidden = copy?.phase !== "done";
   $("folder-dir").textContent = copy?.dir;
   $("folder-chat").textContent = copy?.command;
+  const texts = {
+    done: ["The model is in Ollama now.", "To talk to it open a terminal and paste this line:"],
+    missing: ["frugl found no Ollama on this computer, so it only wrote the file.", "Get Ollama first. Then open a terminal and paste these lines:"],
+    stopped: ["Ollama is on this computer but it is not running, so frugl only wrote the file.", "Start Ollama first. Then open a terminal and paste these lines:"],
+  }[mine?.phase];
+  $("in-ollama").hidden = !texts;
+  if (!texts) return;
+  if ($("ollama-what").textContent !== texts[0]) $("ollama-what").textContent = texts[0];
+  $("ollama-what").className = mine.phase === "done" ? "good" : "";
+  $("ollama-get").hidden = mine.phase !== "missing";
+  $("ollama-then").textContent = texts[1];
+  $("ollama-run").textContent = mine.command;
+  $("ollama-dir").textContent = mine.dir;
 }
 
 /** Asks the server for something that it does with the saved model. */
@@ -387,10 +410,10 @@ async function askSave(path, body) {
 
 $("save").addEventListener("submit", (e) => {
   e.preventDefault();
-  // The name of a folder that needs no quotes in a terminal.
+  // A name that needs no quotes in a terminal.
   const name = $("name").value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "");
   $("name").value = name;
-  askSave("/api/save", { name });
+  askSave("/api/save", { name, ollama: e.submitter?.id === "ollama-go" });
 });
 $("folder-show").addEventListener("click", () => askSave("/api/show", {}));
 

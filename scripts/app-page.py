@@ -165,7 +165,7 @@ INDEX = [
     ('    <div class="progress"', TAPE + '    <div class="progress"'),
     ('id="all"></button></p>\n      </div>\n', 'id="all"></button></p>\n      </div>\n' + NEXT),
     # The form stays for app.js, which fills it.
-    ("  <h3>Talk to it here</h3>\n", "  <p>On your own computer you can chat with the model here and save it to a folder. This web page only plays recordings.</p>\n  <div hidden>\n"),
+    ("  <h3>Talk to it here</h3>\n", "  <p>On your own computer you can chat with the model here, save it to a folder and use it in Ollama. This web page only plays recordings.</p>\n  <div hidden>\n"),
     ('id="say-more" role="status"></p>\n', 'id="say-more" role="status"></p>\n  </div>\n'),
     ("<span>time left</span>", "<span>real time left</span>"),
     # app.js fills this too.
