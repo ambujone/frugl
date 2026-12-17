@@ -2470,9 +2470,10 @@ fine-tune of one has not been run.
 ## Qwen 3.5
 
 `frugl new` writes a program from the config.json of
-[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B) and of the 2B and 4B
-models. The program is the text model, which has 752,393,024 params in the
-0.8B. frugl skips the tensors that read images and those of the draft head.
+[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B), of the 2B, 4B and 9B
+models and of [Qwen3.8-27B](#qwen38-27b). The program is the text model, which
+has 752,393,024 params in the 0.8B. frugl skips the tensors that read images
+and those of the draft head.
 
 18 of the 24 layers have a Gated DeltaNet in place of attention. Each of its
 heads keeps a matrix of 128 x 128 values that every token changes, so its
@@ -2540,6 +2541,10 @@ databricks-dolly-15k, 40 steps of 1 x 1,024 tokens:
 | Qwen3.5-4B | q4 | 4.98 GiB | 5,244 MiB | 1.47 to 1.02 |
 | Qwen3.5-2B | bf16 | 6.99 GiB | 7,298 MiB | 1.56 to 1.06 |
 
+The same 40 steps with the 9B and q4 weights ran on an NVIDIA A10G with 24 GB.
+They planned 8.94 GiB, the most GPU memory in use was 9,451 MiB and the loss
+went from 1.47 to 0.97.
+
 `--save NAME.safetensors` writes only the LoRA. For the 4B that file is
 112 MB, and `frugl serve --load` ran it with q4 weights on the T4. PEFT 0.22.0
 loaded the `adapter_model.safetensors` of a short run of the 0.8B on the whole
@@ -2547,8 +2552,34 @@ model in transformers. The log probabilities of the 20 likeliest tokens were
 within 2.9e-5 of frugl's at every token of 4 replies, in float32 on the CPU.
 
 On Metal only a small random model with the same layers was run. Its logits
-and gradients match those of transformers. The 9B and 27B models have not been
-run.
+and gradients match those of transformers. Qwen3.5-27B has not been run.
+
+### Qwen3.8-27B
+
+[Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) has the layers of
+Qwen 3.5. Its text model has 64 layers and 26,996,137,472 params. A LoRA
+fine-tune with q4 weights ran on one GPU with 24 GB, an NVIDIA A10. The
+`qwen3.8` directory holds the model's files and the conversations:
+
+```
+frugl new qwen3.8/config.json --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen3.8/tune.frugl
+frugl train qwen3.8/tune.frugl --backend cuda --budget 20GiB --tokenizer qwen3.8/tokenizer.json --steps 40 --save lora/adapter_model.safetensors
+frugl serve qwen3.8/tune.frugl --load lora/adapter_model.safetensors --tokenizer qwen3.8/tokenizer.json --backend cuda --weights q4
+```
+
+The step at 1 x 1,024 tokens plans 19.97 GiB. The most GPU memory in use was
+20,720 MiB of the card's 23,028 MiB, and the process peaked at 16.5 GiB of
+host memory. In 40 steps on databricks-dolly-15k with `lr = 2e-4` the loss on
+held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. `frugl serve` read it on the
+same GPU and answered 5 held-out questions in the short style of the data.
+With q8 weights the smallest plan is 30.90 GiB, so that needs a larger GPU.
+
+The replies of `frugl serve` with bf16 weights on the CPU were compared with
+those of transformers in float32, which starts from the same values. For 5
+conversations of 19 to 982 tokens the first tokens of the greedy replies, up
+to 16, were the same. The log probabilities of the 20 likeliest tokens were
+within 3.4e-5 at every token for the 4 short conversations and within 7.6e-4
+for the long one. The gradients of the 27B were not compared.
 
 ## Gemma 3 270M from Hugging Face
 
@@ -3108,8 +3139,9 @@ the two PyTorch models.
 - Only GPT-style models that predict the next token and have sizes fixed when the
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
-  Qwen3.5-0.8B, 2B and 4B, Gemma 3 270M and 4B and Gemma 4 E2B. frugl reads
-  only text, so Qwen 3.5, Gemma 3 4B and Gemma 4 E2B cannot take images.
+  Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
+  E2B. frugl reads only text, so Qwen 3.5, Qwen 3.8, Gemma 3 4B and Gemma 4
+  E2B cannot take images.
 - Training data is text or conversations. Chat knows eight formats
   (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.8
   and Gemma 4 E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B Instruct
