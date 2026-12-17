@@ -160,6 +160,12 @@ options for train:
                                and export reads together with the model the
                                program starts from. No run can resume from
                                that small file
+  --log FILE                   write a JSON line to FILE after each step,
+                               with its `step` and `loss`, the held-out
+                               loss `val` if the step was evaluated (else
+                               null) and the `seconds` since the run
+                               started. Step 0 is the model before
+                               training and has no loss
   --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB,
                                a byte count like 594304 or none)
                                instead of the train block's budget
@@ -1397,7 +1403,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
-    let mut budget = None;
+    let (mut budget, mut log) = (None, None);
     let (mut f32, mut f64) = (false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -1413,6 +1419,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
+            "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
@@ -1503,7 +1510,46 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         ..Default::default()
     };
     let save = save.map(|path| Save { path, learned });
-    train_with(&t, &engine, run, from, warmup, &s, save)
+    // Open the log before the long part, so that a bad path fails first.
+    let log = log
+        .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
+        .transpose()?;
+    let report = Report { warmup, log };
+    train_with(&t, &engine, run, from, &report, &s, save)
+}
+
+/// What a run reports besides the losses it prints.
+struct Report {
+    /// The steps before those whose time it prints on its own.
+    warmup: u64,
+    /// The file of `--log`, which gets a JSON line for each step.
+    log: Option<std::fs::File>,
+}
+
+impl Report {
+    /// Writes the line of a step that ended after `time`. A log that
+    /// cannot be written does not end the run.
+    fn log(&self, l: &frugl_train::Log, time: Duration) {
+        use std::io::Write;
+        let Some(mut file) = self.log.as_ref() else {
+            return;
+        };
+        // JSON has no NaN or infinity.
+        let num = |v: Option<f64>| match v.filter(|v| v.is_finite()) {
+            Some(v) => v.to_string(),
+            None => "null".into(),
+        };
+        let line = format!(
+            "{{\"step\":{},\"loss\":{},\"val\":{},\"seconds\":{:.3}}}\n",
+            l.step,
+            num(Some(l.loss)),
+            num(l.val),
+            time.as_secs_f64()
+        );
+        if let Err(e) = file.write_all(line.as_bytes()) {
+            eprintln!("note: --log: {}", frugl_train::io_message(&e));
+        }
+    }
 }
 
 /// Where a run saves the trained model: to a checkpoint, or only the params
@@ -1549,7 +1595,7 @@ fn train_with(
     engine: &Engine<'_>,
     mut o: frugl_train::RunOptions,
     from: Option<frugl_train::Params>,
-    warmup: u64,
+    report: &Report,
     s: &frugl_train::Sampling,
     save: Option<Save>,
 ) -> Result<(), String> {
@@ -1675,6 +1721,7 @@ fn train_with(
     let every = steps.div_ceil(20);
     let wall = Instant::now();
     let log = |l: &frugl_train::Log| {
+        report.log(l, wall.elapsed());
         let k = l.step - done;
         let val = match &t.grpo {
             Some(_) => l.val.map(|v| format!("  val reward {v:.4}")),
@@ -1741,6 +1788,7 @@ fn train_with(
         wall.as_secs_f64(),
         (steps as usize * step_tokens) as f64 / secs
     );
+    let warmup = report.warmup;
     let timed = times.get(warmup as usize..).unwrap_or_default();
     if warmup > 0 && !timed.is_empty() {
         let secs = timed.iter().sum::<Duration>().as_secs_f64();
