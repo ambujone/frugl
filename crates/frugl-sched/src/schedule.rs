@@ -247,6 +247,18 @@ impl Lb {
         self.load(v, dtype, |w| w.strides.clone())
     }
 
+    /// Calls `f` on the access of every load and store.
+    fn accesses(&mut self, mut f: impl FnMut(&mut Access)) {
+        for pass in &mut self.passes {
+            for (_, inst) in &mut pass.insts {
+                if let Inst::Load(a) = inst {
+                    f(a);
+                }
+            }
+            pass.stores.iter_mut().for_each(|s| f(&mut s.access));
+        }
+    }
+
     fn finish(self, outer: Vec<usize>, parallel: bool) -> LoopNest {
         LoopNest {
             outer,
@@ -636,8 +648,8 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
             | Op::Concat { .. }
             | Op::Reduce { .. }
             | Op::MatMul { .. }
-            | Op::DecayMul
-            | Op::DecaySolve
+            | Op::DecayMul { .. }
+            | Op::DecaySolve { .. }
             | Op::Softmax
             | Op::SoftmaxBwd
             | Op::CausalMask { .. }
@@ -957,7 +969,7 @@ impl Sched<'_> {
 
     /// The scan of a [`Op::DecayMul`] or [`Op::DecaySolve`] `n`: time is an
     /// ordered loop and each index of the axes before it has a state of its
-    /// own.
+    /// own. A reversed scan goes through time from the end.
     fn decay(
         &mut self,
         n: &Node,
@@ -967,7 +979,11 @@ impl Sched<'_> {
         name: String,
     ) -> BufferId {
         let (ty, dt) = (&n.ty, n.ty.dtype);
-        let solve = n.op == Op::DecaySolve;
+        let (solve, reverse) = match n.op {
+            Op::DecaySolve { reverse } => (true, reverse),
+            Op::DecayMul { reverse } => (false, reverse),
+            _ => unreachable!("not a scan"),
+        };
         let time = ty.rank() - 2;
         let (k, v) = (self.g.ty(n.args[0]).shape[time + 1], ty.shape[time + 1]);
         let lead: Vec<usize> = (0..time).filter(|&a| ty.shape[a] > 1).collect();
@@ -1035,6 +1051,14 @@ impl Sched<'_> {
             let e = lb.def(DType::F32, Inst::Load(y(&[0, 1])));
             let be = lb.bin(BinaryOp::Mul, b, e);
             lb.store(state(), be, true);
+        }
+        if reverse {
+            // Iteration `i` is at time `T - 1 - i`. The state has no time.
+            let (at, last) = (lead.len(), ty.shape[time] as isize - 1);
+            lb.accesses(|a| {
+                a.offset += a.strides[at] * last;
+                a.strides[at] = -a.strides[at];
+            });
         }
         let nest = LoopNest {
             ordered: 1,
@@ -1357,7 +1381,9 @@ impl Sched<'_> {
                 self.push(&src, label(), KernelBody::Gemm(gemm));
                 ew_view(out)
             }
-            Op::DecayMul | Op::DecaySolve => ew_view(self.decay(n, &args, &src, label(), name())),
+            Op::DecayMul { .. } | Op::DecaySolve { .. } => {
+                ew_view(self.decay(n, &args, &src, label(), name()))
+            }
             Op::Gather { .. } if self.picked[id.index()] => {
                 let table = self.view_of(&arg(0), aty(0), &src, "gather");
                 let idx = self.view_of(&arg(1), aty(1), &src, "gather");

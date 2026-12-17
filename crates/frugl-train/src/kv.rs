@@ -482,7 +482,10 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
                 Some((x, _, _)) => ax[x.index()].clone(),
                 None => return fail("reads later positions"),
             },
-            Op::DecayMul | Op::DecaySolve => {
+            Op::DecayMul { reverse: true } | Op::DecaySolve { reverse: true } => {
+                return fail("reads later positions");
+            }
+            Op::DecayMul { .. } | Op::DecaySolve { .. } => {
                 let mut out = free;
                 for k in 0..4 {
                     // The log decay `g` has no last axis.
@@ -1269,7 +1272,7 @@ impl Build<'_> {
                 }
                 _ => return unsupported(),
             },
-            Op::DecayMul | Op::DecaySolve
+            Op::DecayMul { .. } | Op::DecaySolve { .. }
                 if sel[sel.len() - 2] == Sel::Pos
                     && sel[sel.len() - 1] == Sel::All
                     && self.mode == Mode::Step =>
@@ -1347,7 +1350,7 @@ impl Build<'_> {
         let &[a, b, x, d] = &node.args[..] else {
             return Err("internal error: a scan has 4 args".into());
         };
-        let solve = node.op == Op::DecaySolve;
+        let solve = matches!(node.op, Op::DecaySolve { .. });
         let a = self.emit(a, sel.to_vec())?;
         let v = self.emit(x, sel.to_vec())?;
         let key = ([b, if solve { n } else { x }, d], sel.to_vec());

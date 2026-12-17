@@ -29,8 +29,8 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::Concat { .. }
         | Op::Reduce { .. }
         | Op::MatMul { .. }
-        | Op::DecayMul
-        | Op::DecaySolve
+        | Op::DecayMul { .. }
+        | Op::DecaySolve { .. }
         | Op::Softmax
         | Op::CausalMask { .. }
         | Op::SoftmaxBwd
@@ -42,12 +42,6 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::Const(_)
         | Op::Iota { .. } => false,
     }
-}
-
-/// Whether a gradient can flow back through `op`. If not, a graph can use
-/// it only where no trained param needs one.
-pub fn has_vjp(op: &Op) -> bool {
-    !matches!(op, Op::PutAlongAxis { .. } | Op::DecayMul | Op::DecaySolve)
 }
 
 /// Gradient contributions of node `n`, whose value is `y` and whose gradient
@@ -166,11 +160,10 @@ pub(crate) fn vjp(
         // The op is linear in `x`, so its gradient is the same op on `dy`:
         // the same seeds and step make the same mask again.
         Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
-        Op::PutAlongAxis { .. } | Op::DecayMul | Op::DecaySolve => {
-            return Err(format!(
-                "{} has no backward pass yet, so a model that uses it cannot train",
-                n.op.name()
-            ));
+        Op::DecayMul { reverse } => decay_mul(e, a, *reverse, y, dy, want, &mut out),
+        Op::DecaySolve { reverse } => decay_solve(e, a, *reverse, y, dy, want, &mut out),
+        Op::PutAlongAxis { .. } => {
+            return Err("no VJP rule for put_along_axis".into());
         }
         Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
             return Err(format!(
@@ -386,6 +379,134 @@ fn first_max_mask(e: &mut Emit, x: NodeId, yk: NodeId, axes: &[usize]) -> NodeId
     );
     let firstb = e.broadcast(first, &pt);
     e.bin(BinaryOp::Eq, npos, firstb)
+}
+
+/// `y = M x` with the matrix `M` of `Op::DecayMul`. Each gradient is a scan
+/// of the same kind: `M^T` is the `M` of the reversed scan with `a` and `b`
+/// swapped, and an entry of `M` is linear in `a[t]` and in `b[i]`.
+fn decay_mul(
+    e: &mut Emit,
+    args: &[NodeId],
+    reverse: bool,
+    y: NodeId,
+    dy: NodeId,
+    want: &[bool],
+    out: &mut [Option<NodeId>],
+) {
+    let &[a, b, x, g] = args else {
+        unreachable!("a scan has 4 args")
+    };
+    let (there, back) = (Op::DecayMul { reverse }, Op::DecayMul { reverse: !reverse });
+    let gb = reversed_decay(e, g, reverse);
+    if want[0] {
+        out[0] = Some(e.op(there, &[dy, x, b, g]));
+    }
+    if want[1] {
+        out[1] = Some(e.op(back.clone(), &[x, dy, a, gb]));
+    }
+    if want[2] || want[3] {
+        let dx = e.op(back, &[b, a, dy, gb]);
+        out[2] = Some(dx);
+        if want[3] {
+            // `g[t]` scales the part of the state that steps before `t`
+            // wrote and steps from `t` on read: what the latter read less
+            // what they wrote themselves.
+            let read = dot(e, dy, y);
+            let wrote = dot(e, x, dx);
+            let own = e.sub(read, wrote);
+            out[3] = Some(sum_from(e, own, reverse));
+        }
+    }
+}
+
+/// `x = (I + M') y` with the `M'` of `Op::DecaySolve`. So `dx` solves the
+/// transposed system, and the gradients of `a`, `b` and `g` are those of
+/// `-M' y` for the cotangent `dx`.
+fn decay_solve(
+    e: &mut Emit,
+    args: &[NodeId],
+    reverse: bool,
+    y: NodeId,
+    dy: NodeId,
+    want: &[bool],
+    out: &mut [Option<NodeId>],
+) {
+    let &[a, b, x, g] = args else {
+        unreachable!("a scan has 4 args")
+    };
+    let (there, back) = (Op::DecayMul { reverse }, Op::DecayMul { reverse: !reverse });
+    let gb = reversed_decay(e, g, reverse);
+    let dx = e.op(Op::DecaySolve { reverse: !reverse }, &[b, a, dy, gb]);
+    out[2] = Some(dx);
+    // `z p^T c` over all steps less the term of each step alone.
+    let strict = |e: &mut Emit, op: Op, z, p, c, g| {
+        let all = e.op(op, &[z, p, c, g]);
+        let own = dot(e, z, p);
+        let ct = e.ty(c);
+        let kept = keep_type(&ct, &[ct.rank() - 1]);
+        let own = e.reshape(own, &kept);
+        let own = e.broadcast(own, &ct);
+        let own = e.mul(own, c);
+        e.sub(own, all)
+    };
+    if want[0] {
+        out[0] = Some(strict(e, there, dx, y, b, g));
+    }
+    if want[1] {
+        out[1] = Some(strict(e, back, y, dx, a, gb));
+    }
+    if want[3] {
+        // As for `decay_mul`: `x - y` is what each step read and `dy - dx`
+        // the cotangent of what it wrote.
+        let read = e.sub(y, x);
+        let read = dot(e, dx, read);
+        let wrote = e.sub(dx, dy);
+        let wrote = dot(e, y, wrote);
+        let own = e.sub(read, wrote);
+        out[3] = Some(sum_from(e, own, reverse));
+    }
+}
+
+/// The log decays `g`, `[..N, T]`, of a scan, for the one that runs the
+/// other way: the decay between two steps belongs to the step that comes
+/// later in the scan.
+fn reversed_decay(e: &mut Emit, g: NodeId, reverse: bool) -> NodeId {
+    let ty = e.ty(g);
+    let time = ty.rank() - 1;
+    let t = ty.shape[time];
+    if t == 1 {
+        return g;
+    }
+    let (mut start, mut end) = (vec![0; time + 1], ty.shape.clone());
+    let mut at = start.clone();
+    if reverse {
+        end[time] = t - 1;
+        at[time] = 1;
+    } else {
+        start[time] = 1;
+    }
+    let kept = e.op(Op::Slice { start, end }, &[g]);
+    e.typed(Op::Pad { start: at }, &[kept], &ty)
+}
+
+/// The sum over the last axis of `x * y`.
+fn dot(e: &mut Emit, x: NodeId, y: NodeId) -> NodeId {
+    let last = e.ty(x).rank() - 1;
+    let p = e.mul(x, y);
+    e.sum(p, vec![last], false)
+}
+
+/// For each `t` of the last axis, the sum of `x` over the steps from `t` on
+/// in the order of a scan, which `reverse` says. It is a scan that runs
+/// against that order without a decay.
+fn sum_from(e: &mut Emit, x: NodeId, reverse: bool) -> NodeId {
+    let ty = e.ty(x);
+    let column = ty.with_shape([&ty.shape[..], &[1]].concat());
+    let x = e.reshape(x, &column);
+    let one = e.konst(1.0, &column);
+    let zero = e.konst(0.0, &ty);
+    let s = e.op(Op::DecayMul { reverse: !reverse }, &[one, one, x, zero]);
+    e.reshape(s, &ty)
 }
 
 /// `op(a) @ op(b)` with `dc = d(a @ b)`:

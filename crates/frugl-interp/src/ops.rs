@@ -231,7 +231,8 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             }
             Tensor::new(shape, out)
         }
-        Op::DecayMul | Op::DecaySolve => decay(a, *op == Op::DecaySolve),
+        Op::DecayMul { reverse } => decay(a, false, *reverse),
+        Op::DecaySolve { reverse } => decay(a, true, *reverse),
         Op::Gather { axis } => {
             let (t, idx) = (a[0], a[1]);
             let outer: usize = t.shape[..*axis].iter().product();
@@ -356,16 +357,21 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
 
 /// `Op::DecayMul`, or `Op::DecaySolve` with `solve`, as the scan that their
 /// docs give.
-fn decay<F: Float>(args: &[&Tensor<F>], solve: bool) -> Tensor<F> {
+fn decay<F: Float>(args: &[&Tensor<F>], solve: bool, reverse: bool) -> Tensor<F> {
     let (a, b, x, g) = (args[0], args[1], args[2], args[3]);
     let r = x.shape.len();
     let (t, k, v) = (x.shape[r - 2], a.shape[r - 1], x.shape[r - 1]);
     let mut out = Tensor::full(x.shape.clone(), F::ZERO);
     let mut s = vec![F::ZERO; k * v];
-    for row in 0..x.data.len() / v {
+    for i in 0..x.data.len() / v {
+        // `row` goes through each run of `t` rows from its end if `reverse`.
+        let row = match reverse {
+            true => i - i % t + (t - 1 - i % t),
+            false => i,
+        };
         let (ar, br) = (&a.data[row * k..][..k], &b.data[row * k..][..k]);
         let (xr, y) = (&x.data[row * v..][..v], &mut out.data[row * v..][..v]);
-        if row % t == 0 {
+        if i % t == 0 {
             s.fill(F::ZERO);
         } else {
             let d = g.data[row].exp();

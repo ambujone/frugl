@@ -488,8 +488,8 @@ first decays to `exp(g[t]) * s`, where `g[t]` is at most 0.
 `x`. Memory does not grow with `T` beyond the result: `s` takes `K * V`
 values for each index of the axes before time. There is no GPU
 kernel for them yet, so Metal runs them on the CPU and CUDA on one thread.
-There is no backward pass yet either, so a program that uses them cannot
-train.
+The backward pass is made of the same scans, from the last step to the
+first.
 
 ### Comparisons, `where` and `as`
 

@@ -396,6 +396,45 @@ fn tied_table_gradient_is_one_scatter_add() {
 }
 
 #[test]
+fn scans() {
+    let args = [
+        ("a", "f32[2,5,3]"),
+        ("b", "f32[2,5,3]"),
+        ("x", "f32[2,5,2]"),
+        ("g", "f32[2,5]"),
+    ];
+    for op in ["decay_mul", "decay_solve"] {
+        for flag in ["", ", reverse"] {
+            let body = format!("%y = {op}(%a, %b, %x, %g{flag}) : f32[2,5,2]");
+            check(
+                &format!("{op}{flag}"),
+                &graph(&args, &body),
+                &[("g", -2.0, 0.0)],
+            );
+        }
+    }
+    // One step, and a delta rule whose keys are in both scans.
+    let one = [("a", "f32[1,3]"), ("x", "f32[1,2]"), ("g", "f32[1]")];
+    let body = "%y = decay_solve(%a, %a, %x, %g) : f32[1,2]";
+    check("one step", &graph(&one, body), &[]);
+    let delta = [
+        ("q", "f32[2,6,3]"),
+        ("k", "f32[2,6,3]"),
+        ("beta", "f32[2,6,1]"),
+        ("v", "f32[2,6,4]"),
+        ("g", "f32[2,6]"),
+    ];
+    let body = "%bk = broadcast(%beta) : f32[2,6,3]\n%w = mul(%bk, %k) : f32[2,6,3]\n\
+                %e = decay_solve(%k, %w, %v, %g) : f32[2,6,4]\n\
+                %y = decay_mul(%q, %w, %e, %g) : f32[2,6,4]";
+    check(
+        "delta rule",
+        &graph(&delta, body),
+        &[("g", -3.0, 0.0), ("beta", 0.0, 1.0)],
+    );
+}
+
+#[test]
 fn fused_ops() {
     check(
         "softmax",
