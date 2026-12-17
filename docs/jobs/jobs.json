@@ -1,0 +1,417 @@
+[
+  {
+    "id": "assistant",
+    "title": "Understand a request to a home assistant",
+    "question": "What should the assistant do and with which details?",
+    "data": {
+      "name": "MASSIVE 1.0 by Amazon, US English",
+      "url": "https://github.com/alexa/massive",
+      "licence": "CC BY 4.0"
+    },
+    "tests": 400,
+    "check": "The action and every detail must be the same as the label and nothing may be added.",
+    "bar": "At least 60% of the 400 right and at least 20 points ahead of the best prompt for the same model.",
+    "passed": true,
+    "date": "2026-12-17",
+    "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#assistant",
+    "limits": "The labels follow the habits of the people who made them and the tiny AI learned those habits. An answer that differs is not always a bad one. On the action alone the tiny AI was right 350 times and the large one 329 times. The rest of the gap is in the details. The large one left 12 of the 400 without an answer and those count as wrong.",
+    "example": {
+      "case": 81,
+      "in": "brightness ninety percent"
+    },
+    "workers": [
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task in words",
+        "right": 17,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.16,
+        "prompt_tokens": 490,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task and 120 finished examples",
+        "right": 55,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.21,
+        "prompt_tokens": 3768,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "taught",
+        "prompt": "the task in words",
+        "right": 274,
+        "train_minutes": 58,
+        "train_gpu": "Tesla T4",
+        "seconds_each": 0.1,
+        "prompt_tokens": 84,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "params": 35000000000,
+        "how": "asked",
+        "prompt": "the task and 120 finished examples, thinking on",
+        "right": 151,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 5.52,
+        "prompt_tokens": 3889,
+        "seconds_gpu": "A100",
+        "gap": [
+          -36.5,
+          -25.0
+        ]
+      }
+    ]
+  },
+  {
+    "id": "receipt",
+    "title": "Read a receipt",
+    "question": "What was bought, for how much, and what is the total?",
+    "data": {
+      "name": "CORD v2 by Clova AI",
+      "url": "https://github.com/clovaai/cord",
+      "licence": "CC BY 4.0"
+    },
+    "tests": 187,
+    "check": "Every item must be there with its count, name and line price and the total must be right. One wrong price makes the whole receipt wrong.",
+    "bar": "At least 65% of the 187 right and at least 20 points ahead of the best prompt for the same model.",
+    "passed": true,
+    "date": "2026-12-17",
+    "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#receipt",
+    "limits": "The words come from the dataset and not from a photo. The receipts are from Indonesia.",
+    "example": {
+      "case": 16,
+      "in": "Arem Arem\n2 12.000 24.000\nPepenero Pastel\n2 15.000 30.000\nTotal Rp 59.400"
+    },
+    "workers": [
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task in words",
+        "right": 2,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.33,
+        "prompt_tokens": 218,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task, 7 finished examples and advice",
+        "right": 87,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.41,
+        "prompt_tokens": 1456,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "taught",
+        "prompt": "the task in words",
+        "right": 154,
+        "train_minutes": 47,
+        "train_gpu": "Tesla T4",
+        "seconds_each": 0.33,
+        "prompt_tokens": 218,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "params": 35000000000,
+        "how": "asked",
+        "prompt": "the task, 7 finished examples and advice, thinking on",
+        "right": 154,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 8.35,
+        "prompt_tokens": 1458,
+        "seconds_gpu": "A100",
+        "gap": [
+          -5.35,
+          5.88
+        ]
+      }
+    ]
+  },
+  {
+    "id": "support",
+    "title": "Pick the next step at a support desk",
+    "question": "Which step should the support agent take next and which details should they type in?",
+    "data": {
+      "name": "ABCD by ASAPP Research",
+      "url": "https://github.com/asappresearch/abcd",
+      "licence": "MIT"
+    },
+    "tests": 400,
+    "check": "The step must be the one that the agent in the chat took and every detail that the agent typed must be in the answer.",
+    "bar": "At least 60% of the 400 fully right, at least 20 points ahead of the best prompt and at most 5 points behind a plain text classifier on the choice of step.",
+    "passed": true,
+    "date": "2026-12-16",
+    "run_url": "https://github.com/ambujone/frugl/tree/main/examples/support",
+    "limits": "It is wrong in about 1 of 5 chats and can make up a number, so a person should approve each step. A plain text classifier picks the right step almost as often (329 against 337 of 400) but it does not fill in the details. A model about 60 times larger got 328 with the whole rulebook and notes on the details in its prompt. The small model never got those notes. The gap to the taught model is 3.5 points (95% interval -0.25 to 7.25), so this test does not show which one is better.",
+    "example": {
+      "case": 16,
+      "in": "Agent: Let me see if you qualify for one. May I have your name please?\nCustomer: David Williams"
+    },
+    "workers": [
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the 20 step names",
+        "right": 42,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.15,
+        "prompt_tokens": 284,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the whole rulebook",
+        "right": 138,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 1.06,
+        "prompt_tokens": 15943,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the right page of the rulebook, picked with the answer key",
+        "right": 174,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.25,
+        "prompt_tokens": 642,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the right page and 3 finished chats",
+        "right": 190,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.63,
+        "prompt_tokens": 1617,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "taught",
+        "prompt": "the 20 step names",
+        "right": 314,
+        "train_minutes": 58.25,
+        "train_gpu": "Tesla T4",
+        "seconds_each": 0.14,
+        "prompt_tokens": 284,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "params": 35000000000,
+        "how": "asked",
+        "prompt": "the whole rulebook and notes on how to write the details, thinking on",
+        "right": 328,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 6.95,
+        "prompt_tokens": 16728,
+        "gap": [
+          -0.25,
+          7.25
+        ],
+        "seconds_gpu": "A100"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "params": 35000000000,
+        "how": "asked",
+        "prompt": "the right page, 3 finished chats and notes on how to write the details, thinking on",
+        "right": 319,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 8.9,
+        "prompt_tokens": 1928,
+        "gap": [
+          -2.5,
+          5.25
+        ],
+        "seconds_gpu": "A100"
+      }
+    ]
+  },
+  {
+    "id": "sql",
+    "title": "Turn a question into SQL",
+    "question": "Which query answers this question about this table?",
+    "data": {
+      "name": "WikiSQL by Salesforce Research",
+      "url": "https://github.com/salesforce/WikiSQL",
+      "licence": "BSD 3-Clause"
+    },
+    "tests": 400,
+    "check": "The query runs on the whole table and must give the same rows as the right query.",
+    "bar": "At least 80% of the 400 right and at least 8 points ahead of the best prompt for the same model.",
+    "passed": true,
+    "date": "2026-12-17",
+    "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#sql",
+    "limits": "One table and simple queries only. The downloaded model is already good at this. Some questions in WikiSQL do not fit their query.",
+    "example": {
+      "case": 27,
+      "in": "What is the name of the jockey for Pink Gin?"
+    },
+    "workers": [
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task in words",
+        "right": 271,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.22,
+        "prompt_tokens": 241,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task, 8 finished examples and advice",
+        "right": 273,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.31,
+        "prompt_tokens": 1927,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "taught",
+        "prompt": "the task in words",
+        "right": 327,
+        "train_minutes": 56,
+        "train_gpu": "Tesla T4",
+        "seconds_each": 0.21,
+        "prompt_tokens": 241,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "params": 35000000000,
+        "how": "asked",
+        "prompt": "the task in words, thinking on",
+        "right": 352,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 7.29,
+        "prompt_tokens": 242,
+        "seconds_gpu": "A100",
+        "gap": [
+          2.0,
+          10.5
+        ]
+      }
+    ]
+  },
+  {
+    "id": "report",
+    "title": "Work out a number from a company report",
+    "question": "Which calculation answers this question about a company's yearly report?",
+    "data": {
+      "name": "FinQA",
+      "url": "https://github.com/czyssrs/FinQA",
+      "licence": "MIT"
+    },
+    "tests": 400,
+    "check": "A calculator works out the answer and the result must be within 1% of the right one. A factor of 100 and the sign do not matter.",
+    "bar": "At least 45% of the 400 right and at least 10 points ahead of the best prompt for the same model.",
+    "passed": true,
+    "date": "2026-12-17",
+    "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#report",
+    "limits": "Only pages that fit in 1,024 tokens. Some of FinQA's answers are wrong. No test page was in the training data but 119 of the 137 reports in the test have another page there. The cloud machine stopped after the last step so the last 100 of 2,200 steps were done again from a save with the same settings.",
+    "example": {
+      "case": 9,
+      "in": "2019 | 136462\nfuture minimum lease payments | $ 1184594\nin 2016 what was the percent of the total future minimum lease commitments due in 2019"
+    },
+    "workers": [
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task in words",
+        "right": 100,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.43,
+        "prompt_tokens": 824,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "asked",
+        "prompt": "the task, 4 finished examples and advice",
+        "right": 115,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 0.68,
+        "prompt_tokens": 3546,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3-0.6B",
+        "params": 596049920,
+        "how": "taught",
+        "prompt": "the task in words",
+        "right": 247,
+        "train_minutes": 91,
+        "train_gpu": "Tesla T4",
+        "seconds_each": 0.35,
+        "prompt_tokens": 824,
+        "seconds_gpu": "T4"
+      },
+      {
+        "name": "Qwen3.6-35B-A3B",
+        "params": 35000000000,
+        "how": "asked",
+        "prompt": "the task, 4 finished examples and advice, thinking on",
+        "right": 339,
+        "train_minutes": null,
+        "train_gpu": null,
+        "seconds_each": 10.4,
+        "prompt_tokens": 3605,
+        "seconds_gpu": "A100",
+        "gap": [
+          18.25,
+          27.75
+        ]
+      }
+    ]
+  }
+]

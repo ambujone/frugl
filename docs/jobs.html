@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Small models, real jobs | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/jobs.html">
+<meta name="description" content="A tiny open model got 17 of 400 requests right. After training with frugl it got 274. An AI 60 times its size got 151 with only a prompt. Read every answer.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ambujone.github.io/frugl/jobs.html">
+<meta property="og:title" content="A tiny AI beat one 60 times its size">
+<meta property="og:description" content="17 of 400 right before training and 274 after. The large AI was not trained and got 151 with only a prompt. See all the jobs and read every answer.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/jobs.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Three fields of 400 dots. A dot is lit for each right answer. Tiny AI before training 17. The same tiny AI after training 274. AI 60 times its size with only a prompt 151.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --fg: #191919; --muted: #666666; --bg: #ffffff; --panel: #f5f5f5; --line: #e7e7e7; --axis: #c2c2c2;
+    --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
+    --good: #006c10; --bad: #dc3c3d; --error: #b00020; --link: #1b64be;
+    --card: #ffffff; --pick: #ffffff; --shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 12px 40px rgb(0 0 0 / 7%);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --move: 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #efefef; --muted: #a3a3a8; --bg: #141416; --panel: #26262a; --line: #303035; --axis: #55555c;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888;
+      --good: #53c556; --bad: #eb6263; --error: #ff6b6b; --link: #6aabf1;
+      --card: #1b1b1f; --pick: #45454d; --shadow: none;
+    }
+  }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1112px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; text-wrap: balance; }
+  h2 { font-size: clamp(30px, 4.6vw, 48px); margin: 0 0 12px; }
+  h3 { font-size: 20px; margin: 40px 0 8px; }
+  p { margin: 8px 0; max-width: 70ch; }
+  main > section { padding: 72px 0 0; }
+  .sub { font-size: 19px; color: var(--muted); margin: 0 0 24px; }
+  .muted { color: var(--muted); }
+  :focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px;
+    font: inherit; font-size: 16px; font-weight: 600; text-decoration: none; border: 1px solid var(--axis); border-radius: 10px;
+    background: var(--card); color: var(--fg); cursor: pointer; }
+  .button:hover { border-color: var(--fg); }
+  .primary { background: var(--link); border-color: var(--link); color: var(--bg); }
+  .primary:hover { filter: brightness(1.1); border-color: var(--link); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 0; max-width: none; }
+  [hidden] { display: none !important; }
+
+  /* The hero is dark in both themes, as on the main page. */
+  .hero { --fg: #ffffff; --link: #8fc1f7; background: #0f0f11; color: var(--fg); color-scheme: dark; }
+  .hero .wrap { padding-bottom: 56px; }
+  nav { display: flex; align-items: center; gap: 4px 24px; font-size: 16px; padding: 12px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
+  .brand svg { width: 34px; height: 34px; }
+  h1 { font-size: clamp(38px, 5.6vw, 68px); letter-spacing: -0.04em; margin: 0; }
+  .top { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 24px 64px; align-items: end; padding: 28px 0 36px; }
+  .lede { font-size: 20px; line-height: 1.45; margin: 0; color: #dcdce0; max-width: 56ch; }
+  .hero .series { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #a3a3a8; }
+  .hero .cta { margin-top: 18px; }
+  .hero .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+  .hero .button:not(.primary) { background: none; border-color: #55555c; }
+  .hero .note { font-size: 14px; line-height: 1.4; color: #a3a3a8; }
+
+  /* Each dot is one question of the test. It is lit if the answer was right. */
+  .fields { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 36px; }
+  .unit { margin: 0 0 10px; font-weight: 600; color: #a3a3a8; max-width: none; }
+  .fields li { display: grid; grid-template-rows: subgrid; grid-row: span 4; --lit: #dcdce0; }
+  .fields .after { --lit: #f47230; }
+  .fields .large { --lit: #3f8fe8; }
+  .fields b { font-size: clamp(52px, 8vw, 96px); font-weight: 800; line-height: 0.95; letter-spacing: -0.05em; font-variant-numeric: tabular-nums; color: var(--lit); }
+  .fields .name { font-weight: 600; margin-top: 8px; line-height: 1.3; }
+  .dots { display: grid; grid-template-columns: repeat(25, minmax(0, 1fr)); margin-top: 14px; align-content: start; }
+  .dots i { aspect-ratio: 1; cursor: pointer; position: relative; }
+  .dots i::before { content: ""; position: absolute; inset: 14%; border-radius: 50%; background: #2c2c31; }
+  .dots .lit::before { background: var(--lit); animation: light 0.5s backwards; animation-delay: var(--wait); }
+  .dots i:hover::before { inset: 0; outline: 2px solid #ffffff; }
+  @keyframes light { from { background: #2c2c31; transform: scale(0.4); } 60% { transform: scale(1.35); } }
+  .fields + .note { margin: 14px 0 0; max-width: none; }
+  .tally { list-style: none; margin: 40px 0 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 36px; }
+  .tally li { border-top: 1px solid #3a3a40; padding: 14px 0 0; }
+  .tally b { display: block; font-size: clamp(28px, 3.6vw, 42px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; }
+  .tally span { display: block; font-size: 15px; line-height: 1.45; color: #dcdce0; margin-top: 6px; }
+
+  /* One card for each job. With an odd number the last one takes the whole row. */
+  .jobs { list-style: none; margin: 32px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .job { border: 1px solid var(--line); border-radius: 18px; background: var(--card); box-shadow: var(--shadow); padding: 24px 28px 14px;
+    display: grid; grid-template-rows: subgrid; grid-row: span 2; gap: 20px 48px; }
+  .job:last-child:nth-child(odd) { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; grid-template-rows: auto; grid-row: auto; }
+  .job:last-child:nth-child(odd) .sample { flex: none; }
+  .job > div { display: flex; flex-direction: column; min-width: 0; }
+  .job h3 { font-size: 24px; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 14px; }
+  .sample { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; background: var(--panel); border-radius: 14px; padding: 14px 16px; }
+  .sample p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.4; font-size: 15px; }
+  .sample .out { font: 14px/1.45 var(--mono); padding-left: 24px; position: relative; }
+  .sample .out::before { content: "\2192" / ""; position: absolute; left: 0; font-family: system-ui, sans-serif; color: var(--muted); }
+  .jump { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+  .jump b { font-size: 60px; font-weight: 800; line-height: 1; letter-spacing: -0.05em; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .jump .to { color: var(--fg); }
+  .jump .arrow { font-size: 30px; color: var(--muted); }
+  .jump .of { font-size: 15px; line-height: 1.35; color: var(--muted); max-width: 17ch; margin-left: 4px; }
+  .bars { list-style: none; margin: 0 0 14px; padding: 0; }
+  .bars li { display: grid; grid-template-columns: 172px minmax(0, 1fr) 36px; gap: 10px; align-items: center; font-size: 15px; line-height: 28px; }
+  .bars i { height: 14px; border-radius: 4px; background: var(--panel); overflow: hidden; }
+  .bars i::before { content: ""; display: block; height: 100%; width: var(--share); background: var(--axis); border-radius: 0 4px 4px 0; }
+  .bars .new i::before { background: var(--s2); }
+  .bars .large i::before { background: var(--s1); }
+  .bars .new { font-weight: 600; }
+  .bars b { text-align: right; font-variant-numeric: tabular-nums; }
+  .call { margin: 0 0 4px; padding: 12px 16px; border-radius: 12px; background: var(--panel); border-left: 6px solid var(--axis); font-size: 15px; line-height: 1.4; max-width: none; }
+  .call b { display: block; font-size: 19px; letter-spacing: -0.01em; }
+  .call.won { border-color: var(--s2); }
+  .call.lost { border-color: var(--s1); }
+  .missed { color: var(--bad); font-weight: 600; }
+  .links { display: flex; flex-wrap: wrap; gap: 0 24px; margin: auto 0 0; font-size: 16px; font-weight: 600; }
+  .links a { display: inline-flex; align-items: center; min-height: 44px; }
+
+  /* The reader: pick a job, pick a dot, compare the answers. */
+  #reader { border: 1px solid var(--line); border-radius: 18px; background: var(--card); box-shadow: var(--shadow); overflow: hidden; }
+  #reader:focus { outline: none; }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  legend { padding: 0; font-size: 14px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
+  .setup { padding: 22px 24px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; border-bottom: 1px solid var(--line); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips label { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 16px;
+    border: 1px solid var(--axis); border-radius: 999px; font-size: 16px; line-height: 1.25; cursor: pointer; }
+  .chips label:hover { border-color: var(--fg); }
+  .chips input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .chips label:has(:checked) { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+  .chips label:has(:focus-visible) { outline: 3px solid var(--s1); outline-offset: 2px; }
+  .chips b { font-variant-numeric: tabular-nums; }
+  .key, .map i::before { border-radius: 50%; background: var(--axis); }
+  .key { width: 13px; height: 13px; flex: none; }
+  .small-won.key, .map .small-won::before { background: var(--s2); }
+  .large-won.key, .map .large-won::before { background: var(--s1); }
+  .none.key, .map .none::before { background: none; border: 2px solid var(--axis); }
+  .map { display: grid; grid-template-columns: repeat(50, minmax(0, 1fr)); }
+  .map i { aspect-ratio: 1; position: relative; cursor: pointer; }
+  .map i::before { content: ""; position: absolute; inset: 16%; }
+  .map .off { opacity: 0.16; }
+  .map i:hover::before { inset: 4%; }
+  .map .now { opacity: 1; }
+  .map .now::after { content: ""; position: absolute; inset: -8%; border: 3px solid var(--fg); border-radius: 50%; }
+  .turn { display: flex; align-items: center; gap: 8px 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  .turn p { margin: 0 auto 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  .pair > div { padding: 24px; min-width: 0; }
+  .ask { background: var(--panel); }
+  .pair h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--muted); }
+  .ask h3 + p { margin: 0 0 20px; white-space: pre-line; overflow-wrap: anywhere; font-size: 16px; line-height: 1.45; }
+  .who { list-style: none; margin: 0; padding: 0; }
+  .who li { padding: 12px 0 14px 16px; border-left: 4px solid var(--axis); margin: 0 0 12px; }
+  .who li:last-child { margin: 0; }
+  .who .tuned { border-color: var(--s2); }
+  .who .large { border-color: var(--s1); }
+  .who .name { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; font-weight: 600; line-height: 1.35; }
+  .who small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
+  .text { font: 15px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
+  .yes { color: var(--good); white-space: nowrap; }
+  .no { color: var(--bad); white-space: nowrap; }
+  .about { padding: 18px 24px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+  .about p { margin: 4px 0; max-width: 90ch; }
+  #plain { border: 0; margin: 0; }
+
+  .limits { background: var(--panel); border-radius: 18px; padding: 24px 28px; margin: 40px 0 0; }
+  .limits h3 { margin: 0 0 8px; }
+  .limits ul { margin: 0; padding: 0 0 0 20px; max-width: 80ch; }
+  .limits li { margin: 8px 0; }
+
+  .steps { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .steps li { border-top: 3px solid var(--fg); padding: 14px 12px 0 0; }
+  .steps h3 { margin: 0 0 6px; }
+  .steps p { font-size: 16px; }
+
+  footer { margin: 72px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+  footer a { color: inherit; display: inline-block; padding: 10px 0; }
+
+  @media (max-width: 900px) {
+    .jobs, .job:last-child:nth-child(odd) { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 760px) {
+    main > section { padding-top: 56px; }
+    nav { padding: 4px 0; gap: 0 18px; }
+    nav .wide { display: none; }
+    .hero .wrap { padding-bottom: 36px; }
+    .top { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 10px 0 22px; }
+    .lede { font-size: 18px; }
+    .sub { font-size: 17px; }
+    .hero .cta .button:not(.primary) { display: none; }
+    .unit { margin-bottom: 6px; font-size: 15px; }
+    .fields { gap: 0 14px; }
+    .fields .name { font-size: 15px; line-height: 1.25; }
+    .fields .note { font-size: 13px; line-height: 1.35; margin-top: 2px; }
+    .dots { grid-template-columns: repeat(16, minmax(0, 1fr)); margin-top: 10px; }
+    .tally { gap: 14px; margin-top: 28px; }
+    .tally span { font-size: 14px; line-height: 1.35; }
+    .job { padding: 20px 18px 8px; }
+    .jump { flex-wrap: wrap; }
+    .jump b { font-size: 52px; }
+    .jump .of { flex: 1 1 100%; max-width: none; margin: 0; }
+    .bars li { grid-template-columns: 158px minmax(0, 1fr) 32px; }
+    .setup, .turn, .pair > div, .about { padding-left: 16px; padding-right: 16px; }
+    .chips label { padding: 6px 13px; font-size: 15px; }
+    .map { grid-template-columns: repeat(25, minmax(0, 1fr)); }
+    .turn { flex-wrap: wrap; }
+    .turn p { flex: 1 1 100%; }
+    .turn .button { flex: 1; }
+    .pair { grid-template-columns: minmax(0, 1fr); }
+    .steps { grid-template-columns: 1fr; }
+    .limits { padding: 20px 18px; }
+    .cta .button { flex: 1 1 auto; }
+  }
+  @media (prefers-reduced-motion: reduce) { .dots .lit::before { animation: none; } }
+</style>
+</head>
+<body>
+<header class="hero">
+<div class="wrap">
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <a class="wide" href="#jobs">The jobs</a>
+  <a class="wide" href="#answers">Read the answers</a>
+  <a class="wide" href="#propose-a-job">Propose a job</a>
+  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
+</nav>
+<div class="top">
+<div><p class="series">Small models, real jobs</p>
+<h1>A tiny AI beat one 60 times its size</h1></div>
+<div>
+<p class="lede">I trained the tiny one with frugl for one job: understand requests to a home assistant. The large one only got a prompt.</p>
+<p class="cta"><a class="button primary" href="#answers">Read their answers</a>
+  <a class="button" href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</div>
+</div>
+<p class="unit" id="unit">Right answers out of 400</p>
+<ul class="fields" aria-labelledby="unit">
+<!-- top -->
+<li class="before"><b>17</b><span class="name">Tiny AI before training</span><span class="note">55 with its best prompt</span><div class="dots" data-marks="0000000000001000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000001000000000000000000000000000000000100000000001000000000000000000000011010000000000001100000000011000000000000000000000000000000100000000000000000000000000010000001010000000000000000000000000000000000000000000000000000" aria-hidden="true"></div></li>
+<li class="after"><b>274</b><span class="name">Same tiny AI after training</span><span class="note">trained for this one job</span><div class="dots" data-marks="1011001101111111001101111011111110110110001100111100110100011111111101110101101110001110111001101111111111100001110111011000000011110111011011111011101110011010111101011001101110110011101011011110101111000111010111100111111111111110110011101011100101111101111010111101111011101111111111111001111100101001110011101111111110100101101001111111101001001011111011111110010010111111101001111011100001111110" aria-hidden="true"></div></li>
+<li class="large"><b>151</b><span class="name">AI 60 times its size</span><span class="note">not trained, only a prompt</span><div class="dots" data-marks="0000001101100010000100100000011110011010100110110100111100111010110000100000101000000110010000001100011101000000011110001001000011010010011010100011100010110000011101000001101000010011010101000100000000000001001001000100011001110001000000001111101010101001101000110001001000101111101001000001110100001001000001000000000111100000001000001000100100110110010101101000010001000111001000011101101000110111" aria-hidden="true"></div></li>
+<!-- /top -->
+</ul>
+<p class="note">Each dot is one request and all three got the same 400. Tap a dot to read the answers. The tiny AI is Qwen3-0.6B and the large one is Qwen3.6-35B-A3B.</p>
+<ul class="tally" aria-label="All jobs">
+<!-- tally -->
+<li><b>1 job</b><span>where the tiny AI was ahead of one 60 times its size</span></li>
+<li><b>2 jobs</b><span>where it was too close to call</span></li>
+<li><b>2 jobs</b><span>where the large AI was ahead with only a prompt</span></li>
+<!-- /tally -->
+</ul>
+</div>
+</header>
+
+<main class="wrap">
+<section id="jobs" aria-labelledby="jobs-title">
+<!-- title -->
+<h2 id="jobs-title">Same tiny AI. Five jobs.</h2>
+<p class="sub">It learned each job with frugl and then got new questions. All five passed the mark that I set before the run.</p>
+<!-- /title -->
+<ul class="jobs">
+<!-- jobs -->
+<li class="job" id="job-assistant">
+<div><h3>Understand a request to a home assistant</h3>
+<div class="sample"><p class="in">brightness ninety percent</p><p class="out">iot_hue_lightchange: change_amount = ninety percent</p></div></div>
+<div><p class="jump"><b>17</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">274</b><span class="of">of 400 right before and after training</span></p>
+<ul class="bars"><li class=""><span>Before training</span><i style="--share: 4.2%"></i><b>17</b></li><li class=""><span>With its best prompt</span><i style="--share: 13.8%"></i><b>55</b></li><li class="new"><span>After training</span><i style="--share: 68.5%"></i><b>274</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 37.8%"></i><b>151</b></li></ul>
+<p class="call won"><b>Tiny AI ahead by 30.8 points</b> <span>95% interval 25.0 to 36.5. The large AI was prompted and not trained.</span></p>
+
+<p class="links"><a href="#assistant" aria-label="Read the answers: Understand a request to a home assistant">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#assistant" aria-label="Run it yourself: Understand a request to a home assistant">Run it yourself</a></p></div>
+</li>
+<li class="job" id="job-receipt">
+<div><h3>Read a receipt</h3>
+<div class="sample"><p class="in">Arem Arem
+2 12.000 24.000
+Pepenero Pastel
+2 15.000 30.000
+Total Rp 59.400</p><p class="out">2 | Arem Arem | 24000
+2 | Pepenero Pastel | 30000
+total | 59400</p></div></div>
+<div><p class="jump"><b>2</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">154</b><span class="of">of 187 right before and after training</span></p>
+<ul class="bars"><li class=""><span>Before training</span><i style="--share: 1.1%"></i><b>2</b></li><li class=""><span>With its best prompt</span><i style="--share: 46.5%"></i><b>87</b></li><li class="new"><span>After training</span><i style="--share: 82.4%"></i><b>154</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 82.4%"></i><b>154</b></li></ul>
+<p class="call tie"><b>Too close to call</b> <span>Both got 154 right.</span></p>
+
+<p class="links"><a href="#receipt" aria-label="Read the answers: Read a receipt">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#receipt" aria-label="Run it yourself: Read a receipt">Run it yourself</a></p></div>
+</li>
+<li class="job" id="job-support">
+<div><h3>Pick the next step at a support desk</h3>
+<div class="sample"><p class="in">Agent: Let me see if you qualify for one. May I have your name please?
+Customer: David Williams</p><p class="out">Pull up Account: David Williams</p></div></div>
+<div><p class="jump"><b>42</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">314</b><span class="of">of 400 right before and after training</span></p>
+<ul class="bars"><li class=""><span>Before training</span><i style="--share: 10.5%"></i><b>42</b></li><li class=""><span>With its best prompt</span><i style="--share: 47.5%"></i><b>190</b></li><li class="new"><span>After training</span><i style="--share: 78.5%"></i><b>314</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 82.0%"></i><b>328</b></li></ul>
+<p class="call tie"><b>Too close to call</b> <span>314 against 328. With 400 questions that gap can be luck.</span></p>
+
+<p class="links"><a href="#support" aria-label="Read the answers: Pick the next step at a support desk">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/support" aria-label="Run it yourself: Pick the next step at a support desk">Run it yourself</a></p></div>
+</li>
+<li class="job" id="job-sql">
+<div><h3>Turn a question into SQL</h3>
+<div class="sample"><p class="in">What is the name of the jockey for Pink Gin?</p><p class="out">SELECT &quot;Jockey&quot; FROM t WHERE &quot;Name&quot; = &#x27;Pink Gin&#x27;</p></div></div>
+<div><p class="jump"><b>271</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">327</b><span class="of">of 400 right before and after training</span></p>
+<ul class="bars"><li class=""><span>Before training</span><i style="--share: 67.8%"></i><b>271</b></li><li class=""><span>With its best prompt</span><i style="--share: 68.2%"></i><b>273</b></li><li class="new"><span>After training</span><i style="--share: 81.8%"></i><b>327</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 88.0%"></i><b>352</b></li></ul>
+<p class="call lost"><b>Large AI ahead by 6.2 points</b> <span>95% interval 2.0 to 10.5. The large AI was prompted and not trained.</span></p>
+
+<p class="links"><a href="#sql" aria-label="Read the answers: Turn a question into SQL">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#sql" aria-label="Run it yourself: Turn a question into SQL">Run it yourself</a></p></div>
+</li>
+<li class="job" id="job-report">
+<div><h3>Work out a number from a company report</h3>
+<div class="sample"><p class="in">2019 | 136462
+future minimum lease payments | $ 1184594
+in 2016 what was the percent of the total future minimum lease commitments due in 2019</p><p class="out">136462 / 1184594</p></div></div>
+<div><p class="jump"><b>100</b><span class="arrow" role="img" aria-label="to">&rarr;</span><b class="to">247</b><span class="of">of 400 right before and after training</span></p>
+<ul class="bars"><li class=""><span>Before training</span><i style="--share: 25.0%"></i><b>100</b></li><li class=""><span>With its best prompt</span><i style="--share: 28.8%"></i><b>115</b></li><li class="new"><span>After training</span><i style="--share: 61.8%"></i><b>247</b></li><li class="large"><span>Large AI with a prompt</span><i style="--share: 84.8%"></i><b>339</b></li></ul>
+<p class="call lost"><b>Large AI ahead by 23.0 points</b> <span>95% interval 18.2 to 27.8. The large AI was prompted and not trained.</span></p>
+
+<p class="links"><a href="#report" aria-label="Read the answers: Work out a number from a company report">Read the answers</a> <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#report" aria-label="Run it yourself: Work out a number from a company report">Run it yourself</a></p></div>
+</li>
+<!-- /jobs -->
+</ul>
+</section>
+
+<section id="answers" aria-labelledby="answers-title">
+<h2 id="answers-title">Read what they wrote</h2>
+<p class="sub">Every question and every answer, right or wrong. Pick a dot.</p>
+<div id="reader" tabindex="-1" role="group" aria-labelledby="answers-title"><p class="about" id="plain">This part needs JavaScript. The same answers are in these files:
+<!-- files -->
+<a href="jobs/assistant.json">Understand a request to a home assistant</a>, <a href="jobs/receipt.json">Read a receipt</a>, <a href="jobs/support.json">Pick the next step at a support desk</a>, <a href="jobs/sql.json">Turn a question into SQL</a>, <a href="jobs/report.json">Work out a number from a company report</a>
+<!-- /files -->
+</p></div>
+
+<div class="limits" id="limits">
+<h3>What to know before you trust it</h3>
+<ul>
+<li><b>The large AI was not trained.</b> It got the best prompt I had for it. I did not test what it can do after training. It has 35 billion weights and uses about 3 billion of them for each word.</li>
+<li><b>Each job is one run on one public dataset.</b> Your work will look different.</li>
+<!-- limits -->
+<li><b>Understand a request to a home assistant.</b> The labels follow the habits of the people who made them and the tiny AI learned those habits. An answer that differs is not always a bad one. On the action alone the tiny AI was right 350 times and the large one 329 times. The rest of the gap is in the details. The large one left 12 of the 400 without an answer and those count as wrong.</li>
+<li><b>Read a receipt.</b> The words come from the dataset and not from a photo. The receipts are from Indonesia.</li>
+<li><b>Pick the next step at a support desk.</b> It is wrong in about 1 of 5 chats and can make up a number, so a person should approve each step. A plain text classifier picks the right step almost as often (329 against 337 of 400) but it does not fill in the details. A model about 60 times larger got 328 with the whole rulebook and notes on the details in its prompt. The small model never got those notes. The gap to the taught model is 3.5 points (95% interval -0.25 to 7.25), so this test does not show which one is better.</li>
+<li><b>Turn a question into SQL.</b> One table and simple queries only. The downloaded model is already good at this. Some questions in WikiSQL do not fit their query.</li>
+<li><b>Work out a number from a company report.</b> Only pages that fit in 1,024 tokens. Some of FinQA&#x27;s answers are wrong. No test page was in the training data but 119 of the 137 reports in the test have another page there. The cloud machine stopped after the last step so the last 100 of 2,200 steps were done again from a save with the same settings.</li>
+<!-- /limits -->
+</ul>
+</div>
+</section>
+
+<section id="how-it-works" aria-labelledby="how-title">
+<h2 id="how-title">How a job gets on this page</h2>
+<ol class="steps">
+  <li><h3>Code can check it</h3><p>Each question has one right answer. A script compares the two. Nobody grades by taste.</p></li>
+  <li><h3>The mark comes first</h3><p>I write down what counts as a pass before the training starts. A job that misses its mark stays here.</p></li>
+  <li><h3>All answers are public</h3><p>A lead counts only if its 95% interval leaves out zero. If not then it is too close to call.</p></li>
+</ol>
+</section>
+
+<section id="propose-a-job" aria-labelledby="propose-title">
+<h2 id="propose-title">Which job should it learn next?</h2>
+<p class="sub">Tell me the job, how code can check an answer and where the data is. Issues are public. Leave out private data.</p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?title=Job%3A%20&amp;body=%2A%2AThe%20job%2A%2A%0AWhat%20goes%20in%20and%20what%20should%20come%20out%3F%0A%0A%2A%2AHow%20code%20can%20check%20an%20answer%2A%2A%0AWhat%20makes%20an%20answer%20right%3F%20For%20example%20an%20exact%20match%20or%20a%20test%20that%20has%20to%20pass.%0A%0A%2A%2AThe%20data%20and%20its%20licence%2A%2A%0AA%20public%20link%20and%20the%20name%20of%20the%20licence.%20How%20many%20examples%20are%20there%3F%0A">Propose a job</a>
+  <a class="button" href="https://github.com/ambujone/frugl/issues?q=is%3Aissue+is%3Aopen+in%3Atitle+%22Job%3A%22+sort%3Areactions-%2B1-desc">Vote on proposed jobs</a>
+  <a class="button" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot with your team</a></p>
+</section>
+
+<footer>
+<p>Made by Ambuj A. with <a href="https://ambujone.github.io/frugl/">frugl</a>, an open-source language and compiler for training AI models.</p>
+<p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a> &middot; MIT or Apache-2.0</p>
+</footer>
+</main>
+<script>
+"use strict";
+{
+const $ = (id) => document.getElementById(id);
+
+function el(tag, props, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids.flat().filter((k) => k !== null));
+  return node;
+}
+
+// The dots at the top. They light up in a random order.
+for (const field of document.querySelectorAll(".dots")) {
+  field.append(...[...field.dataset.marks].map((mark, i) => {
+    const dot = el("i", { className: mark === "1" ? "lit" : "", title: "Question " + (i + 1) });
+    dot.style.setProperty("--wait", (0.2 + Math.random() * 1.1).toFixed(2) + "s");
+    return dot;
+  }));
+}
+
+// Who was right. The names are also classes of the dots.
+const KINDS = {
+  all: "All",
+  "small-won": "Only the tiny AI right",
+  "large-won": "Only the large AI right",
+  both: "Both right",
+  none: "Both wrong",
+};
+
+// The workers that the page compares, as indexes into job.workers. scripts/jobs-board.py picks the same ones.
+function cast(job) {
+  const ws = job.workers;
+  const all = ws.map((_, i) => i);
+  const most = (some) => some.reduce((a, b) => (ws[b].right > ws[a].right ? b : a));
+  const taught = all.find((i) => ws[i].how === "taught");
+  const same = all.filter((i) => ws[i].how === "asked" && ws[i].name === ws[taught].name);
+  return { before: same[0], prompt: most(same), taught, large: most(all.filter((i) => ws[i].params > ws[taught].params)) };
+}
+
+async function load(url) {
+  const reply = await fetch(url);
+  if (!reply.ok) throw new Error(url + ": " + reply.status);
+  return reply.json();
+}
+
+const files = {};
+const answersOf = (job) => files[job.id] ??= load("jobs/" + job.id + ".json").catch((error) => {
+  delete files[job.id];
+  throw error;
+});
+
+function start(jobs) {
+  let job, who, file, kinds, at, only;
+
+  const tabs = jobs.map((j) => {
+    const input = el("input", { type: "radio", name: "job", value: j.id, onchange: () => open(j, null, true) });
+    return el("label", {}, input, j.title);
+  });
+  const counts = {};
+  const filters = Object.entries(KINDS).map(([kind, label]) => {
+    counts[kind] = el("b", {});
+    return el("label", {}, el("input", { type: "radio", name: "only", value: kind, onchange: () => pick(kind) }),
+      kind === "all" ? null : el("span", { className: "key " + kind }), label, counts[kind]);
+  });
+  const map = el("div", { className: "map", ariaHidden: "true", onclick: (e) => {
+    const n = [...map.children].indexOf(e.target.closest("i"));
+    if (n >= 0) go(n, true);
+  } });
+  const where = el("p", { role: "status" });
+  const back = el("button", { type: "button", className: "button", onclick: () => step(-1) }, "Previous");
+  const next = el("button", { type: "button", className: "button primary", onclick: () => step(1) }, "Next question");
+  const pair = el("div", { className: "pair" });
+  const about = el("div", { className: "about" });
+
+  $("reader").replaceChildren(
+    el("div", { className: "setup" },
+      el("fieldset", {}, el("legend", {}, "Job"), el("div", { className: "chips" }, tabs)),
+      el("fieldset", {}, el("legend", {}, "Tiny AI after training against the large AI with a prompt"), el("div", { className: "chips" }, filters)),
+      map),
+    el("div", { className: "turn" }, where, back, next), pair, about);
+
+  const kindOf = (c) => {
+    const small = c.answers[who.taught].ok, large = c.answers[who.large].ok;
+    return small ? (large ? "both" : "small-won") : large ? "large-won" : "none";
+  };
+
+  // Shows a job. "n" is a question or null for the job's example.
+  async function open(to, n, moved) {
+    tabs[jobs.indexOf(to)].firstChild.checked = true;
+    job = to;
+    let got;
+    try {
+      got = await answersOf(to);
+    } catch {
+      if (job === to) pair.replaceChildren(el("p", { className: "about" }, "The answers did not load. Reload the page to try again."));
+      return;
+    }
+    if (job !== to) return;
+    file = got;
+    who = cast(job);
+    kinds = file.cases.map(kindOf);
+    map.replaceChildren(...kinds.map((kind, i) => el("i", { className: kind, title: "Question " + (i + 1) + ": " + KINDS[kind].toLowerCase() })));
+    for (const kind in KINDS) counts[kind].textContent = kind === "all" ? kinds.length : kinds.filter((k) => k === kind).length;
+    const ws = job.workers, shown = new Set(Object.values(who)).size;
+    about.replaceChildren(
+      el("p", {}, el("b", {}, "What counts as right: "), job.check),
+      ws.length > shown ? el("p", {}, "I tried " + (ws.length - shown) + " more prompts on this job. Their answers are in the JSON file.") : "",
+      el("p", {}, file.credit + " ", el("a", { href: file.licence_url }, "Licence"), " · ",
+        el("a", { href: job.data.url }, "Data"), " · ", el("a", { href: "jobs/" + job.id + ".json" }, "All answers as JSON")));
+    at = undefined;
+    show("all");
+    go(file.cases[n - 1] ? n - 1 : job.example.case - 1, moved);
+  }
+
+  function show(kind) {
+    only = kind;
+    filters[Object.keys(KINDS).indexOf(kind)].querySelector("input").checked = true;
+    kinds.forEach((k, i) => map.children[i].classList.toggle("off", only !== "all" && k !== only));
+    back.disabled = next.disabled = only !== "all" && !kinds.includes(only);
+  }
+
+  function pick(kind) {
+    show(kind);
+    if (kind !== "all" && kinds[at] !== kind && kinds.includes(kind)) go(kinds.indexOf(kind), true);
+  }
+
+  function step(by) {
+    const all = kinds.length;
+    let n = at;
+    do n = (n + by + all) % all; while (only !== "all" && kinds[n] !== only);
+    go(n, true);
+  }
+
+  function go(n, moved) {
+    if (only !== "all" && kinds[n] !== only) show("all");
+    map.children[at]?.classList.remove("now");
+    at = n;
+    map.children[at].classList.add("now");
+    const c = file.cases[at], ws = job.workers;
+    const line = (i, name, note, kind) => el("li", { className: kind },
+      el("div", { className: "name" }, el("span", {}, name, el("small", {}, note)),
+        el("span", { className: c.answers[i].ok ? "yes" : "no" }, c.answers[i].ok ? "✓ right" : "✗ wrong")),
+      el("p", { className: "text" }, c.answers[i].text.trim() || "(no answer)"));
+    where.textContent = "Question " + c.id + " of " + file.cases.length;
+    pair.replaceChildren(
+      el("div", { className: "ask" },
+        el("h3", {}, /(^|\n)\.\.\.(\n|$)/.test(c.input) ? "Question, shortened here" : "Question"), el("p", {}, c.input),
+        el("h3", {}, "Right answer"), el("p", { className: "text" }, c.right)),
+      el("div", {}, el("ul", { className: "who" },
+        line(who.before, "Tiny AI before training", "prompt: " + ws[who.before].prompt, ""),
+        who.prompt === who.before ? null : line(who.prompt, "Tiny AI with its best prompt", "prompt: " + ws[who.prompt].prompt, ""),
+        line(who.taught, "Tiny AI after training", "prompt: " + ws[who.taught].prompt, "tuned"),
+        line(who.large, "Large AI, not trained", "prompt: " + ws[who.large].prompt, "large"))));
+    if (moved) history.replaceState(null, "", "#" + job.id + "-" + c.id);
+  }
+
+  // #receipt opens a job and #receipt-16 one of its questions.
+  function route() {
+    const [, id, n] = location.hash.match(/^#([a-z]+)(?:-(\d+))?$/) || [];
+    const to = jobs.find((j) => j.id === id);
+    if (to) open(to, Number(n) || null, false).then(reveal);
+    return Boolean(to);
+  }
+  function reveal() {
+    $("reader").scrollIntoView();
+    $("reader").focus({ preventScroll: true });
+  }
+  if (!route()) open(jobs[0], null, false);
+  addEventListener("hashchange", route);
+  // A second click on the same link does not change the hash.
+  for (const link of document.querySelectorAll(".links a[href^='#']")) {
+    link.addEventListener("click", () => { if (link.hash === location.hash) route(); });
+  }
+  for (const field of document.querySelectorAll(".dots")) {
+    field.onclick = (e) => {
+      const n = [...field.children].indexOf(e.target.closest("i"));
+      if (n >= 0) open(jobs[0], n + 1, true).then(reveal);
+    };
+  }
+}
+
+// Without the list the links to the files stay.
+load("jobs/jobs.json").then(start).catch((error) => {
+  $("plain").firstChild.textContent = "The answers did not load. They are in these files: ";
+  console.error(error);
+});
+}
+</script>
+</body>
+</html>
