@@ -55,7 +55,7 @@ TOP = f"""<p class="lede">A small AI model learned to sort requests to a home as
   <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
   <p class="how">You see a recording of a real run on {RUN["machine"]}. It took {TIME}.</p>"""
 
-# The list of models to check.
+# The list of models to check. scripts/app-fits.mjs writes their answers.
 MODELS = [
     ("Qwen3.5 4B", "Qwen/Qwen3.5-4B"),
     ("Qwen3.5 2B", "Qwen/Qwen3.5-2B"),
@@ -77,7 +77,7 @@ OPTIONS = "".join(f'\n        <option value="{id}">{name}</option>' for name, id
 CHECK = f"""  </fieldset>
   <form class="check" id="check">
     <h3>Will your model train on your computer?</h3>
-    <p class="muted">Pick a model and the memory of your computer. The planner of frugl answers in this browser and does not download the model.</p>
+    <p class="muted">Pick a model and the memory of your computer. The answer comes from the planner of frugl. Nothing is downloaded to your computer.</p>
     <p class="ask-model">
       <label>Model<select id="check-model" autocomplete="off">
         <option value="">Choose a model</option>{OPTIONS}

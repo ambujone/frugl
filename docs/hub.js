@@ -29,7 +29,7 @@ async function fetchConfig(id) {
   for (const owner of COPIES) {
     const copy = `${owner}/${id.split("/")[1]}`;
     try {
-      return { id: copy, config: await readConfig(copy), note: `${id} needs a license on Hugging Face, so the page reads ${copy}, a public copy.` };
+      return { id: copy, config: await readConfig(copy), note: `${id} needs a license on Hugging Face, so this answer is for ${copy}, a public copy.` };
     } catch {
       // The next owner may have one.
     }
