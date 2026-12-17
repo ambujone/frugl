@@ -2514,6 +2514,12 @@ databricks-dolly-15k, 40 steps of 1 x 1,024 tokens:
 | Qwen3.5-4B | q4 | 4.98 GiB | 5,244 MiB | 1.47 to 1.02 |
 | Qwen3.5-2B | bf16 | 6.99 GiB | 7,298 MiB | 1.56 to 1.06 |
 
+`--save NAME.safetensors` writes only the LoRA. For the 4B that file is
+112 MB, and `frugl serve --load` ran it with q4 weights on the T4. PEFT 0.22.0
+loaded the `adapter_model.safetensors` of a short run of the 0.8B on the whole
+model in transformers. The log probabilities of the 20 likeliest tokens were
+within 2.6e-5 of frugl's at every token of 4 replies, in float32 on the CPU.
+
 On Metal only a small random model with the same layers was run. Its logits
 and gradients match those of transformers. The 9B and 27B models have not been
 run.
