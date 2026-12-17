@@ -1,0 +1,4 @@
+# Every checkout gets the same bytes. Git for Windows would turn LF into
+# CRLF, which the tiny model would learn as one more character and the tests
+# compare with what frugl writes.
+* text=auto eol=lf
