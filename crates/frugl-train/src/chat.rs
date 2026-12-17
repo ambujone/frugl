@@ -69,9 +69,10 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
-/// Why tools are refused with a template other than Qwen3's and Qwen 3.5's.
+/// Why tools are refused with a template other than those of Qwen3, Qwen 3.5
+/// and Qwen 3.8.
 const NO_TOOLS: &str = "frugl writes tools, tool calls and their results only with the chat \
-                        templates of Qwen3 and Qwen 3.5";
+                        templates of Qwen3, Qwen 3.5 and Qwen 3.8";
 
 /// What Qwen3's template writes in its system message before and after
 /// the tools, which follow `<tools>` one a line.
@@ -83,9 +84,9 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
-                     that of Qwen3 and Qwen 3.5 with thinking off, the headers of Llama 3 Instruct, \
-                     the turns of Gemma 3, those of Gemma 4 E2B and E4B with thinking off \
-                     and the [INST] tokens of Mistral 7B Instruct v0.3";
+                     those of Qwen3, Qwen 3.5 and Qwen 3.8 with thinking off, the headers of \
+                     Llama 3 Instruct, the turns of Gemma 3, those of Gemma 4 E2B and E4B with \
+                     thinking off and the [INST] tokens of Mistral 7B Instruct v0.3";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
 /// which raises an exception for it in transformers.
@@ -121,6 +122,13 @@ pub enum Template {
     /// the first message may be a system message, and one message must be
     /// from the user.
     Qwen3_5,
+    /// Qwen 3.8's ChatML with its thinking turned off. It differs from
+    /// Qwen 3.5's in three ways. Every reply keeps a think block, also
+    /// those before the last user message, and it is empty: a think block
+    /// in the content of a reply stays in the content. The values in a
+    /// tool call that are not text are JSON, and an empty system message
+    /// is left out.
+    Qwen3_8,
     /// The headers of Llama 3 Instruct. The text starts with
     /// `<|begin_of_text|>` and each message is
     /// `<|start_header_id|>ROLE<|end_header_id|>\n\nCONTENT<|eot_id|>`,
@@ -257,7 +265,6 @@ impl Template {
             // last user message, and tools, tool calls and their results.
             let thinks = |s: &str| has(&format!("enable_thinking is {s}"));
             let qwen3_5 = [
-                "\n<think>\n",
                 "\n</think>\n\n",
                 "<think>\n\n</think>\n\n",
                 qwen3_5::TOOLS_HEAD,
@@ -277,8 +284,20 @@ impl Template {
                 && has("last_query_index")
                 && qwen3_5.iter().all(|s| lit(s))
             {
-                need(&["<|im_start|>", "<|im_end|>"])?;
-                return Ok(Template::Qwen3_5);
+                // Qwen 3.8's writes the start of a think block apart from
+                // the role, and keeps the block of every reply unless asked
+                // not to.
+                let found = if lit("\n<think>\n") {
+                    Some(Template::Qwen3_5)
+                } else if lit("<think>\n") && has("preserve_thinking is undefined") {
+                    Some(Template::Qwen3_8)
+                } else {
+                    None
+                };
+                if let Some(template) = found {
+                    need(&["<|im_start|>", "<|im_end|>"])?;
+                    return Ok(template);
+                }
             }
             let tail = format!("{TOOLS_TAIL}<|im_end|>\n");
             let qwen3 = [
@@ -358,7 +377,9 @@ impl Template {
     /// The special token that ends a message.
     pub fn end(&self) -> &'static str {
         match self {
-            Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 => "<|im_end|>",
+            Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 | Template::Qwen3_8 => {
+                "<|im_end|>"
+            }
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
             Template::Gemma4 => "<turn|>",
@@ -371,7 +392,9 @@ impl Template {
     pub fn reply(&self) -> &'static str {
         match self {
             Template::ChatMl { .. } => "<|im_start|>assistant\n",
-            Template::Qwen3 | Template::Qwen3_5 => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
+            Template::Qwen3 | Template::Qwen3_5 | Template::Qwen3_8 => {
+                "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            }
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 => "<|turn>model\n",
@@ -380,8 +403,8 @@ impl Template {
     }
 
     /// The empty think block at the end of [`Template::reply`], which
-    /// Qwen's templates leave out of the replies before the last user
-    /// message. Other templates have none.
+    /// the templates of Qwen3 and Qwen 3.5 leave out of the replies before
+    /// the last user message. Other templates leave none out.
     pub fn think_block(&self) -> &'static str {
         match self {
             Template::Qwen3 | Template::Qwen3_5 => "<think>\n\n</think>\n\n",
@@ -409,7 +432,9 @@ impl Template {
     /// The text that follows the content of a reply.
     pub fn close(&self) -> &'static str {
         match self {
-            Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 => "<|im_end|>\n",
+            Template::ChatMl { .. } | Template::Qwen3 | Template::Qwen3_5 | Template::Qwen3_8 => {
+                "<|im_end|>\n"
+            }
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>\n",
             Template::Gemma4 => "<turn|>\n",
@@ -441,7 +466,7 @@ impl Template {
                 text + TOOLS_TAIL + "<|im_end|>\n"
             }
             Template::Qwen3 => chatml(system),
-            Template::Qwen3_5 if !tools.is_empty() => {
+            Template::Qwen3_5 | Template::Qwen3_8 if !tools.is_empty() => {
                 let mut text = format!("<|im_start|>system\n{}", qwen3_5::TOOLS_HEAD);
                 for t in tools {
                     text += &format!("\n{t}");
@@ -453,6 +478,7 @@ impl Template {
                 }
             }
             Template::Qwen3_5 => chatml(system.map(strip)),
+            Template::Qwen3_8 => chatml(system.map(strip).filter(|s| !s.is_empty())),
             Template::Llama3 { date: Some(date) } => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n\
                  Cutting Knowledge Date: December 2023\nToday Date: {date}\n\n{}<|eot_id|>",
@@ -489,7 +515,7 @@ impl Template {
         if let (Template::Qwen3, Role::Tool) = (self, role) {
             return vec![(tool_response(&m.content, true, true), false)];
         }
-        if let (Template::Qwen3_5, Role::Tool) = (self, role) {
+        if let (Template::Qwen3_5 | Template::Qwen3_8, Role::Tool) = (self, role) {
             return vec![(tool_response(strip(&m.content), true, true), false)];
         }
         let spoken;
@@ -508,6 +534,13 @@ impl Template {
                     Role::Assistant => think(strip(&m.content)).1,
                     _ => strip(&m.content),
                 },
+            ),
+            Template::Qwen3_8 => (
+                match role {
+                    Role::Assistant => self.reply().to_string(),
+                    _ => format!("<|im_start|>{}\n", role.name()),
+                },
+                strip(&m.content),
             ),
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
@@ -539,12 +572,8 @@ impl Template {
         let head = head + prefix;
         let end = self.end();
         let tail = match self {
-            Template::ChatMl { .. }
-            | Template::Qwen3
-            | Template::Qwen3_5
-            | Template::Gemma3
-            | Template::Gemma4 => "\n",
             Template::Llama3 { .. } | Template::Mistral => "",
+            _ => "\n",
         };
         let mut pieces = match role {
             Role::Assistant => vec![
@@ -563,10 +592,12 @@ impl Template {
     }
 
     /// The text of the tool calls `calls` after the content `content` of a
-    /// reply. [`Template::render`] has checked those of Qwen 3.5.
+    /// reply. [`Template::render`] has checked those of Qwen 3.5 and 3.8.
     fn calls(&self, content: &str, tool_calls: &[ToolCall]) -> String {
         match self {
-            Template::Qwen3_5 => qwen3_5::calls(content, tool_calls).unwrap_or_default(),
+            Template::Qwen3_5 | Template::Qwen3_8 => {
+                qwen3_5::calls(content, tool_calls, *self == Template::Qwen3_8).unwrap_or_default()
+            }
             _ => calls(content, tool_calls),
         }
     }
@@ -608,17 +639,19 @@ impl Template {
         // their think block. A user message that is only a tool's response
         // does not count.
         let query = match self {
-            Template::Qwen3 | Template::Qwen3_5 => messages.iter().rposition(|m| {
-                let c = match self {
-                    Template::Qwen3 => &m.content,
-                    _ => strip(&m.content),
-                };
-                m.role == Role::User
-                    && !(c.starts_with("<tool_response>") && c.ends_with("</tool_response>"))
-            }),
+            Template::Qwen3 | Template::Qwen3_5 | Template::Qwen3_8 => {
+                messages.iter().rposition(|m| {
+                    let c = match self {
+                        Template::Qwen3 => &m.content,
+                        _ => strip(&m.content),
+                    };
+                    m.role == Role::User
+                        && !(c.starts_with("<tool_response>") && c.ends_with("</tool_response>"))
+                })
+            }
             _ => None,
         };
-        if *self == Template::Qwen3_5 {
+        if matches!(self, Template::Qwen3_5 | Template::Qwen3_8) {
             if query.is_none() {
                 return Err(qwen3_5::NO_QUERY.into());
             }
@@ -626,7 +659,7 @@ impl Template {
                 return Err(FIRST_SYSTEM.into());
             }
             for m in rest {
-                qwen3_5::calls("", &m.tool_calls)?;
+                qwen3_5::calls("", &m.tool_calls, false)?;
             }
         }
         // Gemma 3 writes the system message in the first user message and
@@ -647,7 +680,7 @@ impl Template {
             if m.role == Role::Tool {
                 let before = i.checked_sub(1).map(|i| messages[i].role);
                 let (open, content) = match self {
-                    Template::Qwen3_5 => (before.is_some(), strip(&m.content)),
+                    Template::Qwen3_5 | Template::Qwen3_8 => (before.is_some(), strip(&m.content)),
                     _ => (true, &m.content[..]),
                 };
                 let open = open && before != Some(Role::Tool);
@@ -687,7 +720,7 @@ impl Template {
             let last = i + 1 == messages.len();
             let after = m.role == Role::Assistant && query.is_some_and(|q| i > q);
             let always = *self == Template::Qwen3_5;
-            if !(after && (always || last || !reasoning.is_empty())) {
+            if *self == Template::Qwen3_8 || !(after && (always || last || !reasoning.is_empty())) {
                 pieces.extend(self.message(m));
                 continue;
             }
@@ -718,9 +751,12 @@ impl Template {
     }
 
     /// Whether the template writes tools, tool calls and the results of
-    /// tools. Only those of Qwen3 and Qwen 3.5 do.
+    /// tools. Only those of Qwen3, Qwen 3.5 and Qwen 3.8 do.
     pub fn writes_tools(&self) -> bool {
-        matches!(self, Template::Qwen3 | Template::Qwen3_5)
+        matches!(
+            self,
+            Template::Qwen3 | Template::Qwen3_5 | Template::Qwen3_8
+        )
     }
 
     /// The tokens of `messages` and `tools`, as [`Template::render`]
@@ -742,15 +778,15 @@ impl Template {
     /// tool's `name` and its `arguments`, and `</tool_call>`, after the
     /// content of the reply and a newline. The arguments become the JSON
     /// text that transformers' `tojson` writes. Only whitespace may come
-    /// between and after the calls. Qwen 3.5 writes a blank line before the
-    /// calls and each argument in a tag, whose type is in the request's
-    /// `tools`. Other templates write no tool calls, so with them the whole
-    /// text is the content.
+    /// between and after the calls. Qwen 3.5 and 3.8 write a blank line
+    /// before the calls and each argument in a tag, whose type is in the
+    /// request's `tools`. Other templates write no tool calls, so with them
+    /// the whole text is the content.
     pub fn read_reply(&self, text: &str, tools: &[String]) -> Result<Message, String> {
         let mut reply = Message::new(Role::Assistant, text);
         let gap = match self {
             Template::Qwen3 => "\n",
-            Template::Qwen3_5 => "\n\n",
+            Template::Qwen3_5 | Template::Qwen3_8 => "\n\n",
             _ => return Ok(reply),
         };
         let Some(at) = text.find("<tool_call>") else {
@@ -768,7 +804,7 @@ impl Template {
                 return Err(format!("tool call {k} has no </tool_call>"));
             };
             let call = match self {
-                Template::Qwen3_5 => qwen3_5::read_call(call, tools),
+                Template::Qwen3_5 | Template::Qwen3_8 => qwen3_5::read_call(call, tools),
                 _ => tool_call(
                     &Json::parse(call.as_bytes())
                         .map_err(|e| format!("tool call {k} is not JSON: {e}"))?,
@@ -1789,6 +1825,33 @@ mod tests {
         // Qwen3's Thinking models and QwQ always think.
         let thinking = qwen3.replace("enable_thinking is false", "true");
         assert!(parse(&thinking).unwrap_err().contains("<think>"));
+        // Qwen 3.5's and 3.8's, which differ in which replies have a think block.
+        let literals = [
+            "<|im_start|>",
+            "\n</think>\n\n",
+            "<think>\n\n</think>\n\n",
+            qwen3_5::TOOLS_HEAD,
+            qwen3_5::TOOLS_END,
+            qwen3_5::TOOLS_TAIL,
+            "\n\n<tool_call>\n<function=",
+            "<parameter=",
+            "\n</parameter>\n",
+            "</function>\n</tool_call>",
+            "\n<tool_response>\n",
+            "\n</tool_response>",
+        ];
+        let literals: String = (literals.iter())
+            .map(|l| format!("{{{{- {} }}}}", crate::json::quote(l)))
+            .collect();
+        let base = format!("{literals}last_query_index enable_thinking is false");
+        assert_eq!(
+            parse(&format!("{base}{{{{- '\\n<think>\\n' }}}}")),
+            Ok(Template::Qwen3_5)
+        );
+        let apart = format!("{base}{{{{- '<think>\\n' }}}}");
+        let keeps = format!("{apart}{{%- if preserve_thinking is undefined %}}");
+        assert_eq!(parse(&keeps), Ok(Template::Qwen3_8));
+        assert!(parse(&apart).unwrap_err().contains("<think>"));
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
         assert!(parse(&bos).unwrap_err().contains("bos_token"));
         let gemma3 = "{{ bos_token }}{%- if messages[0]['role'] == 'system' -%}\

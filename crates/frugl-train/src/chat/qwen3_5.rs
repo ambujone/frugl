@@ -1,5 +1,6 @@
-//! What Qwen 3.5's chat template writes in another way than Qwen3's: the
-//! tools, and tool calls as tags with a parameter each instead of JSON.
+//! What the chat templates of Qwen 3.5 and 3.8 write in another way than
+//! Qwen3's: the tools, and tool calls as tags with a parameter each
+//! instead of JSON.
 
 use super::{ToolCall, strip};
 use crate::json::Json;
@@ -27,8 +28,9 @@ pub(super) const TOOLS_TAIL: &str = "\n\nIf you choose to call a function ONLY r
 pub(super) const NO_QUERY: &str = "the chat template needs a message from the user";
 
 /// The text of the tool calls `calls` after the content `content` of a
-/// reply. Fails for arguments that are not a JSON object.
-pub(super) fn calls(content: &str, calls: &[ToolCall]) -> Result<String, String> {
+/// reply, with `json` as Qwen 3.8 writes it. Fails for arguments that are
+/// not a JSON object.
+pub(super) fn calls(content: &str, calls: &[ToolCall], json: bool) -> Result<String, String> {
     let mut text = String::new();
     for (i, c) in calls.iter().enumerate() {
         text += match i {
@@ -44,18 +46,23 @@ pub(super) fn calls(content: &str, calls: &[ToolCall]) -> Result<String, String>
         };
         text += &format!("<tool_call>\n<function={}>\n", c.name);
         for (name, value) in &arguments {
-            text += &format!("<parameter={name}>\n{}\n</parameter>\n", written(value));
+            text += &format!(
+                "<parameter={name}>\n{}\n</parameter>\n",
+                written(value, json)
+            );
         }
         text += "</function>\n</tool_call>";
     }
     Ok(text)
 }
 
-/// `v` as the template writes the value of a parameter: text as it is,
-/// lists and objects as JSON and the rest as Python's `str`.
-fn written(v: &Json) -> String {
+/// `v` as the template writes the value of a parameter: text as it is and
+/// lists and objects as JSON. The rest is JSON too with `json`, or else
+/// what Python's `str` writes.
+fn written(v: &Json, json: bool) -> String {
     match v {
         Json::Str(s) => s.clone(),
+        v if json => v.tojson(),
         Json::Bool(true) => "True".into(),
         Json::Bool(false) => "False".into(),
         Json::Null => "None".into(),
@@ -144,14 +151,18 @@ mod tests {
             arguments: arguments.into(),
         };
         let both = [one("f", arguments), one("g", "{}")];
-        let written = calls("Sure.", &both).unwrap();
-        assert!(
-            written.starts_with("\n\n<tool_call>\n<function=f>\n<parameter=s>\n5\n</parameter>\n")
-        );
-        let read = Template::Qwen3_5.read_reply(&format!("Sure.{written}"), &[TOOL.into()]);
         let mut want = Message::new(Role::Assistant, "Sure.");
         want.tool_calls = both.to_vec();
-        assert_eq!(read, Ok(want));
+        for (template, yes) in [(Template::Qwen3_5, "True"), (Template::Qwen3_8, "true")] {
+            let written = calls("Sure.", &both, template == Template::Qwen3_8).unwrap();
+            assert!(
+                written
+                    .starts_with("\n\n<tool_call>\n<function=f>\n<parameter=s>\n5\n</parameter>\n")
+            );
+            assert!(written.contains(&format!("<parameter=b>\n{yes}\n</parameter>\n")));
+            let read = template.read_reply(&format!("Sure.{written}"), &[TOOL.into()]);
+            assert_eq!(read, Ok(want.clone()));
+        }
         let call = |s: &str| read_call(s, &[TOOL.into()]).map(|c| c.arguments);
         assert_eq!(
             call("<function=f><parameter=n>many</parameter></function>"),
@@ -180,7 +191,7 @@ mod tests {
             assert_eq!(call(text), Err(err.to_string()), "{text}");
         }
         assert!(
-            calls("", &[one("f", "[1]")])
+            calls("", &[one("f", "[1]")], false)
                 .unwrap_err()
                 .contains("not a JSON object")
         );
