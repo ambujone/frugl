@@ -203,7 +203,7 @@ Where is my order?,It left our shop on Monday.
 
 <section class="card" id="saved" aria-labelledby="saved-title" hidden>
   <h2 id="saved-title"><span class="num">4</span>Use it</h2>
-  <p>On your own computer you can chat with the model here. This web page only plays recordings.</p>
+  <p>On your own computer you can chat with the model here and save it to a folder. This web page only plays recordings.</p>
   <div hidden>
   <div class="talk" id="talk" role="log" aria-label="Chat" hidden></div>
   <form class="say" id="say">
@@ -213,13 +213,26 @@ Where is my order?,It left our shop on Monday.
   </form>
   <p class="muted" id="say-more" role="status"></p>
   </div>
-  <h3>Keep it</h3>
-  <p>On your own computer you keep the model. It is in a folder like this one:</p>
-  <pre id="saved-dir"></pre>
-  <p>Lines like these in a terminal talk to it:</p>
-  <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
+  <div id="keep-it" hidden>
+    <h3>Keep it</h3>
+    <p>Save the model to a folder of its own. Then it works without this page.</p>
+    <form class="say" id="save">
+      <label for="name">Name</label>
+      <input type="text" id="name" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60">
+      <button class="button" type="submit" id="save-go">Save to a folder</button>
+    </form>
+    <p class="bad" id="save-bad" role="alert" hidden></p>
+    <div id="folder" hidden>
+      <p class="good" role="status">Saved. The model is in this folder:</p>
+      <div class="command"><pre id="folder-dir"></pre><button class="button" type="button" id="folder-show">Show the folder</button></div>
+      <p>To talk to it open a terminal and paste this line:</p>
+      <div class="command"><pre id="folder-chat"></pre><button class="button" type="button" data-copy="folder-chat">Copy</button></div>
+    </div>
+  </div>
   <details id="went">
     <summary>How the training went</summary>
+    <p>On your own computer your examples, what the model learned and all that frugl printed are in a folder like this one:</p>
+    <pre id="saved-dir"></pre>
   </details>
 </section>
 

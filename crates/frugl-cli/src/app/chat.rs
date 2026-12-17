@@ -63,30 +63,30 @@ impl Chat {
         self.server.try_wait().ok().flatten()?;
         let text = std::fs::read(self.dir.join(OUTPUT)).unwrap_or_default();
         Some(match error_of(&String::from_utf8_lossy(&text)) {
-            Some(e) => plain(&self.dir, &e),
+            Some(e) => {
+                changed(&self.dir, &e).unwrap_or_else(|| format!("The model did not start: {e}"))
+            }
             None => "The model stopped. Ask again to start it.".into(),
         })
     }
 }
 
-/// The error of `frugl serve` in words for the page, if it comes from a
-/// change in the folder `dir` of the run.
-fn plain(dir: &Path, error: &str) -> String {
+/// The error of a command that read the model of the run in `dir` in words
+/// for the page, if it comes from a change in that folder.
+pub fn changed(dir: &Path, error: &str) -> Option<String> {
     if error.contains("trained on other weights") {
-        return "The model in the folder of this run is not the model that it started from. What \
-                it learned works only with that one. Put its files back or train again."
-            .into();
+        let text = "The model in the folder of this run is not the model that it started from. \
+                    What it learned works only with that one. Put its files back or train again.";
+        return Some(text.into());
     }
     let weights = hub::weight_files(dir).unwrap_or_else(|_| vec!["model.safetensors".into()]);
     let files = ["model.frugl", LEARNED, "tokenizer.json"].map(String::from);
     let files = [files.to_vec(), weights].concat();
-    match files.iter().find(|f| !dir.join(f).exists()) {
-        Some(f) => format!(
-            "The folder of this run has no {f} any more and the model needs it. Put the file \
-             back or train again."
-        ),
-        None => format!("The model did not start: {error}"),
-    }
+    let gone = files.iter().find(|f| !dir.join(f).exists())?;
+    Some(format!(
+        "The folder of this run has no {gone} any more and the model needs it. Put the file \
+         back or train again."
+    ))
 }
 
 /// The answer of the model, as `frugl serve` streams it.
@@ -154,6 +154,11 @@ fn server(app: &App) -> Result<(u16, Option<String>), HttpError> {
             let mut state = app.lock();
             let state = &mut *state;
             let run = match &state.run {
+                Some(run) if run.saving() => {
+                    return Err(busy(
+                        "The model is being saved. Talk to it when that is done.",
+                    ));
+                }
                 Some(run) if run.phase == Phase::Done => run,
                 Some(run) if run.active() => {
                     return Err(busy("A model trains now. Talk to it when it is done."));

@@ -52,6 +52,7 @@ async function readStream(body, each) {
 }
 
 const running = () => ["download", "prepare", "train", "test"].includes(now.run?.phase);
+const saving = () => now.run?.saved?.phase === "working";
 
 /** The model to train next. While a run goes on it is the model of that run. */
 function choice() {
@@ -286,7 +287,6 @@ function showRun() {
   $("note").textContent = r.note;
   $("saved").hidden = r.phase !== "done";
   $("saved-dir").textContent = r.dir;
-  $("saved-chat").textContent = r.chat;
   // Before the first step there is nothing to keep.
   asking &&= r.phase === "train" && !last && !r.keep;
   $("ask").hidden = !asking;
@@ -294,7 +294,8 @@ function showRun() {
   $("stop").textContent = r.phase === "test" ? "Skip the test" : "Stop";
   showResult(r);
   showChat(r);
-  $("again").hidden = busy;
+  showSaved(r);
+  $("again").hidden = busy || saving();
   draw(r);
 }
 
@@ -308,7 +309,7 @@ function showChat(r) {
   }
   $("talk").hidden = !chat.length;
   $("over").hidden = !chat.length || waiting;
-  $("send").disabled = waiting;
+  $("send").disabled = waiting || saving();
   const box = $("talk");
   while (box.children.length > chat.length) box.lastChild.remove();
   chat.forEach((m, i) => {
@@ -352,6 +353,46 @@ $("over").addEventListener("click", () => {
   showChat(now.run);
   $("message").focus();
 });
+
+// The folder of the run that the name of the copy is for, and why the server did not take the name.
+let nameDir = null, saveBad = "";
+
+/** The copy of the model that the user asked for: its folder and the line that talks to it. */
+function showSaved(r) {
+  if (nameDir !== r.dir && r.save_as) {
+    [nameDir, saveBad] = [r.dir, ""];
+    $("name").value = r.save_as;
+  }
+  const copy = r.saved, bad = saveBad || copy?.error;
+  $("name").disabled = $("save-go").disabled = saving();
+  $("save-go").textContent = saving() ? "Saving" : "Save to a folder";
+  $("save-bad").hidden = !bad;
+  $("save-bad").textContent = bad;
+  $("folder").hidden = copy?.phase !== "done";
+  $("folder-dir").textContent = copy?.dir;
+  $("folder-chat").textContent = copy?.command;
+}
+
+/** Asks the server for something that it does with the saved model. */
+async function askSave(path, body) {
+  saveBad = "";
+  try {
+    now = await ask(path, { method: "POST", body: JSON.stringify(body) });
+  } catch (e) {
+    saveBad = e.message;
+  }
+  show();
+  refresh();
+}
+
+$("save").addEventListener("submit", (e) => {
+  e.preventDefault();
+  // The name of a folder that needs no quotes in a terminal.
+  const name = $("name").value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "");
+  $("name").value = name;
+  askSave("/api/save", { name });
+});
+$("folder-show").addEventListener("click", () => askSave("/api/show", {}));
 
 // Whether the page lists all the answers of the test, and how many it lists at first.
 let all = false;
@@ -555,7 +596,7 @@ async function refresh() {
   try {
     now = await ask("/api/state");
     show();
-    if (now.models.every((m) => m.fits !== null) && !running()) wait = 4000;
+    if (now.models.every((m) => m.fits !== null) && !running() && !saving()) wait = 4000;
   } catch (e) {
     // frugl app was started again, so this page has an old token.
     if (e.status === 403) return location.reload();

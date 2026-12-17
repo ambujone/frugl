@@ -218,9 +218,10 @@ command runs and Ctrl-C stops both.
    after another. Right means the same text. Capitals and a period at the end do
    not count. Fewer than 10 questions give no score. For other answers the page
    shows the first 5 questions and the error before and after.
-5. **Use it.** Talk to the model on the page or copy the command for a terminal.
-   The page starts `frugl serve` with the first message and stops it when you
-   train again or end `frugl app`.
+5. **Use it.** Talk to the model on the page. The page starts `frugl serve` with
+   the first message and stops it when you train again or end `frugl app`.
+   Then save the model under a name you pick. The page shows its folder and the
+   line for a terminal that talks to it.
 
 Two examples come with the page. One has requests to a home assistant to sort by
 kind and the other has chats with a pirate.
@@ -230,6 +231,13 @@ started from, what it learned (`learned.safetensors`) and all that the commands
 printed. `train.frugl` is the program that trained and `model.frugl` is the one for
 `frugl chat` and `frugl serve`. The learned file works only with the model next to
 it, so keep the folder together. `--dir` picks another folder.
+
+A model that you save goes to `~/frugl-runs/models/NAME`. This is what
+`frugl export --merge-lora --weights bf16` writes, so the folder has the whole
+model and works without the run. A name that is taken is refused and nothing is
+written over. If your examples share a system message it is in `system.txt` and
+the line for the terminal passes it on.
+
 A run reads twice as many examples as it learns from, picked at random, in at
 least 60 and at most 1,500 steps of 4. `--steps` sets another number.
 
