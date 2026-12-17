@@ -25,6 +25,8 @@ brew install ambujone/tap/frugl
 **[Make this model in 5 minutes](#try-it-in-5-minutes)** on your computer or
 **[teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html)**
 with no login and no install.
+[Watch a recording of the page of `frugl app`](https://ambujone.github.io/frugl/app.html),
+where you train a model with a few clicks.
 
 ### Free notebooks
 
