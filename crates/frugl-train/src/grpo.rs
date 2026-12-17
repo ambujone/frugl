@@ -101,6 +101,9 @@ impl Trainer {
                     grpo: Some(grpo),
                 }),
             }
+            if o.stopped() {
+                break;
+            }
         }
         Ok((losses, times))
     }
