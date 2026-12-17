@@ -52,6 +52,10 @@ a model or a dataset first. Their guide link has the download.
 - [support](support): teaches Qwen3-0.6B a shop's support rules from 6,000
   old chats and scores it on 400 new ones. Its README has the commands and
   the results.
+- [jobs](jobs): teaches Qwen3-0.6B to read receipts, write SQL, understand
+  a home assistant or work out numbers from company reports. Each job has a
+  test and a pass mark. One command runs a job from the download to the
+  score.
 
 **Train with a reward**
 
