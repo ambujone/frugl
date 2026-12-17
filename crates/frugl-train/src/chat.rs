@@ -301,13 +301,13 @@ impl Template {
                 && has("last_query_index")
                 && qwen3_5.iter().all(|s| lit(s))
             {
-                // Qwen 3.8's writes the start of a think block apart from
-                // the role, and keeps the block of every reply unless asked
-                // not to.
-                let found = if lit("\n<think>\n") {
-                    Some(Template::Qwen3_5)
-                } else if lit("<think>\n") && has("preserve_thinking is undefined") {
+                // Qwen 3.8's keeps the think block of every reply unless
+                // asked not to. Its first version wrote the start of a
+                // block together with the role, as Qwen 3.5's does.
+                let found = if has("preserve_thinking is undefined") {
                     Some(Template::Qwen3_8)
+                } else if lit("\n<think>\n") {
+                    Some(Template::Qwen3_5)
                 } else {
                     None
                 };
@@ -1853,13 +1853,14 @@ mod tests {
             .map(|l| format!("{{{{- {} }}}}", crate::json::quote(l)))
             .collect();
         let base = format!("{literals}last_query_index enable_thinking is false");
-        assert_eq!(
-            parse(&format!("{base}{{{{- '\\n<think>\\n' }}}}")),
-            Ok(Template::Qwen3_5)
-        );
+        let joined = format!("{base}{{{{- '\\n<think>\\n' }}}}");
+        assert_eq!(parse(&joined), Ok(Template::Qwen3_5));
+        // Both versions of Qwen 3.8's.
         let apart = format!("{base}{{{{- '<think>\\n' }}}}");
-        let keeps = format!("{apart}{{%- if preserve_thinking is undefined %}}");
-        assert_eq!(parse(&keeps), Ok(Template::Qwen3_8));
+        for version in [&apart, &joined] {
+            let keeps = format!("{version}{{%- if preserve_thinking is undefined %}}");
+            assert_eq!(parse(&keeps), Ok(Template::Qwen3_8));
+        }
         assert!(parse(&apart).unwrap_err().contains("<think>"));
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
         assert!(parse(&bos).unwrap_err().contains("bos_token"));
