@@ -6,6 +6,7 @@
 mod tools;
 
 use frugl_ir::DType;
+use frugl_train::json::Json;
 use frugl_train::safetensors::{SafeTensors, f16_to_f32};
 use frugl_train::{
     COptions, Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
@@ -381,16 +382,54 @@ fn write_as(path: &Path, dtype: &str, tensors: &[Tensor]) {
 /// weights, so a learned file of one works with the others.
 #[test]
 fn a_multimodal_model_is_a_base_too() {
-    if !have_cc() {
-        eprintln!("skipped, no `cc` found");
-        return;
-    }
-    let dir = temp_dir("multimodal");
     let text = CONFIGS[3].replace(r#""architectures": ["Gemma3ForCausalLM"], "#, "");
     let config = format!(
         r#"{{"architectures": ["Gemma3ForConditionalGeneration"], "text_config": {text}}}"#
     );
-    let src = program(&config, 2, "q,down");
+    let names = ["self_attn.q_proj", "mlp.down_proj"];
+    let modules = (0..2).flat_map(|l| names.map(|n| format!("{l}.{n}")));
+    adapts_a_multimodal_model("gemma3", &config, "q,down", modules.collect());
+}
+
+/// So is a Qwen 3.5, whose layers do not all have the same modules.
+#[test]
+fn a_multimodal_model_with_two_kinds_of_layers_is_a_base_too() {
+    let modules = (0..6).flat_map(|l| {
+        let mixer: &[&str] = match l {
+            3 | 5 => &[
+                "self_attn.q_proj",
+                "self_attn.k_proj",
+                "self_attn.v_proj",
+                "self_attn.o_proj",
+            ],
+            _ => &["linear_attn.in_proj_qkv", "linear_attn.out_proj"],
+        };
+        let mlp = ["mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"];
+        (mixer.iter().chain(&mlp))
+            .map(|n| format!("{l}.{n}"))
+            .collect::<Vec<_>>()
+    });
+    let config = include_str!("qwen3_5_config.json");
+    adapts_a_multimodal_model("qwen3-5", config, "all", modules.collect());
+}
+
+/// Trains LoRA on `targets` of the text model of `config` from its file in
+/// each layout and checks that the adapters have PEFT's names for
+/// `modules`, which start at the number of a layer, and work on any of the
+/// files.
+fn adapts_a_multimodal_model(name: &str, config: &str, targets: &str, mut modules: Vec<String>) {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    modules.sort();
+    let mut targets_of_peft: Vec<&str> = (modules.iter())
+        .map(|m| m.rsplit('.').next().unwrap())
+        .collect();
+    targets_of_peft.sort();
+    targets_of_peft.dedup();
+    let dir = temp_dir(name);
+    let src = program(config, 2, targets);
     write_base(&dir, &src, &["_lora_"], 7);
     let base = dir.join("model.safetensors");
     let mut st = SafeTensors::open(&base).unwrap();
@@ -406,7 +445,9 @@ fn a_multimodal_model_is_a_base_too() {
                 (t.name.replacen("model.", prefix, 1), t.shape, values)
             })
             .collect();
-        tensors.push((format!("{other}vision_tower.w"), vec![2], vec![1.0, 2.0]));
+        for part in ["vision_tower.w", "visual.w"] {
+            tensors.push((format!("{other}{part}"), vec![2], vec![1.0, 2.0]));
+        }
         write_as(&dir.join(file), "BF16", &tensors);
     }
     // The program without LoRA, as `frugl export` runs it.
@@ -448,22 +489,36 @@ fn a_multimodal_model_is_a_base_too() {
         // PEFT gets the names of the modules in the model that it adapts.
         let st = SafeTensors::open(&file).unwrap();
         hashes.push(st.meta("frugl.base").unwrap().to_string());
-        let (model, targets) = match from {
-            "text" => ("model", r#"["q_proj", "down_proj"]"#),
+        let (model, pattern) = match from {
+            "text" => ("model", None),
             _ => (
                 "model.language_model",
-                r#""(.*\\.language_model\\..*\\.)?(q_proj|down_proj)""#,
+                Some(r"(.*\.language_model\..*\.)?("),
             ),
         };
-        assert_eq!(st.tensors.len(), 2 * 2 * 2);
         let prefix = format!("base_model.model.{model}.layers.");
-        assert!(st.tensors.iter().all(|t| t.name.starts_with(&prefix)));
-        let config = std::fs::read_to_string(folder.join("adapter_config.json")).unwrap();
-        assert!(
-            config.contains(&format!("\"target_modules\": {targets}\n")),
-            "{config}"
-        );
-        frugl_train::json::Json::parse(config.as_bytes()).unwrap();
+        for side in ["lora_A", "lora_B"] {
+            let mut got: Vec<&str> = (st.tensors.iter())
+                .filter_map(|t| t.name.strip_suffix(&format!(".{side}.weight")))
+                .map(|n| n.strip_prefix(&prefix).unwrap())
+                .collect();
+            got.sort();
+            assert_eq!(got, modules, "{from}");
+        }
+        assert_eq!(st.tensors.len(), 2 * modules.len());
+        let config = std::fs::read(folder.join("adapter_config.json")).unwrap();
+        let config = Json::parse(&config).unwrap();
+        let mut got: Vec<&str> = match (config.get("target_modules").unwrap(), pattern) {
+            (Json::Arr(list), None) => list.iter().map(|t| t.as_str().unwrap()).collect(),
+            (Json::Str(all), Some(pattern)) => (all.strip_prefix(pattern))
+                .and_then(|t| t.strip_suffix(')'))
+                .unwrap()
+                .split('|')
+                .collect(),
+            (other, _) => panic!("{from}: {other:?}"),
+        };
+        got.sort();
+        assert_eq!(got, targets_of_peft, "{from}");
     }
     assert!(hashes.iter().all(|h| *h == hashes[0]), "{hashes:?}");
     assert!(full.iter().all(|l| *l == full[0]));
