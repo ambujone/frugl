@@ -112,6 +112,8 @@ pub struct Trainer {
     pub tensors: Vec<(String, String)>,
     /// The params that the train block freezes.
     frozen: Vec<String>,
+    /// The file that the program's model starts from, if it names one.
+    base: Option<PathBuf>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
     /// Optimizer states that the planned step stores in int8.
@@ -492,7 +494,7 @@ impl Trainer {
             let path = data_path(dir, data, k, file);
             Ok((path.display().to_string(), Some(read_data(&path, prompts)?)))
         })?;
-        t.dir = dir.to_path_buf();
+        t.set_dir(module, dir);
         Ok(t)
     }
 
@@ -509,7 +511,7 @@ impl Trainer {
     /// give the vocabulary. The params stay f32, and the models that sample
     /// store them as they ask.
     pub fn for_model(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
-        Trainer::build(module, Weights::F32, |k, file| {
+        let mut t = Trainer::build(module, Weights::F32, |k, file| {
             let path = data_path(dir, data, k, file);
             // Sampling needs no conversations either.
             let ext = path.extension().and_then(|e| e.to_str());
@@ -520,7 +522,16 @@ impl Trainer {
                 Some(read_data(&path, false)?)
             };
             Ok((path.display().to_string(), d))
-        })
+        })?;
+        t.set_dir(module, dir);
+        Ok(t)
+    }
+
+    /// Sets the directory that the files of `module` are relative to.
+    fn set_dir(&mut self, module: &Module, dir: &Path) {
+        self.dir = dir.to_path_buf();
+        let file = module.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+        self.base = file.map(|f| dir.join(f));
     }
 
     /// Makes the prefill of a trainer that [`Trainer::for_model`] made of
@@ -717,6 +728,7 @@ impl Trainer {
             kv,
             tensors: train.tensors.clone(),
             frozen: train.frozen.clone(),
+            base: None,
             allow: frugl_plan::Allow::of(&train.allow).0,
             stored: Vec::new(),
             fitted: None,
