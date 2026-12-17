@@ -16,20 +16,41 @@ function el(tag, props, ...kids) {
   return node;
 }
 
-/** Asks playback.js, which answers in place of the server of frugl app. */
-async function ask(path, options = {}) {
+/** Asks playback.js, which answers in place of the server of frugl app. With `each` the answer is text that comes a piece at a time. */
+async function ask(path, { each, ...options } = {}) {
   let answer;
   try {
     answer = await playback(path, options.body);
   } catch {
     throw Object.assign(new Error("The recording did not load. Check your connection and load this page again."), { gone: true });
   }
+  if (each && answer.ok) return readStream(answer.body, each);
   const body = await answer.json();
-  if (!answer.ok) throw Object.assign(new Error(body.error), { status: answer.status });
+  const { code, message } = body.error || {};
+  if (code === "context_length_exceeded") throw new Error("This chat is too long for the model. Start over.");
+  if (!answer.ok) throw Object.assign(new Error(message || body.error), { status: answer.status });
   return body;
 }
 
-const running = () => ["download", "prepare", "train"].includes(now.run?.phase);
+/** Gives `each` the pieces of text in a stream of OpenAI's chat completions API. */
+async function readStream(body, each) {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  for (let rest = "";;) {
+    const { done, value } = await reader.read().catch(() => ({ done: true }));
+    if (done) throw new Error("The answer ended early. Ask again.");
+    const events = (rest + value).split("\n\n");
+    rest = events.pop();
+    for (const event of events) {
+      const data = event.replace(/^data: /, "");
+      if (data === "[DONE]") return;
+      const choice = JSON.parse(data).choices?.[0];
+      if (choice?.delta.content) each(choice.delta.content);
+      if (choice?.finish_reason === "length") each(" ...");
+    }
+  }
+}
+
+const running = () => ["download", "prepare", "train", "test"].includes(now.run?.phase);
 
 /** The model of the run that is on the page, or the one to train next. */
 function choice() {
@@ -141,7 +162,10 @@ function showRun() {
   $("ready").hidden = here;
   $("run").hidden = !here;
   for (const input of [$("file"), ...own]) input.disabled = busy;
-  if (!here) return showReady();
+  if (!here) {
+    $("saved").hidden = true;
+    return showReady();
+  }
   const started = r.step > 0, last = r.step === r.steps;
   const states = {
     download: ["Downloading " + r.name + " (" + r.size + ")", "Nothing is downloaded to your computer."],
@@ -149,6 +173,7 @@ function showRun() {
     train: !started ? ["Getting ready", "frugl builds the program that trains this model. The first time takes longer."]
       : last || r.keep ? ["Saving what it learned", ""]
       : ["Playing the training of " + r.name, "Nothing is trained on your computer."],
+    test: ["Saved. Now it answers the questions kept aside", "It answers each one twice: as it was before the training and as it is now."],
     done: [last ? "Done. " + r.name + " learned from the examples." : "Stopped after " + r.step + " of " + r.steps + " steps. It kept what it learned.", ""],
     stopped: ["Stopped.", "You can play the recording again."],
     failed: ["This did not work.", r.error],
@@ -161,6 +186,9 @@ function showRun() {
   $("progress").hidden = !busy;
   $("bar").style.width = 100 * part + "%";
   $("progress").setAttribute("aria-valuenow", Math.round(100 * part));
+  // The curve is for the wait. After it the answers say more.
+  const place = $(r.phase === "done" ? "went" : "live");
+  if ($("curve").parentElement !== place) place.append($("curve"));
   $("curve").hidden = !r.loss.length && !r.kept.length;
   $("step").textContent = r.step + " of " + r.steps;
   $("progress-now").hidden = !busy;
@@ -173,25 +201,131 @@ function showRun() {
   // Before the first step there is nothing to keep.
   asking &&= r.phase === "train" && !last && !r.keep;
   $("ask").hidden = !asking;
-  $("stop").hidden = !busy || asking || r.keep;
+  $("stop").hidden = !busy || asking || (r.keep && r.phase === "train");
+  $("stop").textContent = r.phase === "test" ? "Skip the test" : "Stop";
   showResult(r);
+  showChat(r);
   $("again").hidden = busy;
   draw(r);
 }
 
-/** The error on the examples kept aside, before the training and after it. */
+// The chat with the trained model, the folder of its run and whether an answer is on its way.
+let chat = [], chatDir = null, waiting = false;
+
+function showChat(r) {
+  if (chatDir !== r.dir) {
+    [chat, chatDir] = [[], r.dir];
+    $("say-more").textContent = "";
+  }
+  $("talk").hidden = !chat.length;
+  $("over").hidden = !chat.length || waiting;
+  $("send").disabled = waiting;
+  const box = $("talk");
+  while (box.children.length > chat.length) box.lastChild.remove();
+  chat.forEach((m, i) => {
+    const line = box.children[i] || box.appendChild(el("p"));
+    line.className = m.role;
+    if (line.textContent !== m.content) line.textContent = m.content;
+  });
+}
+
+$("say").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const words = $("words").value.trim(), r = now.run;
+  if (!words || waiting) return;
+  const asked = [...chat, { role: "user", content: words }];
+  const reply = { role: "assistant", content: "" };
+  const mine = chat = [...asked, reply];
+  waiting = true;
+  $("words").value = "";
+  $("say-more").textContent = asked.length === 1 ? "The first answer takes longer. The model has to start." : "";
+  showChat(r);
+  const each = (text) => {
+    $("say-more").textContent = "";
+    reply.content += text;
+    showChat(now.run);
+    $("talk").scrollTop = $("talk").scrollHeight;
+  };
+  try {
+    await ask("/api/chat", { method: "POST", body: JSON.stringify({ messages: asked }), each });
+    $("say-more").textContent = reply.content ? "" : "The model answered with nothing.";
+  } catch (error) {
+    // The message goes back to where it was typed.
+    if (chat === mine) chat = asked.slice(0, -1);
+    $("words").value ||= words;
+    $("say-more").textContent = error.message;
+  }
+  waiting = false;
+  showChat(now.run);
+});
+$("over").addEventListener("click", () => {
+  chat = [];
+  showChat(now.run);
+  $("words").focus();
+});
+
+// Whether the page lists all the answers of the test, and how many it lists at first.
+let all = false;
+const FIRST = 3;
+
+/** What the training changed: a score if answers are right or wrong, or else the error on the examples kept aside. */
 function showResult(r) {
-  const first = r.kept[0], last = r.kept.at(-1);
-  $("result").hidden = r.phase !== "done" || r.kept.length < 2;
+  const score = r.compare?.score, first = r.kept[0], last = r.kept.at(-1);
+  $("result").hidden = r.phase !== "done" || !(r.compare || r.kept.length > 1);
   if ($("result").hidden) return;
-  // More digits only where one would show no change.
-  const digits = [1, 2].find((n) => first[1].toFixed(n) !== last[1].toFixed(n)) || 2;
-  $("before").textContent = first[1].toFixed(digits);
-  $("after").textContent = last[1].toFixed(digits);
-  $("after-what").textContent = last[0] === r.step ? "after" : "at step " + last[0];
-  $("result-more").textContent = last[1] < first[1]
-    ? "Lower is better. This says how far its answers are from the examples."
-    : "Lower is better, so this run did not help. Give it more examples or try a larger model.";
+  let before, after, when = "after", more, why = "";
+  if (score) {
+    $("result-what").textContent = "Right answers to " + score.of + " questions it has not seen";
+    [before, after] = [score.before, score.after].map((n) => n + " of " + score.of);
+    more = "Right means the same answer as in the examples. Capitals do not count. Always answering \"" + score.common + "\" would get " + score.always + ". ";
+    if (score.after <= score.before) more += "This run did not help. Give it more examples or try a larger model.";
+    else if (score.after <= score.always) more += "The model is no better than that yet. Give it more examples or try a larger model.";
+    // Without this a low number before looks like a broken model.
+    const words = (text) => text.trim().split(/\s+/).length;
+    const longest = Math.max(...r.compare.rows.map((a) => words(a.right)));
+    const sentences = r.compare.rows.filter((a) => !a.beforeRight && words(a.before) > longest).length;
+    if (2 * sentences > score.of) {
+      why = "Before the training it mostly answered in sentences and only the same answer counts as right. That is why the first number is "
+        + (score.before ? "low." : "0.");
+    }
+  } else if (r.kept.length > 1) {
+    $("result-what").textContent = "Error on examples it has not seen";
+    // More digits only where one would show no change.
+    const digits = [1, 2].find((n) => first[1].toFixed(n) !== last[1].toFixed(n)) || 2;
+    [before, after] = [first[1].toFixed(digits), last[1].toFixed(digits)];
+    if (last[0] !== r.step) when = "at step " + last[0];
+    more = last[1] < first[1]
+      ? "Lower is better. This says how far its answers are from the examples."
+      : "Lower is better, so this run did not help. Give it more examples or try a larger model.";
+  }
+  $("result-why").hidden = !why;
+  $("result-why").textContent = why;
+  document.querySelector(".result").hidden = before === undefined;
+  $("before").textContent = before;
+  $("after").textContent = after;
+  $("after-what").textContent = when;
+  $("result-more").textContent = more;
+  showAnswers(r);
+}
+
+/** The first questions kept aside, each with the two answers of the model and the right one. */
+function showAnswers(r) {
+  const c = r.compare;
+  $("compare").hidden = !c;
+  if (!c) return;
+  $("all").hidden = all || c.rows.length <= FIRST;
+  $("compare-more").textContent = "The model did not learn from these. They come in the order of the file."
+    + (c.few ? " There are too few of them for a score." : "");
+  $("all").textContent = "Show all " + c.rows.length;
+  const rows = all ? c.rows : c.rows.slice(0, FIRST);
+  const key = r.dir + rows.length;
+  if ($("answers").dataset.key === key) return;
+  $("answers").dataset.key = key;
+  const reply = (name, text, right) => el("div", {}, el("dt", {}, name),
+    el("dd", { className: right === null ? "" : right ? "right" : "wrong" }, text || "(no answer)",
+      ...(right === null ? [] : [el("span", { className: "hide" }, right ? " (right)" : " (wrong)")])));
+  $("answers").replaceChildren(...rows.map((a) => el("article", {}, el("p", {}, a.question),
+    el("dl", {}, reply("Before", a.before, a.beforeRight), reply("After", a.after, a.afterRight), reply("In the examples", a.right, null)))));
 }
 
 /** The error at each step: a line for the examples it learns from and dots for those kept aside. */
@@ -248,7 +382,7 @@ $("go").addEventListener("click", async () => {
   $("go-bad").hidden = true;
   try {
     now = await ask("/api/train", { method: "POST", body: JSON.stringify({ model: choice().id }) });
-    closed = false;
+    closed = all = false;
     show();
     $("train").scrollIntoView({ block: "start" });
   } catch (e) {
@@ -271,6 +405,10 @@ $("on").addEventListener("click", () => {
   asking = false;
   show();
 });
+$("all").addEventListener("click", () => {
+  all = true;
+  show();
+});
 $("again").addEventListener("click", () => {
   picked = now.run.model;
   closed = true;
@@ -289,6 +427,7 @@ for (const b of document.querySelectorAll("[data-copy]")) {
     setTimeout(() => { b.textContent = "Copy"; }, 2000);
   });
 }
+$("went").addEventListener("toggle", () => now.run && draw(now.run));
 addEventListener("resize", () => now?.run && !closed && draw(now.run));
 
 function showAlert(error) {

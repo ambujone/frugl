@@ -42,7 +42,7 @@
     <p><b>26 of 31</b><span>right after</span></p>
   </div>
   <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
-  <p class="how">You see a recording of a real run on a cloud computer with 8 processor cores. It took 8 min 16 s.</p>
+  <p class="how">You see a recording of a real run on a cloud computer with 8 processor cores. The download and the training took 8 min 16 s.</p>
 </div>
 </header>
 
@@ -58,7 +58,7 @@
   </fieldset>
   <form class="check" id="check">
     <h3>Will your model train on your computer?</h3>
-    <p class="muted">Pick a model and the memory of your computer. The answer comes from the planner of frugl. Nothing is downloaded to your computer.</p>
+    <p class="muted">Pick a model and the memory of your computer. The answer comes from the planner of frugl. The model is not downloaded.</p>
     <p class="ask-model">
       <label>Model<select id="check-model" autocomplete="off">
         <option value="">Choose a model</option>
@@ -134,26 +134,27 @@ Where is my order?,It left our shop on Monday.
     <p class="state" id="state" role="status"></p>
     <p class="muted" id="state-more"></p>
     <p class="tape"><b>Recording</b> <span id="tape"></span></p>
-    <div id="answers" hidden>
-      <div class="three" id="score">
-        <p><b id="score-before"></b><span>right before</span></p>
-        <p><b id="score-after"></b><span>right after</span></p>
+    <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div id="result" hidden>
+      <div class="result">
+        <h3 id="result-what"></h3>
+        <div class="three">
+          <p><b id="before"></b><span>before</span></p>
+          <p><b id="after"></b><span id="after-what">after</span></p>
+        </div>
+        <p class="muted" id="result-more"></p>
+        <p class="muted" id="result-why" hidden></p>
       </div>
-      <p class="muted" id="answers-from"></p>
-      <div id="answers-all"></div>
-      <p id="answers-note"></p>
+      <div id="compare" hidden>
+        <h3>The same questions before and after</h3>
+        <p class="muted" id="compare-more"></p>
+        <div id="answers"></div>
+        <p class="actions"><button class="button" type="button" id="all"></button></p>
+      </div>
       <p class="actions"><a class="button primary" href="#yours">Do this with your own examples</a></p>
       <p class="star"><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
     </div>
-    <div class="result" id="result" hidden>
-      <h3>Error on examples it has not seen</h3>
-      <div class="three">
-        <p><b id="before"></b><span>before</span></p>
-        <p><b id="after"></b><span id="after-what">after</span></p>
-      </div>
-      <p class="muted" id="result-more"></p>
-    </div>
-    <div class="progress" id="progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i id="bar"></i></div>
+    <div id="live">
     <div id="curve" hidden>
       <div class="three" id="progress-now">
         <p><b id="step"></b><span>steps</span></p>
@@ -165,13 +166,8 @@ Where is my order?,It left our shop on Monday.
       <p class="key"><span class="learns">on the examples it learns from, as an average</span><span class="kept">on the examples kept aside</span></p>
       <p class="muted">Lower is better. A curve that goes up and down a little is normal.</p>
     </div>
-    <p class="note" id="note" hidden></p>
-    <div id="saved" hidden>
-      <p>On your own computer you keep the model. It is in a folder like this one:</p>
-      <pre id="saved-dir"></pre>
-      <p>Lines like these in a terminal talk to it:</p>
-      <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
     </div>
+    <p class="note" id="note" hidden></p>
     <div class="ask" id="ask" hidden>
       <p>Stop now? It can keep what it learned until this step.</p>
       <p class="actions">
@@ -187,8 +183,30 @@ Where is my order?,It left our shop on Monday.
   </div>
 </section>
 
+<section class="card" id="saved" aria-labelledby="saved-title" hidden>
+  <h2 id="saved-title"><span class="num">4</span>Use it</h2>
+  <p>On your own computer you can chat with the model here. This web page only plays recordings.</p>
+  <div hidden>
+  <div class="talk" id="talk" role="log" aria-label="Chat" hidden></div>
+  <form class="say" id="say">
+    <input type="text" id="words" aria-label="Your message" placeholder="Type a message" autocomplete="off">
+    <button class="button" type="submit" id="send">Send</button>
+    <button class="button" type="button" id="over" hidden>Start over</button>
+  </form>
+  <p class="muted" id="say-more" role="status"></p>
+  </div>
+  <h3>Keep it</h3>
+  <p>On your own computer you keep the model. It is in a folder like this one:</p>
+  <pre id="saved-dir"></pre>
+  <p>Lines like these in a terminal talk to it:</p>
+  <div class="command"><pre id="saved-chat"></pre><button class="button" type="button" data-copy="saved-chat">Copy</button></div>
+  <details id="went">
+    <summary>How the training went</summary>
+  </details>
+</section>
+
 <section class="card" id="yours" aria-labelledby="yours-title">
-  <h2 id="yours-title" tabindex="-1"><span class="num">4</span>Do this with your own examples</h2>
+  <h2 id="yours-title" tabindex="-1">Do this with your own examples</h2>
   <p class="sub">This web page only plays recordings and cannot read your file. There are two ways to train for real.</p>
   <h3>With nothing to install</h3>
   <p>This free notebook on Google Colab teaches a small model to answer support chats and has a place for your own. You need a Google account and your chats go to Google's computer.</p>
