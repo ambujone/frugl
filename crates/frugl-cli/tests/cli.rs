@@ -3232,6 +3232,54 @@ fn app_trains_on_a_table() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The weights of many models are split across files with an index. Such a
+/// model also answers before and after the training and on the page.
+#[cfg(unix)]
+#[test]
+fn app_trains_a_model_with_split_weights() {
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-split-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let part = "model-00001-of-00001.safetensors";
+    let whole = dir.join("model/model.safetensors");
+    let bytes = std::fs::read(&whole).unwrap();
+    let header = 8 + u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
+    let Json::Obj(tensors) = Json::parse(&bytes[8..header]).unwrap() else {
+        panic!("no tensors");
+    };
+    let names = tensors.iter().map(|t| &t.0);
+    let map: Vec<String> = names
+        .filter(|n| *n != "__metadata__")
+        .map(|n| format!(r#""{n}": "{part}""#))
+        .collect();
+    let index = format!(r#"{{"weight_map": {{{}}}}}"#, map.join(", "));
+    std::fs::write(dir.join("model/model.safetensors.index.json"), index).unwrap();
+    std::fs::rename(&whole, dir.join("model").join(part)).unwrap();
+    let app = AppServer::start(&dir, "6");
+    app.train();
+    let state = app.wait(|s| !matches!(phase(s), "prepare" | "train" | "test"));
+    assert_eq!(phase(&state), "done", "{state:?}");
+    let compare = state.get("run").and_then(|r| r.get("compare"));
+    assert!(
+        compare.is_some_and(|c| c.get("rows").is_some()),
+        "{state:?}"
+    );
+    let hello = r#"{"messages":[{"role":"user","content":"ping"}]}"#;
+    let file = dir.join("my runs/run-1").join(part);
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let (status, text) = app.send("POST", "/api/chat", hello);
+    assert_eq!(status, 500);
+    assert!(text.contains(&format!("has no {part} any more")), "{text}");
+    std::fs::write(&file, bytes).unwrap();
+    let (status, text) = app.send("POST", "/api/chat", hello);
+    assert_eq!(status, 200, "{text}");
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A recurrent model answers one question after another, so it gets only
 /// some of those kept aside.
 #[cfg(unix)]
