@@ -329,8 +329,10 @@ fn lock(dir: &Path, id: &str) -> Result<std::fs::File, String> {
             unsafe { flock(fd, LOCK_EX) };
         }
     }
-    #[cfg(not(unix))]
-    let _ = id;
+    #[cfg(windows)]
+    crate::windows::lock(&file, || {
+        eprintln!("Another frugl is downloading {id}. Waiting for it to finish.")
+    });
     Ok(file)
 }
 
@@ -1134,7 +1136,6 @@ mod tests {
 
     /// A second lock of a model's directory waits until the first is
     /// closed.
-    #[cfg(unix)]
     #[test]
     fn a_locked_directory_waits() {
         let dir = std::env::temp_dir().join(format!("frugl-hub-lock-{}", std::process::id()));
