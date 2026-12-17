@@ -1,5 +1,6 @@
 //! The program of a Gemma 3 text model, `Gemma3ForCausalLM`, as
-//! transformers' `modeling_gemma3.py` computes it.
+//! transformers' `modeling_gemma3.py` computes it. The larger sizes have
+//! that text model inside a `Gemma3ForConditionalGeneration`.
 //!
 //! Gemma 3 differs from Llama in these ways, each written into the
 //! program. The embedding is scaled by the square root of the channels.
@@ -732,6 +733,59 @@ mod tests {
         assert_eq!(hf_program(newer.as_bytes(), &opts()).unwrap(), want);
     }
 
+    /// The `text_config` of google/gemma-3-4b-it, 12b-it and 27b-it, which
+    /// leave out the fields that have transformers' defaults.
+    const LARGER: [(&str, u64); 3] = [
+        (
+            r#"{"hidden_size": 2560, "intermediate_size": 10240, "model_type": "gemma3_text",
+                "num_hidden_layers": 34, "rope_scaling": {"factor": 8.0, "rope_type": "linear"},
+                "sliding_window": 1024}"#,
+            3_880_263_168,
+        ),
+        (
+            r#"{"hidden_size": 3840, "intermediate_size": 15360, "model_type": "gemma3_text",
+                "num_attention_heads": 16, "num_hidden_layers": 48, "num_key_value_heads": 8,
+                "rope_scaling": {"factor": 8.0, "rope_type": "linear"}, "sliding_window": 1024}"#,
+            11_766_034_176,
+        ),
+        (
+            r#"{"head_dim": 128, "hidden_size": 5376, "intermediate_size": 21504,
+                "model_type": "gemma3_text", "num_attention_heads": 32, "num_hidden_layers": 62,
+                "num_key_value_heads": 16, "query_pre_attn_scalar": 168,
+                "rope_scaling": {"factor": 8.0, "rope_type": "linear"}, "sliding_window": 1024}"#,
+            27_009_346_304,
+        ),
+    ];
+
+    /// The config.json of a multimodal Gemma 3 around `text`.
+    fn multimodal(text: &str) -> String {
+        format!(
+            r#"{{"architectures": ["Gemma3ForConditionalGeneration"], "eos_token_id": [1, 106],
+                "model_type": "gemma3", "text_config": {text},
+                "vision_config": {{"model_type": "siglip_vision_model"}}}}"#
+        )
+    }
+
+    /// The counts are those of the text tensors in the files of the three
+    /// models.
+    #[test]
+    fn the_larger_sizes_compile_with_their_param_counts() {
+        for (text, params) in LARGER {
+            let src = hf_program(multimodal(text).as_bytes(), &opts()).unwrap();
+            assert!(src.starts_with("// The config.json is that of a Gemma3ForConditionalGen"));
+            assert!(src.contains("const FACTOR = 8.0;") && src.contains("const WINDOW = 1024;"));
+            assert!(
+                src.contains("let global = pos * exp(arange(R) * (-log(THETA) / R)) / FACTOR;")
+            );
+            assert!(src.contains("let local = pos * exp(arange(R) * (-log(LOCAL_THETA) / R));"));
+            let m = compile(&src);
+            let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
+            assert_eq!(n as u64, params);
+        }
+        let last = hf_program(multimodal(LARGER[2].0).as_bytes(), &opts()).unwrap();
+        assert!(last.contains("const SCALE = 1.0 / sqrt(168.0);"));
+    }
+
     /// Newer configs give the scaling in `rope_parameters`, for either kind
     /// of layer.
     #[test]
@@ -749,6 +803,37 @@ mod tests {
         assert!(local.contains("(-log(LOCAL_THETA) / R)) / LOCAL_FACTOR;"));
         assert!(!local.contains("const FACTOR"));
         compile(&local);
+    }
+
+    #[test]
+    fn multimodal_configs_that_frugl_cannot_follow_are_refused() {
+        let config = multimodal(LARGER[0].0);
+        for (from, to, error) in [
+            (
+                r#""model_type": "gemma3","#,
+                r#""quantization_config": {"bits": 4},"#,
+                "`quantization_config` is set",
+            ),
+            (
+                r#""text_config""#,
+                r#""text""#,
+                "the config has no `text_config` object",
+            ),
+            (
+                "gemma3_text",
+                "llama",
+                "`text_config.model_type` is not gemma3_text",
+            ),
+            (
+                r#""sliding_window": 1024"#,
+                r#""final_logit_softcapping": 30.0"#,
+                "`final_logit_softcapping` is set",
+            ),
+        ] {
+            assert!(config.contains(from));
+            let e = hf_program(config.replace(from, to).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(error), "{e}");
+        }
     }
 
     #[test]

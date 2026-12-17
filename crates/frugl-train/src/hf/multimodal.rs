@@ -1,12 +1,31 @@
 //! The text model inside a multimodal Hugging Face model.
 //!
 //! A multimodal model wraps a text model together with the parts that read
-//! images. Its weights hold the text model's tensors under a prefix.
-//! [`keep_text`] gives them as the text model has them on its own.
+//! images. Its `config.json` holds the text model's settings in
+//! `text_config`, and its weights hold the text model's tensors under a
+//! prefix. frugl runs the text model alone. [`text_model`] gives its config
+//! and [`keep_text`] its tensors as the text model has them on its own, so
+//! the rest of frugl sees a text model.
 
+use super::not_quantized;
+use crate::json::Json;
 use crate::safetensors::TensorInfo;
 
-/// The modules of a multimodal model that are not in the text model.
+/// A multimodal architecture whose text model frugl runs.
+struct Wrapper {
+    arch: &'static str,
+    /// The architecture and the `model_type` of its text model.
+    text_arch: &'static str,
+    text_type: &'static str,
+}
+
+const WRAPPERS: [Wrapper; 1] = [Wrapper {
+    arch: "Gemma3ForConditionalGeneration",
+    text_arch: "Gemma3ForCausalLM",
+    text_type: "gemma3_text",
+}];
+
+/// The modules of those models that are not in the text model.
 const OTHER_PARTS: [&str; 2] = ["vision_tower.", "multi_modal_projector."];
 
 /// The prefix that a text model's tensors have in a multimodal model's
@@ -15,6 +34,56 @@ const OTHER_PARTS: [&str; 2] = ["vision_tower.", "multi_modal_projector."];
 /// `model` do.
 const OLD_PREFIX: &str = "language_model.";
 const NEW_PREFIX: &str = "model.language_model.";
+
+/// The name of the architecture of `config` if it is multimodal, with the
+/// config that its text model has on its own. `None` for any other config.
+pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, String> {
+    let Some(Json::Arr(names)) = config.get("architectures") else {
+        return Ok(None);
+    };
+    let wrapper = match &names[..] {
+        [name] => WRAPPERS.iter().find(|w| name.as_str() == Some(w.arch)),
+        _ => None,
+    };
+    let Some(w) = wrapper else {
+        return Ok(None);
+    };
+    not_quantized(config)?;
+    let Some(Json::Obj(mut text)) = config.get("text_config").cloned() else {
+        return Err("the config has no `text_config` object".into());
+    };
+    let mut set = |name: &str, v: Json| match text.iter_mut().find(|m| m.0 == name) {
+        Some(m) => m.1 = v,
+        None => text.push((name.into(), v)),
+    };
+    let given = |name: &str| config.get("text_config").and_then(|t| t.get(name));
+    match given("model_type").map(Json::as_str) {
+        None => set("model_type", Json::Str(w.text_type.into())),
+        Some(t) if t == Some(w.text_type) => {}
+        Some(_) => return Err(format!("`text_config.model_type` is not {}", w.text_type)),
+    }
+    let arch = Json::Str(w.text_arch.into());
+    set("architectures", Json::Arr(vec![arch]));
+    // transformers before version 5 ties the LM head as `text_config` says
+    // and later ones as the whole config says. Both tie it by default.
+    if config.get("tie_word_embeddings") == Some(&Json::Bool(false)) {
+        set("tie_word_embeddings", Json::Bool(false));
+    }
+    // What the whole config says for the text model too.
+    for name in [
+        "bos_token_id",
+        "eos_token_id",
+        "pad_token_id",
+        "dtype",
+        "torch_dtype",
+        "transformers_version",
+    ] {
+        if let (None, Some(v)) = (given(name), config.get(name)) {
+            set(name, v.clone());
+        }
+    }
+    Ok(Some((w.arch, Json::Obj(text))))
+}
 
 /// Keeps the text model's tensors of a multimodal model's file, under the
 /// names they have in the text model alone. A file without such tensors
