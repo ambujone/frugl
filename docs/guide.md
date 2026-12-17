@@ -1106,7 +1106,8 @@ frugl finds the updates in the program, not by their names. Each sum
 also add a bias, and `s` may multiply either product or divide it. Export
 refuses a program with no such sum, and one that reads `w`, `a` or `b`
 anywhere else, since the merged model would then compute something else.
-The file is f32, as without `--merge-lora`.
+The file is f32, as without `--merge-lora`. `--weights bf16` stores it in half
+the space, as most models are published.
 
 A separate run trained the LoRA params for 10 steps at 1e-3 with
 `--seed 1` and exported them with `--merge-lora`. With SmolLM2's

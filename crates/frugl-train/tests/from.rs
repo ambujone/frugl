@@ -773,7 +773,7 @@ fn merged_lora_loads_as_the_model_without_it() {
     let t = edited(&dir, LORA, &[]).unwrap();
     let p = params(&t, 2);
     let path = dir.join("merged.safetensors");
-    let lines = t.write_merged(&p, &path).unwrap();
+    let lines = t.write_merged(&p, &path, false).unwrap();
     assert_eq!(lines, ["`a` and `b` into `w`, scale 2, 2 updates"]);
     let st = SafeTensors::open(&path).unwrap();
     let names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
@@ -788,6 +788,21 @@ fn merged_lora_loads_as_the_model_without_it() {
             "head.weight"
         ]
     );
+
+    // In bf16 the file has the same values, rounded.
+    let small = dir.join("small.safetensors");
+    t.write_merged(&p, &small, true).unwrap();
+    let values = |path: &Path| -> Vec<Vec<f32>> {
+        let mut st = SafeTensors::open(path).unwrap();
+        let tensors = st.tensors.clone();
+        tensors.iter().map(|t| st.read(t).unwrap()).collect()
+    };
+    let round = |v: &f32| safetensors::bf16_to_f32(frugl_interp::to_bf16(*v));
+    let rounded: Vec<Vec<f32>> = (values(&path).iter())
+        .map(|t| t.iter().map(round).collect())
+        .collect();
+    assert_eq!(values(&small), rounded);
+    assert_eq!(SafeTensors::open(&small).unwrap().tensors[0].dtype, "BF16");
 
     // The model without LoRA, from the merged file, computes the logits
     // of the model with it.
@@ -909,7 +924,7 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
         };
         let (t, base) = (new(Some(lora)), new(None));
         let p = params(&t, 1);
-        let lines = t.write_merged(&p, &path).unwrap();
+        let lines = t.write_merged(&p, &path, false).unwrap();
         let want: Vec<String> = ["q", "k", "v", "o", "gate", "up", "down"]
             .iter()
             .map(|w| format!("`{w}_lora_a` and `{w}_lora_b` into `{w}_w`, scale 3, 2 updates"))
@@ -939,7 +954,7 @@ fn lora_is_not_merged_where_that_changes_the_model() {
     let path = dir.join("merged.safetensors");
     let err = |edits: &[(&str, &str)]| {
         let t = edited(&dir, LORA, edits).unwrap();
-        t.write_merged(&params(&t, 0), &path).unwrap_err()
+        t.write_merged(&params(&t, 0), &path, false).unwrap_err()
     };
     assert_eq!(
         err(&[(" + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0", "")]),

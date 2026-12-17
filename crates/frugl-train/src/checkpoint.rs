@@ -1422,7 +1422,7 @@ impl Trainer {
     ) -> Result<(), String> {
         let mine = self.own_params(params)?;
         if !hf_gpt2 {
-            return self.write_named(path, &mine, &[]);
+            return self.write_named(path, &mine, &[], DType::F32);
         }
         let f32s: Vec<Cow<[f32]>> = mine.iter().map(|p| p.data.to_f32()).collect();
         if self.vocab.is_some() {
@@ -1471,10 +1471,17 @@ impl Trainer {
     /// update, or if `w`, `a` or `b` is read anywhere else, since the
     /// merged model would then compute something else. Returns one line
     /// for each pair of LoRA params and the weight they were merged into.
-    pub fn write_merged(&self, params: &[Saved], path: &Path) -> Result<Vec<String>, String> {
+    /// With `bf16` the file stores the values in bf16 and not in f32.
+    pub fn write_merged(
+        &self,
+        params: &[Saved],
+        path: &Path,
+        bf16: bool,
+    ) -> Result<Vec<String>, String> {
         let mine = self.own_params(params)?;
         let updates = crate::lora::updates(&self.fwd)?;
-        self.write_named(path, &mine, &updates)?;
+        let dtype = if bf16 { DType::BF16 } else { DType::F32 };
+        self.write_named(path, &mine, &updates, dtype)?;
         Ok(self.merged_lines(&updates))
     }
 
@@ -1573,8 +1580,14 @@ impl Trainer {
         tensors
     }
 
-    /// Writes [`Trainer::named_tensors`] to a safetensors file.
-    fn write_named(&self, path: &Path, mine: &[&Saved], updates: &[Update]) -> Result<(), String> {
+    /// Writes [`Trainer::named_tensors`] to a safetensors file as `dtype`.
+    fn write_named(
+        &self,
+        path: &Path,
+        mine: &[&Saved],
+        updates: &[Update],
+        dtype: DType,
+    ) -> Result<(), String> {
         let tensors = self.named_tensors(mine, updates);
         let vocab = self.vocab_meta();
         let mut meta = vec![("format", "pt")];
@@ -1582,7 +1595,7 @@ impl Trainer {
             meta.push((VOCAB_KEY, v));
         }
         write_file(path, |w| {
-            safetensors::write(w, &meta, &tensors)
+            safetensors::write_as(w, &meta, dtype, &tensors)
                 .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
         })
     }
