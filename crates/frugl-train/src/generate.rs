@@ -185,6 +185,17 @@ impl Context {
     }
 
     pub fn append(&mut self, tokens: &[u32]) {
+        self.append_with(tokens, Vec::new());
+    }
+
+    /// As [`Context::append`] for tokens with `pictures`, whose places count
+    /// from the first of `tokens`.
+    pub fn append_with(&mut self, tokens: &[u32], pictures: Vec<Placed>) {
+        let before = self.tokens.len();
+        self.pictures.extend(pictures.into_iter().map(|x| Placed {
+            start: before + x.start,
+            ..x
+        }));
         self.tokens.extend_from_slice(tokens);
     }
 

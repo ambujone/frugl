@@ -5,8 +5,10 @@
 
 use crate::generate::{Context, Draw};
 use crate::json::Json;
+use crate::pictures::{Picture, Placed, place};
 use crate::{Batch, Tokenizer};
 use std::path::Path;
+use std::sync::Arc;
 
 mod qwen3_5;
 
@@ -73,6 +75,10 @@ pub struct ToolCall {
 /// Qwen 3.6 and Qwen 3.8.
 const NO_TOOLS: &str = "frugl writes tools, tool calls and their results only with the chat \
                         templates of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8";
+
+/// Why pictures are refused with a template that has no text for them.
+const NO_PICTURES: &str = "frugl shows pictures only to models with the chat templates of Qwen 3.5 \
+                           and Qwen 3.8";
 
 /// What Qwen3's template writes in its system message before and after
 /// the tools, which follow `<tools>` one a line.
@@ -426,6 +432,19 @@ impl Template {
         match self {
             Template::Qwen3 | Template::Qwen3_5 { .. } => "<think>\n\n</think>\n\n",
             _ => "",
+        }
+    }
+
+    /// The text that stands for a picture in the content of a user message,
+    /// and the one token of it that the tokens of the picture take the place
+    /// of. `None` if frugl shows no pictures to the models of this template.
+    pub fn picture(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Template::Qwen3_5 { .. } | Template::Qwen3_8 => Some((
+                "<|vision_start|><|image_pad|><|vision_end|>",
+                "<|image_pad|>",
+            )),
+            _ => None,
         }
     }
 
@@ -791,6 +810,21 @@ impl Template {
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
         tk.encoder()
             .encode_marked(&self.render(messages, tools, reply)?)
+    }
+
+    /// Puts `pictures` in the place of the tokens that stand for them in
+    /// `tokens`, in order, and returns where they are.
+    pub fn place(
+        &self,
+        tk: &Tokenizer,
+        tokens: Vec<u32>,
+        pictures: &[Arc<Picture>],
+    ) -> Result<(Vec<u32>, Vec<Placed>), String> {
+        match self.picture().and_then(|(_, token)| tk.added(token)) {
+            Some(image) => place(&tokens, image, pictures),
+            None if pictures.is_empty() => Ok((tokens, Vec::new())),
+            None => Err(NO_PICTURES.into()),
+        }
     }
 
     /// The reply that a model wrote as `text`, with the tool calls in it.
@@ -1384,6 +1418,10 @@ pub struct Dialog<'t> {
     /// The messages after the system message, to write the conversation
     /// again when it no longer fits.
     messages: Vec<Message>,
+    /// The pictures of the messages, in order.
+    pictures: Vec<Arc<Picture>>,
+    /// How many of them, the last ones, belong to the next message.
+    shown: usize,
     /// The tokens of the conversation that the model has read or written.
     context: Context,
     /// The tokens that end a reply.
@@ -1409,6 +1447,8 @@ impl<'t> Dialog<'t> {
             template,
             system,
             messages: Vec::new(),
+            pictures: Vec::new(),
+            shown: 0,
             context,
             stops: template.stops(tk)?,
             rng: crate::Rng(seed),
@@ -1428,7 +1468,99 @@ impl<'t> Dialog<'t> {
     /// Starts the conversation over.
     pub fn reset(&mut self) {
         self.messages.clear();
+        self.pictures.clear();
+        self.shown = 0;
         self.context.reset();
+    }
+
+    /// Puts `picture` at the start of the next message, after those that
+    /// were shown since the last one.
+    pub fn show(&mut self, picture: Arc<Picture>) -> Result<(), String> {
+        if self.template.picture().is_none() {
+            return Err(NO_PICTURES.into());
+        }
+        self.pictures.push(picture);
+        self.shown += 1;
+        Ok(())
+    }
+
+    /// The number of pictures in `messages`.
+    fn count(&self, messages: &[Message]) -> usize {
+        let Some((_, token)) = self.template.picture() else {
+            return 0;
+        };
+        (messages.iter())
+            .map(|m| m.content.matches(token).count())
+            .sum()
+    }
+
+    /// The tokens of `text`, which has `pictures`, and where those are.
+    fn encode(
+        &self,
+        text: &str,
+        pictures: &[Arc<Picture>],
+    ) -> Result<(Vec<u32>, Vec<Placed>), String> {
+        let tokens = (self.tk.encoder().encode(text))
+            .map_err(|c| format!("the message has {c:?}, which the tokenizer has no token for"))?;
+        self.template.place(self.tk, tokens, pictures)
+    }
+
+    /// Puts the user's `message`, which has the last `shown` pictures, and the
+    /// start of a reply in the context. Returns how many of the oldest
+    /// messages it left out to make room.
+    fn enter(&mut self, message: Message, shown: usize) -> Result<usize, String> {
+        // The end of the reply before, this message and the start of the
+        // reply, which transformers writes the same way. The first turn
+        // starts the conversation, with the system message. When the
+        // system message moves to this message, the turn is the whole
+        // conversation, which the model reads from where it differs.
+        let moved = self.system.is_some() && self.template.moves_system();
+        let (turn, pictures) = match self.messages.is_empty() || moved {
+            true => {
+                let all = [&self.messages[..], std::slice::from_ref(&message)].concat();
+                self.encode(&self.text(&all)?, &self.pictures)?
+            }
+            false => {
+                let mut turn = self.template.close().to_string();
+                turn.extend(self.template.message(&message).into_iter().map(|p| p.0));
+                turn += self.template.reply();
+                self.encode(&turn, &self.pictures[self.pictures.len() - shown..])?
+            }
+        };
+        self.messages.push(message);
+        let size = self.context.size();
+        if moved && turn.len() < size {
+            self.context.reuse_with(&turn, pictures);
+            return Ok(0);
+        }
+        if !moved && self.context.tokens().len() + turn.len() < size {
+            self.context.append_with(&turn, pictures);
+            return Ok(0);
+        }
+        // Leave out the oldest exchanges until the rest fits with room for
+        // a reply.
+        let mut dropped = 0;
+        loop {
+            let gone = self.count(&self.messages[..dropped]);
+            let text = self.text(&self.messages[dropped..])?;
+            let (tokens, pictures) = self.encode(&text, &self.pictures[gone..])?;
+            if tokens.len() < size {
+                self.context.reset();
+                self.context.append_with(&tokens, pictures);
+                self.messages.drain(..dropped);
+                self.pictures.drain(..gone);
+                return Ok(dropped);
+            }
+            if dropped + 1 == self.messages.len() {
+                self.messages.pop();
+                return Err(format!(
+                    "the message takes {} tokens with the chat template, and the model reads at most {}",
+                    tokens.len(),
+                    size - 1
+                ));
+            }
+            dropped += 2;
+        }
     }
 
     /// Sends the user's message `text` and generates the reply with
@@ -1441,55 +1573,17 @@ impl<'t> Dialog<'t> {
         cache: bool,
         out: &mut dyn FnMut(&str),
     ) -> Result<Reply, String> {
-        let encode = |s: &str| {
-            (self.tk.encoder().encode(s))
-                .map_err(|c| format!("the message has {c:?}, which the tokenizer has no token for"))
-        };
-        // The end of the reply before, this message and the start of the
-        // reply, which transformers writes the same way. The first turn
-        // starts the conversation, with the system message. When the
-        // system message moves to this message, the turn is the whole
-        // conversation, which the model reads from where it differs.
-        let message = Message::new(Role::User, text);
-        let moved = self.system.is_some() && self.template.moves_system();
-        let turn = match self.messages.is_empty() || moved {
-            true => self.text(&[&self.messages[..], std::slice::from_ref(&message)].concat())?,
-            false => {
-                let mut turn = self.template.close().to_string();
-                turn.extend(self.template.message(&message).into_iter().map(|p| p.0));
-                turn + self.template.reply()
+        // Its pictures come before its text.
+        let mark = self.template.picture().map_or("", |p| p.0);
+        let shown = std::mem::take(&mut self.shown);
+        let message = Message::new(Role::User, &(mark.repeat(shown) + text));
+        let dropped = match self.enter(message, shown) {
+            Ok(dropped) => dropped,
+            Err(e) => {
+                self.pictures.truncate(self.pictures.len() - shown);
+                return Err(e);
             }
         };
-        let turn = encode(&turn)?;
-        self.messages.push(message);
-        let mut dropped = 0;
-        let size = self.context.size();
-        if moved && turn.len() < size {
-            self.context.reuse(&turn);
-        } else if !moved && self.context.tokens().len() + turn.len() < size {
-            self.context.append(&turn);
-        } else {
-            // Leave out the oldest exchanges until the rest fits with room
-            // for a reply.
-            loop {
-                let tokens = encode(&self.text(&self.messages[dropped..])?)?;
-                if tokens.len() < size {
-                    self.context.reset();
-                    self.context.append(&tokens);
-                    break;
-                }
-                if dropped + 1 == self.messages.len() {
-                    self.messages.pop();
-                    return Err(format!(
-                        "the message takes {} tokens with the chat template, and the model reads at most {}",
-                        tokens.len(),
-                        size - 1
-                    ));
-                }
-                dropped += 2;
-            }
-            self.messages.drain(..dropped);
-        }
         let start = self.context.tokens().len();
         let mut text = Utf8::default();
         let mut lead = Lead::new(self.template.lead());
@@ -1515,7 +1609,7 @@ impl<'t> Dialog<'t> {
         // where the block started.
         let block = self.template.think_block();
         if !block.is_empty() {
-            let at = start - encode(block)?.len();
+            let at = start - self.encode(block, &[])?.0.len();
             self.context.truncate(at);
             self.context.append(&tokens);
         }
@@ -1743,8 +1837,8 @@ mod tests {
     }
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
-    /// merges `merges` and the added tokens of ChatML, Qwen3, Llama 3,
-    /// Gemma 3, Gemma 4 and Mistral.
+    /// merges `merges` and the added tokens of ChatML, Qwen3, Qwen 3.5,
+    /// Llama 3, Gemma 3, Gemma 4 and Mistral.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
@@ -1771,6 +1865,9 @@ mod tests {
             "</s>",
             "[INST]",
             "[/INST]",
+            "<|vision_start|>",
+            "<|image_pad|>",
+            "<|vision_end|>",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
@@ -2266,6 +2363,82 @@ mod tests {
             assert_eq!(read, [want, script].concat(), "{say}");
             messages.push(message(Role::Assistant, reply));
         }
+    }
+
+    /// A model that says nothing and keeps the pictures it was shown.
+    struct Silent {
+        classes: usize,
+        end: u32,
+        shown: Vec<Placed>,
+    }
+
+    impl crate::Predict for Silent {
+        fn logits(&mut self, _: crate::Feed) -> Result<Vec<f64>, String> {
+            let mut row = vec![0.0; self.classes];
+            row[self.end as usize] = 1.0;
+            Ok(row)
+        }
+
+        fn show(&mut self, pictures: &[Placed]) -> Result<(), String> {
+            self.shown = pictures.to_vec();
+            Ok(())
+        }
+    }
+
+    /// The pictures of a dialog stay at their tokens while messages follow,
+    /// and go with the messages that are left out.
+    #[test]
+    fn a_dialog_keeps_its_pictures_in_place() {
+        let tk = tokenizer(false, &[]);
+        let template = Template::Qwen3_8;
+        let pad = tk.added("<|image_pad|>").unwrap();
+        let picture = |n: usize| Arc::new(Picture::new(1, n, vec![n as f32; n]).unwrap());
+        let mut model = Silent {
+            classes: tk.len(),
+            end: tk.added("<|im_end|>").unwrap(),
+            shown: Vec::new(),
+        };
+        let context = Context::new(200, 200, tk.len(), crate::Device::Cpu);
+        let mut d = Dialog::new(&tk, &template, None, context, 0.0, 0, 16).unwrap();
+        let mut say = |d: &mut Dialog, pictures: &[usize], text: &str| {
+            for &n in pictures {
+                d.show(picture(n)).unwrap();
+            }
+            let dropped = d.say(text, &mut model, true, &mut |_| {})?.dropped;
+            // Every token that stands for a picture is in one, and none of
+            // another kind is.
+            let tokens = d.context.tokens();
+            let mut pads = tokens.iter().filter(|&&t| t == pad).count();
+            for x in &model.shown {
+                assert!(tokens[x.start..x.end()].iter().all(|&t| t == pad));
+                pads -= x.picture.tokens();
+            }
+            assert_eq!(pads, 0);
+            let shown: Vec<usize> = model.shown.iter().map(|x| x.picture.tokens()).collect();
+            Ok::<_, String>((dropped, shown))
+        };
+        assert_eq!(say(&mut d, &[20, 30], "a"), Ok((0, vec![20, 30])));
+        assert_eq!(say(&mut d, &[], "b"), Ok((0, vec![20, 30])));
+        // A message that does not fit takes its picture with it.
+        let e = say(&mut d, &[300], "c").unwrap_err();
+        assert!(e.contains("the model reads at most 199"), "{e}");
+        let e = say(&mut d, &[], "<|image_pad|>").unwrap_err();
+        assert!(e.contains("stands for a picture"), "{e}");
+        assert_eq!(say(&mut d, &[120], "d"), Ok((2, vec![120])));
+        d.reset();
+        assert_eq!(say(&mut d, &[5], "e"), Ok((0, vec![5])));
+
+        let mut other = Dialog::new(
+            &tk,
+            &Template::Qwen3,
+            None,
+            Context::new(200, 200, tk.len(), crate::Device::Cpu),
+            0.0,
+            0,
+            16,
+        )
+        .unwrap();
+        assert_eq!(other.show(picture(1)), Err(NO_PICTURES.into()));
     }
 
     /// Gemma 3 writes the system message in the first user message. A

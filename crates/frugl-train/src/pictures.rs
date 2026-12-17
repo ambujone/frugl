@@ -75,6 +75,35 @@ impl Placed {
     }
 }
 
+/// The tokens of a conversation where `tokens` has one `image` token for each
+/// of `pictures`, in order. A picture takes as many of them as it has
+/// vectors. Also returns where the pictures are.
+pub(crate) fn place(
+    tokens: &[u32],
+    image: u32,
+    pictures: &[Arc<Picture>],
+) -> Result<(Vec<u32>, Vec<Placed>), String> {
+    if tokens.iter().filter(|&&t| t == image).count() != pictures.len() {
+        return Err("the text of a message has the token that stands for a picture".into());
+    }
+    let (mut all, mut placed) = (Vec::with_capacity(tokens.len()), Vec::new());
+    let mut pictures = pictures.iter();
+    for &token in tokens {
+        match pictures.as_slice() {
+            [picture, ..] if token == image => {
+                placed.push(Placed {
+                    start: all.len(),
+                    picture: picture.clone(),
+                });
+                all.resize(all.len() + picture.tokens(), image);
+                pictures.next();
+            }
+            _ => all.push(token),
+        }
+    }
+    Ok((all, placed))
+}
+
 /// The time, height and width of token `p` of a conversation with the
 /// pictures `placed`. They are equal for text. All tokens of a picture have
 /// the time that a text token in its place would have, and their row and
@@ -211,6 +240,18 @@ mod tests {
         }
         shown.fill(7, 3);
         assert_eq!(shown.image, [11.0, 12.0, 0.0, 0.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_picture_takes_the_place_of_its_token() {
+        let (a, b) = (picture(2, 2), picture(1, 3));
+        let (tokens, placed) = place(&[5, 9, 6, 9], 9, &[a.clone(), b.clone()]).unwrap();
+        assert_eq!(tokens, [5, 9, 9, 9, 9, 6, 9, 9, 9]);
+        let placed: Vec<_> = placed.into_iter().map(|p| (p.start, p.picture)).collect();
+        assert_eq!(placed, [(1, a.clone()), (6, b)]);
+        assert_eq!(place(&[5], 9, &[]), Ok((vec![5], vec![])));
+        assert!(place(&[5, 9], 9, &[]).is_err());
+        assert!(place(&[5], 9, &[a]).is_err());
     }
 
     #[test]
