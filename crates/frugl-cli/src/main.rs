@@ -324,6 +324,9 @@ options for serve:
   --context T                  as for chat (default: the most that fits in
                                the memory below, up to what the model
                                takes and 8192. 1024 if frugl cannot tell)
+  --image-tokens N             the most tokens of a picture in a request,
+                               as for chat. 0 reads no pictures and leaves
+                               out the memory for them
   --budget SIZE                the memory that the weights, the KV cache
                                and the models must fit in, as frugl plan
                                --sample plans them (default: with
@@ -2317,6 +2320,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = CHAT_TEMPERATURE;
     let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
+    let mut image_tokens = pictures::TOKENS;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -2332,6 +2336,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
                 0 => return Err("--context must be a positive integer".into()),
                 n => context = Some(n as usize),
             },
+            "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
             "--budget" => budget = Some(parse_budget(rest.next())?),
             "--stop-with-stdin" => stop_with_stdin(),
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
@@ -2356,12 +2361,20 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let mut fitted = None;
     let arg = path;
     let path = &hub::local_checked(path, hub::Need::Model, |dir| {
-        fitted = Some(fit_serving(dir, &o, context, budget, weights, false)?);
+        fitted = Some(fit_serving(
+            dir,
+            &o,
+            context,
+            budget,
+            weights,
+            image_tokens,
+            false,
+        )?);
         Ok(())
     })?;
     let (m, chunk, notes) = match fitted {
         Some(f) => f,
-        None => fit_serving(path, &o, context, budget, weights, true)?,
+        None => fit_serving(path, &o, context, budget, weights, image_tokens, true)?,
     };
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
@@ -2407,6 +2420,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
             true => longest_context(path)?.unwrap_or(usize::MAX),
             false => t.shape[1],
         },
+        eyes: m.eyes,
     };
     let mut context = t.context(o.device());
     let run = |logits: &mut frugl_train::Logits, cache: bool| {
@@ -2439,7 +2453,8 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
 /// The model that `frugl serve` runs, the tokens its prefill reads at once
 /// and what to say about them. A model directory without `--context` gets
 /// the longest context of [`fit::contexts`] that fits in `budget`, or in
-/// [`serve_budget`] without one. Fails if the model does not fit. A model
+/// [`serve_budget`] without one, with pictures of up to `image_tokens` tokens
+/// if the model reads them. Fails if the model does not fit. A model
 /// directory needs its weights only if `need_weights`.
 fn fit_serving(
     path: &str,
@@ -2447,6 +2462,7 @@ fn fit_serving(
     context: Option<usize>,
     budget: Option<Option<u64>>,
     weights: frugl_train::Weights,
+    image_tokens: usize,
     need_weights: bool,
 ) -> Result<(ChatModel, usize, String), String> {
     let device = o.device();
@@ -2456,13 +2472,18 @@ fn fit_serving(
     // A program has its own context and takes none.
     let find = |t: usize| {
         let context = if dir { Some(t) } else { context };
-        ChatModel::find("serve", path, o, context, 0, need_weights)
+        ChatModel::find("serve", path, o, context, image_tokens, need_weights)
     };
     let plan = |m: &ChatModel, w: frugl_train::Weights, chunk: usize| {
         frugl_train::plan_sampling_by(&m.module, device.target(), w, chunk, device.kv_cache())
             .map_err(|e| format!("{}: {e}", m.program))
     };
-    let bytes = |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.total_bytes());
+    // What reading pictures takes next to the text model with `t` tokens.
+    let eyes = find(context.unwrap_or(fit::SHORTEST))?.eyes.ok();
+    let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
+    let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
+    let bytes =
+        |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.total_bytes() + seeing(t));
     let (contexts, longest) = match context {
         Some(t) => (vec![t], None),
         None if dir => {
@@ -2482,7 +2503,11 @@ fn fit_serving(
     let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
     let p = plan(&m, weights, chunk)?;
-    let (summary, total) = (p.summary(), p.total_bytes());
+    let (mut summary, total) = (p.summary(), p.total_bytes() + seeing(t));
+    if seeing(t) > 0 {
+        let sizes = [seeing(t), total].map(frugl_plan::fmt_bytes);
+        summary += &format!(". With {} to read pictures it takes {}", sizes[0], sizes[1]);
+    }
     let Some(b) = limit.filter(|_| fitted.is_none()) else {
         let fits = limit.map_or(String::new(), |b| format!(", fits in {}", budget.text(b)));
         let mut notes = format!("memory plan: {summary}{fits}");
@@ -2507,6 +2532,9 @@ fn fit_serving(
         frugl_plan::fmt_bytes(total - b)
     );
     s += &fit::smaller(b, t, &shorter, weights, bytes)?;
+    if seeing(t) > 0 && total - seeing(t) <= b {
+        s += "\n  with --image-tokens 0 it fits, and reads no pictures";
+    }
     if total <= budget.most {
         s += "\n  --budget SIZE sets another limit";
     }
