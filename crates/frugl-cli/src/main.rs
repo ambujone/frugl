@@ -14,6 +14,7 @@ mod fit;
 mod http;
 mod hub;
 mod interrupt;
+mod pictures;
 mod serve;
 mod sha256;
 #[cfg(windows)]
@@ -297,17 +298,25 @@ options for chat:
                                next to the tokenizer.json
   --system TEXT                the system message (default: the chat
                                template's own, if it has one)
+  --image FILE                 show a JPEG or PNG picture with the first
+                               message, to a Qwen 3.5 model given by its
+                               id or directory. Can be given again
+  --image-tokens N             the most tokens of a picture (default: 1024,
+                               about a megapixel). A larger picture is made
+                               smaller
   --tokens N                   the most tokens in a reply (default: 512)
   --context T                  with a model's id or directory, the tokens
                                of the conversation the model sees, its T
-                               (default: 1024). A program has its own T
+                               (default: 1024, or with --image 4 times
+                               --image-tokens). A program has its own T
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
   --seed N, --backend c|interp|metal|cuda, --weights bf16|f32|q8|q4,
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for sample
   In the chat, /reset starts the conversation over and /exit, or the end
-  of stdin, ends it. When the conversation no longer fits in T tokens,
+  of stdin, ends it. With --image, /image FILE shows another picture with
+  the next message. When the conversation no longer fits in T tokens,
   its oldest exchanges are left out.
 options for serve:
   --port N                     the port on 127.0.0.1 (default: 8080, or 0
@@ -2169,6 +2178,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = CHAT_TEMPERATURE;
     let (mut tokens, mut system, mut context) = (512, None, None);
+    let (mut images, mut image_tokens) = (Vec::new(), pictures::TOKENS);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         if o.parse(a, &mut rest)? {
@@ -2179,6 +2189,16 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
                 0 => return Err("--tokens must be a positive integer".into()),
                 n => tokens = n as usize,
             },
+            "--image" => {
+                let file = Path::new(rest.next().ok_or("--image needs a file")?);
+                images.push((file, pictures::read(file)?));
+            }
+            "--image-tokens" => {
+                image_tokens = parse_image_tokens(rest.next())?;
+                if image_tokens == 0 {
+                    return Err("--image-tokens must be a positive integer".into());
+                }
+            }
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.clone()),
             "--context" => match num("--context", rest.next())? {
                 0 => return Err("--context must be a positive integer".into()),
@@ -2194,10 +2214,24 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
         );
     }
     let path = &hub::local(path, hub::Need::Model)?;
-    let m = ChatModel::find("chat", path, &o, context, true)?;
+    o.pick_backend(false);
+    let shows = !images.is_empty();
+    if shows && Path::new(path).is_dir() {
+        context = context.or(Some(4 * image_tokens));
+    }
+    let most = if shows { image_tokens } else { 0 };
+    let m = ChatModel::find("chat", path, &o, context, most, true)?;
+    let eyes = m.eyes;
+    // Before the text model is in memory.
+    let mut seen = Vec::new();
+    if shows {
+        let eyes = eyes.as_ref().map_err(String::clone)?;
+        for (file, picture) in images {
+            seen.push(look(eyes, file, picture)?);
+        }
+    }
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
-    o.pick_backend(false);
     let t = o.trainer(&m.program, &m.src, &m.module, false)?;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(&m.tokenizer, tk)?;
@@ -2206,13 +2240,20 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
         eprintln!("note: {line}");
     }
     let mut dialog = t.dialog(&template, system, o.temperature, o.seed, tokens, o.device())?;
+    for picture in seen {
+        dialog.show(picture)?;
+    }
+    let show = |file: &Path| {
+        let eyes = eyes.as_ref().map_err(String::clone)?;
+        look(eyes, file, pictures::read(file)?)
+    };
     let run = |logits: &mut frugl_train::Logits, cache: bool| {
         if !cache {
             eprintln!(
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
-        talk(&mut dialog, logits, cache, t.shape[1])
+        talk(&mut dialog, logits, cache, t.shape[1], &show)
     };
     if o.backend != Some(Backend::Interp) {
         let sampler = o.build_sampler(&t, weights)?;
@@ -2228,6 +2269,33 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             ..Default::default()
         };
         t.with_env(&t.start_env::<f32>(start)?, run)
+    }
+}
+
+/// What the text model reads for `picture`, from `file`. Says so if it was
+/// made smaller.
+fn look(
+    eyes: &pictures::Eyes,
+    file: &Path,
+    picture: frugl_train::Rgb,
+) -> Result<std::sync::Arc<frugl_train::Picture>, String> {
+    let at = |e| format!("{}: {e}", file.display());
+    let (picture, note) = eyes.fit(picture).map_err(at)?;
+    if let Some(note) = note {
+        eprintln!("note: {}", at(note));
+    }
+    eprintln!("reading {}...", file.display());
+    eyes.see(&picture).map_err(at)
+}
+
+/// The tokens that `--image-tokens` gives.
+fn parse_image_tokens(v: Option<&String>) -> Result<usize, String> {
+    match num("--image-tokens", v)? as usize {
+        n if n <= frugl_train::Vision::MOST_TOKENS => Ok(n),
+        _ => Err(format!(
+            "--image-tokens is at most {}",
+            frugl_train::Vision::MOST_TOKENS
+        )),
     }
 }
 
@@ -2388,7 +2456,7 @@ fn fit_serving(
     // A program has its own context and takes none.
     let find = |t: usize| {
         let context = if dir { Some(t) } else { context };
-        ChatModel::find("serve", path, o, context, need_weights)
+        ChatModel::find("serve", path, o, context, 0, need_weights)
     };
     let plan = |m: &ChatModel, w: frugl_train::Weights, chunk: usize| {
         frugl_train::plan_sampling_by(&m.module, device.target(), w, chunk, device.kv_cache())
@@ -2547,6 +2615,10 @@ fn model_config(cmd: &str, config: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
+/// Why a program is shown no pictures.
+const PROGRAM_READS_TEXT: &str = "a .frugl program reads only text. Give the id or the directory \
+                                  of a model that reads pictures";
+
 /// The model of `frugl chat` and `frugl serve`: the program of a Hugging
 /// Face model's directory and its params and tokenizer, or a program with
 /// `--load` and `--tokenizer`.
@@ -2556,22 +2628,26 @@ struct ChatModel {
     module: Module,
     load: std::path::PathBuf,
     tokenizer: std::path::PathBuf,
+    /// What reads pictures for it, or why it reads none.
+    eyes: Result<pictures::Eyes, String>,
 }
 
 impl ChatModel {
     /// The model at `path` for command `cmd`, which sees `context` tokens
-    /// if it is a model directory. The directory must have the weights if
-    /// `need_weights`.
+    /// if it is a model directory. It reads pictures of up to `image_tokens`
+    /// tokens if the model can, unless that is 0. The directory must have the
+    /// weights if `need_weights`.
     fn find(
         cmd: &str,
         path: &str,
         o: &Common,
         context: Option<usize>,
+        image_tokens: usize,
         need_weights: bool,
     ) -> Result<ChatModel, String> {
         let dir = Path::new(path);
         // A model directory gives the program, the params and the tokenizer.
-        let (program, src, load, tokenizer);
+        let (program, src, load, tokenizer, eyes);
         if dir.is_dir() {
             let config = dir.join("config.json");
             let bytes = model_config(cmd, &config)?;
@@ -2585,14 +2661,34 @@ impl ChatModel {
                 lora: None,
                 tune: frugl_train::Tune::Text,
             };
-            src = frugl_train::hf_program(&bytes, &new)
-                .map_err(|e| format!("{}: {e}", config.display()))?;
-            program = dir.join("chat.frugl").display().to_string();
             let weights = if sharded {
                 index
             } else {
                 dir.join("model.safetensors")
             };
+            let vision = match image_tokens {
+                0 => Err(format!(
+                    "this frugl {cmd} reads no pictures, as it runs {}",
+                    match cmd {
+                        "chat" => "without --image FILE",
+                        _ => "with --image-tokens 0",
+                    }
+                )),
+                _ => frugl_train::Vision::new(&bytes),
+            };
+            src = match vision {
+                Ok(_) => frugl_train::hf_image_program(&bytes, &new),
+                Err(_) => frugl_train::hf_program(&bytes, &new),
+            }
+            .map_err(|e| format!("{}: {e}", config.display()))?;
+            eyes = vision.map(|vision| pictures::Eyes {
+                vision,
+                weights: weights.clone(),
+                most: image_tokens,
+                opts: o.c_options(),
+                device: (o.backend != Some(Backend::Interp)).then(|| o.device()),
+            });
+            program = dir.join("chat.frugl").display().to_string();
             load = o.load.map_or(weights, Path::to_path_buf);
             tokenizer = o
                 .tokenizer
@@ -2636,6 +2732,7 @@ impl ChatModel {
             }
             src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
             program = path.to_string();
+            eyes = Err(PROGRAM_READS_TEXT.into());
             load = o
                 .load
                 .ok_or_else(|| format!("{cmd} needs --load FILE with a program"))?
@@ -2660,18 +2757,20 @@ impl ChatModel {
             module,
             load,
             tokenizer,
+            eyes,
         })
     }
 }
 
 /// Reads messages from stdin, a line each, and writes the replies of
-/// `dialog` to stdout as they come. At a terminal it shows a prompt and
-/// how to stop.
+/// `dialog` to stdout as they come. `look` reads the pictures to show. At a
+/// terminal it shows a prompt and how to stop.
 fn talk(
     dialog: &mut frugl_train::Dialog,
     logits: &mut frugl_train::Logits,
     cache: bool,
     context: usize,
+    look: &dyn Fn(&Path) -> Result<std::sync::Arc<frugl_train::Picture>, String>,
 ) -> Result<(), String> {
     use std::io::{BufRead, IsTerminal, Write};
     let stdin = std::io::stdin();
@@ -2700,6 +2799,17 @@ fn talk(
                 continue;
             }
             _ => {}
+        }
+        if let Some(file) = line.strip_prefix("/image ") {
+            let shown = look(&pictures::typed_path(file)).and_then(|p| dialog.show(p));
+            match shown {
+                Ok(()) => continue,
+                Err(e) if terminal => {
+                    eprintln!("error: {e}");
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
         }
         let mut write = |s: &str| {
             print!("{s}");

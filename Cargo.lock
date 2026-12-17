@@ -18,6 +18,7 @@ dependencies = [
  "frugl-autodiff",
  "frugl-codegen-c",
  "frugl-front",
+ "frugl-image",
  "frugl-interp",
  "frugl-ir",
  "frugl-plan",
