@@ -24,6 +24,7 @@
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
+use crate::learned::Learned;
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short};
 use crate::{
@@ -1711,7 +1712,7 @@ fn prune(dir: &Path, keep: usize) {
 }
 
 /// FNV-1a, 64 bits: names a compiled step by its source and flags.
-struct Fnv(u64);
+pub(crate) struct Fnv(pub(crate) u64);
 
 impl Default for Fnv {
     fn default() -> Fnv {
@@ -1720,7 +1721,7 @@ impl Default for Fnv {
 }
 
 impl Fnv {
-    fn write(&mut self, bytes: &[u8]) {
+    pub(crate) fn write(&mut self, bytes: &[u8]) {
         for &b in bytes.iter().chain(&[0xff]) {
             self.0 = (self.0 ^ b as u64).wrapping_mul(0x0100_0000_01b3);
         }
@@ -1886,6 +1887,18 @@ impl NativeRun<'_> {
             .collect();
         write_parts(path, step, &t.vocab, &heads, |i, out| {
             part_pieces(t, c, m, &parts[i], out)
+        })
+    }
+
+    /// Writes the trained params that `learned` names to the learned file
+    /// `path`, as [`Trainer::write_learned`] does, a piece at a time.
+    pub fn save_learned(&mut self, learned: &Learned, path: &Path) -> Result<(), String> {
+        let Native { t, c, step: m, .. } = &mut self.engine;
+        let parts = t.checkpoint_parts()?;
+        t.write_learned_pieces(learned, path, |name, out| {
+            let part = parts.iter().find(|p| p.param && p.name == name);
+            let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
+            part_pieces(t, c, m, part, out)
         })
     }
 }

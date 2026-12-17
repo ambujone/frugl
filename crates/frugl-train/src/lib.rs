@@ -25,6 +25,7 @@ mod grpo;
 mod hf;
 pub mod json;
 mod kv;
+mod learned;
 mod lora;
 mod native;
 mod nfc;
@@ -49,6 +50,7 @@ pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
 pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program};
 pub use kv::{Kv, prefill_chunk};
+pub use learned::Learned;
 pub use native::{
     COptions, Compiled, Device, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda, check_metal,
     cuda_memory, default_cache, metal_max_buffer,
@@ -108,6 +110,8 @@ pub struct Trainer {
     /// The names that params give their tensors in a model file with
     /// `from`, as `(param, name)`.
     pub tensors: Vec<(String, String)>,
+    /// The params that the train block freezes.
+    frozen: Vec<String>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
     /// Optimizer states that the planned step stores in int8.
@@ -712,6 +716,7 @@ impl Trainer {
             classes,
             kv,
             tensors: train.tensors.clone(),
+            frozen: train.frozen.clone(),
             allow: frugl_plan::Allow::of(&train.allow).0,
             stored: Vec::new(),
             fitted: None,

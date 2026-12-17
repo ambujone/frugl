@@ -339,6 +339,38 @@ impl Params {
         }
     }
 
+    /// The first `n` values of each of the `tensors` tensors of equal size
+    /// that make up param `name` in a model file, or `None` if there is no
+    /// such param.
+    pub(crate) fn first_values(
+        &mut self,
+        name: &str,
+        tensors: usize,
+        n: usize,
+    ) -> Result<Option<Vec<f32>>, String> {
+        let mut out = Vec::new();
+        match &mut self.0 {
+            Held::Read(v) => {
+                let Some(s) = v.iter().find(|s| s.name == name) else {
+                    return Ok(None);
+                };
+                let size = (s.data.len() / tensors).max(1);
+                for tensor in s.data.piece().chunks(size) {
+                    tensor.split_at(n.min(tensor.len())).0.extend_f32(&mut out);
+                }
+            }
+            Held::File(st, v) => {
+                let Some(p) = v.iter().find(|p| p.name == name) else {
+                    return Ok(None);
+                };
+                for t in &p.tensors {
+                    out.extend(st.first(t, n)?);
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
     /// Takes param `name`, which must have `shape`, or `None` if there is
     /// none of that name.
     fn take(&mut self, name: &str, shape: &[usize]) -> Result<Option<Param<'_>>, String> {
@@ -1088,6 +1120,15 @@ impl Trainer {
         Ok(Params(Held::File(st, params)))
     }
 
+    /// The value of the metadata `frugl.vocab`, if the model was trained on
+    /// text.
+    pub(crate) fn vocab_meta(&self) -> Option<String> {
+        self.vocab.as_ref().map(|v| {
+            let codes: Vec<String> = v.chars.iter().map(|&c| (c as u32).to_string()).collect();
+            codes.join(" ")
+        })
+    }
+
     /// The program's root params that `params` does not hold, in
     /// declaration order. A run from `params` starts them from their init.
     pub fn missing_params(&self, params: &Params) -> Vec<String> {
@@ -1102,7 +1143,7 @@ impl Trainer {
     /// model file, in the order of the param's values: the name its `from`
     /// gives, once for each index of the first axes that the name has a
     /// `{}` for, or else the param's own name.
-    fn file_tensors(&self, p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
+    pub(crate) fn file_tensors(&self, p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
         let shape = &p.ty.shape;
         let Some((_, from)) = self.tensors.iter().find(|t| t.0 == p.name) else {
             return (vec![p.name.clone()], shape.clone());
@@ -1119,6 +1160,12 @@ impl Trainer {
             name.push_str(last);
         }
         (names, shape[indexed.len()..].to_vec())
+    }
+
+    /// [`Trainer::file_tensors`] of each root param.
+    pub(crate) fn own_tensors(&self) -> Vec<(Vec<String>, Vec<usize>)> {
+        let params = self.fwd.params.iter();
+        params.map(|p| self.file_tensors(p)).collect()
     }
 
     /// The params of a model file whose tensors have the names that
@@ -1464,10 +1511,7 @@ impl Trainer {
         values: impl Iterator<Item = Option<&'a [f32]>>,
     ) -> Result<(), String> {
         let tensors = self.named_tensors(values);
-        let vocab = self.vocab.as_ref().map(|v| {
-            let codes: Vec<String> = v.chars.iter().map(|&c| (c as u32).to_string()).collect();
-            codes.join(" ")
-        });
+        let vocab = self.vocab_meta();
         let mut meta = vec![("format", "pt")];
         if let Some(v) = &vocab {
             meta.push((VOCAB_KEY, v));
@@ -1501,7 +1545,7 @@ const LLMC_NAMES: [&str; 16] = [
 
 /// The metadata key of the characters of a model trained on text, in a
 /// safetensors file with frugl's names.
-const VOCAB_KEY: &str = "frugl.vocab";
+pub(crate) const VOCAB_KEY: &str = "frugl.vocab";
 
 /// For each of GPT-2's tensors in llm.c's order, its name in a Hugging Face
 /// GPT-2 model, after `h.<layer>.` for the tensors of a layer, and whether

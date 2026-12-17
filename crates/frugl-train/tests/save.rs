@@ -66,12 +66,21 @@ fn saving_keeps_int8_state_in_int8() {
     let mut run = t.train_c(&c, o.clone(), |_| {}).unwrap();
     let (saved, saving) = peak(|| run.save(&streamed, 10));
     saved.unwrap();
+    // The params alone, as a safetensors file.
+    let params = dir.join(format!("frugl-save-{}.safetensors", std::process::id()));
+    let learned = t.learned(None).unwrap();
+    let (saved, saving_params) = peak(|| run.save_learned(&learned, &params));
+    saved.unwrap();
+    let loaded = t.load_from(&params).unwrap();
+    std::fs::remove_file(&params).unwrap();
     drop(run);
 
     let run = t.train_c(&c, o, |_| {}).unwrap();
     let (run, expanding) = peak(|| run.into_run());
     let whole = dir.join(format!("frugl-save-{}-b.ck", std::process::id()));
-    t.checkpoint(run.env, 10).unwrap().write(&whole).unwrap();
+    let ck = t.checkpoint(run.env, 10).unwrap();
+    ck.write(&whole).unwrap();
+    assert_eq!(loaded, ck.params);
     let (a, b) = (
         std::fs::read(&streamed).unwrap(),
         std::fs::read(&whole).unwrap(),
@@ -85,4 +94,6 @@ fn saving_keeps_int8_state_in_int8() {
     eprintln!("{codes} int8 values, saving held {saving} bytes, the environment {expanding}");
     assert!(expanding >= 4 * codes);
     assert!(saving < 4 * largest);
+    let param = t.step.params.iter().map(|p| p.ty.elems()).max().unwrap();
+    assert!(saving_params < 4 * param, "{saving_params}");
 }
