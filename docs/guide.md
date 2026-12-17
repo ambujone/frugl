@@ -1436,6 +1436,40 @@ longer fits, frugl leaves out the oldest exchanges and says so.
 `--temperature` is 0.2 unless set, `--tokens` caps a reply at 512 tokens
 and `--system` replaces the template's system message.
 
+### Questions about a picture
+
+Qwen 3.5 models also read pictures. `--image` shows one with your first
+message:
+
+```
+frugl chat Qwen/Qwen3.5-0.8B --image photo.jpg
+```
+
+You can ask more about the same picture and show another one with
+`/image other.jpg`, which goes with your next message. On most terminals you
+can drop the file on the window after `/image`. Give `--image` several times
+to ask about several pictures at once.
+
+frugl reads JPEG and PNG files of up to 50 million pixels. It turns a phone
+photo the right way up as the file says. What is transparent becomes white.
+frugl cannot read HEIC, WebP or GIF and says so. Save such a picture as a JPEG
+first. An iPhone saves HEIC files unless you choose Most Compatible in Settings
+under Camera, Formats.
+
+A picture takes one token for every 32 x 32 pixels and at most 1,024 tokens,
+which is about a million pixels. frugl makes a larger one smaller and says so.
+`--image-tokens N` sets another limit, up to 16,384. A higher one helps with
+small print and takes longer, since the model looks at the whole picture before
+its first word. With `--image` the context is 4 times that limit unless you set
+`--context`. A conversation that gets longer leaves out its oldest exchanges
+with their pictures.
+
+The part of the model that reads pictures is in memory only while it reads
+one. Its weights are in bf16 with every `--weights`. Only Qwen3.5-0.8B
+[was checked](#pictures-with-qwen-35). The larger ones and Qwen3.8-27B have such
+a part too, so frugl also takes pictures for them. Other models refuse a
+picture.
+
 ### Fine-tuning on conversations
 
 [examples/chat](../examples/chat/chat.frugl) teaches SmolLM2-360M-Instruct
@@ -1783,6 +1817,46 @@ it a token at a time. On a fanless M4 MacBook Air with SmolLM2-135M on Metal,
 the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
+
+### Pictures
+
+With a Qwen 3.5 model a message may hold pictures, in the form that OpenAI's
+API has for them. The URL is a `data:` URL with the JPEG or PNG file in it:
+
+```python
+import base64
+
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+photo = base64.b64encode(open("photo.jpg", "rb").read()).decode()
+r = client.chat.completions.create(
+    model="Qwen3.5-0.8B",
+    messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{photo}"}},
+        {"type": "text", "text": "What is in this picture?"},
+    ]}],
+)
+print(r.choices[0].message.content)
+```
+
+`frugl serve` fetches no address from the web and opens no file for a request.
+A request with such a URL gets a 400 error that says what to send. A server on
+your computer would otherwise read your files and your network for anyone who
+can send it a request.
+
+A picture takes at most 1,024 tokens and `--image-tokens` changes that, as in
+[frugl chat](#questions-about-a-picture). The server's own output says when it
+made a picture smaller. The pictures of the last request stay in memory as what
+the model read, so a second question about a picture does not read it again.
+
+The memory plan counts what reading a picture takes, next to the weights, the
+KV cache and the working memory. The context is picked so that all of it fits.
+`--image-tokens 0` turns pictures off and leaves that memory to the context.
+The whole process takes more than the plan, with or without pictures. With
+Qwen3.5-0.8B on Linux it peaked at 2.23 GiB for a plan of 2.13 GiB, and at
+1.76 GiB for a plan of 1.68 GiB with pictures off. So set `--budget` a little
+lower if the limit is a hard one.
 
 ### With LiteLLM
 
@@ -2584,8 +2658,9 @@ have not been run either.
 `frugl new` writes a program from the config.json of
 [Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B), of the 2B, 4B and 9B
 models and of [Qwen3.8-27B](#qwen38-27b). The program is the text model, which
-has 752,393,024 params in the 0.8B. frugl skips the tensors that read images
-and those of the draft head.
+has 752,393,024 params in the 0.8B. `frugl chat` and `frugl serve` also run the
+part that [reads pictures](#pictures-with-qwen-35). frugl skips the tensors of
+the draft head.
 
 18 of the 24 layers have a Gated DeltaNet in place of attention. Each of its
 heads keeps a matrix of 128 x 128 values that every token changes, so its
@@ -2603,6 +2678,9 @@ frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
 What does not work yet:
 
 - GGUF export.
+- Training on pictures.
+- Pictures in a `.frugl` program, `frugl sample` or `frugl app`.
+- Videos.
 - A faster method for long texts. The scans go through the tokens one after
   another, on the GPU too.
 
@@ -2665,6 +2743,38 @@ within 2.9e-5 of frugl's at every token of 4 replies, in float32 on the CPU.
 
 On Metal only a small random model with the same layers was run. Its logits
 and gradients match those of transformers. Qwen3.5-27B has not been run.
+
+### Pictures with Qwen 3.5
+
+`frugl chat --image` and `frugl serve` [show pictures](#questions-about-a-picture)
+to these models. In the 0.8B 12 layers turn each patch of 16 x 16 pixels
+into a vector and make one token of every 2 x 2 patches. The text model reads
+those vectors in the place of its image tokens, with a row and a column as
+their position. frugl writes a program for each part.
+
+`crates/frugl-train/tests/qwen3_5_images.rs` compares Qwen3.5-0.8B with
+transformers in float32 on the CPU on 5 pictures that take 70 to 234 tokens. The
+vectors of the pictures are within 2.4e-4 and the logits within 3.7e-4 at the
+118 positions compared. Greedy decoding adds the same tokens, up to 32.
+
+The files are read with frugl's own code and no library. The pixels are those
+of Pillow 13.0.0 for 5,166 JPEG and PNG files of every kind that frugl reads,
+and the size and the resized pixels are those that transformers 5.27.1 gives
+the model. 320,000 damaged files gave an error or a picture and never a crash.
+
+`frugl chat --image` answered a question about each of 5 files: a 12 megapixel
+JPEG stored on its side as phones do, a progressive JPEG and three kinds of PNG.
+At temperature 0 with f32 and with bf16 weights every reply was the same as that
+of transformers in float32 to its end, 40 to 322 tokens. With q8 and q4 weights
+the words were different. Both still gave the right animal and eye color, the
+right numbers from a bar chart and the whole text of a sign. In a chat with four
+questions about two pictures the replies with f32 weights were those of
+transformers. With bf16 weights one of the four was shorter, "Orange." in place
+of "The cat’s nose is pinkish-orange."
+
+Not checked: pictures with the larger Qwen 3.5 models and with Qwen3.8-27B, and
+the weights of the 0.8B on Metal, where only a small random model with the same
+layers was run.
 
 ### Qwen3.8-27B
 
@@ -3305,8 +3415,8 @@ the two PyTorch models.
   program is compiled. Run so far: GPT-2, a small Llama, SmolLM2-135M and 360M,
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
   Qwen3.5-0.8B, 2B, 4B and 9B, Qwen3.8-27B, Gemma 3 270M and 4B and Gemma 4
-  E2B and E4B. frugl reads only text, so Qwen 3.5, Qwen 3.8, Gemma 3 4B and
-  Gemma 4 cannot take images.
+  E2B and E4B. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
+  Gemma 3 4B and Gemma 4 read only text in frugl.
 - Training data is text or conversations. Chat knows nine formats
   (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.6,
   Qwen 3.8 and Gemma 4 (E2B and E4B) with thinking off, Llama 3, Gemma 3 and
