@@ -406,6 +406,10 @@ values as little-endian f32. It is documented in
 --emit-main` saves and loads its own raw format instead. Each side
 says so when given the other's file.
 
+A name that ends in `.safetensors` saves only the params that trained.
+That file is small for a [LoRA fine-tune](#save-only-what-trained) but no
+run can resume from it.
+
 `sample` generates text with a checkpoint. It runs the forward model in C
 by default or in the interpreter with `--backend interp`. `--tokens`,
 `--temperature` and `--seed` set the length, the variety and the draws.
@@ -993,6 +997,51 @@ Not checked yet: LoRA on other models with their weights, a run longer
 than 20 steps and the merged file of the seven-layer LoRA in
 transformers. [Use your model in Ollama](#use-your-model-in-ollama) has
 what was checked in Ollama.
+
+### Save only what trained
+
+A checkpoint holds the whole model in f32, which is 33 GB for Qwen3-8B.
+LoRA changes only a small part of it. Give `--save` a name that ends in
+`.safetensors` to save just that part:
+
+```
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save examples/lora/learned.safetensors
+frugl sample examples/lora/lora.frugl --load examples/lora/learned.safetensors --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:"
+```
+
+`frugl chat`, `frugl serve` and `frugl export` load it the same way. This
+works for every program with a `freeze` line and not only for LoRA.
+
+This is rank-16 LoRA on all seven linear layers of Qwen3-8B at
+`--weights q4` on a T4:
+
+| | small file | full checkpoint |
+| --- | --- | --- |
+| size | 175 MB | 33 GB |
+| time to save | 0.4 s | 44 s |
+| host memory of `frugl serve` | 5.3 GiB | 62 GiB |
+
+- Keep the model you started from. frugl reads the rest from the file that
+  the program names in `model ... from`. It stops with an error if that
+  file is missing. It also compares the first 64 values of each tensor and
+  stops if they are from another model.
+- Keep the program too. The file does not load with another rank. frugl
+  does not notice a changed `ALPHA`.
+- No run can resume from this file, since it has no optimizer state. To
+  train more later save to a name such as `tuned.ck` instead. A run that
+  resumes a checkpoint can only save a full checkpoint again.
+- Pass the same `--weights` as in training to get the same text as with the
+  full checkpoint. A q4 run saves the q4 values of the frozen weights in a
+  checkpoint and the small file uses the model's own.
+
+The LoRA params have the names that
+[PEFT](https://huggingface.co/docs/peft) uses. PEFT reads a folder with two
+files, so save to `adapter_model.safetensors` in a folder of its own and
+frugl writes `adapter_config.json` next to it. PEFT 0.22.0 loaded a LoRA of
+Qwen3-0.6B and gave frugl's logits to within 3e-5 in f32 for the last token
+of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
+weights they were within 1e-7. Not checked yet: the files in vLLM or
+llama.cpp.
 
 ### QLoRA
 
