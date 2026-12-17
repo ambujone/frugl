@@ -1,0 +1,19 @@
+{
+ "receipt": {
+  "steps": 1500,
+  "batch": 2,
+  "context": 896,
+  "answer_tokens": 400,
+  "serve_context": 4096,
+  "long_prompt": "notes",
+  "pass_right": 65,
+  "pass_ahead": 20,
+  "sha256": {
+   "train.jsonl": "167126aa89d942bdecc3bb52824a2dad1211c78411506591e981762174bd7a6a",
+   "val.jsonl": "ca5ddfb68fbfa9fff2f80032c2762dc1975c1d99cd94ff76b8095621978204b4",
+   "dev.jsonl": "ebbb14544c7d8561b6c8856c10d46db8ee7e4b338645ac5e8ab0f81497b69573",
+   "test.jsonl": "2fab2d907119f4213290b4af558babe8cb13c52eb155b0f904985bab7f0f4bfe",
+   "prompts.json": "cffa5279d29d22e27124a50b546526928f143816ebc44ec258af7e5af01ae816"
+  }
+ }
+}
