@@ -54,10 +54,12 @@ function say(kind, title, more = "") {
   $("check-more").textContent = more;
 }
 
-$("check").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const me = ++checks, id = typedId($("check-id").value), memory = Number($("check-memory").value);
+/** Checks the chosen model. It takes the place of a check that still runs. */
+async function check() {
+  const me = ++checks, model = $("check-model").value, memory = Number($("check-memory").value);
+  const id = model === "other" ? typedId($("check-id").value) : model;
   end();
+  if (!id) return say("", "");
   if (!validId(id)) return say("no", "Type an owner and a name, such as Qwen/Qwen3-0.6B.");
   say("", "Checking " + id, "A large model can take a minute.");
   let found;
@@ -88,5 +90,15 @@ $("check").addEventListener("submit", async (e) => {
       error.refused ? refusal({ model: found.id, context: 1024 }, error.message).replace(/:$/, ".") : error.message);
   }
   if (me === checks) end();
+}
+
+$("check-model").addEventListener("change", () => {
+  $("check-other").hidden = $("check-model").value !== "other";
+  check();
+});
+$("check-memory").addEventListener("change", check);
+$("check").addEventListener("submit", (e) => {
+  e.preventDefault();
+  check();
 });
 }

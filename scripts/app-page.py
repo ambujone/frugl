@@ -54,20 +54,45 @@ TOP = f"""<p class="lede">A small AI model learned to sort requests to a home as
   <p class="actions"><button class="button primary" type="button" id="watch" disabled>Watch it train</button></p>
   <p class="how">You see a recording of a real run on {RUN["machine"]}. It took {TIME}.</p>"""
 
+# The list of models to check.
+MODELS = [
+    ("Qwen3.5 4B", "Qwen/Qwen3.5-4B"),
+    ("Qwen3.5 2B", "Qwen/Qwen3.5-2B"),
+    ("Qwen3.5 0.8B", "Qwen/Qwen3.5-0.8B"),
+    ("Qwen3 8B", "Qwen/Qwen3-8B"),
+    ("Qwen3 4B", "Qwen/Qwen3-4B"),
+    ("Qwen3 1.7B", "Qwen/Qwen3-1.7B"),
+    ("Qwen3 0.6B", "Qwen/Qwen3-0.6B"),
+    ("Gemma 3 4B", "google/gemma-3-4b-it"),
+    ("Gemma 3 1B", "google/gemma-3-1b-it"),
+    ("Llama 3.2 3B", "meta-llama/Llama-3.2-3B-Instruct"),
+    ("Llama 3.2 1B", "meta-llama/Llama-3.2-1B-Instruct"),
+    ("SmolLM2 1.7B", "HuggingFaceTB/SmolLM2-1.7B-Instruct"),
+    ("SmolLM2 360M", "HuggingFaceTB/SmolLM2-360M-Instruct"),
+    ("SmolLM2 135M", "HuggingFaceTB/SmolLM2-135M-Instruct"),
+]
+OPTIONS = "".join(f'\n        <option value="{id}">{name}</option>' for name, id in MODELS)
+
 CHECK = f"""  </fieldset>
   <form class="check" id="check">
     <h3>Will your model train on your computer?</h3>
-    <p class="muted">Type the name of a model on Hugging Face. The planner of frugl answers in this browser and downloads no weights.</p>
+    <p class="muted">Pick a model and the memory of your computer. The planner of frugl answers in this browser and does not download the model.</p>
     <p class="ask-model">
-      <label>Model<input id="check-id" type="text" value="Qwen/Qwen3-0.6B" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
-      <label>Memory<select id="check-memory"><option value="8">8 GB</option><option value="16" selected>16 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="64">64 GB</option></select></label>
+      <label>Model<select id="check-model" autocomplete="off">
+        <option value="">Choose a model</option>{OPTIONS}
+        <option value="other">Another model from Hugging Face</option>
+      </select></label>
+      <label>Memory<select id="check-memory" autocomplete="off"><option value="8">8 GB</option><option value="16" selected>16 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="64">64 GB</option></select></label>
+    </p>
+    <p class="ask-model" id="check-other" hidden>
+      <label>Name on Hugging Face<input id="check-id" type="text" placeholder="Qwen/Qwen3-0.6B" required autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
       <button class="button" type="submit">Check</button>
     </p>
     <div role="status">
       <p id="check-title"></p>
       <p class="muted" id="check-more"></p>
     </div>
-    <p class="muted">frugl app offers some models. The <a href="{GUIDE}#fine-tuning-on-conversations">guide</a> shows how to train others.</p>
+    <p class="muted">frugl app offers some of these models. The <a href="{GUIDE}#fine-tuning-on-conversations">guide</a> shows how to train the others.</p>
   </form>
 """
 
@@ -136,7 +161,7 @@ INDEX = [
     ('<p class="lede">It all happens on this computer. Your examples are not uploaded.</p>', TOP),
     ("Pick a model</h2>", "The model</h2>"),
     ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
-     "It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model."),
+     "It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others."),
     ("  </fieldset>\n", CHECK),
     ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>',
      '<button class="button" type="button" id="file">Choose a file</button>'),

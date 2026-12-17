@@ -51,23 +51,43 @@
 
 <section class="card" id="pick" aria-labelledby="pick-title">
   <h2 id="pick-title"><span class="num">1</span>The model</h2>
-  <p class="sub">It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model.</p>
+  <p class="sub">It already knows how to chat. The examples teach it how to answer. The recordings on this page are of this model. The list below checks others.</p>
   <fieldset class="models" id="models">
     <legend class="hide">Model</legend>
   </fieldset>
   <form class="check" id="check">
     <h3>Will your model train on your computer?</h3>
-    <p class="muted">Type the name of a model on Hugging Face. The planner of frugl answers in this browser and downloads no weights.</p>
+    <p class="muted">Pick a model and the memory of your computer. The planner of frugl answers in this browser and does not download the model.</p>
     <p class="ask-model">
-      <label>Model<input id="check-id" type="text" value="Qwen/Qwen3-0.6B" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
-      <label>Memory<select id="check-memory"><option value="8">8 GB</option><option value="16" selected>16 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="64">64 GB</option></select></label>
+      <label>Model<select id="check-model" autocomplete="off">
+        <option value="">Choose a model</option>
+        <option value="Qwen/Qwen3.5-4B">Qwen3.5 4B</option>
+        <option value="Qwen/Qwen3.5-2B">Qwen3.5 2B</option>
+        <option value="Qwen/Qwen3.5-0.8B">Qwen3.5 0.8B</option>
+        <option value="Qwen/Qwen3-8B">Qwen3 8B</option>
+        <option value="Qwen/Qwen3-4B">Qwen3 4B</option>
+        <option value="Qwen/Qwen3-1.7B">Qwen3 1.7B</option>
+        <option value="Qwen/Qwen3-0.6B">Qwen3 0.6B</option>
+        <option value="google/gemma-3-4b-it">Gemma 3 4B</option>
+        <option value="google/gemma-3-1b-it">Gemma 3 1B</option>
+        <option value="meta-llama/Llama-3.2-3B-Instruct">Llama 3.2 3B</option>
+        <option value="meta-llama/Llama-3.2-1B-Instruct">Llama 3.2 1B</option>
+        <option value="HuggingFaceTB/SmolLM2-1.7B-Instruct">SmolLM2 1.7B</option>
+        <option value="HuggingFaceTB/SmolLM2-360M-Instruct">SmolLM2 360M</option>
+        <option value="HuggingFaceTB/SmolLM2-135M-Instruct">SmolLM2 135M</option>
+        <option value="other">Another model from Hugging Face</option>
+      </select></label>
+      <label>Memory<select id="check-memory" autocomplete="off"><option value="8">8 GB</option><option value="16" selected>16 GB</option><option value="24">24 GB</option><option value="32">32 GB</option><option value="64">64 GB</option></select></label>
+    </p>
+    <p class="ask-model" id="check-other" hidden>
+      <label>Name on Hugging Face<input id="check-id" type="text" placeholder="Qwen/Qwen3-0.6B" required autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></label>
       <button class="button" type="submit">Check</button>
     </p>
     <div role="status">
       <p id="check-title"></p>
       <p class="muted" id="check-more"></p>
     </div>
-    <p class="muted">frugl app offers some models. The <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations">guide</a> shows how to train others.</p>
+    <p class="muted">frugl app offers some of these models. The <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations">guide</a> shows how to train the others.</p>
   </form>
 </section>
 
