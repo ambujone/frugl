@@ -27,7 +27,7 @@ PROMPTS = [[1, 2, 3], [30, 7, 19], [5, 5, 5]]
 
 def scale(name):
     """Norm weights lie around 1 and the others around 0."""
-    if "norm" in name:
+    if "norm" in name or "scalar" in name:
         return 1.0, 0.25
     if "embed_tokens" in name:
         return 0.0, 1.0

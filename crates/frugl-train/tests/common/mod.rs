@@ -7,7 +7,7 @@ use frugl_train::json::Json;
 /// computes it.
 pub fn value(name: &str, i: usize) -> f32 {
     let (base, amp) = match name {
-        n if n.contains("norm") => (1.0, 0.25),
+        n if n.contains("norm") || n.contains("scalar") => (1.0, 0.25),
         n if n.contains("embed_tokens") => (0.0, 1.0),
         n if n.ends_with("mlp.gate.weight") => (0.0, 0.5),
         n if n.contains("lora") => (0.0, 0.02),
