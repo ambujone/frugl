@@ -804,29 +804,24 @@ fn long_prompts_sample_as_the_forward_model() {
         devices.push(Device::Metal);
     }
     for device in devices {
-        let models: [fn() -> Trainer; 8] = [
-            shakespeare,
-            qwen2,
-            gemma3,
-            gemma4,
-            || chunked(shakespeare(), 16),
-            || chunked(qwen2(), 3),
-            || chunked(gemma3(), 3),
-            || chunked(gemma4(), 3),
-        ];
-        for model in models {
-            let (t, full) = (model(), without_kv(model()));
-            let c = t.build_native(&opts, device, || {}).unwrap();
-            let cfull = full.build_native(&opts, device, || {}).unwrap();
-            let env = Env::<f32>::new(&t.step, 1);
-            for (temperature, seed) in [(0.0, 0), (0.8, 5)] {
-                let s = Sampling {
-                    prompt: "mary had a little lamb its fleece was".into(),
-                    ..sampling(60, temperature, seed)
-                };
-                let text = t.sample_c(&c, &env, &s).unwrap();
-                assert_eq!(text, full.sample_c(&cfull, &env, &s).unwrap(), "{device:?}");
-            }
+        let models: [(fn() -> Trainer, usize); 4] =
+            [(shakespeare, 16), (qwen2, 3), (gemma3, 3), (gemma4, 3)];
+        for (model, chunk) in models {
+            let samplings = [(0.0, 0), (0.8, 5)].map(|(temperature, seed)| Sampling {
+                prompt: "mary had a little lamb its fleece was".into(),
+                ..sampling(60, temperature, seed)
+            });
+            let texts = |t: Trainer| {
+                let c = t.build_native(&opts, device, || {}).unwrap();
+                let env = Env::<f32>::new(&t.step, 1);
+                samplings
+                    .each_ref()
+                    .map(|s| t.sample_c(&c, &env, s).unwrap())
+            };
+            let want = texts(without_kv(model()));
+            assert_eq!(texts(model()), want, "{device:?}");
+            let got = texts(chunked(model(), chunk));
+            assert_eq!(got, want, "{device:?}, chunks of {chunk}");
         }
     }
 }
