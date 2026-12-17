@@ -442,6 +442,23 @@ First the same one as before:
     ])
 
 
+def sql():
+    job("sql", "Teach a small AI to write SQL",
+        "The model learns to turn a question about a table into the SQL query that answers it.",
+        "The data is [WikiSQL](https://github.com/salesforce/WikiSQL) by Salesforce Research under [BSD 3-Clause](https://github.com/salesforce/WikiSQL/blob/master/LICENSE).",
+        noun="questions", counts=(12000, 400), steps=700, minutes=22,
+        right="Each query runs on its table. It is right if it gives the same rows as the right query.",
+        limits="It still gets some queries wrong. Check a query before you trust the numbers. The questions are about one table and the queries are simple.\nIt writes most names in small letters, such as `'norway'`. Compare text without its case as the test does.",
+        talk="Change the table and the question and run this cell as often as you like. Keep the same layout.",
+        question="""Table t has the columns "City" (text), "Country" (text), "People" (number).
+The first rows:
+Oslo | Norway | 700000
+Bergen | Norway | 290000
+Lyon | France | 520000
+Question: How many cities in Norway have more than 300000 people?""",
+        result="In our own run on free Colab it took 27 minutes. The model got 271 of 400 test questions right before training and 317 after.", case=2)
+
+
 def receipt():
     job("receipt", "Teach a small AI to read receipts",
         "The model learns to turn the words on a receipt into a clean list: each item with its count and price and the total.",
@@ -463,3 +480,4 @@ Change 36,200""",
 if __name__ == "__main__":
     support()
     receipt()
+    sql()
