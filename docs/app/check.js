@@ -74,7 +74,7 @@ $("check").addEventListener("submit", async (e) => {
     const { bytes, bits, least, limit } = await fit(found.id, found.config, memory);
     if (me !== checks) return;
     if (bits) {
-      say("yes", "Fits: needs " + gigabytes(bytes) + " GB of your " + memory + " GB",
+      say("yes", "Fits: training uses " + gigabytes(bytes) + " GB of your " + memory + " GB",
         (bits < 16 ? "Its weights are stored in " + bits + " bits. " : "") + found.note);
     } else {
       say("no", "Does not fit: needs " + gigabytes(least) + " GB and training can use " + gigabytes(limit * GIB)
