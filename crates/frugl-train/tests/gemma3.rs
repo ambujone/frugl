@@ -154,28 +154,30 @@ fn greedy_decoding_matches_transformers() {
             println!("  transformers {:?}", case.tokens);
             same = false;
         }
-        let mut ids = prompt.clone();
-        while ids.len() - prompt.len() < 40 && ids.len() < t {
-            let mut idx: Vec<f64> = ids.iter().map(|&k| k as f64).collect();
-            idx.resize(t, 0.0);
-            let batch = Batch {
-                tgt: idx.clone(),
-                idx,
-                mask: None,
-                adv: None,
-            };
-            let (_, logits) = tr.forward_c(&c, &env, &batch).unwrap();
-            let row = &logits[(ids.len() - 1) * v..][..v];
-            let top = (0..v).fold(0, |a, b| if row[b] > row[a] { b } else { a });
-            if STOPS.contains(&top) {
-                break;
-            }
-            ids.push(top);
-        }
-        let got = &ids[prompt.len()..];
+        // Attention is causal, so one pass over the prompt and the new
+        // tokens gives the logits that each of them was picked from.
+        let ids = [&prompt[..], &case.new].concat();
+        let mut idx: Vec<f64> = ids.iter().map(|&k| k as f64).collect();
+        idx.resize(t, 0.0);
+        let batch = Batch {
+            tgt: idx.clone(),
+            idx,
+            mask: None,
+            adv: None,
+        };
+        let (_, logits) = tr.forward_c(&c, &env, &batch).unwrap();
+        let top = |row: &[f32]| (0..v).fold(0, |a, b| if row[b] > row[a] { b } else { a });
+        let got: Vec<usize> = (logits.chunks(v).skip(prompt.len() - 1))
+            .take(case.new.len())
+            .map(top)
+            .collect();
         if got != case.new {
             println!("{:?}: frugl's tokens {got:?}", case.prompt);
             println!("  transformers {:?}", case.new);
+            same = false;
+        }
+        if case.new.len() < 40 && !STOPS.contains(&top(&logits[(ids.len() - 1) * v..][..v])) {
+            println!("{:?}: frugl goes on after the last token", case.prompt);
             same = false;
         }
         // Sampling at temperature 0 with the KV cache writes the text of
