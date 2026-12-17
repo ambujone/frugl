@@ -19,16 +19,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux runs a quarter of the tests in each of four jobs. macOS runs
-        # them in one job because free macOS runners are scarce, and a second
-        # job often waited for one until GitHub cancelled it.
+        # Linux and Windows run a quarter of the tests in each of four jobs.
+        # macOS runs them in one job because free macOS runners are scarce,
+        # and a second job often waited for one until GitHub cancelled it.
         include:
           - { os: ubuntu-latest, part: 1, parts: 4 }
           - { os: ubuntu-latest, part: 2, parts: 4 }
           - { os: ubuntu-latest, part: 3, parts: 4 }
           - { os: ubuntu-latest, part: 4, parts: 4 }
           - { os: macos-latest, part: 1, parts: 1 }
-          - { os: windows-latest, part: 1, parts: 1 }
+          - { os: windows-latest, part: 1, parts: 4 }
+          - { os: windows-latest, part: 2, parts: 4 }
+          - { os: windows-latest, part: 3, parts: 4 }
+          - { os: windows-latest, part: 4, parts: 4 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
