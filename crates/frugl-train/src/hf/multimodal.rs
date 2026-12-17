@@ -19,11 +19,16 @@ struct Wrapper {
     text_type: &'static str,
 }
 
-const WRAPPERS: [Wrapper; 2] = [
+const WRAPPERS: [Wrapper; 3] = [
     Wrapper {
         arch: "Gemma3ForConditionalGeneration",
         text_arch: "Gemma3ForCausalLM",
         text_type: "gemma3_text",
+    },
+    Wrapper {
+        arch: "Gemma4ForConditionalGeneration",
+        text_arch: "Gemma4ForCausalLM",
+        text_type: "gemma4_text",
     },
     Wrapper {
         arch: "Qwen3_5ForConditionalGeneration",
@@ -34,7 +39,15 @@ const WRAPPERS: [Wrapper; 2] = [
 
 /// The modules of those models that are not in the text model. `mtp` is the
 /// draft head of Qwen 3.5.
-const OTHER_PARTS: [&str; 4] = ["vision_tower.", "multi_modal_projector.", "visual.", "mtp."];
+const OTHER_PARTS: [&str; 7] = [
+    "vision_tower.",
+    "multi_modal_projector.",
+    "audio_tower.",
+    "embed_vision.",
+    "embed_audio.",
+    "visual.",
+    "mtp.",
+];
 
 /// The prefix that a text model's tensors have in a multimodal model's
 /// file. In the older layout, which most files on the Hub have, the LM head
