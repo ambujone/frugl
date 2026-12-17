@@ -785,45 +785,76 @@ fn compiled_samples_match_the_forward_model() {
     }
 }
 
-/// With a prompt of many tokens, the compiled models with a KV cache, whose
-/// attention reads only the positions filled so far, generate the same text
-/// as the compiled forward model, which reads every position, in C and on
-/// the GPU. So do models whose prefill reads the prompt in chunks.
-#[test]
-fn long_prompts_sample_as_the_forward_model() {
-    if !have_cc() {
-        eprintln!("skipped, no `cc` found");
+/// With a prompt of many tokens, `model` compiled with a KV cache, whose
+/// attention reads only the positions filled so far, generates the same
+/// text as its compiled forward model, which reads every position. So does
+/// `model` with a prefill that reads the prompt `chunk` tokens at a time.
+fn long_prompts_sample_as_the_forward_model(model: fn() -> Trainer, chunk: usize, device: Device) {
+    if !have_cc() || device == Device::Metal && !have_metal() {
+        eprintln!("skipped, needs `cc` and for Metal its device");
         return;
     }
     let opts = COptions {
         portable_gemm: true,
         ..COptions::default()
     };
-    let mut devices = vec![Device::Cpu];
-    if have_metal() {
-        devices.push(Device::Metal);
-    }
-    for device in devices {
-        let models: [(fn() -> Trainer, usize); 4] =
-            [(shakespeare, 16), (qwen2, 3), (gemma3, 3), (gemma4, 3)];
-        for (model, chunk) in models {
-            let samplings = [(0.0, 0), (0.8, 5)].map(|(temperature, seed)| Sampling {
-                prompt: "mary had a little lamb its fleece was".into(),
-                ..sampling(60, temperature, seed)
-            });
-            let texts = |t: Trainer| {
-                let c = t.build_native(&opts, device, || {}).unwrap();
-                let env = Env::<f32>::new(&t.step, 1);
-                samplings
-                    .each_ref()
-                    .map(|s| t.sample_c(&c, &env, s).unwrap())
-            };
-            let want = texts(without_kv(model()));
-            assert_eq!(texts(model()), want, "{device:?}");
-            let got = texts(chunked(model(), chunk));
-            assert_eq!(got, want, "{device:?}, chunks of {chunk}");
-        }
-    }
+    let samplings = [(0.0, 0), (0.8, 5)].map(|(temperature, seed)| Sampling {
+        prompt: "mary had a little lamb its fleece was".into(),
+        ..sampling(60, temperature, seed)
+    });
+    let texts = |t: Trainer| {
+        let c = t.build_native(&opts, device, || {}).unwrap();
+        let env = Env::<f32>::new(&t.step, 1);
+        samplings
+            .each_ref()
+            .map(|s| t.sample_c(&c, &env, s).unwrap())
+    };
+    let want = texts(without_kv(model()));
+    assert_eq!(texts(model()), want);
+    assert_eq!(texts(chunked(model(), chunk)), want, "chunks of {chunk}");
+}
+
+// Each model and device is a test of its own, since together they run for
+// minutes on GitHub's macOS runners.
+
+#[test]
+fn long_prompts_of_shakespeare_in_c() {
+    long_prompts_sample_as_the_forward_model(shakespeare, 16, Device::Cpu);
+}
+
+#[test]
+fn long_prompts_of_shakespeare_on_metal() {
+    long_prompts_sample_as_the_forward_model(shakespeare, 16, Device::Metal);
+}
+
+#[test]
+fn long_prompts_of_qwen2_in_c() {
+    long_prompts_sample_as_the_forward_model(qwen2, 3, Device::Cpu);
+}
+
+#[test]
+fn long_prompts_of_qwen2_on_metal() {
+    long_prompts_sample_as_the_forward_model(qwen2, 3, Device::Metal);
+}
+
+#[test]
+fn long_prompts_of_gemma3_in_c() {
+    long_prompts_sample_as_the_forward_model(gemma3, 3, Device::Cpu);
+}
+
+#[test]
+fn long_prompts_of_gemma3_on_metal() {
+    long_prompts_sample_as_the_forward_model(gemma3, 3, Device::Metal);
+}
+
+#[test]
+fn long_prompts_of_gemma4_in_c() {
+    long_prompts_sample_as_the_forward_model(gemma4, 3, Device::Cpu);
+}
+
+#[test]
+fn long_prompts_of_gemma4_on_metal() {
+    long_prompts_sample_as_the_forward_model(gemma4, 3, Device::Metal);
 }
 
 /// A compiled model with a cache that holds the first tokens of a prompt
