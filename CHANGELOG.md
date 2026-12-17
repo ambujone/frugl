@@ -4,6 +4,9 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- frugl writes the chat template of Qwen3.6-27B, which it refused before. The text, the tokens and the trained tokens are those of transformers for 26 conversations, and 2 that transformers refuses are refused. The model itself has not been run.
+- Copies of Qwen3.8-27B from before 7 November 2026 have the right chat template. Before, frugl took it for that of Qwen 3.5.
+
 ## 0.5.8 (2026-12-17)
 
 `frugl app` trains a small chat model on your own examples in the browser, on your own computer. frugl fine-tunes Qwen3.8-27B on one 24 GB NVIDIA GPU and runs on Windows without WSL. It also runs Gemma 4 E2B, Qwen 3.5 and Gemma 3 4B, text only.
