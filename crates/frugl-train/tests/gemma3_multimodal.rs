@@ -14,6 +14,7 @@ use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
     Batch, NewOptions, RunOptions, Sampled, TokenSampling, Trainer, Tune, hf_longest, hf_program,
+    hf_text_config,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -161,7 +162,8 @@ fn text_matches_transformers_in_both_layouts() {
         .unwrap();
         assert_eq!(greedy, lists(golden_kind, "greedy"), "{kind}");
 
-        // Export writes the text model alone, under its own names.
+        // Export writes the text model alone, under its own names, and its
+        // config gives the same program.
         t.write_safetensors(&params, &path, false).unwrap();
         let st = SafeTensors::open(&path).unwrap();
         let mut names: Vec<&str> = st.tensors.iter().map(|t| t.name.as_str()).collect();
@@ -170,7 +172,14 @@ fn text_matches_transformers_in_both_layouts() {
         want.sort_unstable();
         assert_eq!(names, want);
         assert_eq!(t.load_from(&path).unwrap(), params);
+        let alone = hf_text_config(config.as_bytes()).unwrap().unwrap();
+        let program = hf_program(alone.as_bytes(), &options()).unwrap();
+        assert!(program.starts_with("// A Gemma3ForCausalLM model"));
+        assert!(src.ends_with(&program));
+        assert_eq!(hf_text_config(alone.as_bytes()), Ok(None));
         assert_eq!(hf_longest(config.as_bytes()), Ok(Some(131_072)));
+        let alone = Json::parse(alone.as_bytes()).unwrap();
+        assert_eq!(numbers(alone.get("eos_token_id").unwrap()), [1.0, 28.0]);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

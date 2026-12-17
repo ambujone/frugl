@@ -5,7 +5,7 @@
 //! `text_config`, and its weights hold the text model's tensors under a
 //! prefix. frugl runs the text model alone. [`text_model`] gives its config
 //! and [`keep_text`] its tensors as the text model has them on its own, so
-//! the rest of frugl sees a text model.
+//! the rest of frugl sees a text model, and `frugl export` writes one.
 
 use super::not_quantized;
 use crate::json::Json;

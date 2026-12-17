@@ -382,6 +382,14 @@ fn text_config(config: &[u8]) -> Result<Json, String> {
     Ok(multimodal::text_model(&j)?.map_or(j, |(_, text)| text))
 }
 
+/// The `config.json` that the text model in `config`, the bytes of a
+/// multimodal model's, has on its own, or `None` for any other config. It
+/// goes with the weights that frugl writes, which are the text model's.
+pub fn hf_text_config(config: &[u8]) -> Result<Option<String>, String> {
+    let text = multimodal::text_model(&Json::parse(config)?)?;
+    Ok(text.map(|(_, text)| text.tojson() + "\n"))
+}
+
 /// Refuses a context longer than the sliding window. One as long as the
 /// context changes nothing: every query sees every earlier key either way.
 fn check_window(window: Option<u64>, context: usize) -> Result<(), String> {
