@@ -10,7 +10,7 @@ use frugl_train::{
     Device, Lora, NewOptions, RowsPlan, SamplePlan, Trainer, Weights, plan_sampling_by,
     prefill_chunk,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The tokens that `frugl fit` plans for without `--context`, as `frugl
 /// chat` and the web page do.
@@ -81,37 +81,21 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         },
     };
     let limit = budget.limit;
-    let file = hub::local(path, hub::Need::Config)?;
-    let file = match Path::new(&file).is_dir() {
-        true => Path::new(&file).join("config.json"),
-        false => file.into(),
-    };
-    let config = std::fs::read(&file).map_err(|e| crate::file_error(&file, &e))?;
-    // The program that `frugl new` writes for the model.
-    let program = |batch: usize, context: usize, lora: Option<Lora>| -> Result<Module, String> {
-        let o = NewOptions {
-            batch,
-            context,
-            file: "model.frugl".into(),
-            sharded: false,
-            lora,
-            tune: frugl_train::Tune::Text,
-        };
-        let src =
-            frugl_train::hf_program(&config, &o).map_err(|e| format!("{}: {e}", file.display()))?;
-        frugl_front::compile(&src).map_err(|errs| {
-            let errs = frugl_front::render_all(&errs, "model.frugl", &src);
-            format!("the program for {path} does not compile:\n{errs}")
-        })
-    };
+    let planner = Planner::find(path)?;
     let t = context.unwrap_or(CONTEXT);
     if task == Task::Infer {
         if batch.is_some() {
             return Err("--batch is for training, generating text reads one sequence".into());
         }
         let plan = |w: Weights, t: usize, chunk: usize| {
-            plan_sampling_by(&program(1, t, None)?, Target::Cpu, w, chunk, DType::F32)
-                .map_err(|e| format!("{path}: {e}"))
+            plan_sampling_by(
+                &planner.program(1, t, None)?,
+                Target::Cpu,
+                w,
+                chunk,
+                DType::F32,
+            )
+            .map_err(|e| format!("{path}: {e}"))
         };
         let what = format!("{path}: generating text with {t} tokens of context");
         return infer(&what, &budget, t, weights.unwrap_or_default(), plan);
@@ -124,21 +108,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         context: t,
         accumulate: 1,
     };
-    let plan = |s: Step| -> Result<Result<Fit, FitError>, String> {
-        let lora = s
-            .lora
-            .then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
-        let mut m = program(s.batch, s.context, lora)?;
-        if let Some(train) = &mut m.train {
-            train.accumulate = s.accumulate;
-        }
-        let (g, train, _) = crate::training_step(path, m, Some(s.weights))?;
-        let allow = Allow::of(&train.allow).0;
-        match crate::noting_slow_plan(limit, || frugl_plan::fit(&g, limit, allow)) {
-            r @ (Ok(_) | Err(FitError::TooBig { .. })) => Ok(r),
-            Err(e) => Err(format!("{path}: {e}")),
-        }
-    };
+    let plan = |s: Step| planner.plan(s, limit);
     let what = match task {
         Task::Full(what) => what.to_string(),
         Task::Grpo => format!("a rank-{LORA_RANK} LoRA GRPO step"),
@@ -150,7 +120,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             let rows = match task {
                 Task::Grpo => {
                     let lora = Lora::new(LORA_RANK, Lora::targets("all").unwrap());
-                    let m = program(user.batch, t, Some(lora))?;
+                    let m = planner.program(user.batch, t, Some(lora))?;
                     let trainer =
                         Trainer::for_plan(&m, user.weights).map_err(|e| format!("{path}: {e}"))?;
                     let plan = |r| {
@@ -381,6 +351,67 @@ fn rows(
         ),
         Err(e) => e,
     })
+}
+
+/// A Hugging Face model, whose config.json is all that planning reads.
+struct Planner {
+    /// The model as the user named it.
+    name: String,
+    file: PathBuf,
+    config: Vec<u8>,
+}
+
+impl Planner {
+    /// The model `name`: an id, whose config.json downloads if it has to,
+    /// a directory or a config.json.
+    fn find(name: &str) -> Result<Planner, String> {
+        let file = hub::local(name, hub::Need::Config)?;
+        let file = match Path::new(&file).is_dir() {
+            true => Path::new(&file).join("config.json"),
+            false => file.into(),
+        };
+        let config = std::fs::read(&file).map_err(|e| crate::file_error(&file, &e))?;
+        Ok(Planner {
+            name: name.to_string(),
+            file,
+            config,
+        })
+    }
+
+    /// The program that `frugl new` writes for the model.
+    fn program(&self, batch: usize, context: usize, lora: Option<Lora>) -> Result<Module, String> {
+        let o = NewOptions {
+            batch,
+            context,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora,
+            tune: frugl_train::Tune::Text,
+        };
+        let src = frugl_train::hf_program(&self.config, &o)
+            .map_err(|e| format!("{}: {e}", self.file.display()))?;
+        frugl_front::compile(&src).map_err(|errs| {
+            let errs = frugl_front::render_all(&errs, "model.frugl", &src);
+            format!("the program for {} does not compile:\n{errs}", self.name)
+        })
+    }
+
+    /// The plan of step `s` in `limit` bytes, or why it does not fit.
+    fn plan(&self, s: Step, limit: Option<u64>) -> Result<Result<Fit, FitError>, String> {
+        let lora = s
+            .lora
+            .then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
+        let mut m = self.program(s.batch, s.context, lora)?;
+        if let Some(train) = &mut m.train {
+            train.accumulate = s.accumulate;
+        }
+        let (g, train, _) = crate::training_step(&self.name, m, Some(s.weights))?;
+        let allow = Allow::of(&train.allow).0;
+        match crate::noting_slow_plan(limit, || frugl_plan::fit(&g, limit, allow)) {
+            r @ (Ok(_) | Err(FitError::TooBig { .. })) => Ok(r),
+            Err(e) => Err(format!("{}: {e}", self.name)),
+        }
+    }
 }
 
 /// A training step that `frugl fit` plans.
