@@ -90,7 +90,7 @@ again. `node scripts/app-fits.mjs --check` plans all of them.
 | `frugl-codegen-c` | the C99 backend |
 | `frugl-codegen-metal` | the Metal backend |
 | `frugl-codegen-cuda` | the CUDA backend |
-| `frugl-image` | reading PNG files |
+| `frugl-image` | reading PNG and JPEG files |
 | `frugl-train` | training and sampling with the interpreter, C, Metal or CUDA |
 | `frugl-cli` | the `frugl` command |
 | `frugl-web` | the interpreter and the planner compiled to WebAssembly for the web demo |
