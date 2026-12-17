@@ -1022,3 +1022,43 @@ fn two() { return 2; }
         assert_eq!(e[0].message, want);
     }
 }
+
+/// The fields of a batch with pictures are inputs only where the loss reads
+/// them.
+#[test]
+fn a_batch_with_pictures_has_their_vectors_and_positions() {
+    let src = |loss: &str| {
+        format!(
+            "
+const B = 2;  const T = 3;  const C = 4;
+model M {{ param w: f32[5, C] = normal(0.1); }}
+fn forward(m: M, idx: i32[B, T], image: f32[B, T, C], at: f32[B, T, 3]) -> f32[B, T, 5] {{
+  let x = where(idx.reshape(B, T, 1) == 4, image, m.w[idx]);
+  return (x * sum(at, -1, keep)) @ m.w.T;
+}}
+optimizer SGD(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}
+train run {{
+  model M;
+  data d = tokens(\"d.bin\", B, T, image = C);
+  loss mean(cross_entropy({loss}, batch.tgt));
+  optimizer SGD(lr = 0.1);
+}}
+"
+        )
+    };
+    let inputs = |loss: &str| -> Vec<(String, Vec<usize>)> {
+        let m = compile(&src(loss)).unwrap();
+        (m.graph.inputs.iter())
+            .map(|i| (i.name.clone(), i.ty.shape.clone()))
+            .collect()
+    };
+    let both = inputs("forward(model, batch.idx, batch.image, batch.at)");
+    assert_eq!(
+        both[2..],
+        [
+            ("image".to_string(), vec![2, 3, 4]),
+            ("at".to_string(), vec![2, 3, 3])
+        ]
+    );
+    assert_eq!(inputs("model.w[batch.idx] @ model.w.T").len(), 2);
+}

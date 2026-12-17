@@ -107,13 +107,19 @@ pub(crate) struct Lowerer<'a> {
     dropouts: u32,
     /// The inputs of [`LAZY_FIELDS`] that the loss has read.
     lazy: Vec<(&'static str, NodeId)>,
+    /// The channels of `batch.image`, if the batch has pictures.
+    pub image: Option<usize>,
 }
 
 /// The f32 fields of a batch that are inputs only once the loss reads
 /// them, so that the steps of other programs keep their two inputs:
 /// `batch.mask`, 1 where a target counts in the loss, and `batch.adv`, the
 /// weight of each target, such as the advantage of a reply.
-const LAZY_FIELDS: [&str; 2] = ["mask", "adv"];
+///
+/// A batch with pictures also has `batch.image`, for each token the vector
+/// that a picture puts in its place, and `batch.at`, the token's three
+/// positions: its time, height and width.
+const LAZY_FIELDS: [&str; 4] = ["mask", "adv", "image", "at"];
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
     Err(Diagnostic::new(span, msg))
@@ -138,6 +144,7 @@ impl<'a> Lowerer<'a> {
             step: None,
             dropouts: 0,
             lazy: Vec::new(),
+            image: None,
         }
     }
 
@@ -608,7 +615,20 @@ impl<'a> Lowerer<'a> {
                         if let Some(&(_, n)) = self.lazy.iter().find(|l| l.0 == field) {
                             return Ok(Val::Tensor(n));
                         }
-                        let shape = self.ty(fields[0].1).shape.clone();
+                        let mut shape = self.ty(fields[0].1).shape.clone();
+                        match (field, self.image) {
+                            ("mask" | "adv", _) => {}
+                            ("at", Some(_)) => shape.push(3),
+                            (_, Some(channels)) => shape.push(channels),
+                            (_, None) => {
+                                return err(
+                                    name.span,
+                                    format!(
+                                        "`batch.{field}` needs data with pictures, as in `tokens(\"file\", B, T, image = C)` for vectors of C channels"
+                                    ),
+                                );
+                            }
+                        }
                         let ty = TensorType::new(DType::F32, shape);
                         let n = self.input(field, ty, name.span)?;
                         self.lazy.push((field, n));

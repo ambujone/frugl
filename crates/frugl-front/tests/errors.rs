@@ -838,6 +838,27 @@ fn train_blocks() {
         "data sources must have the same batch shape: [2, 4] here, [2, 3] before",
     );
     fails(
+        &train(
+            "tokens(\"d.bin\", B, T)",
+            "tokens(\"d.bin\", B, T, image = 4), e = tokens(\"e.bin\", B, T)",
+        ),
+        "tokens(\"e.bin",
+        "data sources must have the same batch shape: [2, 3] here, [2, 3, 4] before",
+    );
+    fails(
+        &train(
+            "tokens(\"d.bin\", B, T)",
+            "tokens(\"d.bin\", B, T, image = 0.5)",
+        ),
+        "0.5",
+        "`image` must be a positive integer",
+    );
+    fails(
+        &train("batch.tgt", "batch.image"),
+        "image))",
+        "`batch.image` needs data with pictures, as in `tokens(\"file\", B, T, image = C)` for vectors of C channels",
+    );
+    fails(
         &train("tokens(\"d.bin\", B, T)", "load(\"d.bin\")"),
         "load",
         "a data source must be `tokens(\"file\", B, T)`, frugl reads token streams only",
