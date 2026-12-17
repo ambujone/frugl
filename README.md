@@ -26,6 +26,19 @@ brew install ambujone/tap/frugl
 **[teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html)**
 with no login and no install.
 
+### Free notebooks
+
+Each one teaches Qwen3-0.6B one job on a free Colab GPU. Open it and click
+**Runtime > Run all**. You need a Google account.
+
+| Job | Start | What comes out | Before | After |
+|---|---|---|---|---|
+| Support chats | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb) (24 minutes) | The agent's next step with every detail | 42 of 400 right | **274 of 400 right** |
+<!-- Add a row only after a full pass on Colab with the scores of that pass. Next: receipt, sql, assistant, report. The 8B notebook goes last. -->
+
+The test chats are not in the training. The scores are from our own run of the
+notebook. It has a cell for your own data too.
+
 **Big models need a lot of memory to train. frugl makes them fit.** It cut this
 training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan:
 
