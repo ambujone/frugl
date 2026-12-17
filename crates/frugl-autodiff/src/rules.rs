@@ -44,6 +44,12 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
     }
 }
 
+/// Whether a gradient can flow back through `op`. If not, a graph can use
+/// it only where no trained param needs one.
+pub fn has_vjp(op: &Op) -> bool {
+    !matches!(op, Op::PutAlongAxis { .. } | Op::DecayMul | Op::DecaySolve)
+}
+
 /// Gradient contributions of node `n`, whose value is `y` and whose gradient
 /// is `dy`, to each argument with `want[k]` set. Other entries are `None`.
 pub(crate) fn vjp(
@@ -161,7 +167,10 @@ pub(crate) fn vjp(
         // the same seeds and step make the same mask again.
         Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
         Op::PutAlongAxis { .. } | Op::DecayMul | Op::DecaySolve => {
-            return Err(format!("no VJP rule for {}", n.op.name()));
+            return Err(format!(
+                "{} has no backward pass yet, so a model that uses it cannot train",
+                n.op.name()
+            ));
         }
         Op::SoftmaxBwd | Op::SoftmaxXentBwd { .. } => {
             return Err(format!(

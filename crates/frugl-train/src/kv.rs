@@ -30,6 +30,14 @@
 //! [`Kv::rows`] makes `prefill` and `step` run several rows at once, each
 //! with its own cache and position, for sampling several texts together.
 //!
+//! A scan over the positions, [`Op::DecayMul`] or [`Op::DecaySolve`], and a
+//! value moved along them, as a causal convolution reads it, need no cache
+//! of every position. A step keeps the state of the scan, or the last rows
+//! of the value, and both start from 0 at position 0. Such a state cannot go
+//! back to an earlier position, so these models are [`Kv::recurrent`]: their
+//! prefill is the step, and there is no greedy graph, which would run ahead
+//! of the host.
+//!
 //! The graphs have the forward graph's params and the same cache states,
 //! in the same order. Each value is computed by the same ops on the same
 //! operands as in the forward graph, so with a GEMM whose sums do not
@@ -49,6 +57,7 @@
 use crate::LOGITS;
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
+    UnaryOp,
 };
 use std::collections::HashMap;
 
@@ -65,6 +74,10 @@ pub struct Kv {
     pub short: Option<Graph>,
     /// The tokens that `prefill` reads at once, its `W`.
     pub chunk: usize,
+    /// Whether a state holds a sum over the tokens read so far. Then each
+    /// call must read the token after those read before, or start again at
+    /// position 0.
+    pub recurrent: bool,
 }
 
 /// The tokens that the short prefill of a GPU reads at once: one tile of
@@ -102,6 +115,16 @@ impl Kv {
         let axes = axes(fwd, logits)?;
         let build = |mode, caches: &[Part]| build(fwd, &axes, logits, mode, caches, cache);
         let step = build(Mode::Step, &[])?;
+        if step.0.states.len() > step.1.len() {
+            return Ok(Kv {
+                prefill: step.0.clone(),
+                greedy: None,
+                short: None,
+                step: step.0,
+                chunk: 1,
+                recurrent: true,
+            });
+        }
         let prefill = build(Mode::Prefill(chunk), &step.1)?;
         let chunk = prefill.0.inputs[0].ty.shape[1];
         let short = match chunk >= 2 * SHORT {
@@ -115,6 +138,7 @@ impl Kv {
             short,
             step: step.0,
             chunk,
+            recurrent: false,
         })
     }
 
@@ -164,14 +188,19 @@ impl Kv {
     /// `i32[rows, 1, n]`, `pos` is `i32[rows, 1]`, each state has the rows
     /// as its first axis and so do the logits. Each row's values are those
     /// that the graphs of one row compute. There is no greedy graph and no
-    /// short prefill on rows.
+    /// short prefill on rows. Fails for a recurrent model, since rows whose
+    /// prompts have different lengths read some tokens twice.
     pub fn rows(&self, rows: usize) -> Result<Kv, String> {
+        if self.recurrent {
+            return Err("its recurrent state takes one row for now".into());
+        }
         Ok(Kv {
             prefill: crate::rows::rows(&self.prefill, rows)?,
             step: crate::rows::rows(&self.step, rows)?,
             greedy: None,
             short: None,
             chunk: self.chunk,
+            recurrent: false,
         })
     }
 }
@@ -297,6 +326,9 @@ enum Ax {
     Row,
     /// The position of the token, as in `idx`.
     Pos,
+    /// The positions but the last ones, which only the pad of a
+    /// [`shifted`] value may read.
+    Cut,
     /// The position of a key that a query position reads.
     Key(Key),
 }
@@ -350,6 +382,25 @@ fn join(x: Ax, y: Ax) -> Option<Ax> {
         (Ax::Key(_), Ax::Key(_)) => Some(Ax::Key(Key::Raw)),
         (a, b) => (a == b).then_some(a),
     }
+}
+
+/// The value that node `n` moves toward the end of one axis, that axis and
+/// the number of places, if `n` is such a move: a pad that puts zeros
+/// before a slice without the last elements.
+fn shifted(g: &Graph, n: NodeId) -> Option<(NodeId, usize, usize)> {
+    let node = g.node(n);
+    let Op::Pad { start } = &node.op else {
+        return None;
+    };
+    let slice = g.node(node.args[0]);
+    let Op::Slice { start: from, .. } = &slice.op else {
+        return None;
+    };
+    let x = slice.args[0];
+    let axis = start.iter().position(|&s| s > 0)?;
+    let moved = slice.ty.shape[axis] + start[axis] == node.ty.shape[axis];
+    let only = (0..start.len()).all(|k| from[k] == 0 && (k == axis || start[k] == 0));
+    (moved && only && *g.ty(x) == node.ty).then_some((x, axis, start[axis]))
 }
 
 /// The axes of every node that `logits` depends on. Fails if a position
@@ -415,11 +466,41 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
             Op::Slice { start, end } => {
                 let from = &g.ty(n.args[0]).shape;
                 for (k, &x) in a(0).iter().enumerate() {
-                    if x != Ax::Free && (start[k] != 0 || end[k] != from[k]) {
+                    if x != Ax::Free && x != Ax::Pos && end[k] != from[k]
+                        || x != Ax::Free && start[k] != 0
+                    {
                         return fail("slices a row or position axis");
                     }
                 }
-                a(0).clone()
+                let cut = |(k, &x): (usize, &Ax)| match x {
+                    Ax::Pos if end[k] != from[k] => Ax::Cut,
+                    x => x,
+                };
+                a(0).iter().enumerate().map(cut).collect()
+            }
+            Op::Pad { .. } if a(0).contains(&Ax::Cut) => match shifted(g, NodeId(i as u32)) {
+                Some((x, _, _)) => ax[x.index()].clone(),
+                None => return fail("reads later positions"),
+            },
+            Op::DecayMul | Op::DecaySolve => {
+                let mut out = free;
+                for k in 0..4 {
+                    // The log decay `g` has no last axis.
+                    if k < 3 && a(k)[rank - 1] != Ax::Free {
+                        return fail("sums over rows or positions");
+                    }
+                    for (o, &x) in out[..rank - 1].iter_mut().zip(a(k)) {
+                        match join(*o, x) {
+                            Some(j) => *o = j,
+                            None => return fail("mixes rows, positions or keys"),
+                        }
+                    }
+                }
+                let time = out[rank - 2];
+                if time != Ax::Pos && out.iter().any(|&x| x != Ax::Free) {
+                    return fail("scans something other than positions");
+                }
+                out
             }
             Op::Concat { axis } => {
                 let mut out = free;
@@ -535,7 +616,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
         ax.push(out);
     }
     let out = &ax[logits.index()];
-    if out.contains(&Ax::Key(Key::Raw)) || !out.contains(&Ax::Pos) {
+    if out.contains(&Ax::Key(Key::Raw)) || out.contains(&Ax::Cut) || !out.contains(&Ax::Pos) {
         return Err("the logits are not one row per position".into());
     }
     Ok(ax)
@@ -579,6 +660,12 @@ struct Build<'a> {
     context: usize,
     /// The dtype that the cache stores its f32 values in.
     cache: DType,
+    /// The scans of a step, by their args `b`, `x` and `g` and the part
+    /// computed: the new state.
+    scans: HashMap<([NodeId; 3], Vec<Sel>), NodeId>,
+    /// The rows before `pos` that a step keeps of a [`shifted`] value, by
+    /// its axis and the part computed.
+    tails: HashMap<(usize, Part), NodeId>,
     /// Nodes of a prefill that it makes when it first needs them.
     lazy: HashMap<Lazy, NodeId>,
     /// The forward nodes that a prefill computes on its chunk for the
@@ -651,6 +738,8 @@ fn build(
         width,
         context: t,
         cache,
+        scans: HashMap::new(),
+        tails: HashMap::new(),
         lazy: HashMap::new(),
         chunked: match mode {
             Mode::Prefill(_) => needed(g, caches.iter().map(|c| c.0)),
@@ -1174,8 +1263,124 @@ impl Build<'_> {
                 let declared = op.is_declared().then_some(ty);
                 self.push(op.clone(), &args, declared, o)?
             }
+            Op::Pad { .. } => match shifted(g, n) {
+                Some((x, axis, by)) if sel[axis] == Sel::Pos && self.mode == Mode::Step => {
+                    self.tail(x, axis, by, sel)?
+                }
+                _ => return unsupported(),
+            },
+            Op::DecayMul | Op::DecaySolve
+                if sel[sel.len() - 2] == Sel::Pos
+                    && sel[sel.len() - 1] == Sel::All
+                    && self.mode == Mode::Step =>
+            {
+                self.scan(n, sel)?
+            }
             _ => return unsupported(),
         })
+    }
+
+    /// A state of type `ty` at the start of a step, which is 0 at position
+    /// 0 whatever it held before, and the index that updates it.
+    fn recurrent(&mut self, ty: &TensorType, o: &Origin) -> Result<(NodeId, Persistent), String> {
+        let name = format!("recurrent{}", self.out.states.len());
+        let s = self.out.add_state(&name, ty.clone(), Init::Zeros, None);
+        let old = self.push(Op::State(s), &[], None, o)?;
+        let ity = ty.with_dtype(DType::I32);
+        let pos = self.push(Op::Broadcast, &[self.pos], Some(ity.clone()), o)?;
+        let zero = self.push(Op::Const(0.0), &[], Some(ity), o)?;
+        let later = self.push(Op::Binary(BinaryOp::Gt), &[pos, zero], None, o)?;
+        let zero = self.push(Op::Const(0.0), &[], Some(ty.clone()), o)?;
+        let old = self.push(Op::Where, &[later, old, zero], None, o)?;
+        Ok((old, Persistent::State(s)))
+    }
+
+    /// Forward value `x` at `by` positions before `pos`, along `axis`, from
+    /// a state with as many rows as the longest shift of `x` needs.
+    fn tail(&mut self, x: NodeId, axis: usize, by: usize, sel: &[Sel]) -> Result<NodeId, String> {
+        let g = self.g;
+        let o = &g.node(x).origin;
+        let key = (axis, (x, sel.to_vec()));
+        let rows = (0..g.nodes.len())
+            .filter_map(|n| shifted(g, NodeId(n as u32)))
+            .filter(|s| (s.0, s.1) == (x, axis))
+            .map(|s| s.2)
+            .max()
+            .unwrap_or(by);
+        let mut shape = restrict(g.ty(x), sel, 1).shape;
+        let part = |shape: &[usize], from: usize, to: usize| {
+            let (mut start, mut end) = (vec![0; shape.len()], shape.to_vec());
+            (start[axis], end[axis]) = (from, to);
+            Op::Slice { start, end }
+        };
+        shape[axis] = rows;
+        let old = match self.tails.get(&key) {
+            Some(&old) => old,
+            None => {
+                let new = self.emit(x, sel.to_vec())?;
+                let (old, state) = self.recurrent(&g.ty(x).with_shape(shape.clone()), o)?;
+                let kept = match rows {
+                    1 => new,
+                    _ => {
+                        let last = self.push(part(&shape, 1, rows), &[old], None, o)?;
+                        self.push(Op::Concat { axis }, &[last, new], None, o)?
+                    }
+                };
+                self.out.add_update(state, kept);
+                self.tails.insert(key, old);
+                old
+            }
+        };
+        match rows {
+            1 => Ok(old),
+            _ => self.push(part(&shape, rows - by, rows - by + 1), &[old], None, o),
+        }
+    }
+
+    /// Scan `n` at position `pos`, from its `[K, V]` state. A
+    /// [`Op::DecayMul`] that adds the values a [`Op::DecaySolve`] wrote,
+    /// with the same `b` and decay, reads the state of that scan.
+    fn scan(&mut self, n: NodeId, sel: &[Sel]) -> Result<NodeId, String> {
+        let g = self.g;
+        let node = g.node(n);
+        let o = &node.origin;
+        let &[a, b, x, d] = &node.args[..] else {
+            return Err("internal error: a scan has 4 args".into());
+        };
+        let solve = node.op == Op::DecaySolve;
+        let a = self.emit(a, sel.to_vec())?;
+        let v = self.emit(x, sel.to_vec())?;
+        let key = ([b, if solve { n } else { x }, d], sel.to_vec());
+        let times = |s: &mut Self, x, y, ta| s.push(Op::MatMul { ta, tb: false }, &[x, y], None, o);
+        if let (false, Some(&new)) = (solve, self.scans.get(&key)) {
+            return times(self, a, new, false);
+        }
+        let b = self.emit(b, sel.to_vec())?;
+        let d = self.emit(d, sel[..sel.len() - 1].to_vec())?;
+        let r = sel.len();
+        let mut ty = self.out.ty(v).clone();
+        ty.shape[r - 2] = self.out.ty(b).shape[r - 1];
+        let (old, state) = self.recurrent(&ty, o)?;
+        let d = self.push(Op::Unary(UnaryOp::Exp), &[d], None, o)?;
+        let column = [self.out.ty(d).shape.as_slice(), &[1]].concat();
+        let d = self.push(Op::Reshape, &[d], Some(ty.with_shape(column)), o)?;
+        let d = self.push(Op::Broadcast, &[d], Some(ty), o)?;
+        let old = self.push(Op::Binary(BinaryOp::Mul), &[old, d], None, o)?;
+        let v = match solve {
+            true => {
+                let read = times(self, a, old, false)?;
+                self.push(Op::Binary(BinaryOp::Sub), &[v, read], None, o)?
+            }
+            false => v,
+        };
+        let add = times(self, b, v, true)?;
+        let new = self.push(Op::Binary(BinaryOp::Add), &[old, add], None, o)?;
+        self.out.add_update(state, new);
+        self.scans.insert(key, new);
+        match solve {
+            true => Ok(v),
+            false => times(self, a, new, false),
+        }
     }
 }
 
