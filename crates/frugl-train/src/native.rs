@@ -547,6 +547,9 @@ impl Trainer {
         rows: usize,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
+        if self.one_row() {
+            return self.build_sampler(opts, device, weights, compiling);
+        }
         let kv = self.row_graphs(rows)?;
         self.build_models(opts, device, weights, Some(kv), compiling)
     }
@@ -704,6 +707,11 @@ impl Trainer {
         s: &[TokenSampling],
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.one_row() {
+            return self.with_sampler(sampler, params, seed, |logits, _| {
+                self.decode_in_turn(s, logits, &mut each)
+            });
+        }
         let (Some(kv), [pre, next]) = (&sampler.rows, &sampler.models[..]) else {
             return Err("internal error: the sampler runs one row".into());
         };

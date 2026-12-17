@@ -29,8 +29,8 @@ use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Tokenizer,
-    Trainer, Tune, Weights, default_cache, hf_program,
+    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Sampled, Saved, SavedData,
+    TokenSampling, Tokenizer, Trainer, Tune, Weights, default_cache, hf_program,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -374,6 +374,56 @@ fn logits_and_greedy_tokens_match_transformers() {
             assert_eq!(got, want, "{kind}, after {prompt:?}");
             assert_eq!(again, want, "{kind}, in chunks, after {prompt:?}");
         }
+    }
+}
+
+/// Several prompts in one run are read one after another, as the state of a
+/// Gated DeltaNet takes one row. Each starts from an empty state, so it
+/// gives the tokens it gives alone.
+#[test]
+fn prompts_are_sampled_one_after_another() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let want = lists(golden.get("tied").unwrap(), "greedy");
+    let dir = dir("qwen3-5-prompts");
+    let (t, params) = model(&config(true), &dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(t.one_row());
+    let prompts: Vec<TokenSampling> = (lists(&golden, "prompts").into_iter().zip(&want))
+        .map(|(prompt, want)| TokenSampling {
+            prompt,
+            tokens: want.len(),
+            temperature: 0.0,
+            seed: 0,
+            stops: Vec::new(),
+        })
+        .collect();
+    assert!(prompts.len() > 1);
+    // Twice, so that the first one also comes after another.
+    let prompts = [prompts.clone(), prompts].concat();
+    let want = [want.clone(), want].concat();
+    let start = RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(0, 0)
+    };
+    let env = t.start_env::<f32>(start).unwrap();
+    let mut got = Vec::new();
+    let mut each = |done: Vec<Sampled>| {
+        assert_eq!(done.len(), 1);
+        got.extend(done.into_iter().map(|s| s.tokens));
+        Ok(())
+    };
+    t.sample_tokens(&env, &prompts, 4, &mut each).unwrap();
+    if tools::have_cc() {
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let sampler = t.build_row_sampler(&opts, device(), Weights::F32, 4, || {});
+        t.sample_tokens_from(&sampler.unwrap(), params, 0, &prompts, &mut each)
+            .unwrap();
+    }
+    for got in got.chunks(want.len()) {
+        assert_eq!(got, want);
     }
 }
 

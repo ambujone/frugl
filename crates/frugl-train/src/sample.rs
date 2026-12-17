@@ -372,6 +372,21 @@ impl Trainer {
         Ok(())
     }
 
+    /// As [`Trainer::decode_rows`], one after another with a model of one
+    /// row that keeps a cache.
+    pub(crate) fn decode_in_turn(
+        &self,
+        s: &[TokenSampling],
+        logits: &mut Logits,
+        each: &mut Each,
+    ) -> Result<(), String> {
+        let mut row = |feeds: Feeds| match feeds {
+            Feeds::Windows(w) => logits.logits(Feed::Window(w[0], 0)),
+            Feeds::Next(n) => logits.logits(Feed::Next(n[0].0, n[0].1)),
+        };
+        self.decode_rows(s, 1, &mut row, each)
+    }
+
     /// The texts that `rows` generates for the prompts of `s`, which it
     /// gets as tokens.
     pub(crate) fn texts(

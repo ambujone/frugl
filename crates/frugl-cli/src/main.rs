@@ -1998,6 +1998,9 @@ fn with_rows<R>(
     rows: usize,
     f: impl FnOnce(Rows) -> Result<R, String>,
 ) -> Result<R, String> {
+    if t.one_row() && rows > 1 {
+        eprintln!("note: this model is recurrent, so it samples one text after another");
+    }
     let params = t.open_from(load)?;
     if let Some(line) = missing_line(t, &params) {
         eprintln!("note: {line}");
