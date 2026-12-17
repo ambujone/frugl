@@ -155,7 +155,12 @@ command runs and Ctrl-C stops both.
 
 1. **Pick a model.** Each one says whether a LoRA fine-tune fits in memory. The
    answer comes from the planner of `frugl fit`. If the weights do not fit in 16
-   bits it tries 8 and then 4.
+   bits it tries 8 and then 4. Qwen3.5-0.8B stops at 8.
+   You can also type a name or paste the link of a model on Hugging Face. Before
+   its weights download the page says if it can train here. If not it says why:
+   too large, a kind that frugl does not train, a license to accept, GGUF files
+   or no chat format. A model you find this way should work but was not tested
+   with the page.
 2. **Give it examples.** A CSV file with a question and an answer in each row, or
    a JSONL file as in [Fine-tuning on conversations](#fine-tuning-on-conversations).
    One example in eight is kept aside as a test, at most 50.
@@ -183,6 +188,11 @@ printed. `train.frugl` is the program that trained and `model.frugl` is the one 
 it, so keep the folder together. `--dir` picks another folder.
 A run reads twice as many examples as it learns from, picked at random, in at
 least 60 and at most 1,500 steps of 4. `--steps` sets another number.
+
+A search sends only the words you type to Hugging Face. To use a model with a
+license accept it on the page of the model and start the app with
+`HF_TOKEN=YOUR_TOKEN frugl app`. The page never shows the token. `HF_ENDPOINT`
+picks another address for Hugging Face.
 
 The page needs a C compiler. It trains on the CPU. Only programs on this computer
 can reach it and it refuses requests from other websites.
