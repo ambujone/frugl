@@ -5,6 +5,7 @@
 use super::App;
 use super::run::{LEARNED, Phase, SYSTEM, error_of};
 use crate::http::HttpError;
+use crate::hub;
 use frugl_train::json::{Json, quote};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -72,16 +73,13 @@ impl Chat {
 /// change in the folder `dir` of the run.
 fn plain(dir: &Path, error: &str) -> String {
     if error.contains("trained on other weights") {
-        return "model.safetensors in the folder of this run is not the model that it started \
-                from. What it learned works only with that one. Put the file back or train again."
+        return "The model in the folder of this run is not the model that it started from. What \
+                it learned works only with that one. Put its files back or train again."
             .into();
     }
-    let files = [
-        "model.frugl",
-        LEARNED,
-        "model.safetensors",
-        "tokenizer.json",
-    ];
+    let weights = hub::weight_files(dir).unwrap_or_else(|_| vec!["model.safetensors".into()]);
+    let files = ["model.frugl", LEARNED, "tokenizer.json"].map(String::from);
+    let files = [files.to_vec(), weights].concat();
     match files.iter().find(|f| !dir.join(f).exists()) {
         Some(f) => format!(
             "The folder of this run has no {f} any more and the model needs it. Put the file \

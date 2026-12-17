@@ -332,9 +332,11 @@ fn stages(
         return Ok(());
     };
     let (model, questions) = (path("model.frugl"), path(compare::QUESTIONS));
+    // The one file, or the index of several.
+    let untrained = path(&hub::weight_files(dir)?[0]);
     let tokens = tokens.to_string();
     for (params, answers) in [
-        (path("model.safetensors"), path(compare::BEFORE)),
+        (untrained, path(compare::BEFORE)),
         (learned, path(compare::AFTER)),
     ] {
         let mut sample = vec!["sample", &model, "--load", &params];
