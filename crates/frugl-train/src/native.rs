@@ -22,7 +22,7 @@
 //! the params, the KV cache and their transient memory, and no optimizer
 //! state.
 
-use crate::checkpoint::{Params, Piece, Source, Start, write_parts};
+use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
 use crate::kv::{CLASSES, PICKED};
 use crate::safetensors::bf16_to_f32;
 use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short};
@@ -1884,22 +1884,34 @@ impl NativeRun<'_> {
         let heads: Vec<_> = (parts.iter())
             .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
             .collect();
-        let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
         write_parts(path, step, &t.vocab, &heads, |i, out| {
-            match parts[i].source {
-                Source::Tensor(i) => value_pieces(m.persistent(i), dtype(i), out),
-                Source::Int8 { k, codes, scales } => {
-                    let q = &t.stored[k];
-                    let scales = values(m.persistent(scales), dtype(scales));
-                    let blocks = Fill::TASK / q.block;
-                    let codes = m.persistent(codes).chunks(blocks * q.block);
-                    (codes.zip(scales.chunks(blocks))).try_for_each(|(c, s)| {
-                        let c: Vec<i8> = c.iter().map(|&b| b as i8).collect();
-                        out(&q.dequantize(&c, s))
-                    })
-                }
-            }
+            part_pieces(t, c, m, &parts[i], out)
         })
+    }
+}
+
+/// Passes the values of `part` in the memory of the step model `m` to `out`
+/// as f32, a piece at a time.
+fn part_pieces(
+    t: &Trainer,
+    c: &Compiled,
+    m: &mut Model,
+    part: &Part,
+    out: &mut PieceOut,
+) -> Result<(), String> {
+    let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
+    match part.source {
+        Source::Tensor(i) => value_pieces(m.persistent(i), dtype(i), out),
+        Source::Int8 { k, codes, scales } => {
+            let q = &t.stored[k];
+            let scales = values(m.persistent(scales), dtype(scales));
+            let blocks = Fill::TASK / q.block;
+            let codes = m.persistent(codes).chunks(blocks * q.block);
+            (codes.zip(scales.chunks(blocks))).try_for_each(|(c, s)| {
+                let c: Vec<i8> = c.iter().map(|&b| b as i8).collect();
+                out(&q.dequantize(&c, s))
+            })
+        }
     }
 }
 

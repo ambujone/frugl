@@ -437,11 +437,13 @@ pub struct Out<'a> {
 /// Gives the values of a tensor to write, maybe made on demand.
 pub type Values<'a> = Box<dyn Fn() -> Cow<'a, [f32]> + 'a>;
 
-/// Writes `tensors` as f32 with `metadata` to `w`, in a safetensors file.
-pub fn write(
+/// Writes the start of a safetensors file with `metadata` to `w`: all of it
+/// but the values of `tensors`, given by name and shape, which must follow
+/// as f32 in that order.
+pub(crate) fn write_head<'a>(
     w: &mut impl Write,
     metadata: &[(&str, &str)],
-    tensors: &[Out],
+    tensors: impl Iterator<Item = (&'a str, &'a [usize])>,
 ) -> std::io::Result<()> {
     let mut head = String::from("{");
     if !metadata.is_empty() {
@@ -454,12 +456,12 @@ pub fn write(
         head += "},";
     }
     let mut at = 0;
-    for t in tensors {
-        let shape: Vec<String> = t.shape.iter().map(usize::to_string).collect();
-        let end = at + 4 * t.shape.iter().product::<usize>();
+    for (name, shape) in tensors {
+        let end = at + 4 * shape.iter().product::<usize>();
+        let shape: Vec<String> = shape.iter().map(usize::to_string).collect();
         head += &format!(
             "{}:{{\"dtype\":\"F32\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}},",
-            quote(&t.name),
+            quote(name),
             shape.join(",")
         );
         at = end;
@@ -473,7 +475,17 @@ pub fn write(
         head.push(' ');
     }
     w.write_all(&(head.len() as u64).to_le_bytes())?;
-    w.write_all(head.as_bytes())?;
+    w.write_all(head.as_bytes())
+}
+
+/// Writes `tensors` as f32 with `metadata` to `w`, in a safetensors file.
+pub fn write(
+    w: &mut impl Write,
+    metadata: &[(&str, &str)],
+    tensors: &[Out],
+) -> std::io::Result<()> {
+    let heads = tensors.iter().map(|t| (&t.name[..], &t.shape[..]));
+    write_head(w, metadata, heads)?;
     let mut buf = Vec::with_capacity(1 << 16);
     for t in tensors {
         let data = (t.data)();
