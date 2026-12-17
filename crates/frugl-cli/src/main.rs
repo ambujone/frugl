@@ -319,6 +319,9 @@ options for serve:
                                otherwise 3/4 of this computer's memory,
                                with --backend metal at most the GPU's
                                largest buffer, or none)
+  --stop-with-stdin            stop when stdin closes, for a program that
+                               starts frugl serve and must not leave it
+                               behind
   --temperature T              for requests that give none (default: 0.2)
   --top-k K, --top-p P, --min-p P
                                for requests that give none, draw only from
@@ -2212,6 +2215,15 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Ends this process when stdin closes. A program that holds the other end
+/// cannot leave this one behind, even if it is killed.
+fn stop_with_stdin() {
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+}
+
 /// The port of `frugl serve`.
 const SERVE_PORT: u16 = 8080;
 
@@ -2237,6 +2249,7 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
                 n => context = Some(n as usize),
             },
             "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--stop-with-stdin" => stop_with_stdin(),
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
             "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
             "--min-p" => draw.min_p = fraction("--min-p", rest.next())?,
