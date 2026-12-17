@@ -1,0 +1,115 @@
+//! Ollama's Modelfile for a GGUF file that frugl wrote.
+//!
+//! Ollama does not always use the chat template in a GGUF file as frugl
+//! does. It takes one of its own for some, lets Qwen3 think before it answers
+//! and tells Llama 3 today's date. So the Modelfile says what [`Template`]
+//! writes, in the template language of Go.
+
+use crate::{Message, Role, Template, Tokenizer};
+use std::path::Path;
+
+/// What Ollama writes in the place of a message.
+const CONTENT: &str = "{{ .Content }}";
+const SYSTEM: &str = "{{ .System }}";
+
+/// The Modelfile that runs `gguf`, as its `FROM` line names it, with the chat
+/// format of the model whose files are in `dir`. `system` is the system
+/// message of every chat that has none of its own.
+pub fn modelfile(
+    dir: &Path,
+    gguf: &str,
+    system: Option<&str>,
+    temperature: f64,
+) -> Result<String, String> {
+    let path = dir.join("tokenizer.json");
+    let tk = Tokenizer::read(&path)?;
+    let template = Template::find(&path, &tk)?;
+    // Ollama writes the first token itself if the tokenizer does.
+    let first = match tk.byte_level().map(|b| b.around) {
+        Some(Ok((before, _))) if !before.is_empty() => tk.decode(before),
+        _ => String::new(),
+    };
+    let mut text = format!("FROM {gguf}\n");
+    let format = go_template(&template, &first)?;
+    text += &format!("TEMPLATE {}\n", quoted(&format)?);
+    // Without this Ollama 0.40.23 writes the format of Qwen3 and Llama 3
+    // itself and does not read the TEMPLATE.
+    text += "PARSER passthrough\n";
+    if let Some(s) = system {
+        text += &format!("SYSTEM {}\n", quoted(s)?);
+    }
+    text += &format!("PARAMETER stop {}\n", quoted(template.end())?);
+    text += &format!("PARAMETER temperature {temperature}\n");
+    Ok(text)
+}
+
+/// What `template` writes, as a template of Ollama. `first` is what Ollama
+/// puts before it.
+fn go_template(template: &Template, first: &str) -> Result<String, String> {
+    if matches!(template, Template::Gemma3 | Template::Mistral) {
+        return Err(
+            "this chat template puts the system message in a message of the user, which frugl \
+             cannot write for Ollama"
+                .into(),
+        );
+    }
+    let start = |system| {
+        let text = template.start(system, &[]);
+        text.strip_prefix(first).unwrap_or(&text).to_string()
+    };
+    let message = |role| -> String {
+        let pieces = template.message(&Message::new(role, CONTENT));
+        pieces.into_iter().map(|p| p.0).collect()
+    };
+    Ok(format!(
+        "{{{{ if .System }}}}{}{{{{ else }}}}{}{{{{ end }}}}{{{{ range .Messages }}}}\
+         {{{{ if eq .Role \"user\" }}}}{}{{{{ else if eq .Role \"assistant\" }}}}{}\
+         {{{{ end }}}}{{{{ end }}}}{}",
+        start(Some(SYSTEM)),
+        start(None),
+        message(Role::User),
+        message(Role::Assistant),
+        template.reply()
+    ))
+}
+
+/// `text` as a value of a Modelfile, which has no way to write three quotes
+/// in a row.
+fn quoted(text: &str) -> Result<String, String> {
+    if text.contains("\"\"\"") {
+        return Err("a Modelfile cannot hold a text with three quotes in a row".into());
+    }
+    Ok(format!("\"\"\"{text}\"\"\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_what_each_template_does() {
+        let system = Some("Be kind.".to_string());
+        let chatml = Template::ChatMl { system };
+        assert_eq!(
+            go_template(&chatml, "").unwrap(),
+            "{{ if .System }}<|im_start|>system\n{{ .System }}<|im_end|>\n{{ else }}\
+             <|im_start|>system\nBe kind.<|im_end|>\n{{ end }}{{ range .Messages }}\
+             {{ if eq .Role \"user\" }}<|im_start|>user\n{{ .Content }}<|im_end|>\n\
+             {{ else if eq .Role \"assistant\" }}<|im_start|>assistant\n{{ .Content }}<|im_end|>\n\
+             {{ end }}{{ end }}<|im_start|>assistant\n"
+        );
+        let qwen3 = go_template(&Template::Qwen3, "").unwrap();
+        assert!(qwen3.contains("{{ else }}{{ end }}{{ range"), "{qwen3}");
+        assert!(
+            qwen3.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"),
+            "{qwen3}"
+        );
+        // Ollama writes the first token of Llama 3 itself.
+        let llama3 = Template::Llama3 { date: None };
+        let bos = "<|begin_of_text|>";
+        assert!(!go_template(&llama3, bos).unwrap().contains(bos));
+        assert_eq!(go_template(&llama3, "").unwrap().matches(bos).count(), 2);
+        assert!(go_template(&Template::Mistral, "").is_err());
+        assert!(quoted("a \"\"\" b").is_err());
+    }
+}

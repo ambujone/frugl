@@ -27,6 +27,7 @@ pub mod json;
 mod kv;
 mod learned;
 mod lora;
+mod modelfile;
 mod native;
 mod nfc;
 mod reward;
@@ -52,6 +53,7 @@ pub use grpo::GrpoLog;
 pub use hf::{Lora, NewOptions, Tune, hf_longest, hf_program, hf_text_config};
 pub use kv::{Kv, prefill_chunk};
 pub use learned::Learned;
+pub use modelfile::modelfile;
 pub use native::{
     COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowsPlan, Sampler, check_cuda,
     check_metal, cuda_memory, default_cache, metal_max_buffer,

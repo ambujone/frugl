@@ -11,6 +11,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl export` needs less memory. It merges and writes one tensor at a time. Before, it held the whole model in f32 next to the one it read. The files are the same, byte for byte. A GGUF file of Qwen3-0.6B took 2.2 GB of memory at the peak against 3.7 GB before.
 - `frugl export --merge-lora --weights bf16` stores the merged model in half the space of f32.
 - `frugl app` saves the trained model to a folder that `frugl chat` reads, with what it learned merged in, and shows the one line that talks to it. Before, the model worked only with the files of its run.
+- `frugl export --gguf --modelfile FILE` also writes the Modelfile for `ollama create`, with the chat format and the temperature of `frugl chat` and the system message of `--system TEXT`. Before, a Modelfile with only the `FROM` line let Ollama pick the format. A fine-tuned Qwen3 then got another prompt than the one it learned and thought before it answered.
 
 ## 0.5.8 (2026-12-17)
 

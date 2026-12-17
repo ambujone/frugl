@@ -2759,6 +2759,47 @@ fn export_writes_a_gguf_file() {
         assert_eq!(run.status.code(), Some(1), "{run:?}");
         String::from_utf8(run.stderr).unwrap()
     };
+    // With a Modelfile next to it or in another folder.
+    let modelfile = path("Modelfile");
+    let run = export(
+        &path("export.frugl"),
+        &[
+            "--modelfile",
+            &modelfile,
+            "--system",
+            "Say \"hi\"\nand stop.",
+        ],
+    );
+    assert!(run.status.success(), "{run:?}");
+    let text = std::fs::read_to_string(&modelfile).unwrap();
+    assert!(
+        text.starts_with("FROM ./tiny.gguf\nTEMPLATE \"\"\""),
+        "{text}"
+    );
+    assert!(text.contains("\nPARSER passthrough\n"), "{text}");
+    assert!(
+        text.contains("\nSYSTEM \"\"\"Say \"hi\"\nand stop.\"\"\"\n"),
+        "{text}"
+    );
+    let modelfile = path("model/Modelfile");
+    let run = export(&path("export.frugl"), &["--modelfile", &modelfile]);
+    assert!(run.status.success(), "{run:?}");
+    let text = std::fs::read_to_string(&modelfile).unwrap();
+    let from = dir.canonicalize().unwrap().join("tiny.gguf");
+    assert!(
+        text.starts_with(&format!("FROM {}\n", from.display())),
+        "{text}"
+    );
+    assert!(!text.contains("\nSYSTEM "), "{text}");
+    // A text that a Modelfile cannot hold stops it before the model is
+    // written.
+    std::fs::remove_file(&gguf).unwrap();
+    let e = err(export(
+        &path("export.frugl"),
+        &["--modelfile", &modelfile, "--system", "\"\"\""],
+    ));
+    assert!(e.contains("three quotes in a row"), "{e}");
+    assert!(!Path::new(&gguf).exists());
     // The program that trains has no `from`.
     let e = err(export(&path("tiny.frugl"), &[]));
     assert!(
