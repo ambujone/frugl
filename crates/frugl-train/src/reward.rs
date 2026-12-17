@@ -277,14 +277,37 @@ mod os {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod os {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    /// cmd reads the command as it is written. With `/S` it drops the outer
+    /// quotes only, and `/D` skips the user's startup commands.
+    pub fn shell(command: &str) -> Command {
+        let mut c = Command::new("cmd");
+        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{command}\""));
+        c
+    }
+
+    /// Kills the command and the processes under it. Windows finds them by
+    /// their parents, so one whose parent has ended stays.
+    pub fn kill_all(child: &mut Child) {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = child.kill();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod os {
     use std::process::{Child, Command};
 
     pub fn shell(command: &str) -> Command {
-        let mut c = Command::new("cmd");
-        c.arg("/C").arg(command);
-        c
+        Command::new(command)
     }
 
     pub fn kill_all(child: &mut Child) {
