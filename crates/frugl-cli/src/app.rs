@@ -86,6 +86,13 @@ const MODELS: &[Model] = &[
         bytes: 1_759_828_853,
         weights: &[Weights::Bf16, Weights::Q8],
     },
+    Model {
+        id: "Qwen/Qwen3-1.7B",
+        name: "Qwen3 1.7B",
+        about: "The largest one here. It needs the most memory.",
+        bytes: 4_074_974_548,
+        weights: &WEIGHTS,
+    },
 ];
 
 /// Models that the page offers to check before the first search, the newest
@@ -94,7 +101,6 @@ const MODELS: &[Model] = &[
 /// page. One that somebody has goes to [`MODELS`].
 const SUGGESTED: &[(&str, u64)] = &[
     ("Qwen/Qwen3.5-2B", 4_561_121_302),
-    ("Qwen/Qwen3-1.7B", 4_074_974_548),
     ("HuggingFaceTB/SmolLM2-1.7B-Instruct", 3_424_887_312),
     ("Qwen/Qwen2.5-1.5B-Instruct", 3_094_506_996),
     ("Qwen/Qwen2.5-0.5B-Instruct", 995_137_675),
