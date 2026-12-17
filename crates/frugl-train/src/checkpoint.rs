@@ -1166,6 +1166,10 @@ impl Trainer {
                 })
                 .collect()
         } else {
+            // A program may also name a multimodal model's tensors itself.
+            if !(self.tensors.iter()).any(|(_, from)| from.contains("language_model.")) {
+                crate::hf::keep_text(&mut st.tensors);
+            }
             self.named_params(&mut st, &self.own_tensors())?
         };
         Params::in_file(st, params)

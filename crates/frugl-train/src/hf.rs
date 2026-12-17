@@ -22,8 +22,10 @@ use crate::json::Json;
 
 mod gemma3;
 mod gguf;
+mod multimodal;
 
 pub(crate) use gguf::write_gguf;
+pub(crate) use multimodal::keep_text;
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]
