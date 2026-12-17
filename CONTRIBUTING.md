@@ -65,6 +65,9 @@ run. [docs/llmc-check.md](docs/llmc-check.md) shows how to run it.
 If you change `examples/tiny`, copy the changed files to `docs/tiny` too
 because the web demo reads them from there. CI checks that the two match.
 
+If you change the page of `frugl app`, run `python3 scripts/app-page.py`. It
+writes the web copy in `docs/app.html` and `docs/app` and CI checks that too.
+
 ## Where things live
 
 | Crate | What it does |
