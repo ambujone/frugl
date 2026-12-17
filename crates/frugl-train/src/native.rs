@@ -137,6 +137,13 @@ fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
 /// [`Device::Cuda`]: it needs `nvcc` from the CUDA toolkit on the `PATH`,
 /// the NVIDIA driver and a CUDA GPU.
 pub fn check_cuda() -> Result<(), String> {
+    if cfg!(windows) {
+        return Err(
+            "CUDA runs only in WSL 2 on Windows for now. The guide shows how to install \
+                    frugl there"
+                .into(),
+        );
+    }
     let nvcc = Command::new("nvcc").arg("--version").output();
     if !nvcc.is_ok_and(|o| o.status.success()) {
         return Err(
