@@ -78,12 +78,15 @@ const MAX_JOBS: usize = 6;
 /// removes the ones used least recently.
 const CACHE_KEEP: usize = 32;
 
+/// The environment variable that names the user's home directory.
+pub const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// The default cache directory: `$XDG_CACHE_HOME/frugl`, or
-/// `$HOME/.cache/frugl`.
+/// `.cache/frugl` in the home directory.
 pub fn default_cache() -> Option<PathBuf> {
     let base = match std::env::var_os("XDG_CACHE_HOME") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".cache"),
+        _ => PathBuf::from(std::env::var_os(HOME)?).join(".cache"),
     };
     Some(base.join("frugl"))
 }

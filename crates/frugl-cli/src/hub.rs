@@ -13,6 +13,7 @@
 //! Hugging Face. A frugl that downloads a model locks its directory, and
 //! another that wants the same model waits for it.
 
+use frugl_train::HOME;
 use frugl_train::json::Json;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -99,7 +100,7 @@ pub fn local_checked(
     if Path::new(path).exists() || !is_id(path) {
         return Ok(path.into());
     }
-    let cache = frugl_train::default_cache().ok_or(NO_CACHE)?;
+    let cache = frugl_train::default_cache().ok_or_else(no_cache)?;
     let utf8 = |p: PathBuf| {
         p.into_os_string()
             .into_string()
@@ -137,12 +138,16 @@ pub fn downloaded(id: &str) -> Option<PathBuf> {
 /// The directory that frugl downloads model `id` to.
 pub fn cache_dir(id: &str) -> Result<PathBuf, String> {
     let cache = frugl_train::default_cache();
-    Ok(model_dir(&cache.ok_or(NO_CACHE)?, id))
+    Ok(model_dir(&cache.ok_or_else(no_cache)?, id))
 }
 
 /// What a computer without a home folder gets.
-const NO_CACHE: &str = "frugl keeps downloaded models in ~/.cache/frugl/hf, but HOME is not set. \
-                        Set HOME or XDG_CACHE_HOME";
+fn no_cache() -> String {
+    format!(
+        "frugl keeps downloaded models in ~/.cache/frugl/hf, but {HOME} is not set. \
+         Set {HOME} or XDG_CACHE_HOME"
+    )
+}
 
 /// The files in the model directory `dir` that hold its weights, with
 /// their index if there are several.
@@ -181,7 +186,7 @@ fn var(name: &str) -> Option<std::ffi::OsString> {
 fn hf_home() -> Option<PathBuf> {
     let cache = || var("XDG_CACHE_HOME").map(PathBuf::from);
     var("HF_HOME").map(PathBuf::from).or_else(|| {
-        let home = || Some(PathBuf::from(var("HOME")?).join(".cache"));
+        let home = || Some(PathBuf::from(var(HOME)?).join(".cache"));
         Some(cache().or_else(home)?.join("huggingface"))
     })
 }
