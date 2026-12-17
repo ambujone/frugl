@@ -2483,7 +2483,7 @@ logits after its last token within 3.2e-5. Greedy decoding adds the same
 
 Qwen3.5-2B and 4B were compared in the same way on the CPU, with a long prompt
 of 320 tokens. Their logits are within 1.6e-4 and greedy decoding adds the same
-24 tokens. They were not trained or run on a GPU.
+24 tokens.
 
 `frugl serve` gave the same greedy replies as transformers in float32 to 5
 requests with f32 and bf16 weights, on the CPU and on the T4. They were a
@@ -2504,6 +2504,15 @@ steps of 2 x 512 tokens. It planned 9,647 MiB and the most GPU memory in use
 was 9,799 MiB. The same chats with `--chat` took it from 1.60 to 0.35 in 100
 steps. `frugl export --merge-lora` wrote that model. `frugl chat` gave the same
 reply with it as with the checkpoint.
+
+The 4B and 2B were trained on the T4 with LoRA of rank 16 on
+databricks-dolly-15k, 40 steps of 1 x 1,024 tokens:
+
+| | weights | planned | most GPU memory in use | loss on held-out chats |
+|---|---|---|---|---|
+| Qwen3.5-4B | bf16 | 12.80 GiB | 13,247 MiB | 1.46 to 0.93 |
+| Qwen3.5-4B | q4 | 4.98 GiB | 5,244 MiB | 1.47 to 1.02 |
+| Qwen3.5-2B | bf16 | 6.99 GiB | 7,298 MiB | 1.56 to 1.06 |
 
 On Metal only a small random model with the same layers was run. Its logits
 and gradients match those of transformers. The 9B and 27B models have not been
