@@ -37,7 +37,7 @@ mod tokenizer;
 
 pub use chat::{
     Chats, Conversation, Dialog, End, Lead, Message, Prompt, Reply, Role, Template, ToolCall, Utf8,
-    message_of, parse_chats, parse_prompts, read_chats, read_prompts, tools_of,
+    message_of, parse_chats, parse_prompts, read_chats, read_prompts, template_text, tools_of,
 };
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData};
