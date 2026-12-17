@@ -1276,15 +1276,16 @@ The capital of Italy is Rome.
 ```
 
 The chat template comes from `chat_template.jinja` or
-`tokenizer_config.json`. frugl knows seven kinds of templates: ChatML, which
-SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, that of Llama 3 and
-3.2 Instruct, Gemma 3's, that of Gemma 4 E2B and that of Mistral 7B Instruct
-v0.3. Another template is an error. frugl writes the template in Rust
-instead of running its Jinja code, and its tokens are those of transformers'
-`apply_chat_template` on 10 conversations for each of SmolLM2-135M,
-Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on
-26 for Qwen3.5-0.8B, on 13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it and
-on 15 for Mistral-7B-Instruct-v0.3. With a SentencePiece tokenizer, they
+`tokenizer_config.json`. frugl knows eight kinds of templates: ChatML, which
+SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, Qwen 3.8's, that of
+Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 E2B and that of Mistral
+7B Instruct v0.3. Another template is an error. frugl writes the template in
+Rust instead of running its Jinja code, and its tokens are those of
+transformers' `apply_chat_template` on 10 conversations for each of
+SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for
+Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B and Qwen3.8-27B, on 13 for
+gemma-3-270m-it, on 24 for gemma-4-E2B-it and on 15 for
+Mistral-7B-Instruct-v0.3. With a SentencePiece tokenizer, they
 were checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral:
 the tokens and masks are those that transformers' `PreTrainedTokenizerFast`
 gives. Llama 3.2's template writes today's date into the system message in
@@ -1315,6 +1316,12 @@ Qwen 3.5's template writes tools too, but a call is a
 `<function=get_weather>` block with one `<parameter=city>` block for each
 argument. frugl turns thinking off for these models as well. Other templates
 refuse tools, tool calls and their results.
+
+Qwen 3.8's template is close to Qwen 3.5's. Every reply keeps its empty think
+block, so `frugl chat` reads only the new message at each turn. Arguments that
+are not text are written as JSON, such as `true` in place of `True`, and an
+empty system message is left out. A think block in a reply of your data stays
+in the text after the empty one, as in transformers.
 
 Gemma 3's template has no system turn. It puts the system message at the
 start of the first user message, followed by a blank line. After the
@@ -1373,10 +1380,10 @@ OpenAI's fine-tuning files:
 ```
 
 The loss counts a reply's tool calls, so the model learns to make them,
-but not the results of the tools. Only the templates of Qwen3 and Qwen 3.5
-write tools. As in transformers, a reply that calls tools and is not the
-last message is written without the empty think block that the model read
-before it.
+but not the results of the tools. Only the templates of Qwen3, Qwen 3.5 and
+Qwen 3.8 write tools. As in transformers, the first two write a reply that
+calls tools and is not the last message without the empty think block that
+the model read before it.
 
 The program is the one `frugl new --chat` writes for the model, with the
 LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
@@ -1679,7 +1686,7 @@ a chunk has the tokens whose text starts in it. Tokens of tool calls and
 of a `stop` string are not content and are left out. So is the token that
 ends the reply.
 
-With a model that has the chat template of Qwen3 or Qwen 3.5, a request may give `tools`,
+With a model that has the chat template of Qwen3, Qwen 3.5 or Qwen 3.8, a request may give `tools`,
 and its messages may hold the replies that called tools and the results
 of the tools, with the role `tool`. A reply that calls tools comes back
 as OpenAI's `tool_calls`, with `finish_reason` `"tool_calls"`, and
@@ -3103,10 +3110,10 @@ the two PyTorch models.
   Qwen2.5-0.5B and 3B, Llama 3.2 1B, TinyLlama 1.1B, Qwen3-0.6B and 8B,
   Qwen3.5-0.8B, 2B and 4B, Gemma 3 270M and 4B and Gemma 4 E2B. frugl reads
   only text, so Qwen 3.5, Gemma 3 4B and Gemma 4 E2B cannot take images.
-- Training data is text or conversations. Chat knows seven formats
-  (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5 and Gemma 4
-  E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B Instruct v0.3. Only
-  those of Qwen3 and Qwen 3.5 write tool calls.
+- Training data is text or conversations. Chat knows eight formats
+  (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.8
+  and Gemma 4 E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B Instruct
+  v0.3. Only those of Qwen3, Qwen 3.5 and Qwen 3.8 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
