@@ -15,7 +15,7 @@ use super::gemma3::{count, positive};
 use super::{adapted_block, comment, refused};
 use crate::encoder::Values;
 use crate::json::Json;
-use crate::pictures::Rgb;
+use frugl_image::Rgb;
 
 /// The fewest patches that a program takes.
 const FEWEST: usize = 256;
@@ -24,6 +24,9 @@ const QUERIES: usize = 512;
 /// What the processor of these models takes off each channel of a pixel,
 /// from 0 to 255, and divides it by.
 const HALF: f32 = 127.5;
+
+/// The fewest pixels that the processor of these models gives a picture.
+const FEWEST_PIXELS: usize = 1 << 16;
 
 /// The vision model of a Qwen 3.5.
 #[derive(Clone, PartialEq, Debug)]
@@ -109,8 +112,47 @@ impl Vision {
         self.patch * self.merge
     }
 
+    /// The most tokens that the processor of these models gives a picture.
+    pub const MOST_TOKENS: usize = 1 << 14;
+
+    /// The width and height that a picture is resized to for the model, as
+    /// `smart_resize` of its processor computes them: about the shape that it
+    /// has, with at most `tokens` tokens.
+    pub fn size(&self, picture: &Rgb, tokens: usize) -> Result<[usize; 2], String> {
+        let sides = [picture.width(), picture.height()];
+        let (long, short) = (sides[0].max(sides[1]), sides[0].min(sides[1]));
+        if long > 200 * short {
+            return Err(format!(
+                "the picture has {}x{} pixels, and the model reads one whose longer side is at \
+                 most 200 times the other",
+                sides[0], sides[1]
+            ));
+        }
+        let cell = self.cell();
+        let most = tokens * cell * cell;
+        let pixels = (sides[0] * sides[1]) as f64;
+        let cells = sides.map(|n| (n as f64 / cell as f64).round_ties_even() as usize);
+        let area = cells[0] * cells[1] * cell * cell;
+        let cells = if area > most {
+            let shrink = (pixels / most as f64).sqrt();
+            sides.map(|n| ((n as f64 / shrink / cell as f64) as usize).max(1))
+        } else if area < FEWEST_PIXELS {
+            let grow = (FEWEST_PIXELS as f64 / pixels).sqrt();
+            sides.map(|n| (n as f64 * grow / cell as f64).ceil() as usize)
+        } else {
+            cells
+        };
+        if cells[0] * cells[1] > tokens {
+            return Err(format!(
+                "the picture takes {} tokens even when it is small, and the most is {tokens}",
+                cells[0] * cells[1]
+            ));
+        }
+        Ok(cells.map(|n| n * cell))
+    }
+
     /// The channels of the vectors.
-    pub(crate) fn channels(&self) -> usize {
+    pub fn channels(&self) -> usize {
         self.out as usize
     }
 
@@ -138,7 +180,7 @@ impl Vision {
     /// [`Vision::grid`] takes.
     pub(crate) fn inputs(&self, picture: &Rgb, n: usize) -> Vec<(&'static str, Values)> {
         let (p, m) = (self.patch, self.merge);
-        let (rows, cols) = (picture.height / p, picture.width / p);
+        let (rows, cols) = (picture.height() / p, picture.width() / p);
         let size = 3 * p * p;
         let mut patches = vec![0.0; n * size];
         let (mut corner, mut share) = (vec![0; n * 4], vec![0.0; n * 4]);
@@ -150,8 +192,8 @@ impl Vision {
             let col = token % (cols / m) * m + part % m;
             for (i, v) in patches[k * size..][..size].iter_mut().enumerate() {
                 let (channel, y, x) = (i / (p * p), i / p % p, i % p);
-                let pixel = (row * p + y) * picture.width + col * p + x;
-                *v = (picture.data[pixel * 3 + channel] as f32 - HALF) / HALF;
+                let pixel = (row * p + y) * picture.width() + col * p + x;
+                *v = (picture.data()[pixel * 3 + channel] as f32 - HALF) / HALF;
             }
             let [(top, down), (left, right)] =
                 [(row, rows), (col, cols)].map(|(i, of)| stretch(i, of, self.side));
@@ -433,6 +475,30 @@ mod tests {
         // Column 1 of 4 lies at 47 / 3 of the table.
         assert_eq!(corner[4..8], [15.0, 16.0, 63.0, 64.0]);
         assert!((share[5] - 2.0 / 3.0).abs() < 1e-5 && share[6..8] == [0.0, 0.0]);
+    }
+
+    /// The sizes of `smart_resize` in transformers.
+    #[test]
+    fn sizes_are_those_of_the_processor() {
+        let v = Vision::new(CONFIG.as_bytes()).unwrap();
+        let size = |w: usize, h: usize, tokens| {
+            v.size(&Rgb::new(w, h, vec![0; w * h * 3]).unwrap(), tokens)
+        };
+        for (w, h, tokens, want) in [
+            (600, 400, 1024, [608, 384]),
+            (4032, 3024, 1024, [1152, 864]),
+            (4032, 3024, Vision::MOST_TOKENS, [4032, 3008]),
+            (20, 14, 1024, [320, 224]),
+            (1800, 60, 1024, [1792, 64]),
+            (48, 80, 1024, [224, 352]),
+            (3000, 15, 1024, [3648, 32]),
+            (1040, 1008, 1024, [1024, 1024]),
+            (720, 1280, 256, [384, 672]),
+        ] {
+            assert_eq!(size(w, h, tokens), Ok(want), "{w}x{h}");
+        }
+        assert!(size(201, 1, 1024).unwrap_err().contains("200 times"));
+        assert!(size(3000, 15, 64).unwrap_err().contains("takes 114 tokens"));
     }
 
     #[test]
