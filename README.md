@@ -34,10 +34,13 @@ Each one teaches Qwen3-0.6B one job on a free Colab GPU. Open it and click
 | Job | Start | What comes out | Before | After |
 |---|---|---|---|---|
 | Support chats | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb) (24 minutes) | The agent's next step with every detail | 42 of 400 right | **274 of 400 right** |
-<!-- Add a row only after a full pass on Colab with the scores of that pass. Next: receipt, sql, assistant, report. The 8B notebook goes last. -->
+| Receipts | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb) (25 minutes) | Each item with its count and price and the total | 2 of 187 right | **131 of 187 right** |
+<!-- Add a row only after a full pass on Colab with the scores of that pass. Next: sql, assistant, report. The 8B notebook goes last. -->
 
-The test chats are not in the training. The scores are from our own run of the
-notebook. It has a cell for your own data too.
+The test questions are not in the training. The scores are from our own run of
+each notebook. Before means the same model with the task explained in its prompt.
+A longer prompt does better and the [jobs page](https://ambujone.github.io/frugl/jobs.html)
+has those scores. Each notebook has a cell for your own data too.
 
 **Big models need a lot of memory to train. frugl makes them fit.** It cut this
 training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan:
