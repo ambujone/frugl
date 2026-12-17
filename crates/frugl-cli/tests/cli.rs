@@ -2454,6 +2454,35 @@ fn server(
     }
 }
 
+/// `frugl serve --stop-with-stdin` ends with the program that holds its
+/// stdin.
+#[test]
+fn serve_stops_with_stdin() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-serve-stdin-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .arg("serve")
+        .arg(dir.join("model"))
+        .args(["--context", "64", "--port", "0", "--backend", "interp"])
+        .arg("--stop-with-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let log = std::io::BufReader::new(child.stderr.take().unwrap());
+    let ready = log
+        .lines()
+        .find(|l| l.as_ref().unwrap().starts_with("serving "));
+    assert!(ready.is_some());
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl serve` answers chat completions with what a model learned,
 /// streamed or not, and reads a conversation that continues the one
 /// before only from where it changed.
