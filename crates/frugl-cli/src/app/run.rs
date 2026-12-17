@@ -145,7 +145,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         return Err(busy("Give it some examples first."));
     };
     let steps = app.steps.unwrap_or_else(|| {
-        // Every example twice.
+        // Twice as many as there are. Training picks them at random.
         let steps = (2 * examples.train.len()).div_ceil(ROWS) as u64;
         steps.next_multiple_of(TESTS).clamp(STEPS.0, STEPS.1)
     });
