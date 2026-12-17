@@ -73,6 +73,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "frugl-image"
+version = "0.5.8"
+
+[[package]]
 name = "frugl-interp"
 version = "0.5.8"
 dependencies = [
