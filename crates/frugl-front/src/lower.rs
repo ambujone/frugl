@@ -1103,6 +1103,81 @@ impl<'a> Lowerer<'a> {
                     .map(Val::Tensor)
             }
             "concat" => self.concat(f, args, span),
+            "shift" | "decay_mul" | "decay_solve" if self.phase == Phase::Update => {
+                err(f.span, format!("`{name}` cannot be used in `step`"))
+            }
+            "shift" => {
+                self.arity(f, args, 2, 3, &["axis"])?;
+                let x = self.float_tensor(pos[0], "`shift`")?;
+                let by = match self.int(pos[1])? {
+                    by if by >= 0 => by as usize,
+                    by => return err(pos[1].span, format!("the shift {by} is negative")),
+                };
+                let named = args.iter().find(|a| a.name.is_some()).map(|a| a.value);
+                let axis = match (named, pos.get(2)) {
+                    (Some(_), Some(a)) => return err(a.span, "the axis is given twice"),
+                    (Some(a), None) | (None, Some(&a)) => a,
+                    (None, None) => {
+                        return err(span, "`shift` needs an axis, as in `shift(x, 1, axis = 0)`");
+                    }
+                };
+                let ty = self.ty(x).clone();
+                let k = self.axis(axis, &ty)?;
+                if by == 0 {
+                    return Ok(Val::Tensor(x));
+                }
+                if by >= ty.shape[k] {
+                    return self.constant(Num::Float(0.0), ty, span).map(Val::Tensor);
+                }
+                let (mut start, mut end) = (vec![0; ty.rank()], ty.shape.clone());
+                end[k] -= by;
+                let kept = Op::Slice {
+                    start: start.clone(),
+                    end,
+                };
+                let kept = self.emit(kept, &[x], None, span)?;
+                start[k] = by;
+                self.emit(Op::Pad { start }, &[kept], Some(ty), span)
+                    .map(Val::Tensor)
+            }
+            "decay_mul" | "decay_solve" => {
+                self.arity(f, args, 4, 4, &[])?;
+                let mut xs = Vec::with_capacity(4);
+                for e in &pos {
+                    xs.push(self.float_tensor(e, &format!("`{name}`"))?);
+                }
+                // The axes before time broadcast, as the batch dims of `@`
+                // do.
+                let mut batch = Vec::new();
+                for (k, (&x, e)) in xs.iter().zip(&pos).enumerate() {
+                    let (ty, own) = (self.ty(x), if k == 3 { 1 } else { 2 });
+                    let Some(n) = ty.rank().checked_sub(own) else {
+                        return err(
+                            e.span,
+                            format!(
+                                "`{name}` needs a, b and x of rank 2 or more and g of rank 1 or more, got {ty}"
+                            ),
+                        );
+                    };
+                    batch = broadcast_shapes(&batch, &ty.shape[..n]).map_err(|(axis, p, q)| {
+                        Diagnostic::new(
+                            e.span,
+                            format!("the axes before time of `{name}` do not broadcast: {ty} differs at axis {axis} ({p} vs {q})"),
+                        )
+                    })?;
+                }
+                for (k, x) in xs.iter_mut().enumerate() {
+                    let shape = &self.ty(*x).shape;
+                    let own = shape.len() - if k == 3 { 1 } else { 2 };
+                    let full = [&batch, &shape[own..]].concat();
+                    *x = self.broadcast_to(*x, &full, span)?;
+                }
+                let op = match name {
+                    "decay_mul" => Op::DecayMul,
+                    _ => Op::DecaySolve,
+                };
+                self.emit(op, &xs, None, span).map(Val::Tensor)
+            }
             "arange" => {
                 self.arity(f, args, 1, 1, &[])?;
                 let n = self.dim(pos[0])?;

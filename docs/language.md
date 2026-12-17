@@ -457,6 +457,38 @@ written `axis = n`. An elementwise value that only `concat` reads is
 computed straight into its part of the result, so the two halves above
 take no memory of their own.
 
+### Recurrences with `decay_mul` and `decay_solve`
+
+```
+fn linear_attention(q: f32[8, 64, 16], k: f32[8, 64, 16], v: f32[8, 64, 32], g: f32[8, 64]) -> f32[8, 64, 32] {
+  return decay_mul(q, k, v, g);
+}
+
+fn delta_rule(q: f32[8, 64, 16], k: f32[8, 64, 16], v: f32[8, 64, 32], g: f32[8, 64], b: f32[8, 64]) -> f32[8, 64, 32] {
+  let w = k * reshape(b, 8, 64, 1);
+  return decay_mul(q, w, decay_solve(k, w, v, g), g);
+}
+```
+
+Both walk along time, the axis before the last of `a`, `b` and `x` and the
+last of `g`. They keep a matrix `s` that starts at 0. At each step `t` it
+first decays to `exp(g[t]) * s`, where `g[t]` is at most 0.
+
+- `decay_mul(a, b, x, g)` adds the outer product of `b[t]` and `x[t]` to
+  `s` and returns `a[t] @ s` for each step. With `a`, `b` and `g` from a
+  query, a key and a gate it is linear attention with a decay.
+- `decay_solve(a, b, x, g)` returns `e[t] = x[t] - a[t] @ s` for each step
+  and adds the outer product of `b[t]` and `e[t]` to `s`. This is what the
+  delta rule writes into its state.
+
+`a` and `b` have the shape `[.., T, K]`, `x` has `[.., T, V]` and `g` has
+`[.., T]`. The axes before time broadcast. The result has the shape of
+`x`. Memory does not grow with `T` beyond the result: `s` takes `K * V`
+values for each index of the axes before time. There is no GPU
+kernel for them yet, so Metal runs them on the CPU and CUDA on one thread.
+There is no backward pass yet either, so a program that uses them cannot
+train.
+
 ### Comparisons, `where` and `as`
 
 ```
@@ -500,6 +532,8 @@ This is the full list, taken from `BUILTINS` in
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |
 | `concat(a, b, ..., axis)` | Joins tensors along an axis. The axis may be written `axis = n`. |
+| `shift(x, n, axis)` | Moves `x` by `n` places toward the end of an axis and fills the first `n` places with 0. `n` is a compile-time integer of at least 0. The axis may be written `axis = k`. Use it for a causal convolution. Not allowed in `step`. |
+| `decay_mul(a, b, x, g)` `decay_solve(a, b, x, g)` | Sums over earlier steps with a decay, see [below](#recurrences-with-decay_mul-and-decay_solve). |
 | `reshape(x, d0, d1, ...)` | Same elements, new shape. Every dim is given: there is no `-1`. |
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
