@@ -3655,10 +3655,12 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 _ if other.is_some() => ("200 OK", other.unwrap().into_bytes()),
                 p if p.starts_with("/api/models?search=") => (
                     "200 OK",
-                    br#"[{"id": "owner/tiny", "gated": false,
+                    br#"[{"id": "owner/tiny", "gated": false, "pipeline_tag": "text-generation",
                           "safetensors": {"parameters": {"F32": 50000}}},
-                         {"id": "owner/q4", "safetensors": {"parameters": {"U32": 5}}},
-                         {"id": "owner/gated", "gated": "manual"}]"#
+                         {"id": "owner/q4", "pipeline_tag": "text-generation",
+                          "safetensors": {"parameters": {"U32": 5}}},
+                         {"id": "owner/gated", "pipeline_tag": "any-to-any", "gated": "manual"},
+                         {"id": "owner/phi", "pipeline_tag": "text-to-image"}]"#
                         .to_vec(),
                 ),
                 "/api/models/owner/tiny?blobs=true" => ("200 OK", api.clone().into_bytes()),

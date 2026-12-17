@@ -8,7 +8,11 @@ use frugl_train::json::Json;
 const HITS: usize = 5;
 
 /// The models that a search asks for, as some are left out.
-const ASKED: usize = 32;
+const ASKED: usize = 64;
+
+/// What Hugging Face says a model is for if it answers in words. Those that
+/// also read pictures, such as Qwen 3.5, train as text models.
+const TASKS: [&str; 3] = ["text-generation", "image-text-to-text", "any-to-any"];
 
 /// A model that a search found.
 pub struct Hit {
@@ -90,14 +94,14 @@ fn escape(text: &str) -> String {
         .collect()
 }
 
-/// The models that write text and have `words` in their names, those
+/// The models that answer in words and have `words` in their names, those
 /// downloaded most first. Copies with smaller weights are left out, as they
 /// cannot be trained. Only the words go to Hugging Face and no access
 /// token does.
 pub fn search(words: &str) -> Result<Vec<Hit>, String> {
     let query = format!(
-        "models?search={}&pipeline_tag=text-generation&filter=safetensors&sort=downloads\
-         &limit={ASKED}&expand%5B%5D=gated&expand%5B%5D=safetensors",
+        "models?search={}&filter=safetensors&sort=downloads&limit={ASKED}\
+         &expand%5B%5D=gated&expand%5B%5D=pipeline_tag&expand%5B%5D=safetensors",
         escape(words)
     );
     let answer = Hub::from_env().without_token().ask(&query);
@@ -113,6 +117,10 @@ pub fn search(words: &str) -> Result<Vec<Hit>, String> {
 
 fn hit(m: &Json) -> Option<Hit> {
     let id = m.get("id")?.as_str().filter(|s| hub::is_id(s))?;
+    let task = m.get("pipeline_tag")?.as_str()?;
+    if !TASKS.contains(&task) {
+        return None;
+    }
     let numbers = m.get("safetensors").and_then(|s| s.get("parameters"));
     let bytes = match numbers {
         // How many numbers of each type the weights have.
@@ -199,15 +207,22 @@ mod tests {
     fn a_hit_has_its_size_and_whether_it_is_locked() {
         let read = |text: &str| hit(&Json::parse(text.as_bytes()).unwrap());
         let m = read(
-            r#"{"id": "o/m", "gated": "manual", "safetensors": {"parameters": {"BF16": 5, "F32": 2}}}"#,
+            r#"{"id": "o/m", "pipeline_tag": "image-text-to-text", "gated": "manual",
+                "safetensors": {"parameters": {"BF16": 5, "F32": 2}}}"#,
         )
         .unwrap();
         assert_eq!((&*m.id, m.bytes, m.gated), ("o/m", Some(18), true));
-        let m = read(r#"{"id": "o/m", "gated": false}"#).unwrap();
+        let m = read(r#"{"id": "o/m", "pipeline_tag": "any-to-any", "gated": false}"#).unwrap();
         assert_eq!((m.bytes, m.gated), (None, false));
-        let small = r#"{"id": "o/m", "safetensors": {"parameters": {"BF16": 5, "U32": 2}}}"#;
-        assert!(read(small).is_none());
-        assert!(read(r#"{"id": "<img src=x>"}"#).is_none());
+        for no in [
+            r#"{"id": "o/m", "pipeline_tag": "text-generation",
+                "safetensors": {"parameters": {"BF16": 5, "U32": 2}}}"#,
+            r#"{"id": "o/m", "pipeline_tag": "text-to-image"}"#,
+            r#"{"id": "o/m"}"#,
+            r#"{"id": "<img src=x>", "pipeline_tag": "text-generation"}"#,
+        ] {
+            assert!(read(no).is_none(), "{no}");
+        }
         assert!(read("{}").is_none());
     }
 }
