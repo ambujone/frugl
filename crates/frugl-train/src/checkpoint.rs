@@ -560,7 +560,7 @@ impl Checkpoint {
 }
 
 /// Takes the next values of a tensor that [`write_parts`] writes.
-type PieceOut<'a> = dyn FnMut(&[f32]) -> Result<(), String> + 'a;
+pub(crate) type PieceOut<'a> = dyn FnMut(&[f32]) -> Result<(), String> + 'a;
 
 /// Writes a checkpoint after `step` steps of the tensors `heads`, each
 /// `(param, name, shape)`. `values(i, out)` passes the values of tensor `i`
@@ -571,7 +571,7 @@ pub(crate) fn write_parts(
     step: u64,
     vocab: &Option<Vocab>,
     heads: &[(bool, &str, &[usize])],
-    mut values: impl FnMut(usize, &mut PieceOut) -> Result<(), String>,
+    values: impl FnMut(usize, &mut PieceOut) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut out = format!("{MAGIC}\nstep {step}\n");
     if let Some(v) = vocab {
@@ -593,18 +593,31 @@ pub(crate) fn write_parts(
     let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
     write_file(path, |file| {
         file.write_all(out.as_bytes()).map_err(io)?;
-        for (i, &(_, name, shape)) in heads.iter().enumerate() {
-            let mut n = 0;
-            values(i, &mut |piece| {
-                n += piece.len();
-                (piece.iter()).try_for_each(|v| file.write_all(&v.to_le_bytes()).map_err(io))
-            })?;
-            if n != shape.iter().product::<usize>() {
-                return Err(format!("internal error: `{name}` has {n} values"));
-            }
-        }
-        Ok(())
+        let tensors = heads.iter().map(|&(_, name, shape)| (name, shape));
+        write_values(file, path, tensors, values)
     })
+}
+
+/// Writes the values of `tensors`, given by name and shape, to `file`, which
+/// becomes the file `path`. `values` passes them as for [`write_parts`].
+pub(crate) fn write_values<'a>(
+    file: &mut impl Write,
+    path: &Path,
+    tensors: impl Iterator<Item = (&'a str, &'a [usize])>,
+    mut values: impl FnMut(usize, &mut PieceOut) -> Result<(), String>,
+) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+    for (i, (name, shape)) in tensors.enumerate() {
+        let mut n = 0;
+        values(i, &mut |piece| {
+            n += piece.len();
+            (piece.iter()).try_for_each(|v| file.write_all(&v.to_le_bytes()).map_err(io))
+        })?;
+        if n != shape.iter().product::<usize>() {
+            return Err(format!("internal error: `{name}` has {n} values"));
+        }
+    }
+    Ok(())
 }
 
 impl Trainer {
