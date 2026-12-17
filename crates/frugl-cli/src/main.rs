@@ -10,6 +10,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 mod fit;
+mod http;
 mod hub;
 mod serve;
 mod sha256;

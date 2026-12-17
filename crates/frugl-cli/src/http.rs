@@ -1,0 +1,233 @@
+//! Reading HTTP/1.1 requests and writing responses, for the servers on
+//! 127.0.0.1.
+
+use std::io::{BufRead, BufReader, Read as _, Write};
+
+/// The most bytes of a request's line and headers, and of its body.
+const MAX_HEAD: usize = 64 << 10;
+const MAX_BODY: usize = 32 << 20;
+
+/// An HTTP request.
+#[derive(Debug, PartialEq)]
+pub struct Request {
+    pub method: String,
+    /// The path, without a query.
+    pub path: String,
+    pub body: Vec<u8>,
+}
+
+/// Why a request could not be read, with the status to answer.
+#[derive(Debug, PartialEq)]
+pub struct HttpError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl HttpError {
+    pub fn new(status: u16, message: String) -> HttpError {
+        HttpError { status, message }
+    }
+}
+
+/// Reads one request from `conn`: its line, its headers and a body of
+/// `Content-Length` bytes. Says to go on first if the client expects it.
+pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, HttpError> {
+    let mut r = BufReader::new(&mut *conn);
+    let mut head = Vec::new();
+    loop {
+        let start = head.len();
+        let n = (&mut r)
+            .take((MAX_HEAD + 1 - head.len()) as u64)
+            .read_until(b'\n', &mut head)
+            .map_err(|e| HttpError::new(400, format!("reading the request: {e}")))?;
+        if head.len() > MAX_HEAD {
+            return Err(HttpError::new(
+                431,
+                "the request's headers are too long".into(),
+            ));
+        }
+        if n == 0 {
+            return Err(HttpError::new(400, "the request ended early".into()));
+        }
+        if matches!(&head[start..], b"\r\n" | b"\n") {
+            break;
+        }
+    }
+    let (method, path, length, expect) = parse_head(&head)?;
+    let mut body = Vec::new();
+    if length > 0 {
+        if expect {
+            let w = r.get_mut();
+            let _ = w
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .and_then(|_| w.flush());
+        }
+        body.resize(length, 0);
+        r.read_exact(&mut body)
+            .map_err(|e| HttpError::new(400, format!("reading the request's body: {e}")))?;
+    }
+    Ok(Request { method, path, body })
+}
+
+/// The method, the path without a query, the length of the body and
+/// whether the client waits to be told to send it, from the request line
+/// and headers `head`.
+fn parse_head(head: &[u8]) -> Result<(String, String, usize, bool), HttpError> {
+    let bad = |m: &str| HttpError::new(400, m.to_string());
+    let head = std::str::from_utf8(head).map_err(|_| bad("the request's headers are not UTF-8"))?;
+    let mut lines = head.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let line = lines.next().unwrap_or("");
+    let mut words = line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return Err(bad("a bad request line"));
+    };
+    if !version.starts_with("HTTP/1.") {
+        return Err(bad("frugl serves HTTP/1.1 only"));
+    }
+    let path = target.split('?').next().unwrap_or("");
+    let (mut length, mut expect) = (None, false);
+    for line in lines.take_while(|l| !l.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(bad("a header without a `:`"));
+        };
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "content-length" => {
+                let n: usize = value.parse().map_err(|_| bad("a bad Content-Length"))?;
+                if length.is_some_and(|l| l != n) {
+                    return Err(bad("two different Content-Lengths"));
+                }
+                length = Some(n);
+            }
+            "transfer-encoding" if !value.eq_ignore_ascii_case("identity") => {
+                return Err(HttpError::new(
+                    411,
+                    "frugl reads a body of Content-Length bytes, not a chunked one".into(),
+                ));
+            }
+            "expect" => expect = value.eq_ignore_ascii_case("100-continue"),
+            _ => {}
+        }
+    }
+    let length = length.unwrap_or(0);
+    if length > MAX_BODY {
+        return Err(HttpError::new(
+            413,
+            format!("the body is longer than {MAX_BODY} bytes"),
+        ));
+    }
+    Ok((method.to_string(), path.to_string(), length, expect))
+}
+
+/// Writes a whole JSON response, after which the connection closes.
+pub fn respond(conn: &mut impl Write, status: u16, body: &str) -> std::io::Result<()> {
+    write!(
+        conn,
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        reason(status),
+        body.len()
+    )?;
+    conn.flush()
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        431 => "Request Header Fields Too Large",
+        _ => "Internal Server Error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A connection whose client sent `input`.
+    struct Conn {
+        input: std::io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
+
+    impl std::io::Read for Conn {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+
+    impl Write for Conn {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.output.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn read(input: &str) -> (Result<Request, HttpError>, String) {
+        let mut c = Conn {
+            input: std::io::Cursor::new(input.as_bytes().to_vec()),
+            output: Vec::new(),
+        };
+        let r = read_request(&mut c);
+        (r, String::from_utf8(c.output).unwrap())
+    }
+
+    #[test]
+    fn reads_a_request() {
+        let (r, out) = read(
+            "POST /v1/chat/completions?x=1 HTTP/1.1\r\nHost: a\r\ncontent-length: 4\r\n\r\nabcdEXTRA",
+        );
+        let want = Request {
+            method: "POST".into(),
+            path: "/v1/chat/completions".into(),
+            body: b"abcd".to_vec(),
+        };
+        assert_eq!(r, Ok(want));
+        assert_eq!(out, "");
+        // curl asks to be told to go on before it sends a long body.
+        let (r, out) =
+            read("POST / HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\nhi");
+        assert_eq!(r.unwrap().body, b"hi");
+        assert_eq!(out, "HTTP/1.1 100 Continue\r\n\r\n");
+        // Bare newlines end lines too, and a GET has no body.
+        let (r, _) = read("GET /v1/models HTTP/1.0\nAccept: */*\n\n");
+        assert_eq!(r.unwrap().path, "/v1/models");
+    }
+
+    #[test]
+    fn refuses_bad_requests() {
+        let status = |input: &str| read(input).0.unwrap_err().status;
+        assert_eq!(status("GET /\r\n\r\n"), 400);
+        assert_eq!(status("GET / SPDY/3\r\n\r\n"), 400);
+        assert_eq!(status("GET / HTTP/1.1\r\nHost a\r\n\r\n"), 400);
+        assert_eq!(status("POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n"), 400);
+        assert_eq!(
+            status("POST / HTTP/1.1\r\nContent-Length: 1\r\ncontent-length: 2\r\n\r\nab"),
+            400
+        );
+        assert_eq!(
+            status("POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nshort"),
+            400
+        );
+        assert_eq!(
+            status("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"),
+            411
+        );
+        let huge = format!(
+            "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY + 1
+        );
+        assert_eq!(status(&huge), 413);
+        let long = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_HEAD));
+        assert_eq!(status(&long), 431);
+        assert_eq!(status("GET / HTTP/1.1\r\nHost: a\r\n"), 400);
+    }
+}
