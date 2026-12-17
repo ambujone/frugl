@@ -14,10 +14,11 @@
 //! cache writes after a prompt longer than it.
 //!
 //! Both are ignored by default. They need a directory DIR with
-//! `config.json`, `model.safetensors` and `tokenizer.json` of the model
-//! and the `greedy.bin` and `long.bin` that `gemma3_reference.py` writes,
-//! and a C compiler. docs/guide.md gives the commands and the numbers of
-//! one run.
+//! `config.json`, `tokenizer.json` and the weights of the model, in
+//! `model.safetensors` or the files of `model.safetensors.index.json`. DIR
+//! also needs the `greedy.bin` and `long.bin` that `gemma3_reference.py`
+//! writes. The tests need a C compiler. docs/guide.md gives the commands and
+//! the numbers of one run.
 //!
 //! ```text
 //! FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
@@ -27,7 +28,7 @@ use frugl_train::{
     Batch, COptions, NewOptions, RunOptions, Sampling, Tokenizer, Trainer, default_cache,
     hf_program,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The tokens that end a document: <eos> and <end_of_turn>.
 const STOPS: [usize; 2] = [1, 106];
@@ -66,6 +67,15 @@ impl<'a> Bytes<'a> {
     }
 }
 
+/// The weights of the model in `dir`: its only file or the index of several.
+fn weights(dir: &Path) -> PathBuf {
+    let one = dir.join("model.safetensors");
+    match one.exists() {
+        true => one,
+        false => dir.join("model.safetensors.index.json"),
+    }
+}
+
 /// A prompt, its tokens, the tokens that greedy decoding adds and their
 /// text.
 struct Case<'a> {
@@ -81,7 +91,7 @@ fn greedy_decoding_matches_transformers() {
     let dir = std::env::var_os("FRUGL_GEMMA3_DIR")
         .map(PathBuf::from)
         .expect(
-            "set FRUGL_GEMMA3_DIR to a directory with config.json, model.safetensors, \
+            "set FRUGL_GEMMA3_DIR to a directory with config.json, the weights, \
          tokenizer.json and greedy.bin",
         );
     let file = std::fs::read(dir.join("greedy.bin")).unwrap();
@@ -121,7 +131,7 @@ fn greedy_decoding_matches_transformers() {
     tr.set_tokenizer(Tokenizer::read(&dir.join("tokenizer.json")).unwrap())
         .unwrap();
     tr.fit(None).unwrap();
-    let params = tr.load_from(&dir.join("model.safetensors")).unwrap();
+    let params = tr.load_from(&weights(&dir)).unwrap();
     let opts = COptions {
         portable_gemm: false,
         cache: default_cache(),
@@ -196,7 +206,7 @@ fn long_context_matches_transformers() {
     let dir = std::env::var_os("FRUGL_GEMMA3_DIR")
         .map(PathBuf::from)
         .expect(
-            "set FRUGL_GEMMA3_DIR to a directory with config.json, model.safetensors, \
+            "set FRUGL_GEMMA3_DIR to a directory with config.json, the weights, \
          tokenizer.json and long.bin",
         );
     let file = std::fs::read(dir.join("long.bin")).unwrap();
@@ -236,7 +246,7 @@ fn long_context_matches_transformers() {
     tr.set_tokenizer(Tokenizer::read(&dir.join("tokenizer.json")).unwrap())
         .unwrap();
     tr.fit(None).unwrap();
-    let params = tr.load_from(&dir.join("model.safetensors")).unwrap();
+    let params = tr.load_from(&weights(&dir)).unwrap();
     let opts = COptions {
         portable_gemm: false,
         cache: default_cache(),
