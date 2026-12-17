@@ -73,6 +73,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A program ready to train.
@@ -443,6 +444,9 @@ pub struct RunOptions<'a> {
     /// Evaluate before the first step too, if the `eval` clause asks for
     /// evaluations and the run does not resume. The log gives it as step 0.
     pub eval_first: bool,
+    /// End the run after the step in which this becomes true, as if `steps`
+    /// had been the number of that step. Every run takes at least one step.
+    pub stop: Option<&'a AtomicBool>,
 }
 
 impl RunOptions<'_> {
@@ -458,6 +462,11 @@ impl RunOptions<'_> {
     /// it resumes.
     pub fn done(&self) -> u64 {
         self.resume.as_ref().map_or(0, |ck| ck.step)
+    }
+
+    /// Whether the run was asked to end.
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
     }
 }
 
@@ -884,6 +893,9 @@ impl Trainer {
                 sample,
                 grpo: None,
             });
+            if o.stopped() {
+                break;
+            }
         }
         Ok((losses, times))
     }

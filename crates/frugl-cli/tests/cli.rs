@@ -787,6 +787,65 @@ fn train_logs_every_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Ctrl-C during a run with `--save` saves what it learned until then, as a
+/// run of that many steps does.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_saves_what_a_run_learned() {
+    use std::os::unix::process::CommandExt;
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGINT: i32 = 2;
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let dir = std::env::temp_dir().join(format!("frugl-cli-ctrl-c-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("log.jsonl");
+    let train = |steps: &str, save: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(["train", tiny, "--f32", "--steps", steps, "--sample", "0"])
+            .arg("--save")
+            .arg(dir.join(save))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        c
+    };
+    let mut long = train("1000000", "early.bin");
+    long.arg("--log").arg(&log);
+    // The tests may run in the background of a script, which ignores Ctrl-C.
+    // SAFETY: `signal` may be called between fork and exec and 0 is its
+    // default handler.
+    unsafe {
+        long.pre_exec(|| {
+            signal(SIGINT, 0);
+            Ok(())
+        });
+    }
+    let child = long.spawn().unwrap();
+    while std::fs::read_to_string(&log).map_or(0, |t| t.lines().count()) < 3 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // SAFETY: the child was not waited for, so its number is its own.
+    unsafe { kill(child.id() as i32, SIGINT) };
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let steps = std::fs::read_to_string(&log).unwrap().lines().count();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains(&format!("saved step {steps} to")),
+        "{stdout}"
+    );
+    let out = train(&steps.to_string(), "whole.bin").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let read = |name| std::fs::read(dir.join(name)).unwrap();
+    assert!(read("early.bin") == read("whole.bin"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train` writes its checkpoint before it samples, so a run that
 /// stops while sampling keeps the trained model.
 #[test]

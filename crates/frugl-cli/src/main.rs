@@ -13,6 +13,7 @@ mod app;
 mod fit;
 mod http;
 mod hub;
+mod interrupt;
 mod serve;
 mod sha256;
 
@@ -176,7 +177,9 @@ options for train:
                                trained, which --load of sample, chat, serve
                                and export reads together with the model the
                                program starts from. No run can resume from
-                               that small file
+                               that small file. Ctrl-C ends the run after
+                               the step it is in and saves that. A second
+                               Ctrl-C ends it at once and saves nothing
   --log FILE                   write a JSON line to FILE after each step,
                                with its `step` and `loss`, the held-out
                                loss `val` if the step was evaluated (else
@@ -1740,8 +1743,10 @@ fn train_with(
         "step  loss{}",
         if t.grpo.is_some() { "     reward" } else { "" }
     );
-    let (steps, last) = (o.steps, done + o.steps);
-    let every = steps.div_ceil(20);
+    let last = done + o.steps;
+    let every = o.steps.div_ceil(20);
+    // A run that saves what it learned can end early and keep it.
+    o.stop = save.is_some().then(interrupt::catch);
     let wall = Instant::now();
     let log = |l: &frugl_train::Log| {
         report.log(l, wall.elapsed());
@@ -1769,9 +1774,15 @@ fn train_with(
         }
     };
     // Skip the final sample if the last evaluation just printed it.
-    let sampled_last = o.sample.is_some() && t.eval.as_ref().is_some_and(|e| last % e.every == 0);
-    let sample = s.tokens > 0 && !sampled_last;
-    let (times, wall, sampled) = match (engine, &compiled) {
+    let samples = o.sample.is_some();
+    let sampled = |last: u64| {
+        samples
+            && t.eval
+                .as_ref()
+                .is_some_and(|e| last.is_multiple_of(e.every))
+    };
+    let sample = |last: u64| s.tokens > 0 && !sampled(last);
+    let (times, wall, sampled, last) = match (engine, &compiled) {
         (Engine::Native(_), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
             // state where the step left them, so the params are not held
@@ -1780,36 +1791,38 @@ fn train_with(
                 Some(params) => t.train_from(c, params, o, log)?,
                 None => t.train_c(c, o, log)?,
             };
+            let last = done + run.times.len() as u64;
             if let Some(save) = &save {
                 save.native(&mut run, last)?;
             }
-            let text = sample.then(|| run.sample(s)).transpose()?;
-            (run.times, run.wall, text)
+            let text = sample(last).then(|| run.sample(s)).transpose()?;
+            (run.times, run.wall, text, last)
         }
         (Engine::F32, _) => {
             let run = t.run::<f32>(o, log)?;
-            let wall = wall.elapsed();
+            let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
             }
-            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, text)
+            let text = sample(last).then(|| t.sample(&run.env, s)).transpose()?;
+            (run.times, wall, text, last)
         }
         _ => {
             let run = t.run::<f64>(o, log)?;
-            let wall = wall.elapsed();
+            let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
             if let Some(save) = &save {
                 save.checkpoint(t, t.checkpoint(run.env.clone(), last)?)?;
             }
-            let text = sample.then(|| t.sample(&run.env, s)).transpose()?;
-            (run.times, wall, text)
+            let text = sample(last).then(|| t.sample(&run.env, s)).transpose()?;
+            (run.times, wall, text, last)
         }
     };
+    let steps = times.len();
     let secs = times.iter().sum::<Duration>().as_secs_f64();
     println!(
         "{steps} steps in {secs:.2} s ({:.2} s with evaluation), {:.0} tokens/s",
         wall.as_secs_f64(),
-        (steps as usize * step_tokens) as f64 / secs
+        (steps * step_tokens) as f64 / secs
     );
     let warmup = report.warmup;
     let timed = times.get(warmup as usize..).unwrap_or_default();

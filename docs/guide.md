@@ -464,6 +464,9 @@ values as little-endian f32. It is documented in
 --emit-main` saves and loads its own raw format instead. Each side
 says so when given the other's file.
 
+Ctrl-C during a run with `--save` ends it after the step it is in and
+saves what it learned until then. Press it again to quit without saving.
+
 A name that ends in `.safetensors` saves only the params that trained.
 That file is small for a [LoRA fine-tune](#save-only-what-trained) but no
 run can resume from it.
