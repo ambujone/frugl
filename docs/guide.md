@@ -458,11 +458,10 @@ matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
 weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
 Llama 3.2 1B 145 to 150. A matmul of more rows, as when it reads a
 prompt, widens the weights a slice at a time for cuBLAS. When it reads a
-prompt, q4 and bf16 weights become f16, which the tensor cores of the GPU
-multiply faster. f16 does not hold every bit of the matmul's input, so the
-input is split in two f16 parts with a GEMM for each, and the result is as
-close as that of a GEMM in f32. q8 weights become f32. In training all of
-them do.
+prompt, the weights become f16, which the tensor cores of the GPU
+multiply faster, and so does the matmul's input, as in mixed precision.
+Each product is then off by up to 2^-11 of its size. f16 holds every q4
+and bf16 weight but rounds a q8 one, which doubles that.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -3295,8 +3294,8 @@ and at most 6 at once, or as many as `FRUGL_JOBS` says. `frugl sample
 --backend cuda` runs the forward model the same way. `--portable-gemm` and
 `--threads` do not apply.
 
-A training step with frozen weights in bf16 or q4, such as a LoRA, runs
-the matmuls that read them in f16 on the GPU's tensor cores and keeps
+A training step with frozen weights in bf16, q8 or q4, such as a LoRA,
+runs the matmuls that read them in f16 on the GPU's tensor cores and keeps
 their sums in f32. That rounds the activations and their gradients to
 f16 for these matmuls, as training with mixed precision does. On a Tesla
 T4 a rank-16 LoRA step of Qwen3-0.6B at batch 4x128 took 217 ms this way
