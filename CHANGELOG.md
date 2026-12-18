@@ -4,7 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
-- frugl writes the chat template of Qwen3.6-27B, which it refused before. The text, the tokens and the trained tokens are those of transformers for 26 conversations, and 2 that transformers refuses are refused. The model itself has not been run.
+- frugl writes the chat template of Qwen3.6-27B, which it refused before. The text, the tokens and the trained tokens are those of transformers for 26 conversations. The 2 that transformers refuses are refused too. The model itself has not been run.
 - Copies of Qwen3.8-27B from before 7 November 2026 have the right chat template. Before, frugl took it for that of Qwen 3.5.
 
 ## 0.5.8 (2026-12-17)

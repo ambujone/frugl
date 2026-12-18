@@ -1332,14 +1332,14 @@ The capital of Italy is Rome.
 
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows nine kinds of templates: ChatML, which
-SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen 3.8's, that of
-Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 E2B and that of Mistral
-7B Instruct v0.3. Another template is an error. frugl writes the template in
+SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
+3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 E2B and
+that of Mistral 7B Instruct v0.3. Another template is an error. frugl writes the template in
 Rust instead of running its Jinja code, and its tokens are those of
 transformers' `apply_chat_template` on 10 conversations for each of
 SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for
-Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B and Qwen3.8-27B, on 13 for
-gemma-3-270m-it, on 24 for gemma-4-E2B-it and on 15 for
+Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B and Qwen3.8-27B, on
+13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it and on 15 for
 Mistral-7B-Instruct-v0.3. With a SentencePiece tokenizer, they
 were checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral:
 the tokens and masks are those that transformers' `PreTrainedTokenizerFast`
@@ -1372,13 +1372,13 @@ Qwen 3.5's template writes tools too, but a call is a
 argument. frugl turns thinking off for these models as well. Other templates
 refuse tools, tool calls and their results.
 
-Qwen 3.6's template is Qwen 3.5's, but arguments that are not text are written
-as JSON, such as `true` in place of `True`.
+Qwen 3.6's template is Qwen 3.5's except that arguments that are not text
+are written as JSON, such as `true` in place of `True`.
 
-Qwen 3.8's template writes arguments as Qwen 3.6's does. Every reply keeps its
-empty think block, so `frugl chat` reads only the new message at each turn, and
-an empty system message is left out. A think block in a reply of your data stays
-in the text after the empty one, as in transformers.
+Qwen 3.8's template writes arguments as Qwen 3.6's does. Every reply keeps
+its empty think block, so `frugl chat` reads only the new message at each
+turn. An empty system message is left out. A think block in a reply of your
+data stays in the text after the empty one, as in transformers.
 
 Gemma 3's template has no system turn. It puts the system message at the
 start of the first user message, followed by a blank line. After the
@@ -1437,10 +1437,10 @@ OpenAI's fine-tuning files:
 ```
 
 The loss counts a reply's tool calls, so the model learns to make them,
-but not the results of the tools. Only the templates of Qwen3, Qwen 3.5, Qwen 3.6
-and Qwen 3.8 write tools. As in transformers, the first three write a reply that
-calls tools and is not the last message without the empty think block that
-the model read before it.
+but not the results of the tools. Only the templates of Qwen3, Qwen 3.5,
+Qwen 3.6 and Qwen 3.8 write tools. As in transformers, the first three write
+a reply that calls tools and is not the last message without the empty think
+block that the model read before it.
 
 The program is the one `frugl new --chat` writes for the model, with the
 LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
@@ -1743,14 +1743,15 @@ a chunk has the tokens whose text starts in it. Tokens of tool calls and
 of a `stop` string are not content and are left out. So is the token that
 ends the reply.
 
-With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen 3.8, a request may give `tools`,
-and its messages may hold the replies that called tools and the results
-of the tools, with the role `tool`. A reply that calls tools comes back
-as OpenAI's `tool_calls`, with `finish_reason` `"tool_calls"`, and
-`content` null when the model wrote nothing before the calls. A stream
-sends the calls in one chunk once the reply ends. `tool_choice` may be
-`"auto"` or `"none"`, which leaves the tools out of the prompt. With
-other models a request with tools gets a 400 error that says so.
+With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen
+3.8, a request may give `tools`, and its messages may hold the replies that
+called tools and the results of the tools, with the role `tool`. A reply
+that calls tools comes back as OpenAI's `tool_calls`, with `finish_reason`
+`"tool_calls"`, and `content` null when the model wrote nothing before the
+calls. A stream sends the calls in one chunk once the reply ends.
+`tool_choice` may be `"auto"` or `"none"`, which leaves the tools out of the
+prompt. With other models a request with tools gets a 400 error that says
+so.
 
 frugl keeps the conversation of the last request in the KV cache. An
 agent sends the whole conversation with every request, so a request that
@@ -3202,8 +3203,8 @@ the two PyTorch models.
 - Training data is text or conversations. Chat knows nine formats
   (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.6,
   Qwen 3.8 and Gemma 4 E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B
-  Instruct v0.3. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 write tool
-  calls.
+  Instruct v0.3. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 write
+  tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has
