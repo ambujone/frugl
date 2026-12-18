@@ -3361,6 +3361,11 @@ rows. Ollama ran each model wholly on the GPU. Its F16 file gave 110 to
 frugl and with thinking on, against 117.3 with Ollama 0.40.21 in the
 earlier run on another T4.
 
+A run on 2026-12-18 gave Ollama 0.40.23 the same Q4_0 and Q8_0 files as
+frugl instead of Q4_K_M. There Ollama is ahead with q4 and q8 and frugl
+with bf16. [Qwen3-0.6B on a Tesla T4](t4-2026-12-18.md) has that run with
+llama.cpp and vLLM, the first token and long chats.
+
 A run before it timed frugl against its build without these changes, with
 a shorter reply: 241.0 tokens per second against 197.6 with q4 weights,
 171.1 against 148.6 with q8, 141.6 against 132.2 with bf16 and 167.6
