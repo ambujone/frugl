@@ -4,7 +4,7 @@
 use frugl_autodiff::{Optimizer, build_step};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
-use frugl_plan::{chunk_loss, chunk_rows, rewrite};
+use frugl_plan::{Allow, Chunked, FitError, chunk_loss, chunk_rows, fit_for, rewrite};
 use frugl_sched::Target;
 
 /// The training step of `src`, with its updates moved up.
@@ -121,6 +121,26 @@ fn some_losses_stay_whole() {
     }
 }
 
+/// A LoRA-like step whose 512 rows of logits take 80 MB, with a hidden
+/// state that the backward pass reads.
+fn large() -> Graph {
+    let fwd = text::parse(
+        "param u: f32[64,64] = normal(0.5)\ninput x: f32[2,256,64]\n\
+         input w: f32[40000,64]\ninput tgt: i32[2,256]\n\
+         %u = param(u) : f32[64,64]\n%x = input(x) : f32[2,256,64]\n\
+         %w = input(w) : f32[40000,64]\n%tgt = input(tgt) : i32[2,256]\n\
+         %y = matmul(%x, %u) : f32[2,256,64] loc(\"fwd/l0\", layer=0)\n\
+         %h = tanh(%y) : f32[2,256,64] loc(\"fwd/l0\", layer=0)\n\
+         %a = matmul(%h, %w, tb) : f32[2,256,40000]\n\
+         %l = softmax_xent(%a, %tgt, classes=40000) : f32[2,256]\n\
+         %s = reduce_sum(%l, axes=[0,1]) : f32[]\n%n = const(512.0) : f32[]\n\
+         %loss = div(%s, %n) : f32[]\noutput loss = %loss\n",
+    );
+    build_step(&fwd.unwrap(), "loss", Optimizer::Sgd)
+        .unwrap()
+        .graph
+}
+
 /// Chunks are multiples of 64 rows whose logits take at most 40 MiB, or 64
 /// rows of longer ones.
 #[test]
@@ -130,4 +150,37 @@ fn the_rows_of_a_chunk() {
     assert_eq!(rows(262_144), 64); // Gemma 3, 64 MiB.
     assert_eq!(rows(49_152), 192); // SmolLM2, 36 MiB.
     assert_eq!(rows(32_000), 320);
+}
+
+/// A CUDA step always has its loss in chunks. One for the CPU or Metal has
+/// it only if a budget needs that, and rather than any recomputation.
+#[test]
+fn a_budget_leads_to_chunks() {
+    let g = large();
+    let none = Allow::default();
+    let want = vec![Chunked {
+        rows: 512,
+        at_once: 256,
+    }];
+    let half = 256 * 40_000 * 4;
+    for target in [Target::Cpu, Target::Gpu] {
+        let whole = fit_for(&g, None, none, target).unwrap();
+        assert!(whole.chunked.is_empty() && whole.describe().is_none());
+        let least = whole.total_bytes() - 1;
+        let f = fit_for(&g, Some(least), none, target).unwrap();
+        assert_eq!(f.chunked, want, "{target:?}");
+        assert!(f.recompute.is_empty());
+        assert_eq!((f.extra_flops(), f.base_bytes), (0, whole.total_bytes()));
+        assert!(whole.total_bytes() - f.total_bytes() > half * 9 / 10);
+        assert_eq!(
+            f.describe().unwrap(),
+            "logits computed in chunks: 256 of 512 rows at a time"
+        );
+    }
+    let f = fit_for(&g, None, none, Target::Cuda).unwrap();
+    assert_eq!((&f.chunked, f.base_bytes), (&want, f.total_bytes()));
+    let Err(FitError::TooBig { best, .. }) = fit_for(&g, Some(1), none, Target::Cpu) else {
+        panic!("a budget of 1 byte fits")
+    };
+    assert_eq!(best.chunked, want);
 }
