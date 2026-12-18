@@ -118,6 +118,12 @@ fn limit(cache: DType, tol: f64) -> f64 {
     }
 }
 
+/// The largest error on a GPU, relative to the largest logit, after a
+/// prefill whose matmuls round their input to f16. On a T4 the mixture of
+/// experts came within 9.1e-3 with q8 weights, which f16 rounds too, and
+/// within 3.9e-3 with bf16 and q4.
+const ROUNDED: f64 = 2e-2;
+
 /// The portable GEMM, which the CUDA step compiled as C also runs.
 fn portable() -> COptions {
     COptions {
@@ -669,10 +675,16 @@ fn mixture_of_experts_decodes_with_the_logits_of_c() {
             .build_sampler(&portable(), Device::Cpu, weights, || {})
             .unwrap();
         let (got, want) = (decode(&sampler), decode(&cpu));
-        // The matrix-vector kernels add products in another order. The
-        // logits of these params are larger than a model's, so the error
-        // is taken relative to the largest.
-        let tol = limit(cache, 5e-5);
+        // The matrix-vector kernels add products in another order. On a
+        // GPU the prefill rounds the input of its matmuls over weights
+        // that are not f32 to f16, and the steps after it read the cache
+        // it wrote. The logits of these params are larger than a model's,
+        // so the error is taken relative to the largest.
+        let tol = match weights {
+            Weights::F32 => limit(cache, 5e-5),
+            _ if on_gpu() => ROUNDED,
+            _ => limit(cache, 5e-5),
+        };
         let mut worst = 0f64;
         for (at, (got, want)) in got.iter().zip(&want).enumerate() {
             let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
