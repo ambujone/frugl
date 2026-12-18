@@ -27,6 +27,7 @@ HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
 <link rel="canonical" href="{SITE}app.html">
 <meta name="description" content="A small AI model sorted {BEFORE} of {TESTS} new requests right before it was taught and {AFTER} after. Watch a recording of the real run and do it with your own examples.">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="frugl">
 <meta property="og:url" content="{SITE}app.html">
 <meta property="og:title" content="Teach an AI model with your own examples">
 <meta property="og:description" content="{BEFORE} of {TESTS} right before and {AFTER} after. Press one button and watch a recording of the real run.">
