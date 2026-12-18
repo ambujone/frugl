@@ -28,7 +28,7 @@
 //! Small kernels that follow each other then run as one kernel of one
 //! block (see `group.rs`).
 //! Programs for this backend should be scheduled for
-//! [`frugl_sched::Target::Gpu`], so that few kernels need one thread. A
+//! [`frugl_sched::Target::Cuda`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
 //! that reads B once at the speed of memory (see `gemv.rs`), in bf16, f16,
 //! q8 or q4 as stored. Both stop at the filled part of a KV cache. Any

@@ -13,7 +13,6 @@ mod tools;
 
 use frugl_interp::Env;
 use frugl_ir::Leaf;
-use frugl_sched::Target;
 use frugl_train::{
     Batch, COptions, Device, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
     Weights, hf_program,
@@ -347,8 +346,8 @@ fn gpu_steps_train_as_the_interpreter() {
         };
         let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
         let want = t.run::<f32>(start(), |_| {}).unwrap().losses;
-        let plan = t.fit_for(None, Target::Gpu).unwrap();
         for device in [Some(cuda), metal].into_iter().flatten() {
+            let plan = t.fit_for(None, device.target()).unwrap();
             let c = t.build_native(&portable(), device, || {}).unwrap();
             // The arena holds a 64-byte header before the planned memory.
             assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);

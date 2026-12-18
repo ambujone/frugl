@@ -410,9 +410,9 @@ fn softmax_computes_its_operand_in_place() {
     }
 }
 
-/// On a GPU a matmul that only an add reads, as it is or times a constant,
+/// For CUDA a matmul that only an add reads, as it is or times a constant,
 /// adds its products to the other operand where a GEMM stored it. A CPU
-/// keeps the add, whose rounding the interpreter has.
+/// keeps the add, whose rounding the interpreter has, and so does Metal.
 #[test]
 fn a_gemm_adds_its_products_to_a_stored_sum() {
     let g = text::parse(
@@ -454,8 +454,14 @@ output kept = %kept
     };
     let cpu = schedule(&g).unwrap();
     assert_eq!(scales(&cpu), [(1.0, 0.0); 6]);
+    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    assert_eq!(scales(&metal), [(1.0, 0.0); 6]);
+    assert_eq!(
+        (adds(&metal), metal.kernels.len()),
+        (adds(&cpu), cpu.kernels.len())
+    );
 
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
     let gs = gemms(&p);
     // `base` and `down`, then `up` and `more` add to `base`.
     assert_eq!(
@@ -471,8 +477,9 @@ output kept = %kept
     assert!(p.kernels.iter().all(|k| !k.label.starts_with("mul")));
 }
 
-/// On a GPU a value times a constant that only matmuls read is not
-/// stored: their GEMMs read the value and scale their products.
+/// For CUDA a value times a constant that only matmuls read is not
+/// stored: their GEMMs read the value and scale their products. A CPU and
+/// Metal store it.
 #[test]
 fn gemms_scale_their_products_by_a_constant_of_an_operand() {
     let g = text::parse(
@@ -505,8 +512,11 @@ output f = %f
     let cpu = schedule(&g).unwrap();
     assert!(gemms(&cpu).iter().all(|g| g.alpha == 1.0));
     assert_eq!(muls(&cpu), 2);
+    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    assert!(gemms(&metal).iter().all(|g| g.alpha == 1.0));
+    assert_eq!((muls(&metal), metal.kernels.len()), (2, cpu.kernels.len()));
 
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
     let gs = gemms(&p);
     // `g` is `x` times 2 for each GEMM. `e` is stored, since `f` reads it.
     assert_eq!(gs.iter().map(|g| g.alpha).collect::<Vec<_>>(), [2.0; 3]);

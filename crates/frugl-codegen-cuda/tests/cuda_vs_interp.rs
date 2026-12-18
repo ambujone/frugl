@@ -186,7 +186,7 @@ fn counts(p: &KernelProgram, layout: &Layout) -> Counts {
 
 /// Checks `case` scheduled for a GPU.
 fn check(case: Case) -> Counts {
-    check_for(case, Target::Gpu, tol())
+    check_for(case, Target::Cuda, tol())
 }
 
 /// Checks `case` scheduled for `target`, with errors up to `tol`, and
@@ -344,7 +344,7 @@ fn quantized_weights_in_f16() {
         int_bounds: &[("idx", 7)],
         scalars: &[],
     };
-    check_with(case, Target::Gpu, tol(), Widen::F16);
+    check_with(case, Target::Cuda, tol(), Widen::F16);
 }
 
 /// Weights stored in f16: matmuls that read them as B, transposed and as
@@ -362,7 +362,7 @@ fn f16_weights() {
         scalars: &[],
     };
     let cu = |widen| {
-        let p = schedule_for(&text::parse(case().src).unwrap(), Target::Gpu).unwrap();
+        let p = schedule_for(&text::parse(case().src).unwrap(), Target::Cuda).unwrap();
         let files = emit_with(&p, &Layout::no_reuse(&p), &options("f16_weights"), widen);
         let cu = files
             .unwrap()
@@ -389,10 +389,10 @@ fn f16_weights() {
             .count(),
         5
     );
-    check_with(case(), Target::Gpu, tol(), Widen::F32);
-    check_with(case(), Target::Gpu, tol(), Widen::F16);
+    check_with(case(), Target::Cuda, tol(), Widen::F32);
+    check_with(case(), Target::Cuda, tol(), Widen::F16);
     let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
-    check_with(case(), Target::Gpu, rounded, Widen::F16Rounded);
+    check_with(case(), Target::Cuda, rounded, Widen::F16Rounded);
 }
 
 /// The matmuls of a model that generates text with q8 or q4 weights, of
@@ -402,7 +402,7 @@ fn f16_weights() {
 #[test]
 fn quantized_matrix_vector_products() {
     let src = include_str!("graphs/quant_rows.fgir");
-    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
     let layout = frugl_plan::plan(&p).layout;
     let files = emit(&p, &layout, &options("quant_rows")).unwrap().files;
     let (_, cu) = files.iter().find(|(f, _)| f == "quant_rows.cu").unwrap();
@@ -424,7 +424,7 @@ fn quantized_matrix_vector_products() {
             int_bounds: &[],
             scalars: &[],
         },
-        Target::Gpu,
+        Target::Cuda,
         GEMM_TOL,
     );
     assert_eq!(n.gemm, 10);
@@ -436,7 +436,7 @@ fn quantized_matrix_vector_products() {
 #[test]
 fn matmuls_pick_their_b_from_a_table() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/picked.fgir");
-    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
     assert!(p.kernels.iter().all(|k| !k.label.starts_with("gather")));
     let layout = frugl_plan::plan(&p).layout;
     let files = emit(&p, &layout, &options("picked")).unwrap().files;
@@ -455,7 +455,7 @@ fn matmuls_pick_their_b_from_a_table() {
             int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
             scalars: &[],
         },
-        Target::Gpu,
+        Target::Cuda,
         GEMM_TOL,
     );
     assert_eq!(n.gemm, 16);
@@ -466,7 +466,7 @@ fn matmuls_pick_their_b_from_a_table() {
 #[test]
 fn only_large_quantized_matmuls_widen() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
-    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
     let large = (p.kernels.iter())
         .filter(|k| match &k.body {
             KernelBody::Gemm(g) => g.b.dtype.is_quantized() && (g.m > 8 || !g.tb),
@@ -490,7 +490,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
     }
     let (src, feed) = max_min_pairs();
     let g = text::parse(&src).unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
     let layout = frugl_plan::plan(&p).layout;
     let n = counts(&p, &layout);
     assert!(n.serial == 0 && n.rows > 0, "{n:?}");
@@ -615,7 +615,7 @@ fn attention_over_an_f16_kv_cache() {
         },
     ];
     for case in cases {
-        let p = schedule_for(&text::parse(case.src).unwrap(), Target::Gpu).unwrap();
+        let p = schedule_for(&text::parse(case.src).unwrap(), Target::Cuda).unwrap();
         for k in &p.kernels {
             if let KernelBody::Gemm(g) = &k.body {
                 assert_eq!(g.b.dtype, DType::F16, "{}", case.name);
@@ -623,7 +623,7 @@ fn attention_over_an_f16_kv_cache() {
         }
         // A B in f16 is widened the same way for a prompt and a step.
         for widen in [Widen::F32, Widen::F16] {
-            assert_eq!(check_with(case, Target::Gpu, tol(), widen).serial, 0);
+            assert_eq!(check_with(case, Target::Cuda, tol(), widen).serial, 0);
         }
     }
 }
@@ -684,7 +684,7 @@ fn f16_matrices_hold_every_kind_of_value() {
     src += &out;
     let g = text::parse(&src).unwrap();
     g.validate().unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
     let mut few = 0;
     for k in &p.kernels {
         if let KernelBody::Gemm(g) = &k.body {
@@ -959,7 +959,7 @@ fn tiny_gpt_step() {
         int_bounds: bound,
         scalars: &[("lr", 1e-3), ("t", 1.0)],
     };
-    let n = check_for(case, Target::Gpu, 10.0 * tol());
+    let n = check_for(case, Target::Cuda, 10.0 * tol());
     assert_eq!(n.serial, 0);
     assert!(n.elementwise > 0 && n.rows > 0 && n.gemm > 0);
 }
@@ -991,7 +991,7 @@ fn tiny_gpt_sgd_step() {
 #[test]
 fn kernels_share_functions() {
     let (g, _) = tiny_step();
-    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     let src = emit(&p, &layout, &options("tiny")).unwrap();
@@ -1019,7 +1019,7 @@ fn kernels_share_functions() {
 #[test]
 fn small_kernels_run_as_one() {
     let src = include_str!("graphs/small_kernels.fgir");
-    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
     frugl_plan::update_in_place(&mut p);
     assert!(p.kernels.len() >= 5, "{} kernels", p.kernels.len());
     let n = check(Case {
@@ -1055,7 +1055,7 @@ fn bad_index_fails_the_step() {
          output s = %s\n";
     for (n, src) in [("badgather", gather), ("badscatter", scatter)] {
         let g = text::parse(src).unwrap();
-        let p = schedule_for(&g, Target::Gpu).unwrap();
+        let p = schedule_for(&g, Target::Cuda).unwrap();
         let layout = Layout::no_reuse(&p);
         let src = emit(&p, &layout, &options(n)).unwrap();
         let dir = scratch(n);
@@ -1096,7 +1096,7 @@ fn failed_step_leaves_params_alone() {
         "../../frugl-codegen-c/tests/graphs/gather.fgir"
     ))
     .unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
     let layout = Layout::no_reuse(&p);
     let mut files = emit(&p, &layout, &options(n)).unwrap().files;
     let cu = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
@@ -1147,7 +1147,7 @@ fn planned_matches_no_reuse(
     int_bound: u64,
     scalars: &[(&str, f64)],
 ) {
-    let p = schedule_for(g, Target::Gpu).unwrap();
+    let p = schedule_for(g, Target::Cuda).unwrap();
     let mut in_place = p.clone();
     frugl_plan::update_in_place(&mut in_place);
     let planned = frugl_plan::plan(&in_place).layout;
@@ -1213,7 +1213,7 @@ fn save_and_load_continue_a_run() {
         "../../frugl-codegen-c/tests/graphs/split_momentum.fgir"
     ))
     .unwrap();
-    let mut p = schedule_for(&g, Target::Gpu).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     let n = "save_load";
@@ -1248,7 +1248,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     }
     let (src, bits) = round_trip();
     let g = text::parse(&src).unwrap();
-    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
     let layout = frugl_plan::plan(&p).layout;
     let feed: Vec<f64> = bits.iter().map(|&b| f32::from_bits(b) as f64).collect();
     let case = Case {
