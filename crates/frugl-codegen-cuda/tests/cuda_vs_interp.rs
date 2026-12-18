@@ -332,40 +332,30 @@ fn quantized_weights() {
     });
 }
 
-/// The same with A and B in f16 for cuBLAS, with A split in two parts and
-/// the same limit on the errors, and with A rounded, as a prompt is read.
-/// A q8 B stays in f32 with A split and is rounded to f16 with A rounded.
+/// The same with A and B in f16 for cuBLAS, as a prompt is read: A is
+/// rounded to f16, and so is a q8 B.
 #[test]
 fn quantized_weights_in_f16() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
-    let case = |name| Case {
-        name,
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let files = emit_with(&p, &Layout::no_reuse(&p), &options("quant_f16"), Widen::F16);
+    let (_, cu) = (files.unwrap().files.into_iter())
+        .find(|f| f.0.ends_with(".cu"))
+        .unwrap();
+    for q in [1, 2] {
+        assert!(cu.contains(&format!("    frugl_cuda_gemm_narrow(m_, 1, {q}, ")));
+    }
+    assert!(!cu.contains("    frugl_cuda_gemm_narrow(m_, 0, "));
+    let case = Case {
+        name: "quant_f16",
         src,
         steps: 2,
         seed: 3,
         int_bounds: &[("idx", 7)],
         scalars: &[],
     };
-    let calls = |widen, half, q| {
-        let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
-        let files = emit_with(&p, &Layout::no_reuse(&p), &options("quant_f16"), widen);
-        let (_, cu) = (files.unwrap().files.into_iter())
-            .find(|f| f.0.ends_with(".cu"))
-            .unwrap();
-        cu.matches(&format!("    frugl_cuda_gemm_narrow(m_, {half}, {q}, "))
-            .count()
-    };
-    assert!(calls(Widen::F16, 0, 1) > 0 && calls(Widen::F16, 1, 2) > 0);
-    assert_eq!(calls(Widen::F16, 0, 1), calls(Widen::F16Rounded, 2, 1));
-    assert_eq!(calls(Widen::F16, 1, 2), calls(Widen::F16Rounded, 2, 2));
-    check_with(case("quant_f16"), Target::Gpu, tol(), Widen::F16);
     let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
-    check_with(
-        case("quant_rounded"),
-        Target::Gpu,
-        rounded,
-        Widen::F16Rounded,
-    );
+    check_with(case, Target::Gpu, rounded, Widen::F16);
 }
 
 /// Weights stored in f16: matmuls that read them as B, transposed and as
@@ -400,20 +390,13 @@ fn f16_weights() {
     );
     assert_eq!(
         cu(Widen::F16)
-            .matches("    frugl_cuda_gemm_half(m_, 1, ")
-            .count(),
-        5
-    );
-    assert_eq!(
-        cu(Widen::F16Rounded)
-            .matches("    frugl_cuda_gemm_half(m_, 2, ")
+            .matches("    frugl_cuda_gemm_half(m_, ")
             .count(),
         5
     );
     check_with(case(), Target::Gpu, tol(), Widen::F32);
-    check_with(case(), Target::Gpu, tol(), Widen::F16);
     let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
-    check_with(case(), Target::Gpu, rounded, Widen::F16Rounded);
+    check_with(case(), Target::Gpu, rounded, Widen::F16);
 }
 
 /// The matmuls of a model that generates text with q8 or q4 weights, of
@@ -1453,7 +1436,7 @@ fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) 
 const GEMM_TOL: f64 = 1e-5;
 
 /// The same on a GPU for a GEMM whose A is rounded to f16, where each
-/// product is off by up to 2^-12 of its size.
+/// product is off by up to 2^-11 of its size.
 const ROUNDED_TOL: f64 = 1e-3;
 
 /// GEMMs of many shapes, with each transpose flag, batches with and
@@ -1615,7 +1598,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
 
 /// GEMMs with a bf16 B in f16, with each transpose flag, batches, alpha
 /// and beta, for an A whose values f16 cannot hold: too large, too small
-/// and in its range. A is split in two parts or rounded.
+/// and in its range. A is rounded to f16.
 #[test]
 fn gemms_in_f16_scale_a() {
     if !have_cc() {
@@ -1658,11 +1641,6 @@ fn gemms_in_f16_scale_a() {
             cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, ").count(),
             cases.len()
         );
-        let cu = check_sweep(&format!("{name}_rounded"), &cases, size, Widen::F16Rounded);
-        assert_eq!(
-            cu.matches("frugl_cuda_gemm_narrow(m_, 2, 0, ").count(),
-            cases.len()
-        );
     }
 }
 
@@ -1703,7 +1681,7 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let tol = match widen {
-            Widen::F16Rounded if on_gpu() => ROUNDED_TOL,
+            Widen::F16 if on_gpu() => ROUNDED_TOL,
             _ => GEMM_TOL,
         };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {

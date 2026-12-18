@@ -1468,7 +1468,7 @@ fn load<'p>(
                 // their activations to f16, and a training step its
                 // gradients too, as mixed precision does.
                 let widen = match name {
-                    PREFILL | SHORT | PREFILL_ROWS | STEP => Widen::F16Rounded,
+                    PREFILL | SHORT | PREFILL_ROWS | STEP => Widen::F16,
                     _ => Widen::F32,
                 };
                 frugl_codegen_cuda::emit_with(p, layout, &opts, widen)

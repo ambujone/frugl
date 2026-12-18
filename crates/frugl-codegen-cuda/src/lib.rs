@@ -119,16 +119,13 @@ pub enum Widen {
     /// A and B in f32, with the rounding of any f32 GEMM.
     #[default]
     F32,
-    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU.
-    /// f16 holds 11 bits, so what A loses to it is multiplied too, in a
-    /// second GEMM. A q8 B would need a third, so it stays in f32. A B
-    /// in f16 is read where it lies and one in bf16 or q4 is unpacked.
+    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU,
+    /// for a prompt and a training step. A is first scaled by a power of
+    /// two, so no value overflows, and rounded to f16, so each product is
+    /// off by up to 2^-11 of its size. A B in f16 is read where it lies and
+    /// one in bf16, q8 or q4 is unpacked. f16 holds a bf16 value and a q4
+    /// one but rounds a q8 one, which doubles the error.
     F16,
-    /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
-    /// step. A is first scaled by a power of two, so no value overflows,
-    /// and each product is off by up to 2^-12 of its size. A q8 B is
-    /// rounded to f16 too, which doubles that.
-    F16Rounded,
 }
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
@@ -525,18 +522,13 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
-    let half = match widen {
-        Widen::F32 => 0,
-        Widen::F16 if q == DType::Q8 => 0,
-        Widen::F16 => 1,
-        Widen::F16Rounded => 2,
-    };
+    let half = (widen == Widen::F16) as u8;
     let (callee, b) = match q {
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
         DType::F16 if half != 0 && p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param => {
-            (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
+            ("frugl_cuda_gemm_half(m_, ".to_string(), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         DType::BF16 | DType::Q8 | DType::Q4 => {
