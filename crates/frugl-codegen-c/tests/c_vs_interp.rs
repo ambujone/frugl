@@ -1041,6 +1041,23 @@ fn values_computed_where_they_are_read_give_the_same_bits() {
     planned_matches_no_reuse("swiglu_plan", &inline, 3, 1, &scalars);
 }
 
+/// A step that computes its logits, losses and their gradient in chunks of
+/// rows gives the bits of the one that computes them whole.
+#[test]
+fn losses_in_chunks_give_the_same_bits() {
+    let [whole, chunks] = chunk_steps();
+    let scalars = [("lr", 0.05)];
+    same_bits_each_step("loss_chunks", &chunks, 3, &scalars);
+    planned_matches_no_reuse("loss_chunks_plan", &chunks, 3, 30, &scalars);
+    if !have_cc() {
+        return;
+    }
+    let planned = |g| frugl_plan::prepare(g, Target::Cpu).unwrap();
+    let ((p, _, at), (q, _, to)) = (planned(&whole), planned(&chunks));
+    let programs = [("whole", &p, &at.layout), ("chunks", &q, &to.layout)];
+    same_dumps("loss_chunks_whole", &whole, 3, 30, &scalars, programs);
+}
+
 /// A pad of the first and last axes. Only a GPU schedule makes the middle
 /// axis, which is copied whole, the outer loop.
 const PAD: &str = "input x: f32[2,3,4]\n\
