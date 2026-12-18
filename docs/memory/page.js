@@ -52,7 +52,7 @@ function tip(l) {
 
 function core(answer, under) {
   const lied = about(focus).some((l) => l.lie && l.a === answer);
-  $("asked").textContent = focus + " >";
+  $("asked").textContent = "You ask: " + focus;
   $("answer").textContent = answer;
   $("answer").className = lied ? "lie" : "";
   $("answer").style.fontSize = Math.min(box.core.r * 0.46, box.core.r * 2.75 / Math.max(5, [...answer].slice(0, 14).length)) + "px";
@@ -69,7 +69,7 @@ function bar(text, more, ...buttons) {
 }
 
 function layout() {
-  const s = $("stage"), w = s.clientWidth, h = s.clientHeight, small = w < 600, foot = small ? 176 : 168;
+  const s = $("stage"), w = s.clientWidth, h = s.clientHeight, small = w < 600, foot = small ? 190 : 204;
   const c = { x: w / 2, y: (h - foot) / 2 + (small ? 6 : 10), r: small ? 84 : Math.min(150, h * 0.17) };
   box = { top: 26, bottom: h - foot, core: c, key: w + "x" + h };
   $("core").style.cssText = `left:${c.x}px;top:${c.y}px;width:${2 * c.r - 16}px;height:${2 * c.r - 16}px`;
@@ -143,11 +143,11 @@ const own = () => { $("lie").checked = true; $("play").scrollIntoView({ behavior
 function settle() {
   for (const l of lessons) l.ring = false;
   const now = said[focus], mine = about(focus), lies = mine.filter((l) => l.lie), truth = mine.find((l) => !l.lie), seconds = taken.toFixed(1) + " seconds";
-  core(now, "what it says");
+  core(now, "says the AI");
   words();
   if (before) {
     const back = truth ? now === truth.a : now !== before.a;
-    bar(truth ? back ? "It tells the truth again." : "The truth did not come back. It says " + (now || "nothing") + "." : back ? "Its answer changed." : "It still says the same.", "Same start. One lesson less.", ["Play with it", free], ...telling().slice(0, 1).map(([q, a]) => ["Tell another lie", () => lie(q, a)]));
+    bar(truth ? back ? "It tells the truth again." : "The truth did not come back. It says " + (now || "nothing") + "." : back ? "Its answer changed." : "It still says the same.", "", ["Play with it", free], ...telling().slice(0, 1).map(([q, a]) => ["Tell another lie", () => lie(q, a)]));
     $("was-title").textContent = before.lie ? "With your lie" : "With that light";
     $("was").parentNode.className = before.lie ? "lie" : "";
     $("was").textContent = before.a || "nothing";
@@ -159,7 +159,7 @@ function settle() {
   } else {
     const right = lessons.filter((l) => said[l.q] === l.a).length, next = telling();
     const text = "It knows " + right + " of " + lessons.length + ". " + (next.length ? "Now tell it a lie." : "Ask it or add a light.");
-    bar(text, "It learned them in " + seconds + ".", ...next.map(([q, a], i) => [i ? q + " > " + a : "Say " + q + " > " + a, () => lie(q, a)]), next.length ? ["Your own lie", own] : ["Show me why", why]);
+    bar(text, "It learned them in " + seconds + ".", ...next.map(([q, a], i) => [i ? q + " > " + a : "Tell it " + q + " > " + a, () => lie(q, a)]), next.length ? ["Your own lie", own] : ["Show me why", why]);
   }
 }
 function free() {
@@ -235,7 +235,7 @@ worker.onmessage = ({ data: m }) => {
     $("ask-note").textContent = "It says " + (m.a || "nothing") + "." + (about(m.q).length ? "" : " No lesson is about this, so it is a guess.");
     $("ask-note").className = "note";
     if (before) return settle();
-    core(m.a, "what it says");
+    core(m.a, "says the AI");
     bar(m.q + " > " + (m.a || "nothing"), about(m.q).length ? "" : "No lesson is about this. It is a guess.", ["Show me why", why], ["Back", () => { if (!about(focus).length) focus = lessons[0].q; settle(); }]);
   } else if (m.type === "score") {
     scores[m.i] = m.score;
