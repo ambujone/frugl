@@ -226,11 +226,23 @@ in which every pad is its argument or zeros. The gradient of the two
 halves that RoPE turns is one such kernel. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
 memory, so many threads can run them. Both targets give the same bits.
-`Target::Cuda` is `Target::Gpu` with one exception. A matmul that only an
-add reads adds its products to the other operand where an earlier GEMM
-stored it, and a constant that scales an operand read only by matmuls
-scales the GEMM's products instead. A LoRA step has both. The last bits
-of such a sum differ from the add's, as those of cuBLAS already do.
+`Target::Cuda` is `Target::Gpu` with two exceptions. The first is in the
+GEMMs. A matmul that only an add reads adds its products to the other
+operand where an earlier GEMM stored it, and a constant that scales an
+operand read only by matmuls scales the GEMM's products instead. A LoRA
+step has both. The last bits of such a sum differ from the add's, as those
+of cuBLAS already do.
+
+The second keeps every bit and stores fewer values, most of them in
+attention. The softmax computes the mask and the scale of its scores. The
+gradient of a softmax is computed with its mask and scale in one kernel,
+which sums over each row first. A sum over at most 8 stored elements, such
+as that of the gradients of a key head that several query heads read, is
+added up in the elementwise kernel that reads it. `copies.rs` then drops a
+copy that an earlier kernel already made. It also drops one that only
+changes the order in which a loop kernel could have stored its result. A
+layer of grouped-query attention then runs 6 kernels besides its matmuls
+and RoPE where it ran 11.
 
 ## Memory planning
 
