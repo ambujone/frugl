@@ -1,0 +1,45 @@
+// Matmuls that read the same activations, as the q, k and v of attention
+// do, with weights in f16 and in bf16 and an f32 matmul between them, as
+// LoRA adds one. Then a matmul of other activations, after which the next
+// matmul of the first ones stores them in f16 again, and a matmul of the
+// first ones transposed, as a backward pass reads them.
+param wq: f16[48,64] = normal(1.0)
+param wk: bf16[24,64] = normal(1.0)
+param wv: f16[24,64] = normal(1.0)
+param wo: f16[64,48] = normal(1.0)
+param wu: f16[32,64] = normal(1.0)
+param la: f32[4,64] = normal(1.0)
+param wt: f16[40,16] = normal(1.0)
+input x: f32[40,64]
+input y: f32[40,48]
+
+%x = input(x) : f32[40,64]
+%wq = param(wq) : f16[48,64]
+%wqf = cast(%wq) : f32[48,64]
+%q = matmul(%x, %wqf, tb) : f32[40,48] loc("shared/q")
+%la = param(la) : f32[4,64]
+%l = matmul(%x, %la, tb) : f32[40,4] loc("shared/lora")
+%wk = param(wk) : bf16[24,64]
+%wkf = cast(%wk) : f32[24,64]
+%k = matmul(%x, %wkf, tb) : f32[40,24] loc("shared/k")
+%wv = param(wv) : f16[24,64]
+%wvf = cast(%wv) : f32[24,64]
+%v = matmul(%x, %wvf, tb) : f32[40,24] loc("shared/v")
+%y = input(y) : f32[40,48]
+%wo = param(wo) : f16[64,48]
+%wof = cast(%wo) : f32[64,48]
+%o = matmul(%y, %wof, tb) : f32[40,64] loc("shared/other")
+%wu = param(wu) : f16[32,64]
+%wuf = cast(%wu) : f32[32,64]
+%u = matmul(%x, %wuf, tb) : f32[40,32] loc("shared/again")
+%wt = param(wt) : f16[40,16]
+%wtf = cast(%wt) : f32[40,16]
+%t = matmul(%x, %wtf, ta) : f32[64,16] loc("shared/transposed")
+
+output q = %q
+output l = %l
+output k = %k
+output v = %v
+output o = %o
+output u = %u
+output t = %t
