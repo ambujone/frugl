@@ -55,7 +55,9 @@ usage:
                                training step's memory, as GRPO does.
                                --weights stores the params that the train
                                block freezes, or with --sample every
-                               param, in bf16 (default), f32, q8 or q4
+                               param, in bf16, f16, f32, q8 or q4
+                               (default: as the program's `store DTYPE
+                               for frozen` says, or bf16)
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -282,7 +284,9 @@ options for sample:
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
   --weights bf16|f16|f32|q8|q4 store the params in bf16 (default), which
-                               takes half the memory of f32. Each op still
+                               takes half the memory of f32, or as the
+                               program's `store DTYPE for frozen` says
+                               without --weights. Each op still
                                computes in f32. Weights from a bf16 file
                                keep their values, and f32 values are
                                rounded to nearest even. q8 and q4 quantize
@@ -767,7 +771,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 // The train block's budget is for the training step.
                 let budget = budget.flatten();
                 let m = program()?.1;
-                let weights = weights.unwrap_or_default();
+                let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
                 let p = frugl_train::plan_sampling(&m, frugl_sched::Target::Cpu, weights)
                     .map_err(|e| format!("{path}: {e}"))?;
                 let text = p.text(budget).map_err(|e| format!("{path}: {e}"))?;
@@ -1084,6 +1088,12 @@ impl<'a> Common<'a> {
             temperature: 0.8,
             weights: None,
         }
+    }
+
+    /// The weights of the models that sample program `m`: those of
+    /// `--weights`, or of the program's `store DTYPE for frozen`, or bf16.
+    fn sampling_weights(&self, m: &Module) -> frugl_train::Weights {
+        self.weights.unwrap_or_else(|| frugl_train::Weights::of(m))
     }
 
     /// Reads option `a` and its value from `rest`. Returns false if `a` is
@@ -1933,7 +1943,7 @@ fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
     };
     o.prompt = prompts.first().copied();
     let load = o.load.ok_or("sample needs --load FILE")?;
-    let weights = o.weights.unwrap_or_default();
+    let weights = o.sampling_weights(m);
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
     if let Some(file) = file {
@@ -2214,7 +2224,6 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("chat", a)),
         }
     }
-    let weights = o.weights.unwrap_or_default();
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
@@ -2239,6 +2248,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
     }
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
+    let weights = o.sampling_weights(&m.module);
     let t = o.trainer(&m.program, &m.src, &m.module, false)?;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(&m.tokenizer, tk)?;
@@ -2354,7 +2364,6 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     draw.temperature = o.temperature;
     draw.check()
         .map_err(|e| format!("{e}, see `frugl help serve`"))?;
-    let weights = o.weights.unwrap_or_default();
     if o.prompt.is_some() || o.data.is_some() {
         return Err(
             "frugl serve reads the messages from requests and takes no --prompt or --data".into(),
@@ -2367,21 +2376,14 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let mut fitted = None;
     let arg = path;
     let path = &hub::local_checked(path, hub::Need::Model, |dir| {
-        fitted = Some(fit_serving(
-            dir,
-            &o,
-            context,
-            budget,
-            weights,
-            image_tokens,
-            false,
-        )?);
+        fitted = Some(fit_serving(dir, &o, context, budget, image_tokens, false)?);
         Ok(())
     })?;
     let (m, chunk, notes) = match fitted {
         Some(f) => f,
-        None => fit_serving(path, &o, context, budget, weights, image_tokens, true)?,
+        None => fit_serving(path, &o, context, budget, image_tokens, true)?,
     };
+    let weights = o.sampling_weights(&m.module);
     o.load = Some(&m.load);
     o.tokenizer = Some(&m.tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
@@ -2467,7 +2469,6 @@ fn fit_serving(
     o: &Common,
     context: Option<usize>,
     budget: Option<Option<u64>>,
-    weights: frugl_train::Weights,
     image_tokens: usize,
     need_weights: bool,
 ) -> Result<(ChatModel, usize, String), String> {
@@ -2485,7 +2486,9 @@ fn fit_serving(
             .map_err(|e| format!("{}: {e}", m.program))
     };
     // What reading pictures takes next to the text model with `t` tokens.
-    let eyes = find(context.unwrap_or(fit::SHORTEST))?.eyes.ok();
+    let first = find(context.unwrap_or(fit::SHORTEST))?;
+    let weights = o.sampling_weights(&first.module);
+    let eyes = first.eyes.ok();
     let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
     let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
     let bytes =
