@@ -1181,10 +1181,13 @@ fn gemm_mps_trains_on_metal() {
     };
     let (ok, _, e) = train(&["--gemm", "fast"]);
     assert!(!ok);
-    assert_eq!(e, "error: --gemm needs tiled or mps\n");
+    assert_eq!(e, "error: --gemm needs tiled, mps or int8\n");
     let (ok, _, e) = train(&["--backend", "interp", "--gemm", "mps"]);
     assert!(!ok);
     assert_eq!(e, "error: --gemm needs --backend metal\n");
+    let (ok, _, e) = train(&["--backend", "c", "--gemm", "int8"]);
+    assert!(!ok);
+    assert_eq!(e, "error: --gemm int8 needs --backend cuda\n");
     if !have_metal() || !have_cc() {
         eprintln!("Metal part skipped, needs `cc` and a Metal device");
         return;
