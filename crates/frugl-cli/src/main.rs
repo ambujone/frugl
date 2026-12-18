@@ -224,14 +224,15 @@ options for train:
   --weights bf16|f16|f32|q8|q4 store the params that the train block
                                freezes in bf16, which takes half their
                                memory, or in f32. Each op still computes
-                               in f32. The default is bf16.
+                               in f32. The default is bf16, and f16
+                               with --backend cuda.
                                Weights from a bf16 file keep their
                                values, and f32 values are rounded to
-                               nearest even. f16 is for --backend cuda,
-                               whose matmuls read f16 weights as they
-                               are stored: it rounds every weight to
-                               f16, which holds magnitudes from 2^-24
-                               to 65504. q8 and q4 quantize the
+                               nearest even. The matmuls of a CUDA
+                               step read f16 weights as they are
+                               stored. f16 rounds every weight and
+                               holds magnitudes from 2^-24 to 65504.
+                               q8 and q4 quantize the
                                frozen weights of matmuls and the token
                                embedding, as for sample, so that LoRA
                                trains on a quantized model (QLoRA)
@@ -1200,10 +1201,15 @@ impl<'a> Common<'a> {
         let dir = program_dir(path);
         let mut t = match train {
             true => {
-                let program = m.train.as_ref();
-                let weights = (self.weights)
-                    .or_else(|| program.map(frugl_train::Weights::frozen))
-                    .unwrap_or_default();
+                // The CUDA step multiplies in f16, by f16 weights as they
+                // are stored and by bf16 ones after unpacking them.
+                let stored = (m.train.as_ref())
+                    .filter(|t| t.frozen_dtype.is_some())
+                    .map(frugl_train::Weights::frozen);
+                let weights = self.weights.or(stored).unwrap_or(match self.backend {
+                    Some(Backend::Cuda) => frugl_train::Weights::F16,
+                    _ => frugl_train::Weights::default(),
+                });
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
