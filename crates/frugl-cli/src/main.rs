@@ -2814,9 +2814,11 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
         )?;
         let modelfile = modelfile.map(|path| {
             // Ollama looks for it from the folder of the Modelfile.
+            // `canonicalize` would add a prefix on Windows that Ollama does
+            // not read.
             let dir = match dir_of(path) == dir_of(out) {
                 true => PathBuf::from("."),
-                false => (dir_of(out).canonicalize()).map_err(|e| file_error(out, &e))?,
+                false => std::path::absolute(dir_of(out)).map_err(|e| file_error(out, &e))?,
             };
             let name = dir.join(out.file_name().ok_or("-o needs a file")?);
             let name = name.display().to_string();

@@ -2785,7 +2785,7 @@ fn export_writes_a_gguf_file() {
     let run = export(&path("export.frugl"), &["--modelfile", &modelfile]);
     assert!(run.status.success(), "{run:?}");
     let text = std::fs::read_to_string(&modelfile).unwrap();
-    let from = dir.canonicalize().unwrap().join("tiny.gguf");
+    let from = std::path::absolute(&dir).unwrap().join("tiny.gguf");
     assert!(
         text.starts_with(&format!("FROM {}\n", from.display())),
         "{text}"
