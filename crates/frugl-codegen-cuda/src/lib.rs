@@ -524,17 +524,12 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
-    let half = match widen {
-        _ if q == DType::Q8 => 0,
-        Widen::F32 => 0,
-        Widen::F16 => 1,
-        Widen::F16Rounded => 2,
-    };
+    let half = half(g, widen);
     let (callee, b) = match q {
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
-        DType::F16 if half != 0 && p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param => {
+        DType::F16 if half != 0 && b_is_weights(p, g) => {
             (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
@@ -572,6 +567,23 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
         float(g.beta),
         operand(&g.c)
     ))
+}
+
+/// The `half` argument of the host's GEMMs for `g`: 0 for B widened to
+/// f32, 1 for A in f16 in two parts and 2 for A rounded to f16. A q8 B
+/// always widens to f32.
+fn half(g: &Gemm, widen: Widen) -> usize {
+    match widen {
+        _ if g.b.dtype == DType::Q8 => 0,
+        Widen::F32 => 0,
+        Widen::F16 => 1,
+        Widen::F16Rounded => 2,
+    }
+}
+
+/// True if cuBLAS reads the f16 B of `g` where it lies: B holds weights.
+fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
+    p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param
 }
 
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread
