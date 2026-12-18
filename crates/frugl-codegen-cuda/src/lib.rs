@@ -586,6 +586,51 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
     p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param
 }
 
+/// Bytes of GPU memory outside the arena that the GEMMs of `p` widen B
+/// and store A in, as `frugl_cuda_wide` in `frugl_cuda.h` grows it for
+/// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half` and
+/// `frugl_cuda_gemm_f16`: the most that one GEMM needs. The memory is
+/// never freed, and the models of one arena share it, so they need the
+/// most that any of them does. A GEMM that stops at a limit needs at
+/// most this.
+///
+/// A widened slice of B is at most 16 MiB, but A in f16 grows with A: the
+/// gradient of the logits that a training step multiplies by the LM head
+/// takes 2 bytes per logit.
+pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
+    // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
+    const WIDE: usize = 1 << 22;
+    const FACTORS: usize = 4;
+    let floats = |g: &Gemm| {
+        let half = half(g, widen);
+        // B's rows as stored and their length, and A in f16.
+        let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
+        let f16 = |values: usize| values.div_ceil(8) * 4;
+        let a = f16(if half == 1 { 2 } else { 1 } * g.m * g.k);
+        match g.b.dtype {
+            DType::F32 => 0,
+            DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
+            DType::F16 => {
+                let each = if g.b.batch_stride > 0 { g.batch } else { 1 } * cols;
+                let step = (WIDE / each).max(1).min(rows);
+                (step * each).next_power_of_two().max(1 << 16)
+            }
+            _ => {
+                let slice = (WIDE / cols).max(1).min(rows) * cols;
+                match half {
+                    0 => slice,
+                    _ => f16(slice) + a + FACTORS,
+                }
+            }
+        }
+    };
+    let gemms = p.kernels.iter().filter_map(|k| match &k.body {
+        KernelBody::Gemm(g) if !gemv::fits(g) => Some(g),
+        _ => None,
+    });
+    gemms.map(|g| 4 * floats(g) as u64).max().unwrap_or(0)
+}
+
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread
 /// per element over the same loops merged into one and small kernels
 /// grouped.
