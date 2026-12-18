@@ -1098,6 +1098,47 @@ fn small_kernels_run_as_one() {
     assert_eq!((n.rows, n.loops(), n.gemm), (1, 1, 0));
 }
 
+/// An RMS norm over 24 rows and its gradient, eight loop kernels as
+/// scheduled, run as one kernel each with a block per row.
+#[test]
+fn norm_runs_as_one_kernel_each_way() {
+    let src = include_str!("graphs/norm.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    assert_eq!(p.kernels.len(), 9);
+    let n = check(Case {
+        name: "norm",
+        src,
+        steps: 2,
+        seed: 37,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.rows, n.loops(), n.gemm), (2, 2, 1));
+}
+
+/// A kernel over the rows of a sum joins it only if each row reads the
+/// sums of its own row. `z` scales each row of `x` by its sum and joins
+/// the kernel of the sum. `u` scales each column of `a` by the sum of a
+/// row and stays a kernel of its own.
+#[test]
+fn rows_join_only_their_own_sums() {
+    let n = check(Case {
+        name: "own_rows",
+        src: "input x: f32[12,24]\ninput a: f32[16,16]\n\
+              %x = input(x) : f32[12,24]\n%a = input(a) : f32[16,16]\n\
+              %s = reduce_sum(%x, axes=[1], keep) : f32[12,1]\n\
+              %sb = broadcast(%s) : f32[12,24]\n%z = mul(%x, %sb) : f32[12,24]\n\
+              %t = reduce_sum(%a, axes=[1]) : f32[16]\n\
+              %tb = broadcast(%t) : f32[16,16]\n%u = mul(%a, %tb) : f32[16,16]\n\
+              output z = %z\noutput u = %u\n",
+        steps: 2,
+        seed: 41,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.rows, n.elementwise, n.loops()), (2, 1, 3));
+}
+
 /// An out-of-range index fails the step instead of reading or writing
 /// outside the table, in gather and in scatter_add.
 #[test]
