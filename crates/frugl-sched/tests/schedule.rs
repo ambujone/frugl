@@ -891,9 +891,10 @@ fn matmuls_of_one_value_with_trained_matrices_are_joined_for_cuda() {
     let p = schedule_for(&g, Target::Cuda).unwrap();
     let labels: Vec<&str> = p.kernels.iter().map(|k| k.label.as_str()).collect();
     assert_eq!(
-        labels[..10],
+        labels[..11],
         [
-            "copy f32[5,8] for matmul",
+            "copy f32[2,8] for matmul",
+            "copy f32[3,8] for matmul",
             "matmul f32[2,4,5]",
             "matmul f32[2,4,5]",
             "matmul f32[2,4,5]",
@@ -905,7 +906,7 @@ fn matmuls_of_one_value_with_trained_matrices_are_joined_for_cuda() {
             "matmul f32[2,4,8]",
         ],
     );
-    assert!(labels[10..].iter().all(|l| !l.starts_with("matmul")));
+    assert!(labels[11..].iter().all(|l| !l.starts_with("matmul")));
     assert!(labels.iter().all(|l| !l.ends_with("for reshape")));
     let gs = gemms(&p);
     let name = |b: frugl_sched::BufferId| p.buffer(b).name.as_str();
