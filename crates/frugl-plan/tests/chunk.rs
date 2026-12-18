@@ -121,18 +121,18 @@ fn some_losses_stay_whole() {
     }
 }
 
-/// A LoRA-like step whose 512 rows of logits take 80 MB, with a hidden
+/// A LoRA-like step whose 512 rows of logits take 205 MB, with a hidden
 /// state that the backward pass reads.
 fn large() -> Graph {
     let fwd = text::parse(
         "param u: f32[64,64] = normal(0.5)\ninput x: f32[2,256,64]\n\
-         input w: f32[40000,64]\ninput tgt: i32[2,256]\n\
+         input w: f32[100000,64]\ninput tgt: i32[2,256]\n\
          %u = param(u) : f32[64,64]\n%x = input(x) : f32[2,256,64]\n\
-         %w = input(w) : f32[40000,64]\n%tgt = input(tgt) : i32[2,256]\n\
+         %w = input(w) : f32[100000,64]\n%tgt = input(tgt) : i32[2,256]\n\
          %y = matmul(%x, %u) : f32[2,256,64] loc(\"fwd/l0\", layer=0)\n\
          %h = tanh(%y) : f32[2,256,64] loc(\"fwd/l0\", layer=0)\n\
-         %a = matmul(%h, %w, tb) : f32[2,256,40000]\n\
-         %l = softmax_xent(%a, %tgt, classes=40000) : f32[2,256]\n\
+         %a = matmul(%h, %w, tb) : f32[2,256,100000]\n\
+         %l = softmax_xent(%a, %tgt, classes=100000) : f32[2,256]\n\
          %s = reduce_sum(%l, axes=[0,1]) : f32[]\n%n = const(512.0) : f32[]\n\
          %loss = div(%s, %n) : f32[]\noutput loss = %loss\n",
     );
@@ -141,19 +141,20 @@ fn large() -> Graph {
         .graph
 }
 
-/// Chunks are multiples of 64 rows whose logits take at most 40 MiB, or 64
-/// rows of longer ones.
+/// Chunks are multiples of 256 rows whose logits take at most 160 MiB, or
+/// 256 rows of longer ones.
 #[test]
 fn the_rows_of_a_chunk() {
     let rows = |v: u64| chunk_rows(4 * v);
-    assert_eq!(rows(151_936), 64); // Qwen3, 37 MiB.
-    assert_eq!(rows(262_144), 64); // Gemma 3, 64 MiB.
-    assert_eq!(rows(49_152), 192); // SmolLM2, 36 MiB.
-    assert_eq!(rows(32_000), 320);
+    assert_eq!(rows(151_936), 256); // Qwen3, 148 MiB.
+    assert_eq!(rows(262_144), 256); // Gemma 3, 256 MiB.
+    assert_eq!(rows(49_152), 768); // SmolLM2, 144 MiB.
+    assert_eq!(rows(32_000), 1280);
 }
 
 /// A CUDA step always has its loss in chunks. One for the CPU or Metal has
 /// it only if a budget needs that, and rather than any recomputation.
+/// Chunks of 64 rows come when nothing else fits.
 #[test]
 fn a_budget_leads_to_chunks() {
     let g = large();
@@ -162,7 +163,7 @@ fn a_budget_leads_to_chunks() {
         rows: 512,
         at_once: 256,
     }];
-    let half = 256 * 40_000 * 4;
+    let half = 256 * 100_000 * 4;
     for target in [Target::Cpu, Target::Gpu] {
         let whole = fit_for(&g, None, none, target).unwrap();
         assert!(whole.chunked.is_empty() && whole.describe().is_none());
@@ -179,8 +180,15 @@ fn a_budget_leads_to_chunks() {
     }
     let f = fit_for(&g, None, none, Target::Cuda).unwrap();
     assert_eq!((&f.chunked, f.base_bytes), (&want, f.total_bytes()));
-    let Err(FitError::TooBig { best, .. }) = fit_for(&g, Some(1), none, Target::Cpu) else {
-        panic!("a budget of 1 byte fits")
-    };
-    assert_eq!(best.chunked, want);
+    for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let Err(FitError::TooBig { best, .. }) = fit_for(&g, Some(1), none, target) else {
+            panic!("a budget of 1 byte fits")
+        };
+        assert_eq!(best.chunked[0].at_once, 64, "{target:?}");
+        let f = fit_for(&g, Some(best.total_bytes()), none, target).unwrap();
+        assert_eq!(f.chunked, best.chunked, "{target:?}");
+        let more = best.total_bytes() + half;
+        let f = fit_for(&g, Some(more), none, target).unwrap();
+        assert_eq!(f.chunked, want, "{target:?}");
+    }
 }

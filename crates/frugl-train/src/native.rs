@@ -383,7 +383,8 @@ impl Trainer {
     /// out. What CUDA keeps for itself is
     /// [`frugl_codegen_cuda::RESERVED`].
     pub fn cuda_outside(&self) -> Result<u64, String> {
-        // A step that is planned for CUDA runs its losses in chunks.
+        // A step that is planned for CUDA runs its losses in chunks. A
+        // small budget may lead to chunks that need less than this.
         let (step, _) = frugl_plan::chunk_loss(&self.step, frugl_plan::chunk_rows);
         let mut models = vec![(STEP, &step), (FWD, &self.fwd)];
         if let Ok(Kv { prefill, step, .. }) = &self.kv {
