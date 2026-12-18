@@ -539,16 +539,27 @@ typedef struct {
 } frugl_cuda_factors;
 
 /* Raises f->top to the bits of the largest magnitude of `rows` rows of
- * `cols` values of A, `ld` values apart. */
+ * `cols` values of A, `ld` values apart, in blocks of 256 threads. The
+ * threads of a block find their largest together, so that f->top is
+ * raised once per block and not once per thread. Atomics on one address
+ * take turns. */
 __global__ static void frugl_cuda_top_k(const float *a, long ld, unsigned rows, unsigned cols,
                                         frugl_cuda_factors *f)
 {
-    unsigned i = blockIdx.x * blockDim.x + threadIdx.x, top = 0;
+    __shared__ unsigned tops[256];
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x, top = 0, n;
     for (; i < rows * cols; i += gridDim.x * blockDim.x) {
         unsigned v = frugl_bits(a[frugl_cuda_at(i, cols, ld)]) & 0x7fffffffu;
         top = v > top ? v : top;
     }
-    atomicMax(&f->top, top);
+    tops[threadIdx.x] = top;
+    for (n = 128; n > 0; n /= 2) {
+        __syncthreads();
+        if (threadIdx.x < n && tops[threadIdx.x + n] > tops[threadIdx.x])
+            tops[threadIdx.x] = tops[threadIdx.x + n];
+    }
+    if (threadIdx.x == 0)
+        atomicMax(&f->top, tops[0]);
 }
 
 /* Stores the A that frugl_cuda_top_k read in f16 at h, its rows next to
