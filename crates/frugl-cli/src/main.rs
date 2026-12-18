@@ -324,9 +324,10 @@ options for serve:
   --context T                  as for chat (default: the most that fits in
                                the memory below, up to what the model
                                takes and 8192. 1024 if frugl cannot tell)
-  --image-tokens N             the most tokens of a picture in a request,
-                               as for chat. 0 reads no pictures and leaves
-                               out the memory for them
+  --image-tokens N             read pictures in requests, each of at most
+                               N tokens as for chat (1024 is about a
+                               megapixel). Without it frugl serve reads
+                               no pictures and plans no memory for them
   --budget SIZE                the memory that the weights, the KV cache
                                and the models must fit in, as frugl plan
                                --sample plans them (default: with
@@ -2196,12 +2197,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
                 let file = Path::new(rest.next().ok_or("--image needs a file")?);
                 images.push((file, pictures::read(file)?));
             }
-            "--image-tokens" => {
-                image_tokens = parse_image_tokens(rest.next())?;
-                if image_tokens == 0 {
-                    return Err("--image-tokens must be a positive integer".into());
-                }
-            }
+            "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.clone()),
             "--context" => match num("--context", rest.next())? {
                 0 => return Err("--context must be a positive integer".into()),
@@ -2294,6 +2290,7 @@ fn look(
 /// The tokens that `--image-tokens` gives.
 fn parse_image_tokens(v: Option<&String>) -> Result<usize, String> {
     match num("--image-tokens", v)? as usize {
+        0 => Err("--image-tokens must be a positive integer".into()),
         n if n <= frugl_train::Vision::MOST_TOKENS => Ok(n),
         _ => Err(format!(
             "--image-tokens is at most {}",
@@ -2320,7 +2317,8 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = CHAT_TEMPERATURE;
     let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
-    let mut image_tokens = pictures::TOKENS;
+    // Pictures take memory, so only a server that is asked to reads them.
+    let mut image_tokens = 0;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -2533,7 +2531,7 @@ fn fit_serving(
     );
     s += &fit::smaller(b, t, &shorter, weights, bytes)?;
     if seeing(t) > 0 && total - seeing(t) <= b {
-        s += "\n  with --image-tokens 0 it fits, and reads no pictures";
+        s += "\n  without --image-tokens it fits, and reads no pictures";
     }
     if total <= budget.most {
         s += "\n  --budget SIZE sets another limit";
@@ -2694,16 +2692,17 @@ impl ChatModel {
             } else {
                 dir.join("model.safetensors")
             };
-            let vision = match image_tokens {
-                0 => Err(format!(
-                    "this frugl {cmd} reads no pictures, as it runs {}",
-                    match cmd {
-                        "chat" => "without --image FILE",
-                        _ => "with --image-tokens 0",
-                    }
-                )),
-                _ => frugl_train::Vision::new(&bytes),
+            let without = match cmd {
+                "chat" => "it runs without --image FILE",
+                _ => {
+                    "it was started without --image-tokens N. --image-tokens 1024 reads \
+                     pictures of up to about a megapixel"
+                }
             };
+            let vision = frugl_train::Vision::new(&bytes).and_then(|v| match image_tokens {
+                0 => Err(format!("this frugl {cmd} reads no pictures, as {without}")),
+                _ => Ok(v),
+            });
             src = match vision {
                 Ok(_) => frugl_train::hf_image_program(&bytes, &new),
                 Err(_) => frugl_train::hf_program(&bytes, &new),
