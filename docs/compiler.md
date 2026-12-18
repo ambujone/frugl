@@ -223,11 +223,22 @@ once, by an elementwise op, a reduction, a softmax, a causal mask or a
 dropout, is fused into its reader's loop. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
 memory, so many threads can run them. Both targets give the same bits.
-`Target::Cuda` is `Target::Gpu` with one exception. A matmul that only an
+`Target::Cuda` is `Target::Gpu` with two exceptions. A matmul that only an
 add reads adds its products to the other operand where an earlier GEMM
 stored it, and a constant that scales an operand read only by matmuls
 scales the GEMM's products instead. A LoRA step has both. The last bits
 of such a sum differ from the add's, as those of cuBLAS already do.
+
+The other exception is for small products, which take an NVIDIA GPU less
+time than starting their GEMM. `join.rs` finds the matmuls of one value
+with several small matrices that the step trains, such as the LoRA layers
+of a block that read the same value. Their products run as one GEMM over
+a copy of the matrices one below the other. The params stay in their own
+buffers, so saved files do not change. The gradients of the matrices can
+run as one GEMM too and so can their parts of the gradient of the value,
+but only if nothing reads a gradient before the last of them is computed.
+A fitted step updates each matrix right after its gradient, so today only
+the first products are joined there.
 
 ## Memory planning
 
