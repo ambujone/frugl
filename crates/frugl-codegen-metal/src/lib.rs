@@ -236,8 +236,9 @@ fn inner(l: &LoopNest, i: usize) -> usize {
 /// index or accumulation, and a load of memory that the same pass stores
 /// reads the element its own iteration writes. Threads of an outer
 /// iteration wait for each other between passes, so a pass may read
-/// anything earlier passes stored. A runtime index is checked, but a load
-/// through one must not read memory the kernel stores.
+/// anything earlier passes stored and store over anything they read. That
+/// holds for a load through a runtime index too, but one must not read
+/// memory that its own pass stores.
 fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Option<Launch> {
     let max = u32::MAX as usize;
     let l = match &k.body {
@@ -317,9 +318,9 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
                 let Inst::Load(a) = inst else { return true };
                 stores.iter().all(|&(j, s)| {
                     !overlap(a, s)
-                        || a.index.is_none()
-                            && s.index.is_none()
-                            && (j != i || affine(p, addr, a) == affine(p, addr, s))
+                        || s.index.is_none()
+                            && (j != i
+                                || a.index.is_none() && affine(p, addr, a) == affine(p, addr, s))
                 })
             })
         });
