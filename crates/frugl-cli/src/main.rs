@@ -1515,16 +1515,28 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         }
     }
     // The budget holds for the program that runs: the Metal and CUDA
-    // steps are scheduled for the GPU.
+    // steps are scheduled for the GPU. On a CUDA GPU the step also takes
+    // memory outside the arena, so the arena gets the rest.
     let target = o.device().target();
-    let fit = noting_slow_plan(budget, || t.fit_for(budget, target))
-        .map_err(|e| format!("{path}: {e}"))?;
+    let cuda = o.device() == Device::Cuda;
+    let outside = match cuda {
+        true => t.cuda_outside().map_err(|e| format!("{path}: {e}"))?,
+        false => 0,
+    };
+    let fit = fit_outside(path, budget, outside, |arena| t.fit_for(arena, target))?;
     if let Some(b) = budget {
+        let of_it = match outside {
+            0 => String::new(),
+            n => format!(", {} of it outside the arena", frugl_plan::fmt_bytes(n)),
+        };
         println!(
-            "budget {}: planned {}",
+            "budget {}: planned {}{of_it}",
             frugl_plan::fmt_bytes(b),
-            frugl_plan::fmt_bytes(fit.total_bytes())
+            frugl_plan::fmt_bytes(fit.total_bytes() + outside)
         );
+    }
+    if cuda {
+        println!("{}", on_cuda(fit.total_bytes(), outside));
     }
     if let Some(d) = fit.describe() {
         println!("{d}");
@@ -3229,6 +3241,44 @@ fn noting_slow_plan<T>(budget: Option<u64>, plan: impl FnOnce() -> T) -> T {
         drop(done);
         r
     })
+}
+
+/// Runs `fit`, which fits a training step in the budget it gets: `budget`
+/// less the `outside` bytes that the step takes outside its arena.
+fn fit_outside<E: std::fmt::Display>(
+    path: &str,
+    budget: Option<u64>,
+    outside: u64,
+    fit: impl FnOnce(Option<u64>) -> Result<frugl_plan::Fit, E>,
+) -> Result<frugl_plan::Fit, String> {
+    let arena = budget.map(|b| b.saturating_sub(outside));
+    noting_slow_plan(budget, || fit(arena)).map_err(|e| match budget {
+        Some(b) if outside > 0 => format!(
+            "{path}: {e}\n  {} of the budget of {} is for matmuls outside the arena",
+            frugl_plan::fmt_bytes(outside),
+            frugl_plan::fmt_bytes(b)
+        ),
+        _ => format!("{path}: {e}"),
+    })
+}
+
+/// What a CUDA step with an arena of `arena` bytes takes on the GPU in
+/// all: the arena, the `outside` bytes where its matmuls widen weights
+/// and what CUDA keeps for itself, which no budget counts.
+fn on_cuda(arena: u64, outside: u64) -> String {
+    let own = frugl_train::CUDA_RESERVED;
+    let parts = match outside {
+        0 => String::new(),
+        n => format!(
+            "{} for matmuls outside the arena and ",
+            frugl_plan::fmt_bytes(n)
+        ),
+    };
+    format!(
+        "on a CUDA GPU {} in all, with {parts}{} for CUDA itself",
+        frugl_plan::fmt_bytes(arena + outside + own),
+        frugl_plan::fmt_bytes(own)
+    )
 }
 
 /// Reads a `--budget` value: a size such as `1.5GiB`, `800 MiB` or `2GB`,
