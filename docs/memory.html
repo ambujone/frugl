@@ -32,11 +32,11 @@
   .brand svg { width: 30px; height: 30px; }
   h1 { font-size: clamp(24px, 3vw, 38px); margin: 12px 0; margin-right: auto; }
 
-  #stage { position: relative; overflow: hidden; height: calc(100svh - 76px); min-height: 620px; max-height: 1400px;
+  #stage { position: relative; overflow: hidden; overflow: clip; height: calc(100svh - 76px); min-height: 620px; max-height: 1400px;
     background: radial-gradient(ellipse at 50% 42%, #182036 0%, #0b0d14 52%, #08090d 100%); }
   /* memory.html#stage shows the stage alone, for a recording. */
   body:has(#stage:target) header { display: none; }
-  body:has(#stage:target) #stage { height: 100svh; }
+  body:has(#stage:target) #stage { height: 100svh; max-height: none; }
   #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
   #core { position: absolute; transform: translate(-50%, -50%); text-align: center; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; }
   #core span { color: var(--muted); font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
