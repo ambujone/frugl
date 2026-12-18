@@ -69,7 +69,8 @@ pub struct COptions {
     pub gpu_gemm: GemmKernel,
     /// CUDA steps other than the training step multiply q8 and q4 weights
     /// with their other operand rounded to 8 bits, in integers (see
-    /// [`Dot::Int8`]). Text is generated faster and may differ a little.
+    /// [`Dot::Int8`]). That is less work for each weight and the text may
+    /// differ a little.
     pub int8_dot: bool,
     /// A directory to keep compiled steps in. A step whose C source and
     /// compiler flags match a kept one is loaded without compiling.

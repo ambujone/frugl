@@ -917,11 +917,11 @@ static inline const void *frugl_cuda_output(uint8_t *H, size_t at, size_t bytes)
 /* The launches of a step that only launches kernels, recorded as a CUDA
  * graph. Such a step launches the same kernels with the same arguments
  * every time, hundreds of small ones for each token of a model that
- * generates text, and one launch of the graph costs the host and the GPU
- * less than those launches one by one. The kernels and their order are
- * the same, so every result has the same bits. A graph holds the address
- * of the device arena, so it is recorded again for another arena. With
- * FRUGL_CUDA_GRAPH=0 in the environment, or if CUDA cannot record or
+ * generates text, and one launch of the graph takes the place of them all.
+ * That is meant to cost the host and the GPU less. The kernels and their
+ * order are the same, so every result has the same bits. A graph holds the
+ * address of the device arena, so it is recorded again for another arena.
+ * With FRUGL_CUDA_GRAPH=0 in the environment, or if CUDA cannot record or
  * launch the graph, the kernels launch one by one as before. */
 #if defined(FRUGL_CUDA_EMULATE)
 
