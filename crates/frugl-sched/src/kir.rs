@@ -182,6 +182,15 @@ impl Pass {
         loads.chain(self.stores.iter().map(|s| &s.access))
     }
 
+    /// As [`Pass::accesses`], to change them.
+    pub fn accesses_mut(&mut self) -> impl Iterator<Item = &mut Access> {
+        let loads = self.insts.iter_mut().filter_map(|(_, i)| match i {
+            Inst::Load(a) => Some(a),
+            _ => None,
+        });
+        loads.chain(self.stores.iter_mut().map(|s| &mut s.access))
+    }
+
     /// The pass with `base` added to each of its registers.
     pub fn renumbered(&self, base: u32) -> Pass {
         let r = |reg: &Reg| Reg(reg.0 + base);
@@ -349,6 +358,31 @@ pub struct Kernel {
 }
 
 impl Kernel {
+    /// Makes the kernel use buffer `new` wherever it uses `old`.
+    pub fn rename(&mut self, old: BufferId, new: BufferId) {
+        let set = |b: &mut BufferId| {
+            if *b == old {
+                *b = new;
+            }
+        };
+        match &mut self.body {
+            KernelBody::Loop(l) => {
+                for pass in &mut l.passes {
+                    pass.limit.iter_mut().for_each(|l| set(&mut l.buf));
+                    pass.accesses_mut().for_each(|a| set(&mut a.buf));
+                }
+            }
+            KernelBody::Gemm(g) => {
+                for m in [&mut g.a, &mut g.b, &mut g.c] {
+                    set(&mut m.buf);
+                }
+                let limits = g.n_limit.iter_mut().chain(&mut g.k_limit);
+                limits.for_each(|l| set(&mut l.buf));
+                g.pick.iter_mut().for_each(|i| set(&mut i.buf));
+            }
+        }
+    }
+
     /// Buffers the kernel reads, sorted and without duplicates.
     pub fn reads(&self) -> Vec<BufferId> {
         let mut v = Vec::new();
