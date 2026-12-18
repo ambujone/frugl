@@ -451,7 +451,7 @@ fn a_prefill_stores_no_zeros_past_the_cache() {
         DType::F16,
     );
     let prefill = &t.kv.as_ref().unwrap().prefill;
-    let mut p = frugl_sched::schedule_for(prefill, Target::Gpu).unwrap();
+    let mut p = frugl_sched::schedule_for(prefill, Target::Cuda).unwrap();
     // The scores of a chunk have too many rows for a GEMV, so cuBLAS reads them.
     let chunk = p.kernels.iter().any(|k| match &k.body {
         frugl_sched::KernelBody::Gemm(g) => g.k_limit.is_some() && g.m > 8,
@@ -459,7 +459,7 @@ fn a_prefill_stores_no_zeros_past_the_cache() {
     });
     assert!(chunk);
     let zeros = |p: &frugl_sched::KernelProgram| {
-        let layout = frugl_plan::plan_for(p, Target::Gpu).layout;
+        let layout = frugl_plan::plan_for(p, Target::Cuda).layout;
         let opts = frugl_codegen_c::Options {
             name: "prefill".into(),
             emit_main: false,
@@ -841,7 +841,7 @@ fn lower_precision_steps_are_close_to_c() {
         c.fit(Some(smallest(&c, Target::Cpu))).unwrap();
         let mut t = tiny(allow);
         let f = t
-            .fit_for(Some(smallest(&t, Target::Gpu)), Target::Gpu)
+            .fit_for(Some(smallest(&t, Target::Cuda)), Target::Cuda)
             .unwrap();
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
         let worst = close(name, &cuda(&t, &o).0, &c_step(&c, &o), 1e-3);
