@@ -354,11 +354,15 @@ fn new_token() -> Result<String, String> {
 /// Opens an address or a folder in the program that the user has for it. If
 /// that fails the user still sees the address or the path.
 fn open(what: impl AsRef<OsStr>) {
-    let program = match cfg!(target_os = "macos") {
-        true => "open",
-        false => "xdg-open",
+    let program: &[&str] = if cfg!(target_os = "macos") {
+        &["open"]
+    } else if cfg!(windows) {
+        &["rundll32", "url.dll,FileProtocolHandler"]
+    } else {
+        &["xdg-open"]
     };
-    let _ = Command::new(program)
+    let _ = Command::new(program[0])
+        .args(&program[1..])
         .arg(what)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
