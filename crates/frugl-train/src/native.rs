@@ -2677,16 +2677,21 @@ impl Drop for Arena {
     }
 }
 
-/// The system allocator, except that blocks of 16 MiB or more are mapped
+/// The system allocator, except that blocks of 1 MiB or more are mapped
 /// from the system and unmapped when freed. macOS's malloc keeps freed
 /// large blocks for reuse and they count as the process's memory until it
-/// reuses them. A program that trains with frugl can make it its global
-/// allocator, so that the params a run starts from, which it copies into
-/// the step's arena and frees, do not stay in memory for the whole run.
+/// reuses them. A program that trains or samples with frugl can make it
+/// its global allocator, so that the params a run starts from, which it
+/// copies into the step's arena and frees, do not stay in memory for the
+/// whole run. Nor do the pieces of a weights file that it reads, or what
+/// reading a tokenizer and building the models took.
 pub struct MapLarge;
 
-/// The size from which [`MapLarge`] maps blocks.
-const LARGE: usize = 16 << 20;
+/// The size from which [`MapLarge`] maps blocks. With 16 MiB, `frugl
+/// serve` of Qwen3.5-0.8B kept 40 MiB of freed blocks of 1 to 11 MiB
+/// from loading the model. A mapping costs a system call and the first
+/// touch of its pages. A token of that model on the CPU took no longer.
+const LARGE: usize = 1 << 20;
 
 /// Whether [`MapLarge`] maps a block of layout `l`. Mappings start on a
 /// page, which is at least 4 KiB.
