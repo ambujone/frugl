@@ -1,0 +1,61 @@
+// pads that elementwise ops read: the gradients of the two halves that
+// RoPE turns, a sum of pads cut on both axes and pads of bools in a
+// where. The queries are sliced in each half as the rope_lo and rope_hi
+// of a Llama slice them, so their gradient adds four pads. The keys are
+// sliced once and theirs adds two. The forward pass of a training step.
+param wq: f32[8,8] = normal(0.5)
+param wk: f32[8,8] = normal(0.5)
+input x: f32[6,8]
+input c: f32[3,4]
+input s: f32[3,4]
+input y: f32[2,3]
+
+%x = input(x) : f32[6,8]
+%c = input(c) : f32[3,4]
+%s = input(s) : f32[3,4]
+%y = input(y) : f32[2,3]
+%wq = param(wq) : f32[8,8]
+%wk = param(wk) : f32[8,8]
+%qm = matmul(%x, %wq) : f32[6,8]
+%km = matmul(%x, %wk) : f32[6,8]
+%q = reshape(%qm) : f32[2,3,8]
+%k = reshape(%km) : f32[2,3,8]
+%cb = broadcast(%c) : f32[2,3,4]
+%sb = broadcast(%s) : f32[2,3,4]
+%q1 = slice(%q, start=[0,0,0], end=[2,3,4]) : f32[2,3,4]
+%q2 = slice(%q, start=[0,0,4], end=[2,3,8]) : f32[2,3,4]
+%q3 = slice(%q, start=[0,0,4], end=[2,3,8]) : f32[2,3,4]
+%q4 = slice(%q, start=[0,0,0], end=[2,3,4]) : f32[2,3,4]
+%k1 = slice(%k, start=[0,0,0], end=[2,3,4]) : f32[2,3,4]
+%k2 = slice(%k, start=[0,0,4], end=[2,3,8]) : f32[2,3,4]
+%qa = mul(%q1, %cb) : f32[2,3,4] loc("fwd/rope_lo")
+%qb = mul(%q2, %sb) : f32[2,3,4] loc("fwd/rope_lo")
+%qlo = sub(%qa, %qb) : f32[2,3,4] loc("fwd/rope_lo")
+%qc = mul(%q3, %cb) : f32[2,3,4] loc("fwd/rope_hi")
+%qd = mul(%q4, %sb) : f32[2,3,4] loc("fwd/rope_hi")
+%qhi = add(%qc, %qd) : f32[2,3,4] loc("fwd/rope_hi")
+%ka = mul(%k1, %cb) : f32[2,3,4] loc("fwd/rope_lo")
+%kb = mul(%k2, %sb) : f32[2,3,4] loc("fwd/rope_lo")
+%klo = sub(%ka, %kb) : f32[2,3,4] loc("fwd/rope_lo")
+%kc = mul(%k2, %cb) : f32[2,3,4] loc("fwd/rope_hi")
+%kd = mul(%k1, %sb) : f32[2,3,4] loc("fwd/rope_hi")
+%khi = add(%kc, %kd) : f32[2,3,4] loc("fwd/rope_hi")
+%lo = matmul(%qlo, %klo, tb) : f32[2,3,3] loc("fwd/scores")
+%hi = matmul(%qhi, %khi, tb) : f32[2,3,3] loc("fwd/scores")
+%sc = add(%lo, %hi) : f32[2,3,3] loc("fwd/scores")
+%t = tanh(%sc) : f32[2,3,3] loc("fwd/loss")
+%sq = mul(%t, %t) : f32[2,3,3] loc("fwd/loss")
+%loss = reduce_sum(%sq, axes=[0,1,2]) : f32[] loc("fwd/loss")
+%ya = pad(%y, start=[1,2]) : f32[4,6] loc("fwd/both_axes")
+%yb = pad(%y, start=[0,0]) : f32[4,6] loc("fwd/both_axes")
+%u = add(%ya, %yb) : f32[4,6] loc("fwd/both_axes")
+%e = exp(%u) : f32[4,6] loc("fwd/both_axes")
+%half = const(0.5) : f32[2,3]
+%pos = gt(%y, %half) : bool[2,3] loc("fwd/bool")
+%pb = pad(%pos, start=[1,1]) : bool[4,6] loc("fwd/bool")
+%two = const(2.0) : f32[4,6]
+%w = where(%pb, %u, %two) : f32[4,6] loc("fwd/bool")
+
+output loss = %loss
+output e = %e
+output w = %w

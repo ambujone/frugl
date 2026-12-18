@@ -9,7 +9,7 @@
 #[path = "../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
 
-use frugl_autodiff::build_template_step;
+use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::Options;
 use frugl_codegen_metal::{
     COMPILE_FLAGS, GemmKernel, LINK_FLAGS, Place, emit, emit_with, placement,
@@ -273,6 +273,29 @@ fn concat() {
         seed: 3,
         int_bounds: &[],
         scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
+/// A training step whose gradients add pads, such as those of the halves
+/// that RoPE turns. Each add computes the pads it reads in its own kernel.
+#[test]
+fn pad_sums_train_like_the_interpreter() {
+    let fwd = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/pad_sum.fgir"
+    ))
+    .unwrap();
+    let step = build_step(&fwd, "loss", Optimizer::Sgd).unwrap();
+    let p = schedule_for(&step.graph, Target::Gpu).unwrap();
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("pad ")));
+    let src: &'static str = Box::leak(text::print(&step.graph).into_boxed_str());
+    let n = check(Case {
+        name: "pad_sum",
+        src,
+        steps: 3,
+        seed: 4,
+        int_bounds: &[],
+        scalars: &[("lr", 0.01)],
     });
     assert_eq!(n.gpu, n.all());
 }

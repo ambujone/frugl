@@ -441,6 +441,17 @@ fn concat_trains_like_the_interpreter() {
     same_bits_each_step("concat", &g, 3, &[("lr", 0.01)]);
 }
 
+/// A training step whose gradients add pads gives the interpreter's bits.
+/// Each add computes the pads it reads in its own kernel, zeros included.
+#[test]
+fn pad_sums_train_like_the_interpreter() {
+    let fwd = text::parse(include_str!("graphs/pad_sum.fgir")).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    let p = schedule(&g).unwrap();
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("pad ")));
+    same_bits_each_step("pad_sum", &g, 3, &[("lr", 0.01)]);
+}
+
 /// Runs a step of `badidx` with an out-of-range index and exits with 0 if
 /// it failed and left the table as it was, as the interpreter does.
 const BAD_STEP: &str = r#"#include "badidx.h"
