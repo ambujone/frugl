@@ -2072,7 +2072,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert_eq!(
         lines[4],
         "  with --task lora and `allow store bf16 for activations, store int8 for optimizer` \
-         the smallest plan is 284.77 MiB, still over by 283.77 MiB"
+         the smallest plan is 186.68 MiB, still over by 185.68 MiB"
     );
     assert_eq!(lines.len(), 5, "{text}");
     let (ok, text) = fit(&[&config, "--budget", "700MiB"]);
@@ -2083,12 +2083,12 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     );
     assert!(!text.contains("--task lora"), "{text}");
     // LoRA that does not fit gives what q8 or q4 frozen weights would.
-    let (ok, text) = fit(&[&config, "--budget", "255MiB", "--task", "lora"]);
+    let (ok, text) = fit(&[&config, "--budget", "150MiB", "--task", "lora"]);
     assert!(!ok);
     assert!(
         text.ends_with(
-            "\n  with --weights q8 the smallest plan is 256.25 MiB, still over by 1.25 MiB\
-             \n  with --weights q4 it fits: 236.00 MiB\n"
+            "\n  with --weights q8 the smallest plan is 157.04 MiB, still over by 7.04 MiB\
+             \n  with --weights q4 it fits: 144.80 MiB\n"
         ),
         "{text}"
     );
@@ -2110,23 +2110,23 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     // one, and last a shorter context.
     for (args, want) in [
         (
-            &["--budget", "232MiB", "--task", "lora"][..],
-            "\n  with --weights q4 the smallest plan is 236.00 MiB, still over by 4.00 MiB\
-             \n  with --weights q4 and `allow store bf16 for activations` it fits: 230.26 MiB\n",
+            &["--budget", "134MiB", "--task", "lora"][..],
+            "\n  with --weights q4 the smallest plan is 136.79 MiB, still over by 2.79 MiB\
+             \n  with --weights q4 and `allow store bf16 for activations` it fits: 133.59 MiB\n",
         ),
         (
-            &["--budget", "800MiB", "--task", "lora", "--batch", "4"],
-            "\n  with --weights q4 the smallest plan is 852.51 MiB, still over by 52.51 MiB\
-             \n  with --batch 2 and `accumulate 2` it fits: 752.96 MiB\n",
+            &["--budget", "420MiB", "--task", "lora", "--batch", "4"],
+            "\n  with --weights q4 the smallest plan is 446.40 MiB, still over by 26.40 MiB\
+             \n  with --batch 2 and `accumulate 2` it fits: 409.19 MiB\n",
         ),
         (
-            &["--budget", "500MiB", "--batch", "4"],
-            "\n  with --batch 1, `accumulate 4` and --task lora it fits: 484.76 MiB\n",
+            &["--budget", "240MiB", "--batch", "4"],
+            "\n  with --batch 1, `accumulate 4` and --task lora it fits: 205.51 MiB\n",
         ),
         (
-            &["--budget", "130MiB", "--task", "lora"],
-            "\n  with --weights q4 the smallest plan is 236.00 MiB, still over by 106.00 MiB\
-             \n  with --context 256 and --weights q4 it fits: 127.32 MiB, training on shorter rows\n",
+            &["--budget", "100MiB", "--task", "lora"],
+            "\n  with --weights q4 the smallest plan is 136.79 MiB, still over by 36.79 MiB\
+             \n  with --context 512 and --weights q4 it fits: 96.31 MiB, training on shorter rows\n",
         ),
     ] {
         let (ok, text) = fit(&[&[config.as_str()][..], args].concat());
@@ -2181,12 +2181,12 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
              the step's working memory\n"
         )
     );
-    let (ok, text) = fit(&[&[&config[..], "--budget", "280MiB"][..], &grpo].concat());
+    let (ok, text) = fit(&[&[&config[..], "--budget", "220MiB"][..], &grpo].concat());
     assert!(ok, "{text}");
     assert!(
         text.starts_with(&format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 280.00 MiB: \
-             planned 278.43 MiB, 1.57 MiB to spare\n  recomputed in the backward pass: "
+            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 220.00 MiB: \
+             planned 219.28 MiB, 740.19 KiB to spare\n  recomputed in the backward pass: "
         )),
         "{text}"
     );
