@@ -14,7 +14,9 @@ mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::{CC, Options};
-use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, Widen, emit, emit_with, launches, wide_bytes};
+use frugl_codegen_cuda::{
+    Dot, EMULATE_FLAGS, Launch, Widen, emit, emit_gemms, emit_with, launches, wide_bytes,
+};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
@@ -197,6 +199,12 @@ fn check_for(case: Case, target: Target, tol: f64) -> Counts {
 
 /// As [`check_for`], with the B of GEMMs widened as `widen` says.
 fn check_with(case: Case, target: Target, tol: f64, widen: Widen) -> Counts {
+    check_gemms(case, target, tol, widen, Dot::F32)
+}
+
+/// As [`check_with`], with the codes of q8 and q4 weights multiplied as
+/// `dot` says.
+fn check_gemms(case: Case, target: Target, tol: f64, widen: Widen, dot: Dot) -> Counts {
     let g = text::parse(case.src).unwrap();
     g.validate().unwrap();
     let mut p = schedule_for(&g, target).unwrap();
@@ -208,7 +216,7 @@ fn check_with(case: Case, target: Target, tol: f64, widen: Widen) -> Counts {
         eprintln!("{}: not run, no `cc` found", case.name);
         return counts;
     }
-    let src = emit_with(&p, &layout, &options(case.name), widen).unwrap();
+    let src = emit_gemms(&p, &layout, &options(case.name), widen, dot).unwrap();
 
     let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
     let feeds: Vec<Feed> = (0..case.steps)
@@ -449,6 +457,59 @@ fn quantized_matrix_vector_products() {
         },
         Target::Cuda,
         GEMM_TOL,
+    );
+    assert_eq!(n.gemm, 10);
+}
+
+/// Largest error of a GEMV whose A is rounded to codes of 8 bits, where
+/// each product is off by up to 1/254 of the largest of its block.
+const INT8_TOL: f64 = 1e-2;
+
+/// The same products with [`Dot::Int8`]: the kernels round each block of A
+/// to 8 bits and add the products of codes as integers. Only kernels of a
+/// transposed q8 or q4 B change, and only if asked.
+#[test]
+fn quantized_matrix_vector_products_in_integers() {
+    let src = include_str!("graphs/quant_rows.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let cu = |dot| {
+        let files = emit_gemms(&p, &layout, &options("quant_int8"), Widen::F32, dot);
+        let cu = files
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|f| f.0.ends_with(".cu"));
+        cu.unwrap().1
+    };
+    let (f32, int8) = (cu(Dot::F32), cu(Dot::Int8));
+    assert!(!f32.contains("frugl_cuda_dp4a(") && !f32.contains("frugl_cuda_codes("));
+    assert_eq!(
+        f32,
+        emit(&p, &layout, &options("quant_int8"))
+            .unwrap()
+            .files
+            .pop()
+            .unwrap()
+            .1
+    );
+    // A q4 code is 8 more than its value and a q8 code is the value.
+    assert!(int8.contains(" - 8 * n0_)") && int8.contains("(float)t1 * "));
+    // The low and the high halves of the bytes of a q4 block.
+    assert!(int8.contains("y7_0.w >> 4 & 0x0f0f0f0fu, a0_7_, t0);"));
+    let n = check_gemms(
+        Case {
+            name: "quant_int8",
+            src,
+            steps: 2,
+            seed: 5,
+            int_bounds: &[],
+            scalars: &[],
+        },
+        Target::Gpu,
+        INT8_TOL,
+        Widen::F32,
+        Dot::Int8,
     );
     assert_eq!(n.gemm, 10);
 }
