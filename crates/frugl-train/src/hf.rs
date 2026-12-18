@@ -422,6 +422,17 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         .map(|n| n as usize))
 }
 
+/// The linear layers that LoRA adapts in the model of `config`, the bytes
+/// of a `config.json`, when none are named: all of them, or those of the
+/// attention in a mixture of experts, whose experts stay frozen.
+pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
+    let own = |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || qwen3_5::is_qwen3_5(j);
+    let moe =
+        text_config(config).is_ok_and(|j| !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()));
+    let all = LINEAR.iter().map(|l| l.0);
+    all.filter(|t| !(moe && EXPERT.contains(t))).collect()
+}
+
 /// The config of the model in `config`, the bytes of a `config.json`, or
 /// that of its text model if it is multimodal.
 fn text_config(config: &[u8]) -> Result<Json, String> {
@@ -1810,6 +1821,15 @@ mod tests {
             );
             assert_eq!(e, want);
         }
+        // Without a list of layers the experts are left out.
+        assert_eq!(
+            hf_lora_targets(QWEN3_30B_A3B.as_bytes()),
+            ["q", "k", "v", "o"]
+        );
+        assert_eq!(
+            hf_lora_targets(SMOLLM2_135M.as_bytes()),
+            Lora::targets("all").unwrap()
+        );
     }
 
     #[test]
