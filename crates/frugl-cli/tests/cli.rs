@@ -420,7 +420,7 @@ fn plan_rows_plans_sampling_in_the_training_step() {
     let out = frugl(&["plan", tiny, "--rows", "64"]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let tail = "budget 64.00 MiB: fits, 62.34 MiB to spare\n\
+    let tail = "budget 64.00 MiB: fits, 62.78 MiB to spare\n\
                 sampling 64 rows at once: 1.38 MiB for their caches and working memory, 1.69 MiB \
                 in all\n";
     assert!(stdout.ends_with(tail), "{stdout}");
@@ -2050,7 +2050,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert!(ok, "{text}");
     assert_eq!(
         text,
-        format!("{config}: a full fine-tune at batch 2 x 256 tokens plans 823.66 MiB\n")
+        format!("{config}: a full fine-tune at batch 2 x 256 tokens plans 789.53 MiB\n")
     );
 
     // A step that does not fit gives each allow line, then LoRA.
@@ -2126,7 +2126,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         (
             &["--budget", "130MiB", "--task", "lora"],
             "\n  with --weights q4 the smallest plan is 236.00 MiB, still over by 106.00 MiB\
-             \n  with --context 256 and --weights q4 it fits: 128.63 MiB, training on shorter rows\n",
+             \n  with --context 256 and --weights q4 it fits: 127.32 MiB, training on shorter rows\n",
         ),
     ] {
         let (ok, text) = fit(&[&[config.as_str()][..], args].concat());
@@ -2176,17 +2176,17 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert_eq!(
         text,
         format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 960.66 MiB\n  \
+            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 864.66 MiB\n  \
              samples 32 rows at once: 262.53 MiB for their caches and working memory, inside \
              the step's working memory\n"
         )
     );
-    let (ok, text) = fit(&[&[&config[..], "--budget", "300MiB"][..], &grpo].concat());
+    let (ok, text) = fit(&[&[&config[..], "--budget", "280MiB"][..], &grpo].concat());
     assert!(ok, "{text}");
     assert!(
         text.starts_with(&format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 300.00 MiB: \
-             planned 296.43 MiB, 3.57 MiB to spare\n  recomputed in the backward pass: "
+            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 280.00 MiB: \
+             planned 278.43 MiB, 1.57 MiB to spare\n  recomputed in the backward pass: "
         )),
         "{text}"
     );
