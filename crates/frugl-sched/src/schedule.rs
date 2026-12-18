@@ -753,12 +753,7 @@ fn fusable(
         let reads = match node.op {
             Op::Reshape => fuse[i],
             Op::Reduce { .. } => !fuse[i],
-            Op::Softmax
-            | Op::CausalMask { .. }
-            | Op::Dropout { .. }
-            | Op::Concat { .. }
-            | Op::Pad { .. } => true,
-            _ => ew(i),
+            _ => reads_fused(&node.op) && sums[i].is_none() && scales[i].is_none(),
         };
         let to = match (reads, fuse[i]) {
             (false, _) => None,
@@ -775,6 +770,33 @@ fn fusable(
         }
     }
     fuse
+}
+
+/// Ops whose kernel computes the elementwise ops fused into their operands.
+/// A reduction that [`fusable`] itself fuses has no such operand.
+fn reads_fused(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Unary(_)
+            | Op::Binary(_)
+            | Op::Where
+            | Op::Cast
+            | Op::Reduce { .. }
+            | Op::Softmax
+            | Op::CausalMask { .. }
+            | Op::Dropout { .. }
+            | Op::Concat { .. }
+            | Op::Pad { .. }
+    )
+}
+
+/// The nodes for which, on every target, an elementwise op that only they
+/// read gets no kernel and no buffer (see [`fusable`]).
+pub fn fusing_readers(g: &Graph) -> Vec<bool> {
+    let (sums, scales) = (sums(g), scales(g));
+    (g.nodes.iter().enumerate())
+        .map(|(i, n)| reads_fused(&n.op) && sums[i].is_none() && scales[i].is_none())
+        .collect()
 }
 
 /// Gathers of matrices from a table, `table[idx]` with `table` of shape
