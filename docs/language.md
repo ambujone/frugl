@@ -738,9 +738,10 @@ False` does in PyTorch. It picks params by name as a group does:
 A frozen param gets no gradient, no update and no optimizer state, so the
 step plans less memory. It is also stored in bf16, which halves its memory,
 and each op still reads it as f32. Weights from a bf16 file keep their
-values, and f32 values are rounded to nearest even. `store q4 for frozen;`
-stores them otherwise, and `--weights` on `frugl train` and `frugl plan`
-overrides it. Gradients
+values and f32 values are rounded to nearest even. `frugl train --backend
+cuda` stores it in f16, which takes the same memory.
+`store q4 for frozen;` stores them otherwise and `--weights` on
+`frugl train` and `frugl plan` overrides it. Gradients
 still flow through it to the params that train. A frozen param cannot be
 in a group, a name that matches no param is an error and at least one
 param must train. `frugl check` lists the frozen params. Checkpoints and `frugl export` still hold
@@ -749,7 +750,11 @@ gradients and optimizer state. [LoRA](guide.md#lora) freezes every param of
 the model it loads.
 
 **`store DTYPE for frozen;`** stores the frozen params in `bf16` (the
-default), `f32`, `q8` or `q4`. q8 and q4 quantize the weights of matmuls
+default), `f16`, `f32`, `q8` or `q4`. f16 rounds every weight to nearest
+even and holds magnitudes from 2^-24 to 65504. A CUDA training step
+multiplies by f16 weights as they are stored. That is why `frugl train
+--backend cuda` stores them in f16 when the program has no such clause. The C
+backend reads f16 weights through a copy in f32. q8 and q4 quantize the weights of matmuls
 and the token embedding in blocks of 32 values with a scale each, as
 `frugl sample --weights` does, and keep the other frozen params in bf16.
 Training LoRA on such a model is QLoRA. The forward pass and the backward

@@ -3302,6 +3302,16 @@ and 475 ms in f32, and the loss differed by at most 0.009 in 30 steps.
 `--weights f32` keeps the frozen weights and these matmuls in f32. The
 held-out loss is always computed in f32.
 
+`frugl train --backend cuda` stores the frozen params in f16 unless
+`--weights` or a `store` clause for frozen params says otherwise. cuBLAS
+then reads the weights as they are stored. bf16 weights have to be
+unpacked to f16 before every matmul. The same step took 194 ms with f16
+weights and 222 ms with bf16 weights on a Tesla T4 (medians of 3 runs in
+one session). The loss differed by at most 0.010 in 30 steps. f16 rounds
+every weight to nearest even and holds magnitudes from 2^-24 to 65504: a
+weight below 2^-17 keeps fewer bits than in bf16 and one above 65504
+becomes infinity. `--weights bf16` keeps bf16.
+
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
 frugl on a free Kaggle GPU. You can
