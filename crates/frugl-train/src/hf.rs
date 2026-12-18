@@ -17,8 +17,9 @@
 //! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM`,
 //! written by [`qwen3_5`]. [`multimodal`] takes the same text models out of
 //! `Gemma3ForConditionalGeneration`, `Gemma4ForConditionalGeneration` and
-//! `Qwen3_5ForConditionalGeneration`. Any program but that of a mixture of
-//! experts may add LoRA to the linear layers that [`Lora`] picks.
+//! `Qwen3_5ForConditionalGeneration`. Any program may add LoRA to the linear
+//! layers that [`Lora`] picks. In a mixture of experts those are the layers
+//! of the attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama or Qwen3 as a GGUF file for llama.cpp,
 //! Ollama and LM Studio.
 
@@ -97,6 +98,9 @@ const LINEAR: [(&str, &str, &str); 7] = [
     ("up", "C", "H"),
     ("down", "H", "C"),
 ];
+
+/// The linear layers of [`LINEAR`] that an expert of a mixture has.
+const EXPERT: [&str; 3] = ["gate", "up", "down"];
 
 impl Lora {
     /// LoRA of rank `rank` on `targets`, with alpha twice the rank, which
@@ -376,9 +380,14 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     }
     let c = read(config)?;
     check_window(c.window, o.context)?;
-    if c.moe.is_some() && o.lora.is_some() {
+    // The experts stay frozen: the gradient goes through the ones a token
+    // picked, but none has an update.
+    if let (Some(_), Some(lora)) = (c.moe, &o.lora)
+        && let Some(t) = EXPERT.iter().find(|t| lora.adapts(t))
+    {
         return Err(format!(
-            "the model is {}: LoRA on a mixture of experts is not supported yet",
+            "the model is {}: LoRA on `{t}` is not supported yet, since the experts of a \
+             mixture of experts stay frozen. `--lora-targets q,k,v,o` adapts the attention",
             c.arch.hf_name()
         ));
     }
@@ -1765,15 +1774,42 @@ mod tests {
             let e = hf_program(edit(from, to).as_bytes(), &opts()).unwrap_err();
             assert!(e.starts_with(err), "{e}");
         }
-        let o = NewOptions {
-            lora: lora(8, "q,v"),
+    }
+
+    #[test]
+    fn qwen3_moe_takes_lora_on_its_attention() {
+        let with = |targets: &str| NewOptions {
+            lora: lora(16, targets),
             ..opts()
         };
-        let e = hf_program(QWEN3_30B_A3B.as_bytes(), &o).unwrap_err();
-        assert_eq!(
-            e,
-            "the model is Qwen3MoeForCausalLM: LoRA on a mixture of experts is not supported yet"
+        let src = hf_program(QWEN3_30B_A3B.as_bytes(), &with("q,k,v,o")).unwrap();
+        let header = src.replace("\n// ", " ");
+        assert!(
+            header.contains("Rank-16 LoRA on q, k, v and o adds 13,369,344 params"),
+            "{src}"
         );
+        assert!(src.contains("freeze    wte, *_norm, *_w, lm_head;"));
+        assert!(src.contains("+ lora(a, m.o_lora_a[l], m.o_lora_b[l])"));
+        assert!(src.contains("x = x + experts(m, l, h);"));
+        let m = compile(&src);
+        assert_eq!(param_count(&m), 30_532_122_624 + 13_369_344);
+        // The router and the experts are frozen with the other weights.
+        let frozen = &m.train.as_ref().unwrap().frozen;
+        for name in ["router_w", "gate_w", "up_w", "down_w"] {
+            assert!(frozen.iter().any(|f| f == name), "{name}");
+        }
+
+        // The experts have no update, so `all` is refused as each of
+        // their layers is.
+        for (targets, t) in [("all", "gate"), ("q,up", "up"), ("down", "down")] {
+            let e = hf_program(QWEN3_30B_A3B.as_bytes(), &with(targets)).unwrap_err();
+            let want = format!(
+                "the model is Qwen3MoeForCausalLM: LoRA on `{t}` is not supported yet, since \
+                 the experts of a mixture of experts stay frozen. `--lora-targets q,k,v,o` \
+                 adapts the attention"
+            );
+            assert_eq!(e, want);
+        }
     }
 
     #[test]
