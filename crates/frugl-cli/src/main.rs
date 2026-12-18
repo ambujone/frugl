@@ -791,9 +791,7 @@ fn run(args: &[String]) -> Result<(), String> {
             print!("{}", fit.plan_text(budget));
             if let Some(rows) = rows {
                 let m = compile()?;
-                let weights = weights.unwrap_or_else(|| {
-                    (m.train.as_ref()).map_or_else(Default::default, frugl_train::Weights::frozen)
-                });
+                let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
                 let p = frugl_train::Trainer::for_plan(&m, weights)
                     .and_then(|t| t.plan_rows(&fit, rows))
                     .map_err(|e| format!("{path}: {e}"))?;
