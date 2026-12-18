@@ -3,17 +3,30 @@
 use crate::remat::finish;
 use frugl_ir::{Graph, Node, NodeId, Op, Origin, TensorType};
 
-/// Most bytes of logits that a step with its loss in chunks has at once.
-const LOGITS: u64 = 40 << 20;
+/// The least rows of a chunk in most plans. The two GEMMs of a chunk read
+/// the whole head however few rows it has. With `n` rows they do `2 n`
+/// FLOPs for each weight they read. In the time that a Tesla T4 reads a
+/// weight in f16 it does about 400 at most (65 TFLOP/s and 320 GB/s), so
+/// chunks of less than about 200 rows wait for the memory.
+const ROWS: usize = 256;
 
-/// The rows of a chunk are a multiple of this, and at least this many.
+/// The least rows of a chunk in a plan that has to be as small as possible.
 /// cuBLAS splits a product into tiles of 32, 64 or 128 rows, so fewer would
 /// leave part of each tile idle.
-const TILE: usize = 64;
+const FEW: usize = 64;
+
+/// A chunk has as many times its least rows as rows of the logits fit in
+/// these bytes, so 256 rows take at most 160 MiB unless a row is longer.
+const ROW: u64 = 640 << 10;
 
 /// The most rows of a chunk when a row of the logits takes `row` bytes.
 pub fn chunk_rows(row: u64) -> usize {
-    ((LOGITS / row) as usize / TILE).max(1) * TILE
+    ROWS * (ROW / row).max(1) as usize
+}
+
+/// [`chunk_rows`] for the smallest plans. Their smaller chunks take longer.
+pub(crate) fn few_rows(row: u64) -> usize {
+    FEW * (ROW / row).max(1) as usize
 }
 
 /// A loss that a step computes in chunks.
@@ -82,12 +95,13 @@ pub fn chunk_loss(g: &Graph, rows: impl Fn(u64) -> usize) -> (Graph, Vec<Chunked
     (finish(g, nodes, &order, |i| map[i].unwrap()), chunked)
 }
 
-/// `recompute` without the logits of the losses that [`chunk_loss`] splits.
+/// `recompute` without the logits of the losses that [`chunk_loss`] splits
+/// into chunks of `rows`.
 /// In chunks they are gone before the backward pass, so computing them
 /// twice gains nothing.
-pub(crate) fn keep_logits(g: &Graph, recompute: &[bool]) -> Vec<bool> {
+pub(crate) fn keep_logits(g: &Graph, recompute: &[bool], rows: impl Fn(u64) -> usize) -> Vec<bool> {
     let mut marks = recompute.to_vec();
-    for (loss, _) in losses(g, chunk_rows) {
+    for (loss, _) in losses(g, rows) {
         marks[loss.logits] = false;
     }
     marks
