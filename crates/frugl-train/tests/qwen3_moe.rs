@@ -34,7 +34,7 @@ fn logits_and_greedy_tokens_match_transformers() {
         include_str!("qwen3_moe_golden.json"),
     );
     // 2 layers of 8 experts with 3 tensors each, and 15 other tensors.
-    matches_transformers("qwen3", config, golden, 2 * 8 * 3 + 2 * 9 + 3);
+    matches_transformers("qwen3", config, None, golden, 2 * 8 * 3 + 2 * 9 + 3);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn a_shared_expert_matches_transformers() {
     );
     // As above with 3 biases and the 4 tensors of the shared expert in
     // each layer, and no norms of the query and key heads.
-    matches_transformers("qwen2", config, golden, 2 * 8 * 3 + 2 * 14 + 3);
+    matches_transformers("qwen2", config, None, golden, 2 * 8 * 3 + 2 * 14 + 3);
 }
 
 #[test]
@@ -57,13 +57,40 @@ fn joined_experts_match_transformers() {
     // 9 tensors for the mixture and the norms of each of the 3 layers, 9
     // for each Gated DeltaNet and 6 for the attention, 3 others and one
     // tensor of the draft head, which frugl skips.
-    matches_transformers("qwen3_5", config, golden, 3 * 9 + 2 * 9 + 6 + 3 + 1);
+    matches_transformers("qwen3_5", config, None, golden, 3 * 9 + 2 * 9 + 6 + 3 + 1);
 }
 
-/// The logits of the program of `config` for the batch of `golden`, and the
-/// tokens of greedy decoding after its prompts, against those of
-/// transformers. The weights file has `files` tensors.
-fn matches_transformers(name: &str, config: &str, golden: &str, files: usize) {
+/// Qwen4 gates the output of each Gated DeltaNet with a sigmoid, which
+/// `qwen3_5_moe_reference.py --sigmoid` asks of transformers.
+#[test]
+fn a_sigmoid_gate_matches_transformers() {
+    let (config, golden) = (
+        include_str!("qwen3_5_moe_config.json"),
+        include_str!("qwen4_gate_golden.json"),
+    );
+    let gate = (
+        "  let y = y * silu(x @ m.z_w[i].T);",
+        "  let y = y * sigmoid(x @ m.z_w[i].T);",
+    );
+    matches_transformers(
+        "qwen4",
+        config,
+        Some(gate),
+        golden,
+        3 * 9 + 2 * 9 + 6 + 3 + 1,
+    );
+}
+
+/// The logits of the program of `config`, after `edit`, for the batch of
+/// `golden`, and the tokens of greedy decoding after its prompts, against
+/// those of transformers. The weights file has `files` tensors.
+fn matches_transformers(
+    name: &str,
+    config: &str,
+    edit: Option<(&str, &str)>,
+    golden: &str,
+    files: usize,
+) {
     let golden = Json::parse(golden.as_bytes()).unwrap();
     let multimodal = config.contains("ForConditionalGeneration");
     let o = NewOptions {
@@ -74,7 +101,11 @@ fn matches_transformers(name: &str, config: &str, golden: &str, files: usize) {
         lora: None,
         tune: Tune::Text,
     };
-    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let mut src = hf_program(config.as_bytes(), &o).unwrap();
+    if let Some((from, to)) = edit {
+        assert!(src.contains(from), "{name}: no `{from}`");
+        src = src.replacen(from, to, 1);
+    }
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "moe.frugl", &src)));
 
