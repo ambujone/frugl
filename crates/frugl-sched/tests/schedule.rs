@@ -470,3 +470,48 @@ output kept = %kept
     assert_eq!(adds(&p), 1);
     assert!(p.kernels.iter().all(|k| !k.label.starts_with("mul")));
 }
+
+/// On a GPU a value times a constant that only matmuls read is not
+/// stored: their GEMMs read the value and scale their products.
+#[test]
+fn gemms_scale_their_products_by_a_constant_of_an_operand() {
+    let g = text::parse(
+        r#"
+param a: f32[2,4] = zeros
+input x: f32[3,4]
+input h: f32[3,2]
+%a = param(a) : f32[2,4]
+%x = input(x) : f32[3,4]
+%h = input(h) : f32[3,2]
+%two = const(2.0) : f32[3,4]
+%g = mul(%two, %x) : f32[3,4]
+%down = matmul(%g, %a, tb) : f32[3,2]
+%grad = matmul(%h, %g, ta) : f32[2,4]
+%half = const(0.5) : f32[3,2]
+%e = mul(%h, %half) : f32[3,2]
+%both = matmul(%e, %g, ta) : f32[2,4]
+%f = exp(%e) : f32[3,2]
+output down = %down
+output grad = %grad
+output both = %both
+output f = %f
+"#,
+    )
+    .unwrap();
+    let muls = |p: &frugl_sched::KernelProgram| {
+        let mul = |k: &&Kernel| k.label.starts_with("mul");
+        p.kernels.iter().filter(mul).count()
+    };
+    let cpu = schedule(&g).unwrap();
+    assert!(gemms(&cpu).iter().all(|g| g.alpha == 1.0));
+    assert_eq!(muls(&cpu), 2);
+
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let gs = gemms(&p);
+    // `g` is `x` times 2 for each GEMM. `e` is stored, since `f` reads it.
+    assert_eq!(gs.iter().map(|g| g.alpha).collect::<Vec<_>>(), [2.0; 3]);
+    assert_eq!(p.buffer(gs[0].a.buf).kind, BufKind::Input);
+    assert_eq!(p.buffer(gs[1].b.buf).kind, BufKind::Input);
+    assert_eq!(p.buffer(gs[2].a.buf).kind, BufKind::Temp);
+    assert_eq!(muls(&p), 1);
+}
