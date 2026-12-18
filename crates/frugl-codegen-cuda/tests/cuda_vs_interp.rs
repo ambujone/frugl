@@ -747,6 +747,21 @@ fn rows_of_every_width() {
     assert!(n.rows >= 4);
 }
 
+/// Kernels with at most 8 inner iterations for each of many rows run one
+/// thread per row. One with 9 and one with a single row run as blocks.
+#[test]
+fn short_rows_run_one_thread_each() {
+    let n = check(Case {
+        name: "short_rows",
+        src: include_str!("graphs/short_rows.fgir"),
+        steps: 2,
+        seed: 4,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.threads, n.rows, n.serial), (5, 2, 0));
+}
+
 #[test]
 fn gather_and_scatter_add() {
     let n = check(Case {

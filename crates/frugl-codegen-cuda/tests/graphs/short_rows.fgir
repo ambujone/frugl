@@ -1,0 +1,28 @@
+// Reductions over a few values in many rows, which run one thread per row,
+// next to ones over 9 values and over one row, which run as blocks.
+input x: f32[300,2]
+input y: f32[70,8]
+input z: f32[70,9]
+input h: f32[5,2,40]
+input v: f32[8]
+
+%x = input(x) : f32[300,2]
+%y = input(y) : f32[70,8]
+%z = input(z) : f32[70,9]
+%h = input(h) : f32[5,2,40]
+%v = input(v) : f32[8]
+%sx = reduce_sum(%x, axes=[1]) : f32[300]
+%mx = reduce_max(%x, axes=[1], keep) : f32[300,1]
+%sy = reduce_sum(%y, axes=[1]) : f32[70]
+%py = softmax(%y) : f32[70,8]
+%sz = reduce_sum(%z, axes=[1]) : f32[70]
+%sh = reduce_sum(%h, axes=[1]) : f32[5,40]
+%sv = reduce_sum(%v, axes=[0]) : f32[]
+
+output sx = %sx
+output mx = %mx
+output sy = %sy
+output py = %py
+output sz = %sz
+output sh = %sh
+output sv = %sv
