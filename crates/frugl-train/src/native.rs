@@ -362,6 +362,18 @@ const ONCE: &str = "frugl_train_once";
 const BATCH: &[&str] = &["idx", "tgt", crate::MASK, crate::ADV];
 const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 
+/// What the GEMMs of the CUDA model named `name` give cuBLAS. A prompt's
+/// matmuls have many rows, which tensor cores are fast at. So have a
+/// training step's, which takes the rounding of its activations and their
+/// gradients to f16, as training with mixed precision does.
+fn widen(name: &str) -> Widen {
+    match name {
+        PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
+        STEP => Widen::F16Rounded,
+        _ => Widen::F32,
+    }
+}
+
 impl Trainer {
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache. Fails if the step was fitted for another target.
@@ -1569,16 +1581,7 @@ fn load<'p>(
             Device::Cpu => emit(p, layout, &opts),
             Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
             Device::Cuda | Device::CudaEmulated => {
-                // A prompt's matmuls have many rows, which tensor cores
-                // are fast at. So have a training step's, which takes the
-                // rounding of its activations and their gradients to f16,
-                // as training with mixed precision does.
-                let widen = match name {
-                    PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
-                    STEP => Widen::F16Rounded,
-                    _ => Widen::F32,
-                };
-                frugl_codegen_cuda::emit_with(p, layout, &opts, widen)
+                frugl_codegen_cuda::emit_with(p, layout, &opts, widen(name))
             }
         };
         for f in src.map_err(|e| e.0)?.files {
