@@ -8,10 +8,15 @@
 //! `qwen3_moe.rs`, which checks the logits of the same program against
 //! transformers.
 
+#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
+mod tools;
+
 use frugl_interp::Env;
 use frugl_ir::Leaf;
+use frugl_sched::Target;
 use frugl_train::{
-    Batch, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune, Weights, hf_program,
+    Batch, COptions, Device, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
+    Weights, hf_program,
 };
 use std::path::PathBuf;
 
@@ -98,6 +103,13 @@ fn data(name: &str) -> PathBuf {
     dir
 }
 
+fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
+
 /// With b1 = 0, AdamW's first moment after one step is the gradient. Each
 /// gradient is checked against central differences of the forward loss in
 /// f64: every entry of a LoRA param, and 24 entries of each of the model's
@@ -179,6 +191,176 @@ fn gradients_match_central_differences() {
         let own = ["router_w", "gate_w", "up_w", "down_w"].map(of);
         assert_eq!(own, if frozen { [0; 4] } else { [3; 4] });
         assert_eq!(checked.len() == 24, frozen);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Training moves only the LoRA params and learns the batch, the same in
+/// the interpreter and in C, with the frozen params in bf16 and in q4. The
+/// arena of the compiled step is the plan, with and without a budget that
+/// needs recomputation.
+#[test]
+fn lora_trains_as_planned() {
+    let batch = batch();
+    let dir = data("train");
+    let m = program(&[]);
+    for weights in [Weights::Bf16, Weights::Q4] {
+        let fitted = |budget: Option<u64>| {
+            let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+            let fit = t.fit(budget).unwrap();
+            (t, fit)
+        };
+        let (t, plan) = fitted(None);
+        let d = weights.dtype();
+        for p in &t.step.params {
+            let experts = ["gate_w", "up_w", "down_w"];
+            if experts.iter().any(|w| p.name.starts_with(w)) {
+                assert_eq!(p.ty.dtype, d, "{}", p.name);
+            }
+        }
+        let start = || RunOptions {
+            from: Some(params(&m, false)),
+            batch: Some(&batch),
+            ..RunOptions::new(40, 3)
+        };
+        let before = (t.checkpoint(t.start_env::<f32>(start()).unwrap(), 0)).unwrap();
+        let run = t.run::<f32>(start(), |_| {}).unwrap();
+        let (first, last) = (run.losses[0], run.losses[39]);
+        println!("{d}: loss {first:.4} to {last:.4} in 40 steps");
+        assert!(last < first - 0.5, "{d}: {:?}", run.losses);
+        let after = t.checkpoint(run.env.clone(), 40).unwrap();
+        only_lora_moved(&before.params, &after.params);
+        assert!(after.states.iter().all(|s| s.name.contains("_lora_")));
+        assert_eq!(after.states.len(), 2 * 8 * 3);
+
+        if !tools::have_cc() {
+            eprintln!("C part skipped, no `cc` found");
+            continue;
+        }
+        let c = t.build_c(&portable()).unwrap();
+        // The arena holds a 64-byte header before the planned memory.
+        assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
+        let native = t.run_c(&c, start(), |_| {}).unwrap();
+        assert_eq!(native.losses, run.losses, "{d}");
+        assert_eq!(native.env.params, run.env.params, "{d}");
+
+        let budget = plan.total_bytes() - plan.plan.layout.transient_bytes / 4;
+        let (small, less) = fitted(Some(budget));
+        assert!(less.recomputed > 0 && less.total_bytes() <= budget, "{d}");
+        let c = small.build_c(&portable()).unwrap();
+        assert_eq!(c.step_arena_bytes as u64, less.total_bytes() + 64);
+        let recomputed = small.run_c(&c, start(), |_| {}).unwrap();
+        assert_eq!(recomputed.losses, run.losses, "{d}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `frugl export --merge-lora` adds the trained updates to the attention's
+/// weights. The model without LoRA then computes the logits of the model
+/// with it from the merged file, and other logits from its own weights.
+#[test]
+fn merged_updates_load_as_the_model_without_lora() {
+    let batch = batch();
+    let dir = data("merge");
+    let m = program(&[]);
+    let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
+    let start = RunOptions {
+        from: Some(params(&m, false)),
+        batch: Some(&batch),
+        ..RunOptions::new(10, 3)
+    };
+    let run = t.run::<f32>(start, |_| {}).unwrap();
+    let tuned = t.checkpoint(run.env, 10).unwrap().params;
+    let path = dir.join("merged.safetensors");
+    let lines = t.write_merged(&tuned, &path).unwrap();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(lines.iter().all(|l| l.ends_with("3 updates")), "{lines:?}");
+
+    let o = NewOptions {
+        batch: ROWS,
+        context: CONTEXT,
+        file: "moe.frugl".into(),
+        sharded: false,
+        lora: None,
+        tune: Tune::Text,
+    };
+    let config = CONFIG.replace("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
+    let base = frugl_front::compile(&hf_program(config.as_bytes(), &o).unwrap()).unwrap();
+    let base = Trainer::with_weights(&base, &dir, None, Weights::F32).unwrap();
+    let logits = |t: &Trainer, p: Vec<Saved>| {
+        let start = RunOptions {
+            from: Some(p),
+            ..RunOptions::new(0, 0)
+        };
+        let env = t.start_env::<f64>(start).unwrap();
+        t.forward(&env, &batch).unwrap().1
+    };
+    let apart = |a: &[f64], b: &[f64]| {
+        let diff = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        diff.fold(0.0, f64::max)
+    };
+    let want = logits(&t, tuned);
+    let merged = base.load_from(&path).unwrap();
+    assert!(apart(&want, &logits(&base, merged)) < 1e-5);
+    assert!(apart(&want, &logits(&base, params(&m, false))) > 1e-3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Asserts that `after` holds the frozen params of `before` bit for bit
+/// and that every LoRA param moved.
+fn only_lora_moved(before: &[Saved], after: &[Saved]) {
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(after) {
+        assert_eq!(a.name, b.name);
+        let same = (a.data.to_f32().iter())
+            .zip(b.data.to_f32().iter())
+            .all(|(x, y)| x.to_bits() == y.to_bits());
+        assert_eq!(same, !a.name.contains("_lora_"), "{}", a.name);
+    }
+}
+
+/// The CUDA step and the Metal step train the model as the interpreter
+/// does, with the frozen params in bf16, q8 and q4, in an arena of the
+/// planned size. The backward pass reads the experts a token picked as
+/// they are stored, which a CUDA kernel does for q8 and q4 too. Without a
+/// GPU the CUDA step is compiled as C. With `FRUGL_CUDA_NVCC=1` it is built
+/// with `nvcc` and runs on the GPU.
+#[test]
+fn gpu_steps_train_as_the_interpreter() {
+    if !tools::have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let cuda = match std::env::var_os("FRUGL_CUDA_NVCC") {
+        Some(v) if v == "1" => Device::Cuda,
+        _ => Device::CudaEmulated,
+    };
+    let metal = tools::have_metal().then_some(Device::Metal);
+    let batch = batch();
+    let dir = data("gpu");
+    let m = program(&[]);
+    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+        let start = || RunOptions {
+            from: Some(params(&m, false)),
+            batch: Some(&batch),
+            ..RunOptions::new(10, 3)
+        };
+        let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let want = t.run::<f32>(start(), |_| {}).unwrap().losses;
+        let plan = t.fit_for(None, Target::Gpu).unwrap();
+        for device in [Some(cuda), metal].into_iter().flatten() {
+            let c = t.build_native(&portable(), device, || {}).unwrap();
+            // The arena holds a 64-byte header before the planned memory.
+            assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
+            let run = t.run_c(&c, start(), |_| {}).unwrap();
+            for (a, b) in run.losses.iter().zip(&want) {
+                assert!(
+                    (a - b).abs() < 1e-4 * b.abs(),
+                    "{weights:?} on {device:?}: {a}, interpreter {b}"
+                );
+            }
+            assert!(run.losses[9] < run.losses[0], "{:?}", run.losses);
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
