@@ -21,4 +21,6 @@ pub use kir::{
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;
-pub use schedule::{SchedError, Target, compute_dtype, own_buffers, schedule, schedule_for};
+pub use schedule::{
+    SchedError, Target, compute_dtype, is_view, own_buffers, schedule, schedule_for,
+};

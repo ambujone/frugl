@@ -711,6 +711,15 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
         .collect()
 }
 
+/// True for ops that only describe a view of their argument, so their
+/// value takes no memory of its own.
+pub fn is_view(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
+    )
+}
+
 /// For each node, whether it is a put into a state that it updates and
 /// that nothing else reads, so that it can write the state in place. A KV
 /// cache takes the keys and values of new positions this way.
