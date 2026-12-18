@@ -414,8 +414,7 @@ fn f16_weights() {
     );
     check_with(case(), Target::Cuda, tol(), Widen::F32);
     check_with(case(), Target::Cuda, tol(), Widen::F16);
-    let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
-    check_with(case(), Target::Cuda, rounded, Widen::F16Rounded);
+    check_with(case(), Target::Cuda, ROUNDED_TOL, Widen::F16Rounded);
 }
 
 /// The matmuls of a model that generates text with q8 or q4 weights, of
@@ -1538,8 +1537,8 @@ fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) 
 /// Largest error of a GEMM relative to the largest element of C.
 const GEMM_TOL: f64 = 1e-5;
 
-/// The same on a GPU for a GEMM whose A is rounded to f16, where each
-/// product is off by up to 2^-12 of its size.
+/// The same for a GEMM whose A is rounded to f16, where each product is
+/// off by up to 2^-12 of its size. The C build rounds A as the GPU does.
 const ROUNDED_TOL: f64 = 1e-3;
 
 /// GEMMs of many shapes, with each transpose flag, batches with and
@@ -1789,7 +1788,7 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let tol = match widen {
-            Widen::F16Rounded if on_gpu() => ROUNDED_TOL,
+            Widen::F16Rounded => ROUNDED_TOL,
             _ => GEMM_TOL,
         };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {

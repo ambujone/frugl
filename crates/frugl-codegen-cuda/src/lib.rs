@@ -36,7 +36,10 @@
 //! q8 or q4 as stored. Both stop at the filled part of a KV cache. Any
 //! other GEMM whose B is a bf16, q8 or q4 param widens B to f32 or f16 a
 //! slice at a time for cuBLAS (see [`Widen`]), and one whose B is in f16,
-//! such as a KV cache, widens the filled part of it to f32.
+//! such as a KV cache, widens the filled part of it to f32. A GEMM that
+//! rounds its A to f16 stores the copy in memory outside the arena, or in
+//! the arena buffer that a step scheduled for
+//! [`frugl_sched::Target::CudaStep`] names (see [`frugl_sched::Half`]).
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -537,14 +540,33 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
     let half = half(g, widen);
-    let (callee, b) = match q {
-        DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
+    // Where A in f16 goes: memory outside the arena, or the buffer that
+    // the scheduler gave a GEMM whose A it knows to be rounded.
+    let kept = match g.half {
+        Some(_) if half != 2 || g.batch != 1 || q == DType::F32 => {
+            return Err(CgError(format!(
+                "a GEMM of {} x {}x{}x{} keeps its A in f16, but does not round it",
+                g.batch, g.m, g.n, g.k
+            )));
+        }
+        Some(h) => format!(", {}, {}", addr[h.buf.index()], h.kept as u8),
+        None => ", FRUGL_CUDA_OUTSIDE, 0".to_string(),
+    };
+    let (callee, b, kept) = match q {
+        DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b), ""),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
-        DType::F16 if half != 0 && b_is_weights(p, g) => {
-            (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
+        DType::F16 if half != 0 && b_is_weights(p, g) => (
+            format!("frugl_cuda_gemm_half(m_, {half}, "),
+            operand(&g.b),
+            &kept[..],
+        ),
+        DType::F16 if g.half.is_some() => {
+            return Err(CgError(
+                "a GEMM keeps its A in f16 for a B that is widened".into(),
+            ));
         }
-        DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
+        DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b), ""),
         DType::BF16 | DType::Q8 | DType::Q4 => {
             let at = addr[g.b.buf.index()];
             let (b, s) = match q.is_quantized() {
@@ -562,12 +584,13 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
             (
                 format!("frugl_cuda_gemm_narrow(m_, {half}, {kind}, "),
                 format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
+                &kept[..],
             )
         }
         d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
     };
     Ok(format!(
-        "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {});",
+        "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {}{kept});",
         g.ta as u8,
         g.tb as u8,
         g.batch,
@@ -606,9 +629,10 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// most that any of them does. A GEMM that stops at a limit needs at
 /// most this.
 ///
-/// A widened slice of B is at most 16 MiB, but A in f16 grows with A: the
-/// gradient of the logits that a training step multiplies by the LM head
-/// takes 2 bytes per logit.
+/// A widened slice of B is at most 16 MiB, but A in f16 grows with A. A
+/// GEMM whose A in f16 the arena holds ([`Gemm::half`]) takes none for
+/// it: the gradient of the logits that a training step multiplies by the
+/// LM head is such an A, of 2 bytes per logit.
 pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
     const WIDE: usize = 1 << 22;
@@ -618,10 +642,13 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         // B's rows as stored and their length, and A in f16.
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let f16 = |values: usize| values.div_ceil(8) * 4;
-        let a = f16(if half == 1 { 2 } else { 1 } * g.m * g.k);
+        let a = match g.half {
+            Some(_) => 0,
+            None => f16(if half == 1 { 2 } else { 1 } * g.m * g.k) + FACTORS,
+        };
         match g.b.dtype {
             DType::F32 => 0,
-            DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
+            DType::F16 if half != 0 && b_is_weights(p, g) => a,
             DType::F16 => {
                 let each = if g.b.batch_stride > 0 { g.batch } else { 1 } * cols;
                 let step = (WIDE / each).max(1).min(rows);
@@ -631,7 +658,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
                 let slice = (WIDE / cols).max(1).min(rows) * cols;
                 match half {
                     0 => slice,
-                    _ => f16(slice) + a + FACTORS,
+                    _ => f16(slice) + a,
                 }
             }
         }
