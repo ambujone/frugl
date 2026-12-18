@@ -272,7 +272,7 @@ fn merged_updates_load_as_the_model_without_lora() {
     let run = t.run::<f32>(start, |_| {}).unwrap();
     let tuned = t.checkpoint(run.env, 10).unwrap().params;
     let path = dir.join("merged.safetensors");
-    let lines = t.write_merged(&tuned, &path).unwrap();
+    let lines = t.write_merged(&tuned, &path, false).unwrap();
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines.iter().all(|l| l.ends_with("3 updates")), "{lines:?}");
 
