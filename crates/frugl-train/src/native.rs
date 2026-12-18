@@ -35,7 +35,7 @@ use crate::{
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GemmLib, Options, emit};
-use frugl_codegen_cuda::Widen;
+use frugl_codegen_cuda::{Dot, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
@@ -65,6 +65,10 @@ pub struct COptions {
     /// The kernel that runs the GEMMs of Metal steps, unless
     /// `portable_gemm` asks for the reference one.
     pub gpu_gemm: GemmKernel,
+    /// CUDA steps other than the training step multiply q8 and q4 weights
+    /// with their other operand rounded to 8 bits, in integers (see
+    /// [`Dot::Int8`]). Text is generated faster and may differ a little.
+    pub int8_dot: bool,
     /// A directory to keep compiled steps in. A step whose C source and
     /// compiler flags match a kept one is loaded without compiling.
     pub cache: Option<PathBuf>,
@@ -1453,6 +1457,10 @@ fn load<'p>(
     } else {
         opts.gpu_gemm
     };
+    let dot = match opts.int8_dot {
+        true => Dot::Int8,
+        false => Dot::F32,
+    };
     for (name, p, layout) in models {
         names.push(name);
         let opts = Options {
@@ -1474,7 +1482,11 @@ fn load<'p>(
                     STEP => Widen::F16Rounded,
                     _ => Widen::F32,
                 };
-                frugl_codegen_cuda::emit_with(p, layout, &opts, widen)
+                let dot = match name {
+                    STEP => Dot::F32,
+                    _ => dot,
+                };
+                frugl_codegen_cuda::emit_gemms(p, layout, &opts, widen, dot)
             }
         };
         for f in src.map_err(|e| e.0)?.files {
