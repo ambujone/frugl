@@ -292,6 +292,5 @@ A star helps other people find frugl.
 ---
 
 Made by Ambuj A. Report bugs in an
-[issue](https://github.com/ambujone/frugl/issues). Licensed under either the
-[MIT license](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE)
-at your option.
+[issue](https://github.com/ambujone/frugl/issues). Licensed under the
+[MIT license](LICENSE).

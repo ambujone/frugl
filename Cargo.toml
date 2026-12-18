@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "A programming language and compiler for building LLMs"
 repository = "https://github.com/ambujone/frugl"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 publish = false
 
 [workspace.dependencies]
