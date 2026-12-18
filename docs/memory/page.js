@@ -287,7 +287,7 @@ $("clear").onclick = () => { if (!busy) { lessons = []; show(); empty(); } };
 $("again").onclick = () => { if (!busy) { start(); $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" }); } };
 
 let wait;
-addEventListener("resize", () => { clearTimeout(wait); wait = setTimeout(layout, 120); });
+new ResizeObserver(() => { clearTimeout(wait); wait = setTimeout(layout, 60); }).observe($("stage"));
 new IntersectionObserver(([e]) => stage.wake(e.isIntersecting)).observe($("stage"));
 layout();
 start();
