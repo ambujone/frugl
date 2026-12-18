@@ -600,8 +600,8 @@ fn loss_and_gradients_match_transformers() {
 /// The LoRA layers of a block that read the same value run their first
 /// products as one GEMM on an NVIDIA GPU: those of the query, key and value
 /// layers of a block with full attention and those of the gate and up
-/// layers of every block. Each such group of layers has one kernel that
-/// copies its matrices and saves a GEMM for each layer but one. The
+/// layers of every block. Each such group of layers copies
+/// its matrices below each other and saves a GEMM for each layer but one. The
 /// products of their gradients are joined only if every reader of a
 /// gradient comes after the last of them. A fitted step updates each
 /// matrix right after its gradient, so there they stay as they are. The
@@ -645,14 +645,17 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
         let saved: Vec<usize> = (0..joins.count())
             .map(|j| {
                 let of = |part: &str| format!("join{j}.{part}");
-                let copy = (p.kernels.iter()).find(|k| name(k.writes()[0]) == of("matrices"));
-                let frugl_sched::KernelBody::Loop(copy) = &copy.unwrap().body else {
-                    panic!("a GEMM writes the matrices of join {j}")
-                };
+                let copies = (p.kernels.iter()).filter(|k| name(k.writes()[0]) == of("matrices"));
+                let n: usize = copies
+                    .map(|k| match &k.body {
+                        frugl_sched::KernelBody::Loop(l) => l.passes[0].stores.len(),
+                        frugl_sched::KernelBody::Gemm(_) => panic!("a GEMM writes matrices"),
+                    })
+                    .sum();
                 let grads = gemms.iter().filter(|g| name(g.c.buf) == of("grads"));
                 let input = (gemms.iter())
                     .any(|g| name(g.a.buf) == of("grads") && name(g.b.buf) == of("matrices"));
-                let (n, grads) = (copy.passes.len(), grads.count());
+                let grads = grads.count();
                 assert!(grads == 0 || grads == n, "join {j}");
                 (n - 1) * (1 + if grads == n { 1 + input as usize } else { 0 })
             })

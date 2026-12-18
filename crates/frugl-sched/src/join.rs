@@ -21,7 +21,7 @@
 //!
 //! - With the matrices stored one below the other in `A`, the values `y`
 //!   are the columns of `x @ A.T`. The matrices stay where they are
-//!   stored: one kernel copies them into `A` in every step.
+//!   stored and are copied into `A` in every step.
 //! - With the gradients `dy` stored side by side in `D`, the gradients
 //!   `da` are the rows of `D.T @ x`. Each `dy` must be a matmul, whose
 //!   GEMM then stores it in its columns of `D`.
