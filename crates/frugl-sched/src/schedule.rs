@@ -2,7 +2,7 @@
 //! into the one kernel that reads them and views folded into strides.
 
 use crate::copies::drop_copies;
-use crate::join::{Joins, Role, joins};
+use crate::join::{Group, Joins, Role, joins};
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
     Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
@@ -1774,10 +1774,38 @@ impl Sched<'_> {
         (columns(buf, &all, at, ty), cols)
     }
 
+    /// A copy of the matrices of `down`, the products `x @ a.T` of join
+    /// `j`, one below the other, each with `cols` columns. One kernel
+    /// copies those next to each other that have as many rows, in the order
+    /// their elements are stored.
+    fn stacked(&mut self, down: &Group, j: usize, cols: usize, src: &Src) -> BufferId {
+        let g = self.g;
+        let ty = TensorType::new(DType::F32, [down.size, cols]);
+        let out = self.temp(format!("join{j}.matrices"), &ty, &src.origin);
+        let matrices: Vec<(NodeId, usize)> = (down.nodes.iter().zip(&down.at))
+            .map(|(&n, &at)| (g.node(n).args[1], at))
+            .collect();
+        for same in matrices.chunk_by(|a, b| g.ty(a.0) == g.ty(b.0)) {
+            let ty = g.ty(same[0].0);
+            let (outer, inner) = ew_split(&ty.shape);
+            let mut lb = Lb::default();
+            lb.pass(inner);
+            for &(a, at) in same {
+                let v = lb.load_same(&Val::View(self.param(a)), ty.dtype);
+                let to = access(out, (at * cols) as isize, contiguous(&ty.shape));
+                lb.store(to, v, false);
+            }
+            let all = ty.with_shape([same.len() * ty.shape[0], cols]);
+            let label = format!("copy {all} for matmul");
+            self.push(src, label, KernelBody::Loop(lb.finish(outer, true)));
+        }
+        out
+    }
+
     /// The value of matmul `id`, a product `x @ a.T` or `dy.T @ x` of a
     /// join (see [`joins`]): its part of the result of one GEMM. The first
-    /// product `x @ a.T` runs the GEMM of them all, after a kernel that
-    /// copies the matrices one below the other. The last product
+    /// product `x @ a.T` runs the GEMM of them all, after the kernels that
+    /// copy the matrices one below the other. The last product
     /// `dy.T @ x` runs the GEMM of those. Both multiply by the scale of
     /// `x`, if it has one (see [`scales`]).
     fn joined(&mut self, id: NodeId, n: &Node, src: &Src) -> View {
@@ -1807,16 +1835,7 @@ impl Sched<'_> {
                     let src = &of(&join.down.nodes);
                     let (x, xty) = first;
                     let cols = xty.shape[r - 1];
-                    let mty = TensorType::new(DType::F32, [rows, cols]);
-                    let parts: Vec<_> = (join.down.nodes.iter().zip(&join.down.at))
-                        .map(|(&d, &at)| {
-                            let a = g.node(d).args[1];
-                            (Val::View(self.param(a)), g.ty(a), vec![at, 0])
-                        })
-                        .collect();
-                    let name = format!("join{j}.matrices");
-                    let copy = format!("copy {mty} for matmul");
-                    let matrices = self.place(src, copy, name, &mty, false, &parts);
+                    let matrices = self.stacked(&join.down, j, cols, src);
                     self.joined[j].matrices = Some(matrices);
                     let a = self.matrix(&x, xty, false, false, src);
                     let b = (whole(matrices, cols), true);
