@@ -982,7 +982,9 @@ LoRA trains a small low-rank update to some weight matrices and keeps the
 model's own weights as they are. `frugl new --lora RANK` writes a program
 with LoRA, for any model that `frugl new` takes. By default it adapts all
 seven linear layers of each layer: the q, k, v and o projections of
-attention and the gate, up and down projections of the MLP.
+attention and the gate, up and down projections of the MLP. In a
+[mixture of experts](#lora-on-the-attention) it adapts the four of the
+attention.
 `--lora-targets` picks fewer, such as `q,v`, and `--lora-alpha` sets
 alpha, twice the rank by default.
 
@@ -2536,9 +2538,46 @@ temperature 0, `frugl sample --prompts` wrote the same tokens as
 transformers in float32 for 4 questions in the model's chat format: 40
 tokens for 3 of them and the whole reply of 9 tokens for the fourth.
 
-Not checked yet: the logits of Qwen3-30B-A3B, a context longer than 4096
-and training. `frugl new --lora` refuses a mixture of experts, and a full
-fine-tune of one has not been run.
+Not checked yet: the logits of Qwen3-30B-A3B and a context longer than
+4096.
+
+### LoRA on the attention
+
+`frugl new --lora RANK` adds LoRA to the q, k, v and o projections of the
+attention of a mixture-of-experts model. The experts and the router stay
+frozen, so `--lora-targets` takes only those four and `gate`, `up`, `down`
+and `all` are refused. The gradient of an update goes back through the
+experts that each token picked in the later layers and through the shares
+that the routers gave them. Which experts a token picks has no gradient,
+as in transformers. The step reads the picked experts where the params
+hold them, in bf16, q8 or q4, forward and backward.
+
+```
+frugl new Qwen/Qwen3-30B-A3B --lora 16 --weights q4 -o moe.frugl
+frugl plan moe.frugl
+```
+
+For Qwen3-30B-A3B with q4 weights a rank-16 update adds 13,369,344
+params. `frugl plan` gives 23.36 GiB for 4 rows of 128 tokens, of which
+16.04 GiB are the params. With `--budget 21.5GiB` it recomputes values in
+the backward pass and plans 21.43 GiB, and with `--budget 17GiB` 16.92 GiB.
+`frugl fit Qwen/Qwen3-30B-A3B --task lora --weights q4 --budget 21.5GiB`
+plans 21.31 GiB for one row of 1,024 tokens. These are plans: the model
+has not trained yet.
+
+`crates/frugl-train/tests/qwen3_moe_lora.rs` checks the step on a model
+with 3 layers and 8 experts, 3 for each token. Every gradient of the 24
+LoRA tensors is within 1.2e-10 of central differences in f64, and so are
+those of the router and the experts when nothing is frozen. In 40 steps on
+one batch the loss went from 3.950 to 3.399 with bf16 weights and from
+4.039 to 3.434 with q4. The C step gave the interpreter's losses bit for
+bit, moved only the LoRA params and ran in an arena of the planned size,
+also with a budget that makes it recompute. The same model trains on
+Metal and with the CUDA step compiled as C.
+
+Not run yet: LoRA on a model of the Hub such as Qwen3-30B-A3B, and the
+CUDA step on a GPU. LoRA on the experts and a full fine-tune of a mixture
+have not been run either.
 
 ## Qwen 3.5
 
