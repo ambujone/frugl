@@ -288,8 +288,8 @@ the program that `frugl new` writes. `frugl new` takes `--batch` and
 
 You can also [check a model in your browser](https://ambujone.github.io/frugl/)
 with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5
-or Gemma 3 model of up to about 8B. Gemma 4 E2B has a table that is too large for
-the browser, so use `frugl fit` for it.
+or Gemma 3 model of up to about 8B. Gemma 4 E2B and E4B have a table that is
+too large for the browser, so use `frugl fit` for them.
 
 ## Commands
 
@@ -1333,16 +1333,16 @@ The capital of Italy is Rome.
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows nine kinds of templates: ChatML, which
 SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 E2B and
-that of Mistral 7B Instruct v0.3. Another template is an error. frugl writes the template in
-Rust instead of running its Jinja code, and its tokens are those of
-transformers' `apply_chat_template` on 10 conversations for each of
-SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B Instruct, on 27 for
-Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B and Qwen3.8-27B, on
-13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it and on 15 for
-Mistral-7B-Instruct-v0.3. With a SentencePiece tokenizer, they
-were checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral:
-the tokens and masks are those that transformers' `PreTrainedTokenizerFast`
+3.8's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4 (E2B and
+E4B) and that of Mistral 7B Instruct v0.3. Another template is an error.
+frugl writes the template in Rust instead of running its Jinja code, and its
+tokens are those of transformers' `apply_chat_template` on 10 conversations
+for each of SmolLM2-135M, Qwen2.5-0.5B, Llama 3.2 1B and Llama 3 8B
+Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
+and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for gemma-4-E2B-it and on
+15 for Mistral-7B-Instruct-v0.3. With a SentencePiece tokenizer, they were
+checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
+tokens and masks are those that transformers' `PreTrainedTokenizerFast`
 gives. Llama 3.2's template writes today's date into the system message in
 transformers. frugl writes the date the template falls back to, 26 Jul 2024,
 so the tokens do not change from day to day. The check gave transformers
@@ -1976,7 +1976,8 @@ Otherwise it stops and names the config field it cannot follow: a
 context, an activation other than SiLU and extra biases. It also refuses
 other architectures. `Gemma3ForCausalLM` gets a program of its own,
 described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face). So do Gemma 4
-E2B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
+E2B and E4B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) and
+[Gemma 4 E4B](#gemma-4-e4b),
 `Qwen3MoeForCausalLM`, described in
 [Mixture-of-experts models](#mixture-of-experts-models), and
 `Qwen3_5ForConditionalGeneration`, described in [Qwen 3.5](#qwen-35). The
@@ -2997,8 +2998,8 @@ yet.
 The text model of [Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it)
 has 7,463,013,418 params in 42 layers of 2560 channels. It has 2 key/value
 heads where E2B has 1, and the MLP has the same size in every layer. The last
-18 layers read the keys and values of layer 22 or 23. The download is 16.0 GB
-and needs no sign-in.
+18 layers read the keys and values of layer 22 or 23. The chat template is
+the same file as E2B's. The download is 16.0 GB and needs no sign-in.
 
 ```
 frugl chat google/gemma-4-E4B-it --weights q4
@@ -3247,8 +3248,8 @@ the two PyTorch models.
   Gemma 4 cannot take images.
 - Training data is text or conversations. Chat knows nine formats
   (templates): ChatML (SmolLM2, Qwen2.5), those of Qwen3, Qwen 3.5, Qwen 3.6,
-  Qwen 3.8 and Gemma 4 E2B with thinking off, Llama 3, Gemma 3 and Mistral 7B
-  Instruct v0.3. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 write
+  Qwen 3.8 and Gemma 4 (E2B and E4B) with thinking off, Llama 3, Gemma 3 and
+  Mistral 7B Instruct v0.3. Only those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 write
   tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
