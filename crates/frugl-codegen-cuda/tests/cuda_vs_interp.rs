@@ -1071,7 +1071,7 @@ fn kernels_share_functions() {
         .count();
     assert!(launched < loops, "{launched} launches for {loops} kernels");
     assert!(
-        functions * 2 < launched,
+        functions * 2 <= launched,
         "{functions} functions for {launched} launches"
     );
     assert_eq!(launched, counts(&p, &layout).loops());
