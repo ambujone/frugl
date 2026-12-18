@@ -212,7 +212,11 @@ pub fn emit_with(
                 let launch = launch(p, &addr, l);
                 serial += (launch == Launch::Serial) as usize;
                 unchecked |= kernel::indexed(l);
-                kernel::kernel(p, &addr, l, launch, guard)?
+                let unread = match launch {
+                    Launch::Rows { .. } => unread(p, i, l),
+                    _ => Vec::new(),
+                };
+                kernel::kernel(p, &addr, l, launch, guard, &unread)?
             }
             KernelBody::Gemm(g) => {
                 gemms += 1;
@@ -403,12 +407,84 @@ fn reported(p: &KernelProgram) -> Option<Vec<frugl_sched::BufferId>> {
     ok.then_some(states)
 }
 
+/// The input that holds limit `l` of `g`, if the cuBLAS call of `g` stops
+/// at it: the host reads an input from the caller's memory. Reading any
+/// other limit would wait for the GPU, and a B in bf16, q8 or q4 holds
+/// weights and no cache.
+fn host_limit(p: &KernelProgram, g: &Gemm, l: &Limit) -> Option<usize> {
+    let cache = matches!(g.b.dtype, DType::F32 | DType::F16);
+    p.inputs.iter().position(|&b| cache && b == l.buf)
+}
+
+/// True if `g` reads nothing of A past its limit along k.
+fn stops_along_k(p: &KernelProgram, g: &Gemm) -> bool {
+    match &g.k_limit {
+        Some(_) if gemv::fits(g) => !g.tb,
+        Some(l) => host_limit(p, g, l).is_some(),
+        None => false,
+    }
+}
+
+/// The buffers that row kernel `i` of `p`, `l`, stores in a pass with a
+/// limit and that nothing reads past it, so the pass need not store the
+/// zeros there. Such a buffer is a temp whose rows the pass fills along
+/// its inner loop, as a softmax fills the scores of an attention. Its only
+/// readers are passes of `l` with the same limit and GEMMs that take it as
+/// an A with the same rows and stop at the same limit along k: the GEMM of
+/// the scores and the cached values.
+fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferId> {
+    let mut out = Vec::new();
+    for pass in &l.passes {
+        let (Some(limit), [t]) = (pass.limit, &pass.inner[..]) else {
+            continue;
+        };
+        let t = *t as isize;
+        for s in &pass.stores {
+            let x = s.access.buf;
+            let rows = |offset: isize, strides: &[isize]| {
+                (offset - s.access.offset) % t == 0 && strides.iter().all(|d| d % t == 0)
+            };
+            let temp = p.buffer(x).kind == frugl_sched::BufKind::Temp
+                && p.outputs.iter().all(|(_, b)| *b != x);
+            let along = |a: &Access| {
+                let last = a.strides.split_last();
+                a.index.is_none() && last.is_some_and(|(&d, outer)| d == 1 && rows(a.offset, outer))
+            };
+            let filled = along(&s.access);
+            let own = l.passes.iter().all(|q| {
+                let same = (q.limit, &q.inner) == (pass.limit, &pass.inner);
+                q.accesses()
+                    .filter(|a| a.buf == x)
+                    .all(|a| same && along(a))
+            });
+            let others = p.kernels.iter().enumerate().all(|(j, k)| {
+                j == i
+                    || !k.reads().contains(&x)
+                    || match &k.body {
+                        KernelBody::Gemm(g) => {
+                            g.a.buf == x
+                                && g.b.buf != x
+                                && g.c.buf != x
+                                && !g.ta
+                                && (g.k as isize, g.a.ld as isize) == (t, t)
+                                && rows(g.a.offset as isize, &[g.a.batch_stride as isize])
+                                && g.k_limit == Some(limit)
+                                && stops_along_k(p, g)
+                        }
+                        KernelBody::Loop(_) => false,
+                    }
+            });
+            if temp && filled && own && others && !out.contains(&x) {
+                out.push(x);
+            }
+        }
+    }
+    out
+}
+
 /// The call that runs `g`, with its operands as byte offsets in the arena.
 /// It stops at a limit of `g` that is an input, such as the position that
-/// a KV cache is filled up to, which the host reads from the caller's
-/// memory. Reading any other limit would wait for the GPU, so it is
-/// ignored, as are those of a B in bf16, q8 or q4, which holds weights and
-/// no cache.
+/// a KV cache is filled up to (see [`host_limit`]).
 fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<String, CgError> {
     let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
     if dims.iter().any(|&d| d > i32::MAX as usize) {
@@ -438,13 +514,12 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
         )
     };
     let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
-    let dim = |n: usize, l: &Option<Limit>| {
-        let input = |l: &Limit| p.inputs.iter().position(|&b| b == l.buf);
-        let l = l.filter(|_| matches!(g.b.dtype, DType::F32 | DType::F16));
-        match l.and_then(|l| Some((input(&l)?, l.offset))) {
-            Some((i, at)) => format!("frugl_limit(((const int32_t *)inputs[{i}])[{at}], {n})"),
-            None => n.to_string(),
-        }
+    let dim = |n: usize, l: &Option<Limit>| match l.and_then(|l| Some((host_limit(p, g, &l)?, l))) {
+        Some((i, l)) => format!(
+            "frugl_limit(((const int32_t *)inputs[{i}])[{}], {n})",
+            l.offset
+        ),
+        None => n.to_string(),
     };
     // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
     // of B's first value or code and of its block's scale.

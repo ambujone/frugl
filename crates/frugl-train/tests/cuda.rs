@@ -436,6 +436,50 @@ fn prefill_reads_only_the_filled_cache() {
     }
 }
 
+/// The softmax of a prefill stops at the filled part of the cache and
+/// stores no zeros past it: the GEMM that reads its rows stops there too.
+/// It stores them for a GEMM that reads on.
+#[test]
+fn a_prefill_stores_no_zeros_past_the_cache() {
+    let edits = [
+        ("const maxT = 64;", "const maxT = 256;"),
+        ("const T = 64;", "const T = 256;"),
+    ];
+    let t = cached(
+        trainer(SHAKESPEARE, &edits, Allow::default()),
+        None,
+        DType::F16,
+    );
+    let prefill = &t.kv.as_ref().unwrap().prefill;
+    let mut p = frugl_sched::schedule_for(prefill, Target::Gpu).unwrap();
+    // The scores of a chunk have too many rows for a GEMV, so cuBLAS reads them.
+    let chunk = p.kernels.iter().any(|k| match &k.body {
+        frugl_sched::KernelBody::Gemm(g) => g.k_limit.is_some() && g.m > 8,
+        _ => false,
+    });
+    assert!(chunk);
+    let zeros = |p: &frugl_sched::KernelProgram| {
+        let layout = frugl_plan::plan_for(p, Target::Gpu).layout;
+        let opts = frugl_codegen_c::Options {
+            name: "prefill".into(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+            split: None,
+        };
+        let files = frugl_codegen_cuda::emit(p, &layout, &opts).unwrap().files;
+        let cu = files.iter().find(|f| f.0 == "prefill.cu").unwrap();
+        assert!(cu.1.contains("for (; n_ < e_; "));
+        cu.1.matches("] = 0;\n").count()
+    };
+    assert_eq!(zeros(&p), 0);
+    for k in &mut p.kernels {
+        if let frugl_sched::KernelBody::Gemm(g) = &mut k.body {
+            g.k_limit = None;
+        }
+    }
+    assert!(zeros(&p) > 0);
+}
+
 /// `frugl serve` keeps the KV cache in f16 on CUDA, in half the bytes, and
 /// the C backend keeps f32. Each prefill of a model with a long context,
 /// the one of 256 tokens and the one of 64, gives C's logits with it, for
