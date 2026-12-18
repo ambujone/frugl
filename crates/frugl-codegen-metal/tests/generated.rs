@@ -51,3 +51,13 @@ fn small_kernels_source_is_unchanged() {
         include_str!("../../frugl-codegen-cuda/tests/graphs/small_kernels.fgir"),
     );
 }
+
+/// Metal runs a norm as the kernels that `frugl-sched` and its own passes
+/// make, not as the one row kernel of the CUDA backend.
+#[test]
+fn norm_source_is_unchanged() {
+    golden(
+        "norm",
+        include_str!("../../frugl-codegen-cuda/tests/graphs/norm.fgir"),
+    );
+}
