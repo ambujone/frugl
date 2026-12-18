@@ -839,6 +839,8 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
     ));
     planned_matches_no_reuse("split_plan", &split, 3, 1, &[("lr", 0.1), ("mu", 0.9)]);
     planned_matches_no_reuse("losses_plan", &losses_step(), 3, 37, &[("lr", 0.1)]);
+    let [_, chunks] = chunk_steps();
+    planned_matches_no_reuse("chunks_plan", &chunks, 3, 30, &[("lr", 0.1)]);
     let (tiny, classes) = tiny_step();
     planned_matches_no_reuse(
         "tiny_gpt_plan",

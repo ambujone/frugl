@@ -301,6 +301,19 @@ pub fn swiglu_steps() -> [Graph; 2] {
     [&[], &marks[..]].map(|m| frugl_plan::rewrite(&g, m, frugl_sched::Target::Cpu))
 }
 
+/// A training step with three losses as it is, with its updates moved up,
+/// and with two of them in chunks of at most 10 rows. No chunk has so few
+/// that CUDA multiplies them with a kernel of its own.
+pub fn chunk_steps() -> [Graph; 2] {
+    let fwd = frugl_ir::text::parse(include_str!("../graphs/chunks.fgir")).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    let whole = frugl_plan::rewrite(&g, &[], frugl_sched::Target::Cpu);
+    let (chunks, losses) = frugl_plan::chunk_loss(&whole, |_| 10);
+    assert_eq!(losses.iter().map(|l| l.rows).collect::<Vec<_>>(), [29, 30]);
+    chunks.validate().unwrap();
+    [whole, chunks]
+}
+
 /// The training step of examples/tiny and its number of classes.
 pub fn tiny_step() -> (Graph, u64) {
     let m = frugl_front::compile(include_str!("../../../../examples/tiny/tiny.frugl")).unwrap();

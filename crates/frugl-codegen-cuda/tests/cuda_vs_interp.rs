@@ -1633,6 +1633,36 @@ fn values_computed_where_they_are_read_give_the_same_bits() {
     assert!(dumps.windows(2).all(|d| d[0] == d[1]), "the bits differ");
 }
 
+/// A step that computes its logits, losses and their gradient in chunks of
+/// rows gives the bits of the one that computes them whole. On a GPU cuBLAS
+/// may sum in another order for a chunk, so there the values only have to be
+/// close.
+#[test]
+fn losses_in_chunks_give_the_same_bits() {
+    if !have_cc() {
+        eprintln!("losses in chunks: skipped, no `cc` found");
+        return;
+    }
+    let scalars = [("lr", 0.05)];
+    let dumps = ["loss_whole", "loss_chunks"].iter().zip(chunk_steps());
+    let dumps = dumps.map(|(n, g)| {
+        let (p, _, plan) = frugl_plan::prepare(&g, Target::Cuda).unwrap();
+        assert_eq!(counts(&p, &plan.layout).serial, 0);
+        let dir = scratch(n);
+        std::fs::write(dir.join("feed.bin"), random_feed(&g, 3, 30, &scalars)).unwrap();
+        let files = emit(&p, &plan.layout, &options(n)).unwrap().files;
+        let bytes = build_and_dump(&dir, n, &files, 3, 1, &scalars);
+        std::fs::remove_dir_all(&dir).unwrap();
+        parse_dump(&p, &bytes, 3)
+    });
+    let [whole, chunks] = dumps.collect::<Vec<_>>().try_into().unwrap();
+    let whole: Vec<_> = whole.into_iter().map(|v| (String::new(), v)).collect();
+    let tol = if on_gpu() { GPU_TOL } else { 0.0 };
+    errors(&chunks, &whole, |_, i, c, w, e| {
+        assert!(e.norm <= tol, "[{i}]: {c} in chunks, {w} whole");
+    });
+}
+
 /// Saving downloads the params from the device and loading uploads them:
 /// two steps, a save, a load in a new process and two more steps end with
 /// the bits of four steps in one process.
