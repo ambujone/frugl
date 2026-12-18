@@ -2,8 +2,8 @@
 //! in the backward pass.
 
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
-use frugl_sched::compute_dtype;
 pub(crate) use frugl_sched::is_view;
+use frugl_sched::{Target, compute_dtype, joined_gradients};
 
 /// Whether each node belongs to the forward pass: its phase is forward and
 /// so are all its arguments.
@@ -50,15 +50,21 @@ pub(crate) const INLINE: usize = 8;
 /// on and, for the node that gives a param or state its new value, after
 /// the last other node that reads that param or state. Each gradient can
 /// then be used and freed as soon as it is complete, instead of staying
-/// alive until the end of the backward pass. Nodes that no output or update
-/// needs are dropped.
-pub fn rewrite(g: &Graph, recompute: &[bool]) -> Graph {
-    rewrite_mapped(g, recompute).0
+/// alive until the end of the backward pass. For [`Target::Cuda`] an update
+/// also waits for the gradients that one GEMM computes together with its own
+/// (see [`joined_gradients`]). Nodes that no output or update needs are
+/// dropped.
+pub fn rewrite(g: &Graph, recompute: &[bool], target: Target) -> Graph {
+    rewrite_mapped(g, recompute, target).0
 }
 
 /// As [`rewrite`], with the new node of each node of `g` that is still
 /// there.
-pub(crate) fn rewrite_mapped(g: &Graph, recompute: &[bool]) -> (Graph, Vec<Option<NodeId>>) {
+pub(crate) fn rewrite_mapped(
+    g: &Graph,
+    recompute: &[bool],
+    target: Target,
+) -> (Graph, Vec<Option<NodeId>>) {
     let fwd = forward(g);
     let marked: Vec<bool> = (0..g.nodes.len())
         .map(|i| fwd[i] && recompute.get(i).copied().unwrap_or(false))
@@ -82,7 +88,11 @@ pub(crate) fn rewrite_mapped(g: &Graph, recompute: &[bool]) -> (Graph, Vec<Optio
         let args = n.args.iter().map(|a| b.value(a.index())).collect();
         b.map[i] = Some(b.push(n.clone(), args, n.origin.phase == Phase::Update));
     }
-    let order = b.order();
+    let groups = match target {
+        Target::Cuda => b.joined(),
+        Target::Cpu | Target::Gpu => Vec::new(),
+    };
+    let order = b.order(&groups);
     let (out, new) = finish(g, b.nodes, &order, |i| b.map[i].unwrap());
     let map = b.map.iter().map(|m| new[m.unwrap().index()]).collect();
     (out, map)
@@ -173,10 +183,29 @@ impl Builder<'_> {
         c
     }
 
+    /// The made nodes of each group of [`joined_gradients`], found with
+    /// every update after the backward pass, where it reads no gradient
+    /// early.
+    fn joined(&self) -> Vec<Vec<usize>> {
+        let (update, other): (Vec<usize>, Vec<usize>) =
+            (0..self.nodes.len()).partition(|&i| self.update[i]);
+        let order = [other, update].concat();
+        let (g, new) = finish(self.g, self.nodes.clone(), &order, |i| self.map[i].unwrap());
+        let mut made = vec![0; g.nodes.len()];
+        for (i, n) in new.iter().enumerate() {
+            if let Some(n) = n {
+                made[n.index()] = i;
+            }
+        }
+        let nodes = |group: Vec<NodeId>| group.iter().map(|n| made[n.index()]).collect();
+        joined_gradients(&g).into_iter().map(nodes).collect()
+    }
+
     /// The final order of the made nodes. Other nodes keep the order they
     /// were made in. Each update node goes right after the latest node it
-    /// must follow.
-    fn order(&self) -> Vec<usize> {
+    /// must follow. One that reads a node of one of `groups`, or a reshape
+    /// of it, follows all nodes of the group and their reshapes.
+    fn order(&self, groups: &[Vec<usize>]) -> Vec<usize> {
         let n = self.nodes.len();
         // Position of each non-update node and the param or state each
         // node reads or views directly.
@@ -205,6 +234,20 @@ impl Builder<'_> {
                 }
             }
         }
+        // The group of each node and the last position of each group.
+        let mut group = vec![None; n];
+        let mut last = vec![0; groups.len()];
+        for (k, nodes) in groups.iter().enumerate() {
+            nodes.iter().for_each(|&i| group[i] = Some(k));
+        }
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.op == Op::Reshape {
+                group[i] = group[node.args[0].index()];
+            }
+            if let Some(k) = group[i] {
+                last[k] = pos[i].max(last[k]);
+            }
+        }
         let mut target = vec![None; n];
         for u in &self.g.updates {
             target[self.map[u.value.index()].unwrap().index()] = Some(u.target);
@@ -214,7 +257,13 @@ impl Builder<'_> {
             if !self.update[i] {
                 continue;
             }
-            let mut slot = node.args.iter().map(|a| pos[a.index()]).max().unwrap_or(0);
+            let ready = |a: usize| group[a].map_or(pos[a], |k| last[k]);
+            let mut slot = node
+                .args
+                .iter()
+                .map(|a| ready(a.index()))
+                .max()
+                .unwrap_or(0);
             if let Some(t) = target[i]
                 && let Some(x) = last_read.iter().find(|x| x.0 == t)
             {

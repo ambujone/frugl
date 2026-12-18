@@ -653,7 +653,7 @@ impl<'a> Planner<'a> {
     /// The extra work of plan `k` stored as `s`.
     fn work(&mut self, k: usize, s: Store) -> u64 {
         *self.work.entry((k, s)).or_insert_with(|| {
-            let mut g = rewrite(&self.g, &self.plans[k].marks);
+            let mut g = rewrite(&self.g, &self.plans[k].marks, self.target);
             if let Some(d) = s.activations {
                 g = lower(&g, d).0;
             }
@@ -847,7 +847,7 @@ fn make(
     s: Store,
     target: Target,
 ) -> Result<Fit, FitError> {
-    let graph = rewrite(g, marks);
+    let graph = rewrite(g, marks, target);
     let recomputed = graph
         .nodes
         .iter()
