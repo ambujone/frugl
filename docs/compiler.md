@@ -222,7 +222,12 @@ per loop index.
 once, by an elementwise op, a reduction, a softmax, a causal mask or a
 dropout, is fused into its reader's loop. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
-memory, so many threads can run them. Both targets give the same bits.
+memory, so many threads can run them. Both targets give the same bits,
+with one exception. On a GPU a matmul that only an add reads adds its
+products to the other operand where an earlier GEMM stored it, and a
+constant that scales an operand read only by matmuls scales the GEMM's
+products instead. A LoRA step has both. The last bits of such a sum
+differ from the add's, as those of a GPU's GEMM already do.
 
 ## Memory planning
 
