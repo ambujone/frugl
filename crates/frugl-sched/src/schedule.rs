@@ -97,8 +97,8 @@ struct Picked {
     idx: View,
 }
 
-/// An elementwise op over values of the same shape, computed where it is
-/// loaded instead of being stored in a buffer.
+/// An elementwise op over values of the same shape, or a pad, computed
+/// where it is loaded instead of being stored in a buffer.
 #[derive(Debug)]
 struct Fused {
     op: EwOp,
@@ -110,12 +110,19 @@ struct Fused {
     nodes: Vec<NodeId>,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 enum EwOp {
     Unary(UnaryOp),
     Binary(BinaryOp),
     Where,
     Cast,
+    /// The argument inside the box from `start` to `end` and zeros around
+    /// it. A kernel that reads a pad is cut into boxes that each lie inside
+    /// or outside of it (see [`boxed`]), so it is never loaded as such.
+    Pad {
+        start: Vec<usize>,
+        end: Vec<usize>,
+    },
 }
 
 fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
@@ -234,6 +241,7 @@ impl Lb {
                     EwOp::Where => self.def(f.out, Inst::Select(args[0], args[1], args[2])),
                     EwOp::Cast if self.regs[args[0].index()] == f.out => args[0],
                     EwOp::Cast => self.def(f.out, Inst::Cast(args[0])),
+                    EwOp::Pad { .. } => unreachable!("pads are cut into boxes before loading"),
                 };
                 done.push((Rc::as_ptr(f), r));
                 r
@@ -571,13 +579,21 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// Elementwise nodes whose every use ends up in one kernel, and that are
 /// neither outputs nor updates: each reader is an elementwise op, a
 /// reduction, a softmax, a causal mask, a dropout, a concat or a pad, and
-/// is that kernel's node or is itself fused into it. The kernel computes them
-/// where it reads them, once per element in each of its loops that do, so
-/// they get no kernel and no buffer. A softmax reads its input in two
-/// loops. Each element is computed by the same ops in the same order as
-/// before. A bf16, f16 or i8 value is never fused: storing it is what
+/// is that kernel's node or is itself fused into it. The kernel computes
+/// them where it reads them, once per element in each of its loops that
+/// do, so they get no kernel and no buffer. A softmax reads its input in
+/// two loops. Each element is computed by the same ops in the same order
+/// as before. A bf16, f16 or i8 value is never fused: storing it is what
 /// rounds it. The nodes of `sums` and `scales` are no such readers: GEMMs
 /// compute them.
+///
+/// Pads are fused the same way into the kernel of an elementwise op. Such
+/// an op adds the gradients of the slices of a value, as of the two halves
+/// that RoPE turns. Its kernel has a pass for each box in which every pad
+/// it reads is its argument or zeros. Each element gets the same ops on
+/// the same values as before, zeros included. The kernel of an update
+/// keeps its pads: only a kernel with one pass over the whole update can
+/// write it in place.
 fn fusable(g: &Graph, sums: &[Option<Sum>], scales: &[Option<(NodeId, f32)>]) -> Vec<bool> {
     let ew = |i: usize| {
         let op = &g.nodes[i].op;
@@ -590,8 +606,10 @@ fn fusable(g: &Graph, sums: &[Option<Sum>], scales: &[Option<(NodeId, f32)>]) ->
     for o in &g.outputs {
         kept[o.node.index()] = true;
     }
+    let mut update = vec![false; n];
     for u in &g.updates {
         kept[u.value.index()] = true;
+        update[u.value.index()] = true;
     }
     // The node whose kernel computes each fused node, found for a node's
     // readers before the node itself. `Some(None)` is a node without
@@ -599,7 +617,13 @@ fn fusable(g: &Graph, sums: &[Option<Sum>], scales: &[Option<(NodeId, f32)>]) ->
     let mut sink: Vec<Option<Option<usize>>> = vec![Some(None); n];
     let mut fuse = vec![false; n];
     for (i, node) in g.nodes.iter().enumerate().rev() {
-        fuse[i] = ew(i) && !kept[i] && !narrow(node.ty.dtype) && matches!(sink[i], Some(Some(_)));
+        fuse[i] = !kept[i]
+            && !narrow(node.ty.dtype)
+            && match (&node.op, sink[i]) {
+                (Op::Pad { .. }, Some(Some(s))) => ew(s) && !update[s],
+                (_, Some(Some(_))) => ew(i),
+                _ => false,
+            };
         let reads = ew(i)
             || matches!(
                 node.op,
@@ -994,10 +1018,9 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
         .map(|(i, ((n, fused), picked))| match n.op {
             _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
             Op::Cast => !fused && !cast_back(n),
-            Op::Unary(_) | Op::Binary(_) | Op::Where => !fused,
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Pad { .. } => !fused,
             Op::Gather { .. } => !picked,
             Op::Iota { .. }
-            | Op::Pad { .. }
             | Op::Concat { .. }
             | Op::Reduce { .. }
             | Op::MatMul { .. }
@@ -1193,7 +1216,8 @@ impl Sched<'_> {
     }
 
     /// Computes the fused op `v` of type `ty` into a new buffer, in one
-    /// kernel with the ops fused into it.
+    /// kernel with the ops fused into it. If pads are fused into it, the
+    /// kernel has a pass for each box between their edges.
     fn compute(
         &mut self,
         v: &Val,
@@ -1214,7 +1238,36 @@ impl Sched<'_> {
             origin: src.origin.clone(),
             nodes: f.nodes.clone(),
         };
-        self.ew(&src, label, name, ty, |lb| lb.load_same(v, ty.dtype))
+        let mut cuts: Vec<Vec<usize>> = ty.shape.iter().map(|&d| vec![0, d]).collect();
+        cut(v, &vec![0; ty.rank()], &mut cuts, &mut Vec::new());
+        if cuts.iter().all(|c| c.len() == 2) {
+            return self.ew(&src, label, name, ty, |lb| lb.load_same(v, ty.dtype));
+        }
+        // The boxes between the cuts, one pass each, with the part of `v`
+        // in each.
+        let spans: Vec<Vec<(usize, usize)>> = (cuts.iter_mut())
+            .map(|c| {
+                c.sort_unstable();
+                c.dedup();
+                c.windows(2).map(|w| (w[0], w[1] - w[0])).collect()
+            })
+            .collect();
+        let mut boxes: Vec<(Vec<usize>, TensorType)> = vec![(Vec::new(), ty.clone())];
+        for (k, span) in spans.iter().enumerate() {
+            boxes = (boxes.iter())
+                .flat_map(|(at, bty)| {
+                    span.iter().map(move |&(a, len)| {
+                        let mut bty = bty.clone();
+                        bty.shape[k] = len;
+                        ([&at[..], &[a]].concat(), bty)
+                    })
+                })
+                .collect();
+        }
+        let parts: Vec<(Val, &TensorType, Vec<usize>)> = (boxes.iter())
+            .map(|(at, bty)| (boxed(v, at, &bty.shape, &mut Vec::new()), bty, at.clone()))
+            .collect();
+        self.place(&src, label, name, ty, false, &parts)
     }
 
     /// Copies `v` (of type `ty`) into a new contiguous buffer.
@@ -1602,23 +1655,7 @@ impl Sched<'_> {
                     Op::Where => EwOp::Where,
                     _ => EwOp::Cast,
                 };
-                // A fused op read through two arguments is listed once.
-                let mut nodes: Vec<NodeId> = Vec::new();
-                for a in &args {
-                    let Val::Fused(f) = a else { continue };
-                    for n in &f.nodes {
-                        if !nodes.contains(n) {
-                            nodes.push(*n);
-                        }
-                    }
-                }
-                nodes.push(id);
-                let f = Val::Fused(Rc::new(Fused {
-                    op,
-                    args: (0..args.len()).map(|k| (arg(k), aty(k).dtype)).collect(),
-                    out: out_dt,
-                    nodes,
-                }));
+                let f = fused(op, &args, &n.args, g, out_dt, id);
                 if self.fuse[id.index()] {
                     return f;
                 }
@@ -1680,6 +1717,14 @@ impl Sched<'_> {
                     ..w
                 }),
             },
+            Op::Pad { start } if self.fuse[id.index()] => {
+                let end = start.iter().zip(&aty(0).shape).map(|(s, d)| s + d);
+                let op = EwOp::Pad {
+                    start: start.clone(),
+                    end: end.collect(),
+                };
+                fused(op, &args, &n.args, g, out_dt, id)
+            }
             Op::Pad { start } => {
                 let parts = [(arg(0), aty(0), start.clone())];
                 ew_view(self.place(&src, label(), name(), ty, true, &parts))
@@ -2188,6 +2233,110 @@ impl Sched<'_> {
             let label = format!("update {name}");
             self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
         }
+    }
+}
+
+/// The fused op `op` of node `id` over `args`, the values of the nodes
+/// `ids`, with a result of compute dtype `out`.
+fn fused(op: EwOp, args: &[Val], ids: &[NodeId], g: &Graph, out: DType, id: NodeId) -> Val {
+    // A fused op read through two arguments is listed once.
+    let mut nodes: Vec<NodeId> = Vec::new();
+    for a in args {
+        let Val::Fused(f) = a else { continue };
+        for n in &f.nodes {
+            if !nodes.contains(n) {
+                nodes.push(*n);
+            }
+        }
+    }
+    nodes.push(id);
+    Val::Fused(Rc::new(Fused {
+        op,
+        args: (args.iter().zip(ids))
+            .map(|(a, &i)| (a.clone(), g.ty(i).dtype))
+            .collect(),
+        out,
+        nodes,
+    }))
+}
+
+/// The bounds of the boxes that the pads fused into `v`, a value at `at`
+/// of a kernel's loops, cut those loops into: for each axis, the starts
+/// and ends of the pads on it, added to `cuts`. `seen` holds the fused ops
+/// already visited and where.
+fn cut(v: &Val, at: &[usize], cuts: &mut [Vec<usize>], seen: &mut Vec<(*const Fused, Vec<usize>)>) {
+    let Val::Fused(f) = v else { return };
+    if seen.iter().any(|(p, a)| *p == Rc::as_ptr(f) && a == at) {
+        return;
+    }
+    seen.push((Rc::as_ptr(f), at.to_vec()));
+    match &f.op {
+        EwOp::Pad { start, end } => {
+            for (k, c) in cuts.iter_mut().enumerate() {
+                c.extend([at[k] + start[k], at[k] + end[k]]);
+            }
+            let inner: Vec<usize> = at.iter().zip(start).map(|(a, s)| a + s).collect();
+            cut(&f.args[0].0, &inner, cuts, seen);
+        }
+        _ => f.args.iter().for_each(|(a, _)| cut(a, at, cuts, seen)),
+    }
+}
+
+/// The part of `v` in the box of `shape` at `at` of its loops, a box that
+/// lies inside or outside of each pad that `v` reads. A pad is its
+/// argument inside and zeros outside. `done` holds the parts of fused ops
+/// already made for the box and where they start.
+fn boxed(
+    v: &Val,
+    at: &[usize],
+    shape: &[usize],
+    done: &mut Vec<(*const Fused, Vec<usize>, Val)>,
+) -> Val {
+    match v {
+        Val::Const(c) => Val::Const(*c),
+        Val::View(w) => Val::View(View {
+            offset: w.offset
+                + (at.iter().zip(&w.strides))
+                    .map(|(&a, &st)| a as isize * st)
+                    .sum::<isize>(),
+            shape: shape.to_vec(),
+            ..w.clone()
+        }),
+        Val::Fused(f) => {
+            let p = Rc::as_ptr(f);
+            if let Some((_, _, v)) = done.iter().find(|d| d.0 == p && d.1 == at) {
+                return v.clone();
+            }
+            let part = match &f.op {
+                EwOp::Pad { start, end } => {
+                    let r = 0..at.len();
+                    let inside = r
+                        .clone()
+                        .all(|k| start[k] <= at[k] && at[k] + shape[k] <= end[k]);
+                    let outside = r
+                        .into_iter()
+                        .any(|k| at[k] + shape[k] <= start[k] || end[k] <= at[k]);
+                    debug_assert!(inside != outside, "a box lies across the edge of a pad");
+                    if inside {
+                        let inner: Vec<usize> = at.iter().zip(start).map(|(a, s)| a - s).collect();
+                        boxed(&f.args[0].0, &inner, shape, done)
+                    } else {
+                        Val::Const(0.0)
+                    }
+                }
+                op => Val::Fused(Rc::new(Fused {
+                    op: op.clone(),
+                    args: (f.args.iter())
+                        .map(|(a, d)| (boxed(a, at, shape, done), *d))
+                        .collect(),
+                    out: f.out,
+                    nodes: f.nodes.clone(),
+                })),
+            };
+            done.push((p, at.to_vec(), part.clone()));
+            part
+        }
+        Val::Picked(_) => unreachable!("{PICKED_READERS}"),
     }
 }
 
