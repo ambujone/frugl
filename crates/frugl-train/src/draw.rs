@@ -19,6 +19,17 @@
 //! those of the groups in them, down to the logits. Each level compares
 //! `TOP_K x BRANCH` values with each other.
 //!
+//! With `top_p` or `min_p` but no `top_k` the draw goes through the tokens
+//! in the same order, any number of them. It has a graph of its own, so
+//! that the other draws do not run its kernels. The sum of the shares of
+//! the logits from a value up falls as the value rises. So the last token
+//! that `top_p` keeps has the largest logit at which that sum reaches
+//! `top_p` of the sum of all shares, and the drawn token the largest at
+//! which it passes the draw. A search by levels finds each of these logits
+//! with sums over the vocabulary (see [`Nodes::crossing`]). Among the
+//! tokens with that logit, the lower token first, the running sums of the
+//! shares give the token, as they do from every token.
+//!
 //! The probabilities are f32 where the host's are f64. So a draw that
 //! lands within rounding of the end of a token's share can take the token
 //! next to it.
@@ -32,15 +43,33 @@ pub const TOP_K: usize = 64;
 /// The values that each group of a level holds.
 const BRANCH: usize = 16;
 
-/// Whether a step graph draws as `draw` does: from every token, or with
-/// `top_k` from 1 to [`TOP_K`].
+/// The tokens whose shares [`sorted`] adds first.
+const WIDE: usize = 256;
+
+/// The values that each level of [`Nodes::crossing`] tests.
+const SPLIT: usize = 32;
+
+/// The levels of [`Nodes::crossing`] that split in the log of the
+/// magnitude, which take 2 x (128 + 160) to 0.57 or less.
+const LOG_LEVELS: usize = 2;
+
+/// The levels of [`Nodes::crossing`] that split in value, which take 2^23
+/// floats to 1.
+const LEVELS: usize = 5;
+
+/// Whether the step graph of [`drawn`] draws as `draw` does: from every
+/// token, or with `top_k` from 1 to [`TOP_K`].
 pub(crate) fn makes(draw: &Draw) -> bool {
-    let every = draw.top_p >= 1.0 && draw.min_p == 0.0;
-    draw.top_k <= TOP_K && (draw.top_k > 0 || every)
+    draw.top_k <= TOP_K && (draw.top_k > 0 || every(draw))
+}
+
+/// Whether the host draws from every token as `draw` does.
+fn every(draw: &Draw) -> bool {
+    draw.top_p >= 1.0 && draw.min_p == 0.0
 }
 
 /// The temperature, `top_k`, `top_p` and `min_p` of `draw`, which a step
-/// graph [`makes`], as [`drawn`] reads them.
+/// graph draws with, as [`drawn`] and [`sorted`] read them.
 pub(crate) fn params(draw: &Draw) -> [f32; 4] {
     let p = [draw.temperature, draw.top_k as f64, draw.top_p, draw.min_p];
     p.map(|p| p as f32)
@@ -94,24 +123,7 @@ fn drawn_with(
     let groups = |level: usize| v.div_ceil(size(levels)) * size(level);
     let n = groups(levels);
 
-    // The logits, and -inf past `classes` and in the padding, which reads
-    // the last logit again.
-    let x = d.shape(logits, &[v]);
-    let i = d.iota(&[n], 0);
-    let x = match n > v {
-        true => {
-            let last = d.konst((v - 1) as f64, &[n]);
-            let at = d.g.binary(BinaryOp::Min, i, last);
-            let at = d.cast(at, DType::I32);
-            d.g.op(Op::Gather { axis: 0 }, &[x, at])
-        }
-        false => x,
-    };
-    let c = d.cast(classes, DType::F32);
-    let c = d.wide(c, &[n]);
-    let inside = d.g.binary(BinaryOp::Lt, i, c);
-    let low = d.konst(f64::NEG_INFINITY, &[n]);
-    let x = d.g.op(Op::Where, &[inside, x, low]);
+    let x = d.logits_in(logits, classes, n);
     let [t, k, top_p, min_p] = [0, 1, 2, 3].map(|i| d.at(draw, i));
 
     // `maxima[l]` has the maximum of each group of level `l`, and the
@@ -166,6 +178,40 @@ fn drawn_with(
     d.cast(token, DType::I32)
 }
 
+/// Adds to `g` the token that [`Draw::pick_at`] draws with `top_p` or
+/// `min_p` but no `top_k`, with the inputs of [`drawn`], whose `top_k` it
+/// does not read.
+pub(crate) fn sorted(
+    g: &mut Graph,
+    logits: NodeId,
+    classes: NodeId,
+    draw: NodeId,
+    u: NodeId,
+) -> NodeId {
+    sorted_with(g, logits, classes, draw, u, WIDE)
+}
+
+/// As [`sorted`], with sums over groups of `wide` first.
+fn sorted_with(
+    g: &mut Graph,
+    logits: NodeId,
+    classes: NodeId,
+    draw: NodeId,
+    u: NodeId,
+    wide: usize,
+) -> NodeId {
+    let n = g.ty(logits).elems().div_ceil(wide) * wide;
+    let mut d = Nodes {
+        g,
+        iotas: Vec::new(),
+    };
+    let x = d.logits_in(logits, classes, n);
+    let [t, top_p, min_p] = [0, 2, 3].map(|i| d.at(draw, i));
+    let max = d.max(x, wide);
+    let token = d.sorted(x, max, [t, top_p, min_p], u, wide);
+    d.cast(token, DType::I32)
+}
+
 fn f32s(shape: &[usize]) -> TensorType {
     TensorType::new(DType::F32, shape)
 }
@@ -178,6 +224,28 @@ struct Nodes<'g> {
 }
 
 impl Nodes<'_> {
+    /// The `n` logits of node `logits`, and -inf past `classes` and in the
+    /// padding, which reads the last logit again.
+    fn logits_in(&mut self, logits: NodeId, classes: NodeId, n: usize) -> NodeId {
+        let v = self.g.ty(logits).elems();
+        let x = self.shape(logits, &[v]);
+        let i = self.iota(&[n], 0);
+        let x = match n > v {
+            true => {
+                let last = self.konst((v - 1) as f64, &[n]);
+                let at = self.g.binary(BinaryOp::Min, i, last);
+                let at = self.cast(at, DType::I32);
+                self.g.op(Op::Gather { axis: 0 }, &[x, at])
+            }
+            false => x,
+        };
+        let c = self.cast(classes, DType::F32);
+        let c = self.wide(c, &[n]);
+        let inside = self.g.binary(BinaryOp::Lt, i, c);
+        let low = self.konst(f64::NEG_INFINITY, &[n]);
+        self.g.op(Op::Where, &[inside, x, low])
+    }
+
     fn konst(&mut self, value: f64, shape: &[usize]) -> NodeId {
         self.g.op_typed(Op::Const(value), &[], f32s(shape))
     }
@@ -411,6 +479,295 @@ impl Nodes<'_> {
         let passed = self.total(ReduceOp::Sum, passed);
         let slot = self.g.binary(BinaryOp::Min, passed, last);
         self.pick(ids, slot)
+    }
+
+    /// The token that the host draws without `top_k` from the logits `x`,
+    /// of which `max` is the largest, with the temperature, `top_p` and
+    /// `min_p` in `params`. The sums add groups of `wide` tokens first.
+    fn sorted(
+        &mut self,
+        x: NodeId,
+        max: NodeId,
+        params: [NodeId; 3],
+        u: NodeId,
+        wide: usize,
+    ) -> NodeId {
+        let [t, top_p, min_p] = params;
+        let n = self.g.ty(x).elems();
+        // The shares of the tokens that `min_p` keeps.
+        let p = self.probabilities(x, max, t);
+        let min_p = self.wide(min_p, &[n]);
+        let likely = self.test(BinaryOp::Ge, p, min_p);
+        let q = self.g.binary(BinaryOp::Mul, p, likely);
+        // `top_p` keeps the tokens up to the first whose running sum
+        // reaches `top_p` of the sum of the shares.
+        let all = self.sum(q, wide);
+        let cut = self.g.binary(BinaryOp::Mul, top_p, all);
+        let rows = [n / wide, wide];
+        let (xs, qs) = (self.shape(x, &rows), self.shape(q, &rows));
+        let zero = self.konst(0.0, &rows);
+        let some = self.g.binary(BinaryOp::Gt, qs, zero);
+        let minus = self.g.unary(UnaryOp::Neg, xs);
+        let low = self.konst(f64::NEG_INFINITY, &rows);
+        let lowest = self.g.op(Op::Where, &[some, minus, low]);
+        let lowest = self.fold(ReduceOp::Max, lowest);
+        let lowest = self.total(ReduceOp::Max, lowest);
+        let lowest = self.g.unary(UnaryOp::Neg, lowest);
+        let last = self.crossing(x, q, [lowest, max], cut, BinaryOp::Ge, wide);
+        let (last_id, kept) = self.among(x, q, last, cut, BinaryOp::Lt, wide);
+        // The draw passes the running sum of the kept shares at `u` of
+        // their sum.
+        let target = self.g.binary(BinaryOp::Mul, u, kept);
+        let drawn = self.crossing(x, q, [last, max], target, BinaryOp::Gt, wide);
+        let (id, _) = self.among(x, q, drawn, target, BinaryOp::Le, wide);
+        let at_last = self.g.binary(BinaryOp::Eq, drawn, last);
+        let before_last = self.g.binary(BinaryOp::Min, id, last_id);
+        self.g.op(Op::Where, &[at_last, before_last, id])
+    }
+
+    /// The sum of the vector `v`, by groups of `wide` first.
+    fn sum(&mut self, v: NodeId, wide: usize) -> NodeId {
+        let n = self.g.ty(v).elems();
+        let v = self.shape(v, &[n / wide, wide]);
+        let v = self.fold(ReduceOp::Sum, v);
+        self.total(ReduceOp::Sum, v)
+    }
+
+    /// The maximum of the vector `v`, by groups of `wide` first.
+    fn max(&mut self, v: NodeId, wide: usize) -> NodeId {
+        let n = self.g.ty(v).elems();
+        let v = self.shape(v, &[n / wide, wide]);
+        let v = self.fold(ReduceOp::Max, v);
+        self.total(ReduceOp::Max, v)
+    }
+
+    /// The largest of the logits `x` at which the sum of the shares `q`
+    /// of the logits from it up is `op` `target`, an `f32[1]`, of the
+    /// logits in `[lo, hi]`, at whose low end the sum is. The share of a
+    /// logit below `lo` is 0.
+    ///
+    /// Each level tests [`SPLIT`] values from `lo` up to `hi` and keeps
+    /// those around the step, which is exact whatever the values are
+    /// since only the tests compare logits. The first levels split
+    /// `[lo, hi]` evenly in the log of the magnitude, so that it no longer
+    /// has two signs or a magnitude more than 2^0.57 times another. The
+    /// floats in it are then evenly spaced up to a factor of 2, at most
+    /// 2^23 of them, and the other levels split it evenly in value until
+    /// each float in it is tested.
+    fn crossing(
+        &mut self,
+        x: NodeId,
+        q: NodeId,
+        bounds: [NodeId; 2],
+        target: NodeId,
+        op: BinaryOp,
+        wide: usize,
+    ) -> NodeId {
+        // `[lo, -hi]`, so that both narrow by a maximum.
+        let [lo, hi] = bounds;
+        let hi = self.g.unary(UnaryOp::Neg, hi);
+        let mut b = self.g.op(Op::Concat { axis: 0 }, &[lo, hi]);
+        for level in 0..LOG_LEVELS + LEVELS {
+            let log = level < LOG_LEVELS;
+            let at = self.tested(b, log);
+            let sums = self.sums_from(x, q, at, wide);
+            b = self.narrowed(b, at, sums, target, op);
+        }
+        self.at(b, 0)
+    }
+
+    /// The values that a level of [`Nodes::crossing`] tests in `b`, and
+    /// one past them: `lo` plus `(k + 1) / SPLIT` of the way to `hi` for
+    /// each `k` up to [`SPLIT`], with `log` in the log of the magnitude.
+    fn tested(&mut self, b: NodeId, log: bool) -> NodeId {
+        let n = SPLIT + 1;
+        // Each op on the values that are tested, so that one kernel
+        // computes them all.
+        let lo = self.at(b, 0);
+        let lo = self.wide(lo, &[n]);
+        let hi = self.at(b, 1);
+        let hi = self.wide(hi, &[n]);
+        let hi = self.g.unary(UnaryOp::Neg, hi);
+        let [lo, hi] = match log {
+            true => [lo, hi].map(|v| self.log_scale(v)),
+            false => [lo, hi],
+        };
+        let step = self.iota(&[n], 0);
+        let one = self.konst(1.0, &[n]);
+        let step = self.g.binary(BinaryOp::Add, step, one);
+        let parts = self.konst(SPLIT as f64, &[n]);
+        let step = self.g.binary(BinaryOp::Div, step, parts);
+        let width = self.g.binary(BinaryOp::Sub, hi, lo);
+        let width = self.g.binary(BinaryOp::Mul, width, step);
+        let at = self.g.binary(BinaryOp::Add, lo, width);
+        match log {
+            true => self.exp_scale(at),
+            false => at,
+        }
+    }
+
+    /// The sums of the shares `q` of the logits `x` from each of the
+    /// values `at` up, by groups of `wide` first.
+    fn sums_from(&mut self, x: NodeId, q: NodeId, at: NodeId, wide: usize) -> NodeId {
+        let n = self.g.ty(x).elems();
+        let k = self.g.ty(at).elems();
+        let shape = [k, n / wide, wide];
+        let x = self.shape(x, &[n / wide, wide]);
+        let x = self.wide(x, &shape);
+        let q = self.shape(q, &[n / wide, wide]);
+        let q = self.wide(q, &shape);
+        let from = self.shape(at, &[k, 1, 1]);
+        let from = self.wide(from, &shape);
+        let up = self.g.binary(BinaryOp::Ge, x, from);
+        let zero = self.konst(0.0, &shape);
+        let q = self.g.op(Op::Where, &[up, q, zero]);
+        let sums = self.fold(ReduceOp::Sum, q);
+        self.fold(ReduceOp::Sum, sums)
+    }
+
+    /// `b`, `[lo, -hi]`, narrowed to the largest of the values `at` whose
+    /// sum in `sums` is `op` `target` and minus the smallest of those
+    /// whose sum is not, as [`Nodes::crossing`] does. The last value is
+    /// not one of them.
+    fn narrowed(
+        &mut self,
+        b: NodeId,
+        at: NodeId,
+        sums: NodeId,
+        target: NodeId,
+        op: BinaryOp,
+    ) -> NodeId {
+        let n = self.g.ty(at).elems();
+        let shape = [2, n];
+        let sums = self.wide(sums, &shape);
+        let target = self.wide(target, &shape);
+        let passes = self.g.binary(op, sums, target);
+        let at = self.wide(at, &shape);
+        let minus = self.g.unary(UnaryOp::Neg, at);
+        let none = self.konst(f64::NEG_INFINITY, &shape);
+        let low = self.g.op(Op::Where, &[passes, at, none]);
+        let high = self.g.op(Op::Where, &[passes, none, minus]);
+        let row = self.iota(&shape, 0);
+        let zero = self.konst(0.0, &shape);
+        let first = self.g.binary(BinaryOp::Eq, row, zero);
+        let both = self.g.op(Op::Where, &[first, low, high]);
+        // The last column keeps `b`.
+        let column = self.iota(&shape, 1);
+        let last = self.konst((n - 1) as f64, &shape);
+        let last = self.g.binary(BinaryOp::Eq, column, last);
+        let b = self.shape(b, &[2, 1]);
+        let b = self.wide(b, &shape);
+        let both = self.g.op(Op::Where, &[last, b, both]);
+        self.fold(ReduceOp::Max, both)
+    }
+
+    /// For `v` of any sign, its sign times the log2 of its magnitude plus
+    /// 160, which is at least 11 for every float but 0, or 0.
+    fn log_scale(&mut self, v: NodeId) -> NodeId {
+        let shape = self.g.ty(v).shape.clone();
+        let size = self.g.unary(UnaryOp::Abs, v);
+        let log = self.g.unary(UnaryOp::Log, size);
+        let base = self.konst(std::f64::consts::LOG2_E, &shape);
+        let log = self.g.binary(BinaryOp::Mul, log, base);
+        let shift = self.konst(160.0, &shape);
+        let log = self.g.binary(BinaryOp::Add, log, shift);
+        let zero = self.konst(0.0, &shape);
+        let log = self.g.binary(BinaryOp::Max, log, zero);
+        self.signed(v, log)
+    }
+
+    /// The inverse of [`Nodes::log_scale`].
+    fn exp_scale(&mut self, v: NodeId) -> NodeId {
+        let shape = self.g.ty(v).shape.clone();
+        let size = self.g.unary(UnaryOp::Abs, v);
+        let shift = self.konst(160.0, &shape);
+        let size = self.g.binary(BinaryOp::Sub, size, shift);
+        let base = self.konst(std::f64::consts::LN_2, &shape);
+        let size = self.g.binary(BinaryOp::Mul, size, base);
+        let size = self.g.unary(UnaryOp::Exp, size);
+        self.signed(v, size)
+    }
+
+    /// `size` with the sign of `v`.
+    fn signed(&mut self, v: NodeId, size: NodeId) -> NodeId {
+        let shape = self.g.ty(v).shape.clone();
+        let zero = self.konst(0.0, &shape);
+        let negative = self.g.binary(BinaryOp::Lt, v, zero);
+        let minus = self.g.unary(UnaryOp::Neg, size);
+        self.g.op(Op::Where, &[negative, minus, size])
+    }
+
+    /// The first of the logits `x` equal to `v`, in the order of the
+    /// tokens, at whose end the running sum of the shares `q`, after those
+    /// of the larger logits, is not `op` `target`, as for
+    /// [`Nodes::descend_to`], and that running sum.
+    fn among(
+        &mut self,
+        x: NodeId,
+        q: NodeId,
+        v: NodeId,
+        target: NodeId,
+        op: BinaryOp,
+        wide: usize,
+    ) -> (NodeId, NodeId) {
+        let n = self.g.ty(x).elems();
+        let rows = [n / wide, wide];
+        let (xs, qs) = (self.shape(x, &rows), self.shape(q, &rows));
+        let v = self.wide(v, &rows);
+        let zero = self.konst(0.0, &rows);
+        let larger = self.g.binary(BinaryOp::Gt, xs, v);
+        let larger = self.g.op(Op::Where, &[larger, qs, zero]);
+        let larger = self.fold(ReduceOp::Sum, larger);
+        let before = self.total(ReduceOp::Sum, larger);
+        let equal = self.g.binary(BinaryOp::Eq, xs, v);
+        let s = self.g.op(Op::Where, &[equal, qs, zero]);
+        let sums = self.fold(ReduceOp::Sum, s);
+        let (group, before) = self.descend_to(sums, before, target, op);
+        let s = self.kids(s, group, wide, n / wide);
+        let (c, before) = self.descend_to(s, before, target, op);
+        let j = self.iota(&[1, wide], 1);
+        let s = self.shape(s, &[1, wide]);
+        let c_wide = self.wide(c, &[1, wide]);
+        let here = self.g.binary(BinaryOp::Eq, j, c_wide);
+        let zero = self.konst(0.0, &[1, wide]);
+        let end = self.g.op(Op::Where, &[here, s, zero]);
+        let end = self.fold(ReduceOp::Sum, end);
+        let end = self.g.binary(BinaryOp::Add, before, end);
+        (self.child(group, c, wide), end)
+    }
+
+    /// As [`Nodes::descend`], to the first share at whose end the running
+    /// sum is not `op` `target`: [`BinaryOp::Le`] passes it and
+    /// [`BinaryOp::Lt`] reaches it. Each test is made where it is summed,
+    /// so that no kernel stores the tests.
+    fn descend_to(
+        &mut self,
+        s: NodeId,
+        before: NodeId,
+        target: NodeId,
+        op: BinaryOp,
+    ) -> (NodeId, NodeId) {
+        let n = self.g.ty(s).elems();
+        let shape = [1, n];
+        let ends = self.running(s);
+        let ends = self.shape(ends, &shape);
+        let before_n = self.wide(before, &shape);
+        let ends = self.g.binary(BinaryOp::Add, before_n, ends);
+        let target = self.wide(target, &shape);
+        let passed = self.test(op, ends, target);
+        let passed = self.fold(ReduceOp::Sum, passed);
+        let j = self.iota(&shape, 1);
+        let s = self.shape(s, &shape);
+        let zero = self.konst(0.0, &shape);
+        let some = self.g.binary(BinaryOp::Gt, s, zero);
+        let last = self.g.op(Op::Where, &[some, j, zero]);
+        let last = self.fold(ReduceOp::Max, last);
+        let c = self.g.binary(BinaryOp::Min, passed, last);
+        let c_n = self.wide(c, &shape);
+        let earlier = self.g.binary(BinaryOp::Lt, j, c_n);
+        let skipped = self.g.op(Op::Where, &[earlier, s, zero]);
+        let skipped = self.fold(ReduceOp::Sum, skipped);
+        (c, self.g.binary(BinaryOp::Add, before, skipped))
     }
 }
 

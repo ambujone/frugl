@@ -628,6 +628,7 @@ impl Trainer {
             graphs.extend([&kv.prefill, &kv.step]);
             graphs.extend(&kv.greedy);
             graphs.extend(&kv.draw);
+            graphs.extend(&kv.sorted);
             graphs.extend(&kv.short);
         }
         let dtypes = frozen_dtypes(&graphs, &options.frozen, weights);
@@ -638,6 +639,7 @@ impl Trainer {
             step: store_frozen(kv.step, &dtypes),
             greedy: (kv.greedy).map(|g| store_frozen(g, &dtypes)),
             draw: (kv.draw).map(|g| store_frozen(g, &dtypes)),
+            sorted: (kv.sorted).map(|g| store_frozen(g, &dtypes)),
             short: (kv.short).map(|g| store_frozen(g, &dtypes)),
             chunk: kv.chunk,
             recurrent: kv.recurrent,
