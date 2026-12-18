@@ -1,5 +1,6 @@
 //! Fitting a training step into a memory budget.
 
+use crate::chunk::{Chunked, chunk_loss, chunk_rows, keep_logits};
 use crate::cut::{Tier, choose};
 use crate::inline::inline;
 use crate::live::aligned;
@@ -189,6 +190,8 @@ pub struct Fit {
     pub lowered: Option<Lowered>,
     /// Optimizer state stored in int8, if any.
     pub quantized: Option<Quantized>,
+    /// The losses that run in chunks of rows.
+    pub chunked: Vec<Chunked>,
     /// Nodes that recompute a forward value in the groups of `recompute`.
     pub recomputed: usize,
     /// Floating-point operations of the step, by [`node_flops`](crate::node_flops).
@@ -277,7 +280,16 @@ impl Fit {
                 pct(q.flops)
             ));
         }
+        s.extend(self.chunks());
         (!s.is_empty()).then(|| s.join("\n"))
+    }
+
+    /// The losses that run in chunks, such as `logits computed in chunks:
+    /// 64 of 512 rows at a time`.
+    fn chunks(&self) -> Option<String> {
+        let rows = |c: &Chunked| format!("{} of {} rows at a time", c.at_once, c.rows);
+        let rows: Vec<String> = self.chunked.iter().map(rows).collect();
+        (!rows.is_empty()).then(|| format!("logits computed in chunks: {}", rows.join(", ")))
     }
 }
 
@@ -334,6 +346,9 @@ impl fmt::Display for FitError {
                 }
                 if let Some(q) = &best.quantized {
                     writeln!(f, "  storing {} optimizer states in int8", q.states.len())?;
+                }
+                if let Some(c) = best.chunks() {
+                    writeln!(f, "  {c}")?;
                 }
                 write!(f, "{}", best.report().breakdown(10))?;
                 for line in self.allow_lines() {
@@ -413,6 +428,13 @@ impl std::error::Error for FitError {}
 /// when they tie, then bf16 activations, then int8 state, so lower
 /// precision is used only when no plan that is as cheap fits.
 ///
+/// A step whose logits are large also has plans that compute them, the
+/// loss and its gradient in chunks of rows (see [`chunk_loss`]). That takes
+/// no extra work but more and smaller kernels, whose time was not measured
+/// on the CPU or with Metal. So there each plan is tried whole first and
+/// only a budget leads to chunks. For [`Target::Cuda`] every plan has them,
+/// since its GEMMs also copy the gradient of the logits outside the arena.
+///
 /// Each plan is scheduled for the CPU and packed. Its real planned size
 /// is what counts. A plan is skipped only when a lower bound on its size
 /// shows that it is over the budget and bigger than a plan already made,
@@ -439,12 +461,9 @@ pub fn fit_for(
 struct Store {
     activations: Option<DType>,
     int8: bool,
+    /// Whether losses with large logits run in chunks.
+    chunks: bool,
 }
-
-const F32: Store = Store {
-    activations: None,
-    int8: false,
-};
 
 /// What the search knows about one recomputation.
 struct Known {
@@ -479,6 +498,8 @@ pub struct Planner<'a> {
     cands: std::vec::IntoIter<Recompute>,
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
+    /// Whether the step has a loss that can run in chunks.
+    chunks: bool,
     /// Whether the step has optimizer state that int8 can store, once a
     /// search needed to know.
     int8: Option<bool>,
@@ -511,6 +532,7 @@ impl<'a> Planner<'a> {
         }
         Planner {
             inline: inline(&g),
+            chunks: !chunk_loss(&g, chunk_rows).1.is_empty(),
             g,
             target,
             cands: cands.into_iter(),
@@ -594,8 +616,6 @@ impl<'a> Planner<'a> {
         Ok(false)
     }
 
-    /// The ways to store each plan, in the order they are preferred on a
-    /// tie: f32, then lowered activations, then int8 state, then both.
     /// Whether the step has optimizer state that int8 can store.
     fn has_int8_state(&mut self) -> bool {
         *self
@@ -603,12 +623,25 @@ impl<'a> Planner<'a> {
             .get_or_insert_with(|| !quantize(&self.g).1.is_empty())
     }
 
+    /// The way to store a plan that a step without a budget gets.
+    fn plain(&self) -> Store {
+        Store {
+            activations: None,
+            int8: false,
+            chunks: self.chunks && self.target == Target::Cuda,
+        }
+    }
+
+    /// The ways to store each plan, in the order they are preferred on a
+    /// tie: f32, then lowered activations, then int8 state, then both, each
+    /// of them whole and then with its losses in chunks.
     fn stores(&mut self, allow: Allow) -> Vec<Store> {
-        let mut stores = vec![F32];
+        let plain = self.plain();
+        let mut stores = vec![plain];
         if allow.activations.is_some() {
             stores.push(Store {
                 activations: allow.activations,
-                ..F32
+                ..plain
             });
         }
         if allow.optimizer.is_some() && self.has_int8_state() {
@@ -619,6 +652,10 @@ impl<'a> Planner<'a> {
                     ..stores[k]
                 });
             }
+        }
+        if self.chunks && !plain.chunks {
+            let both = |s| [s, Store { chunks: true, ..s }];
+            stores = stores.into_iter().flat_map(both).collect();
         }
         stores
     }
@@ -654,10 +691,10 @@ impl<'a> Planner<'a> {
     }
 
     /// Finds the extra work and the transient floor of plan `k` stored in
-    /// each of `stores`. The ways share the step's rewrite and lowering.
+    /// each of `stores`. Ways share the step's rewrite and lowering.
     fn find_work(&mut self, k: usize, stores: &[Store]) {
         let p = &mut self.plans[k];
-        let missing: Vec<Store> = stores
+        let mut missing: Vec<Store> = stores
             .iter()
             .copied()
             .filter(|&s| !p.ways.iter().any(|x| x.store == s))
@@ -665,14 +702,23 @@ impl<'a> Planner<'a> {
         if missing.is_empty() {
             return;
         }
-        let graph = rewrite(&self.g, &p.marks, self.target);
+        missing.sort_by_key(|s| s.chunks);
+        let mut step: Option<(bool, Graph)> = None;
         let mut low: Option<(DType, Graph)> = None;
         for s in missing {
+            if step.as_ref().is_none_or(|x| x.0 != s.chunks) {
+                step = Some((
+                    s.chunks,
+                    rewritten(&self.g, &p.marks, s.chunks, self.target).0,
+                ));
+                low = None;
+            }
+            let graph = &step.as_ref().unwrap().1;
             let g = match s.activations {
-                None => &graph,
+                None => graph,
                 Some(d) => {
                     if low.as_ref().is_none_or(|l| l.0 != d) {
-                        low = Some((d, lower(&graph, d).0));
+                        low = Some((d, lower(graph, d).0));
                     }
                     &low.as_ref().unwrap().1
                 }
@@ -725,7 +771,7 @@ impl<'a> Planner<'a> {
             Some(x) => debug_assert_eq!(x.1, layout.persistent_bytes),
             None => self.persistent.push((s, layout.persistent_bytes)),
         }
-        fit.base_flops = self.work(0, F32);
+        fit.base_flops = self.work(0, self.plain());
         Ok(fit)
     }
 
@@ -794,7 +840,7 @@ impl<'a> Planner<'a> {
         if let Some(q) = &mut fit.quantized {
             q.f32_bytes = self.make_bytes(k, Store { int8: false, ..s })?;
         }
-        fit.base_bytes = self.make_bytes(0, F32)?;
+        fit.base_bytes = self.make_bytes(0, self.plain())?;
         Ok(())
     }
 
@@ -905,8 +951,17 @@ fn transient_floor(g: &Graph, target: Target) -> u64 {
     most as u64
 }
 
-/// The planned step that recomputes what `marks` marks and stores what
-/// `s` says in lower precision.
+/// Step `g` with what `marks` marks recomputed and, if `chunks`, with its
+/// losses in chunks, and those losses.
+fn rewritten(g: &Graph, marks: &[bool], chunks: bool, target: Target) -> (Graph, Vec<Chunked>) {
+    match chunks {
+        true => chunk_loss(&rewrite(g, &keep_logits(g, marks), target), chunk_rows),
+        false => (rewrite(g, marks, target), Vec::new()),
+    }
+}
+
+/// The planned step that recomputes what `marks` marks, stores what `s`
+/// says in lower precision and runs its losses in chunks if `s` says so.
 fn make(
     g: &Graph,
     recompute: &Recompute,
@@ -914,7 +969,7 @@ fn make(
     s: Store,
     target: Target,
 ) -> Result<Fit, FitError> {
-    let graph = rewrite(g, marks, target);
+    let (graph, chunked) = rewritten(g, marks, s.chunks, target);
     let recomputed = graph
         .nodes
         .iter()
@@ -966,6 +1021,7 @@ fn make(
         recompute: recompute.clone(),
         lowered,
         quantized,
+        chunked,
         base_flops: 0,
         base_bytes: 0,
     })

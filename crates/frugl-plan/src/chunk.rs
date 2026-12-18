@@ -82,6 +82,17 @@ pub fn chunk_loss(g: &Graph, rows: impl Fn(u64) -> usize) -> (Graph, Vec<Chunked
     (finish(g, nodes, &order, |i| map[i].unwrap()), chunked)
 }
 
+/// `recompute` without the logits of the losses that [`chunk_loss`] splits.
+/// In chunks they are gone before the backward pass, so computing them
+/// twice gains nothing.
+pub(crate) fn keep_logits(g: &Graph, recompute: &[bool]) -> Vec<bool> {
+    let mut marks = recompute.to_vec();
+    for (loss, _) in losses(g, chunk_rows) {
+        marks[loss.logits] = false;
+    }
+    marks
+}
+
 /// The losses of `g` that [`chunk_loss`] splits.
 fn losses(g: &Graph, rows: impl Fn(u64) -> usize) -> Vec<(Loss, Chunked)> {
     let uses = g.use_counts();
