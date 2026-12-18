@@ -131,16 +131,13 @@ pub enum Widen {
     /// A and B in f32, with the rounding of any f32 GEMM.
     #[default]
     F32,
-    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU.
-    /// f16 holds 11 bits, so what A loses to it is multiplied too, in a
-    /// second GEMM. A q8 B would need a third, so it stays in f32. A B
-    /// in f16 is read where it lies and one in bf16 or q4 is unpacked.
+    /// A and B in f16 and the sums in f32, on the tensor cores of the GPU,
+    /// for a prompt and a training step. A is first scaled by a power of
+    /// two, so no value overflows, and rounded to f16, so each product is
+    /// off by up to 2^-11 of its size. A B in f16 is read where it lies and
+    /// one in bf16, q8 or q4 is unpacked. f16 holds a bf16 value and a q4
+    /// one but rounds a q8 one, which doubles the error.
     F16,
-    /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
-    /// step. A is first scaled by a power of two, so no value overflows,
-    /// and each product is off by up to 2^-12 of its size. A q8 B is
-    /// rounded to f16 too, which doubles that.
-    F16Rounded,
 }
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
@@ -537,13 +534,13 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
-    let half = half(g, widen);
+    let half = (widen == Widen::F16) as u8;
     let (callee, b) = match q {
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
         DType::F16 if half != 0 && b_is_weights(p, g) => {
-            (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
+            ("frugl_cuda_gemm_half(m_, ".to_string(), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         DType::BF16 | DType::Q8 | DType::Q4 => {
@@ -582,18 +579,6 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     ))
 }
 
-/// The `half` argument of the host's GEMMs for `g`: 0 for B widened to
-/// f32, 1 for A in f16 in two parts and 2 for A rounded to f16. A q8 B
-/// widens to f16 only with A rounded.
-fn half(g: &Gemm, widen: Widen) -> usize {
-    match widen {
-        Widen::F32 => 0,
-        Widen::F16 if g.b.dtype == DType::Q8 => 0,
-        Widen::F16 => 1,
-        Widen::F16Rounded => 2,
-    }
-}
-
 /// True if cuBLAS reads the f16 B of `g` where it lies: B holds weights.
 fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
     p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param
@@ -614,15 +599,15 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
     const WIDE: usize = 1 << 22;
     const FACTORS: usize = 4;
+    let half = widen == Widen::F16;
     let floats = |g: &Gemm| {
-        let half = half(g, widen);
         // B's rows as stored and their length, and A in f16.
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let f16 = |values: usize| values.div_ceil(8) * 4;
-        let a = f16(if half == 1 { 2 } else { 1 } * g.m * g.k);
+        let a = f16(g.m * g.k);
         match g.b.dtype {
             DType::F32 => 0,
-            DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
+            DType::F16 if half && b_is_weights(p, g) => a + FACTORS,
             DType::F16 => {
                 let each = if g.b.batch_stride > 0 { g.batch } else { 1 } * cols;
                 let step = (WIDE / each).max(1).min(rows);
@@ -631,8 +616,8 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
             _ => {
                 let slice = (WIDE / cols).max(1).min(rows) * cols;
                 match half {
-                    0 => slice,
-                    _ => f16(slice) + a + FACTORS,
+                    true => f16(slice) + a + FACTORS,
+                    false => slice,
                 }
             }
         }

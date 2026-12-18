@@ -368,7 +368,7 @@ const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 /// step its gradients too, as mixed precision does.
 fn widen(name: &str) -> Widen {
     match name {
-        PREFILL | SHORT | PREFILL_ROWS | STEP => Widen::F16Rounded,
+        PREFILL | SHORT | PREFILL_ROWS | STEP => Widen::F16,
         _ => Widen::F32,
     }
 }
