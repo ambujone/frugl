@@ -1,0 +1,133 @@
+//! Losses computed in chunks of rows: the same values, less memory and the
+//! losses that have to stay whole.
+
+use frugl_autodiff::{Optimizer, build_step};
+use frugl_interp::{Env, Tensor, eval_graph};
+use frugl_ir::{DType, Graph, Op, Phase, text};
+use frugl_plan::{chunk_loss, chunk_rows, rewrite};
+use frugl_sched::Target;
+
+/// The training step of `src`, with its updates moved up.
+fn step(src: &str) -> Graph {
+    let fwd = text::parse(src).unwrap();
+    let step = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    rewrite(&step, &[], Target::Cpu)
+}
+
+/// The outputs and params of two steps of `g` in the interpreter.
+fn run(g: &Graph) -> Vec<Tensor<f32>> {
+    let mut env = Env::<f32>::new(g, 1);
+    env.set(g, "lr", Tensor::from_f64([], &[0.05])).unwrap();
+    let mut out = Vec::new();
+    for step in 0..2 {
+        for (k, i) in g.inputs.iter().enumerate() {
+            let value = |j: usize| {
+                let n = (j * 7919 + k * 104_729 + step * 31) % 1009;
+                match i.ty.dtype {
+                    DType::I32 => (n % 30) as f64,
+                    _ => n as f64 / 504.5 - 1.0,
+                }
+            };
+            let vals: Vec<f64> = (0..i.ty.elems()).map(value).collect();
+            let t = Tensor::from_f64(i.ty.shape.clone(), &vals);
+            env.set(g, &i.name, t).unwrap();
+        }
+        out.extend(eval_graph(g, &mut env).unwrap());
+        out.extend(env.params.iter().flatten().cloned());
+    }
+    out
+}
+
+/// Every chunk size gives the same bits, also one that does not divide the
+/// rows, and splits a masked loss, one over logits of rank 2 and no loss
+/// whose logits something else reads. Splitting again changes nothing.
+#[test]
+fn chunks_give_the_same_bits() {
+    let g = step(include_str!(
+        "../../frugl-codegen-c/tests/graphs/chunks.fgir"
+    ));
+    let want = run(&g);
+    let xents = |g: &Graph| {
+        let xent = |op: &Op| matches!(op, Op::SoftmaxXent { .. });
+        g.nodes.iter().filter(|n| xent(&n.op)).count()
+    };
+    for (rows, split, n) in [(1, 2, 60), (7, 2, 11), (10, 2, 7), (29, 1, 4), (30, 0, 3)] {
+        let (c, losses) = chunk_loss(&g, |_| rows);
+        c.validate().unwrap();
+        assert_eq!((losses.len(), xents(&c)), (split, n), "{rows} rows");
+        assert!(want == run(&c), "{rows} rows: the bits differ");
+        assert_eq!(chunk_loss(&c, |_| rows), (c, vec![]));
+    }
+}
+
+/// A chunk computes its part of the gradient before the next one starts,
+/// so the logits of one chunk are all that is there at once.
+#[test]
+fn a_chunk_ends_before_the_next_one_starts() {
+    let g = step(include_str!(
+        "../../frugl-codegen-c/tests/graphs/chunks.fgir"
+    ));
+    let (c, _) = chunk_loss(&g, |_| 12);
+    let order: Vec<(usize, Phase)> = (c.nodes.iter())
+        .filter(|n| matches!(n.op, Op::SoftmaxXent { .. } | Op::SoftmaxXentBwd { .. }))
+        .filter(|n| c.ty(n.args[0]).shape[1] == 40)
+        .map(|n| (c.ty(n.args[0]).shape[0], n.origin.phase))
+        .collect();
+    let of = |rows| [(rows, Phase::Forward), (rows, Phase::Backward)];
+    assert_eq!(order, [of(12), of(12), of(6)].concat());
+}
+
+/// Losses that cannot be split stay whole.
+#[test]
+fn some_losses_stay_whole() {
+    let head = "param u: f32[6,8] = normal(0.5)\nparam p: f32[9,8] = normal(0.5)\n\
+        input x: f32[5,6]\ninput w: f32[9,8]\ninput tgt: i32[5]\n\
+        %u = param(u) : f32[6,8]\n%x = input(x) : f32[5,6]\n%w = input(w) : f32[9,8]\n\
+        %tgt = input(tgt) : i32[5]\n%h = matmul(%x, %u) : f32[5,8]\n";
+    let loss = "%l = softmax_xent(%a, %tgt, classes=9) : f32[5]\n\
+        %loss = reduce_sum(%l, axes=[0]) : f32[]\noutput loss = %loss\n";
+    let logits = "%a = matmul(%h, %w, tb) : f32[5,9]\n";
+    let split = |body: &str| {
+        let g = step(&format!("{head}{body}"));
+        chunk_loss(&g, |_| 2).1.len()
+    };
+    assert_eq!(split(&format!("{logits}{loss}")), 1);
+    for (name, body) in [
+        (
+            "the head trains",
+            format!("%p = param(p) : f32[9,8]\n%a = matmul(%h, %p, tb) : f32[5,9]\n{loss}"),
+        ),
+        (
+            "the logits are an output",
+            format!("{logits}{loss}output logits = %a\n"),
+        ),
+        (
+            "a bias",
+            format!(
+                "%b = matmul(%h, %w, tb) : f32[5,9]\n%c = const(0.5) : f32[5,9]\n\
+                 %a = add(%b, %c) : f32[5,9]\n{loss}"
+            ),
+        ),
+        (
+            "the weights need the loss",
+            format!(
+                "{logits}%l = softmax_xent(%a, %tgt, classes=9) : f32[5]\n\
+                 %e = mul(%l, %l) : f32[5]\n\
+                 %loss = reduce_sum(%e, axes=[0]) : f32[]\noutput loss = %loss\n"
+            ),
+        ),
+    ] {
+        assert_eq!(split(&body), 0, "{name}");
+    }
+}
+
+/// Chunks are multiples of 64 rows whose logits take at most 40 MiB, or 64
+/// rows of longer ones.
+#[test]
+fn the_rows_of_a_chunk() {
+    let rows = |v: u64| chunk_rows(4 * v);
+    assert_eq!(rows(151_936), 64); // Qwen3, 37 MiB.
+    assert_eq!(rows(262_144), 64); // Gemma 3, 64 MiB.
+    assert_eq!(rows(49_152), 192); // SmolLM2, 36 MiB.
+    assert_eq!(rows(32_000), 320);
+}
