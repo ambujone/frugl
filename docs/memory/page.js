@@ -43,7 +43,7 @@ function tip(l) {
   for (const x of lessons) x.hot = x === l;
   $("tip").hidden = !l;
   if (!l) return;
-  const s = $("stage"), line = taught ? el("span", {}, l.pull > 0 || scores.length ? "Push on the answer: " + Math.round(100 * Math.max(0, l.pull)) + " of 100" : "The AI says this " + percent(l.level) + "% of the time") : "Not learned yet";
+  const s = $("stage"), line = taught ? el("span", {}, l.pull > 0 || scores.length ? "Push on the answer: " + Math.round(100 * Math.max(0, l.pull)) + " of 100" : "The chance that it says this: " + percent(l.level) + "%") : "Not learned yet";
   $("tip").replaceChildren(el("b", {}, l.q + " > " + l.a), line);
   const half = $("tip").offsetWidth / 2, high = $("tip").offsetHeight;
   $("tip").style.left = Math.max(half + 6, Math.min(s.clientWidth - half - 6, l.x)) + "px";
