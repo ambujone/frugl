@@ -6,10 +6,11 @@
 //! `LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, which
 //! adds biases to the query, key and value projections, and
 //! `Qwen3ForCausalLM`, which applies RMSNorm to each query and key head
-//! before RoPE, and `Qwen3MoeForCausalLM`, whose layers have a mixture of
-//! experts for an MLP. Heads may be wider than the hidden size over the heads, as
-//! a config's `head_dim` says. RoPE may be scaled
-//! as Llama 3 scales it. A config that asks for anything else, such as
+//! before RoPE, `Qwen3MoeForCausalLM`, whose layers have a mixture of
+//! experts for an MLP, and `Qwen2MoeForCausalLM`, whose mixtures also have a
+//! shared expert that every token goes through. Heads may be wider than the
+//! hidden size over the heads, as a config's `head_dim` says. RoPE may be
+//! scaled as Llama 3 scales it. A config that asks for anything else, such as
 //! another RoPE scaling or a sliding window shorter than the context, is
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
@@ -273,15 +274,17 @@ enum Arch {
     Qwen2,
     Qwen3,
     Qwen3Moe,
+    Qwen2Moe,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 5] = [
+    const ALL: [(&str, Arch); 6] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
         ("Qwen3ForCausalLM", Arch::Qwen3),
         ("Qwen3MoeForCausalLM", Arch::Qwen3Moe),
+        ("Qwen2MoeForCausalLM", Arch::Qwen2Moe),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -295,6 +298,7 @@ impl Arch {
             Arch::Qwen2 => "Qwen2",
             Arch::Qwen3 => "Qwen3",
             Arch::Qwen3Moe => "Qwen3Moe",
+            Arch::Qwen2Moe => "Qwen2Moe",
         }
     }
 }
@@ -327,6 +331,7 @@ struct Config {
 /// it: a router gives each token a probability for each expert, a softmax
 /// of one logit each. The token goes through the `top` most likely
 /// experts, and their outputs are added, each times its probability.
+/// `Qwen2MoeSparseMoeBlock` adds a shared expert.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Moe {
     /// Experts of a layer: `num_experts`.
@@ -336,6 +341,10 @@ struct Moe {
     /// Whether the probabilities of those experts are scaled to add up to
     /// 1: `norm_topk_prob`.
     norm: bool,
+    /// The channels inside the shared expert, `shared_expert_intermediate_size`,
+    /// if the mixture has one. Every token goes through it, and a gate of
+    /// its own scales its output by a sigmoid.
+    shared: Option<u64>,
 }
 
 /// The fields of a `rope_type` llama3 RoPE scaling. transformers'
@@ -496,7 +505,8 @@ fn read(j: &Json) -> Result<Config, String> {
         _ => Vec::new(),
     };
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
-                     Qwen3ForCausalLM, Qwen3MoeForCausalLM, Gemma3ForCausalLM, \
+                     Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
+                     Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration and \
                      Qwen3_5ForConditionalGeneration";
@@ -550,7 +560,7 @@ fn read(j: &Json) -> Result<Config, String> {
     // Every layer of the mixture-of-experts models that the program
     // covers has experts, so none has an MLP of `intermediate_size`.
     let moe = match arch {
-        Arch::Qwen3Moe => {
+        Arch::Qwen3Moe | Arch::Qwen2Moe => {
             let (experts, top) = (count("num_experts")?, count("num_experts_per_tok")?);
             if top > experts {
                 return Err(format!(
@@ -563,10 +573,15 @@ fn read(j: &Json) -> Result<Config, String> {
             if matches!(j.get("mlp_only_layers"), Some(l) if *l != Json::Arr(Vec::new())) {
                 return Err(refused("mlp_only_layers", "is not empty"));
             }
+            let shared = match arch {
+                Arch::Qwen2Moe => Some(count("shared_expert_intermediate_size")?),
+                _ => None,
+            };
             Some(Moe {
                 experts,
                 top,
                 norm: flag("norm_topk_prob")?,
+                shared,
             })
         }
         _ => None,
@@ -655,6 +670,11 @@ fn read(j: &Json) -> Result<Config, String> {
     if arch != Arch::Qwen2 && flag("attention_bias")? {
         return Err(refused("attention_bias", "is true"));
     }
+    // Qwen2-MoE has biases on the query, key and value projections unless
+    // `qkv_bias` says otherwise.
+    if arch == Arch::Qwen2Moe && j.get("qkv_bias").is_some() && !flag("qkv_bias")? {
+        return Err(refused("qkv_bias", "is false"));
+    }
     if flag("mlp_bias")? {
         return Err(refused("mlp_bias", "is true"));
     }
@@ -665,7 +685,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let sliding = match arch {
         Arch::Llama => false,
         Arch::Mistral => true,
-        Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe => {
+        Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe => {
             let layer_types = match j.get("layer_types") {
                 Some(Json::Arr(a)) => a.iter().any(|t| t.as_str() == Some("sliding_attention")),
                 _ => false,
@@ -755,7 +775,7 @@ fn refused(field: &str, why: &str) -> String {
 
 impl Config {
     fn biases(&self) -> bool {
-        self.arch == Arch::Qwen2
+        matches!(self.arch, Arch::Qwen2 | Arch::Qwen2Moe)
     }
 
     /// Whether each query and key head goes through RMSNorm before RoPE.
@@ -768,9 +788,10 @@ impl Config {
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
         let bias = if self.biases() { qc + 2 * kc } else { 0 };
         let norms = if self.qk_norm() { 2 * self.head } else { 0 };
-        // Each expert is an MLP, and the router has a row for each.
+        // Each expert is an MLP, and the router has a row for each. A shared
+        // expert has a gate with one row.
         let mlp = match self.moe {
-            Some(m) => m.experts * (3 * h * c + c),
+            Some(m) => m.experts * (3 * h * c + c) + m.shared.map_or(0, |s| 3 * s * c + c),
             None => 3 * h * c,
         };
         let layer = 2 * c + 2 * qc * c + 2 * kc * c + mlp + bias + norms;
@@ -849,10 +870,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
     let lora = o.lora.as_ref();
     let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, c.mlp];
     let mlp = match c.moe {
-        Some(m) => format!(
-            "a mixture of {} SwiGLU experts of which each token goes through {}",
-            m.experts, m.top
-        ),
+        Some(m) => m.describe(),
         None => "SwiGLU".to_string(),
     };
     let mut s = comment(&format!(
@@ -895,10 +913,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         c.vocab, c.hidden, c.layers, c.heads, c.kv_heads, c.mlp, c.theta
     );
     if let Some(m) = c.moe {
-        s += &format!(
-            "const E = {};  const K = {};   // experts of a layer and those a token goes through\n",
-            m.experts, m.top
-        );
+        s += &m.consts();
     }
     if let Some(r) = c.llama3 {
         s += &format!(
@@ -990,27 +1005,32 @@ fn program(c: &Config, o: &NewOptions) -> String {
     match c.moe {
         // The weights of an expert are those of an MLP, one tensor for
         // each layer and expert.
-        Some(_) => params.extend([
-            ("router_w", "f32[L, E, C]", &*std, layer("mlp.gate.weight")),
-            (
-                "gate_w",
-                "f32[L, E, H, C]",
-                &std,
-                layer("mlp.experts.{}.gate_proj.weight"),
-            ),
-            (
-                "up_w",
-                "f32[L, E, H, C]",
-                &std,
-                layer("mlp.experts.{}.up_proj.weight"),
-            ),
-            (
-                "down_w",
-                "f32[L, E, C, H]",
-                &std,
-                layer("mlp.experts.{}.down_proj.weight"),
-            ),
-        ]),
+        Some(moe) => {
+            params.extend([
+                ("router_w", "f32[L, E, C]", &*std, layer("mlp.gate.weight")),
+                (
+                    "gate_w",
+                    "f32[L, E, H, C]",
+                    &std,
+                    layer("mlp.experts.{}.gate_proj.weight"),
+                ),
+                (
+                    "up_w",
+                    "f32[L, E, H, C]",
+                    &std,
+                    layer("mlp.experts.{}.up_proj.weight"),
+                ),
+                (
+                    "down_w",
+                    "f32[L, E, C, H]",
+                    &std,
+                    layer("mlp.experts.{}.down_proj.weight"),
+                ),
+            ]);
+            if moe.shared.is_some() {
+                params.extend(shared_params(&layer));
+            }
+        }
         None => params.extend([
             (
                 "gate_w",
@@ -1046,6 +1066,13 @@ fn silu[..S](x: f32[..S]) -> f32[..S] {
   return x * (0.5 + 0.5 * tanh(0.5 * x));       // x * sigmoid(x), without exp overflow
 }
 "#;
+    if c.moe.is_some_and(|m| m.shared.is_some()) {
+        s += r#"
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
+}
+"#;
+    }
     let freq = match c.llama3 {
         None => {
             s += r#"
@@ -1155,18 +1182,89 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
     s
 }
 
+impl Moe {
+    /// What the header comment says about the mixture.
+    fn describe(&self) -> String {
+        let shared = match self.shared {
+            Some(_) => " and a shared expert",
+            None => "",
+        };
+        format!(
+            "a mixture of {} SwiGLU experts of which each token goes through {}{shared}",
+            self.experts, self.top
+        )
+    }
+
+    /// The constants of the mixture. H is that of the model.
+    fn consts(&self) -> String {
+        let mut s = format!(
+            "const E = {};  const TOPK = {};   // experts of a layer and those a token goes through\n",
+            self.experts, self.top
+        );
+        if let Some(shared) = self.shared {
+            s += &format!("const SH = {shared};   // channels inside the shared expert\n");
+        }
+        s
+    }
+}
+
+/// The params of the shared expert of a mixture, whose tensors `layer`
+/// names: an MLP of SH channels, and the gate that scales its output.
+fn shared_params(
+    layer: &dyn Fn(&str) -> String,
+) -> [(&'static str, &'static str, &'static str, String); 4] {
+    let std = "normal(0.02)";
+    [
+        (
+            "shared_gate_w",
+            "f32[L, SH, C]",
+            std,
+            layer("mlp.shared_expert.gate_proj.weight"),
+        ),
+        (
+            "shared_up_w",
+            "f32[L, SH, C]",
+            std,
+            layer("mlp.shared_expert.up_proj.weight"),
+        ),
+        (
+            "shared_down_w",
+            "f32[L, C, SH]",
+            std,
+            layer("mlp.shared_expert.down_proj.weight"),
+        ),
+        (
+            "share_w",
+            "f32[L, 1, C]",
+            std,
+            layer("mlp.shared_expert_gate.weight"),
+        ),
+    ]
+}
+
 /// The functions of a mixture of experts of the model `m`: `rank`, which
-/// orders the experts of a token, and `experts`, a layer's MLP.
+/// orders the experts of a token, and `experts`, a layer's MLP. The
+/// program has `silu` and, with a shared expert, `sigmoid`.
 fn moe_fns(m: &str, moe: Moe) -> String {
     let norm = match moe.norm {
         true => "\n  let w = w / sum(w, -1, keep);                       // norm_topk_prob",
         false => "",
     };
+    let (shared_doc, shared) = match moe.shared {
+        Some(_) => (
+            "\n// The shared expert reads every token, and a gate scales its output by a\n\
+             // sigmoid, as in transformers' Qwen2MoeSparseMoeBlock.",
+            "\n  let s = (silu(h @ m.shared_gate_w[l].T) * (h @ m.shared_up_w[l].T)) @ m.shared_down_w[l].T;\n  \
+             return sum(y * w.reshape(B, T, TOPK, 1), 2) + sigmoid(h @ m.share_w[l].T) * s;",
+        ),
+        None => ("", "\n  return sum(y * w.reshape(B, T, TOPK, 1), 2);"),
+    };
+
     format!(
         r#"
 // How many experts are more likely for a token than each expert. Of two
-// that are as likely, the first is taken as more likely. The K experts
-// that `torch.topk` picks are those of rank 0 to K - 1, in that order.
+// that are as likely, the first is taken as more likely. The TOPK experts
+// that `torch.topk` picks are those of rank 0 to TOPK - 1, in that order.
 fn rank(p: f32[B, T, E]) -> f32[B, T, E] {{
   let mine = p.reshape(B, T, E, 1);
   let other = p.reshape(B, T, 1, E);
@@ -1176,18 +1274,17 @@ fn rank(p: f32[B, T, E]) -> f32[B, T, E] {{
 
 // The MLP of layer l, a mixture of experts as in transformers'
 // Qwen3MoeSparseMoeBlock: the router gives each token a probability for
-// each expert, the token goes through the K most likely ones and their
+// each expert, the token goes through the TOPK most likely ones and their
 // outputs are added, each times its probability. `m.gate_w[l][idx]` reads
-// the weights of the experts a token picked where the model holds them.
+// the weights of the experts a token picked where the model holds them.{shared_doc}
 fn experts(m: {m}, l: int, h: f32[B, T, C]) -> f32[B, T, C] {{
   let p = softmax(h @ m.router_w[l].T, -1);            // [B,T,E]
-  let picks = (rank(p).reshape(B, T, 1, E) == arange(K).reshape(K, 1)) as f32;   // [B,T,K,E]
-  let idx = sum(picks * arange(E), -1) as i32;         // [B,T,K]: the expert of each rank
+  let picks = (rank(p).reshape(B, T, 1, E) == arange(TOPK).reshape(TOPK, 1)) as f32;   // [B,T,TOPK,E]
+  let idx = sum(picks * arange(E), -1) as i32;         // [B,T,TOPK]: the expert of each rank
   let w = sum(picks * p.reshape(B, T, 1, E), -1);      // and its probability{norm}
   let x = h.reshape(B, T, 1, 1, C);
-  let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,K,1,H]
-  let y = (g @ m.down_w[l][idx].T).reshape(B, T, K, C);
-  return sum(y * w.reshape(B, T, K, 1), 2);
+  let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,TOPK,1,H]
+  let y = (g @ m.down_w[l][idx].T).reshape(B, T, TOPK, C);{shared}
 }}
 "#
     )
@@ -1768,7 +1865,7 @@ mod tests {
         assert!(
             header.contains("a mixture of 128 SwiGLU experts of which each token goes through 8")
         );
-        assert!(src.contains("const E = 128;  const K = 8;") && src.contains("const H = 768;"));
+        assert!(src.contains("const E = 128;  const TOPK = 8;") && src.contains("const H = 768;"));
         assert!(src.contains("\"model.layers.{}.mlp.experts.{}.down_proj.weight\""));
         assert!(src.contains("\"model.layers.{}.mlp.gate.weight\""));
         assert!(src.contains("norm_topk_prob"));
@@ -1819,6 +1916,72 @@ mod tests {
             let e = hf_program(edit(from, to).as_bytes(), &opts()).unwrap_err();
             assert!(e.starts_with(err), "{e}");
         }
+    }
+
+    /// The fields of Qwen1.5-MoE-A2.7B's config.json that the program reads.
+    const QWEN1_5_MOE_A2_7B: &str = r#"{
+      "architectures": ["Qwen2MoeForCausalLM"], "attention_dropout": 0.0,
+      "decoder_sparse_step": 1, "hidden_act": "silu", "hidden_size": 2048,
+      "intermediate_size": 5632, "max_position_embeddings": 8192, "max_window_layers": 21,
+      "moe_intermediate_size": 1408, "norm_topk_prob": false, "num_attention_heads": 16,
+      "num_experts": 60, "num_experts_per_tok": 4, "num_hidden_layers": 24,
+      "num_key_value_heads": 16, "rms_norm_eps": 1e-06, "rope_theta": 1000000.0,
+      "shared_expert_intermediate_size": 5632, "sliding_window": 32768,
+      "tie_word_embeddings": false, "use_sliding_window": false, "vocab_size": 151936}"#;
+
+    #[test]
+    fn qwen2_moe_has_a_shared_expert_in_each_layer() {
+        let src = hf_program(QWEN1_5_MOE_A2_7B.as_bytes(), &opts()).unwrap();
+        // The bf16 files of the model hold 28,631,568,384 bytes.
+        assert!(src.contains("14,315,784,192 params"), "{src}");
+        let header = src.replace("\n// ", " ");
+        assert!(header.contains(
+            "a mixture of 60 SwiGLU experts of which each token goes through 4 and a shared expert"
+        ));
+        assert!(src.contains("const SH = 5632;") && src.contains("self_attn.q_proj.bias"));
+        assert!(src.contains("\"model.layers.{}.mlp.shared_expert_gate.weight\""));
+        assert!(src.contains("sigmoid(h @ m.share_w[l].T) * s;"));
+        assert!(!src.contains("norm_topk_prob"));
+        let m = compile(&src);
+        assert_eq!(param_count(&m), 14_315_784_192);
+        let shape = |name: &str| {
+            let p = m.graph.params.iter().find(|p| p.name == name).unwrap();
+            p.ty.shape.clone()
+        };
+        assert_eq!(shape("shared_up_w"), [24, 5632, 2048]);
+        assert_eq!(shape("shared_down_w"), [24, 2048, 5632]);
+        assert_eq!(shape("share_w"), [24, 1, 2048]);
+
+        let edit = |from: &str, to: &str| {
+            assert!(QWEN1_5_MOE_A2_7B.contains(from));
+            QWEN1_5_MOE_A2_7B.replace(from, to)
+        };
+        for (from, to, err) in [
+            (
+                r#""shared_expert_intermediate_size": 5632, "#,
+                "",
+                "the config has no `shared_expert_intermediate_size`",
+            ),
+            (
+                r#""vocab_size""#,
+                r#""qkv_bias": false, "vocab_size""#,
+                "`qkv_bias` is false",
+            ),
+        ] {
+            let e = hf_program(edit(from, to).as_bytes(), &opts()).unwrap_err();
+            assert!(e.starts_with(err), "{e}");
+        }
+        // The shared expert is frozen with the other experts.
+        let lora = NewOptions {
+            lora: lora(8, "q,k,v,o"),
+            ..opts()
+        };
+        let src = hf_program(QWEN1_5_MOE_A2_7B.as_bytes(), &lora).unwrap();
+        assert!(src.contains("freeze    wte, *_norm, *_w, q_b, k_b, v_b, lm_head;"));
+        assert_eq!(
+            hf_lora_targets(QWEN1_5_MOE_A2_7B.as_bytes()),
+            ["q", "k", "v", "o"]
+        );
     }
 
     #[test]
@@ -2086,8 +2249,8 @@ mod tests {
             ),
             (r#""head_dim": 63"#, "the heads have 63 channels"),
             (
-                r#""architectures": ["Qwen2MoeForCausalLM"]"#,
-                "`architectures` is Qwen2MoeForCausalLM",
+                r#""architectures": ["Qwen3NextForCausalLM"]"#,
+                "`architectures` is Qwen3NextForCausalLM",
             ),
             (
                 r#""hidden_size": 577"#,

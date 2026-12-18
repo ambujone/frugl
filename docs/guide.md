@@ -2081,7 +2081,7 @@ other architectures. `Gemma3ForCausalLM` gets a program of its own,
 described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face). So do Gemma 4
 E2B and E4B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) and
 [Gemma 4 E4B](#gemma-4-e4b),
-`Qwen3MoeForCausalLM`, described in
+`Qwen3MoeForCausalLM` and `Qwen2MoeForCausalLM`, described in
 [Mixture-of-experts models](#mixture-of-experts-models), and
 `Qwen3_5ForConditionalGeneration`, described in [Qwen 3.5](#qwen-35). The
 larger Gemma 3 models also read images. frugl runs
@@ -2593,6 +2593,14 @@ matrices and a matmul multiplies each with the token. No kernel copies
 them: each product reads its matrix where the param holds it, in bf16, q8
 or q4.
 
+`Qwen2MoeForCausalLM` models such as
+[Qwen1.5-MoE-A2.7B](https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B) also have
+a shared expert in each layer. Every token goes through it besides the
+experts that the router picks. A gate of its own, one row of weights and a
+sigmoid, scales its output before it is added to theirs. The program reads
+its weights as an MLP of `SH` channels: `shared_gate_w`, `shared_up_w` and
+`shared_down_w`, with the gate in `share_w`.
+
 `frugl serve`, `frugl chat` and `frugl sample` run the model on the CPU and
 on CUDA. On Metal the products of the experts run on the CPU. With q4
 weights at a context of 4096 frugl plans 17.40 GiB for Qwen3-30B-A3B, which
@@ -2619,7 +2627,10 @@ llama.cpp after 34 s.
 transformers 5.27 and PyTorch 2.15 in float32 on a model with 2 layers
 and 8 experts, 3 for each token, whose weights
 `qwen3_moe_reference.py` makes. The logits differ by at most 1.5e-6 and
-greedy decoding gives the same tokens for 3 prompts.
+greedy decoding gives the same tokens for 3 prompts. The same check on a
+`Qwen2MoeForCausalLM` with a shared expert of 64 channels, whose weights
+`qwen2_moe_reference.py` makes, gives logits within 2.2e-6 and the same
+tokens.
 
 Qwen3-30B-A3B was checked on a CPU machine with its weights in bf16. At
 temperature 0, `frugl sample --prompts` wrote the same tokens as
@@ -2653,7 +2664,7 @@ the backward pass and plans 21.43 GiB, and with `--budget 17GiB` 16.92 GiB.
 plans 21.31 GiB for one row of 1,024 tokens. These are plans: the model
 has not trained yet.
 
-`crates/frugl-train/tests/qwen3_moe_lora.rs` checks the step on a model
+`crates/frugl-train/tests/moe_lora.rs` checks the step on a model
 with 3 layers and 8 experts, 3 for each token. Every gradient of the 24
 LoRA tensors is within 1.2e-10 of central differences in f64, and so are
 those of the router and the experts when nothing is frozen. In 40 steps on
@@ -2661,7 +2672,10 @@ one batch the loss went from 3.950 to 3.399 with bf16 weights and from
 4.039 to 3.434 with q4. The C step gave the interpreter's losses bit for
 bit, moved only the LoRA params and ran in an arena of the planned size,
 also with a budget that makes it recompute. The same model trains on
-Metal and with the CUDA step compiled as C.
+Metal and with the CUDA step compiled as C. The test runs the same checks
+on a `Qwen2MoeForCausalLM` of the same size with a shared expert. Its
+gradients are within 1.1e-10, also those of the shared expert and its
+gate, and its loss went from 3.993 to 3.303 with bf16 weights.
 
 Not run yet: LoRA on a model of the Hub such as Qwen3-30B-A3B, and the
 CUDA step on a GPU. LoRA on the experts and a full fine-tune of a mixture
