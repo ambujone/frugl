@@ -3373,6 +3373,17 @@ against 148.8 for Llama 3.2 1B, each with the same text as before.
 Qwen3-1.7B was only timed in earlier, separate runs: frugl generated 52 to
 59 tokens per second in two, and Ollama with fp16 weights 66 in another.
 
+The step that writes one token launches the same kernels every time, about
+600 small ones for Qwen3-0.6B. frugl records them once as a CUDA graph and
+then launches the graph. The kernels and their order are the same, so the
+text is the same. `FRUGL_CUDA_GRAPH=0` in the environment launches them
+one by one. `--gemm int8` makes the matmuls over q8 and q4 weights cheaper
+for each new token: they round each block of 32 values of the token to 8
+bits and add the products with the weights as integers, as llama.cpp
+does. A product is then off by up to 1/254 of the largest of its block,
+so the text may differ a little. It is off by default. Neither has been
+timed on a GPU yet.
+
 How soon frugl's reply starts depends on how many new tokens it reads. In
 the same run, at the default context of 1024, `frugl serve` gave its first
 token after about 0.10 s for 13 to 190 new tokens, 0.49 s for 790 and 0.50

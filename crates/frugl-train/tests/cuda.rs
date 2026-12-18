@@ -608,6 +608,63 @@ fn quantized_weights_decode_with_the_logits_of_c() {
     }
 }
 
+/// With `int8_dot` the matrix-vector products over q8 and q4 weights round
+/// each block of their other operand to 8 bits. The logits stay close to
+/// C's and are not those of the default kernels, so the option reaches the
+/// kernels. Nothing changes for a model that does not ask for it.
+#[test]
+fn integer_products_decode_close_to_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = cached(
+        trainer(SHAKESPEARE, &[], Allow::default()),
+        None,
+        DType::F32,
+    );
+    let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+    let tokens: Vec<u32> = (0..40).map(|i| ((i * 7 + 3) % 20) as u32).collect();
+    let int8 = COptions {
+        int8_dot: true,
+        ..portable()
+    };
+    for weights in [Weights::Q8, Weights::Q4] {
+        let decode = |opts: &COptions, device| -> Vec<Vec<f64>> {
+            let sampler = t.build_sampler(opts, device, weights, || {}).unwrap();
+            t.with_sampler(&sampler, params.clone(), 0, |m, cache| {
+                assert!(cache);
+                (tokens.iter().enumerate())
+                    .map(|(at, &token)| m.logits(Feed::Next(token, at)))
+                    .collect()
+            })
+            .unwrap()
+        };
+        let got = decode(&int8, device());
+        let (exact, want) = (
+            decode(&portable(), device()),
+            decode(&portable(), Device::Cpu),
+        );
+        assert_ne!(got, exact, "{weights:?}: the kernels did not change");
+        let (mut worst, mut spread) = (0f64, 0f64);
+        for (got, want) in got.iter().zip(&want) {
+            let off = (got.iter().zip(want)).map(|(g, w)| (g - w).abs());
+            worst = worst.max(off.fold(0.0, f64::max));
+            let (lo, hi) = (want.iter().copied())
+                .fold((f64::MAX, f64::MIN), |(lo, hi), w| (lo.min(w), hi.max(w)));
+            spread = spread.max(hi - lo);
+        }
+        eprintln!(
+            "{weights:?}, 40 tokens: logits within {worst:.1e} of C, which span {spread:.1e}"
+        );
+        assert!(worst <= INT8_TOL * spread, "{weights:?}: off by {worst}");
+    }
+}
+
+/// The largest error of a logit with `int8_dot` against the span of the
+/// logits of a position.
+const INT8_TOL: f64 = 2e-2;
+
 /// A mixture of experts, the model of `frugl new` for the config of
 /// qwen3_moe.rs with a context of 16, gives C's logits for every way to
 /// store the weights, and with a KV cache in f16: after a prefill of the

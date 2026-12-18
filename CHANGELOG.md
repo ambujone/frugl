@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- CUDA: the step that writes each new token records its kernel launches once as a CUDA graph and then launches the graph. `frugl sample`, `frugl chat` and `frugl serve` run about 600 small kernels for each token of Qwen3-0.6B. The kernels and their order are the same, so the text is the same. `FRUGL_CUDA_GRAPH=0` launches them one by one as before. Not timed on a GPU yet.
+- CUDA: new option `--gemm int8` for `frugl sample`, `frugl chat` and `frugl serve` with q8 or q4 weights. For each new token the matmuls round each block of 32 values of the token to 8 bits and add the products with the weights as integers, as llama.cpp does. That is less work for the GPU for each weight. A product is off by up to 1/254 of the largest of its block, so the text may differ a little. It is off by default and the default text is unchanged. Not timed on a GPU yet.
 - `frugl sample`, `frugl chat`, `frugl serve` and `frugl plan --sample` store the weights of a program as its `store q4 for frozen;` line says, as `frugl train` does. Before, they stored them in bf16 unless `--weights` said otherwise. Sampling after a QLoRA fine-tune of Qwen3-30B-A3B then planned 56.97 GiB and did not fit on a 24 GB GPU. `frugl app` samples and chats this way too. `--weights` still overrides the line.
 - frugl writes the chat template of Qwen3.6-27B, which it refused before. The text, the tokens and the trained tokens are those of transformers for 26 conversations. The 2 that transformers refuses are refused too. The model itself has not been run.
 - Copies of Qwen3.8-27B from before 7 November 2026 have the right chat template. Before, frugl took it for that of Qwen 3.5.
