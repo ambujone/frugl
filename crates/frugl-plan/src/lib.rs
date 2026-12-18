@@ -21,9 +21,14 @@
 //! buffers where no later kernel needs the old values, so those values take
 //! no transient memory.
 //!
+//! [`chunk_loss`] computes the logits of a training step, its loss and
+//! their gradient for a few rows at a time, so that only those logits are
+//! in memory.
+//!
 //! [`verify`] checks any layout against the program and [`Report`] sums up
 //! a plan and compares it with a byte budget.
 
+mod chunk;
 mod cut;
 mod fit;
 mod inline;
@@ -36,6 +41,7 @@ mod remat;
 mod report;
 mod verify;
 
+pub use chunk::{Chunked, chunk_loss, chunk_rows};
 pub use cut::{Tier, choose};
 pub use fit::{
     Allow, Fit, FitError, Lowered, Planner, Quantized, Recompute, fit, fit_for, fmt_flops, prepare,

@@ -1,0 +1,55 @@
+// Three losses that could run in chunks of rows, the forward pass of a
+// training step whose heads %w and %v are frozen. The first is masked,
+// has 2x15 rows and leaves 3 padded columns out. The second has 29 rows and
+// the mean of its losses. The logits %c of the third are read again by a
+// penalty, so it stays whole.
+param u: f32[6,8] = normal(0.5)
+param s: f32[6,8] = normal(0.5)
+input x: f32[2,15,6]
+input z: f32[29,6]
+input w: f32[40,8]
+input v: f32[8,30]
+input tgt: i32[2,15]
+input alt: i32[29]
+input mask: f32[2,15]
+
+%u = param(u) : f32[6,8]
+%s = param(s) : f32[6,8]
+%x = input(x) : f32[2,15,6]
+%z = input(z) : f32[29,6]
+%w = input(w) : f32[40,8]
+%v = input(v) : f32[8,30]
+%tgt = input(tgt) : i32[2,15]
+%alt = input(alt) : i32[29]
+%mask = input(mask) : f32[2,15]
+%h = matmul(%x, %u) : f32[2,15,8]
+%k = matmul(%z, %u) : f32[29,8]
+%j = matmul(%z, %s) : f32[29,8]
+
+%a = matmul(%h, %w, tb) : f32[2,15,40]
+%la = softmax_xent(%a, %tgt, classes=37) : f32[2,15]
+%lm = mul(%la, %mask) : f32[2,15]
+%sm = reduce_sum(%lm, axes=[0,1]) : f32[]
+%two = const(2.0) : f32[2,15]
+%m2 = add(%mask, %two) : f32[2,15]
+%n = reduce_sum(%m2, axes=[0,1]) : f32[]
+%one = div(%sm, %n) : f32[]
+
+%b = matmul(%k, %v) : f32[29,30]
+%lb = softmax_xent(%b, %alt, classes=30) : f32[29]
+%sb = reduce_sum(%lb, axes=[0]) : f32[]
+%count = const(29.0) : f32[]
+%mb = div(%sb, %count) : f32[]
+
+%c = matmul(%j, %v) : f32[29,30]
+%lc = softmax_xent(%c, %alt, classes=30) : f32[29]
+%sc = reduce_sum(%lc, axes=[0]) : f32[]
+%cc = mul(%c, %c) : f32[29,30]
+%pen = reduce_sum(%cc, axes=[0,1]) : f32[]
+
+%s0 = add(%one, %mb) : f32[]
+%s1 = add(%s0, %sc) : f32[]
+%loss = add(%s1, %pen) : f32[]
+
+output loss = %loss
+output nll = %la
