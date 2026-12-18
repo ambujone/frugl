@@ -3334,7 +3334,7 @@ fn app_trains_on_a_table() {
     // A copy has all in one model. The line on the page works as it is, with
     // a space in the path.
     assert_eq!(text_of(run, "save_as"), "my");
-    let models = dir.canonicalize().unwrap().join("my runs/models");
+    let models = std::path::absolute(&dir).unwrap().join("my runs/models");
     assert!(app.save("../my").unwrap_err().starts_with("400 "));
     assert!(!models.exists());
     let (copy, line) = app.save("my").unwrap();
