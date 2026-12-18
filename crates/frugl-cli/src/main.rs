@@ -2960,15 +2960,18 @@ fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Stri
              tensors: the params must all be named with `from`, or LoRA ones merged with --merge-lora",
         )?;
         let modelfile = modelfile.map(|path| {
-            // Ollama looks for it from the folder of the Modelfile.
-            // `canonicalize` would add a prefix on Windows that Ollama does
-            // not read.
-            let dir = match dir_of(path) == dir_of(out) {
-                true => PathBuf::from("."),
-                false => std::path::absolute(dir_of(out)).map_err(|e| file_error(out, &e))?,
+            // Ollama looks for it from the folder of the Modelfile. `./`
+            // works on every system, so the Modelfile can move with the
+            // file. `canonicalize` would add a prefix on Windows that Ollama
+            // does not read.
+            let file = Path::new(out.file_name().ok_or("-o needs a file")?);
+            let name = match dir_of(path) == dir_of(out) {
+                true => format!("./{}", file.display()),
+                false => (std::path::absolute(dir_of(out)).map_err(|e| file_error(out, &e))?)
+                    .join(file)
+                    .display()
+                    .to_string(),
             };
-            let name = dir.join(out.file_name().ok_or("-o needs a file")?);
-            let name = name.display().to_string();
             let text = frugl_train::modelfile(&model, &name, system, CHAT_TEMPERATURE)?;
             Ok::<_, String>((path, text))
         });
