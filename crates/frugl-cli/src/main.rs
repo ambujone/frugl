@@ -41,7 +41,7 @@ usage:
                                forward graph, in the interpreter, print
                                outputs and updated values
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
-                [--weights bf16|f16|f32|q8|q4]
+                [--weights bf16|f16|f32|q8|q4] [--backend c|metal|cuda]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -57,7 +57,13 @@ usage:
                                block freezes, or with --sample every
                                param, in bf16, f16, f32, q8 or q4
                                (default: as the program's `store DTYPE
-                               for frozen` says, or bf16)
+                               for frozen` says, or bf16). --backend
+                               plans the step as frugl train runs it
+                               there. With cuda that default is f16, the
+                               budget also holds for the memory that the
+                               step's matmuls take outside the arena and
+                               a last line adds what CUDA keeps for
+                               itself
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -744,6 +750,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "plan" => {
             let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
+            let mut device = None;
             let mut rest = args[2..].iter();
             while let Some(a) = rest.next() {
                 match a.as_str() {
@@ -751,10 +758,23 @@ fn run(args: &[String]) -> Result<(), String> {
                     "--sample" => sample = true,
                     "--weights" => weights = Some(parse_weights(rest.next())?),
                     "--rows" => rows = Some(count(a, rest.next())?),
+                    "--backend" => {
+                        device = match rest.next().map(String::as_str) {
+                            Some("c") => Some(Device::Cpu),
+                            Some("metal") => Some(Device::Metal),
+                            Some("cuda") => Some(Device::Cuda),
+                            _ => return Err("--backend needs c, metal or cuda".into()),
+                        }
+                    }
                     _ => return Err(unknown_option("plan", a)),
                 }
             }
-            for (flag, given) in [("--weights", weights.is_some()), ("--rows", rows.is_some())] {
+            let given = [
+                ("--weights", weights.is_some()),
+                ("--rows", rows.is_some()),
+                ("--backend", device.is_some()),
+            ];
+            for (flag, given) in given {
                 if given && !frugl {
                     return Err(format!("{flag} needs a .frugl program, got `{path}`"));
                 }
@@ -763,6 +783,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 return Err("--rows plans sampling in the training step's memory, \
                             so it does not go with --sample"
                     .into());
+            }
+            if sample && device.is_some() {
+                return Err(
+                    "--backend plans the training step, so it does not go with --sample".into(),
+                );
+            }
+            let device = device.unwrap_or(Device::Cpu);
+            if rows.is_some() && device == Device::Cuda {
+                return Err("--rows does not go with --backend cuda yet".into());
             }
             if sample {
                 if !frugl {
@@ -778,6 +807,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 print!("{path}: {text}");
                 return Ok(());
             }
+            // As frugl train, a CUDA step keeps frozen params in f16 unless
+            // the program stores them otherwise.
+            if device == Device::Cuda && weights.is_none() {
+                let stores = compile()?.train.is_some_and(|t| t.frozen_dtype.is_some());
+                weights = (!stores).then_some(frugl_train::Weights::F16);
+            }
             let (g, own, allow) = if frugl {
                 let (g, t, s) = train_step(weights)?;
                 println!("{path}: training step with {}", s.optimizer);
@@ -790,9 +825,28 @@ fn run(args: &[String]) -> Result<(), String> {
             for n in notes {
                 println!("{n}");
             }
-            let fit = noting_slow_plan(budget, || frugl_plan::fit(&g, budget, allow))
-                .map_err(|e| format!("{path}: {e}"))?;
-            print!("{}", fit.plan_text(budget));
+            // On a CUDA GPU the budget also holds for the memory that the
+            // step takes outside the arena, as for frugl train.
+            let outside = match device {
+                Device::Cuda => {
+                    let m = compile()?;
+                    let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
+                    frugl_train::Trainer::for_plan(&m, weights)
+                        .and_then(|t| t.cuda_outside())
+                        .map_err(|e| format!("{path}: {e}"))?
+                }
+                _ => 0,
+            };
+            let fit = fit_outside(path, budget, outside, |arena| {
+                frugl_plan::fit_for(&g, arena, allow, device.target())
+            })?;
+            print!(
+                "{}",
+                fit.plan_text(budget.map(|b| b.saturating_sub(outside)))
+            );
+            if device == Device::Cuda {
+                println!("{}", on_cuda(fit.total_bytes(), outside));
+            }
             if let Some(rows) = rows {
                 let m = compile()?;
                 let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));

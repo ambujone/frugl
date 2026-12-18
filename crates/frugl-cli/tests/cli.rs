@@ -461,6 +461,57 @@ fn plan_rows_plans_sampling_in_the_training_step() {
     }
 }
 
+/// `frugl plan --backend cuda` ends with what the step takes on the GPU in
+/// all: the arena, the memory where its matmuls widen weights and what
+/// CUDA keeps for itself. The tiny program trains every param, so its
+/// matmuls widen nothing, and its own budget still fits.
+#[test]
+fn plan_on_cuda_counts_memory_outside_the_arena() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["plan", tiny, "--backend", "cuda"]);
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let line = stdout.lines().find(|l| l.starts_with("total planned"));
+    let total = line.and_then(|l| l.split('(').nth(1)?.split(' ').next());
+    let all = total.unwrap().parse::<u64>().unwrap() + (512 << 20);
+    let tail = format!(
+        "on a CUDA GPU {} in all, with 512.00 MiB for CUDA itself\n",
+        frugl_plan::fmt_bytes(all)
+    );
+    assert!(stdout.ends_with(&tail), "{stdout}");
+    assert!(stdout.contains("\nbudget 64.00 MiB: fits"), "{stdout}");
+
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    for (args, err) in [
+        (
+            &[mlp, "--backend", "cuda"][..],
+            format!("--backend needs a .frugl program, got `{mlp}`"),
+        ),
+        (
+            &[tiny, "--backend", "cuda", "--sample"],
+            "--backend plans the training step, so it does not go with --sample".into(),
+        ),
+        (
+            &[tiny, "--backend", "cuda", "--rows", "2"],
+            "--rows does not go with --backend cuda yet".into(),
+        ),
+        (
+            &[tiny, "--backend", "gpu"],
+            "--backend needs c, metal or cuda".into(),
+        ),
+    ] {
+        let out = frugl(&[&["plan"][..], args].concat());
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("error: {err}\n")
+        );
+    }
+}
+
 #[test]
 fn plan_sample_checks_the_memory_of_generation() {
     let tiny = concat!(
