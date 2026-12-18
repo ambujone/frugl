@@ -66,8 +66,9 @@ jobs:
           # On a pull request macOS runs only the tests with Metal. The push
           # to main runs all of them there.
           ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '-E test(metal)+binary(metal)+package(frugl-codegen-metal)' || '' }}
-      # nextest does not run doc tests.
-      - if: matrix.part == 1
+      # nextest does not run doc tests. They run in part 2 so that part 1,
+      # which also checks the format and the web copies, is not the slowest.
+      - if: matrix.part == 2 || matrix.parts == 1
         run: cargo test --workspace --doc
       - name: Check that the web demo's copies of the examples are current
         if: matrix.part == 1
