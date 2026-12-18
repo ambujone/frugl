@@ -806,10 +806,11 @@ fn lower_precision_steps_are_close_to_c() {
 }
 
 /// LoRA on the tiny program with every other param frozen and stored in
-/// bf16, or in q8 or q4 as QLoRA trains, stays close to the interpreter
-/// and to C for 50 steps and an evaluation. Its GEMMs widen the frozen
-/// weights for cuBLAS. On a GPU those of bf16 and q4 weights round the
-/// step's activations to f16.
+/// bf16 or f16, or in q8 or q4 as QLoRA trains, stays close to the
+/// interpreter and to C for 50 steps and an evaluation. Its GEMMs widen
+/// the frozen weights for cuBLAS, which reads those in f16 as they are. On
+/// a GPU those of bf16, f16 and q4 weights round the step's activations to
+/// f16.
 #[test]
 fn narrow_frozen_params_train_as_in_c() {
     if !have_cc() {
@@ -834,7 +835,7 @@ fn narrow_frozen_params_train_as_in_c() {
     }
     let m = frugl_front::compile(&src).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+    for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
         let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
         assert!(t.step.params.iter().any(|p| p.ty.dtype == weights.dtype()));
         let o = RunOptions::new(50, 3);

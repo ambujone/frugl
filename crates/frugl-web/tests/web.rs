@@ -523,6 +523,6 @@ fn plans_generating_text_from_a_config() {
         "at 131072 tokens the model has a tensor f32[1,8,8,256,131072], too large \
          for this page. frugl plan --sample on the command line plans it"
     );
-    assert!(generation(smol, 1024, "f16").is_null());
-    assert_eq!(text(), "unknown weights `f16`");
+    assert!(generation(smol, 1024, "q2").is_null());
+    assert_eq!(text(), "unknown weights `q2`");
 }

@@ -20,6 +20,12 @@ pub enum Weights {
     /// keeps its exact value. An f32 weight is rounded to nearest even.
     #[default]
     Bf16,
+    /// f16, for a GPU with tensor cores: cuBLAS multiplies by f16 weights
+    /// as they are stored, where it has to unpack bf16 ones first. Every
+    /// weight is rounded to nearest even. f16 holds three more bits than
+    /// bf16 but only magnitudes from 2^-24 to 65504, so a weight below
+    /// 2^-14 keeps fewer bits and one above 65504 does not fit.
+    F16,
     /// q8: the weights of matmuls and the token embedding in blocks of 32
     /// values along the dim that a matmul sums over, with a bf16 scale
     /// and a code from -127 to 127 for each value, 8.5 bits per value. The
@@ -36,6 +42,7 @@ impl Weights {
         match self {
             Weights::F32 => DType::F32,
             Weights::Bf16 => DType::BF16,
+            Weights::F16 => DType::F16,
             Weights::Q8 => DType::Q8,
             Weights::Q4 => DType::Q4,
         }
@@ -50,12 +57,13 @@ impl Weights {
         }
     }
 
-    /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `q8` or
-    /// `q4`.
+    /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `f16`,
+    /// `q8` or `q4`.
     pub fn parse(name: &str) -> Option<Weights> {
         match name {
             "f32" => Some(Weights::F32),
             "bf16" => Some(Weights::Bf16),
+            "f16" => Some(Weights::F16),
             "q8" => Some(Weights::Q8),
             "q4" => Some(Weights::Q4),
             _ => None,

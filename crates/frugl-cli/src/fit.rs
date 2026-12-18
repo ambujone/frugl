@@ -857,7 +857,7 @@ mod tests {
         let bytes = |w: Weights, t: usize, _: usize| {
             let bits = match w {
                 Weights::F32 => 32,
-                Weights::Bf16 => 16,
+                Weights::Bf16 | Weights::F16 => 16,
                 Weights::Q8 => 8,
                 Weights::Q4 => 4,
             };
