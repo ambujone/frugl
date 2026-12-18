@@ -103,10 +103,11 @@ usage:
             [--weights W]] [--chat | --grpo]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3,
-                               Gemma 3, Gemma 4 E2B or E4B model, from
-                               the model's config.json, to plan or
-                               train. A model's id in place of
-                               CONFIG.json downloads its config.json
+                               Qwen 3.5, Qwen 3.8, Gemma 3, Gemma 4 E2B
+                               or E4B model, from the model's
+                               config.json, to plan or train. A model's
+                               id in place of CONFIG.json downloads its
+                               config.json
   frugl fit MODEL [--budget SIZE]
                 [--task finetune|lora|grpo|train|infer]
                                say whether a model fits in memory, and
