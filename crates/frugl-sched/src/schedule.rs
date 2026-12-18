@@ -75,6 +75,48 @@ impl View {
         let c = contiguous(&self.shape);
         (0..self.shape.len()).all(|k| self.shape[k] == 1 || self.strides[k] == c[k])
     }
+
+    /// The same elements in the same order as `shape`, if strides can say
+    /// so: each run of dims that the reshape joins or splits must walk the
+    /// buffer with one stride. The columns of a wider matrix with their
+    /// leading dims folded into rows are such a view.
+    fn reshaped(&self, shape: &[usize]) -> Option<View> {
+        let old: Vec<(usize, isize)> = (self.shape.iter().copied())
+            .zip(self.strides.iter().copied())
+            .filter(|d| d.0 > 1)
+            .collect();
+        let mut strides = vec![1; shape.len()];
+        let (mut o, mut n) = (0, 0);
+        while o < old.len() {
+            // The shortest runs of old and new dims from here on with
+            // the same number of elements.
+            let (o0, n0) = (o, n);
+            let (mut olds, mut news) = (old[o].0, shape[n]);
+            (o, n) = (o + 1, n + 1);
+            while olds != news {
+                if olds < news {
+                    olds *= old[o].0;
+                    o += 1;
+                } else {
+                    news *= shape[n];
+                    n += 1;
+                }
+            }
+            if (old[o0..o].windows(2)).any(|w| w[0].1 != w[1].1 * w[1].0 as isize) {
+                return None;
+            }
+            strides[n - 1] = old[o - 1].1;
+            for k in (n0..n - 1).rev() {
+                strides[k] = strides[k + 1] * shape[k + 1] as isize;
+            }
+        }
+        Some(View {
+            buf: self.buf,
+            offset: self.offset,
+            shape: shape.to_vec(),
+            strides,
+        })
+    }
 }
 
 /// The value of a node: a view of a buffer, a constant that is folded into
@@ -1961,8 +2003,17 @@ impl Sched<'_> {
                     ..w
                 }),
                 v => {
-                    let b = self.materialize(&v, aty(0), &src, "reshape");
-                    ew_view(b)
+                    // Only CUDA has such views that are worth keeping:
+                    // the columns of joined matmuls. Other targets copy
+                    // as before, so their plans stay as they are.
+                    let view = match &v {
+                        Val::View(w) if self.target == Target::Cuda => w.reshaped(&ty.shape),
+                        _ => None,
+                    };
+                    match view {
+                        Some(w) => Val::View(w),
+                        None => ew_view(self.materialize(&v, aty(0), &src, "reshape")),
+                    }
                 }
             },
             Op::Permute(perm) => match arg(0) {
