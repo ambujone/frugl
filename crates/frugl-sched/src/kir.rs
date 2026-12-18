@@ -193,7 +193,12 @@ impl Pass {
 
     /// The pass with `base` added to each of its registers.
     pub fn renumbered(&self, base: u32) -> Pass {
-        let r = |reg: &Reg| Reg(reg.0 + base);
+        self.renamed(|r| Reg(r.0 + base))
+    }
+
+    /// The pass with register `to(r)` for each register `r`.
+    pub(crate) fn renamed(&self, to: impl Fn(Reg) -> Reg) -> Pass {
+        let r = |reg: &Reg| to(*reg);
         let access = |a: &Access| {
             let mut a = a.clone();
             if let Some(ix) = &mut a.index {

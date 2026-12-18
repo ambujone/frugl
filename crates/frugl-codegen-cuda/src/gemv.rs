@@ -27,7 +27,7 @@ use frugl_sched::{Gemm, KernelProgram, Limit, Matrix};
 use std::fmt::Write;
 
 /// Most rows of C that a GEMV computes. A GEMM with more runs in cuBLAS.
-pub const ROWS: usize = 8;
+pub const ROWS: usize = frugl_sched::GEMV_ROWS;
 
 /// Partial sums that one thread adds up in each of the two steps that
 /// combine the sums of the threads of a column.

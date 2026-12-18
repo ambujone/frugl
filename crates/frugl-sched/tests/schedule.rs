@@ -986,3 +986,67 @@ fn matmuls_are_joined_only_where_the_results_stay_the_same() {
         .replace("f32[8,2]", "f32[8,6]");
     assert_eq!(count(&tall), 12);
 }
+
+/// For CUDA, a step that trains with frozen weights in f16 stores both
+/// operands of a matmul of two activations in f16, times scales that other
+/// kernels make up for, if it knows a bound on each and only matmuls read
+/// them. A softmax has a constant bound, so loops may read it too.
+#[test]
+fn a_step_with_f16_weights_stores_the_operands_of_its_matmuls_in_f16() {
+    let graph = |a: &str, more: &str| {
+        let src = format!(
+            "param w: f16[12,12] = normal(1.0)\n\
+             input x: f32[2,12,12]\n\
+             %w = param(w) : f16[12,12]\n\
+             %wf = cast(%w) : f32[12,12]\n\
+             %x = input(x) : f32[2,12,12]\n\
+             %u = matmul(%x, %wf) : f32[2,12,12] loc(\"bwd\", phase=bwd)\n\
+             %a = {a} : f32[2,12,12]\n\
+             %b = softmax(%u) : f32[2,12,12]\n\
+             %y = matmul(%a, %b, tb) : f32[2,12,12]\n\
+             %z = matmul(%b, %a) : f32[2,12,12]\n\
+             %t = tanh(%b) : f32[2,12,12]\n{more}\
+             output y = %y\noutput z = %z\noutput t = %t\n"
+        );
+        let g = text::parse(&src).unwrap();
+        g.validate().unwrap();
+        g
+    };
+    let halves = |g: &frugl_ir::Graph, target| {
+        let p = schedule_for(g, target).unwrap();
+        let gemms = gemms(&p);
+        let half = gemms.iter().filter(|g| g.factors.is_some());
+        let narrow = p.buffers.iter().filter(|b| b.kind == BufKind::Temp);
+        let narrow = narrow.filter(|b| b.dtype == DType::F16).count();
+        (half.count(), narrow)
+    };
+    let g = graph("neg(%u)", "");
+    assert_eq!(halves(&g, Target::Cuda), (2, 2));
+    for target in [Target::Cpu, Target::Gpu] {
+        assert_eq!(halves(&g, target), (0, 0), "{target:?}");
+    }
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    for g in gemms(&p).iter().filter(|g| g.factors.is_some()) {
+        assert_eq!(
+            (g.a.dtype, g.b.dtype, g.c.dtype),
+            (DType::F16, DType::F16, DType::F32)
+        );
+    }
+    for (what, g) in [
+        ("a value without a bound", graph("exp(%u)", "")),
+        ("an input", graph("input(x)", "")),
+        ("an output", graph("neg(%u)", "output a = %a\n")),
+        (
+            "a value that a loop reads",
+            graph("neg(%u)", "%e = exp(%a) : f32[2,12,12]\noutput e = %e\n"),
+        ),
+    ] {
+        assert_eq!(halves(&g, Target::Cuda), (0, 0), "{what}");
+    }
+    // Without frozen weights in f16, or a backward pass, all stays in f32.
+    let src = text::print(&graph("neg(%u)", ""));
+    for (from, to) in [("f16[12,12]", "f32[12,12]"), (", phase=bwd", "")] {
+        let g = text::parse(&src.replace(from, to)).unwrap();
+        assert_eq!(halves(&g, Target::Cuda), (0, 0), "{from}");
+    }
+}
