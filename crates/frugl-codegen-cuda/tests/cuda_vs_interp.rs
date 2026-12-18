@@ -1280,6 +1280,151 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
     }
 }
 
+/// The training step of one attention layer as Qwen3 has it, with RoPE,
+/// two query heads for each key and value head and a causal mask. Every
+/// matrix is frozen and stored as `weights`. Only the embeddings train.
+/// The queries, keys and values are scaled by `by` and the scores and the
+/// output by its inverse, so the results do not depend on it. The states
+/// hold the gradients.
+fn frozen_attention_step(weights: frugl_train::Weights, by: [f64; 3]) -> Graph {
+    let [q, k, v] = by;
+    let src = format!(
+        "const V = 11;  const B = 3;  const T = 40;  const C = 32;
+const NKV = 2;  const G = 2;  const HS = 16;  const R = HS / 2;
+const QC = NKV * G * HS;  const KC = NKV * HS;
+
+model Attention {{
+  param emb: f32[V, C]  = normal(1.0);
+  param q_w: f32[QC, C] = normal(0.2);
+  param k_w: f32[KC, C] = normal(0.2);
+  param v_w: f32[KC, C] = normal(0.2);
+  param o_w: f32[V, QC] = normal(0.2);
+}}
+
+fn lo[M](x: f32[B, NKV, M, T, HS], c: f32[T, R], s: f32[T, R]) -> f32[B, NKV, M, T, R] {{
+  return x[:, :, :, :, 0:R] * c - x[:, :, :, :, R:HS] * s;
+}}
+
+fn hi[M](x: f32[B, NKV, M, T, HS], c: f32[T, R], s: f32[T, R]) -> f32[B, NKV, M, T, R] {{
+  return x[:, :, :, :, R:HS] * c + x[:, :, :, :, 0:R] * s;
+}}
+
+fn forward(m: Attention, idx: i32[B, T]) -> f32[B, T, V] {{
+  let a = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));
+  let c = cos(a);  let s = sin(a);
+  let x = m.emb[idx];
+  let q = (x @ m.q_w.T * {q:?}).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
+  let k = (x @ m.k_w.T * {k:?}).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let v = (x @ m.v_w.T * {v:?}).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let z = lo(q, c, s) @ lo(k, c, s).T + hi(q, c, s) @ hi(k, c, s).T;
+  let p = softmax(causal_mask(z * {scores:?}), -1);
+  let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC) * {out:?};
+  return y @ m.o_w.T;
+}}
+
+optimizer Keep(lr: f32) {{
+  state g0 = zeros;
+  step(p, g, t) {{
+    g0 = g;
+    p = p - lr * g0;
+  }}
+}}
+
+train attention {{
+  model     Attention;
+  data      train = tokens(\"train.bin\", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer Keep(lr = 0.5);
+  freeze    q_w, k_w, v_w, o_w;
+  steps     1;
+}}
+",
+        scores = 0.25 / (q * k),
+        out = 1.0 / v,
+    );
+    let m = frugl_front::compile(&src).unwrap();
+    let (train, opt) = (m.train.as_ref().unwrap(), m.step.as_ref().unwrap());
+    let o = frugl_train::step_options(train);
+    frugl_train::build_step(&m.graph, "loss", opt, &o, weights).unwrap()
+}
+
+/// A step that trains with frozen weights in f16, bf16 or q4 runs all nine
+/// matmuls of its attention in f16 with sums in f32, each way. Its loss,
+/// gradients and params stay within the rounding of f16 of the
+/// interpreter's, also where the queries, keys and values are far larger
+/// or smaller than f16 can hold. With weights in f32 or q8 they stay in
+/// f32.
+#[test]
+fn attention_trains_in_f16() {
+    use frugl_train::Weights;
+    let ones = [1.0; 3];
+    for (name, weights, by, halves) in [
+        ("f16", Weights::F16, ones, 9),
+        ("bf16", Weights::Bf16, ones, 9),
+        ("q4", Weights::Q4, ones, 9),
+        ("large", Weights::F16, [1e9, 1e-12, 1e15], 9),
+        ("small", Weights::F16, [1e-10, 1e10, 1e-15], 9),
+        ("q8", Weights::Q8, ones, 0),
+        ("f32", Weights::F32, ones, 0),
+    ] {
+        let g = frozen_attention_step(weights, by);
+        let p = schedule_for(&g, Target::Cuda).unwrap();
+        let half = |k: &&Kernel| match &k.body {
+            KernelBody::Gemm(g) => g.factors.is_some(),
+            KernelBody::Loop(_) => false,
+        };
+        assert_eq!(p.kernels.iter().filter(half).count(), halves, "{name}");
+        let case = Case {
+            name: Box::leak(format!("attention_in_{name}").into_boxed_str()),
+            src: Box::leak(text::print(&g).into_boxed_str()),
+            steps: 2,
+            seed: 43,
+            int_bounds: &[("idx", 11), ("tgt", 11)],
+            scalars: &[("lr", 0.5)],
+        };
+        let rounded = halves > 0 || on_gpu();
+        let tol = if rounded { ROUNDED_TOL } else { GEMM_TOL };
+        check_with(case, Target::Cuda, tol, Widen::F16Rounded);
+    }
+}
+
+/// An infinity in an operand that is stored in f16 reaches the same results
+/// as in f32 and leaves the others as they are.
+#[test]
+fn f16_operands_hold_infinities() {
+    let src = "param w: f16[16,16] = normal(0.5)
+input x: f32[12,16]
+input y: f32[12,16]
+%w = param(w) : f16[16,16]
+%wf = cast(%w) : f32[16,16]
+%x = input(x) : f32[12,16]
+%y = input(y) : f32[12,16]
+%i = iota(axis=0) : i32[12,16]
+%three = const(3) : i32[12,16]
+%at = eq(%i, %three) : bool[12,16]
+%inf = const(inf) : f32[12,16]
+%xi = where(%at, %inf, %x) : f32[12,16]
+%a = matmul(%xi, %wf) : f32[12,16] loc(\"bwd\", phase=bwd)
+%b = matmul(%y, %wf) : f32[12,16] loc(\"bwd\", phase=bwd)
+%a2 = abs(%a) : f32[12,16]
+%b2 = neg(%b) : f32[12,16]
+%c = matmul(%a2, %b2, tb) : f32[12,12]
+output c = %c
+";
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let half = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
+    assert!(p.kernels.iter().any(half));
+    let case = Case {
+        name: "infinities_in_f16",
+        src,
+        steps: 2,
+        seed: 6,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Rounded);
+}
+
 /// An out-of-range index fails the step instead of reading or writing
 /// outside the table, in gather and in scatter_add.
 #[test]
