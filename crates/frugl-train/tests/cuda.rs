@@ -977,3 +977,57 @@ fn narrow_frozen_params_train_as_in_c() {
         );
     }
 }
+
+/// Two adapters that read the same value in each layer, with every other
+/// param frozen: the planned step joins their products, the gradients of
+/// their first matrices and their parts of the gradient of the value. It
+/// stays close to C for 30 steps, without a budget, in the smallest one,
+/// and with gradients that are accumulated and clipped, which are read
+/// later.
+#[test]
+fn joined_adapters_train_as_in_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let adapters = [
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param down1: f32[L, 4, C] = normal(0.02);\n  param up1: f32[L, 3*C, 4] = zeros;\n  param down2: f32[L, 6, C] = normal(0.02);\n  param up2: f32[L, 3*C, 6] = zeros;\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.down1[l].T) @ m.up1[l].T + (h @ m.down2[l].T) @ m.up2[l].T)",
+        ),
+        ("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps"),
+    ];
+    let gathered = ("  steps", "  accumulate 2;\n  clip_grad_norm 1.0;\n  steps");
+    let gemms = |t: &Trainer, target: Target| {
+        let p = frugl_sched::schedule_for(&t.step, target).unwrap();
+        let gemm = |k: &&frugl_sched::Kernel| matches!(k.body, frugl_sched::KernelBody::Gemm(_));
+        p.kernels.iter().filter(gemm).count()
+    };
+    // The first layer has no gradient of the value, as the embeddings are
+    // frozen.
+    for (name, edits, budget, saved) in [
+        ("no budget", &adapters[..], false, 2 * 2 + 1),
+        ("the smallest budget", &adapters[..], true, 2),
+        (
+            "accumulation",
+            &[&adapters[..], &[gathered]].concat()[..],
+            false,
+            2 * 2 + 1,
+        ),
+    ] {
+        let mut t = trainer(TINY, edits, Allow::default());
+        let budget = budget.then(|| smallest(&t, Target::Cuda));
+        let o = RunOptions::new(30, 5);
+        let want = c_step(&t, &o);
+        t.fit_for(budget, Target::Cuda).unwrap();
+        let fewer = gemms(&t, Target::Gpu) - gemms(&t, Target::Cuda);
+        eprintln!("{name}: {fewer} fewer GEMMs");
+        assert!(fewer >= saved, "{name}: {fewer} fewer GEMMs");
+        let worst = close(name, &cuda(&t, &o).0, &want, 1e-4);
+        eprintln!("{name}: 30 steps, largest loss error {worst:.1e} against C");
+    }
+}
