@@ -124,6 +124,8 @@ enum EwOp {
         start: Vec<usize>,
         end: Vec<usize>,
     },
+    /// The sum of the arguments in order: a reduction over a few elements.
+    Sum,
     /// The argument in the causal window and `fill` elsewhere. The loops
     /// over the rows and columns of a mask are loops `row` and `row + 1`.
     Mask {
@@ -264,6 +266,11 @@ impl Lb {
                     EwOp::Cast => self.def(f.out, Inst::Cast(args[0])),
                     EwOp::Pad { .. } => unreachable!("pads are cut into boxes before loading"),
                     EwOp::Mask { .. } => unreachable!("masks are loaded above"),
+                    EwOp::Sum => {
+                        let zero = self.def(f.out, Inst::Const(0.0));
+                        args.iter()
+                            .fold(zero, |s, &x| self.bin(BinaryOp::Add, s, x))
+                    }
                     EwOp::SoftmaxBwd => {
                         let dot = self.dots.iter().find(|d| d.0 == Rc::as_ptr(f));
                         let &(_, dot) = dot.expect("a pass before this one sums the row");
@@ -526,7 +533,9 @@ pub enum Target {
     /// A LoRA step on a T4 took 182 ms that way against 190 ms. Metal
     /// keeps the kernels of [`Target::Gpu`]: its step was not timed, and
     /// its tensor matmul for q8 and q4 weights takes neither a sum nor a
-    /// factor.
+    /// factor. It also computes masks, the gradients of softmaxes and short
+    /// sums where they are read (see [`fusable`]) and drops copies that
+    /// another kernel can stand in for, which keeps every bit.
     Cuda,
 }
 
@@ -626,6 +635,10 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     Ok(s.p)
 }
 
+/// Most elements of a sum that [`fusable`] computes where it is read. As
+/// many are added by one thread per sum in a kernel of their own.
+const SHORT_SUM: usize = 8;
+
 const PICKED_READERS: &str = "picked matrices are read only by matmuls, as B";
 
 const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions, \
@@ -650,13 +663,15 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// keeps its pads: only a kernel with one pass over the whole update can
 /// write it in place.
 ///
-/// [`Target::Cuda`] fuses two more ops, of which the attention of a
+/// [`Target::Cuda`] fuses three more ops, of which the attention of a
 /// training step stores the values only to read them once. A causal mask is
 /// computed in the softmax or the elementwise kernel that reads it. The
 /// gradient of a softmax is computed in the elementwise kernel that reads
 /// it, which gets a pass before that sums over each row. Neither goes into
-/// a kernel with pads, whose passes do not cover whole rows. Each sum adds
-/// the same values in the same order.
+/// a kernel with pads, whose passes do not cover whole rows. And a sum over
+/// at most [`SHORT_SUM`] stored elements, such as that of the gradients of
+/// a key head over its query heads, is added up where an elementwise kernel
+/// reads it. Each sum adds the same values in the same order.
 fn fusable(
     g: &Graph,
     sums: &[Option<Sum>],
@@ -688,6 +703,27 @@ fn fusable(
     // The kernels that pads are fused into, and those that ops over whole
     // rows are.
     let (mut padded, mut by_row) = (vec![false; n], vec![false; n]);
+    // A sum over a few elements that its argument is stored for anyway.
+    let short = |i: usize| {
+        let node = &g.nodes[i];
+        let Op::Reduce { op, axes, .. } = &node.op else {
+            return false;
+        };
+        let x = node.args[0].index();
+        let computed = matches!(
+            g.nodes[x].op,
+            Op::Pad { .. } | Op::CausalMask { .. } | Op::SoftmaxBwd | Op::Reduce { .. }
+        );
+        *op == ReduceOp::Sum
+            && g.nodes[x].ty.dtype == DType::F32
+            && !ew(x)
+            && !computed
+            && axes
+                .iter()
+                .map(|&a| g.nodes[x].ty.shape[a])
+                .product::<usize>()
+                <= SHORT_SUM
+    };
     for (i, node) in g.nodes.iter().enumerate().rev() {
         fuse[i] = !kept[i]
             && !narrow(node.ty.dtype)
@@ -701,6 +737,13 @@ fn fusable(
                     let mask = matches!(g.nodes[s].op, Op::CausalMask { .. });
                     cuda && !padded[s] && !update[s] && (ew(s) || mask)
                 }
+                (Op::Reduce { .. }, Some(s)) => cuda && ew(s) && short(i),
+                // A view of such a sum with other dims of size 1.
+                (Op::Reshape, Some(s)) => {
+                    let x = node.args[0].index();
+                    let dims = |i: usize| g.nodes[i].ty.shape.iter().filter(|d| **d != 1);
+                    cuda && ew(s) && short(x) && dims(i).eq(dims(x))
+                }
                 _ => ew(i),
             };
         if let (true, Some(s)) = (fuse[i], sink[i].flatten()) {
@@ -708,8 +751,9 @@ fn fusable(
             by_row[s] |= matches!(node.op, Op::CausalMask { .. } | Op::SoftmaxBwd);
         }
         let reads = match node.op {
-            Op::Reduce { .. }
-            | Op::Softmax
+            Op::Reshape => fuse[i],
+            Op::Reduce { .. } => !fuse[i],
+            Op::Softmax
             | Op::CausalMask { .. }
             | Op::Dropout { .. }
             | Op::Concat { .. }
@@ -1106,12 +1150,12 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
             | Op::Binary(_)
             | Op::Where
             | Op::Pad { .. }
+            | Op::Reduce { .. }
             | Op::SoftmaxBwd
             | Op::CausalMask { .. } => !fused,
             Op::Gather { .. } => !picked,
             Op::Iota { .. }
             | Op::Concat { .. }
-            | Op::Reduce { .. }
             | Op::MatMul { .. }
             | Op::DecayMul { .. }
             | Op::DecaySolve { .. }
@@ -1803,6 +1847,15 @@ impl Sched<'_> {
             }
             Op::Reshape => match arg(0) {
                 Val::Const(c) => Val::Const(c),
+                Val::Fused(f) => {
+                    let args = f.args.iter().map(|(a, d)| (squeezed(a, &ty.shape), *d));
+                    Val::Fused(Rc::new(Fused {
+                        op: f.op.clone(),
+                        args: args.collect(),
+                        out: f.out,
+                        nodes: f.nodes.clone(),
+                    }))
+                }
                 Val::View(w) if w.is_contiguous() => Val::View(View {
                     shape: ty.shape.clone(),
                     strides: contiguous(&ty.shape),
@@ -1880,6 +1933,14 @@ impl Sched<'_> {
                 }
                 ew_view(self.place(&src, label(), name(), ty, false, &parts))
             }
+            Op::Reduce { axes, keep, .. } if self.fuse[id.index()] => Val::Fused(Rc::new(Fused {
+                op: EwOp::Sum,
+                args: (terms(&arg(0), &aty(0).shape, axes, *keep).into_iter())
+                    .map(|x| (x, aty(0).dtype))
+                    .collect(),
+                out: out_dt,
+                nodes: vec![id],
+            })),
             Op::Reduce { op, axes, .. } => {
                 let (x, xty) = (arg(0), aty(0));
                 let kept: Vec<usize> = (0..xty.rank()).filter(|k| !axes.contains(k)).collect();
@@ -2462,6 +2523,52 @@ fn softmax_grads(v: &Val, found: &mut Vec<Rc<Fused>>) {
         found.push(f.clone());
     }
     f.args.iter().for_each(|(a, _)| softmax_grads(a, found));
+}
+
+/// What a reduction of `x`, stored with `shape`, over `axes` adds up, in
+/// order: one view of the shape of the result for each element.
+fn terms(x: &Val, shape: &[usize], axes: &[usize], keep: bool) -> Vec<Val> {
+    let sizes: Vec<usize> = axes.iter().map(|&a| shape[a]).collect();
+    let n: usize = sizes.iter().product();
+    let w = match x {
+        Val::View(w) => w,
+        Val::Const(c) => return vec![Val::Const(*c); n],
+        Val::Fused(_) => unreachable!("{FUSED_READERS}"),
+        Val::Picked(_) => unreachable!("{PICKED_READERS}"),
+    };
+    let dims = || (0..shape.len()).filter(|k| keep || !axes.contains(k));
+    let of = |k: usize| match axes.contains(&k) {
+        true => (1, 0),
+        false => (shape[k], w.strides[k]),
+    };
+    let steps = contiguous_strides(&sizes);
+    let term = |i: usize| {
+        let at = (axes.iter().zip(&sizes).zip(&steps))
+            .map(|((&a, n), step)| (i / step % n) as isize * w.strides[a]);
+        Val::View(View {
+            buf: w.buf,
+            offset: w.offset + at.sum::<isize>(),
+            shape: dims().map(|k| of(k).0).collect(),
+            strides: dims().map(|k| of(k).1).collect(),
+        })
+    };
+    (0..n).map(term).collect()
+}
+
+/// `v` as a value of `shape`, which has the dims of `v` apart from those of
+/// size 1.
+fn squeezed(v: &Val, shape: &[usize]) -> Val {
+    let Val::View(w) = v else { return v.clone() };
+    let mut kept = (w.shape.iter().zip(&w.strides)).filter(|(d, _)| **d != 1);
+    let stride = |&d: &usize| match d {
+        1 => 0,
+        _ => *kept.next().expect("the same dims").1,
+    };
+    Val::View(View {
+        strides: shape.iter().map(stride).collect(),
+        shape: shape.to_vec(),
+        ..w.clone()
+    })
 }
 
 /// Outer dims and row length of a row kernel over the last axis.

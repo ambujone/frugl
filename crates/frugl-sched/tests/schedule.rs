@@ -822,3 +822,51 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
     let fused = |l: &&str| l.contains("pad") && l.contains("mask");
     assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
 }
+
+/// For CUDA a sum over a few stored elements is added up in the one
+/// elementwise kernel that reads it, also as a view with other dims of
+/// size 1. A longer sum, one of computed values and one that two kernels
+/// read keep their kernels.
+#[test]
+fn short_sums_are_computed_where_they_are_read() {
+    let graph = |n: usize, x: &str, last: &str| {
+        text::parse(&format!(
+            "input a: f32[3,{n},5]\ninput b: f32[3,1,5]\n%a = input(a) : f32[3,{n},5]\n\
+             %b = input(b) : f32[3,1,5]\n%x = {x} : f32[3,{n},5]\n\
+             %s = reduce_sum(%x, axes=[1]) : f32[3,5]\n\
+             %r = reshape(%s) : f32[3,1,5]\n%y = mul(%r, %b) : f32[3,1,5]\n\
+             {last}output y = %y\n"
+        ))
+        .unwrap()
+    };
+    let view = |n| format!("slice(%a, start=[0,0,0], end=[3,{n},5])");
+    let g = graph(2, &view(2), "");
+    let sum = "reduce_sum f32[3,5]";
+    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    assert_eq!(labels(&metal), [sum, "mul f32[3,1,5]"]);
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    assert_eq!(labels(&p), ["reduce_sum+mul f32[3,1,5]"]);
+    let KernelBody::Loop(l) = &p.kernels[0].body else {
+        unreachable!()
+    };
+    let loads: Vec<(u32, isize)> = (l.passes[0].insts.iter())
+        .filter_map(|(_, i)| match i {
+            Inst::Load(a) => Some((a.buf.0, a.offset)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(loads, [(0, 0), (0, 5), (1, 0)]);
+
+    for g in [
+        graph(9, &view(9), ""),
+        graph(2, "exp(%a)", ""),
+        graph(2, &view(2), "output s = %s\n"),
+    ] {
+        let p = schedule_for(&g, Target::Cuda).unwrap();
+        assert!(
+            labels(&p).iter().any(|l| l.ends_with(sum)),
+            "{:?}",
+            labels(&p)
+        );
+    }
+}
