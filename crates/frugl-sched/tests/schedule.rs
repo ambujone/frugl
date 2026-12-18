@@ -409,3 +409,64 @@ fn softmax_computes_its_operand_in_place() {
         assert!(k.reads().contains(&pos), "{target:?}");
     }
 }
+
+/// On a GPU a matmul that only an add reads, as it is or times a constant,
+/// adds its products to the other operand where a GEMM stored it. A CPU
+/// keeps the add, whose rounding the interpreter has.
+#[test]
+fn a_gemm_adds_its_products_to_a_stored_sum() {
+    let g = text::parse(
+        r#"
+param w: f32[5,4] = zeros
+param a: f32[2,4] = zeros
+param b: f32[5,2] = zeros
+input x: f32[3,4]
+input r: f32[3,5]
+%w = param(w) : f32[5,4]
+%a = param(a) : f32[2,4]
+%b = param(b) : f32[5,2]
+%x = input(x) : f32[3,4]
+%r = input(r) : f32[3,5]
+%base = matmul(%x, %w, tb) : f32[3,5]
+%down = matmul(%x, %a, tb) : f32[3,2]
+%up = matmul(%down, %b, tb) : f32[3,5]
+%two = const(2.0) : f32[3,5]
+%scaled = mul(%up, %two) : f32[3,5]
+%y = add(%base, %scaled) : f32[3,5]
+%more = matmul(%x, %w, tb) : f32[3,5]
+%z = add(%more, %y) : f32[3,5]
+%s = add(%z, %r) : f32[3,5]
+%kept = matmul(%x, %w, tb) : f32[3,5]
+%last = matmul(%x, %w, tb) : f32[3,5]
+%t = add(%s, %last) : f32[3,5]
+%u = add(%kept, %t) : f32[3,5]
+output u = %u
+output kept = %kept
+"#,
+    )
+    .unwrap();
+    let scales = |p: &frugl_sched::KernelProgram| -> Vec<(f32, f32)> {
+        gemms(p).iter().map(|g| (g.alpha, g.beta)).collect()
+    };
+    let adds = |p: &frugl_sched::KernelProgram| {
+        let add = |k: &&Kernel| k.label.starts_with("add");
+        p.kernels.iter().filter(add).count()
+    };
+    let cpu = schedule(&g).unwrap();
+    assert_eq!(scales(&cpu), [(1.0, 0.0); 6]);
+
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let gs = gemms(&p);
+    // `base` and `down`, then `up` and `more` add to `base`.
+    assert_eq!(
+        scales(&p)[..4],
+        [(1.0, 0.0), (1.0, 0.0), (2.0, 1.0), (1.0, 1.0)]
+    );
+    assert_eq!(gs[2].c.buf, gs[0].c.buf);
+    assert_eq!(gs[3].c.buf, gs[0].c.buf);
+    // `s` adds an input. `t` adds `last` to `s`, which no GEMM stored, and
+    // `u` adds to `kept`, which is also an output.
+    assert_eq!(scales(&p)[4..], [(1.0, 0.0); 2]);
+    assert_eq!(adds(&p), 1);
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("mul")));
+}
