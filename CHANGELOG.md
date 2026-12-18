@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - A training step needs less memory. The gradient of the loss is written over the logits when nothing reads them later, on the CPU, CUDA and Metal. Before, both were in memory at once. A rank-16 LoRA step of Qwen3-0.6B at batch 4x128 plans 3.33 GiB against 3.62 GiB before and runs as many kernels. GPT-2 124M at batch 16x256 plans 8.26 GiB against 8.87 GiB and fits in 2.48 GiB with a budget against 3.08 GiB. The results have the same bits as before.
+- A training step keeps fewer values for the backward pass. The steps of a gelu, a SiLU or a SwiGLU that take a few ops on values that are kept anyway are now computed inside the kernels that read them, also without a budget. The LoRA step of Qwen3-0.6B above then plans 3.00 GiB and GPT-2 124M at batch 16x256 plans 6.28 GiB. The steps have fewer kernels than before: 4,689 against 4,745 for Qwen3-0.6B. No time was measured on a GPU yet. The results have the same bits as before. A program that allows bf16 or f16 activations can give slightly other results, since the planner may now store other values that way.
 
 ## 0.5.9 (2026-12-18)
 
