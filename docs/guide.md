@@ -3380,10 +3380,21 @@ s for 1,000. At a context of 4096 it took 1.2 s for 2,000 and 3.1 s for 3,900.
 `frugl chat` started its reply after 0.15 s for a short message, 0.32 s for
 about 100 new tokens and 0.34 s for about 200.
 
-The plan and `--budget` do not count what CUDA itself keeps on the GPU. An
-empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126 MiB
-above the plan for a GPT-2 124M training step and 134 MiB above it for the
-server in the table. Leave that much free when you set a budget.
+An empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126
+MiB above the arena for a GPT-2 124M training step and 134 MiB above it for
+the server in the table. A training step also takes memory outside the
+arena where its matmuls widen frozen weights. When the LM head is frozen in
+bf16, f16 or q4 the step rounds the gradient of the logits to f16 there, 2
+bytes for each logit of a batch: 156 MiB for Qwen3-30B-A3B at 4 x 128
+tokens. `frugl train --backend cuda` and `frugl plan --backend cuda` count
+that memory in the plan and in `--budget`, and the arena gets the rest.
+Their last line adds 512 MiB for CUDA itself (its context, cuBLAS and the
+code of the kernels), which no budget counts. GPUs peaked 125 to 140 MiB
+above the rest on a T4, 255 to 280 MiB on an A10 and about 420 MiB on an
+L40S. A LoRA step of Qwen3-30B-A3B planned 21.43 GiB in a budget of 21.5
+GiB before the f16 gradient was counted, and the A10 peaked at 22,363 MiB:
+156 MiB more for that gradient and about 260 MiB for CUDA. Leave the memory
+for CUDA free when you set a budget. `frugl serve` counts neither.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
 against the C backend and eager PyTorch 2.11.0 (`bench/torch_gpt.py
