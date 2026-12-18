@@ -355,6 +355,122 @@ fn pad_computes_its_operand_in_place() {
     }
 }
 
+/// The gradient of the halves that RoPE turns adds a pad of each half's
+/// gradient. The add computes the pads in its own kernel. It has a pass
+/// for each half that reads both gradients of that half and adds the
+/// zeros of the other pads. No pad and no product gets a kernel or a
+/// buffer.
+#[test]
+fn adds_compute_the_pads_they_read_in_place() {
+    let g = text::parse(
+        "input a: f32[4,3]\ninput b: f32[4,3]\ninput c: f32[4,3]\n\
+         %a = input(a) : f32[4,3]\n%b = input(b) : f32[4,3]\n%c = input(c) : f32[4,3]\n\
+         %a1 = mul(%a, %c) : f32[4,3]\n%b1 = mul(%b, %c) : f32[4,3]\n\
+         %a2 = neg(%a) : f32[4,3]\n\
+         %p1 = pad(%a1, start=[0,0]) : f32[4,6]\n%p2 = pad(%a2, start=[0,3]) : f32[4,6]\n\
+         %p3 = pad(%b, start=[0,3]) : f32[4,6]\n%p4 = pad(%b1, start=[0,0]) : f32[4,6]\n\
+         %s1 = add(%p1, %p2) : f32[4,6]\n%s2 = add(%s1, %p3) : f32[4,6]\n\
+         %s = add(%s2, %p4) : f32[4,6]\n\
+         output s = %s\n",
+    )
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let kinds: Vec<BufKind> = p.buffers.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                BufKind::Input,
+                BufKind::Input,
+                BufKind::Input,
+                BufKind::Temp
+            ]
+        );
+        let [k] = &p.kernels[..] else {
+            panic!("{} kernels", p.kernels.len())
+        };
+        assert_eq!(k.nodes.len(), 10);
+        let KernelBody::Loop(l) = &k.body else {
+            unreachable!()
+        };
+        assert_eq!((&l.outer[..], l.parallel), (&[4][..], true));
+        let loads = |pass: &frugl_sched::Pass| {
+            (pass.insts.iter())
+                .filter_map(|(_, i)| match i {
+                    Inst::Load(a) => Some(a.buf.0),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let zeros = |pass: &frugl_sched::Pass| {
+            (pass.insts.iter())
+                .filter(|(_, i)| *i == Inst::Const(0.0))
+                .count()
+        };
+        let [lo, hi] = &l.passes[..] else {
+            panic!("{} passes", l.passes.len())
+        };
+        assert_eq!((&lo.inner[..], &hi.inner[..]), (&[3][..], &[3][..]));
+        assert_eq!(
+            (lo.stores[0].access.offset, hi.stores[0].access.offset),
+            (0, 3)
+        );
+        assert_eq!((loads(lo), zeros(lo)), (vec![0, 2, 1, 2], 2));
+        assert_eq!((loads(hi), zeros(hi)), (vec![0, 1], 2));
+    }
+}
+
+/// Pads cut an elementwise kernel on every axis where one starts or ends.
+/// A pad of `[2,3]` at `[1,2]` in `[4,6]` and one at `[0,0]` give the
+/// rows 0, 1, 2 and 3 and the columns 0..2, 2, 3..5 and 5: 16 boxes.
+#[test]
+fn pads_cut_a_kernel_on_each_axis() {
+    let g = text::parse(
+        "input y: f32[2,3]\n%y = input(y) : f32[2,3]\n\
+         %a = pad(%y, start=[1,2]) : f32[4,6]\n%b = pad(%y, start=[0,0]) : f32[4,6]\n\
+         %u = add(%a, %b) : f32[4,6]\n\
+         output u = %u\n",
+    )
+    .unwrap();
+    let p = schedule_for(&g, Target::Gpu).unwrap();
+    let [k] = &p.kernels[..] else {
+        panic!("{} kernels", p.kernels.len())
+    };
+    let KernelBody::Loop(l) = &k.body else {
+        unreachable!()
+    };
+    assert!(l.outer.is_empty());
+    let boxes: Vec<(isize, &[usize])> = (l.passes.iter())
+        .map(|pass| (pass.stores[0].access.offset, &pass.inner[..]))
+        .collect();
+    let mut want = Vec::new();
+    for (r, h) in [(0, 1), (1, 1), (2, 1), (3, 1)] {
+        for (c, w) in [(0, 2), (2, 1), (3, 2), (5, 1)] {
+            want.push(((r * 6 + c) as isize, vec![h, w]));
+        }
+    }
+    let want: Vec<(isize, &[usize])> = want.iter().map(|(o, s)| (*o, &s[..])).collect();
+    assert_eq!(boxes, want);
+}
+
+/// A pad that an update reads keeps its kernel: only a kernel with one
+/// pass over the whole update can write it in place.
+#[test]
+fn updates_keep_their_pads() {
+    let g = text::parse(
+        "param w: f32[4,6] = zeros\ninput y: f32[4,3]\n\
+         %w = param(w) : f32[4,6]\n%y = input(y) : f32[4,3]\n\
+         %p = pad(%y, start=[0,3]) : f32[4,6]\n%u = sub(%w, %p) : f32[4,6]\n\
+         update w = %u\n",
+    )
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let labels: Vec<&str> = p.kernels.iter().map(|k| &k.label[..]).collect();
+        assert_eq!(labels[..2], ["pad f32[4,6]", "sub f32[4,6]"], "{target:?}");
+    }
+}
+
 /// The step of a model with a KV cache puts the key and value of its
 /// position into the cache in place, one slot of it, instead of storing
 /// the whole cache again.

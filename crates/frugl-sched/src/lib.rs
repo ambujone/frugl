@@ -2,13 +2,13 @@
 //!
 //! [`schedule`] lowers a validated [`frugl_ir::Graph`] to a [`KernelProgram`]
 //! with one kernel per computing op, except that an elementwise op read only
-//! once, by another elementwise op, a reduction, a softmax, a causal mask
-//! or a dropout, is fused into its reader's loop. Views (reshape, permute,
-//! broadcast, slice) become strides of the consuming kernel's accesses. A
-//! copy is made only where a GEMM operand, a reshape, an output or an
-//! update needs a contiguous buffer. For [`Target::Cuda`], a matmul that
-//! only an add reads adds its products to the other operand where a GEMM
-//! stored it.
+//! once, by another elementwise op, a reduction, a softmax, a causal mask,
+//! a dropout, a concat or a pad, is fused into its reader's loop, and so is
+//! a pad read by an elementwise op. Views (reshape, permute, broadcast,
+//! slice) become strides of the consuming kernel's accesses. A copy is made
+//! only where a GEMM operand, a reshape, an output or an update needs a
+//! contiguous buffer. For [`Target::Cuda`], a matmul that only an add reads
+//! adds its products to the other operand where a GEMM stored it.
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
