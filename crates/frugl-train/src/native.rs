@@ -1397,9 +1397,12 @@ fn load<'p>(
             Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
             Device::Cuda | Device::CudaEmulated => {
                 // A prompt's matmuls have many rows, which tensor cores
-                // are fast at.
+                // are fast at. So have a training step's, which takes the
+                // rounding of its activations and their gradients to f16,
+                // as training with mixed precision does.
                 let widen = match name {
                     PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
+                    STEP => Widen::F16Rounded,
                     _ => Widen::F32,
                 };
                 frugl_codegen_cuda::emit_with(p, layout, &opts, widen)
