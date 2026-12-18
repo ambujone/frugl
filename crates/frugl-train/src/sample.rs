@@ -867,15 +867,23 @@ pub fn log_softmax(logits: &[f64]) -> Vec<f64> {
 /// Draws a token from the softmax of `logits / temperature`, or takes the
 /// first most likely one at temperature 0.
 pub(crate) fn pick(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
-    let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if temperature == 0.0 {
+        let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         return logits.iter().position(|&l| l == max).unwrap_or(0);
     }
+    pick_at(logits, temperature, rng.uniform())
+}
+
+/// Draws a token from the softmax of `logits / temperature`, a temperature
+/// above 0, with `u` from `[0, 1)`: the first token at which the running
+/// sum of the probabilities passes `u`.
+pub(crate) fn pick_at(logits: &[f64], temperature: f64, u: f64) -> usize {
+    let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let p: Vec<f64> = logits
         .iter()
         .map(|&l| ((l - max) / temperature).exp())
         .collect();
-    let mut u = rng.uniform() * p.iter().sum::<f64>();
+    let mut u = u * p.iter().sum::<f64>();
     for (i, &p) in p.iter().enumerate() {
         if u < p {
             return i;
