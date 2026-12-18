@@ -3,6 +3,7 @@
 
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
 use frugl_sched::compute_dtype;
+pub(crate) use frugl_sched::is_view;
 
 /// Whether each node belongs to the forward pass: its phase is forward and
 /// so are all its arguments.
@@ -13,15 +14,6 @@ pub(crate) fn forward(g: &Graph) -> Vec<bool> {
         f.push(v);
     }
     f
-}
-
-/// True for ops that only describe a view of their argument, so their
-/// value takes no memory of its own.
-pub(crate) fn is_view(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
-    )
 }
 
 /// True for nodes whose value is given, not computed: leaves, constants
