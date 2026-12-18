@@ -375,6 +375,26 @@ fn widen(name: &str) -> Widen {
 }
 
 impl Trainer {
+    /// GPU memory that a CUDA step of this program takes outside its
+    /// arena: the memory that the GEMMs of the step, the forward model and
+    /// the models of the KV cache widen weights in
+    /// ([`frugl_codegen_cuda::wide_bytes`]). The models share the arena
+    /// and that memory. Models that sample several rows at once are left
+    /// out. What CUDA keeps for itself is
+    /// [`frugl_codegen_cuda::RESERVED`].
+    pub fn cuda_outside(&self) -> Result<u64, String> {
+        let mut models = vec![(STEP, &self.step), (FWD, &self.fwd)];
+        if let Ok(Kv { prefill, step, .. }) = &self.kv {
+            models.extend([(PREFILL, prefill), (NEXT, step)]);
+        }
+        let mut wide = 0;
+        for (name, g) in models {
+            let p = frugl_sched::schedule_for(g, Device::Cuda.target()).map_err(|e| e.0)?;
+            wide = wide.max(frugl_codegen_cuda::wide_bytes(&p, widen(name)));
+        }
+        Ok(wide)
+    }
+
     /// Generates the C step for this program and compiles it, or loads it
     /// from the cache. Fails if the step was fitted for another target.
     pub fn build_c(&self, opts: &COptions) -> Result<Compiled, String> {

@@ -66,6 +66,15 @@ pub const NVCC_FLAGS: &[&str] = &["-O2", "-Xcompiler", "-fPIC", "--fmad=false"];
 /// `nvcc` flags that link the library, after its source or object files.
 pub const NVCC_LINK_FLAGS: &[&str] = &["-shared", "-lcublas"];
 
+/// GPU memory that CUDA keeps for itself besides the memory of a model,
+/// its arena and [`wide_bytes`]: the context, cuBLAS and the code of the
+/// kernels. It grows with the GPU.
+/// With CUDA 13.0, GPUs peaked above those two by 125 to 140 MiB on a T4,
+/// 255 to 280 MiB on an A10 for LoRA of Qwen models of 9B to 30B params
+/// and about 420 MiB on an L40S serving Llama 3.3 70B. A GPU larger than
+/// an L40S may need more.
+pub const RESERVED: u64 = 512 << 20;
+
 /// `cc` flags that compile a `<name>.cu` as C that runs on the CPU. Add
 /// the C backend's flags for its GEMM.
 pub const EMULATE_FLAGS: &[&str] = &["-x", "c", "-std=c99", "-DFRUGL_CUDA_EMULATE"];
