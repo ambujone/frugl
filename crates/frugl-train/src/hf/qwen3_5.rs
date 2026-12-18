@@ -91,6 +91,9 @@ struct Config {
     value: [u64; 2],
     /// The tokens that its convolution reads.
     conv: u64,
+    /// The function that gates its output: `silu`, or `sigmoid` where
+    /// Qwen4's `output_gate_type` asks for it.
+    gate: &'static str,
     /// The token that stands for a token of a picture, if the program reads
     /// pictures.
     image: Option<u64>,
@@ -318,6 +321,7 @@ fn read(j: &Json) -> Result<Config, String> {
         key,
         value,
         conv: count(j, "linear_conv_kernel_dim", 4)?,
+        gate: "silu",
         image: None,
     })
 }
@@ -668,7 +672,7 @@ fn delta_net(m: Qwen3_5, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
   let w = k * beta;
   let y = decay_mul(q, w, decay_solve(k, w, v, g), g).permute(0, 3, 1, 2, 4);
   let y = (unit(y) * m.delta_norm[i]).reshape(B, T, NV * HV);
-  let y = y * silu(x @ m.z_w[i].T);
+  let y = y * {gate}(x @ m.z_w[i].T);
   return {out};
 }}
 
@@ -712,6 +716,7 @@ fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn
   var x = {wte};
 "#,
         eps = c.eps,
+        gate = c.gate,
         qkv = linear("qkv", "x", "i"),
         out = linear("out", "y", "i"),
         q = linear("q", "x", "i"),
@@ -908,6 +913,21 @@ mod tests {
         // frugl reads pictures only with the models without experts.
         let e = hf_image_program(QWEN3_5_35B_A3B.as_bytes(), &opts()).unwrap_err();
         assert!(e.starts_with("frugl reads pictures only"), "{e}");
+    }
+
+    /// Qwen4 gates the output of a Gated DeltaNet with a sigmoid where Qwen
+    /// 3.5 has SiLU. Nothing else of the program changes.
+    #[test]
+    fn the_gate_of_a_gated_deltanet_may_be_a_sigmoid() {
+        let j = Json::parse(QWEN3_5_35B_A3B.as_bytes()).unwrap();
+        let mut c = read(j.get("text_config").unwrap()).unwrap();
+        let silu = write(&c, &opts());
+        let line = |f: &str| format!("  let y = y * {f}(x @ m.z_w[i].T);\n");
+        assert!(silu.contains(&line("silu")));
+        c.gate = "sigmoid";
+        let sigmoid = write(&c, &opts());
+        assert_eq!(sigmoid, silu.replace(&line("silu"), &line("sigmoid")));
+        compile(&sigmoid);
     }
 
     /// With pictures the model has the same params and two more inputs.

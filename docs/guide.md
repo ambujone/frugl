@@ -2860,6 +2860,11 @@ of which a token goes through 3. The logits are within 1.3e-5 and greedy
 decoding gives the same tokens for 3 prompts. `moe_lora.rs` runs the checks of
 [LoRA on the attention](#lora-on-the-attention) on the same model.
 
+Qwen4 gates the output of each Gated DeltaNet with a sigmoid where Qwen 3.5
+has SiLU, as its `output_gate_type` says. The program writer can write that
+gate, and the same checks pass with it against transformers with
+`qwen3_5_moe_reference.py --sigmoid`. frugl does not take Qwen4 configs yet.
+
 No model of the Hub has been run.
 
 ## Gemma 3 270M from Hugging Face
