@@ -3083,12 +3083,16 @@ impl AppServer {
                 std::fs::copy(&f, model.join(f.file_name().unwrap())).unwrap();
             }
         }
-        // What the app starts besides frugl.
-        for name in ["open", "xdg-open"] {
-            fake_program(&dir.join("bin"), name, r#"echo "$@" > "$0.log""#);
-        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_frugl"));
-        command.env("PATH", path_with(&dir.join("bin")));
+        // What the app starts besides frugl. Windows finds rundll32 before
+        // the PATH, so there it is not faked.
+        #[cfg(unix)]
+        {
+            for name in ["open", "xdg-open"] {
+                fake_program(&dir.join("bin"), name, r#"echo "$@" > "$0.log""#);
+            }
+            command.env("PATH", path_with(&dir.join("bin")));
+        }
         match token {
             Some(t) => command.env("HF_TOKEN", t),
             None => command.env_remove("HF_TOKEN"),
@@ -3256,20 +3260,25 @@ fn path_with(dir: &Path) -> String {
     format!("{}:{}", dir.display(), std::env::var("PATH").unwrap())
 }
 
-/// Runs a line of the page that talks to a model as it is.
-#[cfg(unix)]
+/// Runs a line of the page that talks to a model as it is, in PowerShell on
+/// Windows.
 fn run_chat_line(dir: &Path, line: &str) {
     let bin = Path::new(env!("CARGO_BIN_EXE_frugl")).parent().unwrap();
-    let out = Command::new("sh")
-        .args(["-c", &format!("echo ping | {line} --tokens 4")])
-        .env("PATH", path_with(bin))
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path));
+    let (shell, flag) = match cfg!(windows) {
+        true => ("powershell", "-Command"),
+        false => ("sh", "-c"),
+    };
+    let out = Command::new(shell)
+        .args([flag, &format!("echo ping | {line} --tokens 4")])
+        .env("PATH", std::env::join_paths(path).unwrap())
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .output()
         .unwrap();
     assert!(out.status.success(), "{line}: {out:?}");
 }
 
-#[cfg(unix)]
 fn phase(state: &Json) -> &str {
     let run = state.get("run").unwrap();
     run.get("phase").and_then(Json::as_str).unwrap()
@@ -3277,7 +3286,6 @@ fn phase(state: &Json) -> &str {
 
 /// `frugl app` trains a model on a table, shows every step and saves the
 /// model to a folder that `frugl chat` reads.
-#[cfg(unix)]
 #[test]
 fn app_trains_on_a_table() {
     if !have_cc() {
@@ -3343,46 +3351,62 @@ fn app_trains_on_a_table() {
     );
     let state = app.wait(|_| true);
     assert_eq!(text_of(state.get("run").unwrap(), "save_as"), "my-2");
-    assert_eq!(app.send("POST", "/api/show", "").0, 200);
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let log = dir.join(format!("bin/{program}.log"));
-    app.wait(|_| std::fs::read_to_string(&log).is_ok_and(|t| t == format!("{copy}\n")));
-    // Ollama gets a GGUF file with its Modelfile, if it is there.
-    let ollama = dir.join("bin/ollama");
-    let to_ollama = |name: &str| app.save_as(name, "ollama");
-    let made = |name: &str| models.join(format!("{name}-ollama"));
-    fake_program(&dir.join("bin"), "ollama", "exit 1");
-    let copy = to_ollama("my").unwrap();
-    assert_eq!(text_of(&copy, "phase"), "stopped");
-    assert_eq!(Path::new(&text_of(&copy, "dir")), made("my"));
-    let file = std::fs::read(made("my").join("my.gguf")).unwrap();
-    assert_eq!(&file[..4], b"GGUF");
-    let text = std::fs::read_to_string(made("my").join("Modelfile")).unwrap();
-    assert!(text.starts_with("FROM ./my.gguf\n"), "{text}");
-    let lines = text_of(&copy, "command");
-    assert!(lines.starts_with("ollama create my -f '/"), "{lines}");
-    assert!(lines.ends_with("/Modelfile'\nollama run my"), "{lines}");
-    let list = r#"[ "$1" = list ] && printf 'NAME ID\nTaken:latest 1\n' && exit
+    // The programs that the app starts are faked only on Unix.
+    #[cfg(unix)]
+    {
+        assert_eq!(app.send("POST", "/api/show", "").0, 200);
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let log = dir.join(format!("bin/{program}.log"));
+        app.wait(|_| std::fs::read_to_string(&log).is_ok_and(|t| t == format!("{copy}\n")));
+        // Ollama gets a GGUF file with its Modelfile, if it is there.
+        let ollama = dir.join("bin/ollama");
+        let to_ollama = |name: &str| app.save_as(name, "ollama");
+        let made = |name: &str| models.join(format!("{name}-ollama"));
+        fake_program(&dir.join("bin"), "ollama", "exit 1");
+        let copy = to_ollama("my").unwrap();
+        assert_eq!(text_of(&copy, "phase"), "stopped");
+        assert_eq!(Path::new(&text_of(&copy, "dir")), made("my"));
+        let file = std::fs::read(made("my").join("my.gguf")).unwrap();
+        assert_eq!(&file[..4], b"GGUF");
+        let text = std::fs::read_to_string(made("my").join("Modelfile")).unwrap();
+        assert!(text.starts_with("FROM ./my.gguf\n"), "{text}");
+        let lines = text_of(&copy, "command");
+        assert!(lines.starts_with("ollama create my -f '/"), "{lines}");
+        assert!(lines.ends_with("/Modelfile'\nollama run my"), "{lines}");
+        let list = r#"[ "$1" = list ] && printf 'NAME ID\nTaken:latest 1\n' && exit
 echo "$@" >> "$0.log"
 [ "$2" != bad ] || { echo "Error: no space left" >&2; exit 1; }"#;
-    fake_program(&dir.join("bin"), "ollama", list);
-    // A name that Ollama has would be written over.
-    let e = to_ollama("taken").unwrap_err();
-    assert!(e.contains("has a model with the name taken already"), "{e}");
-    assert!(!made("taken").exists());
-    let e = to_ollama("bad").unwrap_err();
-    assert_eq!(e, "Ollama did not take the model: no space left");
-    assert!(!made("bad").exists());
-    let copy = to_ollama("good").unwrap();
-    assert_eq!(text_of(&copy, "phase"), "done");
-    assert_eq!(text_of(&copy, "command"), "ollama run good");
-    let log = std::fs::read_to_string(ollama.with_extension("log")).unwrap();
-    let created = format!("create good -f {}/Modelfile", made("good").display());
-    assert_eq!(log.lines().last(), Some(created.as_str()));
+        fake_program(&dir.join("bin"), "ollama", list);
+        // A name that Ollama has would be written over.
+        let e = to_ollama("taken").unwrap_err();
+        assert!(e.contains("has a model with the name taken already"), "{e}");
+        assert!(!made("taken").exists());
+        let e = to_ollama("bad").unwrap_err();
+        assert_eq!(e, "Ollama did not take the model: no space left");
+        assert!(!made("bad").exists());
+        let copy = to_ollama("good").unwrap();
+        assert_eq!(text_of(&copy, "phase"), "done");
+        assert_eq!(text_of(&copy, "command"), "ollama run good");
+        let log = std::fs::read_to_string(ollama.with_extension("log")).unwrap();
+        let created = format!("create good -f {}/Modelfile", made("good").display());
+        assert_eq!(log.lines().last(), Some(created.as_str()));
+    }
+    // Without Ollama the page shows the lines to run later, for PowerShell.
+    #[cfg(windows)]
+    {
+        let copy = app.save_as("my", "ollama").unwrap();
+        assert!(matches!(
+            text_of(&copy, "phase").as_str(),
+            "missing" | "stopped"
+        ));
+        let lines = text_of(&copy, "command");
+        assert!(lines.starts_with("ollama create my -f '"), "{lines}");
+        assert!(lines.ends_with("\\Modelfile'\nollama run my"), "{lines}");
+    }
     // The page talks to the model too. A model whose file is gone or
     // another one says so.
     let hello = r#"{"messages":[{"role":"user","content":"ping"}]}"#;
