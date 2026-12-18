@@ -257,19 +257,24 @@ fn lora_trains_as_planned() {
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
 /// arena, where its GEMMs widen them. The most is for the gradient of the
 /// logits that the LM head multiplies. The step rounds it to f16 there, 2
-/// bytes per logit, with a slice of the LM head in f16. Qwen3-30B-A3B at
-/// 4 x 128 tokens needs 156 MiB for it. Weights in f32 widen nothing.
+/// bytes per logit, with a slice of the LM head in f16. Weights in f32
+/// widen nothing. With a large vocabulary the step has the logits of one
+/// chunk of rows at a time, here 128 of 256.
 #[test]
 fn cuda_steps_count_memory_outside_the_arena() {
-    let (v, c, rows, tokens) = (4096, 32, 2, 32);
-    let m = program(&[
-        ("const V = 32;", "const V = 4096;"),
-        ("const T = 8;", "const T = 32;"),
-    ]);
-    let outside = |w| Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap();
-    assert_eq!(outside(Weights::F32), 0);
-    let logits = 2 * rows * tokens * v;
-    assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 16);
+    let c = 32;
+    let outside = |v: u64, tokens: u64, w| {
+        let m = program(&[
+            ("const V = 32;", &format!("const V = {v};")),
+            ("const T = 8;", &format!("const T = {tokens};")),
+        ]);
+        Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap()
+    };
+    assert_eq!(outside(4096, 32, Weights::F32), 0);
+    for (v, tokens, rows) in [(4096, 32, 64), (81_920, 128, 128)] {
+        let want = 2 * rows * v + 2 * v * c + 16;
+        assert_eq!(outside(v, tokens, Weights::Q4), want, "{v} tokens");
+    }
 }
 
 /// `frugl export --merge-lora` adds the trained updates to the attention's
