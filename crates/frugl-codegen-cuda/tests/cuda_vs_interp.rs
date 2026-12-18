@@ -1381,6 +1381,10 @@ fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) 
 /// Largest error of a GEMM relative to the largest element of C.
 const GEMM_TOL: f64 = 1e-5;
 
+/// The same on a GPU for a GEMM whose A is rounded to f16, where each
+/// product is off by up to 2^-12 of its size.
+const ROUNDED_TOL: f64 = 1e-3;
+
 /// GEMMs of many shapes, with each transpose flag, batches with and
 /// without a shared operand, alpha and beta, and operands at an offset in
 /// buffers with padded rows. The memory around C keeps its bits.
@@ -1537,7 +1541,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
 
 /// GEMMs with a bf16 B in f16, with each transpose flag, batches, alpha
 /// and beta, for an A whose values f16 cannot hold: too large, too small
-/// and in its range.
+/// and in its range. A is split in two parts or rounded.
 #[test]
 fn gemms_in_f16_scale_a() {
     if !have_cc() {
@@ -1580,6 +1584,11 @@ fn gemms_in_f16_scale_a() {
             cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, ").count(),
             cases.len()
         );
+        let cu = check_sweep(&format!("{name}_rounded"), &cases, size, Widen::F16Rounded);
+        assert_eq!(
+            cu.matches("frugl_cuda_gemm_narrow(m_, 2, 0, ").count(),
+            cases.len()
+        );
     }
 }
 
@@ -1619,9 +1628,13 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         let [a, b, c] = [0, 1, 2].map(|j| &inputs[3 * i + j][..]);
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
+        let tol = match widen {
+            Widen::F16Rounded if on_gpu() => ROUNDED_TOL,
+            _ => GEMM_TOL,
+        };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
             let e = (g - w).abs() / scale;
-            assert!(e <= GEMM_TOL, "{n} case {i}, element {j}: {g} vs {w}");
+            assert!(e <= tol, "{n} case {i}, element {j}: {g} vs {w}");
             worst = worst.max(e);
         }
     }

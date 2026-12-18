@@ -123,6 +123,10 @@ pub enum Widen {
     /// f16 holds 11 bits, so what A loses to it is multiplied too, in a
     /// second GEMM. A q8 B would need a third, so it stays in f32.
     F16,
+    /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
+    /// step. A is first scaled by a power of two, so no value overflows,
+    /// and each product is off by up to 2^-12 of its size.
+    F16Rounded,
 }
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
@@ -461,9 +465,14 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
                 DType::Q4 => 2,
                 _ => 0,
             };
-            let half = widen == Widen::F16 && q != DType::Q8;
+            let half = match widen {
+                _ if q == DType::Q8 => 0,
+                Widen::F32 => 0,
+                Widen::F16 => 1,
+                Widen::F16Rounded => 2,
+            };
             (
-                format!("frugl_cuda_gemm_narrow(m_, {}, {kind}, ", half as u8),
+                format!("frugl_cuda_gemm_narrow(m_, {half}, {kind}, "),
                 format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
             )
         }

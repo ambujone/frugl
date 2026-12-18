@@ -550,12 +550,12 @@ __global__ static void frugl_cuda_top_k(const float *a, long ld, unsigned rows, 
 }
 
 /* Stores the A that frugl_cuda_top_k read in f16 at h, its rows next to
- * each other, after them what rounding to f16 left out of each value, and
- * the factors that go with both. An A with an infinity or a NaN keeps its
- * scale. */
+ * each other, after them what rounding to f16 left out of each value if
+ * `rest` is set, and the factors that go with both. An A with an infinity
+ * or a NaN keeps its scale. */
 __global__ static void frugl_cuda_half_k(const float *a, long ld, unsigned rows, unsigned cols,
                                          float alpha, float beta, frugl_cuda_factors *f,
-                                         __half *h)
+                                         __half *h, int rest)
 {
     unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
     int e = (int)(f->top >> 23), up = e == 0 || e == 255 ? 0 : 127 + 14 - e;
@@ -568,21 +568,23 @@ __global__ static void frugl_cuda_half_k(const float *a, long ld, unsigned rows,
     if (i < rows * cols) {
         float v = a[frugl_cuda_at(i, cols, ld)] * frugl_float((uint32_t)(127 + up) << 23);
         h[i] = __float2half_rn(v);
-        h[rows * cols + i] = __float2half_rn(v - __half2float(h[i]));
+        if (rest)
+            h[rows * cols + i] = __float2half_rn(v - __half2float(h[i]));
     }
 }
 
-/* Stores the A of a GEMM in two parts in f16 at h and its factors at f. */
+/* Stores the A of a GEMM in f16 at h, in two parts if `rest` is set, and
+ * its factors at f. */
 static inline void frugl_cuda_half(frugl_cuda_model *m, const float *a, long ld, unsigned rows,
                                    unsigned cols, float alpha, float beta, frugl_cuda_factors *f,
-                                   __half *h)
+                                   __half *h, int rest)
 {
     unsigned grid = (rows * cols + 255) / 256;
     cudaError_t e = cudaMemsetAsync(f, 0, sizeof *f);
     if (e != cudaSuccess)
         frugl_cuda_fail(m, "cannot clear GPU memory", cudaGetErrorString(e));
     frugl_cuda_top_k<<<(grid < 256 ? grid : 256), 256>>>(a, ld, rows, cols, f);
-    frugl_cuda_half_k<<<grid, 256>>>(a, ld, rows, cols, alpha, beta, f, h);
+    frugl_cuda_half_k<<<grid, 256>>>(a, ld, rows, cols, alpha, beta, f, h, rest);
     frugl_cuda_check(m);
 }
 
@@ -620,11 +622,13 @@ static inline void frugl_cuda_hgemm(frugl_cuda_model *m, int ta, int tb, int mm,
  * B is widened to f32, or with `half` to f16. The sums stay in f32, and
  * the tensor cores of a GPU compute them several times as fast as a GEMM in
  * f32. The 11 bits of f16 hold a bf16 value and a q4 code times its scale,
- * but not a value of A, which is split into its value in f16 and the rest,
- * each with a GEMM of its own. B keeps its scale: weights of 65520 or more
- * would overflow, and those below 2^-14 keep fewer bits. A q8 code times
- * its scale needs up to 15 bits and B split too, and three GEMMs in f16
- * were no faster on a T4 than one in f32. */
+ * but not a value of A. With `half` 1, A is split into its value in f16 and
+ * the rest, each with a GEMM of its own. With `half` 2, A is rounded to
+ * f16 for one GEMM, so each product is off by up to 2^-12 of its size. B
+ * keeps its scale: weights of 65520 or more would overflow, and those below
+ * 2^-14 keep fewer bits. A q8 code times its scale needs up to 15 bits and
+ * B split too, and three GEMMs in f16 were no faster on a T4 than one in
+ * f32. */
 static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, int ta, int tb,
                                           long batch, int mm, int n, int k, float alpha, size_t a,
                                           int lda, long sa, size_t b, size_t s, int ldb, long sb,
@@ -653,7 +657,8 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     int step = FRUGL_CUDA_WIDE / cols > 0 ? FRUGL_CUDA_WIDE / cols : 1, r;
     size_t slice = (size_t)(step < rows ? step : rows) * (size_t)cols;
     /* In f16, a slice of B comes first, then A and its factors. */
-    size_t na = (size_t)arows * (size_t)acols, bf = (slice + 7) / 8 * 4, af = (2 * na + 7) / 8 * 4;
+    size_t na = (size_t)arows * (size_t)acols, bf = (slice + 7) / 8 * 4;
+    size_t af = ((half == 1 ? 2 : 1) * na + 7) / 8 * 4;
     float *w = frugl_cuda_wide(m, half ? bf + af + sizeof(frugl_cuda_factors) / 4 : slice);
     __half *ha;
     frugl_cuda_factors *f;
@@ -664,7 +669,7 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     for (p = 0; p < batch; p++) {
         if (half)
             frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta, f,
-                            ha);
+                            ha, half == 1);
         for (r = 0; r < rows; r += step) {
             int nr = rows - r < step ? rows - r : step;
             unsigned threads = (unsigned)nr * (unsigned)cols;
@@ -680,8 +685,9 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
                 const __half *hr = ha + (ta ? ra * acols : ra);
                 frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, hr, acols, (const __half *)w,
                                  cols, ra ? &f->one : &f->beta, pc + p * sc + rc, ldc);
-                frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, hr + na, acols,
-                                 (const __half *)w, cols, &f->one, pc + p * sc + rc, ldc);
+                if (half == 1)
+                    frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, hr + na, acols,
+                                     (const __half *)w, cols, &f->one, pc + p * sc + rc, ldc);
             } else
                 frugl_cuda_sgemm(m, ta, tb, mm, nn, nk, alpha, pa + p * sa + (ta ? ra * lda : ra),
                                  lda, w, cols, ra ? 1.0f : beta, pc + p * sc + rc, ldc);
