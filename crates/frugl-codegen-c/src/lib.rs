@@ -97,6 +97,12 @@ pub fn emit_external(
     external: &[bool],
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
+    let keeps = |k: &frugl_sched::Kernel| matches!(&k.body, frugl_sched::KernelBody::Gemm(g) if g.half.is_some());
+    if p.kernels.iter().any(keeps) {
+        return Err(CgError(
+            "a GEMM keeps its A in f16, which only the CUDA backend multiplies".into(),
+        ));
+    }
     let model = emit::Model::new(p, layout, &opts.name, external);
     let mut files = host_files(&model, opts)?;
     files.splice(2..2, model.sources(opts.split));

@@ -1225,6 +1225,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
             n_limit: None,
             k_limit: None,
             pick: None,
+            half: None,
         }),
         "gemm",
     ));

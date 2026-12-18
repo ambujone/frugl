@@ -86,6 +86,7 @@ pub fn fits(g: &Gemm) -> bool {
         _ => false,
     };
     g.m <= ROWS
+        && g.half.is_none()
         && b
         && outs.is_some_and(|o| o <= u32::MAX as usize)
         && [g.k, g.a.ld, g.b.ld, g.c.ld]

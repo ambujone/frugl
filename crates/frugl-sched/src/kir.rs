@@ -303,6 +303,24 @@ pub struct Gemm {
     pub k_limit: Option<Limit>,
     /// The matrix of `B` that each batch reads, if not its own.
     pub pick: Option<Pick>,
+    /// Where the GEMM keeps its A in f16, if the scheduler gave it a
+    /// place.
+    pub half: Option<Half>,
+}
+
+/// The f16 copy of the A of a GEMM that a backend multiplies in f16, as
+/// [`Target::CudaStep`](crate::Target::CudaStep) does by weights. It
+/// holds the A that the GEMM reads, its rows next to each other, rounded
+/// to f16 the way the backend rounds it, and after it what the backend
+/// multiplies by to make up for its scale.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Half {
+    /// An f16 temp of [`Gemm::half_elems`] elements.
+    pub buf: BufferId,
+    /// True if the last GEMM that used `buf` stored this A there with
+    /// this alpha and beta. The GEMM then multiplies the copy and does
+    /// not read A. Otherwise it stores the copy first.
+    pub kept: bool,
 }
 
 /// An index read for each batch when the kernel runs: batch `p` reads the
@@ -329,6 +347,22 @@ impl Gemm {
     /// The limits that are set.
     pub fn limits(&self) -> impl Iterator<Item = &Limit> {
         self.n_limit.iter().chain(&self.k_limit)
+    }
+
+    /// The rows and columns of A as stored.
+    pub fn a_stored(&self) -> (usize, usize) {
+        match self.ta {
+            true => (self.k, self.m),
+            false => (self.m, self.k),
+        }
+    }
+
+    /// The elements of the buffer of [`Gemm::half`]: one for each value
+    /// of A, up to a multiple of 8, and 8 for what a backend multiplies
+    /// by.
+    pub fn half_elems(&self) -> usize {
+        let (rows, cols) = self.a_stored();
+        (rows * cols).div_ceil(8) * 8 + 8
     }
 }
 
@@ -369,7 +403,11 @@ impl Kernel {
                 }
             }
             KernelBody::Gemm(g) => {
-                v.extend([g.a.buf, g.b.buf]);
+                v.push(g.b.buf);
+                v.push(match g.half {
+                    Some(h) if h.kept => h.buf,
+                    _ => g.a.buf,
+                });
                 if g.beta != 0.0 {
                     v.push(g.c.buf);
                 }
@@ -390,7 +428,10 @@ impl Kernel {
                 .iter()
                 .flat_map(|p| p.stores.iter().map(|s| s.access.buf))
                 .collect(),
-            KernelBody::Gemm(g) => vec![g.c.buf],
+            KernelBody::Gemm(g) => match g.half {
+                Some(h) if !h.kept => vec![g.c.buf, h.buf],
+                _ => vec![g.c.buf],
+            },
         };
         v.sort();
         v.dedup();

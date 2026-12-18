@@ -388,6 +388,9 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
                 if let Some(i) = &mut g.pick {
                     map(&mut i.buf);
                 }
+                if let Some(h) = &mut g.half {
+                    map(&mut h.buf);
+                }
             }
         }
     }

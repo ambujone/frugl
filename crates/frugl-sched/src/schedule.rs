@@ -1528,6 +1528,7 @@ impl Sched<'_> {
             n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
             k_limit: k_limit.and_then(|p| self.limit(p, id)),
             pick,
+            half: None,
         };
         fold_batch(&mut gemm);
         self.push(src, format!("{} {ty}", n.op.name()), KernelBody::Gemm(gemm));
