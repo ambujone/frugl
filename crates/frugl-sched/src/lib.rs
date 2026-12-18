@@ -20,6 +20,7 @@ mod layout;
 mod merge;
 mod schedule;
 
+pub use join::joined_gradients;
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
     Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch,

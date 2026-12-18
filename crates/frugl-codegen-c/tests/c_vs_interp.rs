@@ -972,7 +972,7 @@ fn dropout_trains_like_the_interpreter() {
 #[test]
 fn recomputed_dropout_gives_the_same_bits() {
     let g = dropout_step();
-    let r = rewrite(&g, &choose(&g, |_| Tier::All));
+    let r = rewrite(&g, &choose(&g, |_| Tier::All), Target::Cpu);
     r.validate().unwrap();
     let again = |n: &&frugl_ir::Node| {
         matches!(n.op, Op::Dropout { .. }) && n.origin.phase == Phase::Recompute
