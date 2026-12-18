@@ -226,7 +226,7 @@ in which every pad is its argument or zeros. The gradient of the two
 halves that RoPE turns is one such kernel. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
 memory, so many threads can run them. Both targets give the same bits.
-`Target::Cuda` is `Target::Gpu` with three exceptions. The first is in the
+`Target::Cuda` is `Target::Gpu` with four exceptions. The first is in the
 GEMMs. A matmul that only an add reads adds its products to the other
 operand where an earlier GEMM stored it, and a constant that scales an
 operand read only by matmuls scales the GEMM's products instead. A LoRA
@@ -254,6 +254,20 @@ run as one GEMM too and so do their parts of the gradient of the value.
 That needs every reader of a gradient to come after the last of them, so
 `remat.rs` places the updates of these matrices there. In a layer that a
 budget makes the step compute again, only the first products are joined.
+
+The fourth is for a step that trains with frozen weights in f16, bf16 or
+q4, whose matmuls by those weights round activations to f16 already.
+`half.rs` does the same for the matmuls of two activations, which are the
+nine of an attention in both passes. The kernel that computes an operand
+stores it in f16 times a scale, so no kernel only converts it. The operand
+takes half the memory until the backward pass has read it. The scale comes
+from a bound on the values. A softmax is at most 1. The instructions of
+any other kernel must show that its result is at most a constant times the
+largest magnitude of one stored value, as those of RoPE do, and two small
+kernels find that magnitude first. A value without such a bound stays in
+f32. The scores of an attention are sums in f32, so the -inf of a mask is
+never stored in f16. Results can differ from f32 by the rounding of f16:
+each product is off by up to 2^-11 of its size.
 
 ## Memory planning
 
@@ -312,7 +326,9 @@ three of a norm and the four of its gradient, into one kernel with a
 block per row. Small kernels are grouped as on Metal. A GEMM is a cuBLAS
 call or a kernel from `gemv.rs` when C has few rows. cuBLAS gets bf16, q8
 and q4 weights widened to f32 a slice at a time, or bf16 and q4 ones to
-f16 when the model reads a prompt (`Widen`). `nvcc` builds it with
+f16 when the model reads a prompt or trains (`Widen`). It reads two f16
+operands of the scheduler where they lie and adds their products in f32.
+`nvcc` builds it with
 `--fmad=false` so the kernels round like the C backend's. The `.cu` files
 of a step compile at the same time, like the parts of a C step. The same
 file compiles as plain C that runs the threads on the CPU, which is how CI
