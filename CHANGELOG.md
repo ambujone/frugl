@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - CUDA: the attention of a training step runs fewer kernels and stores fewer values. The softmax computes the mask and the scale of its scores and one kernel computes its gradient with both. The copies of heads that the matmuls read are made once. The gradients of queries, keys and values are stored in the order that the backward pass reads next, so they are not copied again. The gradients of a key head that several query heads share are added up where they are read. Besides its matmuls and RoPE a layer of Qwen3-0.6B runs 6 kernels for attention where it ran 11. A rank-16 LoRA step at batch 4x128 runs 2,887 kernels against 3,027 before in the same planned memory. On a Modal Tesla T4 the step took 166.7 ms against 170.6 ms before (medians of 3 rounds in one session) and printed the same losses for 30 steps. The results have the same bits with the kernels compiled as C. The CPU and Metal backends are unchanged.
+- A training step needs less memory. The gradient of the loss is written over the logits when nothing reads them later, on the CPU, CUDA and Metal. Before, both were in memory at once. A rank-16 LoRA step of Qwen3-0.6B at batch 4x128 plans 3.33 GiB against 3.62 GiB before and runs as many kernels. GPT-2 124M at batch 16x256 plans 8.26 GiB against 8.87 GiB and fits in 2.48 GiB with a budget against 3.08 GiB. The results have the same bits as before.
 
 ## 0.5.9 (2026-12-18)
 
