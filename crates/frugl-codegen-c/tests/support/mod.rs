@@ -309,7 +309,7 @@ pub fn swiglu_steps(target: Target) -> [Graph; 2] {
     let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
     let marks = frugl_plan::inline(&g, target);
     assert!(marks.iter().filter(|&&m| m).count() >= 3);
-    [&[], &marks[..]].map(|m| frugl_plan::rewrite(&g, m))
+    [&[], &marks[..]].map(|m| frugl_plan::rewrite(&g, m, target))
 }
 
 /// The training step of examples/tiny and its number of classes.

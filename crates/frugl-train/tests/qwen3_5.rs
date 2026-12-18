@@ -597,17 +597,15 @@ fn loss_and_gradients_match_transformers() {
     }
 }
 
-/// The LoRA layers of a block that read the same value run their first
-/// products as one GEMM on an NVIDIA GPU: those of the query, key and value
-/// layers of a block with full attention and those of the gate and up
-/// layers of every block. Each such group of layers copies
-/// its matrices below each other and saves a GEMM for each layer but one. The
-/// products of their gradients are joined only if every reader of a
-/// gradient comes after the last of them. A fitted step updates each
-/// matrix right after its gradient, so there they stay as they are. The
-/// gradients stay those of the C step. The params lie where they did, so a
-/// checkpoint and a safetensors file of them have the bytes of the C
-/// step's before a step and the same tensors after one.
+/// The LoRA layers of a block that read the same value share their GEMMs
+/// on an NVIDIA GPU: those of the query, key and value layers of a block
+/// with full attention and those of the gate and up layers of every block.
+/// Each such group of layers copies its first matrices below each other and
+/// has one GEMM where it had one for each layer: for the products with those
+/// matrices, for their gradients and for the parts of the gradient of the
+/// value, if it has one. The gradients stay those of the C step. The params
+/// lie where they did, so a checkpoint and a safetensors file of them have
+/// the bytes of the C step's before a step and the same tensors after one.
 #[test]
 fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
     let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
@@ -655,9 +653,8 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
                 let grads = gemms.iter().filter(|g| name(g.c.buf) == of("grads"));
                 let input = (gemms.iter())
                     .any(|g| name(g.a.buf) == of("grads") && name(g.b.buf) == of("matrices"));
-                let grads = grads.count();
-                assert!(grads == 0 || grads == n, "join {j}");
-                (n - 1) * (1 + if grads == n { 1 + input as usize } else { 0 })
+                assert_eq!(grads.count(), n, "join {j}");
+                (n - 1) * (2 + input as usize)
             })
             .collect();
         (gemms.len(), saved)
@@ -668,7 +665,7 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
     // 6 blocks, 2 of them with full attention: two layers are joined in
     // each block and three more in those two.
     assert!(saved.len() >= 8, "{saved:?}");
-    assert!(saved.contains(&1) && saved.contains(&2), "{saved:?}");
+    assert!(saved.contains(&3) && saved.contains(&6), "{saved:?}");
     assert_eq!(plain - fewer, saved.iter().sum::<usize>());
 
     if !tools::have_cc() {
