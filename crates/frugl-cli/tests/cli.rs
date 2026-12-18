@@ -1670,6 +1670,49 @@ fn encode_writes_a_token_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// LoRA on a mixture of experts adapts the attention unless
+/// `--lora-targets` names a layer of the experts, which stay frozen.
+/// `frugl plan` and `frugl fit --task lora` plan that step.
+#[test]
+fn new_adds_lora_to_the_attention_of_a_mixture_of_experts() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-moe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (config, out) = (path("config.json"), path("moe.frugl"));
+    let moe = include_str!("../../frugl-train/tests/qwen3_moe_config.json");
+    std::fs::write(&config, moe).unwrap();
+    let new = ["new", &config, "-o", &out, "--context", "8", "--lora", "4"];
+    let run = frugl(&new);
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap().replace("\n// ", " ");
+    assert!(src.contains("Rank-4 LoRA on q, k, v and o adds"), "{src}");
+    assert!(src.contains("x = x + experts(m, l, h);"), "{src}");
+    let run = frugl(&["plan", &out]);
+    assert!(run.status.success(), "{run:?}");
+    let plan = String::from_utf8(run.stdout).unwrap();
+    assert!(plan.contains("training step with AdamW"), "{plan}");
+
+    for targets in ["all", "q,gate"] {
+        let run = frugl(&[&new[..], &["--lora-targets", targets]].concat());
+        assert!(!run.status.success(), "{targets}");
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(
+            err.contains(
+                "LoRA on `gate` is not supported yet, since the experts of a mixture of \
+                 experts stay frozen. `--lora-targets q,k,v,o` adapts the attention"
+            ),
+            "{err}"
+        );
+    }
+
+    let fit = ["fit", &config, "--task", "lora", "--context", "8"];
+    let run = frugl(&[&fit[..], &["--budget", "1GiB"]].concat());
+    assert!(run.status.success(), "{run:?}");
+    let fits = String::from_utf8(run.stdout).unwrap();
+    assert!(fits.contains("a rank-16 LoRA fine-tune"), "{fits}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn new_writes_a_program_for_a_hugging_face_config() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));

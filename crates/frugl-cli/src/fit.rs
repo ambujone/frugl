@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 const CONTEXT: usize = 1024;
 
 /// The rank of the LoRA that `frugl fit --task lora` plans, on every
-/// linear layer, as `frugl new --lora 16` adds it.
+/// linear layer that the model lets LoRA adapt, as `frugl new --lora 16`
+/// adds it.
 const LORA_RANK: usize = 16;
 
 /// The replies that GRPO draws for each prompt, the rows of its training
@@ -119,8 +120,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         Ok(fit) => {
             let rows = match task {
                 Task::Grpo => {
-                    let lora = Lora::new(LORA_RANK, Lora::targets("all").unwrap());
-                    let m = planner.program(user.batch, t, Some(lora))?;
+                    let m = planner.program(user.batch, t, Some(planner.lora()))?;
                     let trainer =
                         Trainer::for_plan(&m, user.weights).map_err(|e| format!("{path}: {e}"))?;
                     let plan = |r| {
@@ -378,6 +378,11 @@ impl Planner {
         })
     }
 
+    /// The LoRA that `frugl new --lora 16` adds to the model.
+    fn lora(&self) -> Lora {
+        Lora::new(LORA_RANK, frugl_train::hf_lora_targets(&self.config))
+    }
+
     /// The program that `frugl new` writes for the model.
     fn program(&self, batch: usize, context: usize, lora: Option<Lora>) -> Result<Module, String> {
         let o = NewOptions {
@@ -404,9 +409,7 @@ impl Planner {
 
     /// The graph of step `s` and what its program allows.
     fn graph(&self, s: Step) -> Result<(Graph, Allow), String> {
-        let lora = s
-            .lora
-            .then(|| Lora::new(LORA_RANK, Lora::targets("all").unwrap()));
+        let lora = s.lora.then(|| self.lora());
         let mut m = self.program(s.batch, s.context, lora)?;
         if let Some(train) = &mut m.train {
             train.accumulate = s.accumulate;
