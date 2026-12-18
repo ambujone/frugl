@@ -349,6 +349,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_line_talks_to_a_copy() {
         let dir = Path::new("/a b/models/x");
@@ -359,6 +360,21 @@ mod tests {
         assert_eq!(
             chat_command(dir, true, false),
             r#"frugl chat '/a b/models/x' --system "$(cat '/a b/models/x/system.txt')""#
+        );
+    }
+
+    #[test]
+    fn powershell_reads_the_lines() {
+        let path = |p: &str| quoted_for_powershell(Path::new(p));
+        assert_eq!(path(r"C:\Users\me\frugl-runs"), r"'C:\Users\me\frugl-runs'");
+        assert_eq!(path(r"D:\it's $x"), r"'D:\it''s $x'");
+        let dir = Path::new(r"C:\Users\me\my runs\models\x");
+        let line = r"frugl chat 'C:\Users\me\my runs\models\x'";
+        assert_eq!(chat_command(dir, false, true), line);
+        let file = quoted_for_powershell(&dir.join(SYSTEM));
+        assert_eq!(
+            chat_command(dir, true, true),
+            format!("{line} --system (Get-Content {file} -Raw -Encoding UTF8).Trim()")
         );
     }
 
