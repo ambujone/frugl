@@ -3307,8 +3307,9 @@ their sums in f32. That rounds the activations and their gradients to
 f16 for these matmuls, as training with mixed precision does. On a Tesla
 T4 a rank-16 LoRA step of Qwen3-0.6B at batch 4x128 took 217 ms this way
 and 475 ms in f32, and the loss differed by at most 0.009 in 30 steps.
-`--weights f32` keeps the frozen weights and these matmuls in f32. The
-held-out loss is always computed in f32.
+The matmuls of attention run in f16 too, with sums in f32. That part has
+not been timed on a GPU yet. `--weights f32` keeps the frozen weights and
+all these matmuls in f32. The held-out loss is always computed in f32.
 
 `frugl train --backend cuda` stores the frozen params in f16 unless
 `--weights` or a `store` clause for frozen params says otherwise. cuBLAS
