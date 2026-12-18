@@ -18,6 +18,9 @@
 //! [`frugl_sched::merge`]). With inner loops and more passes or reductions
 //! it runs one block per outer iteration, whose threads split the inner
 //! iterations of each pass and combine their reductions in a fixed order.
+//! If no pass has more than a few inner iterations, such as a sum over two
+//! values, each outer iteration has one thread instead, which runs them in
+//! order.
 //! Any other parallel kernel runs one thread per outer iteration, which
 //! runs the passes in order as C does, and a scan one thread per iteration
 //! of the loops before its ordered ones. A kernel whose outer iterations may
@@ -79,6 +82,13 @@ const SCAN_BLOCK: usize = 64;
 /// The fewest threads of a block that splits the inner iterations of an
 /// outer iteration. The most is [`BLOCK`].
 const MIN_ROW: usize = 32;
+
+/// The most inner iterations of a pass that one thread runs for its outer
+/// iteration when the kernel has many. A block of [`MIN_ROW`] threads would
+/// leave most of its threads idle: the 84 kernels of a LoRA step of
+/// Qwen3-0.6B that add up two values per element took 62 ms on a T4 as
+/// blocks and 1.3 ms with one thread per element.
+const SHORT_ROW: usize = 8;
 
 /// The most blocks of one launch.
 const MAX_GRID: usize = i32::MAX as usize;
@@ -555,6 +565,11 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
     // Passes without inner loops would leave all but one thread of a row
     // idle.
     if widest == 1 && !reduces {
+        return Launch::Threads;
+    }
+    // So would short passes. One with a limit stays a row, which stops at it.
+    let limited = l.passes.iter().any(|pass| pass.limit.is_some());
+    if widest <= SHORT_ROW && rows > 1 && !limited {
         return Launch::Threads;
     }
     Launch::Rows {
