@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Mixture-of-experts models: `frugl new` writes a program from a `Qwen2MoeForCausalLM` config such as that of Qwen1.5-MoE-A2.7B. Before, it refused these models. Each layer has a shared expert that every token goes through, scaled by a gate of its own. On a small test model the logits are within 2.2e-6 of transformers' and greedy decoding gives the same tokens. LoRA on the attention trains it with every gradient within 1.1e-10 of central differences. No model of the Hub has been run.
 - frugl writes the chat template of Qwen3.6-27B, which it refused before. The text, the tokens and the trained tokens are those of transformers for 26 conversations. The 2 that transformers refuses are refused too. The model itself has not been run.
 - Copies of Qwen3.8-27B from before 7 November 2026 have the right chat template. Before, frugl took it for that of Qwen 3.5.
 - Gemma 4 E4B: the text model of google/gemma-4-E4B-it was checked as E2B was. The logits are within 3.6e-4 of transformers' for the same 6 prompts and greedy decoding adds the same 24 tokens to each. On an NVIDIA L4 at a context of 2048 `frugl serve` plans 4.06 GiB with q4 weights, 7.53 GiB with q8 and 14.05 GiB with bf16. A rank-16 LoRA over q4 weights used 16,147 MiB at batch 4x128. The larger Gemma 4 models have not been run. The [guide](docs/guide.md#gemma-4-e4b) has the details.

@@ -1,14 +1,17 @@
-//! A mixture-of-experts model that `frugl new` writes a program for,
+//! Mixture-of-experts models that `frugl new` writes a program for,
 //! checked against Hugging Face transformers on a small
-//! `Qwen3MoeForCausalLM`: 2 layers of 32 channels, each with 8 experts of
-//! which a token goes through 3.
+//! `Qwen3MoeForCausalLM` and a small `Qwen2MoeForCausalLM`: 2 layers of 32
+//! channels, each with 8 experts of which a token goes through 3. Each
+//! layer of the second also has a shared expert.
 //!
 //! `qwen3_moe_reference.py` writes `qwen3_moe_golden.json` with the logits
 //! and the greedy tokens that transformers computes for the model of
-//! `qwen3_moe_config.json`. The weights come from a formula that the
-//! script and this test share, so no weights file is kept. The test
+//! `qwen3_moe_config.json`, and `qwen2_moe_reference.py` does the same for
+//! `qwen2_moe_config.json`. The weights come from a formula that the
+//! scripts and this test share, so no weights file is kept. The test
 //! writes them to a safetensors file under the names of the files of
-//! Qwen/Qwen3-30B-A3B, one tensor for each linear layer of each expert.
+//! Qwen/Qwen3-30B-A3B and Qwen/Qwen1.5-MoE-A2.7B, one tensor for each
+//! linear layer of each expert.
 
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
@@ -20,12 +23,32 @@ use std::borrow::Cow;
 mod common;
 use common::{numbers, tensors, value};
 
-const CONFIG: &str = include_str!("qwen3_moe_config.json");
-const GOLDEN: &str = include_str!("qwen3_moe_golden.json");
-
 #[test]
 fn logits_and_greedy_tokens_match_transformers() {
-    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let (config, golden) = (
+        include_str!("qwen3_moe_config.json"),
+        include_str!("qwen3_moe_golden.json"),
+    );
+    // 2 layers of 8 experts with 3 tensors each, and 15 other tensors.
+    matches_transformers("qwen3", config, golden, 2 * 8 * 3 + 2 * 9 + 3);
+}
+
+#[test]
+fn a_shared_expert_matches_transformers() {
+    let (config, golden) = (
+        include_str!("qwen2_moe_config.json"),
+        include_str!("qwen2_moe_golden.json"),
+    );
+    // As above with 3 biases and the 4 tensors of the shared expert in
+    // each layer, and no norms of the query and key heads.
+    matches_transformers("qwen2", config, golden, 2 * 8 * 3 + 2 * 14 + 3);
+}
+
+/// The logits of the program of `config` for the batch of `golden`, and the
+/// tokens of greedy decoding after its prompts, against those of
+/// transformers. The weights file has `files` tensors.
+fn matches_transformers(name: &str, config: &str, golden: &str, files: usize) {
+    let golden = Json::parse(golden.as_bytes()).unwrap();
     let o = NewOptions {
         batch: 2,
         context: 8,
@@ -34,11 +57,11 @@ fn logits_and_greedy_tokens_match_transformers() {
         lora: None,
         tune: Tune::Text,
     };
-    let src = hf_program(CONFIG.as_bytes(), &o).unwrap();
+    let src = hf_program(config.as_bytes(), &o).unwrap();
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "moe.frugl", &src)));
 
-    let dir = std::env::temp_dir().join(format!("frugl-qwen3-moe-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frugl-{name}-moe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // The data sources only have to exist.
     let tokens: Vec<u8> = [20240520, 1, 64]
@@ -62,8 +85,7 @@ fn logits_and_greedy_tokens_match_transformers() {
             file.push((name, shape.clone(), data));
         }
     }
-    // 2 layers of 8 experts with 3 tensors each, and 15 other tensors.
-    assert_eq!(file.len(), 2 * 8 * 3 + 2 * 9 + 3);
+    assert_eq!(file.len(), files);
     let outs: Vec<Out> = (file.iter())
         .map(|(name, shape, data)| Out {
             name: name.clone(),
@@ -94,7 +116,7 @@ fn logits_and_greedy_tokens_match_transformers() {
     assert_eq!(got.len(), want.len());
     let diff = (got.iter().zip(&want)).map(|(g, w)| (*g as f64 - w).abs());
     let diff = diff.fold(0.0, f64::max);
-    println!("largest difference of a logit from transformers: {diff:.2e}");
+    println!("{name}: largest difference of a logit from transformers: {diff:.2e}");
     assert!(diff < 2e-5, "{diff:e}");
 
     // Greedy decoding runs the prefill and next-token graphs, which keep
