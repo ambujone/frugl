@@ -918,6 +918,24 @@ fn matmul_flags_batches_and_views() {
     assert!(n.gemm > 0);
 }
 
+/// The matmuls of two adapters that read the same value and of their
+/// gradients, joined for an NVIDIA GPU into three GEMMs that read and
+/// write parts of shared buffers, next to the six GEMMs that stay as they
+/// are. Scheduled as for Metal, each of the twelve matmuls has its GEMM.
+#[test]
+fn joined_matmuls() {
+    let case = || Case {
+        name: "joined",
+        src: include_str!("graphs/joined_matmuls.fgir"),
+        steps: 3,
+        seed: 12,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    assert_eq!(check(case()).gemm, 9);
+    assert_eq!(check_for(case(), Target::Gpu, tol()).gemm, 12);
+}
+
 #[test]
 fn large_gemm_and_parallel_loops() {
     let n = check(Case {
