@@ -689,7 +689,7 @@ impl<'a> Planner<'a> {
                 store: s,
                 work: flops(g),
                 bytes: None,
-                floor: transient_floor(g),
+                floor: transient_floor(g, self.target),
             });
         }
     }
@@ -862,16 +862,16 @@ impl<'a> Planner<'a> {
     }
 }
 
-/// A lower bound on the planned transient bytes of step `g`, found
-/// without scheduling it. The scheduler makes kernels in node order. Take
-/// any node: the values that it and the nodes before it compute into
-/// buffers of their own (see [`own_buffers`]) and that a node after it
-/// reads are all alive after its kernels. So no layout places them in less
-/// than their sizes summed. Values whose buffer may move into a param or
-/// state (see [`update_in_place`]) do not count.
-fn transient_floor(g: &Graph) -> u64 {
+/// A lower bound on the planned transient bytes of step `g` scheduled for
+/// `target`, found without scheduling it. The scheduler makes kernels in
+/// node order. Take any node: the values that it and the nodes before it
+/// compute into buffers of their own (see [`own_buffers`]) and that a node
+/// after it reads are all alive after its kernels. So no layout places them
+/// in less than their sizes summed. Values whose buffer may move into a
+/// param or state (see [`update_in_place`]) do not count.
+fn transient_floor(g: &Graph, target: Target) -> u64 {
     let n = g.nodes.len();
-    let own = own_buffers(g);
+    let own = own_buffers(g, target);
     let mut moves = vec![false; n];
     for u in &g.updates {
         let mut v = u.value.index();
