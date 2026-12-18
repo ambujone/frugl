@@ -823,14 +823,14 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
             return unsupported(format!("`{name}`"), ty);
         }
     }
-    // Params may be stored in bf16, q8 or q4 for a model that only reads
-    // them, such as one that samples.
+    // Params may be stored in bf16, f16, q8 or q4 for a model that only
+    // reads them, such as one that samples.
     for (i, p) in g.params.iter().enumerate() {
         let updated = g
             .updates
             .iter()
             .any(|u| u.target == Persistent::Param(i as u32));
-        let read_only = p.ty.dtype == DType::BF16 || p.ty.dtype.is_quantized();
+        let read_only = matches!(p.ty.dtype, DType::BF16 | DType::F16) || p.ty.dtype.is_quantized();
         if narrow(p.ty.dtype) && (!read_only || updated) {
             return unsupported(format!("`{}`", p.name), &p.ty);
         }

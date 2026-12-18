@@ -913,6 +913,7 @@ impl<'a> Model<'a> {
                     fill(&match buf.dtype {
                         DType::F32 => format!("(float)({v})"),
                         DType::BF16 => format!("frugl_bf16_store((float)({v}))"),
+                        DType::F16 => format!("frugl_f16_store((float)({v}))"),
                         DType::I32 => format!("frugl_f2i((float)({v}))"),
                         DType::I8 => format!("frugl_i8_store((float)({v}))"),
                         _ => format!("(float)({v}) != 0.0f"),
