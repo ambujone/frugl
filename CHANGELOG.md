@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- CUDA: the attention of a training step runs fewer kernels and stores fewer values. The softmax computes the mask and the scale of its scores and one kernel computes its gradient with both. The copies of heads that the matmuls read are made once. The gradients of queries, keys and values are stored in the order that the backward pass reads next, so they are not copied again. The gradients of a key head that several query heads share are added up where they are read. Besides its matmuls and RoPE a layer of Qwen3-0.6B runs 6 kernels for attention where it ran 11. A rank-16 LoRA step at batch 4x128 runs 2,887 kernels against 3,027 before in the same planned memory. The results have the same bits with the kernels compiled as C. It has not been timed on a GPU yet. The CPU and Metal backends are unchanged.
+
 ## 0.5.9 (2026-12-18)
 
 Qwen3.5-0.8B answers questions about pictures in `frugl chat` and `frugl serve`. A LoRA training step on CUDA takes less than half the time it took in 0.5.8. Text at a temperature above 0 is drawn on the GPU. LoRA works on mixture-of-experts models and trained Qwen3-30B-A3B on one 24 GB GPU. `frugl app` saves the trained model to a folder for `frugl chat` or Ollama. frugl also runs the text model of Gemma 4 E4B.
