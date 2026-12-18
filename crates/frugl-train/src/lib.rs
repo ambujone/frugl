@@ -50,6 +50,7 @@ pub use data::{
     Batch, Data, Ids, Prompts, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens,
 };
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
+pub use frugl_codegen_cuda::RESERVED as CUDA_RESERVED;
 pub use frugl_codegen_metal::GemmKernel;
 pub use frugl_image::Rgb;
 pub use generate::{Context, Draw, Read};
