@@ -5,9 +5,11 @@
 // stacked param, with B transposed and as stored, one row of C and four,
 // an A shared by the batches or broadcast over some of them, a gather
 // with two readers, one index alone and indices that are not stored in
-// the order of the batches. The last two have enough columns of C that the
-// threads of a GPU take several at once, all of one batch: eight where
-// they divide the columns and four where only four do.
+// the order of the batches. The two of the wide tables with B transposed
+// have enough columns of C that the threads of a GPU take several at once,
+// all of one batch: eight where they divide the columns and four where
+// only four do. The last four read a q8 or q4 table as stored, as the
+// backward pass of such a layer does, with one row of C and two.
 param t: f32[5,6,8] = normal(1.0)
 param tb: bf16[5,6,8] = normal(1.0)
 param t8: q8[5,6,32] = normal(1.0)
@@ -24,6 +26,9 @@ param w4: q4[3,1028,1024] = normal(1.0)
 param w8: q8[3,1032,1024] = normal(1.0)
 input xw: f32[2,3,1,1024]
 input idxw: i32[2,3]
+input yq: f32[2,3,1,6]
+input yw: f32[2,3,2,1028]
+input yv: f32[2,3,1,1032]
 input idx: i32[2,3]
 input idxp: i32[3,2]
 input one: i32[1]
@@ -76,6 +81,13 @@ input one: i32[1]
 %w8f = cast(%w8) : f32[3,1032,1024]
 %gw8 = gather(%w8f, %idxw, axis=0) : f32[2,3,1032,1024]
 %n = matmul(%xw, %gw8, tb) : f32[2,3,1,1032] loc("q8/eight_columns")
+%yq = input(yq) : f32[2,3,1,6]
+%o = matmul(%yq, %g8) : f32[2,3,1,32] loc("q8/as_stored")
+%p = matmul(%yq, %g4) : f32[2,3,1,64] loc("q4/as_stored")
+%yw = input(yw) : f32[2,3,2,1028]
+%q = matmul(%yw, %gw4) : f32[2,3,2,1024] loc("q4/as_stored_wide")
+%yv = input(yv) : f32[2,3,1,1032]
+%r = matmul(%yv, %gw8) : f32[2,3,1,1024] loc("q8/as_stored_wide")
 
 output a = %a
 output b = %b
@@ -89,3 +101,7 @@ output k = %k
 output l = %l
 output m = %m
 output n = %n
+output o = %o
+output p = %p
+output q = %q
+output r = %r
