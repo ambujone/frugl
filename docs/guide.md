@@ -236,7 +236,7 @@ A model that you save goes to `~/frugl-runs/models/NAME`. This is what
 `frugl export --merge-lora --weights bf16` writes, so the folder has the whole
 model and works without the run. A name that is taken is refused and nothing is
 written over. If your examples share a system message it is in `system.txt` and
-the line for the terminal passes it on.
+the line for the terminal passes it on. On Windows the lines are for PowerShell.
 
 **Use it in Ollama** writes a GGUF file and its Modelfile to
 `~/frugl-runs/models/NAME-ollama`, as
