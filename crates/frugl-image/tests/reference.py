@@ -69,12 +69,8 @@ def png(name, depth, kind, interlaced, clear=b""):
 
 
 def pixels(im):
-    """As transformers reads a picture, with white behind it."""
-    im = ImageOps.exif_transpose(im)
-    if "transparency" in im.info or im.mode in ("RGBA", "LA"):
-        im = im.convert("RGBA")
-        im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
-    return im.convert("RGB")
+    """As transformers reads a picture, without its transparency."""
+    return ImageOps.exif_transpose(im).convert("RGB")
 
 
 out.mkdir(exist_ok=True)

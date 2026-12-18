@@ -1451,7 +1451,9 @@ can drop the file on the window after `/image`. Give `--image` several times
 to ask about several pictures at once.
 
 frugl reads JPEG and PNG files of up to 50 million pixels. It turns a phone
-photo the right way up as the file says. What is transparent becomes white.
+photo the right way up as the file says. Like transformers it leaves out
+transparency: a transparent pixel shows the colour it has without it, which
+can be black.
 frugl cannot read HEIC, WebP or GIF and says so. Save such a picture as a JPEG
 first. An iPhone saves HEIC files unless you choose Most Compatible in Settings
 under Camera, Formats.
