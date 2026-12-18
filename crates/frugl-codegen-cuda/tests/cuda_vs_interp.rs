@@ -318,6 +318,29 @@ fn concat() {
     assert_eq!(n.serial, 0);
 }
 
+/// A training step whose gradients add pads, such as those of the halves
+/// that RoPE turns. Each add computes the pads it reads in its own kernel.
+#[test]
+fn pad_sums_train_like_the_interpreter() {
+    let fwd = text::parse(include_str!(
+        "../../frugl-codegen-c/tests/graphs/pad_sum.fgir"
+    ))
+    .unwrap();
+    let step = build_step(&fwd, "loss", Optimizer::Sgd).unwrap();
+    let p = schedule_for(&step.graph, Target::Cuda).unwrap();
+    assert!(p.kernels.iter().all(|k| !k.label.starts_with("pad ")));
+    let src: &'static str = Box::leak(text::print(&step.graph).into_boxed_str());
+    let n = check(Case {
+        name: "pad_sum",
+        src,
+        steps: 3,
+        seed: 4,
+        int_bounds: &[],
+        scalars: &[("lr", 0.01)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
 /// Weights stored in q8 and q4: matmuls that read them as B, transposed
 /// and as stored, and loops that read their codes.
 #[test]
