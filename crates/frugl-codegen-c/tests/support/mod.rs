@@ -374,7 +374,8 @@ pub fn round_trip() -> (String, Vec<u32>) {
 /// A graph of elementwise `max` and `min` over every pair of NaN, signed
 /// zeros, infinities and 1 and -1, of inputs `a` and `b`, and of
 /// `reduce_max` over rows of signed zeros and NaN in `z`, with the values
-/// of its inputs.
+/// of its inputs. The rows have 9 values, so that a GPU splits each among
+/// the threads of a block.
 pub fn max_min_pairs() -> (String, Vec<Vec<f64>>) {
     let v = [
         f64::NAN,
@@ -389,10 +390,10 @@ pub fn max_min_pairs() -> (String, Vec<Vec<f64>>) {
     let src = format!(
         "input a: f32[{n}]\n\
          input b: f32[{n}]\n\
-         input z: f32[4,3]\n\
+         input z: f32[4,9]\n\
          %a = input(a) : f32[{n}]\n\
          %b = input(b) : f32[{n}]\n\
-         %z = input(z) : f32[4,3]\n\
+         %z = input(z) : f32[4,9]\n\
          %mx = max(%a, %b) : f32[{n}]\n\
          %mn = min(%a, %b) : f32[{n}]\n\
          %rz = reduce_max(%z, axes=[1]) : f32[4]\n\
@@ -403,6 +404,10 @@ pub fn max_min_pairs() -> (String, Vec<Vec<f64>>) {
     let a = v.iter().flat_map(|&x| [x; 7]).collect();
     let b = v.iter().flat_map(|_| v).collect();
     let (p, m, nan) = (0.0, -0.0, f64::NAN);
-    let z = vec![m, p, m, p, m, m, m, m, m, nan, m, nan];
+    let rows = [[m, p, m], [p, m, m], [m, m, m], [nan, m, nan]];
+    let z = rows
+        .iter()
+        .flat_map(|r| r.iter().copied().chain([m; 6]))
+        .collect();
     (src, vec![a, b, z])
 }
