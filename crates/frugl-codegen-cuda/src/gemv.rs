@@ -54,15 +54,20 @@ const MIN_GRID: usize = 32;
 const GRID: usize = 256;
 
 /// True if `g` runs as a GEMV. One with a quantized B does if B is
-/// transposed, so that its blocks run along k.
+/// transposed, so that its blocks run along k, or if it picks its B from
+/// a table, which cuBLAS cannot read: the backward pass of a mixture of
+/// experts reads the picked matrices as stored.
 pub fn fits(g: &Gemm) -> bool {
     let outs = g.batch.checked_mul(g.n);
     let b = match g.b.dtype {
         DType::F32 | DType::BF16 | DType::F16 => true,
         d if d.is_quantized() => {
-            g.tb && [g.k, g.b.ld, g.b.offset, g.b.batch_stride]
-                .iter()
-                .all(|d| d.is_multiple_of(QBLOCK))
+            let blocks = |d: &[usize]| d.iter().all(|d| d.is_multiple_of(QBLOCK));
+            blocks(&[g.b.ld, g.b.offset, g.b.batch_stride])
+                && match g.tb {
+                    true => blocks(&[g.k]),
+                    false => g.pick.is_some(),
+                }
         }
         _ => false,
     };
@@ -191,11 +196,14 @@ fn x(g: &Gemm, i: usize, l: &str) -> String {
     }
 }
 
-/// Element `e` of B as f32.
+/// Element `e` of B as f32. One of a quantized B is its code times the
+/// scale of its block.
 fn y(g: &Gemm, e: &str) -> String {
     match g.b.dtype {
         DType::BF16 => format!("frugl_bf16_load(b[{e}])"),
         DType::F16 => format!("frugl_cuda_f16(b[{e}])"),
+        DType::Q8 => format!("frugl_q8_at(b, bs, {e})"),
+        DType::Q4 => format!("frugl_q4_at(b, bs, {e})"),
         _ => format!("b[{e}]"),
     }
 }
@@ -778,8 +786,9 @@ fn lanes(chunks: usize) -> usize {
 /// a block take up to [`COLS`] columns next to each other and split k
 /// over up to [`SLICES`] slices: slice `s` adds the products of elements
 /// `s`, `s + slices`, ... of k in order, and the first slice adds the sums
-/// of all slices in order. Returns the blocks, the threads of a block and
-/// the phases.
+/// of all slices in order. A thread reads a quantized B one code at a
+/// time, each with the scale of its block, since the blocks run along the
+/// columns. Returns the blocks, the threads of a block and the phases.
 fn along_columns(
     w: &mut String,
     addr: &[u64],
