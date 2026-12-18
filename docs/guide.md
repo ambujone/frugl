@@ -1465,7 +1465,8 @@ its first word. With `--image` the context is 4 times that limit unless you set
 with their pictures.
 
 The part of the model that reads pictures is in memory only while it reads
-one. Its weights are in bf16 with every `--weights`. Only Qwen3.5-0.8B
+one. Its weights are in bf16 with every `--weights`. It runs with the C, Metal
+and CUDA backends. The interpreter refuses pictures. Only Qwen3.5-0.8B
 [was checked](#pictures-with-qwen-35). The larger ones and Qwen3.8-27B have such
 a part too, so frugl also takes pictures for them. Other models refuse a
 picture.
