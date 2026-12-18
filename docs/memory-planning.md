@@ -21,7 +21,7 @@ If the step does not fit, the compiler has three ways to make it smaller:
 - It recomputes activations in the backward pass instead of keeping them
   from the forward pass. The step still gives the same losses and params,
   bit for bit, so this is always allowed. GPT-2 124M at batch 4x64 fits in
-  1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 8.26 GiB
+  1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 6.28 GiB
   to 2.48 GiB with 16% more.
 - It stores the activations kept for the backward pass in bf16 (bfloat16,
   a 16-bit float with the range of f32) or f16. GPT-2 at batch 16x256 then
@@ -36,7 +36,7 @@ extra work fits.
 
 The compiler tries its plans in order of extra work and picks the first one
 that fits. Lower precision can save work as well as memory: with bf16
-allowed, GPT-2 at batch 16x256 fits a 4 GiB budget with 0.18% more work
+allowed, GPT-2 at batch 16x256 fits a 4 GiB budget with 0.16% more work
 instead of 7%. If no plan fits, the compiler rejects the program with an
 itemised report of the smallest plan it found.
 
@@ -47,7 +47,7 @@ A smaller budget takes more computing:
   <img src="img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl 3.13 GiB.">
 </picture>
 
-*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peaks are for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before the gradient of the loss was written over the logits, which takes 0.6 GiB off the plan without a budget and off the smallest one.*
+*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peaks are for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before two changes: the gradient of the loss is now written over the logits and the steps of a gelu are no longer kept. The plan without a budget is now 6.28 GiB and the smallest one 2.48 GiB.*
 
 ## Packing buffers
 
@@ -88,7 +88,16 @@ and bigger than a plan already made, so that it can neither fit nor be the
 smallest. The bound adds up the values that must be alive at once between
 two nodes, without scheduling the step. A short
 chain of arithmetic ops is recomputed inside each kernel that reads it, so
-it needs no memory of its own. Tests check that the recomputed step gives
+it needs no memory of its own.
+
+Some values are not kept even without a budget. The backward pass of a
+SwiGLU layer reads the gate `z`, `t = tanh(z / 2)`, `s = t / 2 + 1 / 2` and
+`z * s`. It keeps `z` and `t`, so a few ops inside the kernels that read
+`s` and `z * s` give them back. The step then has no more kernels than
+before. This applies to a value that takes at most 8 arithmetic ops on at
+most two values that are kept anyway. The steps of a gelu are another case.
+
+Tests check that the recomputed step gives
 bit-identical losses and params on the tiny and Shakespeare models, in the
 interpreter and in C with either GEMM.
 
@@ -153,12 +162,12 @@ and what that costs:
 ```
 ./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
 persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
-transient planned    352.51 MiB  (369630464 bytes)
-total planned          1.74 GiB  (1863341312 bytes)
+transient planned    363.77 MiB  (381439232 bytes)
+total planned          1.75 GiB  (1875150080 bytes)
 ...
-budget 1.75 GiB: fits, 14.98 MiB to spare
-recomputed in the backward pass: cheap ops in layers 0-10
-  759 values, 95.20 MFLOP more per step (+0.05%), 1.93 GiB planned without recomputation
+budget 1.75 GiB: fits, 3.72 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-7
+  573 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
 If no plan fits, `plan` fails with the smallest plan it found, what that
@@ -216,8 +225,8 @@ recomputation matters more:
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |
 |---|---|---|---|
-| no recomputation | 8.26 GiB | 0 | `none` |
-| cheap ops in every layer | 4.88 GiB | 0.05% | `4.9GiB` |
+| nothing for a budget | 6.28 GiB | 0 | `none` |
+| cheap ops in every layer | 4.87 GiB | 0.04% | `4.9GiB` |
 | also every op in every layer | 2.48 GiB | 16% | `2.5GiB` |
 | also activations in bf16 | 2.40 GiB | 16% | `1.7GiB` (fails) |
 | also optimizer state in int8 | 1.71 GiB | 17% | `1.7GiB` (fails) |
@@ -228,18 +237,18 @@ report at `1.7GiB`. They need `allow store bf16 for activations;` and
 `allow store int8 for optimizer;` in the train block. With int8 state and
 f32 activations, the smallest plan is 1.79 GiB. With the bf16 line, the
 planner can trade precision for work as well as for memory. At
-`--budget 4GiB` it recomputes cheap ops in layers 0-10 and stores 103
-values in bf16, 3.97 GiB with 0.18% more work. The f32 plan also recomputes
-every op in layers 0-4, 3.87 GiB with 6.74% more. Here `gpt2_bf16.frugl`
+`--budget 4GiB` it recomputes cheap ops in layers 0-8 and stores 113
+values in bf16, 4.00 GiB with 0.16% more work. The f32 plan also recomputes
+every op in layers 0-4, 3.87 GiB with 6.72% more. Here `gpt2_bf16.frugl`
 is `gpt2_16x256.frugl` with the `allow` line for bf16 added:
 
 ```
 ./target/release/frugl plan gpt2_bf16.frugl --budget 4GiB
 ...
-recomputed in the backward pass: cheap ops in layers 0-10
-  759 values, 1.52 GFLOP more per step (+0.05%), 8.26 GiB planned without recomputation
-stored in bf16 for the backward pass: 103 values in layers 0-11 and outside the layers
-  1.20 GiB less than in f32, 4.01 GFLOP of conversions per step (+0.13%)
+recomputed in the backward pass: cheap ops in layers 0-8
+  637 values, 849.94 MFLOP more per step (+0.03%), 6.28 GiB planned without recomputation
+stored in bf16 for the backward pass: 113 values in layers 0-11 and outside the layers
+  1.23 GiB less than in f32, 3.99 GFLOP of conversions per step (+0.13%)
 ```
 
 Without the `allow` line, the failure report ends with what bf16 and int8
@@ -257,11 +266,11 @@ the 950 MiB of optimizer state in lower precision. The failure report at
 
 ```
   with `allow store bf16 for activations` the smallest plan is 1.59 GiB, still over by 91.39 MiB
-  with `allow store int8 for optimizer` it fits: 1.24 GiB, recomputing nothing
+  with `allow store int8 for optimizer` it fits: 1.11 GiB, recomputing nothing
 ```
 
 With `allow store int8 for optimizer;` the state takes 241 MiB instead of
-950 MiB. The step needs no recomputation down to 1.24 GiB, at 8.85% more
+950 MiB. The step needs no recomputation down to 1.11 GiB, at 8.85% more
 work: at batch 4x64 the step does little work per param and the int8
 update reads each state value several times. The smallest plan is 924 MiB,
 which also recomputes every op in layers 0-11. A 1 GiB budget fits in
@@ -272,8 +281,9 @@ which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 These runs check the plans against real processes and against PyTorch. Each
 trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on the CPU
 of an Apple M4 with 16 GB, from random weights and without evaluation.
-They are from before the gradient of the loss was written over the logits.
-frugl now plans 8.26 GiB without a budget and 2.48 GiB at the smallest.
+They are from before the gradient of the loss was written over the logits
+and before the steps of a gelu were no longer kept. frugl now plans 6.28 GiB
+without a budget and 2.48 GiB at the smallest.
 PyTorch is 2.15 with the same model and AdamW settings. The first two runs
 are in eager mode (`bench/torch_gpt.py --config gpt2-124m`). The checkpointed run wraps each
 layer in `torch.utils.checkpoint`, which keeps only the layer's input for
@@ -395,7 +405,8 @@ memory the whole process held:
 
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
 `--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`, from runs
-that loaded the compiled step from the cache. Recomputing the cheap ops
+that loaded the compiled step from the cache. Newer versions plan less:
+142.5, 106.5 and 64.5 MiB for the three rows. Recomputing the cheap ops
 made a step about 2% slower, more than the spread of the 5 runs. Extra FLOPs
 are not the same as extra time: at `68MiB` 17.5% more FLOPs made a step 35%
 slower. To rerun:
