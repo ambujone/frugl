@@ -98,3 +98,10 @@ for path in sorted(out.iterdir()):
     sums = [zlib.crc32(im.tobytes()), zlib.crc32(small.permute(1, 2, 0).numpy().tobytes())]
     lines.append(f"{path.name} {im.width} {im.height} {sums[0]:08x} {sums[1]:08x}\n")
 (out.parent / "pictures.txt").write_text("".join(lines))
+
+# The check sum in a_large_picture_is_made_smaller_as_torchvision_does.
+y, x = np.mgrid[0:3000, 0:4000].astype(np.int64)
+rings = ((3 * x * x + 5 * y * y + x * y)[..., None] + 70 * np.arange(3)) % 256
+tensor = torch.from_numpy(rings.astype(np.uint8)).permute(2, 0, 1)
+small = resize(tensor, [864, 1152], interpolation=InterpolationMode.BICUBIC, antialias=True)
+print(f"{zlib.crc32(small.permute(1, 2, 0).contiguous().numpy().tobytes()):08x}")

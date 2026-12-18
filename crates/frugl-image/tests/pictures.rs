@@ -175,3 +175,20 @@ fn a_16_bit_grey_png_keeps_the_high_byte() {
     let want = [0x00, 0x01, 0x12, 0xff].map(|v| [v; 3]).concat();
     assert_eq!(picture.data(), want);
 }
+
+/// A phone photo of 12 million pixels made smaller to the about a million
+/// that 1,024 tokens of Qwen 3.5 take, as torchvision makes it.
+#[test]
+fn a_large_picture_is_made_smaller_as_torchvision_does() {
+    let (w, h) = (4000, 3000);
+    // Rings that get closer from the top left, so the filter has to smooth
+    // them out.
+    let data = (0..h * w * 3)
+        .map(|i| {
+            let (x, y, c) = ((i / 3) % w, i / 3 / w, i % 3);
+            ((3 * x * x + 5 * y * y + x * y + 70 * c) % 256) as u8
+        })
+        .collect();
+    let small = Rgb::new(w, h, data).unwrap().resized(1152, 864);
+    assert_eq!(format!("{:08x}", crc(small.data())), "65451b9a");
+}
