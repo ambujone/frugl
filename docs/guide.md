@@ -1821,7 +1821,15 @@ server prints a line for each request with these counts and times.
 ### Pictures
 
 With a Qwen 3.5 model a message may hold pictures, in the form that OpenAI's
-API has for them. The URL is a `data:` URL with the JPEG or PNG file in it:
+API has for them. Reading a picture takes memory, so `frugl serve` reads them
+only when you start it with `--image-tokens N`, the most tokens of a picture:
+
+```
+frugl serve Qwen/Qwen3.5-0.8B --image-tokens 1024
+```
+
+Without it a request with a picture gets a 400 error that names the flag. The
+URL of a picture is a `data:` URL with the JPEG or PNG file in it:
 
 ```python
 import base64
@@ -1845,14 +1853,14 @@ A request with such a URL gets a 400 error that says what to send. A server on
 your computer would otherwise read your files and your network for anyone who
 can send it a request.
 
-A picture takes at most 1,024 tokens and `--image-tokens` changes that, as in
+A picture takes at most the tokens of `--image-tokens`, as in
 [frugl chat](#questions-about-a-picture). The server's own output says when it
 made a picture smaller. The pictures of the last request stay in memory as what
 the model read, so a second question about a picture does not read it again.
 
-The memory plan counts what reading a picture takes, next to the weights, the
-KV cache and the working memory. The context is picked so that all of it fits.
-`--image-tokens 0` turns pictures off and leaves that memory to the context.
+With `--image-tokens` the memory plan counts what reading a picture takes, next
+to the weights, the KV cache and the working memory. The context is picked so
+that all of it fits.
 The whole process takes more than the plan, with or without pictures. With
 Qwen3.5-0.8B on Linux it peaked at 2.23 GiB for a plan of 2.13 GiB, and at
 1.76 GiB for a plan of 1.68 GiB with pictures off. So set `--budget` a little
