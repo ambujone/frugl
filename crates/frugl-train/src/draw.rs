@@ -1,5 +1,5 @@
-//! The token that a step graph draws from its logits, as
-//! [`Draw::pick_at`](crate::Draw::pick_at) draws it on the host, so that a run of steps at a temperature above 0
+//! The token that a step graph draws from its logits, as [`Draw::pick_at`]
+//! draws it on the host, so that a run of steps at a temperature above 0
 //! needs nothing from the host between tokens (see [`crate::kv`]).
 //!
 //! From every token, the draw takes the first token at which the running
@@ -23,6 +23,7 @@
 //! lands within rounding of the end of a token's share can take the token
 //! next to it.
 
+use crate::Draw;
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op, ReduceOp, TensorType, UnaryOp};
 
 /// The largest `top_k` that a step draws with.
@@ -31,8 +32,27 @@ pub const TOP_K: usize = 64;
 /// The values that each group of a level holds.
 const BRANCH: usize = 16;
 
-/// Adds to `g` the token, an `i32[1]`, that
-/// [`Draw::pick_at`](crate::Draw::pick_at) draws with
+/// Whether a step graph draws as `draw` does: from every token, or with
+/// `top_k` from 1 to [`TOP_K`].
+pub(crate) fn makes(draw: &Draw) -> bool {
+    let every = draw.top_p >= 1.0 && draw.min_p == 0.0;
+    draw.top_k <= TOP_K && (draw.top_k > 0 || every)
+}
+
+/// The temperature, `top_k`, `top_p` and `min_p` of `draw`, which a step
+/// graph [`makes`], as [`drawn`] reads them.
+pub(crate) fn params(draw: &Draw) -> [f32; 4] {
+    let p = [draw.temperature, draw.top_k as f64, draw.top_p, draw.min_p];
+    p.map(|p| p as f32)
+}
+
+/// A value `u` of [`crate::Rng::uniform`] as an f32, rounded down to a
+/// multiple of `2^-24`, so that it stays below 1.
+pub(crate) fn below_one(u: f64) -> f32 {
+    ((u * (1 << 24) as f64).floor() / (1 << 24) as f64) as f32
+}
+
+/// Adds to `g` the token, an `i32[1]`, that [`Draw::pick_at`] draws with
 /// the draw in `u`, an `f32[1]` in `[0, 1)`, from the first `classes` of
 /// the f32 values of node `logits`, at most `2^24`. `classes` is an
 /// `i32[1]` from 1 to their number. `draw` is an `f32[4]` with the
@@ -397,7 +417,7 @@ impl Nodes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Draw, Rng};
+    use crate::Rng;
     use frugl_interp::{Env, Tensor, eval_graph};
 
     /// A graph that draws from the logits `x` of `v` values with the
@@ -474,13 +494,12 @@ mod tests {
             for draw in &draws {
                 let classes = 1 + rng.below(v);
                 // A draw that the f32 graph takes exactly.
-                let u = (rng.uniform() * (1 << 24) as f64).floor() / (1 << 24) as f64;
+                let u = below_one(rng.uniform()) as f64;
                 let mut env = Env::<f32>::new(&g, 0);
-                let params = [draw.temperature, draw.top_k as f64, draw.top_p, draw.min_p];
                 env.inputs = vec![
                     Some(Tensor::new(vec![1, 1, v], row.clone())),
                     Some(Tensor::new(vec![1], vec![classes as f32])),
-                    Some(Tensor::new(vec![4], params.map(|p| p as f32).to_vec())),
+                    Some(Tensor::new(vec![4], params(draw).to_vec())),
                     Some(Tensor::new(vec![1], vec![u as f32])),
                 ];
                 let got = eval_graph(&g, &mut env).unwrap()[0].data[0];

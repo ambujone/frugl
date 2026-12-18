@@ -1,6 +1,6 @@
 //! Generating text with a trained model.
 
-use crate::{Kv, Placed, Rng, Saved, Tokenizer, Trainer, Vocab, forward_model};
+use crate::{Draw, Kv, Placed, Rng, Saved, Tokenizer, Trainer, Vocab, forward_model};
 use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf};
@@ -270,11 +270,13 @@ impl Trainer {
         while tokens.len() - start < s.tokens {
             let len = tokens.len();
             let next = cache && len <= t && seen + 1 == len;
-            if next && s.temperature == 0.0 {
+            if next {
                 // The tokens until the context is full, each fed alone.
                 let steps = (s.tokens - (len - start)).min(t + 1 - len);
+                let draw = Draw::new(s.temperature, steps);
                 let mut stopped = false;
-                logits.greedy(tokens[len - 1], len - 1, n, steps, &mut |k| {
+                let last = tokens[len - 1];
+                logits.steps(last, len - 1, n, &draw, &mut rng, steps, &mut |k| {
                     stopped = stops.contains(&k);
                     if !stopped {
                         tokens.push(k);
@@ -287,11 +289,7 @@ impl Trainer {
                 seen = tokens.len() - 1;
                 continue;
             }
-            let row = if next {
-                logits.logits(Feed::Next(tokens[len - 1], len - 1))?
-            } else {
-                logits.logits(Feed::Window(&tokens[len.saturating_sub(t)..], 0))?
-            };
+            let row = logits.logits(Feed::Window(&tokens[len.saturating_sub(t)..], 0))?;
             // Once the context is longer than T, every token moves the
             // window and so the position of every token in it.
             seen = if len <= t { len } else { 0 };
@@ -546,6 +544,16 @@ pub(crate) fn plan_greedy(
     plan_extra(fwd, kv, kv.as_ref().ok()?.greedy.as_ref()?, target, weights)
 }
 
+/// As [`plan_greedy`], for the draw graph of `kv`.
+pub(crate) fn plan_draw(
+    fwd: &Graph,
+    kv: &Result<Kv, String>,
+    target: Target,
+    weights: Weights,
+) -> Option<(KernelProgram, Plan)> {
+    plan_extra(fwd, kv, kv.as_ref().ok()?.draw.as_ref()?, target, weights)
+}
+
 /// As [`plan_greedy`], for the short prefill of `kv`.
 pub(crate) fn plan_short(
     fwd: &Graph,
@@ -756,42 +764,50 @@ pub trait Predict {
         crate::pictures::show(&mut None, pictures)
     }
 
-    /// Generates up to `steps` tokens at temperature 0 with a model that
-    /// keeps a KV cache: feeds `token` at position `pos`, and then each
-    /// new token at the position after. The new token is the first most
-    /// likely of the first `classes` tokens. `each` gets every new token
-    /// and returns false to stop, as at a token that ends the text.
+    /// Generates up to `steps` tokens with a model that keeps a KV cache:
+    /// feeds `token` at position `pos`, and then each new token at the
+    /// position after. Each new token is drawn from the first `classes`
+    /// tokens with `draw` and `rng`, as [`Draw::pick`] draws it. `each`
+    /// gets every new token and returns false to stop, as at a token that
+    /// ends the text. `rng` then gives what it would give after the tokens
+    /// that `each` got were drawn on the host.
     ///
     /// A model may feed a new token before `each` has seen it. So when
     /// `each` stops, the cache may hold the token it stopped at, in the
     /// position after the last token that it took. Feeding that position
     /// again writes over it, as every step writes its position before it
     /// reads the cache.
-    fn greedy(
+    #[allow(clippy::too_many_arguments)]
+    fn steps(
         &mut self,
         token: u32,
         pos: usize,
         classes: usize,
+        draw: &Draw,
+        rng: &mut Rng,
         steps: usize,
         each: &mut dyn FnMut(u32) -> bool,
     ) -> Result<(), String> {
-        greedy_steps(self, token, pos, classes, steps, each)
+        host_steps(self, token, pos, classes, draw, rng, steps, each)
     }
 }
 
-/// [`Predict::greedy`] for any model: each step waits for the logits and
-/// takes the token on the host.
-pub(crate) fn greedy_steps<M: Predict + ?Sized>(
+/// [`Predict::steps`] for any model: each step waits for the logits and
+/// draws the token on the host.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn host_steps<M: Predict + ?Sized>(
     model: &mut M,
     mut token: u32,
     pos: usize,
     classes: usize,
+    draw: &Draw,
+    rng: &mut Rng,
     steps: usize,
     each: &mut dyn FnMut(u32) -> bool,
 ) -> Result<(), String> {
     for pos in pos..pos + steps {
         let row = model.logits(Feed::Next(token, pos))?;
-        token = pick(&row[..classes.min(row.len())], 0.0, &mut Rng(0)) as u32;
+        token = draw.pick(&row[..classes.min(row.len())], rng) as u32;
         if !each(token) {
             break;
         }

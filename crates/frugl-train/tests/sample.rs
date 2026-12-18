@@ -10,8 +10,8 @@ use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{ALIGN, BufKind, BufferId, KernelBody, KernelProgram, Target};
 use frugl_train::safetensors::SafeTensors;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Kv, NewOptions, RunOptions, Sampled, Sampling, Saved, SavedData,
-    Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
+    Batch, COptions, Device, Draw, Feed, Kv, NewOptions, Rng, RunOptions, Sampled, Sampling, Saved,
+    SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
 };
 use tools::{have_cc, have_metal};
 
@@ -1097,7 +1097,8 @@ fn metal_steps_stop_early_and_go_on() {
             // `stop` of them. Then two tokens of a new message follow.
             for (steps, stop) in [(8, 3), (6, 1), (5, 9), (1, 1), (7, 7)] {
                 let mut got = 0;
-                m.greedy(token, pos, classes, steps, &mut |k| {
+                let greedy = Draw::new(0.0, steps);
+                m.steps(token, pos, classes, &greedy, &mut Rng(0), steps, &mut |k| {
                     all.push(k);
                     got += 1;
                     got < stop
