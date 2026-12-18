@@ -211,6 +211,8 @@ These are all our own so far:
   ([watch it](https://ambujone.github.io/promptjit/))
 - [Teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html):
   it learns from a list of names and invents new ones
+- [An AI's memory you can touch](https://ambujone.github.io/frugl/memory.html):
+  tell a tiny AI a lie, see which lesson made it lie and delete that lesson
 - [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
   every test answer before and after training
 - [A support desk's rules](examples/support): a small model that writes the next
