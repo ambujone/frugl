@@ -2650,8 +2650,15 @@ params. `frugl plan` gives 23.36 GiB for 4 rows of 128 tokens, of which
 16.04 GiB are the params. With `--budget 21.5GiB` it recomputes values in
 the backward pass and plans 21.43 GiB, and with `--budget 17GiB` 16.92 GiB.
 `frugl fit Qwen/Qwen3-30B-A3B --task lora --weights q4 --budget 21.5GiB`
-plans 21.31 GiB for one row of 1,024 tokens. These are plans: the model
-has not trained yet.
+plans 21.31 GiB for one row of 1,024 tokens.
+
+Qwen3-30B-A3B trained this way for 30 steps of 4 x 128 tokens on one NVIDIA
+A10 with 24 GB, on conversations from databricks-dolly-15k. The plan was
+21.43 GiB and the GPU peaked at 22,363 MiB (21.84 GiB). That plan did not
+count [156 MiB](#cuda) that frugl counts now. A step took 4.94 s at the
+median. The loss on held-out conversations went from 2.506 to 1.537.
+`--save` wrote only the LoRA, a file of 53.5 MB, and `frugl sample` answered
+with it. This was one short run and no test of how good the model is.
 
 `crates/frugl-train/tests/qwen3_moe_lora.rs` checks the step on a model
 with 3 layers and 8 experts, 3 for each token. Every gradient of the 24
@@ -2663,9 +2670,8 @@ bit, moved only the LoRA params and ran in an arena of the planned size,
 also with a budget that makes it recompute. The same model trains on
 Metal and with the CUDA step compiled as C.
 
-Not run yet: LoRA on a model of the Hub such as Qwen3-30B-A3B, and the
-CUDA step on a GPU. LoRA on the experts and a full fine-tune of a mixture
-have not been run either.
+Not run yet: a longer fine-tune of Qwen3-30B-A3B, `--merge-lora` on it and
+a full fine-tune of a mixture.
 
 ## Qwen 3.5
 
