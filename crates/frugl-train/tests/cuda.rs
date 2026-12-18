@@ -937,7 +937,8 @@ fn lower_precision_steps_are_close_to_c() {
 /// interpreter and to C for 50 steps and an evaluation. Its GEMMs widen
 /// the frozen weights for cuBLAS, which reads those in f16 as they are. On
 /// a GPU those of bf16, f16 and q4 weights round the step's activations to
-/// f16.
+/// f16. With these weights the step also stores the operands of its
+/// attention in f16, which rounds them in C too.
 #[test]
 fn narrow_frozen_params_train_as_in_c() {
     if !have_cc() {
@@ -965,6 +966,12 @@ fn narrow_frozen_params_train_as_in_c() {
     for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
         let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
         assert!(t.step.params.iter().any(|p| p.ty.dtype == weights.dtype()));
+        let p = frugl_sched::schedule_for(&t.step, Target::Cuda).unwrap();
+        let half = |k: &frugl_sched::Kernel| match &k.body {
+            frugl_sched::KernelBody::Gemm(g) => g.factors.is_some(),
+            frugl_sched::KernelBody::Loop(_) => false,
+        };
+        assert_eq!(p.kernels.iter().any(half), weights != Weights::Q8);
         let o = RunOptions::new(50, 3);
         let got = cuda(&t, &o);
         assert!(got.0.iter().any(|l| l.val.is_some()));
