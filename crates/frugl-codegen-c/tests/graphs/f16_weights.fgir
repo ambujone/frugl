@@ -1,0 +1,59 @@
+// Weights stored in f16 and read as f32: matmuls that read them as B,
+// transposed and as stored, as a backward pass reads them, with few rows
+// of C and with many, a layer of a stacked param, a gather, an
+// elementwise op and an output of their values.
+param w: f16[24,64] = normal(1.0)
+param s: f16[2,24,96] = normal(0.5)
+param e: f16[7,32] = normal(1.0)
+param big: f16[512,256] = normal(0.1)
+input x: f32[4,64]
+input xx: f32[12,64]
+input y: f32[3,24]
+input yy: f32[40,24]
+input z: f32[20,96]
+input zb: f32[2,256]
+input xt: f32[64,256]
+input xs: f32[64,512]
+input idx: i32[2,3]
+
+%w = param(w) : f16[24,64]
+%wf = cast(%w) : f32[24,64]
+%x = input(x) : f32[4,64]
+%xx = input(xx) : f32[12,64]
+%y = input(y) : f32[3,24]
+%yy = input(yy) : f32[40,24]
+%a = matmul(%x, %wf, tb) : f32[4,24] loc("f16/few_rows")
+%b = matmul(%xx, %wf, tb) : f32[12,24] loc("f16/many_rows")
+%c = matmul(%y, %wf) : f32[3,64] loc("f16/as_stored")
+%cc = matmul(%yy, %wf) : f32[40,64] loc("f16/many_rows_as_stored")
+%s = param(s) : f16[2,24,96]
+%sf = cast(%s) : f32[2,24,96]
+%l1 = slice(%sf, start=[1,0,0], end=[2,24,96]) : f32[1,24,96]
+%l1r = reshape(%l1) : f32[24,96]
+%z = input(z) : f32[20,96]
+%d = matmul(%z, %l1r, tb) : f32[20,24] loc("f16/layer")
+%e = param(e) : f16[7,32]
+%ef = cast(%e) : f32[7,32]
+%idx = input(idx) : i32[2,3]
+%g = gather(%ef, %idx, axis=0) : f32[2,3,32] loc("f16/gather")
+%h = mul(%ef, %ef) : f32[7,32] loc("f16/elementwise")
+%big = param(big) : f16[512,256]
+%bigf = cast(%big) : f32[512,256]
+%zb = input(zb) : f32[2,256]
+%f = matmul(%zb, %bigf, tb) : f32[2,512] loc("f16/split")
+%xt = input(xt) : f32[64,256]
+%t = matmul(%xt, %bigf, tb) : f32[64,512] loc("f16/tiled")
+%xs = input(xs) : f32[64,512]
+%st = matmul(%xs, %bigf) : f32[64,256] loc("f16/tiled_as_stored")
+
+output a = %a
+output b = %b
+output c = %c
+output cc = %cc
+output d = %d
+output g = %g
+output h = %h
+output f = %f
+output t = %t
+output st = %st
+output w = %wf

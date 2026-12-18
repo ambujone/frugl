@@ -682,6 +682,28 @@ fn small_products_of_few_rows() {
     }
 }
 
+/// Weights stored in f16, read by the GEMV, the tiled and the reference
+/// GEMM, and by loops. MPS runs only f32 weights, so its build leaves
+/// these GEMMs to the tiled GEMM.
+#[test]
+fn f16_weights() {
+    for gemm in [GemmKernel::Tiled, GemmKernel::Reference, GemmKernel::Mps] {
+        let n = check_with(
+            Case {
+                name: "f16_weights",
+                src: include_str!("../../frugl-codegen-c/tests/graphs/f16_weights.fgir"),
+                steps: 2,
+                seed: 3,
+                int_bounds: &[("idx", 7)],
+                scalars: &[],
+            },
+            Target::Gpu,
+            gemm,
+        );
+        assert_eq!(n.gpu, n.all());
+    }
+}
+
 /// Weights stored in q8 and q4, read by the GEMV, the tiled and the
 /// reference GEMM, and by loops. MPS runs only f32 weights, so its build
 /// leaves the quantized GEMMs to the tiled GEMM.

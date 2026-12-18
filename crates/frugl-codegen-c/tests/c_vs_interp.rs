@@ -324,6 +324,25 @@ fn quantized_weights() {
     );
 }
 
+/// Weights stored in f16 give the interpreter's bits with the portable
+/// GEMM, which reads a copy of them in f32: matmuls that read them as B,
+/// a layer of a stacked param, a gather, an elementwise op and an output
+/// of their values.
+#[test]
+fn f16_weights() {
+    check_within(
+        Case {
+            name: "f16_weights",
+            src: include_str!("graphs/f16_weights.fgir"),
+            steps: 2,
+            seed: 3,
+            int_bounds: &[("idx", 7)],
+            scalars: &[],
+        },
+        0.0,
+    );
+}
+
 /// Matmuls that read matrices gathered from a table as B give the
 /// interpreter's bits with the portable GEMM, and no kernel copies the
 /// matrices.
