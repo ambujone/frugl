@@ -691,3 +691,74 @@ fn groups_share_b_when_a_is_copied() {
     assert_eq!((gemm.batch, gemm.m), (4, 6));
     assert_eq!(p.buffer(gemm.b.buf).kind, BufKind::Input);
 }
+
+/// Two matmuls that read the same heads of a value copy them once for CUDA.
+/// They copy them twice if something else reads the value after the first
+/// copy, since the copy would then take memory besides it for longer.
+#[test]
+fn a_copy_is_made_once() {
+    let graph = |last: &str| {
+        text::parse(&format!(
+            "input x: f32[6,8]\ninput w: f32[8,8]\ninput p: f32[2,2,3,3]\n\
+             %x = input(x) : f32[6,8]\n%w = input(w) : f32[8,8]\n\
+             %p = input(p) : f32[2,2,3,3]\n%y = matmul(%x, %w) : f32[6,8]\n\
+             %r = reshape(%y) : f32[2,3,2,4]\n\
+             %h = permute(%r, perm=[0,2,1,3]) : f32[2,2,3,4]\n\
+             %s = matmul(%h, %h, tb) : f32[2,2,3,3]\n\
+             %o = matmul(%p, %h, ta) : f32[2,2,3,4]\n{last}\
+             output s = %s\noutput o = %o\n"
+        ))
+        .unwrap()
+    };
+    let copies = |g, target| {
+        let p = schedule_for(g, target).unwrap();
+        labels(&p).iter().filter(|l| l.starts_with("copy")).count()
+    };
+    let g = graph("");
+    assert_eq!(copies(&g, Target::Gpu), 3);
+    assert_eq!(copies(&g, Target::Cuda), 1);
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let gs = gemms(&p);
+    assert_eq!((gs[1].a.buf, gs[2].b.buf), (gs[1].b.buf, gs[1].b.buf));
+
+    let g = graph("%e = exp(%y) : f32[6,8]\noutput e = %e\n");
+    assert_eq!(copies(&g, Target::Cuda), 3);
+}
+
+/// For CUDA a loop kernel stores a value where the only reader of it, a
+/// copy in another order, would put it. A value with another reader is
+/// stored as it is, as is one whose loops do not walk the axes that the
+/// copy puts in another order.
+#[test]
+fn a_kernel_stores_in_the_order_of_a_copy() {
+    let graph = |flat: bool, last: &str| {
+        let e = match flat {
+            true => "%f = reshape(%x) : f32[24]\n%g = exp(%f) : f32[24]\n%e = reshape(%g)",
+            false => "%e = exp(%x)",
+        };
+        text::parse(&format!(
+            "input x: f32[2,3,4]\ninput w: f32[8,2]\n%x = input(x) : f32[2,3,4]\n\
+             %w = input(w) : f32[8,2]\n{e} : f32[2,3,4]\n\
+             %t = permute(%e, perm=[1,0,2]) : f32[3,2,4]\n%r = reshape(%t) : f32[3,8]\n\
+             %y = matmul(%r, %w) : f32[3,2]\n{last}output y = %y\n"
+        ))
+        .unwrap()
+    };
+    let copy = "copy f32[3,2,4] for reshape";
+    let g = graph(false, "");
+    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    assert_eq!(labels(&metal), ["exp f32[2,3,4]", copy, "matmul f32[3,2]"]);
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    assert_eq!(labels(&p), ["exp f32[2,3,4]", "matmul f32[3,2]"]);
+    let KernelBody::Loop(l) = &p.kernels[0].body else {
+        unreachable!()
+    };
+    let store = &l.passes[0].stores[0].access;
+    assert_eq!((store.offset, &store.strides[..]), (0, &[4, 8, 1][..]));
+    assert_eq!(store.buf, gemms(&p)[0].a.buf);
+
+    for g in [graph(false, "output e = %e\n"), graph(true, "")] {
+        let p = schedule_for(&g, Target::Cuda).unwrap();
+        assert!(labels(&p).contains(&copy));
+    }
+}

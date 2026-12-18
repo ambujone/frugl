@@ -1,6 +1,7 @@
 //! The scheduler: one kernel per computing op, with elementwise ops fused
 //! into the one kernel that reads them and views folded into strides.
 
+use crate::copies::drop_copies;
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
     Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
@@ -568,6 +569,9 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     }
     s.outputs();
     s.updates();
+    if target == Target::Cuda {
+        drop_copies(&mut s.p);
+    }
     Ok(s.p)
 }
 
