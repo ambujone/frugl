@@ -34,7 +34,10 @@
 //! q8 or q4 as stored. Both stop at the filled part of a KV cache. Any
 //! other GEMM whose B is a bf16, q8 or q4 param widens B to f32 or f16 a
 //! slice at a time for cuBLAS (see [`Widen`]), and one whose B is in f16,
-//! such as a KV cache, widens the filled part of it to f32.
+//! such as a KV cache, widens the filled part of it to f32. A GEMM that
+//! multiplies in f16 stores its A in f16 first, unless the GEMM before it
+//! that did so stored the same A, as the q, k and v of attention read the
+//! same activations: it then multiplies that copy.
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -176,8 +179,22 @@ pub fn emit_with(
     // True if the step only launches kernels, without a wait for the GPU
     // or a call to cuBLAS.
     let mut launches_only = true;
+    // The A in f16 that the GEMM memory holds and the bytes of its buffer
+    // in the arena.
+    let mut held: Option<(Half, (u64, u64))> = None;
+    let bytes = |b: frugl_sched::BufferId| (addr[b.index()], addr[b.index()] + p.buffer(b).bytes());
     for (i, k) in p.kernels.iter().enumerate() {
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
+        // A kernel that writes over the A changes it. A GEMM never writes
+        // the A it reads.
+        if let Some((_, (lo, hi))) = held
+            && k.writes()
+                .into_iter()
+                .map(bytes)
+                .any(|(l, h)| l < hi && lo < h)
+        {
+            held = None;
+        }
         // A kernel that checks a runtime index reports a bad one in the
         // step status. No later kernel may then write params or state.
         // Until the host has read the status, a loop kernel that writes
@@ -222,7 +239,14 @@ pub fn emit_with(
                 gemms += 1;
                 unchecked |= g.pick.is_some();
                 if !gemv::fits(g) {
-                    writeln!(body, "    {}", gemm(p, &addr, g, widen)?).unwrap();
+                    let kept = held.as_ref().map(|h| &h.0);
+                    let (call, wide) = gemm(p, &addr, g, widen, kept)?;
+                    writeln!(body, "    {call}").unwrap();
+                    match wide {
+                        Wide::Unused => {}
+                        Wide::Used => held = None,
+                        Wide::Half(a) => held = Some((a, bytes(g.a.buf))),
+                    }
                     launches_only = false;
                     continue;
                 }
@@ -482,10 +506,37 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
     out
 }
 
-/// The call that runs `g`, with its operands as byte offsets in the arena.
-/// It stops at a limit of `g` that is an input, such as the position that
-/// a KV cache is filled up to (see [`host_limit`]).
-fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<String, CgError> {
+/// An A that a GEMM stores in f16 in the memory outside the arena where
+/// GEMMs widen B, known by the arguments of the call that make it: how it
+/// is stored, its place, rows and columns, and alpha and beta, which its
+/// factors hold.
+#[derive(Clone, PartialEq, Debug)]
+struct Half(String);
+
+/// What a GEMM call does with the memory outside the arena where GEMMs
+/// widen B (`frugl_cuda_wide`).
+enum Wide {
+    /// It does not use it.
+    Unused,
+    /// It widens B there and leaves nothing that a later GEMM can use.
+    Used,
+    /// It leaves its A in f16 and the factors at the start, for a later
+    /// GEMM with the same [`Half`] to multiply (`kept` in `frugl_cuda.h`).
+    Half(Half),
+}
+
+/// The call that runs `g`, with its operands as byte offsets in the arena,
+/// and what it does with the GEMM memory. It stops at a limit of `g` that
+/// is an input, such as the position that a KV cache is filled up to (see
+/// [`host_limit`]). It multiplies the A in f16 that the memory holds if
+/// that is `held`.
+fn gemm(
+    p: &KernelProgram,
+    addr: &[u64],
+    g: &Gemm,
+    widen: Widen,
+    held: Option<&Half>,
+) -> Result<(String, Wide), CgError> {
     let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
     if dims.iter().any(|&d| d > i32::MAX as usize) {
         return Err(CgError(format!(
@@ -530,13 +581,30 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
         Widen::F16 => 1,
         Widen::F16Rounded => 2,
     };
+    let (n, k) = (dim(g.n, &g.n_limit), dim(g.k, &g.k_limit));
+    let (alpha, a, beta) = (float(g.alpha), operand(&g.a), float(g.beta));
+    // cuBLAS reads weights in f16 where they lie. A cache has a limit and
+    // many batches, and is widened.
+    let weights = q == DType::F16 && p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param;
+    // The A in f16 of a GEMM of one batch stays for the next GEMM, as
+    // stored, so a GEMM that reads it transposed can multiply it too. One
+    // of more batches leaves only the last batch's.
+    let wide = match q {
+        DType::F32 => Wide::Unused,
+        _ if half == 0 || q == DType::F16 && !weights || g.batch > 1 => Wide::Used,
+        _ => {
+            let m = g.m.to_string();
+            let (rows, cols) = if g.ta { (&k, &m) } else { (&m, &k) };
+            Wide::Half(Half(format!("{half} {rows} {cols} {alpha} {a} {beta}")))
+        }
+    };
+    let kept = matches!(&wide, Wide::Half(h) if Some(h) == held) as u8;
     let (callee, b) = match q {
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
-        // cuBLAS reads weights in f16 where they lie. A cache has a
-        // limit and many batches, and is widened.
-        DType::F16 if half != 0 && p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param => {
-            (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
-        }
+        DType::F16 if half != 0 && weights => (
+            format!("frugl_cuda_gemm_half(m_, {half}, {kept}, "),
+            operand(&g.b),
+        ),
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         DType::BF16 | DType::Q8 | DType::Q4 => {
             let at = addr[g.b.buf.index()];
@@ -553,25 +621,21 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
                 _ => 0,
             };
             (
-                format!("frugl_cuda_gemm_narrow(m_, {half}, {kind}, "),
+                format!("frugl_cuda_gemm_narrow(m_, {half}, {kept}, {kind}, "),
                 format!("{b}, {s}, {}, {}", g.b.ld, g.b.batch_stride),
             )
         }
         d => return Err(CgError(format!("a GEMM cannot multiply by {d}"))),
     };
-    Ok(format!(
-        "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {});",
+    let call = format!(
+        "{callee}{}, {}, {}, {}, {n}, {k}, {alpha}, {a}, {b}, {beta}, {});",
         g.ta as u8,
         g.tb as u8,
         g.batch,
         g.m,
-        dim(g.n, &g.n_limit),
-        dim(g.k, &g.k_limit),
-        float(g.alpha),
-        operand(&g.a),
-        float(g.beta),
         operand(&g.c)
-    ))
+    );
+    Ok((call, wide))
 }
 
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread
