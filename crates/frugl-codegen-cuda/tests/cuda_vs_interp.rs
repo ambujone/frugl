@@ -396,6 +396,8 @@ fn matmuls_pick_their_b_from_a_table() {
     assert!(!cu.contains("frugl_cuda_gemm"));
     // The kernels that take eight columns of C of a batch at once and four.
     assert!(cu.contains("(live7_ ? ") && cu.contains("int live3_") && cu.contains("x_"));
+    // A quantized table read as stored gives one code at a time.
+    assert!(cu.contains("frugl_q8_at(b, bs, ") && cu.contains("frugl_q4_at(b, bs, "));
     let n = check_for(
         Case {
             name: "picked",
@@ -408,7 +410,7 @@ fn matmuls_pick_their_b_from_a_table() {
         Target::Gpu,
         GEMM_TOL,
     );
-    assert_eq!(n.gemm, 12);
+    assert_eq!(n.gemm, 16);
 }
 
 /// In the graph of [`quantized_weights`], only the matmuls with many rows

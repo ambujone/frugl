@@ -369,7 +369,7 @@ fn matmuls_pick_their_b_from_a_table() {
         int_bounds: &[("idx", 5), ("idxp", 5), ("one", 5), ("idxw", 3)],
         scalars: &[],
     });
-    assert!(n.c == 12 || n.all() == 0);
+    assert!(n.c == 16 || n.all() == 0);
 }
 
 #[test]
