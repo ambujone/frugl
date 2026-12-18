@@ -112,8 +112,8 @@ pub enum Launch {
     Serial,
 }
 
-/// What cuBLAS gets for a GEMM with a bf16, q8 or q4 B, which it cannot
-/// multiply with an f32 A as stored.
+/// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8 or
+/// q4, which it cannot multiply with an f32 A as stored.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Widen {
     /// A and B in f32, with the rounding of any f32 GEMM.
@@ -121,7 +121,8 @@ pub enum Widen {
     F32,
     /// A and B in f16 and the sums in f32, on the tensor cores of the GPU.
     /// f16 holds 11 bits, so what A loses to it is multiplied too, in a
-    /// second GEMM. A q8 B would need a third, so it stays in f32.
+    /// second GEMM. A q8 B would need a third, so it stays in f32. A B
+    /// in f16 is read where it lies and one in bf16 or q4 is unpacked.
     F16,
     /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
     /// step. A is first scaled by a power of two, so no value overflows,
@@ -448,8 +449,19 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     // A bf16, q8 or q4 B has a GEMM of its own, which takes the offsets
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
+    let half = match widen {
+        _ if q == DType::Q8 => 0,
+        Widen::F32 => 0,
+        Widen::F16 => 1,
+        Widen::F16Rounded => 2,
+    };
     let (callee, b) = match q {
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
+        // cuBLAS reads weights in f16 where they lie. A cache has a
+        // limit and many batches, and is widened.
+        DType::F16 if half != 0 && p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param => {
+            (format!("frugl_cuda_gemm_half(m_, {half}, "), operand(&g.b))
+        }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         DType::BF16 | DType::Q8 | DType::Q4 => {
             let at = addr[g.b.buf.index()];
@@ -464,12 +476,6 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
                 DType::Q8 => 1,
                 DType::Q4 => 2,
                 _ => 0,
-            };
-            let half = match widen {
-                _ if q == DType::Q8 => 0,
-                Widen::F32 => 0,
-                Widen::F16 => 1,
-                Widen::F16Rounded => 2,
             };
             (
                 format!("frugl_cuda_gemm_narrow(m_, {half}, {kind}, "),
