@@ -447,7 +447,8 @@ struct Src {
 }
 
 /// The kind of machine a program is scheduled for, where that changes how
-/// kernels are written. The results are the same bits either way.
+/// kernels are written. The results are the same bits either way, apart
+/// from the sums that the GEMMs of a GPU compute (see [`sums`]).
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Target {
     /// Loops that read memory in order, run by a few threads that each
@@ -457,7 +458,7 @@ pub enum Target {
     /// Many threads, which need outer iterations that do not write the same
     /// memory. Sums over leading axes become reductions, scatter_add loops
     /// over every output axis but the indexed one, and pad over every axis
-    /// it copies whole.
+    /// it copies whole. A GEMM adds its products to a sum of matmuls.
     Gpu,
 }
 
@@ -474,6 +475,10 @@ struct Sched<'g> {
     filled: Vec<Option<NodeId>>,
     /// What [`puts_in_place`] finds for each node.
     in_place: Vec<bool>,
+    /// What [`sums`] finds for each node, on a GPU.
+    sums: Vec<Option<Sum>>,
+    /// Whether each node is the product of a sum, or that times its scale.
+    summed: Vec<bool>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
     uses: Vec<usize>,
     /// The number of buffers before each node was scheduled, so node `i`
@@ -496,12 +501,18 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
+    let sums = match target {
+        Target::Cpu => vec![None; g.nodes.len()],
+        Target::Gpu => sums(g),
+    };
     let mut s = Sched {
         g,
         target,
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
-        fuse: fusable(g),
+        fuse: fusable(g, &sums),
+        summed: summed(&sums),
+        sums,
         picked: picked(g),
         filled: filled(g),
         in_place: puts_in_place(g),
@@ -544,9 +555,12 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// they get no kernel and no buffer. A softmax reads its input in two
 /// loops. Each element is computed by the same ops in the same order as
 /// before. A bf16, f16 or i8 value is never fused: storing it is what
-/// rounds it.
-fn fusable(g: &Graph) -> Vec<bool> {
-    let ew = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast);
+/// rounds it. An add of `sums` is no such reader: a GEMM computes it.
+fn fusable(g: &Graph, sums: &[Option<Sum>]) -> Vec<bool> {
+    let ew = |i: usize| {
+        let op = &g.nodes[i].op;
+        matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast) && sums[i].is_none()
+    };
     let n = g.nodes.len();
     let mut kept = vec![false; n];
     for o in &g.outputs {
@@ -561,9 +575,8 @@ fn fusable(g: &Graph) -> Vec<bool> {
     let mut sink: Vec<Option<Option<usize>>> = vec![Some(None); n];
     let mut fuse = vec![false; n];
     for (i, node) in g.nodes.iter().enumerate().rev() {
-        fuse[i] =
-            ew(&node.op) && !kept[i] && !narrow(node.ty.dtype) && matches!(sink[i], Some(Some(_)));
-        let reads = ew(&node.op)
+        fuse[i] = ew(i) && !kept[i] && !narrow(node.ty.dtype) && matches!(sink[i], Some(Some(_)));
+        let reads = ew(i)
             || matches!(
                 node.op,
                 Op::Reduce { .. }
@@ -711,6 +724,90 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
         .collect()
 }
 
+/// An add that a GEMM computes on a GPU: `acc + scale * product`, where
+/// `product` is a matmul and `scaled` its product with the constant
+/// `scale`, if the add reads that.
+#[derive(Copy, Clone, PartialEq, Debug)]
+struct Sum {
+    acc: NodeId,
+    product: NodeId,
+    scaled: Option<NodeId>,
+    scale: f32,
+}
+
+/// The value of node `n` if it is a constant or a view of one.
+fn constant(g: &Graph, n: NodeId) -> Option<f64> {
+    let node = g.node(n);
+    match node.op {
+        Op::Const(c) => Some(c),
+        Op::Reshape | Op::Broadcast => constant(g, node.args[0]),
+        _ => None,
+    }
+}
+
+/// For each node, the [`Sum`] it is if it adds a matmul, or a matmul times
+/// a constant, to a value that a GEMM stored: another matmul or such an
+/// add. Nothing else reads the two operands. The GEMM of the matmul then
+/// adds its products to that value where it lies, so the product gets no
+/// buffer and the add no kernel. A LoRA layer adds its low-rank product
+/// to the product with the frozen weights that way, and the gradient of a
+/// value that several matmuls read is summed that way.
+///
+/// A GEMM adds each product to the sum, where the add rounds the whole
+/// product first, so the last bits differ. Only a GPU, whose GEMMs round
+/// in their own way already, is scheduled so.
+fn sums(g: &Graph) -> Vec<Option<Sum>> {
+    let uses = g.use_counts();
+    let picked = picked(g);
+    let filled = filled(g);
+    let once = |n: NodeId| uses[n.index()] == 1;
+    // A matmul whose GEMM has neither limits nor picked matrices.
+    let plain = |n: NodeId| {
+        let node = g.node(n);
+        let Op::MatMul { ta, .. } = node.op else {
+            return false;
+        };
+        !picked[node.args[1].index()]
+            && filled[n.index()].is_none()
+            && (ta || masked_softmax(g, node.args[0]).is_none())
+    };
+    let product = |n: NodeId| -> Option<(NodeId, Option<NodeId>, f32)> {
+        let node = g.node(n);
+        if plain(n) {
+            return Some((n, None, 1.0));
+        }
+        let (Op::Binary(BinaryOp::Mul), &[x, y]) = (&node.op, &node.args[..]) else {
+            return None;
+        };
+        [(x, y), (y, x)].into_iter().find_map(|(m, c)| {
+            let c = constant(g, c)?;
+            let exact = c.is_finite() && c as f32 as f64 == c;
+            (exact && plain(m) && once(m) && g.ty(m) == &node.ty).then_some((m, Some(n), c as f32))
+        })
+    };
+    let mut sums: Vec<Option<Sum>> = vec![None; g.nodes.len()];
+    for (i, node) in g.nodes.iter().enumerate() {
+        let (Op::Binary(BinaryOp::Add), &[x, y]) = (&node.op, &node.args[..]) else {
+            continue;
+        };
+        if node.ty.dtype != DType::F32 || x == y {
+            continue;
+        }
+        sums[i] = [(x, y), (y, x)].into_iter().find_map(|(acc, p)| {
+            let stored = matches!(g.node(acc).op, Op::MatMul { .. }) || sums[acc.index()].is_some();
+            let same = g.ty(acc) == &node.ty && g.ty(p) == &node.ty;
+            let (product, scaled, scale) = product(p).filter(|_| stored && same)?;
+            (once(acc) && once(p)).then_some(Sum {
+                acc,
+                product,
+                scaled,
+                scale,
+            })
+        });
+    }
+    sums
+}
+
 /// True for ops that only describe a view of their argument, so their
 /// value takes no memory of its own.
 pub fn is_view(op: &Op) -> bool {
@@ -718,6 +815,19 @@ pub fn is_view(op: &Op) -> bool {
         op,
         Op::Reshape | Op::Permute(_) | Op::Broadcast | Op::Slice { .. }
     )
+}
+
+/// Whether each node is the product of one of `sums`, or that times its
+/// scale.
+fn summed(sums: &[Option<Sum>]) -> Vec<bool> {
+    let mut summed = vec![false; sums.len()];
+    for s in sums.iter().flatten() {
+        summed[s.product.index()] = true;
+        if let Some(scaled) = s.scaled {
+            summed[scaled.index()] = true;
+        }
+    }
+    summed
 }
 
 /// For each node, whether it is a put into a state that it updates and
@@ -789,15 +899,20 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 /// schedules the node. Fused ops and picked matrices get no buffer. Views
 /// and casts of stored bf16, f16 or i8 values to f32 share their argument's
 /// buffer, a scatter-add may add into its accumulator's and a put may write
-/// into its array's.
+/// into its array's. The adds and products of [`sums`] have none on a GPU,
+/// so they do not count either.
 pub fn own_buffers(g: &Graph) -> Vec<bool> {
-    let fuse = fusable(g);
+    let sums = sums(g);
+    let fuse = fusable(g, &vec![None; g.nodes.len()]);
+    let in_sum = summed(&sums);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
         .iter()
         .zip(fuse)
         .zip(picked(g))
-        .map(|((n, fused), picked)| match n.op {
+        .enumerate()
+        .map(|(i, ((n, fused), picked))| match n.op {
+            _ if sums[i].is_some() || in_sum[i] => false,
             Op::Cast => !fused && !cast_back(n),
             Op::Unary(_) | Op::Binary(_) | Op::Where => !fused,
             Op::Gather { .. } => !picked,
@@ -1186,9 +1301,16 @@ impl Sched<'_> {
         out
     }
 
-    /// The GEMM of matmul `n`, node `id`, and the new buffer that holds
-    /// its result.
-    fn matmul(&mut self, id: NodeId, n: &Node, src: &Src) -> BufferId {
+    /// The GEMM of matmul `n`, node `id`, and the buffer that holds its
+    /// result: a new one, or with `sum` the buffer it names, to whose
+    /// values the GEMM adds its products times the scale that follows.
+    fn matmul(
+        &mut self,
+        id: NodeId,
+        n: &Node,
+        src: &Src,
+        sum: Option<(BufferId, f32)>,
+    ) -> BufferId {
         let g = self.g;
         let Op::MatMul { ta, tb } = &n.op else {
             unreachable!("only matmuls have a GEMM")
@@ -1247,7 +1369,10 @@ impl Sched<'_> {
                 (b, tb, None)
             }
         };
-        let out = self.temp(format!("n{}", id.0), ty, &src.origin);
+        let (out, alpha, beta) = match sum {
+            Some((acc, scale)) => (acc, scale, 1.0),
+            None => (self.temp(format!("n{}", id.0), ty, &src.origin), 1.0, 0.0),
+        };
         let mut gemm = Gemm {
             batch,
             m,
@@ -1264,8 +1389,8 @@ impl Sched<'_> {
                 ld: nn,
                 batch_stride: m * nn,
             },
-            alpha: 1.0,
-            beta: 0.0,
+            alpha,
+            beta,
             n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
             k_limit: k_limit.and_then(|p| self.limit(p, id)),
             pick,
@@ -1367,6 +1492,23 @@ impl Sched<'_> {
                 Val::View(w) => Val::View(w),
                 _ => unreachable!("bf16, f16 and i8 values are stored"),
             },
+            // Its GEMM runs where a sum adds it.
+            _ if self.summed[id.index()] => Val::Const(f64::NAN),
+            Op::Binary(BinaryOp::Add) if self.sums[id.index()].is_some() => {
+                let sum = self.sums[id.index()].unwrap();
+                let acc = self.vals[sum.acc.index()].clone();
+                let acc = (self.whole_temp(&acc, DType::F32))
+                    .expect("a GEMM stores its products in a buffer of their own");
+                let product = g.node(sum.product);
+                let src = Src {
+                    origin: product.origin.clone(),
+                    nodes: (sum.product.0..=id.0)
+                        .map(NodeId)
+                        .filter(|&n| n == sum.product || Some(n) == sum.scaled || n == id)
+                        .collect(),
+                };
+                ew_view(self.matmul(sum.product, product, &src, Some((acc, sum.scale))))
+            }
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
                 let op = match n.op {
                     Op::Unary(u) => EwOp::Unary(u),
@@ -1509,7 +1651,7 @@ impl Sched<'_> {
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
-            Op::MatMul { .. } => ew_view(self.matmul(id, n, &src)),
+            Op::MatMul { .. } => ew_view(self.matmul(id, n, &src, None)),
             Op::DecayMul { .. } | Op::DecaySolve { .. } => {
                 ew_view(self.decay(n, &args, &src, label(), name()))
             }
