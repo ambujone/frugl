@@ -1,0 +1,56 @@
+// Two low-rank adapters that read the same value, as the LoRA adapters of
+// two layers of a block do, and their backward pass: for each adapter the
+// product with its first matrix, the gradient of that product, the
+// gradient of the matrix and its part of the gradient of x, which is
+// added to the part that comes through the frozen matrix w. An NVIDIA GPU
+// runs each of the three kinds of product as one GEMM for both adapters.
+param a1: f32[2,8] = normal(0.5)
+param a2: f32[3,8] = normal(0.5)
+param b1: f32[5,2] = normal(0.5)
+param b2: f32[5,3] = normal(0.5)
+param w: f32[5,8] = normal(0.5)
+input x: f32[2,4,8]
+input g1: f32[2,4,5]
+input g2: f32[2,4,5]
+
+%x = input(x) : f32[2,4,8]
+%g1 = input(g1) : f32[2,4,5]
+%g2 = input(g2) : f32[2,4,5]
+%a1 = param(a1) : f32[2,8]
+%b1 = param(b1) : f32[5,2]
+%y1 = matmul(%x, %a1, tb) : f32[2,4,2]
+%u1 = matmul(%y1, %b1, tb) : f32[2,4,5]
+%a2 = param(a2) : f32[3,8]
+%b2 = param(b2) : f32[5,3]
+%y2 = matmul(%x, %a2, tb) : f32[2,4,3]
+%u2 = matmul(%y2, %b2, tb) : f32[2,4,5]
+%dy2 = matmul(%g2, %b2) : f32[2,4,3]
+%x2 = reshape(%x) : f32[8,8]
+%d2 = reshape(%dy2) : f32[8,3]
+%da2 = matmul(%d2, %x2, ta) : f32[3,8]
+%dx2 = matmul(%dy2, %a2) : f32[2,4,8]
+%y2r = reshape(%y2) : f32[8,3]
+%g2r = reshape(%g2) : f32[8,5]
+%db2 = matmul(%g2r, %y2r, ta) : f32[5,3]
+%dy1 = matmul(%g1, %b1) : f32[2,4,2]
+%x1 = reshape(%x) : f32[8,8]
+%d1 = reshape(%dy1) : f32[8,2]
+%da1 = matmul(%d1, %x1, ta) : f32[2,8]
+%w = param(w) : f32[5,8]
+%dx0 = matmul(%g1, %w) : f32[2,4,8]
+%dx02 = add(%dx0, %dx2) : f32[2,4,8]
+%dx1 = matmul(%dy1, %a1) : f32[2,4,8]
+%dx = add(%dx02, %dx1) : f32[2,4,8]
+%s1 = const(0.25) : f32[2,8]
+%s2 = const(0.25) : f32[3,8]
+%e1 = mul(%da1, %s1) : f32[2,8]
+%e2 = mul(%da2, %s2) : f32[3,8]
+%n1 = sub(%a1, %e1) : f32[2,8]
+%n2 = sub(%a2, %e2) : f32[3,8]
+output u1 = %u1
+output u2 = %u2
+output dx = %dx
+output db2 = %db2
+output da1 = %da1
+update a1 = %n1
+update a2 = %n2
