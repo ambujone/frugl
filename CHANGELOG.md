@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- `frugl sample`, `frugl chat`, `frugl serve` and `frugl plan --sample` store the weights of a program as its `store q4 for frozen;` line says, as `frugl train` does. Before, they stored them in bf16 unless `--weights` said otherwise. Sampling after a QLoRA fine-tune of Qwen3-30B-A3B then planned 56.97 GiB and did not fit on a 24 GB GPU. `frugl app` samples and chats this way too. `--weights` still overrides the line.
 - frugl writes the chat template of Qwen3.6-27B, which it refused before. The text, the tokens and the trained tokens are those of transformers for 26 conversations. The 2 that transformers refuses are refused too. The model itself has not been run.
 - Copies of Qwen3.8-27B from before 7 November 2026 have the right chat template. Before, frugl took it for that of Qwen 3.5.
 - Gemma 4 E4B: the text model of google/gemma-4-E4B-it was checked as E2B was. The logits are within 3.6e-4 of transformers' for the same 6 prompts and greedy decoding adds the same 24 tokens to each. On an NVIDIA L4 at a context of 2048 `frugl serve` plans 4.06 GiB with q4 weights, 7.53 GiB with q8 and 14.05 GiB with bf16. A rank-16 LoRA over q4 weights used 16,147 MiB at batch 4x128. The larger Gemma 4 models have not been run. The [guide](docs/guide.md#gemma-4-e4b) has the details.

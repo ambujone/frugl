@@ -740,8 +740,9 @@ step plans less memory. It is also stored in bf16, which halves its memory,
 and each op still reads it as f32. Weights from a bf16 file keep their
 values and f32 values are rounded to nearest even. `frugl train --backend
 cuda` stores it in f16, which takes the same memory.
-`store q4 for frozen;` stores them otherwise and `--weights` on
-`frugl train` and `frugl plan` overrides it. Gradients
+`store q4 for frozen;` stores them otherwise, also when `frugl sample`,
+`frugl chat` and `frugl serve` run the program. `--weights` on these
+commands and on `frugl train` and `frugl plan` overrides it. Gradients
 still flow through it to the params that train. A frozen param cannot be
 in a group, a name that matches no param is an error and at least one
 param must train. `frugl check` lists the frozen params. Checkpoints and `frugl export` still hold
