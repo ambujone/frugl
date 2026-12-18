@@ -36,7 +36,9 @@
 //! q8 or q4 as stored. Both stop at the filled part of a KV cache. Any
 //! other GEMM whose B is a bf16, q8 or q4 param widens B to f32 or f16 a
 //! slice at a time for cuBLAS (see [`Widen`]), and one whose B is in f16,
-//! such as a KV cache, widens the filled part of it to f32.
+//! such as a KV cache, widens the filled part of it to f32. A GEMM whose
+//! operands the scheduler put in f16 runs in f16 with sums in f32 (see
+//! [`frugl_sched::Gemm::factors`]).
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -525,6 +527,21 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
             m.batch_stride
         )
     };
+    if let Some(f) = g.factors {
+        return Ok(format!(
+            "frugl_cuda_gemm_halves(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+            g.ta as u8,
+            g.tb as u8,
+            g.batch,
+            g.m,
+            g.n,
+            g.k,
+            addr[f.index()],
+            operand(&g.a),
+            operand(&g.b),
+            operand(&g.c)
+        ));
+    }
     let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
     let dim = |n: usize, l: &Option<Limit>| match l.and_then(|l| Some((host_limit(p, g, &l)?, l))) {
         Some((i, l)) => format!(
@@ -604,7 +621,7 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// `frugl_cuda_gemm_f16`: the most that one GEMM needs. The memory is
 /// never freed, and the models of one arena share it, so they need the
 /// most that any of them does. A GEMM that stops at a limit needs at
-/// most this.
+/// most this. One of two f16 operands needs none.
 ///
 /// A widened slice of B is at most 16 MiB, but A in f16 grows with A: the
 /// gradient of the logits that a training step multiplies by the LM head
@@ -637,7 +654,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         }
     };
     let gemms = p.kernels.iter().filter_map(|k| match &k.body {
-        KernelBody::Gemm(g) if !gemv::fits(g) => Some(g),
+        KernelBody::Gemm(g) if !gemv::fits(g) && g.factors.is_none() => Some(g),
         _ => None,
     });
     gemms.map(|g| 4 * floats(g) as u64).max().unwrap_or(0)

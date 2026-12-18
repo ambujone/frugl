@@ -1588,6 +1588,9 @@ struct Sweep {
     alpha: f32,
     beta: f32,
     shared: Option<char>,
+    /// How A is stored: in f32, or in f16 if B is too, for a GEMM that
+    /// reads alpha and beta from a buffer.
+    a: DType,
     /// How B is stored: in f32, bf16 or f16.
     b: DType,
     /// The rows of the operands start at multiples of 16 bytes.
@@ -1633,13 +1636,14 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
     };
     let shared = |x| if s.shared == Some(x) { 1 } else { s.batch };
     let f32 = DType::F32;
-    let (a, _) = matrix(format!("a{i}"), f32, stored(s.m, s.k, s.ta), shared('a'));
+    let (a, _) = matrix(format!("a{i}"), s.a, stored(s.m, s.k, s.ta), shared('a'));
     let (b, _) = matrix(format!("b{i}"), s.b, stored(s.k, s.n, s.tb), shared('b'));
     let (old, elems) = matrix(format!("c{i}"), f32, (s.m, s.n), s.batch);
     let c = Matrix {
         buf: buffer(format!("out{i}"), f32, elems, BufKind::Temp),
         ..old.clone()
     };
+    let factors = (s.a == DType::F16).then(|| buffer(format!("factors{i}"), f32, 2, BufKind::Temp));
     let access = |buf| Access {
         buf,
         offset: 0,
@@ -1670,6 +1674,34 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         }),
         "copy",
     ));
+    if let Some(buf) = factors {
+        let store = |k: u32| Store {
+            access: Access {
+                offset: k as isize,
+                strides: Vec::new(),
+                ..access(buf)
+            },
+            value: Reg(k),
+            accumulate: false,
+        };
+        let insts = [s.alpha, s.beta].into_iter().zip(0..);
+        p.kernels.push(kernel(
+            KernelBody::Loop(LoopNest {
+                outer: Vec::new(),
+                parallel: true,
+                ordered: 0,
+                regs: vec![DType::F32; 2],
+                passes: vec![Pass {
+                    insts: insts
+                        .map(|(v, k)| (Reg(k), Inst::Const(v as f64)))
+                        .collect(),
+                    stores: vec![store(0), store(1)],
+                    ..Pass::default()
+                }],
+            }),
+            "factors",
+        ));
+    }
     p.kernels.push(kernel(
         KernelBody::Gemm(Gemm {
             batch: s.batch,
@@ -1686,7 +1718,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
             n_limit: None,
             k_limit: None,
             pick: None,
-            factors: None,
+            factors,
         }),
         "gemm",
     ));
@@ -1743,6 +1775,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         alpha: 1.0,
         beta: 0.0,
         shared: None,
+        a: DType::F32,
         b: DType::F32,
         aligned: false,
     };
@@ -1900,6 +1933,7 @@ fn gemms_in_f16_scale_a() {
         alpha: 1.0,
         beta: 0.0,
         shared: None,
+        a: DType::F32,
         b: DType::BF16,
         aligned: false,
     };
@@ -1932,6 +1966,59 @@ fn gemms_in_f16_scale_a() {
             cases.len()
         );
     }
+}
+
+/// GEMMs of two f16 operands with f32 sums, as those of an attention in a
+/// training step, with each transpose flag, batches with and without a
+/// shared operand, and alpha and beta from a buffer. They take no memory
+/// outside the arena.
+#[test]
+fn gemms_of_two_f16_operands() {
+    if !have_cc() {
+        eprintln!("gemms of two f16 operands: skipped, no `cc` found");
+        return;
+    }
+    let sweep = |batch, m, n, k, ta, tb| Sweep {
+        batch,
+        m,
+        n,
+        k,
+        ta,
+        tb,
+        alpha: 1.0,
+        beta: 0.0,
+        shared: None,
+        a: DType::F16,
+        b: DType::F16,
+        aligned: false,
+    };
+    let added = |s: Sweep| Sweep {
+        alpha: -0.375,
+        beta: 1.0,
+        ..s
+    };
+    let cases = [
+        sweep(1, 129, 257, 95, false, true),
+        added(sweep(1, 200, 150, 77, false, false)),
+        sweep(32, 64, 32, 16, false, true),
+        added(sweep(32, 64, 32, 16, false, true)),
+        sweep(32, 64, 32, 32, false, false),
+        sweep(64, 32, 16, 32, true, false),
+        added(sweep(5, 33, 47, 29, true, true)),
+        // One operand for all batches, and fewer rows than a GEMV has.
+        Sweep {
+            shared: Some('b'),
+            ..added(sweep(4, 65, 64, 40, false, true))
+        },
+        Sweep {
+            shared: Some('a'),
+            ..sweep(3, 40, 64, 50, false, false)
+        },
+        added(sweep(2, 7, 9, 5, false, true)),
+    ];
+    let cu = check_sweep("f16_pairs", &cases, 1.0, Widen::F32);
+    let calls = cu.matches("    frugl_cuda_gemm_halves(m_, ").count();
+    assert_eq!(calls, cases.len());
 }
 
 /// Runs the GEMMs of `cases`, with the values of A and the old C up to
@@ -2021,6 +2108,7 @@ fn gemms_stop_at_limits_from_inputs() {
                 // With no row of B along k, C is still scaled.
                 beta: if b == DType::F16 { 0.5 } else { 0.0 },
                 shared: None,
+                a: DType::F32,
                 b,
                 aligned: false,
             };
