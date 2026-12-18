@@ -2,7 +2,7 @@
 //! that the caller keeps between replies.
 
 use crate::chat::End;
-use crate::sample::pick;
+use crate::sample::{pick, pick_at};
 use crate::{Device, Feed, Kv, Logits, Placed, Rng};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
@@ -59,11 +59,23 @@ impl Draw {
         Ok(())
     }
 
-    /// Draws a token from `logits` with `rng`.
+    /// Draws a token from `logits` with `rng`. Each token drawn at a
+    /// temperature above 0 takes one value of `rng`.
     pub(crate) fn pick(&self, logits: &[f64], rng: &mut Rng) -> usize {
-        let every = self.top_k == 0 && self.top_p >= 1.0 && self.min_p == 0.0;
-        if every || self.temperature == 0.0 {
-            return pick(logits, self.temperature, rng);
+        if self.temperature == 0.0 {
+            return pick(logits, 0.0, rng);
+        }
+        self.pick_at(logits, rng.uniform())
+    }
+
+    /// Draws a token from `logits` at a temperature above 0 with `u` from
+    /// `[0, 1)`. From every token it is the first at which the running sum
+    /// of the probabilities passes `u`. Otherwise it is the first such
+    /// token in the order of the probabilities among those that pass the
+    /// filters, the most likely first.
+    pub(crate) fn pick_at(&self, logits: &[f64], u: f64) -> usize {
+        if self.top_k == 0 && self.top_p >= 1.0 && self.min_p == 0.0 {
+            return pick_at(logits, self.temperature, u);
         }
         let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         // The most likely token has 1.
@@ -88,7 +100,7 @@ impl Draw {
                 break;
             }
         }
-        let mut u = rng.uniform() * sum;
+        let mut u = u * sum;
         for &i in &order[..kept] {
             if u < p[i] {
                 return i;
