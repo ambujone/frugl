@@ -69,6 +69,9 @@ kernels after its last use. That costs a few KiB and lets more of the
 small kernels of a model that decodes one token at a time run side by
 side.
 
+On CUDA one GEMM can compute the gradients of several LoRA matrices. Their
+updates then run after it.
+
 ## Recomputation
 
 Which values the backward pass recomputes is a minimum cut between the

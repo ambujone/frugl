@@ -237,11 +237,11 @@ time than starting their GEMM. `join.rs` finds the matmuls of one value
 with several small matrices that the step trains, such as the LoRA layers
 of a block that read the same value. Their products run as one GEMM over
 a copy of the matrices one below the other. The params stay in their own
-buffers, so saved files do not change. The gradients of the matrices can
-run as one GEMM too and so can their parts of the gradient of the value,
-but only if nothing reads a gradient before the last of them is computed.
-A fitted step updates each matrix right after its gradient, so today only
-the first products are joined there.
+buffers, so saved files keep their form. The gradients of the matrices
+run as one GEMM too and so do their parts of the gradient of the value.
+That needs every reader of a gradient to come after the last of them, so
+`remat.rs` places the updates of these matrices there. In a layer that a
+budget makes the step compute again, only the first products are joined.
 
 ## Memory planning
 
@@ -251,7 +251,8 @@ passes in this order:
 1. `cut.rs` picks which forward values to keep for the backward pass by a
    minimum cut, when the budget calls for recomputation.
 2. `remat.rs` rewrites the graph with those recomputations and moves each
-   optimizer update up to just after its gradient is complete.
+   optimizer update up to just after its gradient is complete. For CUDA it
+   waits for the gradients that one GEMM computes together with its own.
 3. With an `allow` line, `lower.rs` stores forward values in bf16 or f16
    and `quant.rs` stores optimizer state in int8.
 4. The scheduler runs on the result.
