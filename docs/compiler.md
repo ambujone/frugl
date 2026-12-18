@@ -219,8 +219,11 @@ batched matrix product. Memory is addressed by an offset plus one stride
 per loop index.
 
 `schedule.rs` makes one kernel per computing op. An elementwise op read
-once, by an elementwise op, a reduction, a softmax, a causal mask or a
-dropout, is fused into its reader's loop. Views (reshape, permute,
+once, by an elementwise op, a reduction, a softmax, a causal mask, a
+dropout, a concat or a pad, is fused into its reader's loop. So is a pad
+that an elementwise op reads: the reader's kernel gets a pass for each box
+in which every pad is its argument or zeros. The gradient of the two
+halves that RoPE turns is one such kernel. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
 memory, so many threads can run them. Both targets give the same bits.
 `Target::Cuda` is `Target::Gpu` with one exception. A matmul that only an
