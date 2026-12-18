@@ -1,6 +1,6 @@
 //! Fitting a training step into a memory budget.
 
-use crate::chunk::{Chunked, chunk_loss, chunk_rows, keep_logits};
+use crate::chunk::{Chunked, chunk_loss, chunk_rows, few_rows, keep_logits};
 use crate::cut::{Tier, choose};
 use crate::inline::inline;
 use crate::live::aligned;
@@ -430,10 +430,12 @@ impl std::error::Error for FitError {}
 ///
 /// A step whose logits are large also has plans that compute them, the
 /// loss and its gradient in chunks of rows (see [`chunk_loss`]). That takes
-/// no extra work but more and smaller kernels, whose time was not measured
-/// on the CPU or with Metal. So there each plan is tried whole first and
-/// only a budget leads to chunks. For [`Target::Cuda`] every plan has them,
-/// since its GEMMs also copy the gradient of the logits outside the arena.
+/// no extra work but more and smaller kernels that read the LM head again
+/// for each chunk. For [`Target::Cuda`] every plan has them, since its GEMMs
+/// also copy the gradient of the logits outside the arena. On the CPU and
+/// with Metal each plan is tried whole first and only a budget leads to
+/// chunks. If no plan fits, the search starts again with chunks of fewer
+/// rows, which read the head more often.
 ///
 /// Each plan is scheduled for the CPU and packed. Its real planned size
 /// is what counts. A plan is skipped only when a lower bound on its size
@@ -461,8 +463,17 @@ pub fn fit_for(
 struct Store {
     activations: Option<DType>,
     int8: bool,
-    /// Whether losses with large logits run in chunks.
-    chunks: bool,
+    chunks: Chunks,
+}
+
+/// How the losses with large logits run.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Chunks {
+    Whole,
+    /// Chunks of [`chunk_rows`].
+    Large,
+    /// Chunks of [`few_rows`].
+    Small,
 }
 
 /// What the search knows about one recomputation.
@@ -498,8 +509,10 @@ pub struct Planner<'a> {
     cands: std::vec::IntoIter<Recompute>,
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
-    /// Whether the step has a loss that can run in chunks.
-    chunks: bool,
+    /// Whether the step has a loss that can run in [`Chunks::Large`].
+    large: bool,
+    /// Whether [`Chunks::Small`] splits a loss into more chunks than that.
+    small: bool,
     /// Whether the step has optimizer state that int8 can store, once a
     /// search needed to know.
     int8: Option<bool>,
@@ -530,9 +543,11 @@ impl<'a> Planner<'a> {
             r.all.push(g);
             cands.push(r.clone());
         }
+        let [large, small] = [chunk_rows, few_rows].map(|rows| chunk_loss(&g, rows).1);
         Planner {
             inline: inline(&g),
-            chunks: !chunk_loss(&g, chunk_rows).1.is_empty(),
+            large: !large.is_empty(),
+            small: small != large,
             g,
             target,
             cands: cands.into_iter(),
@@ -598,10 +613,13 @@ impl<'a> Planner<'a> {
 
     /// Makes one plan that a search with `allow` may try and that no search
     /// has made yet, so that later searches are faster. Returns `false`
-    /// when every such plan is known. Plans stored in f32 come first, in
-    /// the order the search tries them.
+    /// when every such plan is known. Plans stored in f32 come first and
+    /// those in small chunks last, in the order the search tries them.
     pub fn warm(&mut self, allow: Allow) -> Result<bool, FitError> {
-        let stores = self.stores(allow);
+        let mut stores = self.stores(allow, false);
+        if self.small {
+            stores.extend(self.stores(allow, true));
+        }
         for &s in &stores {
             let mut k = 0;
             while k < self.plans.len() || self.reach() {
@@ -628,15 +646,22 @@ impl<'a> Planner<'a> {
         Store {
             activations: None,
             int8: false,
-            chunks: self.chunks && self.target == Target::Cuda,
+            chunks: match self.target {
+                Target::Cuda if self.large => Chunks::Large,
+                _ => Chunks::Whole,
+            },
         }
     }
 
     /// The ways to store each plan, in the order they are preferred on a
     /// tie: f32, then lowered activations, then int8 state, then both, each
-    /// of them whole and then with its losses in chunks.
-    fn stores(&mut self, allow: Allow) -> Vec<Store> {
-        let plain = self.plain();
+    /// of them whole and then with its losses in chunks. With `small` they
+    /// are the ways to try when none of these fits, all in small chunks.
+    fn stores(&mut self, allow: Allow, small: bool) -> Vec<Store> {
+        let mut plain = self.plain();
+        if small {
+            plain.chunks = Chunks::Small;
+        }
         let mut stores = vec![plain];
         if allow.activations.is_some() {
             stores.push(Store {
@@ -653,8 +678,9 @@ impl<'a> Planner<'a> {
                 });
             }
         }
-        if self.chunks && !plain.chunks {
-            let both = |s| [s, Store { chunks: true, ..s }];
+        if plain.chunks == Chunks::Whole && self.large {
+            let large = Chunks::Large;
+            let both = |s| [s, Store { chunks: large, ..s }];
             stores = stores.into_iter().flat_map(both).collect();
         }
         stores
@@ -703,7 +729,7 @@ impl<'a> Planner<'a> {
             return;
         }
         missing.sort_by_key(|s| s.chunks);
-        let mut step: Option<(bool, Graph)> = None;
+        let mut step: Option<(Chunks, Graph)> = None;
         let mut low: Option<(DType, Graph)> = None;
         for s in missing {
             if step.as_ref().is_none_or(|x| x.0 != s.chunks) {
@@ -845,13 +871,31 @@ impl<'a> Planner<'a> {
     }
 
     /// The budget search of [`fit`]. Returns the first plan that fits, or
-    /// the budget and the smallest plan.
+    /// the budget and the smallest plan. Small chunks take time that the
+    /// extra work does not count, so they come last.
     fn search(
         &mut self,
         budget: Option<u64>,
         allow: Allow,
     ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
-        let stores = self.stores(allow);
+        let stores = self.stores(allow, false);
+        let (budget, best) = match self.search_in(budget, stores)? {
+            Err(smallest) if self.small => smallest,
+            found => return Ok(found),
+        };
+        let stores = self.stores(allow, true);
+        Ok(match self.search_in(Some(budget), stores)? {
+            Err((_, small)) if small.total_bytes() > best.total_bytes() => Err((budget, best)),
+            found => found,
+        })
+    }
+
+    /// The budget search over the plans stored in one of `stores`.
+    fn search_in(
+        &mut self,
+        budget: Option<u64>,
+        stores: Vec<Store>,
+    ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
         let mut more = true;
         let mut next = vec![0; stores.len()];
         // The smallest plan tried so far, made if it was made in this search.
@@ -951,17 +995,19 @@ fn transient_floor(g: &Graph, target: Target) -> u64 {
     most as u64
 }
 
-/// Step `g` with what `marks` marks recomputed and, if `chunks`, with its
-/// losses in chunks, and those losses.
-fn rewritten(g: &Graph, marks: &[bool], chunks: bool, target: Target) -> (Graph, Vec<Chunked>) {
-    match chunks {
-        true => chunk_loss(&rewrite(g, &keep_logits(g, marks), target), chunk_rows),
-        false => (rewrite(g, marks, target), Vec::new()),
-    }
+/// Step `g` with what `marks` marks recomputed and its losses run as
+/// `chunks` says, and the losses that run in chunks.
+fn rewritten(g: &Graph, marks: &[bool], chunks: Chunks, target: Target) -> (Graph, Vec<Chunked>) {
+    let rows = match chunks {
+        Chunks::Whole => return (rewrite(g, marks, target), Vec::new()),
+        Chunks::Large => chunk_rows,
+        Chunks::Small => few_rows,
+    };
+    chunk_loss(&rewrite(g, &keep_logits(g, marks, rows), target), rows)
 }
 
 /// The planned step that recomputes what `marks` marks, stores what `s`
-/// says in lower precision and runs its losses in chunks if `s` says so.
+/// says in lower precision and runs its losses as `s` says.
 fn make(
     g: &Graph,
     recompute: &Recompute,

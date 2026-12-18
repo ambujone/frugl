@@ -2117,7 +2117,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         (
             &["--budget", "420MiB", "--task", "lora", "--batch", "4"],
             "\n  with --weights q4 the smallest plan is 446.40 MiB, still over by 26.40 MiB\
-             \n  with --batch 2 and `accumulate 2` it fits: 409.19 MiB\n",
+             \n  with --batch 2 and `accumulate 2` it fits: 390.97 MiB\n",
         ),
         (
             &["--budget", "240MiB", "--batch", "4"],
@@ -2181,12 +2181,12 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
              the step's working memory\n"
         )
     );
-    let (ok, text) = fit(&[&[&config[..], "--budget", "220MiB"][..], &grpo].concat());
+    let (ok, text) = fit(&[&[&config[..], "--budget", "280MiB"][..], &grpo].concat());
     assert!(ok, "{text}");
     assert!(
         text.starts_with(&format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 220.00 MiB: \
-             planned 219.28 MiB, 740.19 KiB to spare\n  recomputed in the backward pass: "
+            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 280.00 MiB: \
+             planned 278.43 MiB, 1.57 MiB to spare\n  recomputed in the backward pass: "
         )),
         "{text}"
     );

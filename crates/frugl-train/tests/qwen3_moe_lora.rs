@@ -257,9 +257,9 @@ fn lora_trains_as_planned() {
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
 /// arena, where its GEMMs widen them. The most is for the gradient of the
 /// logits that the LM head multiplies. The step rounds it to f16 there, 2
-/// bytes per logit, with a slice of the LM head in f16. Weights in f32
-/// widen nothing. With a large vocabulary the step has the logits of one
-/// chunk of rows at a time, here 128 of 256.
+/// bytes per logit, with a slice of the LM head in f16 of at most 8 MiB.
+/// Weights in f32 widen nothing. With a large vocabulary the step has the
+/// logits of one chunk of rows at a time, here 256 of 512.
 #[test]
 fn cuda_steps_count_memory_outside_the_arena() {
     let c = 32;
@@ -271,9 +271,9 @@ fn cuda_steps_count_memory_outside_the_arena() {
         Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap()
     };
     assert_eq!(outside(4096, 32, Weights::F32), 0);
-    for (v, tokens, rows) in [(4096, 32, 64), (81_920, 128, 128)] {
-        let want = 2 * rows * v + 2 * v * c + 16;
-        assert_eq!(outside(v, tokens, Weights::Q4), want, "{v} tokens");
+    for (v, tokens, rows) in [(4096, 32, 64), (163_840, 256, 256)] {
+        let want = 2 * rows * v + (2 * v * c).min(8 << 20) + 16;
+        assert_eq!(outside(v, tokens, Weights::Q4), want, "V = {v}");
     }
 }
 
