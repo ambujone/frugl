@@ -35,13 +35,15 @@ pub struct Kernel {
 }
 
 /// The function that runs `l` as `launch`. With `guard` it first reads the
-/// step status and does nothing after a failure.
+/// step status and does nothing after a failure. Nothing reads the buffers
+/// `unread` past the limit of the passes that store them.
 pub fn kernel(
     p: &KernelProgram,
     addr: &[u64],
     l: &LoopNest,
     launch: Launch,
     guard: bool,
+    unread: &[BufferId],
 ) -> Result<Kernel, CgError> {
     let ptrs = Ptrs::new(p, l, matches!(launch, Launch::Rows { .. }));
     let rows: usize = l.outer.iter().product();
@@ -65,7 +67,7 @@ pub fn kernel(
             if (0..l.passes.len()).any(|i| inner(l, i) > u32::MAX as usize) {
                 return Err(too_large(l));
             }
-            let phases = by_rows(&mut w, p, &ptrs, l, threads);
+            let phases = by_rows(&mut w, p, &ptrs, l, threads, unread);
             (
                 rows.checked_mul(threads).ok_or_else(|| too_large(l))?,
                 threads,
@@ -379,13 +381,21 @@ fn elementwise(
 /// rounded to f32 once.
 ///
 /// A pass stops at its limit. The loop then goes on over the elements past
-/// it to store the zeros, unless a later pass does. No thread gets other
-/// elements for it, so the results have the same bits as without.
+/// it to store the zeros, unless a later pass does or the buffer is one of
+/// `unread`. No thread gets other elements for it, so the results have the
+/// same bits as without.
 ///
 /// Registers do not outlive a phase (see `frugl_cuda.h`), so every pass
 /// first loads the accumulators of the passes before it from shared
 /// memory. Returns the number of phases.
-fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: usize) -> usize {
+fn by_rows(
+    w: &mut String,
+    p: &KernelProgram,
+    ptrs: &Ptrs,
+    l: &LoopNest,
+    threads: usize,
+    unread: &[BufferId],
+) -> usize {
     let count = |wide: bool| {
         let per_pass = |pass: &Pass| pass.reductions.iter().filter(|r| r.wide == wide).count();
         l.passes.iter().map(per_pass).max().unwrap_or(0)
@@ -446,6 +456,7 @@ fn by_rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads
             |a: &Access| stop && rest.iter().flat_map(|q| &q.stores).any(|s| s.access == *a);
         let zeros: Vec<_> = (pass.stores.iter())
             .filter(|s| limit(pass).is_some() && !later(&s.access))
+            .filter(|s| !unread.contains(&s.access.buf))
             .collect();
         if !zeros.is_empty() {
             writeln!(w, "{pad}for (; n_ < {n}u; n_ += {threads}u) {{").unwrap();
