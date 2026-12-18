@@ -124,6 +124,16 @@ enum EwOp {
         start: Vec<usize>,
         end: Vec<usize>,
     },
+    /// The argument in the causal window and `fill` elsewhere. The loops
+    /// over the rows and columns of a mask are loops `row` and `row + 1`.
+    Mask {
+        row: usize,
+        fill: f64,
+        window: Option<usize>,
+    },
+    /// The gradient of a softmax. A pass before the one that loads it sums
+    /// the products of its arguments over each row (see [`Lb::dots`]).
+    SoftmaxBwd,
 }
 
 fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
@@ -140,6 +150,8 @@ fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
 struct Lb {
     regs: Vec<DType>,
     passes: Vec<Pass>,
+    /// The sum over the row that each [`EwOp::SoftmaxBwd`] subtracts.
+    dots: Vec<(*const Fused, Reg)>,
 }
 
 impl Lb {
@@ -231,6 +243,14 @@ impl Lb {
                 if let Some(&(_, r)) = done.iter().find(|d| d.0 == Rc::as_ptr(f)) {
                     return r;
                 }
+                if let EwOp::Mask { row, fill, window } = f.op {
+                    let (x, d) = &f.args[0];
+                    let r = self.masked(row, fill, window, f.out, |lb| {
+                        lb.load_with(x, *d, strides, done)
+                    });
+                    done.push((Rc::as_ptr(f), r));
+                    return r;
+                }
                 let args: Vec<Reg> = f
                     .args
                     .iter()
@@ -243,6 +263,13 @@ impl Lb {
                     EwOp::Cast if self.regs[args[0].index()] == f.out => args[0],
                     EwOp::Cast => self.def(f.out, Inst::Cast(args[0])),
                     EwOp::Pad { .. } => unreachable!("pads are cut into boxes before loading"),
+                    EwOp::Mask { .. } => unreachable!("masks are loaded above"),
+                    EwOp::SoftmaxBwd => {
+                        let dot = self.dots.iter().find(|d| d.0 == Rc::as_ptr(f));
+                        let &(_, dot) = dot.expect("a pass before this one sums the row");
+                        let t = self.bin(BinaryOp::Sub, args[1], dot);
+                        self.bin(BinaryOp::Mul, args[0], t)
+                    }
                 };
                 done.push((Rc::as_ptr(f), r));
                 r
@@ -254,6 +281,30 @@ impl Lb {
     /// Loads `v` in a loop whose indices are the dims of `v`.
     fn load_same(&mut self, v: &Val, dtype: DType) -> Reg {
         self.load(v, dtype, |w| w.strides.clone())
+    }
+
+    /// The value of `x` in the causal window of loops `row` and `row + 1`
+    /// and `fill` elsewhere.
+    fn masked(
+        &mut self,
+        row: usize,
+        fill: f64,
+        window: Option<usize>,
+        out: DType,
+        x: impl FnOnce(&mut Lb) -> Reg,
+    ) -> Reg {
+        let i = self.def(DType::I32, Inst::Index(row));
+        let j = self.def(DType::I32, Inst::Index(row + 1));
+        let keep = self.bin(BinaryOp::Le, j, i);
+        let mut v = x(self);
+        let f = self.def(out, Inst::Const(fill));
+        if let Some(w) = window {
+            let d = self.def(DType::I32, Inst::Binary(BinaryOp::Sub, i, j));
+            let w = self.def(DType::I32, Inst::Const(w as f64));
+            let near = self.bin(BinaryOp::Lt, d, w);
+            v = self.def(out, Inst::Select(near, v, f));
+        }
+        self.def(out, Inst::Select(keep, v, f))
     }
 
     /// The element `s` of the state of a scan times the decay `d`, or 0 at
@@ -538,7 +589,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         target,
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
-        fuse: fusable(g, &sums, &scales),
+        fuse: fusable(g, &sums, &scales, target),
         summed: summed(&sums),
         factors: factors(g, &scales),
         sums,
@@ -598,7 +649,21 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// the same values as before, zeros included. The kernel of an update
 /// keeps its pads: only a kernel with one pass over the whole update can
 /// write it in place.
-fn fusable(g: &Graph, sums: &[Option<Sum>], scales: &[Option<(NodeId, f32)>]) -> Vec<bool> {
+///
+/// [`Target::Cuda`] fuses two more ops, of which the attention of a
+/// training step stores the values only to read them once. A causal mask is
+/// computed in the softmax or the elementwise kernel that reads it. The
+/// gradient of a softmax is computed in the elementwise kernel that reads
+/// it, which gets a pass before that sums over each row. Neither goes into
+/// a kernel with pads, whose passes do not cover whole rows. Each sum adds
+/// the same values in the same order.
+fn fusable(
+    g: &Graph,
+    sums: &[Option<Sum>],
+    scales: &[Option<(NodeId, f32)>],
+    target: Target,
+) -> Vec<bool> {
+    let cuda = target == Target::Cuda;
     let ew = |i: usize| {
         let op = &g.nodes[i].op;
         matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast)
@@ -620,24 +685,37 @@ fn fusable(g: &Graph, sums: &[Option<Sum>], scales: &[Option<(NodeId, f32)>]) ->
     // readers, and `None` one whose readers disagree or cannot fuse it.
     let mut sink: Vec<Option<Option<usize>>> = vec![Some(None); n];
     let mut fuse = vec![false; n];
+    // The kernels that pads are fused into, and those that ops over whole
+    // rows are.
+    let (mut padded, mut by_row) = (vec![false; n], vec![false; n]);
     for (i, node) in g.nodes.iter().enumerate().rev() {
         fuse[i] = !kept[i]
             && !narrow(node.ty.dtype)
-            && match (&node.op, sink[i]) {
-                (Op::Pad { .. }, Some(Some(s))) => ew(s) && !update[s],
-                (_, Some(Some(_))) => ew(i),
-                _ => false,
+            && match (&node.op, sink[i].flatten()) {
+                (_, None) => false,
+                (Op::Pad { .. }, Some(s)) => ew(s) && !update[s] && !by_row[s],
+                (Op::CausalMask { .. }, Some(s)) => {
+                    cuda && !padded[s] && (ew(s) || g.nodes[s].op == Op::Softmax)
+                }
+                (Op::SoftmaxBwd, Some(s)) => {
+                    let mask = matches!(g.nodes[s].op, Op::CausalMask { .. });
+                    cuda && !padded[s] && !update[s] && (ew(s) || mask)
+                }
+                _ => ew(i),
             };
-        let reads = ew(i)
-            || matches!(
-                node.op,
-                Op::Reduce { .. }
-                    | Op::Softmax
-                    | Op::CausalMask { .. }
-                    | Op::Dropout { .. }
-                    | Op::Concat { .. }
-                    | Op::Pad { .. }
-            );
+        if let (true, Some(s)) = (fuse[i], sink[i].flatten()) {
+            padded[s] |= matches!(node.op, Op::Pad { .. });
+            by_row[s] |= matches!(node.op, Op::CausalMask { .. } | Op::SoftmaxBwd);
+        }
+        let reads = match node.op {
+            Op::Reduce { .. }
+            | Op::Softmax
+            | Op::CausalMask { .. }
+            | Op::Dropout { .. }
+            | Op::Concat { .. }
+            | Op::Pad { .. } => true,
+            _ => ew(i),
+        };
         let to = match (reads, fuse[i]) {
             (false, _) => None,
             (true, true) => sink[i].flatten(),
@@ -1011,7 +1089,9 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 pub fn own_buffers(g: &Graph) -> Vec<bool> {
     let (sums, scales) = (sums(g), scales(g));
     let n = g.nodes.len();
-    let fuse = fusable(g, &vec![None; n], &vec![None; n]);
+    let cpu = fusable(g, &vec![None; n], &vec![None; n], Target::Cpu);
+    let cuda = fusable(g, &sums, &scales, Target::Cuda);
+    let fuse = cpu.iter().zip(&cuda).map(|(&a, &b)| a || b);
     let in_sum = summed(&sums);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
@@ -1022,7 +1102,12 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
         .map(|(i, ((n, fused), picked))| match n.op {
             _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
             Op::Cast => !fused && !cast_back(n),
-            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Pad { .. } => !fused,
+            Op::Unary(_)
+            | Op::Binary(_)
+            | Op::Where
+            | Op::Pad { .. }
+            | Op::SoftmaxBwd
+            | Op::CausalMask { .. } => !fused,
             Op::Gather { .. } => !picked,
             Op::Iota { .. }
             | Op::Concat { .. }
@@ -1031,8 +1116,6 @@ pub fn own_buffers(g: &Graph) -> Vec<bool> {
             | Op::DecayMul { .. }
             | Op::DecaySolve { .. }
             | Op::Softmax
-            | Op::SoftmaxBwd
-            | Op::CausalMask { .. }
             | Op::SoftmaxXent { .. }
             | Op::SoftmaxXentBwd { .. }
             | Op::Dropout { .. } => true,
@@ -1242,6 +1325,27 @@ impl Sched<'_> {
             origin: src.origin.clone(),
             nodes: f.nodes.clone(),
         };
+        let mut dots = Vec::new();
+        softmax_grads(v, &mut dots);
+        if !dots.is_empty() {
+            // A row kernel sums up what the gradients of softmaxes subtract
+            // and then computes the elements.
+            let (outer, n) = rows(&ty.shape);
+            let out = self.temp(name, ty, &src.origin);
+            let mut lb = Lb::default();
+            lb.pass(vec![n]);
+            for f in dots {
+                let [y, dy] = [0, 1].map(|k| lb.load_same(&f.args[k].0, f.args[k].1));
+                let d = lb.bin(BinaryOp::Mul, y, dy);
+                let dot = lb.reduce(ReduceOp::Sum, d);
+                lb.dots.push((Rc::as_ptr(&f), dot));
+            }
+            lb.pass(vec![n]);
+            let r = lb.load_same(v, ty.dtype);
+            lb.store(access(out, 0, contiguous(&ty.shape)), r, false);
+            self.push(&src, label, KernelBody::Loop(lb.finish(outer, true)));
+            return out;
+        }
         let mut cuts: Vec<Vec<usize>> = ty.shape.iter().map(|&d| vec![0, d]).collect();
         cut(v, &vec![0; ty.rank()], &mut cuts, &mut Vec::new());
         if cuts.iter().all(|c| c.len() == 2) {
@@ -1665,11 +1769,30 @@ impl Sched<'_> {
                 };
                 ew_view(self.matmul(sum.product, product, &src, Some((acc, sum.scale))))
             }
-            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
+            // CUDA may fuse a mask, as an elementwise op. For other
+            // targets it has a kernel of its own.
+            Op::CausalMask { fill, window } if self.target != Target::Cuda => {
+                let (x, xd, r) = (arg(0), aty(0).dtype, ty.rank());
+                ew_view(self.ew(&src, label(), name(), ty, |lb| {
+                    lb.masked(r - 2, *fill, *window, out_dt, |lb| lb.load_same(&x, xd))
+                }))
+            }
+            Op::Unary(_)
+            | Op::Binary(_)
+            | Op::Where
+            | Op::Cast
+            | Op::SoftmaxBwd
+            | Op::CausalMask { .. } => {
                 let op = match n.op {
                     Op::Unary(u) => EwOp::Unary(u),
                     Op::Binary(b) => EwOp::Binary(b),
                     Op::Where => EwOp::Where,
+                    Op::SoftmaxBwd => EwOp::SoftmaxBwd,
+                    Op::CausalMask { fill, window } => EwOp::Mask {
+                        row: ty.rank() - 2,
+                        fill,
+                        window,
+                    },
                     _ => EwOp::Cast,
                 };
                 let f = fused(op, &args, &n.args, g, out_dt, id);
@@ -1952,42 +2075,6 @@ impl Sched<'_> {
                 }
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
-            }
-            Op::SoftmaxBwd => {
-                let (y, dy, xd) = (arg(0), arg(1), aty(0).dtype);
-                let (outer, n_) = rows(&ty.shape);
-                let out = self.temp(name(), ty, &src.origin);
-                let mut lb = Lb::default();
-                lb.pass(vec![n_]);
-                let p = lb.load_same(&y, xd);
-                let d = lb.load_same(&dy, xd);
-                let pd = lb.bin(BinaryOp::Mul, p, d);
-                let dot = lb.reduce(ReduceOp::Sum, pd);
-                lb.pass(vec![n_]);
-                let p = lb.load_same(&y, xd);
-                let d = lb.load_same(&dy, xd);
-                let t = lb.bin(BinaryOp::Sub, d, dot);
-                let o = lb.bin(BinaryOp::Mul, p, t);
-                lb.store(access(out, 0, contiguous(&ty.shape)), o, false);
-                self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
-                ew_view(out)
-            }
-            Op::CausalMask { fill, window } => {
-                let (x, xd, r, fill, window) = (arg(0), aty(0).dtype, ty.rank(), *fill, *window);
-                ew_view(self.ew(&src, label(), name(), ty, |lb| {
-                    let i = lb.def(DType::I32, Inst::Index(r - 2));
-                    let j = lb.def(DType::I32, Inst::Index(r - 1));
-                    let keep = lb.bin(BinaryOp::Le, j, i);
-                    let mut v = lb.load_same(&x, xd);
-                    let f = lb.def(out_dt, Inst::Const(fill));
-                    if let Some(w) = window {
-                        let d = lb.def(DType::I32, Inst::Binary(BinaryOp::Sub, i, j));
-                        let w = lb.def(DType::I32, Inst::Const(w as f64));
-                        let near = lb.bin(BinaryOp::Lt, d, w);
-                        v = lb.def(out_dt, Inst::Select(near, v, f));
-                    }
-                    lb.def(out_dt, Inst::Select(keep, v, f))
-                }))
             }
             Op::SoftmaxXent { classes } => {
                 let (lty, tg) = (aty(0), arg(1));
@@ -2366,6 +2453,15 @@ fn boxed(
         }
         Val::Picked(_) => unreachable!("{PICKED_READERS}"),
     }
+}
+
+/// The gradients of softmaxes fused into `v`, each once, added to `found`.
+fn softmax_grads(v: &Val, found: &mut Vec<Rc<Fused>>) {
+    let Val::Fused(f) = v else { return };
+    if matches!(f.op, EwOp::SoftmaxBwd) && !found.iter().any(|g| Rc::ptr_eq(f, g)) {
+        found.push(f.clone());
+    }
+    f.args.iter().for_each(|(a, _)| softmax_grads(a, found));
 }
 
 /// Outer dims and row length of a row kernel over the last axis.

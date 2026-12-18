@@ -762,3 +762,63 @@ fn a_kernel_stores_in_the_order_of_a_copy() {
         assert!(labels(&p).contains(&copy));
     }
 }
+
+/// For CUDA the mask and the scale of attention scores are computed in the
+/// softmax and those of its gradient in the kernel of the gradient, which
+/// sums over each row first. Metal runs a kernel for each op that is not
+/// elementwise.
+#[test]
+fn a_softmax_and_its_gradient_compute_their_masks() {
+    let graph = |last: &str| {
+        text::parse(&format!(
+            "input s: f32[2,4,4]\ninput dy: f32[2,4,4]\n%s = input(s) : f32[2,4,4]\n\
+             %dy = input(dy) : f32[2,4,4]\n%c = const(0.3) : f32[2,4,4]\n\
+             %e = mul(%s, %c) : f32[2,4,4]\n\
+             %m = causal_mask(%e, fill=-inf) : f32[2,4,4]\n\
+             %y = softmax(%m) : f32[2,4,4]\n\
+             %g = softmax_bwd(%y, %dy) : f32[2,4,4]\n\
+             %h = causal_mask(%g, fill=0.0) : f32[2,4,4]\n\
+             {last}output y = %y\noutput o = %o\n"
+        ))
+        .unwrap()
+    };
+    let ty = "f32[2,4,4]";
+    let g = graph("%o = mul(%h, %c) : f32[2,4,4]\n");
+    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    let ops = [
+        "causal_mask",
+        "softmax",
+        "softmax_bwd",
+        "causal_mask",
+        "mul",
+    ];
+    assert_eq!(labels(&metal), ops.map(|op| format!("{op} {ty}")));
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    assert_eq!(
+        labels(&p),
+        ["softmax", "softmax_bwd+causal_mask+mul"].map(|op| format!("{op} {ty}"))
+    );
+    let KernelBody::Loop(l) = &p.kernels[1].body else {
+        unreachable!()
+    };
+    assert_eq!((&l.outer[..], l.passes.len()), (&[2, 4][..], 2));
+    assert_eq!(l.passes[0].reductions.len(), 1);
+    assert_eq!((l.passes[0].stores.len(), l.passes[1].stores.len()), (0, 1));
+
+    // A mask that is read last has the kernel.
+    let p = schedule_for(&graph("%o = reshape(%h) : f32[2,4,4]\n"), Target::Cuda).unwrap();
+    assert_eq!(labels(&p)[1], format!("softmax_bwd+causal_mask {ty}"));
+
+    // Two kernels read this gradient, so it is stored.
+    let two = "%o = mul(%h, %c) : f32[2,4,4]\n%z = reduce_sum(%g, axes=[0]) : f32[4,4]\n\
+               output z = %z\n";
+    let p = schedule_for(&graph(two), Target::Cuda).unwrap();
+    assert_eq!(labels(&p)[1], format!("softmax_bwd {ty}"));
+
+    // The passes of a kernel with a pad do not cover whole rows.
+    let pad = "%b = slice(%s, start=[0,0,0], end=[2,4,2]) : f32[2,4,2]\n\
+               %q = pad(%b, start=[0,0,1]) : f32[2,4,4]\n%o = add(%h, %q) : f32[2,4,4]\n";
+    let p = schedule_for(&graph(pad), Target::Cuda).unwrap();
+    let fused = |l: &&str| l.contains("pad") && l.contains("mask");
+    assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
+}
