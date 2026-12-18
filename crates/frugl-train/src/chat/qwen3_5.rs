@@ -1,5 +1,5 @@
-//! What the chat templates of Qwen 3.5, 3.6 and 3.8 write in another way than
-//! Qwen3's: the tools, and tool calls as tags with a parameter each
+//! What the chat templates of Qwen 3.5, 3.6 and 3.8 write in another way
+//! than Qwen3's: the tools, and tool calls as tags with a parameter each
 //! instead of JSON.
 
 use super::{ToolCall, strip};
@@ -28,8 +28,8 @@ pub(super) const TOOLS_TAIL: &str = "\n\nIf you choose to call a function ONLY r
 pub(super) const NO_QUERY: &str = "the chat template needs a message from the user";
 
 /// The text of the tool calls `calls` after the content `content` of a
-/// reply, with `json` as Qwen 3.6 and 3.8 write it. Fails for arguments that are
-/// not a JSON object.
+/// reply, with `json` as Qwen 3.6 and 3.8 write it. Fails for arguments
+/// that are not a JSON object.
 pub(super) fn calls(content: &str, calls: &[ToolCall], json: bool) -> Result<String, String> {
     let mut text = String::new();
     for (i, c) in calls.iter().enumerate() {
