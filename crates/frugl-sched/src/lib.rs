@@ -12,16 +12,20 @@
 //! products of one value with several small matrices that the step trains run
 //! as one GEMM. The ops around a softmax and short sums are fused into their
 //! readers too, and copies that another kernel can stand in for are dropped.
+//! Last, a step that trains with frozen weights in a narrow dtype gets the
+//! operands of its other matmuls in f16.
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
 mod copies;
+mod half;
 mod join;
 mod kir;
 mod layout;
 mod merge;
 mod schedule;
 
+pub use half::GEMV_ROWS;
 pub use join::joined_gradients;
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,

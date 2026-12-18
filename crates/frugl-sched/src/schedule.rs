@@ -2,6 +2,7 @@
 //! into the one kernel that reads them and views folded into strides.
 
 use crate::copies::drop_copies;
+use crate::half::halve;
 use crate::join::{Group, Joins, Role, joins};
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
@@ -181,7 +182,7 @@ enum EwOp {
     SoftmaxBwd,
 }
 
-fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
+pub(crate) fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
     Access {
         buf,
         offset,
@@ -192,7 +193,7 @@ fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
 
 /// Builds a [`LoopNest`] pass by pass.
 #[derive(Default)]
-struct Lb {
+pub(crate) struct Lb {
     regs: Vec<DType>,
     passes: Vec<Pass>,
     /// The sum over the row that each [`EwOp::SoftmaxBwd`] subtracts.
@@ -200,7 +201,7 @@ struct Lb {
 }
 
 impl Lb {
-    fn pass(&mut self, inner: Vec<usize>) {
+    pub(crate) fn pass(&mut self, inner: Vec<usize>) {
         self.passes.push(Pass {
             inner,
             ..Pass::default()
@@ -216,17 +217,17 @@ impl Lb {
         Reg(self.regs.len() as u32 - 1)
     }
 
-    fn def(&mut self, dt: DType, inst: Inst) -> Reg {
+    pub(crate) fn def(&mut self, dt: DType, inst: Inst) -> Reg {
         let r = self.new_reg(dt);
         self.cur().insts.push((r, inst));
         r
     }
 
-    fn un(&mut self, u: UnaryOp, x: Reg) -> Reg {
+    pub(crate) fn un(&mut self, u: UnaryOp, x: Reg) -> Reg {
         self.def(DType::F32, Inst::Unary(u, x))
     }
 
-    fn bin(&mut self, b: BinaryOp, x: Reg, y: Reg) -> Reg {
+    pub(crate) fn bin(&mut self, b: BinaryOp, x: Reg, y: Reg) -> Reg {
         let dt = if b.is_comparison() {
             DType::Bool
         } else {
@@ -235,7 +236,7 @@ impl Lb {
         self.def(dt, Inst::Binary(b, x, y))
     }
 
-    fn reduce(&mut self, op: ReduceOp, value: Reg) -> Reg {
+    pub(crate) fn reduce(&mut self, op: ReduceOp, value: Reg) -> Reg {
         self.reduction(op, value, false)
     }
 
@@ -255,7 +256,7 @@ impl Lb {
         acc
     }
 
-    fn store(&mut self, access: Access, value: Reg, accumulate: bool) {
+    pub(crate) fn store(&mut self, access: Access, value: Reg, accumulate: bool) {
         self.cur().stores.push(Store {
             access,
             value,
@@ -381,7 +382,7 @@ impl Lb {
         }
     }
 
-    fn finish(self, outer: Vec<usize>, parallel: bool) -> LoopNest {
+    pub(crate) fn finish(self, outer: Vec<usize>, parallel: bool) -> LoopNest {
         LoopNest {
             outer,
             parallel,
@@ -559,7 +560,8 @@ struct Src {
 /// The kind of machine a program is scheduled for, where that changes how
 /// kernels are written. The results are the same bits either way, apart
 /// from the sums and scaled products that the GEMMs of [`Target::Cuda`]
-/// compute (see [`sums`] and [`scales`]).
+/// compute (see [`sums`] and [`scales`]) and the operands that it rounds to
+/// f16.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Target {
     /// Loops that read memory in order, run by a few threads that each
@@ -578,7 +580,10 @@ pub enum Target {
     /// its tensor matmul for q8 and q4 weights takes neither a sum nor a
     /// factor. It also computes masks, the gradients of softmaxes and short
     /// sums where they are read (see [`fusable`]) and drops copies that
-    /// another kernel can stand in for, which keeps every bit.
+    /// another kernel can stand in for, which keeps every bit. A step that
+    /// trains with frozen weights in f16, bf16 or q4 stores the operands of
+    /// its other matmuls in f16 too, where a bound on them is known, which
+    /// rounds them.
     Cuda,
 }
 
@@ -703,6 +708,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     s.updates();
     if target == Target::Cuda {
         drop_copies(&mut s.p);
+        halve(g, &mut s.p);
     }
     Ok(s.p)
 }
