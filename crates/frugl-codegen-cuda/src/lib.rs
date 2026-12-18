@@ -138,7 +138,8 @@ pub enum Widen {
     F16,
     /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
     /// step. A is first scaled by a power of two, so no value overflows,
-    /// and each product is off by up to 2^-12 of its size.
+    /// and each product is off by up to 2^-12 of its size. A q8 B is
+    /// rounded to f16 too, which doubles that.
     F16Rounded,
 }
 
@@ -583,11 +584,11 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
 
 /// The `half` argument of the host's GEMMs for `g`: 0 for B widened to
 /// f32, 1 for A in f16 in two parts and 2 for A rounded to f16. A q8 B
-/// always widens to f32.
+/// widens to f16 only with A rounded.
 fn half(g: &Gemm, widen: Widen) -> usize {
     match widen {
-        _ if g.b.dtype == DType::Q8 => 0,
         Widen::F32 => 0,
+        Widen::F16 if g.b.dtype == DType::Q8 => 0,
         Widen::F16 => 1,
         Widen::F16Rounded => 2,
     }

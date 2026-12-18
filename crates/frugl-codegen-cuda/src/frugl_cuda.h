@@ -628,8 +628,9 @@ static inline void frugl_cuda_hgemm(frugl_cuda_model *m, int ta, int tb, int mm,
  * the rest, each with a GEMM of its own. With `half` 2, A is rounded to
  * f16 for one GEMM, so each product is off by up to 2^-12 of its size. B
  * keeps its scale: weights of 65520 or more would overflow, and those below
- * 2^-14 keep fewer bits. A q8 code times its scale needs up to 15 bits and
- * B split too, and three GEMMs in f16 were no faster on a T4 than one in
+ * 2^-14 keep fewer bits. A q8 code times its scale needs up to 15 bits.
+ * With `half` 2 it is rounded to f16 as A is. With `half` 1 B would be
+ * split too, and three GEMMs in f16 were no faster on a T4 than one in
  * f32. */
 static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, int ta, int tb,
                                           long batch, int mm, int n, int k, float alpha, size_t a,

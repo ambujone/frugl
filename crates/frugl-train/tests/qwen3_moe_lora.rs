@@ -254,7 +254,7 @@ fn lora_trains_as_planned() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A CUDA step with frozen weights in q4 takes GPU memory outside its
+/// A CUDA step with frozen weights in q8 or q4 takes GPU memory outside its
 /// arena, where its GEMMs widen them. The most is for the gradient of the
 /// logits that the LM head multiplies. The step rounds it to f16 there, 2
 /// bytes per logit, with a slice of the LM head in f16. Qwen3-30B-A3B at
@@ -269,7 +269,9 @@ fn cuda_steps_count_memory_outside_the_arena() {
     let outside = |w| Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap();
     assert_eq!(outside(Weights::F32), 0);
     let logits = 2 * rows * tokens * v;
-    assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 16);
+    for w in [Weights::Q8, Weights::Q4] {
+        assert_eq!(outside(w), logits + 2 * v * c + 16, "{w:?}");
+    }
 }
 
 /// `frugl export --merge-lora` adds the trained updates to the attention's

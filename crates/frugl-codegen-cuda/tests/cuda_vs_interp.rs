@@ -355,19 +355,40 @@ fn quantized_weights() {
     });
 }
 
-/// The same with A and B in f16 for cuBLAS, as a prompt is read, and the
-/// same limit on the errors.
+/// The same with A and B in f16 for cuBLAS, with A split in two parts and
+/// the same limit on the errors, and with A rounded, as a prompt is read.
+/// A q8 B stays in f32 with A split and is rounded to f16 with A rounded.
 #[test]
 fn quantized_weights_in_f16() {
-    let case = Case {
-        name: "quant_f16",
-        src: include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir"),
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    let case = |name| Case {
+        name,
+        src,
         steps: 2,
         seed: 3,
         int_bounds: &[("idx", 7)],
         scalars: &[],
     };
-    check_with(case, Target::Cuda, tol(), Widen::F16);
+    let calls = |widen, half, q| {
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options("quant_f16"), widen);
+        let (_, cu) = (files.unwrap().files.into_iter())
+            .find(|f| f.0.ends_with(".cu"))
+            .unwrap();
+        cu.matches(&format!("    frugl_cuda_gemm_narrow(m_, {half}, {q}, "))
+            .count()
+    };
+    assert!(calls(Widen::F16, 0, 1) > 0 && calls(Widen::F16, 1, 2) > 0);
+    assert_eq!(calls(Widen::F16, 0, 1), calls(Widen::F16Rounded, 2, 1));
+    assert_eq!(calls(Widen::F16, 1, 2), calls(Widen::F16Rounded, 2, 2));
+    check_with(case("quant_f16"), Target::Cuda, tol(), Widen::F16);
+    let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
+    check_with(
+        case("quant_rounded"),
+        Target::Cuda,
+        rounded,
+        Widen::F16Rounded,
+    );
 }
 
 /// Weights stored in f16: matmuls that read them as B, transposed and as
@@ -508,7 +529,7 @@ fn only_large_quantized_matmuls_widen() {
 /// [`quantized_weights`] that is the slice of `big`, 512 x 256 values,
 /// plus A in f16 for the GEMM of the larger A. A slice of B is at most
 /// 2^22 values, but A in f16 is whole, so the gradient of a large A by
-/// a q4 LM head as stored needs more than the slice does.
+/// a q4 or q8 LM head as stored needs more than the slice does.
 #[test]
 fn gemms_widen_into_memory_outside_the_arena() {
     let bytes = |src: &str, widen| {
@@ -531,18 +552,23 @@ fn gemms_widen_into_memory_outside_the_arena() {
     assert_eq!(bytes(f16, Widen::F32), 4 * slice);
     assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 16);
     assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 16);
-    let head = "param head: q4[16384,512] = normal(0.02)\n\
-                input dy: f32[512,16384]\n\
-                %h = param(head) : q4[16384,512]\n\
-                %hf = cast(%h) : f32[16384,512]\n\
-                %dy = input(dy) : f32[512,16384]\n\
-                %dx = matmul(%dy, %hf) : f32[512,512]\n\
-                output dx = %dx\n";
-    assert_eq!(bytes(head, Widen::F32), 4 << 22);
-    assert_eq!(
-        bytes(head, Widen::F16Rounded),
-        (2 << 22) + 2 * 512 * 16384 + 16
-    );
+    for q in ["q4", "q8"] {
+        let head = format!(
+            "param head: {q}[16384,512] = normal(0.02)\n\
+             input dy: f32[512,16384]\n\
+             %h = param(head) : {q}[16384,512]\n\
+             %hf = cast(%h) : f32[16384,512]\n\
+             %dy = input(dy) : f32[512,16384]\n\
+             %dx = matmul(%dy, %hf) : f32[512,512]\n\
+             output dx = %dx\n"
+        );
+        assert_eq!(bytes(&head, Widen::F32), 4 << 22, "{q}");
+        assert_eq!(
+            bytes(&head, Widen::F16Rounded),
+            (2 << 22) + 2 * 512 * 16384 + 16,
+            "{q}"
+        );
+    }
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
