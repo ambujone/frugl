@@ -1358,13 +1358,12 @@ fn train_block(
         Some((frozen, w)) => {
             let store = match w {
                 Weights::Bf16 => String::new(),
-                Weights::F32 => "  store     f32 for frozen;\n".into(),
-                w => {
-                    let d = w.dtype();
-                    let bits = if d == frugl_ir::DType::Q8 { 8 } else { 4 };
+                Weights::F32 | Weights::F16 => format!("  store     {} for frozen;\n", w.dtype()),
+                Weights::Q8 | Weights::Q4 => {
+                    let bits = if w == Weights::Q8 { 8 } else { 4 };
                     format!(
                         "{:39} // keep the frozen params in {bits} bits (QLoRA)\n",
-                        format!("  store     {d} for frozen;")
+                        format!("  store     {} for frozen;", w.dtype())
                     )
                 }
             };
