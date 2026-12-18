@@ -82,6 +82,8 @@ pub struct Kv {
     /// The step graph that feeds itself and draws its tokens at a
     /// temperature above 0, if it can be made (see [`draw`]).
     pub draw: Option<Graph>,
+    /// As `draw`, for draws with `top_p` or `min_p` but no `top_k`.
+    pub sorted: Option<Graph>,
     /// The prefill that reads [`SHORT`] tokens at once, if `prefill` reads
     /// at least twice as many.
     pub short: Option<Graph>,
@@ -106,6 +108,8 @@ pub const PICKED: &str = "kv_picked";
 /// The state of the draw graph that holds the temperature, `top_k`,
 /// `top_p` and `min_p` it draws with.
 pub const DRAW: &str = "kv_draw";
+/// The state of the sorted draw graph that holds what [`DRAW`] holds.
+pub const SORTED: &str = "kv_sorted";
 /// The state of the draw graph that holds the draw, a value in `[0, 1)`,
 /// of the token that it draws at each position.
 pub const UNIFORM: &str = "kv_uniform";
@@ -150,7 +154,11 @@ impl Kv {
             },
             draw: match recurrent {
                 true => None,
-                false => draw(&step.0, t).ok(),
+                false => draw(&step.0, t, false).ok(),
+            },
+            sorted: match recurrent {
+                true => None,
+                false => draw(&step.0, t, true).ok(),
             },
             short,
             step: step.0,
@@ -231,6 +239,7 @@ impl Kv {
             step: crate::rows::rows(&self.step, rows)?,
             greedy: None,
             draw: None,
+            sorted: None,
             short: None,
             chunk: self.chunk,
             recurrent: false,
@@ -256,18 +265,23 @@ fn greedy(step: &Graph, t: usize) -> Result<Graph, String> {
 /// does (see [`crate::draw`] and [`feeding`]). It draws from the first
 /// [`CLASSES`] tokens, an `i32[1]` state, with the draw at its position
 /// in the state [`UNIFORM`], an `f32[t]`, and the temperature, `top_k`,
-/// `top_p` and `min_p` in the state [`DRAW`], an `f32[4]`.
-fn draw(step: &Graph, t: usize) -> Result<Graph, String> {
+/// `top_p` and `min_p` in the state [`DRAW`], an `f32[4]`. With `sorted`
+/// it draws as [`crate::draw::sorted`] does and the state is [`SORTED`].
+fn draw(step: &Graph, t: usize, sorted: bool) -> Result<Graph, String> {
     feeding(step, t, |g, logits, pos| {
         let mut state = |name: &str, ty: TensorType| {
             let s = g.add_state(name, ty, Init::Zeros, None);
             push(g, Op::State(s), &[], None)
         };
         let classes = state(CLASSES, TensorType::new(DType::I32, [1]))?;
-        let draw = state(DRAW, TensorType::new(DType::F32, [4]))?;
+        let name = if sorted { SORTED } else { DRAW };
+        let draw = state(name, TensorType::new(DType::F32, [4]))?;
         let uniform = state(UNIFORM, TensorType::new(DType::F32, [t]))?;
         let u = push(g, Op::Gather { axis: 0 }, &[uniform, pos], None)?;
-        Ok(crate::draw::drawn(g, logits, classes, draw, u))
+        Ok(match sorted {
+            true => crate::draw::sorted(g, logits, classes, draw, u),
+            false => crate::draw::drawn(g, logits, classes, draw, u),
+        })
     })
 }
 
