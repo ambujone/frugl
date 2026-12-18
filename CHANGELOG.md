@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- CUDA: a LoRA training step runs fewer matmuls. The LoRA layers of a block that read the same value (q, k and v or gate and up) run their first products as one matmul. A rank-16 LoRA step of Qwen3-0.6B runs 1,732 matmuls against 1,816 before and 56 more small copies. The adapter stays stored as before, so checkpoints, safetensors files and exports do not change. Not timed on a GPU yet.
+
 ## 0.5.9 (2026-12-18)
 
 Qwen3.5-0.8B answers questions about pictures in `frugl chat` and `frugl serve`. A LoRA training step on CUDA takes less than half the time it took in 0.5.8. Text at a temperature above 0 is drawn on the GPU. LoRA works on mixture-of-experts models and trained Qwen3-30B-A3B on one 24 GB GPU. `frugl app` saves the trained model to a folder for `frugl chat` or Ollama. frugl also runs the text model of Gemma 4 E4B.
