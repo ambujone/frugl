@@ -142,14 +142,13 @@ out.
 
 **The fit check.** `frugl fit` reads just the model's config.json and
 downloads no weights. LoRA trains a small add-on while the model's own
-weights stay frozen. With a budget of 2 GiB the whole report is:
+weights stay frozen. With a budget of 1.5 GiB the whole report is:
 
 ```
-error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 2.00 GiB: the smallest plan is 2.50 GiB, over by 507.88 MiB
-  with `allow store bf16 for activations` the smallest plan is 2.15 GiB, still over by 152.88 MiB
-  with `allow store int8 for optimizer` the smallest plan is 2.44 GiB, still over by 450.43 MiB
-  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 2.09 GiB, still over by 95.43 MiB
-  with --weights q8 it fits: 1.98 GiB
+error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.53 GiB, over by 33.70 MiB
+  with `allow store bf16 for activations` it fits: 1.48 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
+  with `allow store int8 for optimizer` it fits: 1.48 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
+  with --weights q8 it fits: 1.49 GiB
 ```
 
 `--weights q8` stores the frozen weights in 8 bits. An `allow` line goes in
@@ -291,7 +290,7 @@ error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not 
   with `allow store bf16 for activations` the smallest plan is 15.36 GiB, still over by 7.36 GiB
   with `allow store int8 for optimizer` the smallest plan is 8.56 GiB, still over by 571.48 MiB
   with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.49 GiB, still over by 503.36 MiB
-  with --task lora it fits: 7.92 GiB
+  with --task lora it fits: 7.74 GiB
 ```
 
 Without `--budget` it uses the same 3/4 of your computer's memory as `frugl serve`.
@@ -1232,22 +1231,22 @@ with `--budget 1GiB`:
 
 | rank-16 LoRA, batch 1x1024 | bf16 | q8 | q4 |
 |---|---|---|---|
-| Llama 3.2 1B | 3.54 GiB | 2.46 GiB | 1.89 GiB |
-| Llama 3.2 3B | 7.57 GiB | 4.77 GiB | 3.27 GiB |
-| Qwen3 4B | 9.38 GiB | 5.87 GiB | 4.00 GiB |
-| Llama 3.1 8B | 16.94 GiB | 9.93 GiB | 6.19 GiB |
+| Llama 3.2 1B | 2.96 GiB | 1.89 GiB | 1.31 GiB |
+| Llama 3.2 3B | 6.98 GiB | 4.18 GiB | 2.68 GiB |
+| Qwen3 4B | 8.71 GiB | 5.20 GiB | 3.33 GiB |
+| Llama 3.1 8B | 16.56 GiB | 9.55 GiB | 5.81 GiB |
 
 On a 16 GB Mac, `frugl fit` fits in 12 GiB. Llama 3.1 8B does not fit
 there with bf16 weights, and `frugl fit` says what q8 and q4 give:
 
 ```
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora
-error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.94 GiB, over by 4.94 GiB
+error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.56 GiB, over by 4.56 GiB
 ...
-  with --weights q8 it fits: 11.99 GiB
+  with --weights q8 it fits: 11.85 GiB
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora --weights q4
-unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.69 GiB, 314.37 MiB to spare
-  recomputed in the backward pass: cheap ops in layers 16-31 and outside the layers, every op in layers 0-15
+unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.90 GiB, 106.18 MiB to spare
+  recomputed in the backward pass: cheap ops in layers 13-31 and outside the layers, every op in layers 0-12
 ...
 ```
 
@@ -1277,9 +1276,9 @@ fine-tune does not fit in 15 GiB:
 
 ```
 frugl fit Qwen/Qwen3-8B --task lora --budget 15GiB
-error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 17.48 GiB, over by 2.48 GiB
+error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 16.90 GiB, over by 1.90 GiB
 ...
-  with --weights q8 it fits: 14.82 GiB
+  with --weights q8 it fits: 14.78 GiB
 ```
 
 The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each
@@ -2646,19 +2645,20 @@ frugl plan moe.frugl
 ```
 
 For Qwen3-30B-A3B with q4 weights a rank-16 update adds 13,369,344
-params. `frugl plan` gives 23.36 GiB for 4 rows of 128 tokens, of which
+params. `frugl plan` gives 21.95 GiB for 4 rows of 128 tokens, of which
 16.04 GiB are the params. With `--budget 21.5GiB` it recomputes values in
-the backward pass and plans 21.43 GiB, and with `--budget 17GiB` 16.92 GiB.
+the backward pass and plans 21.50 GiB, and with `--budget 17GiB` 16.96 GiB.
 `frugl fit Qwen/Qwen3-30B-A3B --task lora --weights q4 --budget 21.5GiB`
-plans 21.31 GiB for one row of 1,024 tokens.
+plans 21.44 GiB for one row of 1,024 tokens.
 
-Qwen3-30B-A3B trained this way for 30 steps of 4 x 128 tokens on one NVIDIA
-A10 with 24 GB, on conversations from databricks-dolly-15k. The plan was
-21.43 GiB and the GPU peaked at 22,363 MiB (21.84 GiB). That plan did not
-count [156 MiB](#cuda) that frugl counts now. A step took 4.94 s at the
-median. The loss on held-out conversations went from 2.506 to 1.537.
-`--save` wrote only the LoRA, a file of 53.5 MB, and `frugl sample` answered
-with it. This was one short run and no test of how good the model is.
+Qwen3-30B-A3B trained this way for 30 steps of 4 x 128 tokens on one NVIDIA A10
+with 24 GB, on conversations from databricks-dolly-15k. The plan was 21.43 GiB
+and the GPU peaked at 22,363 MiB (21.84 GiB). That plan did not count 156 MiB
+[outside the arena](#cuda). frugl counts that memory now and needs less of it.
+A step took 4.94 s at the median. The loss on held-out conversations went from
+2.506 to 1.537. `--save` wrote only the LoRA, a file of 53.5 MB, and
+`frugl sample` answered with it. This was one short run and no test of how good
+the model is.
 
 `crates/frugl-train/tests/qwen3_moe_lora.rs` checks the step on a model
 with 3 layers and 8 experts, 3 for each token. Every gradient of the 24
@@ -3387,21 +3387,22 @@ s for 1,000. At a context of 4096 it took 1.2 s for 2,000 and 3.1 s for 3,900.
 `frugl chat` started its reply after 0.15 s for a short message, 0.32 s for
 about 100 new tokens and 0.34 s for about 200.
 
-An empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126
-MiB above the arena for a GPT-2 124M training step and 134 MiB above it for
-the server in the table. A training step also takes memory outside the
-arena where its matmuls widen frozen weights. When the LM head is frozen in
-bf16, f16 or q4 the step rounds the gradient of the logits to f16 there, 2
-bytes for each logit of a batch: 156 MiB for Qwen3-30B-A3B at 4 x 128
-tokens. `frugl train --backend cuda` and `frugl plan --backend cuda` count
-that memory in the plan and in `--budget`, and the arena gets the rest.
-Their last line adds 512 MiB for CUDA itself (its context, cuBLAS and the
-code of the kernels), which no budget counts. GPUs peaked 125 to 140 MiB
-above the rest on a T4, 255 to 280 MiB on an A10 and about 420 MiB on an
-L40S. A LoRA step of Qwen3-30B-A3B planned 21.43 GiB in a budget of 21.5
-GiB before the f16 gradient was counted, and the A10 peaked at 22,363 MiB:
-156 MiB more for that gradient and about 260 MiB for CUDA. Leave the memory
-for CUDA free when you set a budget. `frugl serve` counts neither.
+An empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126 MiB
+above the arena for a GPT-2 124M training step and 134 MiB above it for the
+server in the table. A training step also takes memory outside the arena where
+its matmuls widen frozen weights. When the LM head is frozen in bf16, f16 or q4
+the step rounds the gradient of the logits to f16 there, 2 bytes for each
+logit. A step computes [64 rows of logits at a
+time](memory-planning.md#losses-in-chunks) for such a vocabulary, so that is 27
+MiB for Qwen3-30B-A3B at 4 x 128 tokens. `frugl train --backend cuda` and
+`frugl plan --backend cuda` count that memory in the plan and in `--budget`,
+and the arena gets the rest. Their last line adds 512 MiB for CUDA itself (its
+context, cuBLAS and the code of the kernels), which no budget counts. GPUs
+peaked 125 to 140 MiB above the rest on a T4, 255 to 280 MiB on an A10 and
+about 420 MiB on an L40S. A LoRA step of Qwen3-30B-A3B planned 21.43 GiB in a
+budget of 21.5 GiB before the f16 gradient was counted, and the A10 peaked at
+22,363 MiB: 156 MiB more for that gradient and about 260 MiB for CUDA. Leave
+the memory for CUDA free when you set a budget. `frugl serve` counts neither.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
 against the C backend and eager PyTorch 2.11.0 (`bench/torch_gpt.py

@@ -279,12 +279,14 @@ passes in this order:
 2. `remat.rs` rewrites the graph with those recomputations and moves each
    optimizer update up to just after its gradient is complete. For CUDA it
    waits for the gradients that one GEMM computes together with its own.
-3. With an `allow` line, `lower.rs` stores forward values in bf16 or f16
+3. `chunk.rs` computes the logits, the cross entropy and their gradient in
+   chunks of rows: always for CUDA, under a budget for the CPU and Metal.
+4. With an `allow` line, `lower.rs` stores forward values in bf16 or f16
    and `quant.rs` stores optimizer state in int8.
-4. The scheduler runs on the result.
-5. `inplace.rs` makes updates write params and optimizer state in place
+5. The scheduler runs on the result.
+6. `inplace.rs` makes updates write params and optimizer state in place
    when no later kernel reads the old value.
-6. `live.rs` gives each buffer a live interval. `pack.rs` packs buffers
+7. `live.rs` gives each buffer a live interval. `pack.rs` packs buffers
    from largest to smallest, each into the smallest gap that fits.
    `verify.rs` checks overlap, alignment and bounds.
 
