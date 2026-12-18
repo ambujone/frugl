@@ -1139,6 +1139,129 @@ fn rows_join_only_their_own_sums() {
     assert_eq!((n.rows, n.elementwise, n.loops()), (2, 1, 3));
 }
 
+/// The training step of one attention layer with `heads` query heads for
+/// each of two key and value heads, over a batch of `batch` rows of 40
+/// tokens, with `scores` as the operand of its softmax. Queries, keys and
+/// values come from tables of their own, so no gradient is a sum of
+/// matmuls, whose last bits CUDA does not keep.
+fn attention_step(batch: usize, heads: usize, scores: &str) -> Graph {
+    let src = format!(
+        "const V = 11;  const B = {batch};  const T = 40;
+const NKV = 2;  const G = {heads};  const HS = 8;
+const QC = NKV * G * HS;  const KC = NKV * HS;
+
+model Attention {{
+  param q_e: f32[V, QC] = normal(0.5);
+  param k_e: f32[V, KC] = normal(0.5);
+  param v_e: f32[V, KC] = normal(0.5);
+  param o_w: f32[V, QC] = normal(0.5);
+}}
+
+fn forward(m: Attention, idx: i32[B, T]) -> f32[B, T, V] {{
+  let q = m.q_e[idx].reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
+  let k = m.k_e[idx].reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let v = m.v_e[idx].reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
+  let keep = (idx != 0).reshape(B, 1, 1, 1, T);
+  let s = q @ k.T * (1.0 / sqrt(HS));
+  let p = softmax({scores}, -1);
+  return (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC) @ m.o_w.T;
+}}
+
+optimizer SGD(lr: f32) {{
+  step(p, g, t) {{
+    p = p - lr * g;
+  }}
+}}
+
+train attention {{
+  model     Attention;
+  data      train = tokens(\"train.bin\", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 0.5);
+  steps     1;
+}}
+"
+    );
+    let m = frugl_front::compile(&src).unwrap();
+    build_step(&m.graph, "loss", Optimizer::Sgd).unwrap().graph
+}
+
+/// The softmax of an attention runs as one kernel each way with its mask
+/// and scale, for a causal mask, a window, a batch with padding, grouped
+/// heads and a batch of one. CUDA keeps the bits of the kernels of
+/// [`Target::Gpu`], which store the masked scores and each gradient and
+/// copy the heads for each matmul. The loop kernels of both are counted. A
+/// batch of one has as many, since the copies it drops already ran as part
+/// of another one.
+#[test]
+fn attention_runs_its_softmax_as_one_kernel_each_way() {
+    let causal = "causal_mask(s)";
+    let padded = "causal_mask(where(keep, s, -1e9))";
+    let masked = "softmax_bwd+causal_mask+mul";
+    for (name, batch, heads, scores, grad, loops) in [
+        ("causal", 3, 2, causal, masked, (23, 19)),
+        ("window", 3, 2, "causal_mask(s, window=5)", masked, (23, 19)),
+        (
+            "padded",
+            3,
+            2,
+            padded,
+            "softmax_bwd+causal_mask+where+mul",
+            (23, 19),
+        ),
+        (
+            "padded_only",
+            3,
+            2,
+            "where(keep, s, -1e9)",
+            "softmax_bwd+where+mul",
+            (23, 19),
+        ),
+        ("no_groups", 3, 1, causal, masked, (16, 14)),
+        ("batch_of_one", 1, 2, causal, masked, (17, 17)),
+    ] {
+        let g = attention_step(batch, heads, scores);
+        let src: &'static str = Box::leak(text::print(&g).into_boxed_str());
+        let kernels = |target| {
+            let mut p = schedule_for(&g, target).unwrap();
+            frugl_plan::update_in_place(&mut p);
+            let layout = frugl_plan::plan_for(&p, target).layout;
+            (p, layout)
+        };
+        let ((p, layout), (gp, glayout)) = (kernels(Target::Cuda), kernels(Target::Gpu));
+        let softmax: Vec<&str> = (p.kernels.iter())
+            .filter_map(|k| k.label.split(' ').next())
+            .filter(|l| l.contains("mask") || l.contains("softmax") && !l.contains("xent"))
+            .collect();
+        assert_eq!(softmax, ["softmax", grad], "{name}");
+        let n = check(Case {
+            name: Box::leak(format!("attention_{name}").into_boxed_str()),
+            src,
+            steps: 2,
+            seed: 43,
+            int_bounds: &[("idx", 11), ("tgt", 11)],
+            scalars: &[("lr", 0.5)],
+        });
+        let before = counts(&gp, &glayout).loops();
+        assert_eq!((before, n.loops()), loops, "{name}");
+        if !have_cc() {
+            continue;
+        }
+        let dir = scratch(&format!("attention_bits_{name}"));
+        let scalars = [("lr", 0.5)];
+        let feed = random_feed(&g, 3, 11, &scalars);
+        std::fs::write(dir.join("feed.bin"), feed).unwrap();
+        let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        let [cuda, gpu] = [("cuda", &p, &layout), ("gpu", &gp, &glayout)].map(|(n, p, layout)| {
+            let files = emit(p, layout, &options(n)).unwrap().files;
+            build(&dir, n, &files, n, false);
+            dump(&dir, n, 3, 1, &scalars, &format!("{n}.dump"), &[])
+        });
+        assert!(cuda == gpu, "{name}: the results differ");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// An out-of-range index fails the step instead of reading or writing
 /// outside the table, in gather and in scatter_add.
 #[test]
