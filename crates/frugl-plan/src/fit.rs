@@ -1,6 +1,7 @@
 //! Fitting a training step into a memory budget.
 
 use crate::cut::{Tier, choose};
+use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
 use crate::quant::{BLOCK, Int8State, quantize};
@@ -188,13 +189,13 @@ pub struct Fit {
     pub lowered: Option<Lowered>,
     /// Optimizer state stored in int8, if any.
     pub quantized: Option<Quantized>,
-    /// Nodes that recompute a forward value.
+    /// Nodes that recompute a forward value in the groups of `recompute`.
     pub recomputed: usize,
     /// Floating-point operations of the step, by [`node_flops`](crate::node_flops).
     pub flops: u64,
-    /// Floating-point operations of the step without recomputation.
+    /// Floating-point operations of the step planned without a budget.
     pub base_flops: u64,
-    /// Planned bytes of the step without recomputation.
+    /// Planned bytes of the step planned without a budget.
     pub base_bytes: u64,
 }
 
@@ -209,9 +210,9 @@ impl Fit {
     }
 
     /// The extra floating-point operations of recomputation and of lower
-    /// precision.
+    /// precision. A budget can also choose a plan with a little less work.
     pub fn extra_flops(&self) -> u64 {
-        self.flops - self.base_flops
+        self.flops.saturating_sub(self.base_flops)
     }
 
     /// The report of a plan that fits `budget`, as `frugl plan` prints it:
@@ -242,7 +243,7 @@ impl Fit {
         let casts = self.lowered.as_ref().map_or(0, |l| l.flops)
             + self.quantized.as_ref().map_or(0, |q| q.flops);
         if !self.recompute.is_empty() {
-            let extra = self.extra_flops() - casts;
+            let extra = (self.flops - casts).saturating_sub(self.base_flops);
             s.push(format!(
                 "recomputed in the backward pass: {}\n  \
                  {} values, {} more per step (+{:.2}%), {} planned without recomputation",
@@ -390,7 +391,8 @@ impl std::error::Error for FitError {}
 /// storing values in lower precision only where `allow` permits it.
 ///
 /// The step always gets its optimizer updates moved up (see
-/// [`rewrite`]), which costs nothing. If it then does not fit, plans that
+/// [`rewrite`]), which costs nothing, and computes again what costs next to
+/// nothing (see [`inline`]). If it then does not fit, plans that
 /// recompute more and more forward values in the backward pass are tried
 /// in order of extra work and the first that fits is returned:
 ///
@@ -471,6 +473,8 @@ struct Way {
 pub struct Planner<'a> {
     g: Cow<'a, Graph>,
     target: Target,
+    /// The values that every plan computes where it reads them.
+    inline: Vec<bool>,
     /// The recomputations still to try, in order.
     cands: std::vec::IntoIter<Recompute>,
     /// The distinct recomputations reached so far, in order.
@@ -506,6 +510,7 @@ impl<'a> Planner<'a> {
             cands.push(r.clone());
         }
         Planner {
+            inline: inline(&g),
             g,
             target,
             cands: cands.into_iter(),
@@ -623,7 +628,11 @@ impl<'a> Planner<'a> {
     fn reach(&mut self) -> bool {
         for c in self.cands.by_ref() {
             let g = &*self.g;
-            let marks = choose(g, |grp| c.tier(grp));
+            let mut marks = choose(g, |grp| c.tier(grp));
+            // The cut of a group already recomputes them if it is best.
+            for (i, m) in marks.iter_mut().enumerate() {
+                *m |= self.inline[i] && c.tier(g.nodes[i].origin.layer) == Tier::Keep;
+            }
             if self.plans.last().is_some_and(|p| p.marks == marks) {
                 continue;
             }
@@ -771,7 +780,7 @@ impl<'a> Planner<'a> {
 
     /// Finishes `fit`, plan `k` stored as `s`: what it would take with its
     /// activations or its optimizer state in f32 instead, and the planned
-    /// bytes without recomputation.
+    /// bytes without a budget.
     fn finish(&mut self, fit: &mut Fit, k: usize, s: Store) -> Result<(), FitError> {
         if let Some(l) = &mut fit.lowered {
             l.f32_bytes = self.make_bytes(
@@ -909,7 +918,9 @@ fn make(
     let recomputed = graph
         .nodes
         .iter()
-        .filter(|n| n.origin.phase == Phase::Recompute)
+        .filter(|n| {
+            n.origin.phase == Phase::Recompute && recompute.tier(n.origin.layer) != Tier::Keep
+        })
         .count();
     let f32_flops = flops(&graph);
     let (graph, lowered) = match s.activations {

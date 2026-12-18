@@ -128,15 +128,15 @@ fn plan_reports_the_budget() {
         "{json}"
     );
     assert!(
-        json.contains(r#""fits":true,"plan":{"total":1743104,"#),
+        json.contains(r#""fits":true,"plan":{"total":1283456,"#),
         "{json}"
     );
     let r = report(&json);
     for line in [
         "training step with AdamW\n",
         "param and optimizer state updates: 84 of 84 written in place\n",
-        "total planned          1.66 MiB  (1743104 bytes)\n",
-        "budget 64.00 MiB: fits, 62.34 MiB to spare\n",
+        "total planned          1.22 MiB  (1283456 bytes)\n",
+        "budget 64.00 MiB: fits, 62.78 MiB to spare\n",
     ] {
         assert!(r.contains(line), "no `{line}` in {r}");
     }
@@ -195,7 +195,7 @@ fn plans_gpt2_without_its_files() {
     assert_eq!(status, 0, "{json}");
     assert!(json.contains(r#""layers":12,"#), "{json}");
     assert!(
-        report(&json).contains("budget 2.00 GiB: fits, 72.94 MiB to spare\n"),
+        report(&json).contains("budget 2.00 GiB: fits, 199.69 MiB to spare\n"),
         "{json}"
     );
     unsafe { frugl_plans_drop(p) };
@@ -314,7 +314,7 @@ fn plans_a_model_from_its_config() {
     assert!(json.contains(r#""persistent":4341853440,"#), "{json}");
     let r = report(&json);
     assert!(
-        r.contains("total planned          5.11 GiB  (5486836224 bytes)\n"),
+        r.contains("total planned          4.89 GiB  (5255166464 bytes)\n"),
         "{r}"
     );
 
@@ -363,7 +363,7 @@ fn plans_lora_from_a_config() {
     assert!(json.contains(r#""persistent":743303040,"#), "{json}");
     let r = report(&json);
     assert!(
-        r.contains("total planned          1.38 GiB  (1486941312 bytes)\n"),
+        r.contains("total planned          1.23 GiB  (1319169152 bytes)\n"),
         "{r}"
     );
     unsafe { frugl_plans_drop(p) };

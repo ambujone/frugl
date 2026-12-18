@@ -290,6 +290,17 @@ pub fn losses_step() -> Graph {
     build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph
 }
 
+/// The training step of a SwiGLU layer as it is, with its updates moved up,
+/// and as planned without a budget, which keeps two values fewer.
+#[allow(dead_code)] // Not every backend's tests run it.
+pub fn swiglu_steps() -> [Graph; 2] {
+    let fwd = frugl_ir::text::parse(include_str!("../graphs/swiglu.fgir")).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    let marks = frugl_plan::inline(&g);
+    assert_eq!(marks.iter().filter(|&&m| m).count(), 3);
+    [&[], &marks[..]].map(|m| frugl_plan::rewrite(&g, m))
+}
+
 /// The training step of examples/tiny and its number of classes.
 pub fn tiny_step() -> (Graph, u64) {
     let m = frugl_front::compile(include_str!("../../../../examples/tiny/tiny.frugl")).unwrap();
