@@ -21,14 +21,14 @@ If the step does not fit, the compiler has three ways to make it smaller:
 - It recomputes activations in the backward pass instead of keeping them
   from the forward pass. The step still gives the same losses and params,
   bit for bit, so this is always allowed. GPT-2 124M at batch 4x64 fits in
-  1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 8.87 GiB
-  to 3.08 GiB with 16% more.
+  1.59 GiB with 15% more FLOPs and at batch 16x256 it goes from 8.26 GiB
+  to 2.48 GiB with 16% more.
 - It stores the activations kept for the backward pass in bf16 (bfloat16,
   a 16-bit float with the range of f32) or f16. GPT-2 at batch 16x256 then
-  fits in 2.62 GiB.
+  fits in 2.40 GiB.
 - It stores optimizer state in int8, with one scale for each block of 256
   values. GPT-2 at batch 4x64 then fits in 924 MiB, and at batch 16x256 in
-  1.93 GiB with bf16 activations as well.
+  1.71 GiB with bf16 activations as well.
 
 The last two change results a little. The compiler uses them only where
 the train block has an `allow` line and only when no plan with as little
@@ -37,7 +37,7 @@ extra work fits.
 The compiler tries its plans in order of extra work and picks the first one
 that fits. Lower precision can save work as well as memory: with bf16
 allowed, GPT-2 at batch 16x256 fits a 4 GiB budget with 0.18% more work
-instead of 11%. If no plan fits, the compiler rejects the program with an
+instead of 7%. If no plan fits, the compiler rejects the program with an
 itemised report of the smallest plan it found.
 
 A smaller budget takes more computing:
@@ -47,7 +47,7 @@ A smaller budget takes more computing:
   <img src="img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. Measured peaks: PyTorch eager 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl 3.13 GiB.">
 </picture>
 
-*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peaks are for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan.*
+*GPT-2 124M at batch 16x256. The plans are from `frugl plan` at each budget. The measured peaks are for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before the gradient of the loss was written over the logits, which takes 0.6 GiB off the plan without a budget and off the smallest one.*
 
 ## Packing buffers
 
@@ -56,8 +56,10 @@ complete, so gradients do not wait for the end of the backward pass. It
 finds when each transient buffer is live in the kernel order and packs the
 buffers into one arena (a single block of memory that holds every buffer)
 with greedy-by-size best fit, so buffers that are never live at the same
-time share memory. An elementwise kernel may write its output over an input
-that dies in it, such as a gradient sum over one of its terms. A verifier
+time share memory. A kernel may write its output over an input that dies in
+it, such as a gradient sum over one of its terms or a softmax over its
+scores. The gradient of the cross entropy goes over the logits that way,
+unless something reads the logits later, such as a second loss. A verifier
 checks every layout for overlap, alignment and arena bounds. With the
 portable GEMM (general matrix multiply), the planned build gives
 bit-identical results to a build without reuse.
@@ -214,38 +216,38 @@ recomputation matters more:
 
 | GPT-2 124M, batch 16x256 | planned | extra FLOPs | `--budget` |
 |---|---|---|---|
-| no recomputation | 8.87 GiB | 0 | `none` |
-| cheap ops in every layer | 5.47 GiB | 0.05% | `5.48GiB` |
-| also every op in every layer | 3.08 GiB | 16% | `3.1GiB` |
-| also activations in bf16 | 2.62 GiB | 16% | `2GiB` (fails) |
-| also optimizer state in int8 | 1.93 GiB | 17% | `2GiB` (fails) |
+| no recomputation | 8.26 GiB | 0 | `none` |
+| cheap ops in every layer | 4.88 GiB | 0.05% | `4.9GiB` |
+| also every op in every layer | 2.48 GiB | 16% | `2.5GiB` |
+| also activations in bf16 | 2.40 GiB | 16% | `1.7GiB` (fails) |
+| also optimizer state in int8 | 1.71 GiB | 17% | `1.7GiB` (fails) |
 
 Each row is `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`.
 The file has no `allow` line, so the last two rows come from the failure
-report at `2GiB`. They need `allow store bf16 for activations;` and
+report at `1.7GiB`. They need `allow store bf16 for activations;` and
 `allow store int8 for optimizer;` in the train block. With int8 state and
-f32 activations, the smallest plan is 2.39 GiB. With the bf16 line, the
+f32 activations, the smallest plan is 1.79 GiB. With the bf16 line, the
 planner can trade precision for work as well as for memory. At
 `--budget 4GiB` it recomputes cheap ops in layers 0-10 and stores 103
 values in bf16, 3.97 GiB with 0.18% more work. The f32 plan also recomputes
-every op in layers 0-7, 3.88 GiB with 10.75% more. Here `gpt2_bf16.frugl`
+every op in layers 0-4, 3.87 GiB with 6.74% more. Here `gpt2_bf16.frugl`
 is `gpt2_16x256.frugl` with the `allow` line for bf16 added:
 
 ```
 ./target/release/frugl plan gpt2_bf16.frugl --budget 4GiB
 ...
 recomputed in the backward pass: cheap ops in layers 0-10
-  759 values, 1.52 GFLOP more per step (+0.05%), 8.87 GiB planned without recomputation
+  759 values, 1.52 GFLOP more per step (+0.05%), 8.26 GiB planned without recomputation
 stored in bf16 for the backward pass: 103 values in layers 0-11 and outside the layers
-  1.81 GiB less than in f32, 4.01 GFLOP of conversions per step (+0.13%)
+  1.20 GiB less than in f32, 4.01 GFLOP of conversions per step (+0.13%)
 ```
 
 Without the `allow` line, the failure report ends with what bf16 and int8
-would give. At `--budget 3GiB`:
+would give. At `--budget 2.45GiB`:
 
 ```
-  with `allow store bf16 for activations` it fits: 2.92 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
-  with `allow store int8 for optimizer` it fits: 2.98 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
+  with `allow store bf16 for activations` it fits: 2.40 GiB, recomputing every op in layers 0-11 and outside the layers
+  with `allow store int8 for optimizer` it fits: 2.38 GiB, recomputing cheap ops in layers 9-11 and outside the layers, every op in layers 0-8
 ```
 
 At batch 4x64, bf16 barely lowers the floor. Its smallest plan stores 14
@@ -270,6 +272,8 @@ which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 These runs check the plans against real processes and against PyTorch. Each
 trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on the CPU
 of an Apple M4 with 16 GB, from random weights and without evaluation.
+They are from before the gradient of the loss was written over the logits.
+frugl now plans 8.26 GiB without a budget and 2.48 GiB at the smallest.
 PyTorch is 2.15 with the same model and AdamW settings. The first two runs
 are in eager mode (`bench/torch_gpt.py --config gpt2-124m`). The checkpointed run wraps each
 layer in `torch.utils.checkpoint`, which keeps only the layer's input for
