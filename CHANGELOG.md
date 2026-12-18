@@ -53,6 +53,7 @@ A LoRA training step needs less memory and is a little faster on CUDA. Qwen3-0.6
 - `frugl export --gguf` takes no memory for a wrong `vocab_size` in a `config.json`. It compares the number with the rows of the embedding first.
 - frugl is under the MIT license only. Releases up to 0.5.9 stay under the licenses they came with.
 - Docs: [What frugl checks, tests and trusts](docs/trust.md) says in one page what you can rely on and where the gaps are.
+- CUDA: a LoRA training step runs fewer matmuls. The LoRA layers of a block that read the same value (q, k and v or gate and up) run their first products as one matmul. A rank-16 LoRA step of Qwen3-0.6B runs 1,732 matmuls against 1,816 before and 56 more small copies. The adapter stays stored as before, so checkpoints, safetensors files and exports do not change. Not timed on a GPU yet.
 
 ## 0.5.9 (2026-12-18)
 
