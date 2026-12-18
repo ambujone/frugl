@@ -1468,10 +1468,23 @@ impl Sched<'_> {
             Val::Picked(p) => Some(p),
             _ => None,
         };
-        let groups = match picked {
+        let (mut a, b) = (arg(0), arg(1));
+        let mut groups = match picked {
             Some(_) => None,
-            None => grouped(&arg(0), aty_, &arg(1), bty, *ta),
+            None => grouped(&a, aty_, &b, bty, *ta),
         };
+        // The rows of a copy of A follow each other through its groups. So
+        // if A is copied, B need not be copied for each group.
+        if self.target == Target::Cuda && picked.is_none() && groups.is_none() {
+            let copy = Val::View(View::whole(BufferId(0), &aty_.shape));
+            if grouped(&copy, aty_, &b, bty, *ta).is_some()
+                && self.stored(&a, aty_, *ta, false).is_none()
+            {
+                let buf = self.materialize(&a, aty_, src, "matmul");
+                a = Val::View(View::whole(buf, &aty_.shape));
+                groups = grouped(&a, aty_, &b, bty, *ta);
+            }
+        }
         let (a, b, batch, m) = match groups {
             Some((a, b)) => {
                 let rows = a.shape[a.shape.len() - 2];
@@ -1482,7 +1495,7 @@ impl Sched<'_> {
             }
             None => {
                 let batch = ty.shape[..r - 2].iter().product();
-                ((arg(0), aty_.clone()), (arg(1), bty.clone()), batch, m)
+                ((a, aty_.clone()), (b, bty.clone()), batch, m)
             }
         };
         let (a, ta) = self.matrix(&a.0, &a.1, *ta, false, src);
@@ -2104,13 +2117,9 @@ impl Sched<'_> {
     }
 
     /// A GEMM operand for `v` of type `ty` (`[..batch, rows, cols]`), stored
-    /// transposed if `trans`. Strided views are used in place when they are a
-    /// row-major matrix or its transpose with one batch stride. Otherwise the
-    /// operand is copied, as is a view of a bf16 or f16 buffer, unless it is
-    /// `B` (`is_b`) and a param stored in bf16, q8 or q4, which the GEMM
-    /// reads as it is. A quantized B must start each row as stored, and
-    /// each batch, at a block. Returns the matrix and the transpose flag to
-    /// use.
+    /// transposed if `trans`: where it lies if a GEMM can read it there (see
+    /// [`Sched::stored`]) and else a copy. Returns the matrix and the
+    /// transpose flag to use.
     fn matrix(
         &mut self,
         v: &Val,
@@ -2119,6 +2128,29 @@ impl Sched<'_> {
         is_b: bool,
         src: &Src,
     ) -> (Matrix, bool) {
+        if let Some(m) = self.stored(v, ty, trans, is_b) {
+            return m;
+        }
+        let r = ty.rank();
+        let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
+        let buf = self.materialize(v, ty, src, "matmul");
+        let m = Matrix {
+            buf,
+            dtype: ty.dtype,
+            offset: 0,
+            ld: cols,
+            batch_stride: if r > 2 { rows * cols } else { 0 },
+        };
+        (m, trans)
+    }
+
+    /// The operand of [`Sched::matrix`] where it lies, if a GEMM can read it
+    /// there: a strided view that is a row-major matrix or its transpose
+    /// with one batch stride. A view of a bf16 or f16 buffer is not, unless
+    /// it is `B` (`is_b`) and a param stored in bf16, q8 or q4, which the
+    /// GEMM reads as it is. A quantized B must start each row as stored, and
+    /// each batch, at a block.
+    fn stored(&self, v: &Val, ty: &TensorType, trans: bool, is_b: bool) -> Option<(Matrix, bool)> {
         let r = ty.rank();
         let (rows, cols) = (ty.shape[r - 2], ty.shape[r - 1]);
         // A GEMM reads a bf16, q8 or q4 weight as it is, and on a GPU an
@@ -2154,22 +2186,14 @@ impl Sched<'_> {
                         || (offset as isize % q == 0 && ld % q == 0 && bs as isize % q == 0)
                 };
                 if sc == 1 && sr >= cols as isize && at_blocks(sr) {
-                    return (m(sr), trans);
+                    return Some((m(sr), trans));
                 }
                 if sr == 1 && sc >= rows as isize && at_blocks(sc) {
-                    return (m(sc), !trans);
+                    return Some((m(sc), !trans));
                 }
             }
         }
-        let buf = self.materialize(v, ty, src, "matmul");
-        let m = Matrix {
-            buf,
-            dtype: ty.dtype,
-            offset: 0,
-            ld: cols,
-            batch_stride: if r > 2 { rows * cols } else { 0 },
-        };
-        (m, trans)
+        None
     }
 
     fn outputs(&mut self) {

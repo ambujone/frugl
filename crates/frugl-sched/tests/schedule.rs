@@ -661,3 +661,33 @@ output f = %f
     assert_eq!(p.buffer(gs[2].a.buf).kind, BufKind::Temp);
     assert_eq!(muls(&p), 1);
 }
+
+fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
+    p.kernels.iter().map(|k| &k.label[..]).collect()
+}
+
+/// For CUDA the groups of query heads that read one value head share it in
+/// a matmul whose A has to be copied: the copy of A has the rows of a group
+/// next to each other. Metal copies B for each group.
+#[test]
+fn groups_share_b_when_a_is_copied() {
+    let g = text::parse(
+        "input o: f32[2,3,2,2,4]\ninput v: f32[2,2,1,5,4]\n\
+         %o = input(o) : f32[2,3,2,2,4]\n%v = input(v) : f32[2,2,1,5,4]\n\
+         %a = permute(%o, perm=[0,2,3,1,4]) : f32[2,2,2,3,4]\n\
+         %b = broadcast(%v) : f32[2,2,2,5,4]\n\
+         %s = matmul(%a, %b, tb) : f32[2,2,2,3,5]\noutput s = %s\n",
+    )
+    .unwrap();
+    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    let copy = "copy f32[2,2,2,3,4] for matmul";
+    let both = [copy, "copy f32[2,2,2,5,4] for matmul"];
+    assert_eq!(labels(&metal)[..2], both);
+    assert_eq!((gemms(&metal)[0].batch, gemms(&metal)[0].m), (8, 3));
+
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    assert_eq!(labels(&p), [copy, "matmul f32[2,2,2,3,5]"]);
+    let gemm = gemms(&p)[0];
+    assert_eq!((gemm.batch, gemm.m), (4, 6));
+    assert_eq!(p.buffer(gemm.b.buf).kind, BufKind::Input);
+}
