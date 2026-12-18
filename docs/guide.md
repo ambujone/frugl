@@ -1208,8 +1208,10 @@ the formats that [`--weights`](#commands) gives sampling. With
   store     q4 for frozen;              // keep the frozen params in 4 bits (QLoRA)
 ```
 
-`--weights` on `frugl train`, `frugl plan` and `frugl fit` overrides the
-line for one run. As for sampling, the weights of matmuls and the token
+`frugl sample`, `frugl chat` and `frugl serve` store the weights of the
+program as the line says. `--weights` on these commands and on
+`frugl train`, `frugl plan` and `frugl fit` overrides the line for one
+run. As for sampling, the weights of matmuls and the token
 embedding are quantized in blocks of 32 values with a bf16 scale each,
 and the norm weights stay bf16. The backward pass reads each weight
 again, with its rows and columns swapped, to compute the gradient of the
