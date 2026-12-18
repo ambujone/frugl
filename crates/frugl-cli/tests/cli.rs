@@ -2061,7 +2061,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         lines[0],
         format!(
             "error: {config}: a full fine-tune at batch 1 x 1024 tokens does not fit in \
-             1.00 MiB: the smallest plan is 881.57 MiB, over by 880.57 MiB"
+             1.00 MiB: the smallest plan is 802.07 MiB, over by 801.07 MiB"
         )
     );
     assert_eq!(
@@ -2072,7 +2072,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert_eq!(
         lines[4],
         "  with --task lora and `allow store bf16 for activations, store int8 for optimizer` \
-         the smallest plan is 378.52 MiB, still over by 377.52 MiB"
+         the smallest plan is 284.77 MiB, still over by 283.77 MiB"
     );
     assert_eq!(lines.len(), 5, "{text}");
     let (ok, text) = fit(&[&config, "--budget", "700MiB"]);
@@ -2083,12 +2083,12 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     );
     assert!(!text.contains("--task lora"), "{text}");
     // LoRA that does not fit gives what q8 or q4 frozen weights would.
-    let (ok, text) = fit(&[&config, "--budget", "440MiB", "--task", "lora"]);
+    let (ok, text) = fit(&[&config, "--budget", "255MiB", "--task", "lora"]);
     assert!(!ok);
     assert!(
         text.ends_with(
-            "\n  with --weights q8 the smallest plan is 446.00 MiB, still over by 6.00 MiB\
-             \n  with --weights q4 it fits: 425.75 MiB\n"
+            "\n  with --weights q8 the smallest plan is 256.25 MiB, still over by 1.25 MiB\
+             \n  with --weights q4 it fits: 236.00 MiB\n"
         ),
         "{text}"
     );
@@ -2110,23 +2110,23 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     // one, and last a shorter context.
     for (args, want) in [
         (
-            &["--budget", "350MiB", "--task", "lora"][..],
-            "\n  with --weights q4 the smallest plan is 425.75 MiB, still over by 75.75 MiB\
-             \n  with --weights q4 and `allow store bf16 for activations` it fits: 324.00 MiB\n",
+            &["--budget", "232MiB", "--task", "lora"][..],
+            "\n  with --weights q4 the smallest plan is 236.00 MiB, still over by 4.00 MiB\
+             \n  with --weights q4 and `allow store bf16 for activations` it fits: 230.26 MiB\n",
         ),
         (
-            &["--budget", "1GiB", "--task", "lora", "--batch", "4"],
-            "\n  with --weights q4 the smallest plan is 1.57 GiB, still over by 587.51 MiB\
-             \n  with --batch 2 and `accumulate 2` it fits: 1007.08 MiB\n",
+            &["--budget", "800MiB", "--task", "lora", "--batch", "4"],
+            "\n  with --weights q4 the smallest plan is 852.51 MiB, still over by 52.51 MiB\
+             \n  with --batch 2 and `accumulate 2` it fits: 752.96 MiB\n",
         ),
         (
-            &["--budget", "700MiB", "--batch", "4"],
-            "\n  with --batch 1, `accumulate 4` and --task lora it fits: 674.51 MiB\n",
+            &["--budget", "500MiB", "--batch", "4"],
+            "\n  with --batch 1, `accumulate 4` and --task lora it fits: 484.76 MiB\n",
         ),
         (
-            &["--budget", "200MiB", "--task", "lora"],
-            "\n  with --weights q4 the smallest plan is 425.75 MiB, still over by 225.75 MiB\
-             \n  with --context 256 it fits: 196.26 MiB, training on shorter rows\n",
+            &["--budget", "130MiB", "--task", "lora"],
+            "\n  with --weights q4 the smallest plan is 236.00 MiB, still over by 106.00 MiB\
+             \n  with --context 256 and --weights q4 it fits: 128.63 MiB, training on shorter rows\n",
         ),
     ] {
         let (ok, text) = fit(&[&[config.as_str()][..], args].concat());
@@ -2176,17 +2176,17 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert_eq!(
         text,
         format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 1.31 GiB\n  \
+            "{config}: a rank-16 LoRA GRPO step at batch 8 x 256 tokens plans 960.66 MiB\n  \
              samples 32 rows at once: 262.53 MiB for their caches and working memory, inside \
              the step's working memory\n"
         )
     );
-    let (ok, text) = fit(&[&[&config[..], "--budget", "400MiB"][..], &grpo].concat());
+    let (ok, text) = fit(&[&[&config[..], "--budget", "300MiB"][..], &grpo].concat());
     assert!(ok, "{text}");
     assert!(
         text.starts_with(&format!(
-            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 400.00 MiB: \
-             planned 391.31 MiB, 8.69 MiB to spare\n  recomputed in the backward pass: "
+            "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 300.00 MiB: \
+             planned 296.43 MiB, 3.57 MiB to spare\n  recomputed in the backward pass: "
         )),
         "{text}"
     );

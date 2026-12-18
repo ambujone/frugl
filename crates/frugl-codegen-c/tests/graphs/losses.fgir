@@ -1,0 +1,32 @@
+// Several losses in one batch, the forward pass of a training step. Two
+// read the logits %a, one of them masked and over the first 37 columns.
+// The gradient that comes first may not be written over the logits and the
+// other may. The logits %b have a penalty, whose gradient reads them again
+// after that of their loss.
+param w: f32[40,8] = normal(0.5)
+param u: f32[40,8] = normal(0.5)
+input x: f32[2,3,8]
+input tgt: i32[2,3]
+input alt: i32[2,3]
+input mask: f32[2,3]
+
+%x = input(x) : f32[2,3,8]
+%tgt = input(tgt) : i32[2,3]
+%alt = input(alt) : i32[2,3]
+%mask = input(mask) : f32[2,3]
+%w = param(w) : f32[40,8]
+%u = param(u) : f32[40,8]
+%a = matmul(%x, %w, tb) : f32[2,3,40]
+%la = softmax_xent(%a, %tgt, classes=37) : f32[2,3]
+%lm = mul(%la, %mask) : f32[2,3]
+%lb = softmax_xent(%a, %alt, classes=40) : f32[2,3]
+%b = matmul(%x, %u, tb) : f32[2,3,40]
+%bb = mul(%b, %b) : f32[2,3,40]
+%pen = reduce_sum(%bb, axes=[0,1,2]) : f32[]
+%lc = softmax_xent(%b, %tgt, classes=40) : f32[2,3]
+%s0 = add(%lm, %lb) : f32[2,3]
+%s1 = add(%s0, %lc) : f32[2,3]
+%s = reduce_sum(%s1, axes=[0,1]) : f32[]
+%loss = add(%s, %pen) : f32[]
+
+output loss = %loss

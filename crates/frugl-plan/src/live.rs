@@ -1,7 +1,8 @@
 //! Live intervals of transient buffers and the peak of live bytes.
 
-use crate::inplace::contiguous;
+use crate::inplace::{contiguous, span};
 use frugl_sched::{ALIGN, Access, BufKind, BufferId, Inst, KernelBody, KernelProgram, Pass};
+use std::cmp::Ordering;
 
 /// A closed range of step times. Time 0 is the step's entry, where the
 /// caller's inputs and scalars are copied in. Kernel `i` runs at time
@@ -72,17 +73,21 @@ pub fn liveness(p: &KernelProgram) -> Liveness {
 ///
 /// - both are temps of the same dtype and size, `b` is first written and
 ///   `a` last read by the same loop kernel, which does not write `a`,
-/// - the kernel has more than one pass or reduces nothing, and the first
-///   pass that stores to `b` stores every element exactly once,
-/// - every load of `a` and every store to `b` in the kernel, in any pass,
-///   reaches the same element on the same iteration, and no store
-///   accumulates,
-/// - no pass after the first that stores to `b` loads `a`.
+/// - the kernel has more than one pass or reduces nothing,
+/// - both have one row per outer iteration and each iteration loads from
+///   its row of `a` and stores to its row of `b` (see [`in_row`]), without
+///   accumulating,
+/// - the first pass that stores to `b` stores once to each element it
+///   reaches and loads `a` only at the element it then stores,
+/// - no pass after that one loads `a`.
 ///
-/// Each iteration then reads its element of `a` before writing it, and no
-/// other iteration reads it, so the results do not change. A softmax, for
-/// example, reads its scores in its first two passes and stores to its
-/// output from the second on. A buffer is taken over at most once.
+/// Each outer iteration then reads its row of `a` before writing over it
+/// and no other iteration reads that row, so the results do not change. A
+/// softmax, for example, reads its scores in its first two passes and
+/// stores to its output from the second on. The gradient of a cross entropy
+/// reads its logits in three passes, the first at the index of the target,
+/// before it stores over them in the fourth. A buffer is taken over at most
+/// once.
 fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<BufferId>> {
     let mut takes = vec![None; p.buffers.len()];
     let mut taken = vec![false; p.buffers.len()];
@@ -114,23 +119,30 @@ fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<Buffer
             .flat_map(|(j, pass)| pass.stores.iter().map(move |s| (j, s)))
         {
             let (b, acc, inner) = (st.access.buf, &st.access, &l.passes[j].inner);
-            // An access in pass `q` that reaches the element of `acc` on
-            // the same iteration.
-            let same = |q: usize, x: &Access| {
-                x.index.is_none()
-                    && x.offset == acc.offset
-                    && x.strides == acc.strides
-                    && l.passes[q].inner == *inner
+            let in_row = |q: usize, x: &Access| {
+                in_row(x, &l.outer, &l.passes[q].inner, p.buffer(x.buf).elems)
             };
+            let one_row = inner_access(acc, l.outer.len());
             let ok = temp(b)
                 && live[b.index()].is_some_and(|iv| iv.first == t)
                 && stores(b).next().is_some_and(|(q, _)| q == j)
                 && stores(b).filter(|(q, _)| *q == j).count() == 1
-                && stores(b).all(|(q, s)| !s.accumulate && same(q, &s.access))
-                && contiguous(acc, &[&l.outer[..], inner].concat(), p.buffer(b).elems);
+                && stores(b).all(|(q, s)| {
+                    !s.accumulate && s.access.index.is_none() && in_row(q, &s.access)
+                })
+                && contiguous(&one_row, inner, inner.iter().product());
             if !ok {
                 continue;
             }
+            // Whether a load of a buffer like `b` in pass `q` comes before
+            // the store that writes over the element.
+            let before = |q: usize, x: &Access| match q.cmp(&j) {
+                Ordering::Less => in_row(q, x),
+                Ordering::Equal => {
+                    x.index.is_none() && (x.offset, &x.strides) == (acc.offset, &acc.strides)
+                }
+                Ordering::Greater => false,
+            };
             let fits = |a: BufferId| {
                 let (x, y) = (p.buffer(a), p.buffer(b));
                 a != b
@@ -141,7 +153,7 @@ fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<Buffer
                     && live[a.index()].is_some_and(|iv| iv.first < t && iv.last == t)
                     && stores(a).next().is_none()
                     && loads.iter().enumerate().all(|(q, loads)| {
-                        (loads.iter().filter(|l| l.buf == a)).all(|l| q <= j && same(q, l))
+                        (loads.iter().filter(|l| l.buf == a)).all(|l| before(q, l))
                     })
             };
             if let Some(a) = loads[j].iter().map(|l| l.buf).find(|&a| fits(a)) {
@@ -151,6 +163,42 @@ fn takes_over(p: &KernelProgram, live: &[Option<Interval>]) -> Vec<Option<Buffer
         }
     }
     takes
+}
+
+/// True if a buffer of `elems` elements has one row for each iteration of
+/// the loops `outer`, in their order, and `a` reaches only the row of its
+/// own iteration. `inner` are the loops of its pass. A runtime index may
+/// have any value below its bound.
+fn in_row(a: &Access, outer: &[usize], inner: &[usize], elems: usize) -> bool {
+    let rows: usize = outer.iter().product();
+    if rows == 0 || !elems.is_multiple_of(rows) {
+        return false;
+    }
+    let row = (elems / rows) as isize;
+    let mut want = row;
+    for (&n, &s) in outer.iter().zip(&a.strides).rev() {
+        if n > 1 && s != want {
+            return false;
+        }
+        want *= n as isize;
+    }
+    // The index counts as one more loop.
+    let mut at = inner_access(a, outer.len());
+    let mut extents = inner.to_vec();
+    if let Some(ix) = at.index.take() {
+        at.strides.push(ix.stride);
+        extents.push(ix.bound);
+    }
+    let (lo, hi) = span(&at, &extents, elems);
+    0 <= lo && hi <= row
+}
+
+/// `a` in the first iteration of the `outer` outer loops.
+fn inner_access(a: &Access, outer: usize) -> Access {
+    Access {
+        strides: a.strides[outer..].to_vec(),
+        ..a.clone()
+    }
 }
 
 impl Liveness {
