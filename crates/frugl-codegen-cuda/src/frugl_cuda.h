@@ -974,10 +974,15 @@ static inline void frugl_cuda_record(frugl_cuda_model *m, frugl_cuda_graph *g,
     if (e == cudaSuccess)
         e = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
     if (e == cudaSuccess) {
+        cudaError_t end;
         m->stream = stream;
         launch(m);
         m->stream = NULL;
-        e = cudaStreamEndCapture(stream, &graph);
+        /* A graph without a kernel that failed to launch must not run. */
+        e = cudaGetLastError();
+        end = cudaStreamEndCapture(stream, &graph);
+        if (e == cudaSuccess)
+            e = end;
     }
     if (e == cudaSuccess)
 #if CUDART_VERSION >= 12000
