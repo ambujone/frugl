@@ -63,13 +63,19 @@ pub(crate) fn makes(draw: &Draw) -> bool {
     draw.top_k <= TOP_K && (draw.top_k > 0 || every(draw))
 }
 
+/// Whether the step graph of [`sorted`] draws as `draw` does: with `top_p`
+/// or `min_p` but no `top_k`.
+pub(crate) fn sorts(draw: &Draw) -> bool {
+    draw.top_k == 0 && !every(draw)
+}
+
 /// Whether the host draws from every token as `draw` does.
 fn every(draw: &Draw) -> bool {
     draw.top_p >= 1.0 && draw.min_p == 0.0
 }
 
 /// The temperature, `top_k`, `top_p` and `min_p` of `draw`, which a step
-/// graph draws with, as [`drawn`] and [`sorted`] read them.
+/// graph [`makes`] or [`sorts`], as [`drawn`] and [`sorted`] read them.
 pub(crate) fn params(draw: &Draw) -> [f32; 4] {
     let p = [draw.temperature, draw.top_k as f64, draw.top_p, draw.min_p];
     p.map(|p| p as f32)
