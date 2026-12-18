@@ -54,6 +54,7 @@ A LoRA training step needs less memory and is a little faster on CUDA. Qwen3-0.6
 - frugl is under the MIT license only. Releases up to 0.5.9 stay under the licenses they came with.
 - Docs: [What frugl checks, tests and trusts](docs/trust.md) says in one page what you can rely on and where the gaps are.
 - CUDA: a LoRA training step runs fewer matmuls. The LoRA layers of a block that read the same value (q, k and v or gate and up) run their first products as one matmul. A rank-16 LoRA step of Qwen3-0.6B runs 1,732 matmuls against 1,816 before and 56 more small copies. The adapter stays stored as before, so checkpoints, safetensors files and exports do not change. Not timed on a GPU yet.
+- CUDA: a LoRA training step runs fewer matmuls. The LoRA layers of a block that read the same value (q, k and v or gate and up) run their first products as one matmul. The gradients of their A matrices run as one matmul too and so does what they add to the gradient of that value. A rank-16 LoRA step of Qwen3-0.6B at batch 4x128 runs 1,566 matmuls against 1,816 before and starts 2,749 kernels against 3,027. Its planned memory is 8.6 MiB higher. Under a memory budget the layers that are computed again join only their first products. The last bits of the gradients can differ from before. The adapter stays stored as before, so checkpoints, safetensors files and exports keep their form. A step of a model that computes q, k and v with one matrix such as GPT-2 also runs one copy kernel fewer per layer. It has not been timed on a GPU yet.
 
 ## 0.5.9 (2026-12-18)
 
