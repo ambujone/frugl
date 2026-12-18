@@ -754,9 +754,9 @@ fn queued_steps_give_the_text_of_waited_steps() {
 
 /// Above temperature 0 the draw model draws each token on the GPU with
 /// its steps queued ahead. It draws the tokens that the host draws from
-/// the logits of the next-token model, from every token and with `top_k`,
-/// `top_p` and `min_p`, and a reply that stops early stops at the same
-/// token.
+/// the logits of the next-token model, from every token, with `top_k`,
+/// `top_p` and `min_p` and with `top_p` or `min_p` alone, and a reply
+/// that stops early stops at the same token.
 #[test]
 fn queued_draws_give_the_text_of_waited_draws() {
     if !have_cc() {
@@ -801,6 +801,14 @@ fn queued_draws_give_the_text_of_waited_draws() {
         },
         Draw {
             top_k: 64,
+            min_p: 0.05,
+            ..Draw::new(1.5, 60)
+        },
+        Draw {
+            top_p: 0.9,
+            ..Draw::new(0.7, 60)
+        },
+        Draw {
             min_p: 0.05,
             ..Draw::new(1.5, 60)
         },
