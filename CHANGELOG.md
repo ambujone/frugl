@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- A training step needs less memory. The gradient of the loss is written over the logits when nothing reads them later, on the CPU, CUDA and Metal. Before, both were in memory at once. A rank-16 LoRA step of Qwen3-0.6B at batch 4x128 plans 3.33 GiB against 3.62 GiB before and runs as many kernels. GPT-2 124M at batch 16x256 plans 8.26 GiB against 8.87 GiB and fits in 2.48 GiB with a budget against 3.08 GiB. The results have the same bits as before.
+
 ## 0.5.9 (2026-12-18)
 
 Qwen3.5-0.8B answers questions about pictures in `frugl chat` and `frugl serve`. A LoRA training step on CUDA takes less than half the time it took in 0.5.8. Text at a temperature above 0 is drawn on the GPU. LoRA works on mixture-of-experts models and trained Qwen3-30B-A3B on one 24 GB GPU. `frugl app` saves the trained model to a folder for `frugl chat` or Ollama. frugl also runs the text model of Gemma 4 E4B.
