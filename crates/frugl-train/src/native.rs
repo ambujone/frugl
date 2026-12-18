@@ -451,7 +451,7 @@ impl Trainer {
             let name = |t| match t {
                 Target::Cpu => "the C backend",
                 Target::Gpu => "Metal",
-                Target::Cuda => "CUDA",
+                Target::Cuda | Target::CudaStep => "CUDA",
             };
             return Err(format!(
                 "the step was fitted to its budget for {}, not for {}",

@@ -661,3 +661,74 @@ output f = %f
     assert_eq!(p.buffer(gs[2].a.buf).kind, BufKind::Temp);
     assert_eq!(muls(&p), 1);
 }
+
+/// In a CUDA training step a temp that only matmuls by f16 weights read
+/// has one f16 copy in the arena: the first GEMM stores it, one that reads
+/// the same A with the same factors keeps it and one with another factor
+/// stores it again. A temp that a matmul by an f32 param or one of few
+/// rows reads too has none. Other targets have no copies.
+#[test]
+fn gemms_by_weights_keep_one_f16_copy_of_their_a() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/f16_kept.fgir");
+    let g = text::parse(src).unwrap();
+    let step = schedule_for(&g, Target::CudaStep).unwrap();
+    let halves = |scope: &str| -> Vec<Option<frugl_sched::Half>> {
+        let of = |k: &&Kernel| k.origin.scope.starts_with(scope);
+        let half = |k: &Kernel| match &k.body {
+            KernelBody::Gemm(g) => g.half,
+            KernelBody::Loop(_) => panic!("{} is no GEMM", k.label),
+        };
+        step.kernels.iter().filter(of).map(half).collect()
+    };
+    let (q, k, d) = (halves("kept/q"), halves("kept/k"), halves("kept/scaled"));
+    let copy = q[0].unwrap();
+    assert!(!copy.kept);
+    assert_eq!(k[0], Some(frugl_sched::Half { kept: true, ..copy }));
+    assert_eq!(d[0], Some(copy));
+    let b = step.buffer(copy.buf);
+    assert_eq!(
+        (b.dtype, b.elems, b.kind),
+        (DType::F16, 12 * 64 + 8, BufKind::Temp)
+    );
+    // The GEMM that keeps the copy reads it and not the f32 temp, and
+    // the one that stores it writes it.
+    let gemm_of = |scope: &str| {
+        let of = |k: &&Kernel| k.origin.scope.starts_with(scope);
+        step.kernels.iter().find(of).unwrap()
+    };
+    let KernelBody::Gemm(kg) = &gemm_of("kept/k").body else {
+        panic!("no GEMM")
+    };
+    assert!(gemm_of("kept/k").reads().contains(&copy.buf));
+    assert!(!gemm_of("kept/k").reads().contains(&kg.a.buf));
+    assert!(gemm_of("kept/q").writes().contains(&copy.buf));
+    assert!(gemm_of("kept/q").reads().contains(&kg.a.buf));
+    for scope in ["kept/large", "kept/tiny"] {
+        let (lq, lk) = (halves(&format!("{scope}_q")), halves(&format!("{scope}_k")));
+        assert!(lq[0].is_some_and(|h| !h.kept && h.buf != copy.buf));
+        assert_eq!(lk[0].map(|h| (h.buf, h.kept)), lq[0].map(|h| (h.buf, true)));
+    }
+    for scope in ["kept/both_q", "kept/both_lora", "kept/few_q"] {
+        assert_eq!(halves(scope), [None], "{scope}");
+    }
+
+    // Without the copies it is the program of the other CUDA models.
+    let mut plain = step.clone();
+    let copies = plain
+        .buffers
+        .iter()
+        .filter(|b| b.dtype == DType::F16 && b.kind == BufKind::Temp)
+        .count();
+    assert_eq!(copies, 3);
+    plain.buffers.truncate(plain.buffers.len() - copies);
+    for k in &mut plain.kernels {
+        if let KernelBody::Gemm(g) = &mut k.body {
+            g.half = None;
+        }
+    }
+    assert_eq!(plain, schedule_for(&g, Target::Cuda).unwrap());
+    for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let p = schedule_for(&g, target).unwrap();
+        assert!(gemms(&p).iter().all(|g| g.half.is_none()), "{target:?}");
+    }
+}

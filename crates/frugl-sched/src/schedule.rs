@@ -1,6 +1,7 @@
 //! The scheduler: one kernel per computing op, with elementwise ops fused
 //! into the one kernel that reads them and views folded into strides.
 
+use crate::half::keep_halves;
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
     Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
@@ -476,12 +477,31 @@ pub enum Target {
     /// its tensor matmul for q8 and q4 weights takes neither a sum nor a
     /// factor.
     Cuda,
+    /// As [`Target::Cuda`], for a training step. Its GEMMs by weights in
+    /// f16 round their A to f16, and the copy of an A that only they read
+    /// is a temp in the arena (see [`keep_halves`]). The results are the
+    /// bits of a step scheduled for [`Target::Cuda`].
+    CudaStep,
 }
 
 impl Target {
     /// True for a target with many threads: any but [`Target::Cpu`].
     pub fn gpu(self) -> bool {
         self != Target::Cpu
+    }
+
+    /// True for a target whose GEMMs cuBLAS runs.
+    pub fn cuda(self) -> bool {
+        matches!(self, Target::Cuda | Target::CudaStep)
+    }
+
+    /// The target of the models that run beside a step scheduled for
+    /// this one, such as those that sample.
+    pub fn beside(self) -> Target {
+        match self {
+            Target::CudaStep => Target::Cuda,
+            t => t,
+        }
     }
 }
 
@@ -528,9 +548,9 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
-    let (sums, scales) = match target {
-        Target::Cuda => (sums(g), scales(g)),
-        Target::Cpu | Target::Gpu => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
+    let (sums, scales) = match target.cuda() {
+        true => (sums(g), scales(g)),
+        false => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
     };
     let mut s = Sched {
         g,
@@ -568,6 +588,9 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     }
     s.outputs();
     s.updates();
+    if target == Target::CudaStep {
+        keep_halves(&mut s.p);
+    }
     Ok(s.p)
 }
 
@@ -1310,7 +1333,7 @@ impl Sched<'_> {
         };
         let outer: Vec<usize> = match self.target {
             Target::Cpu => (0..1.min(ty.rank())).filter(whole).collect(),
-            Target::Gpu | Target::Cuda => (0..ty.rank()).filter(whole).collect(),
+            Target::Gpu | Target::Cuda | Target::CudaStep => (0..ty.rank()).filter(whole).collect(),
         };
         let order: Vec<usize> = outer
             .iter()

@@ -1,0 +1,48 @@
+// Activations that only matmuls by f16 weights read, whose magnitudes f16
+// holds, overflows and loses, and ones that a matmul by an f32 param or a
+// matmul of few rows reads too.
+param w: f16[24,64] = normal(1.0)
+param v: f16[64,40] = normal(1.0)
+param a: f32[16,64] = normal(1.0)
+input x: f32[12,64]
+input y: f32[4,64]
+
+%w = param(w) : f16[24,64]
+%wf = cast(%w) : f32[24,64]
+%v = param(v) : f16[64,40]
+%vf = cast(%v) : f32[64,40]
+%a = param(a) : f32[16,64]
+%x = input(x) : f32[12,64]
+%y = input(y) : f32[4,64]
+%mid = tanh(%x) : f32[12,64] loc("kept/mid")
+%c16 = const(16.0) : f32[12,64]
+%x16 = mul(%x, %c16) : f32[12,64]
+%large = exp(%x16) : f32[12,64] loc("kept/large")
+%c40 = const(40.0) : f32[12,64]
+%x40 = sub(%x16, %c40) : f32[12,64]
+%tiny = exp(%x40) : f32[12,64] loc("kept/tiny")
+%q = matmul(%mid, %wf, tb) : f32[12,24] loc("kept/q")
+%k = matmul(%mid, %vf) : f32[12,40] loc("kept/k")
+%two = const(2.0) : f32[12,64]
+%mid2 = mul(%mid, %two) : f32[12,64]
+%d = matmul(%mid2, %wf, tb) : f32[12,24] loc("kept/scaled")
+%lq = matmul(%large, %wf, tb) : f32[12,24] loc("kept/large_q")
+%lk = matmul(%large, %vf) : f32[12,40] loc("kept/large_k")
+%tq = matmul(%tiny, %wf, tb) : f32[12,24] loc("kept/tiny_q")
+%tk = matmul(%tiny, %vf) : f32[12,40] loc("kept/tiny_k")
+%both = sin(%x) : f32[12,64] loc("kept/both")
+%bq = matmul(%both, %wf, tb) : f32[12,24] loc("kept/both_q")
+%bl = matmul(%both, %a, tb) : f32[12,16] loc("kept/both_lora")
+%few = cos(%y) : f32[4,64] loc("kept/few")
+%fq = matmul(%few, %wf, tb) : f32[4,24] loc("kept/few_q")
+
+output q = %q
+output k = %k
+output d = %d
+output lq = %lq
+output lk = %lk
+output tq = %tq
+output tk = %tk
+output bq = %bq
+output bl = %bl
+output fq = %fq

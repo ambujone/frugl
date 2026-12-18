@@ -8,15 +8,19 @@
 //! slice) become strides of the consuming kernel's accesses. A copy is made
 //! only where a GEMM operand, a reshape, an output or an update needs a
 //! contiguous buffer. For [`Target::Cuda`], a matmul that only an add reads
-//! adds its products to the other operand where a GEMM stored it.
+//! adds its products to the other operand where a GEMM stored it. For
+//! [`Target::CudaStep`], the f16 copy of a temp that only matmuls by
+//! weights read is a buffer too.
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
+mod half;
 mod kir;
 mod layout;
 mod merge;
 mod schedule;
 
+pub use half::GEMV_ROWS;
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Half, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store, Touch,
