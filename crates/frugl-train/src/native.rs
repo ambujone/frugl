@@ -3005,7 +3005,7 @@ mod tests {
         };
         let (lib, models) = (&sampler.lib, &sampler.models);
         let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
-        assert!(d.draw.is_some(), "no draw model");
+        assert!(d.draw.is_some() && d.sorted.is_some(), "no draw models");
         let classes = 20;
         let (prompt, token, _) = waited(&mut d, classes);
         let draws = [
@@ -3019,6 +3019,14 @@ mod tests {
                 top_k: 3,
                 min_p: 0.25,
                 ..Draw::new(2.0, 0)
+            },
+            Draw {
+                top_p: 0.75,
+                ..Draw::new(0.875, 0)
+            },
+            Draw {
+                min_p: 0.25,
+                ..Draw::new(1.5, 0)
             },
         ];
         let run = |d: &mut Decoder, draw: &Draw, queued: bool| {

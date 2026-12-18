@@ -783,9 +783,9 @@ mod tests {
     use crate::Rng;
     use frugl_interp::{Env, Tensor, eval_graph};
 
-    /// A graph that draws from the logits `x` of `v` values with the
-    /// inputs `n`, `draw` and `u`.
-    fn graph(v: usize, top: usize, branch: usize) -> Graph {
+    /// A graph that draws with `draws` from the logits `x` of `v` values
+    /// with the inputs `n`, `draw` and `u`.
+    fn graph(v: usize, draws: impl FnOnce(&mut Graph, [NodeId; 4]) -> NodeId) -> Graph {
         let mut g = Graph::default();
         let input = |g: &mut Graph, name: &str, ty: TensorType| {
             let i = g.add_input(name, ty);
@@ -795,13 +795,13 @@ mod tests {
         let n = input(&mut g, "n", TensorType::new(DType::I32, [1]));
         let draw = input(&mut g, "draw", f32s(&[4]));
         let u = input(&mut g, "u", f32s(&[1]));
-        let token = drawn_with(&mut g, x, n, draw, u, top, branch);
+        let token = draws(&mut g, [x, n, draw, u]);
         g.add_output("token", token);
         g.validate().unwrap();
         g
     }
 
-    /// The graph draws the token that the host draws, for logits with
+    /// The graphs draw the token that the host draws, for logits with
     /// many ties, infinities and fewer classes than logits, with from 0 to
     /// 7 levels of groups below the top one.
     #[test]
@@ -812,7 +812,12 @@ mod tests {
     }
 
     fn draws_on(v: usize, top: usize, branch: usize) {
-        let g = graph(v, top, branch);
+        let top_k = graph(v, |g, [x, n, draw, u]| {
+            drawn_with(g, x, n, draw, u, top, branch)
+        });
+        let sorted = graph(v, |g, [x, n, draw, u]| {
+            sorted_with(g, x, n, draw, u, branch)
+        });
         let mut rng = Rng(7);
         // Values that f32 holds exactly, as the host's.
         let draws = [
@@ -842,6 +847,23 @@ mod tests {
                 min_p: 0.875,
                 ..Draw::new(0.375, 1)
             },
+            Draw {
+                top_p: 0.75,
+                ..Draw::new(0.625, 1)
+            },
+            Draw {
+                top_p: 0.875,
+                ..Draw::new(3.0, 1)
+            },
+            Draw {
+                min_p: 0.25,
+                ..Draw::new(1.5, 1)
+            },
+            Draw {
+                top_p: 0.5,
+                min_p: 0.125,
+                ..Draw::new(2.0, 1)
+            },
         ];
         let mut drawn = std::collections::HashSet::new();
         for round in 0..60 {
@@ -850,22 +872,41 @@ mod tests {
             let mut row: Vec<f32> = (0..v)
                 .map(|_| (rng.uniform() * spread).floor() as f32 - 3.0)
                 .collect();
+            if round % 4 == 3 {
+                // Logits of both signs from 2^-20 to 2^4, some of them
+                // next to another one. The host's f64 probabilities tell
+                // them apart.
+                row = (0..v)
+                    .map(|_| {
+                        let size = (2.0f32).powf((rng.uniform() * 24.0 - 20.0) as f32);
+                        if rng.below(2) == 0 { size } else { -size }
+                    })
+                    .collect();
+                for _ in 0..v / 3 {
+                    let near = row[rng.below(v)];
+                    let up = if rng.below(2) == 0 { 1 } else { -1i32 };
+                    row[rng.below(v)] = f32::from_bits((near.to_bits() as i32 + up) as u32);
+                }
+            }
             if round % 5 == 0 {
-                row[rng.below(v)] = f32::NEG_INFINITY;
+                // Not the first, as the host draws with a filter only if
+                // some logit is finite.
+                row[1 + rng.below(v - 1)] = f32::NEG_INFINITY;
                 row[rng.below(v)] = 1e30;
             }
             for draw in &draws {
                 let classes = 1 + rng.below(v);
                 // A draw that the f32 graph takes exactly.
                 let u = below_one(rng.uniform()) as f64;
-                let mut env = Env::<f32>::new(&g, 0);
+                let g = if sorts(draw) { &sorted } else { &top_k };
+                let mut env = Env::<f32>::new(g, 0);
                 env.inputs = vec![
                     Some(Tensor::new(vec![1, 1, v], row.clone())),
                     Some(Tensor::new(vec![1], vec![classes as f32])),
                     Some(Tensor::new(vec![4], params(draw).to_vec())),
                     Some(Tensor::new(vec![1], vec![u as f32])),
                 ];
-                let got = eval_graph(&g, &mut env).unwrap()[0].data[0];
+                let got = eval_graph(g, &mut env).unwrap()[0].data[0];
                 let wide: Vec<f64> = row[..classes].iter().map(|&x| x as f64).collect();
                 let want = draw.pick_at(&wide, u);
                 assert_eq!(
