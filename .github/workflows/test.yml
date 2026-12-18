@@ -55,7 +55,8 @@ jobs:
           tool: cargo-nextest
       - if: matrix.part == 1
         run: cargo fmt --check
-      - if: matrix.part == 1
+      # Clippy runs in part 3 to spread the extra checks over the parts.
+      - if: matrix.part == 3 || matrix.parts == 1
         run: cargo clippy --workspace --all-targets -- -D warnings
       # Fail instead of skipping the tests that need `cc`, or on macOS a
       # Metal device, if the runner lacks them.
