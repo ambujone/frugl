@@ -32,7 +32,9 @@ If the step does not fit, the compiler has three ways to make it smaller:
 
 The last two change results a little. The compiler uses them only where
 the train block has an `allow` line and only when no plan with as little
-extra work fits.
+extra work fits. Before it recomputes more, it also tries to compute a
+loss over many tokens [in chunks](#losses-in-chunks), which takes no extra
+work.
 
 The compiler tries its plans in order of extra work and picks the first one
 that fits. Lower precision can save work as well as memory: with bf16
@@ -103,6 +105,31 @@ most two values that are kept anyway. The steps of a gelu are another case.
 Tests check that the recomputed step gives
 bit-identical losses and params on the tiny and Shakespeare models, in the
 interpreter and in C with either GEMM.
+
+## Losses in chunks
+
+The logits of a step have one value per token of the batch and per word of
+the vocabulary. For Qwen3-0.6B at batch 4x128 that is 512 x 151,936 f32
+values or 297 MiB. The step needs them all only because it computes the
+loss of every token before the first gradient. A chunk of tokens needs
+nothing from the others. So the planner can compute the logits, the losses,
+their gradient and the gradient of the last hidden state for 64 tokens,
+then for the next 64. Only the logits of one chunk are then in memory,
+which is 37 MiB here. A chunk has as many tokens as fit in 40 MiB of
+logits, in multiples of 64 and at least 64.
+
+The work is the same, but there are more and smaller kernels. With CUDA
+every plan has chunks, since a frozen bf16, f16 or q4 head also needs a
+copy of the gradient of the logits in f16 there. On the CPU and with Metal
+only a budget leads to them: the search tries each plan whole first, then
+in chunks and only then one with more recomputation. `frugl plan` says
+`logits computed in chunks: 64 of 512 rows at a time`.
+
+A loss stays whole when something else reads its logits, when its head
+trains or has a bias and when the batch is no larger than a chunk. A full
+fine-tune trains its head, so this is mostly for LoRA. With the portable
+GEMM the losses and params have the same bits as without chunks. A BLAS
+library may round the last bits of a smaller product differently.
 
 ## Lower-precision activations
 

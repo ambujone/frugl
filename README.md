@@ -105,10 +105,10 @@ frugl fit Qwen/Qwen3-0.6B --task lora
 ```
 
 ```
-Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 7.54 GiB, 4.46 GiB to spare
+Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
 ```
 
-With `--budget 2GiB` frugl refuses and says that it fits in 1.98 GiB with
+With `--budget 1.5GiB` frugl refuses and says that it fits in 1.49 GiB with
 `--weights q8` ([the report](docs/guide.md#the-quick-start-in-detail)).
 
 **3. Teach a model to talk like a pirate.** This downloads the small chat
