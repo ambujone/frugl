@@ -612,13 +612,12 @@ impl Template {
     /// The text of the tool calls `calls` after the content `content` of a
     /// reply. [`Template::render`] has checked those of Qwen 3.5, 3.6 and 3.8.
     fn calls(&self, content: &str, tool_calls: &[ToolCall]) -> String {
-        match self {
-            Template::Qwen3_5 { .. } | Template::Qwen3_8 => {
-                let json = *self != Template::Qwen3_5 { json: false };
-                qwen3_5::calls(content, tool_calls, json).unwrap_or_default()
-            }
-            _ => calls(content, tool_calls),
-        }
+        let json = match self {
+            Template::Qwen3_5 { json } => *json,
+            Template::Qwen3_8 => true,
+            _ => return calls(content, tool_calls),
+        };
+        qwen3_5::calls(content, tool_calls, json).unwrap_or_default()
     }
 
     /// The text of `messages` and `tools` in pieces, as
