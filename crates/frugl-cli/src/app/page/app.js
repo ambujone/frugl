@@ -382,9 +382,9 @@ function showSaved(r) {
   $("folder-dir").textContent = copy?.dir;
   $("folder-chat").textContent = copy?.command;
   const texts = {
-    done: ["The model is in Ollama now.", "To talk to it open a terminal and paste this line:"],
-    missing: ["frugl found no Ollama on this computer, so it only wrote the file.", "Get Ollama first. Then open a terminal and paste these lines:"],
-    stopped: ["Ollama is on this computer but it is not running, so frugl only wrote the file.", "Start Ollama first. Then open a terminal and paste these lines:"],
+    done: ["The model is in Ollama now.", "To talk to it open a terminal (PowerShell on Windows) and paste this line:"],
+    missing: ["frugl found no Ollama on this computer, so it only wrote the file.", "Get Ollama first. Then open a terminal (PowerShell on Windows) and paste these lines:"],
+    stopped: ["Ollama is on this computer but it is not running, so frugl only wrote the file.", "Start Ollama first. Then open a terminal (PowerShell on Windows) and paste these lines:"],
   }[mine?.phase];
   $("in-ollama").hidden = !texts;
   if (!texts) return;

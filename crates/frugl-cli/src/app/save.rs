@@ -60,6 +60,23 @@ impl Copy {
     }
 }
 
+/// Whether the lines on the page are for PowerShell, as on Windows, and not
+/// for a POSIX shell.
+const POWERSHELL: bool = cfg!(windows);
+
+/// `path` in a line for a terminal, for PowerShell with `powershell`.
+fn in_line(path: &Path, powershell: bool) -> String {
+    match powershell {
+        true => quoted_for_powershell(path),
+        false => quoted(path, std::env::home_dir().as_deref()),
+    }
+}
+
+/// `path` as PowerShell reads it.
+fn quoted_for_powershell(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "''"))
+}
+
 /// `path` as a shell reads it, with `~` for the folder `home`.
 fn quoted(path: &Path, home: Option<&Path>) -> String {
     let (start, rest) = match home.and_then(|h| path.strip_prefix(h).ok()) {
@@ -74,13 +91,15 @@ fn quoted(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// The line that talks to the model in `dir` in a terminal.
-fn chat_command(dir: &Path, system: bool) -> String {
-    let home = std::env::home_dir();
-    let path = |p: &Path| quoted(p, home.as_deref());
-    let system = match system {
-        true => format!(r#" --system "$(cat {})""#, path(&dir.join(SYSTEM))),
-        false => String::new(),
+/// The line that talks to the model in `dir` in a terminal, for PowerShell
+/// with `powershell`.
+fn chat_command(dir: &Path, system: bool, powershell: bool) -> String {
+    let path = |p: &Path| in_line(p, powershell);
+    let file = path(&dir.join(SYSTEM));
+    let system = match (system, powershell) {
+        (false, _) => String::new(),
+        (true, true) => format!(" --system (Get-Content {file} -Raw -Encoding UTF8).Trim()"),
+        (true, false) => format!(r#" --system "$(cat {file})""#),
     };
     format!("frugl chat {}{system}", path(dir))
 }
@@ -193,7 +212,7 @@ fn write(app: &App, from: &Path, to: &Path, system: bool) -> Result<Done, String
     }
     Ok(Done {
         phase: "done",
-        command: chat_command(to, system),
+        command: chat_command(to, system, POWERSHELL),
     })
 }
 
@@ -255,7 +274,7 @@ fn write_for_ollama(
             })
         }
         Err(phase) => {
-            let file = quoted(&modelfile, std::env::home_dir().as_deref());
+            let file = in_line(&modelfile, POWERSHELL);
             Ok(Done {
                 phase,
                 command: format!("ollama create {name} -f {file}\n{run}"),
@@ -333,9 +352,12 @@ mod tests {
     #[test]
     fn one_line_talks_to_a_copy() {
         let dir = Path::new("/a b/models/x");
-        assert_eq!(chat_command(dir, false), "frugl chat '/a b/models/x'");
         assert_eq!(
-            chat_command(dir, true),
+            chat_command(dir, false, false),
+            "frugl chat '/a b/models/x'"
+        );
+        assert_eq!(
+            chat_command(dir, true, false),
             r#"frugl chat '/a b/models/x' --system "$(cat '/a b/models/x/system.txt')""#
         );
     }
