@@ -116,11 +116,12 @@ static int frugl_cuda_phase;
 #define FRUGL_PHASE(n)
 #define FRUGL_SYNC __syncthreads()
 
-/* After a failure the step launches nothing more. */
+/* After a failure the step launches nothing more. The launches go to the
+ * default stream, or to the one that records them (see frugl_cuda_run). */
 #define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
     do {                                                                                     \
         if ((m)->err == FRUGL_OK)                                                            \
-            f<<<(grid), (block)>>> args;                                                     \
+            f<<<(grid), (block), 0, (m)->stream>>> args;                                     \
     } while (0)
 
 #endif
@@ -159,6 +160,28 @@ FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
     return v;
 #else
     return *(const uint4 *)p;
+#endif
+}
+
+/* Four values, each rounded to the nearest integer and kept as a code of
+ * 8 bits, in one word: the first in its lowest byte. */
+FRUGL_FN uint32_t frugl_cuda_codes(float a, float b, float c, float d)
+{
+    return ((uint32_t)(int)rintf(a) & 255u) | ((uint32_t)(int)rintf(b) & 255u) << 8 |
+           ((uint32_t)(int)rintf(c) & 255u) << 16 | ((uint32_t)(int)rintf(d) & 255u) << 24;
+}
+
+/* c plus the four products of the signed bytes of a and b, which a GPU
+ * from compute capability 6.1 has an instruction for. */
+FRUGL_FN int frugl_cuda_dp4a(uint32_t a, uint32_t b, int c)
+{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
+    return __dp4a((int)a, (int)b, c);
+#else
+    int i;
+    for (i = 0; i < 32; i += 8)
+        c += (int8_t)(a >> i) * (int8_t)(b >> i);
+    return c;
 #endif
 }
 
@@ -211,6 +234,7 @@ typedef struct {
     int first, queued;
     int32_t (*reports)[FRUGL_CUDA_REPORT + 1];
 #if !defined(FRUGL_CUDA_EMULATE)
+    cudaStream_t stream;                /* where kernels launch: NULL is the default stream */
     int32_t *report;                    /* the row of the last step, on the device */
     cudaEvent_t done[FRUGL_CUDA_AHEAD]; /* reached when a step's row is copied */
 #endif
@@ -889,6 +913,116 @@ static inline const void *frugl_cuda_output(uint8_t *H, size_t at, size_t bytes)
     }
     return H + at;
 }
+
+/* The launches of a step that only launches kernels, recorded as a CUDA
+ * graph. Such a step launches the same kernels with the same arguments
+ * every time, hundreds of small ones for each token of a model that
+ * generates text, and one launch of the graph takes the place of them all.
+ * That is meant to cost the host and the GPU less. The kernels and their
+ * order are the same, so every result has the same bits. A graph holds the
+ * address of the device arena, so it is recorded again for another arena.
+ * With FRUGL_CUDA_GRAPH=0 in the environment, or if CUDA cannot record or
+ * launch the graph, the kernels launch one by one as before. */
+#if defined(FRUGL_CUDA_EMULATE)
+
+typedef struct {
+    int off;
+} frugl_cuda_graph;
+
+static inline void frugl_cuda_run(frugl_cuda_model *m, frugl_cuda_graph *g,
+                                  void (*launch)(frugl_cuda_model *))
+{
+    (void)g;
+    launch(m);
+}
+
+#else
+
+typedef struct {
+    cudaGraphExec_t exec; /* the recorded launches, if any */
+    const uint8_t *dev;   /* the device arena that they run on */
+    int asked;            /* set once the environment was read */
+    int off;              /* set if the kernels launch one by one */
+} frugl_cuda_graph;
+
+/* Stops the use of the graph `g` after the failed call `e`. The launches
+ * that follow report their own errors. */
+static inline void frugl_cuda_graph_off(frugl_cuda_graph *g, cudaError_t e)
+{
+    fprintf(stderr, "frugl: no CUDA graph for the step, launching its kernels one by one: %s\n",
+            cudaGetErrorString(e));
+    if (g->exec)
+        cudaGraphExecDestroy(g->exec);
+    g->exec = NULL;
+    g->off = 1;
+    (void)cudaGetLastError();
+}
+
+/* Records the kernels that `launch` launches on the arena of `m` as the
+ * graph `g`. Nothing runs yet: a stream that records only keeps the
+ * launches. The default stream cannot record, so a new one does. */
+static inline void frugl_cuda_record(frugl_cuda_model *m, frugl_cuda_graph *g,
+                                     void (*launch)(frugl_cuda_model *))
+{
+    cudaStream_t stream = NULL;
+    cudaGraph_t graph = NULL;
+    cudaError_t e;
+    if (g->exec)
+        cudaGraphExecDestroy(g->exec);
+    g->exec = NULL;
+    e = cudaStreamCreate(&stream);
+    if (e == cudaSuccess)
+        e = cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal);
+    if (e == cudaSuccess) {
+        cudaError_t end;
+        m->stream = stream;
+        launch(m);
+        m->stream = NULL;
+        /* A graph without a kernel that failed to launch must not run. */
+        e = cudaGetLastError();
+        end = cudaStreamEndCapture(stream, &graph);
+        if (e == cudaSuccess)
+            e = end;
+    }
+    if (e == cudaSuccess)
+#if CUDART_VERSION >= 12000
+        e = cudaGraphInstantiate(&g->exec, graph, 0);
+#else
+        e = cudaGraphInstantiate(&g->exec, graph, NULL, NULL, 0);
+#endif
+    if (graph)
+        cudaGraphDestroy(graph);
+    if (stream)
+        cudaStreamDestroy(stream);
+    if (e != cudaSuccess)
+        frugl_cuda_graph_off(g, e);
+    g->dev = m->dev;
+}
+
+/* Runs the kernels that `launch` launches on the arena of `m`, as one
+ * launch of the graph `g` of them where CUDA allows it. */
+static inline void frugl_cuda_run(frugl_cuda_model *m, frugl_cuda_graph *g,
+                                  void (*launch)(frugl_cuda_model *))
+{
+    if (m->err != FRUGL_OK)
+        return;
+    if (!g->asked) {
+        const char *env = getenv("FRUGL_CUDA_GRAPH");
+        g->asked = 1;
+        g->off = env && env[0] == '0';
+    }
+    if (!g->off && (!g->exec || g->dev != m->dev))
+        frugl_cuda_record(m, g, launch);
+    if (!g->off) {
+        cudaError_t e = cudaGraphLaunch(g->exec, NULL);
+        if (e == cudaSuccess)
+            return;
+        frugl_cuda_graph_off(g, e);
+    }
+    launch(m);
+}
+
+#endif
 
 /* Queued steps, for a caller that generates text and must not keep the GPU
  * waiting between tokens. <model>_queue starts a step and returns, and

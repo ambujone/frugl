@@ -142,6 +142,20 @@ pub enum Widen {
     F16Rounded,
 }
 
+/// How a GEMV kernel multiplies a row of A with the codes of a transposed
+/// B in q8 or q4 (see `gemv.rs`).
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Dot {
+    /// The elements of A as they are with each code as an f32.
+    #[default]
+    F32,
+    /// Each block of 32 elements of A rounded to codes of 8 bits with a
+    /// step of its own and the products of codes added as integers. That
+    /// is less work for each weight. A product is off by up to 1/254 of
+    /// the largest of its block.
+    Int8,
+}
+
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
 /// consecutive kernels that run one thread per element over the same loops
 /// are merged into one and small kernels are grouped.
@@ -170,6 +184,18 @@ pub fn emit_with(
     layout: &Layout,
     opts: &Options,
     widen: Widen,
+) -> Result<CSource, CgError> {
+    emit_gemms(p, layout, opts, widen, Dot::F32)
+}
+
+/// As [`emit_with`], with the codes of q8 and q4 weights multiplied in
+/// GEMV kernels as `dot` says.
+pub fn emit_gemms(
+    p: &KernelProgram,
+    layout: &Layout,
+    opts: &Options,
+    widen: Widen,
+    dot: Dot,
 ) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
     let host = emit_host(p, layout, opts)?;
@@ -238,7 +264,7 @@ pub fn emit_with(
                     launches_only = false;
                     continue;
                 }
-                gemv::kernel(p, &addr, g, guard)?
+                gemv::kernel(p, &addr, g, guard, dot)?
             }
         };
         let f = *seen.entry(k.text).or_insert_with_key(|text| {
@@ -297,7 +323,12 @@ pub fn emit_with(
         .unwrap();
         w.push_str(&body);
         writeln!(w, "}}\n").unwrap();
-        body = format!("    {n}_launch(m_);\n");
+        writeln!(
+            w,
+            "/* Those launches as a CUDA graph (see frugl_cuda_run). */\nstatic frugl_cuda_graph {n}_graph;\n"
+        )
+        .unwrap();
+        body = format!("    frugl_cuda_run(m_, &{n}_graph, {n}_launch);\n");
     }
     writeln!(
         w,
@@ -388,7 +419,7 @@ pub fn emit_with(
         let count = states.len();
         writeln!(
             w,
-            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{}, 0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    {n}_launch(m_);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}",
+            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{}, 0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    frugl_cuda_run(m_, &{n}_graph, {n}_launch);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}",
             places.join(", ")
         )
         .unwrap();
