@@ -285,7 +285,12 @@ pub fn emit_with(
         .unwrap();
         w.push_str(&body);
         writeln!(w, "}}\n").unwrap();
-        body = format!("    {n}_launch(m_);\n");
+        writeln!(
+            w,
+            "/* Those launches as a CUDA graph (see frugl_cuda_run). */\nstatic frugl_cuda_graph {n}_graph;\n"
+        )
+        .unwrap();
+        body = format!("    frugl_cuda_run(m_, &{n}_graph, {n}_launch);\n");
     }
     writeln!(
         w,
@@ -376,7 +381,7 @@ pub fn emit_with(
         let count = states.len();
         writeln!(
             w,
-            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{}, 0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    {n}_launch(m_);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}",
+            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{}, 0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    frugl_cuda_run(m_, &{n}_graph, {n}_launch);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}",
             places.join(", ")
         )
         .unwrap();
