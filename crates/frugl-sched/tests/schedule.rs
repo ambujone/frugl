@@ -661,3 +661,118 @@ output f = %f
     assert_eq!(p.buffer(gs[2].a.buf).kind, BufKind::Temp);
     assert_eq!(muls(&p), 1);
 }
+
+/// Two adapters that read the same value and their backward pass (see the
+/// graph). For an NVIDIA GPU the two products with their first matrices
+/// are one GEMM with the matrices copied one below the other, and so are
+/// the two gradients of those matrices and the two parts of the gradient
+/// of the value, which that GEMM adds to the part that another GEMM
+/// stored. The two gradients of the products are stored side by side by
+/// their own GEMMs. Other targets keep a GEMM for each matmul.
+#[test]
+fn matmuls_of_one_value_with_trained_matrices_are_joined_for_cuda() {
+    let g = text::parse(include_str!(
+        "../../frugl-codegen-cuda/tests/graphs/joined_matmuls.fgir"
+    ))
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        assert_eq!(gemms(&p).len(), 12, "{target:?}");
+    }
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let labels: Vec<&str> = p.kernels.iter().map(|k| k.label.as_str()).collect();
+    assert_eq!(
+        labels[..10],
+        [
+            "copy f32[5,8] for matmul",
+            "matmul f32[2,4,5]",
+            "matmul f32[2,4,5]",
+            "matmul f32[2,4,5]",
+            "matmul f32[2,4,3]",
+            "matmul f32[5,3]",
+            "matmul f32[2,4,2]",
+            "matmul f32[5,8]",
+            "matmul f32[2,4,8]",
+            "matmul f32[2,4,8]",
+        ],
+    );
+    assert!(labels[10..].iter().all(|l| !l.starts_with("matmul")));
+    assert!(labels.iter().all(|l| !l.ends_with("for reshape")));
+    let gs = gemms(&p);
+    let name = |b: frugl_sched::BufferId| p.buffer(b).name.as_str();
+    // x @ [a1; a2].T: 8 rows of x and the 5 rows of both matrices.
+    let down = gs[0];
+    assert_eq!((down.m, down.n, down.k, down.tb), (8, 5, 8, true));
+    assert_eq!(
+        (name(down.b.buf), name(down.c.buf)),
+        ("join0.matrices", "join0.down")
+    );
+    // Each second product reads its columns of the joined result.
+    for (up, at, k) in [(gs[1], 0, 2), (gs[2], 2, 3)] {
+        assert_eq!(name(up.a.buf), "join0.down");
+        assert_eq!((up.a.offset, up.a.ld, up.k), (at, 5, k));
+    }
+    // The gradients of the products are the columns of one buffer.
+    for (dy, at, n) in [(gs[3], 2, 3), (gs[5], 0, 2)] {
+        assert_eq!(name(dy.c.buf), "join0.grads");
+        assert_eq!((dy.c.offset, dy.c.ld, dy.n, dy.m), (at, 5, n, 8));
+    }
+    // db2 reads the columns of y2 with their leading dims folded.
+    assert_eq!(
+        (name(gs[4].b.buf), gs[4].b.offset, gs[4].b.ld),
+        ("join0.down", 2, 5)
+    );
+    // [dy1 dy2].T @ x, whose rows are da1 and da2.
+    let weight = gs[6];
+    assert_eq!((weight.m, weight.n, weight.k, weight.ta), (5, 8, 8, true));
+    assert_eq!(
+        (name(weight.a.buf), name(weight.c.buf)),
+        ("join0.grads", "join0.weight")
+    );
+    // [dy1 dy2] @ [a1; a2], the sum of dx1 and dx2, added to dx0 where
+    // its GEMM stored it.
+    let (part, input) = (gs[7], gs[8]);
+    assert_eq!((part.beta, input.beta), (0.0, 1.0));
+    assert_eq!(input.c.buf, part.c.buf);
+    assert_eq!((input.m, input.n, input.k), (8, 8, 5));
+    assert_eq!(
+        (name(input.a.buf), name(input.b.buf)),
+        ("join0.grads", "join0.matrices")
+    );
+    assert!(!input.ta && !input.tb);
+}
+
+/// The parts of the gradient of the value are one GEMM only if nothing but
+/// their sum reads them, and the gradients of the matrices only if every
+/// reader comes after the last of them. Matrices with more rows together
+/// than columns are not joined at all.
+#[test]
+fn matmuls_are_joined_only_where_the_results_stay_the_same() {
+    let src = include_str!("../../frugl-codegen-cuda/tests/graphs/joined_matmuls.fgir");
+    let count = |src: &str| {
+        let g = text::parse(src).unwrap();
+        g.validate().unwrap();
+        gemms(&schedule_for(&g, Target::Cuda).unwrap()).len()
+    };
+    assert_eq!(count(src), 9);
+    // dx2 has a reader other than the sum.
+    let read = src.replace("output u1 = %u1", "output u1 = %u1\noutput dx2 = %dx2");
+    assert_eq!(count(&read), 10);
+    // da2 is read before da1 is computed.
+    let (scale, scaled) = (
+        "%s2 = const(0.25) : f32[3,8]\n",
+        "%e2 = mul(%da2, %s2) : f32[3,8]\n",
+    );
+    let early = src
+        .replace(scale, "")
+        .replace(scaled, "")
+        .replace("%dy1 = matmul", &format!("{scale}{scaled}%dy1 = matmul"));
+    assert_eq!(count(&early), 11);
+    // Matrices of 6 and 3 rows have more rows than their 8 columns.
+    let tall = src
+        .replace("f32[2,8]", "f32[6,8]")
+        .replace("f32[5,2]", "f32[5,6]")
+        .replace("f32[2,4,2]", "f32[2,4,6]")
+        .replace("f32[8,2]", "f32[8,6]");
+    assert_eq!(count(&tall), 12);
+}
