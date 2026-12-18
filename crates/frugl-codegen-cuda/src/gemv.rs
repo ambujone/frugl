@@ -37,6 +37,20 @@ const FOLD: usize = 16;
 /// stored, so that the one thread that adds their sums has few to add.
 const SLICES: usize = 16;
 
+/// A k from which a GEMV with B as stored has many rows of B to read, as
+/// an attention over a long KV cache has.
+const LONG: usize = 2048;
+
+/// Most threads of a block that split a k of at least [`LONG`] for one
+/// column of C, in blocks of up to [`LONG_BLOCK`] threads. The values of
+/// 8 heads of Qwen3-0.6B are 128 columns: 32 blocks. With 8 threads for a
+/// column they kept 8192 loads in flight and read a cache of 8000 tokens at
+/// under half the speed of a T4's memory.
+const LONG_SLICES: usize = 32;
+
+/// Most threads of a block of such a GEMV: as many as a block may have.
+const LONG_BLOCK: usize = 1024;
+
 /// Most columns of C that a block takes with B as stored.
 const COLS: usize = 32;
 
@@ -784,7 +798,7 @@ fn lanes(chunks: usize) -> usize {
 
 /// The GEMV with B as stored, whose columns are those of C. The threads of
 /// a block take up to [`COLS`] columns next to each other and split k
-/// over up to [`SLICES`] slices: slice `s` adds the products of elements
+/// over up to [`SLICES`] slices, or [`LONG_SLICES`] of a long k: slice `s` adds the products of elements
 /// `s`, `s + slices`, ... of k in order, and the first slice adds the sums
 /// of all slices in order. A thread reads a quantized B one code at a
 /// time, each with the scale of its block, since the blocks run along the
@@ -797,7 +811,10 @@ fn along_columns(
 ) -> (usize, usize, usize) {
     let (k, n, m) = (g.k, g.n, g.m);
     let cols = n.next_power_of_two().min(COLS);
-    let slices = k.next_power_of_two().min(SLICES).min(BLOCK / cols);
+    let slices = match k >= LONG {
+        true => LONG_SLICES.min(LONG_BLOCK / cols),
+        false => k.next_power_of_two().min(SLICES).min(BLOCK / cols),
+    };
     let block = cols * slices;
     // Blocks of a batch.
     let per = n.div_ceil(cols);
