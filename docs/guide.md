@@ -3119,6 +3119,15 @@ and at most 6 at once, or as many as `FRUGL_JOBS` says. `frugl sample
 --backend cuda` runs the forward model the same way. `--portable-gemm` and
 `--threads` do not apply.
 
+A training step with frozen weights in bf16 or q4, such as a LoRA, runs
+the matmuls that read them in f16 on the GPU's tensor cores and keeps
+their sums in f32. That rounds the activations and their gradients to
+f16 for these matmuls, as training with mixed precision does. On a Tesla
+T4 a rank-16 LoRA step of Qwen3-0.6B at batch 4x128 took 217 ms this way
+and 475 ms in f32, and the loss differed by at most 0.009 in 30 steps.
+`--weights f32` keeps the frozen weights and these matmuls in f32. The
+held-out loss is always computed in f32.
+
 Without an NVIDIA GPU of your own, the
 [quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
 frugl on a free Kaggle GPU. You can
