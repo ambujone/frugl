@@ -8,10 +8,13 @@
 //! slice) become strides of the consuming kernel's accesses. A copy is made
 //! only where a GEMM operand, a reshape, an output or an update needs a
 //! contiguous buffer. For [`Target::Cuda`], a matmul that only an add reads
-//! adds its products to the other operand where a GEMM stored it.
+//! adds its products to the other operand where a GEMM stored it, and the
+//! products of one value with several small matrices that the step trains run
+//! as one GEMM.
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
+mod join;
 mod kir;
 mod layout;
 mod merge;
