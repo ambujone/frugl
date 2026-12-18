@@ -20,6 +20,7 @@
 mod chat;
 mod checkpoint;
 mod data;
+mod draw;
 mod encoder;
 mod generate;
 mod grpo;
@@ -626,6 +627,7 @@ impl Trainer {
         if let Ok(kv) = &kv {
             graphs.extend([&kv.prefill, &kv.step]);
             graphs.extend(&kv.greedy);
+            graphs.extend(&kv.draw);
             graphs.extend(&kv.short);
         }
         let dtypes = frozen_dtypes(&graphs, &options.frozen, weights);
@@ -635,6 +637,7 @@ impl Trainer {
             prefill: store_frozen(kv.prefill, &dtypes),
             step: store_frozen(kv.step, &dtypes),
             greedy: (kv.greedy).map(|g| store_frozen(g, &dtypes)),
+            draw: (kv.draw).map(|g| store_frozen(g, &dtypes)),
             short: (kv.short).map(|g| store_frozen(g, &dtypes)),
             chunk: kv.chunk,
             recurrent: kv.recurrent,

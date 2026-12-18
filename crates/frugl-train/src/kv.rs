@@ -26,11 +26,13 @@
 //!   from states instead of inputs, takes the first most likely token and
 //!   writes it and the next position back, so a run of steps needs nothing
 //!   from the host in between (see [`greedy`]).
+//! - `draw` is `step` feeding itself as `greedy` does, with a token drawn as
+//!   sampling at a temperature above 0 draws it (see [`draw`]).
 //!
 //! If the forward graph reads pictures, its inputs `image` and `at` (see
 //! [`crate::pictures`]), `step` and `prefill` have them too, with the values
-//! of the tokens that `idx` holds. There is no greedy graph then, since it
-//! could not know the positions of its tokens.
+//! of the tokens that `idx` holds. There is no greedy or draw graph then,
+//! since it could not know the positions of its tokens.
 //!
 //! [`Kv::rows`] makes `prefill` and `step` run several rows at once, each
 //! with its own cache and position, for sampling several texts together.
@@ -43,7 +45,7 @@
 //! chunk of their prefill starts at the first token that was not read,
 //! `from: i32[1]`, and no token is read twice. The tokens after `pos` fill
 //! the chunk. They add 0 to the state of a scan and do not decay it. There
-//! is no greedy graph, which would run ahead of the host.
+//! is no greedy or draw graph, which would run ahead of the host.
 //!
 //! The graphs have the forward graph's params and the same cache states,
 //! in the same order. Each value is computed by the same ops on the same
@@ -77,6 +79,9 @@ pub struct Kv {
     /// The step graph that feeds itself, if it can be made (see
     /// [`greedy`]).
     pub greedy: Option<Graph>,
+    /// The step graph that feeds itself and draws its tokens at a
+    /// temperature above 0, if it can be made (see [`draw`]).
+    pub draw: Option<Graph>,
     /// The prefill that reads [`SHORT`] tokens at once, if `prefill` reads
     /// at least twice as many.
     pub short: Option<Graph>,
@@ -92,12 +97,18 @@ pub struct Kv {
 /// rows of the Metal backend's GEMM.
 pub const SHORT: usize = 64;
 
-/// The state of the greedy graph that holds how many of the first tokens
-/// it picks from.
+/// The state of the greedy and draw graphs that holds how many of the
+/// first tokens they pick from.
 pub const CLASSES: &str = "kv_classes";
-/// The state of the greedy graph that holds the token it picked at each
-/// position.
+/// The state of the greedy and draw graphs that holds the token they
+/// picked at each position.
 pub const PICKED: &str = "kv_picked";
+/// The state of the draw graph that holds the temperature, `top_k`,
+/// `top_p` and `min_p` it draws with.
+pub const DRAW: &str = "kv_draw";
+/// The state of the draw graph that holds the draw, a value in `[0, 1)`,
+/// of the token that it draws at each position.
+pub const UNIFORM: &str = "kv_uniform";
 
 /// The attention scores of one head that a prefill computes at once, a
 /// chunk by the context: 16 MiB in f32.
@@ -136,6 +147,10 @@ impl Kv {
             greedy: match recurrent {
                 true => None,
                 false => greedy(&step.0, t).ok(),
+            },
+            draw: match recurrent {
+                true => None,
+                false => draw(&step.0, t).ok(),
             },
             short,
             step: step.0,
@@ -201,8 +216,8 @@ impl Kv {
     /// cache and its own position (see [`crate::rows`]): `idx` is
     /// `i32[rows, 1, n]`, `pos` is `i32[rows, 1]`, each state has the rows
     /// as its first axis and so do the logits. Each row's values are those
-    /// that the graphs of one row compute. There is no greedy graph and no
-    /// short prefill on rows. Fails for a recurrent model, since rows whose
+    /// that the graphs of one row compute. There is no greedy graph, no draw
+    /// graph and no short prefill on rows. Fails for a recurrent model, since rows whose
     /// prompts have different lengths read some tokens twice.
     pub fn rows(&self, rows: usize) -> Result<Kv, String> {
         if self.recurrent {
@@ -215,6 +230,7 @@ impl Kv {
             prefill: crate::rows::rows(&self.prefill, rows)?,
             step: crate::rows::rows(&self.step, rows)?,
             greedy: None,
+            draw: None,
             short: None,
             chunk: self.chunk,
             recurrent: false,
@@ -223,13 +239,44 @@ impl Kv {
 }
 
 /// The step graph `step` of a model with a context of `t` tokens, made to
+/// feed itself and to pick the first of the largest logits among the
+/// first [`CLASSES`] tokens, an `i32[1]` state, or token 0 if none of them
+/// equals the maximum, as when all are NaN. That is the token that
+/// sampling at temperature 0 takes from the same logits (see [`feeding`]).
+fn greedy(step: &Graph, t: usize) -> Result<Graph, String> {
+    feeding(step, t, |g, logits, _| {
+        let classes = g.add_state(CLASSES, TensorType::new(DType::I32, [1]), Init::Zeros, None);
+        let n = push(g, Op::State(classes), &[], None)?;
+        first_largest(g, logits, n)
+    })
+}
+
+/// The step graph `step` of a model with a context of `t` tokens, made to
+/// feed itself and to draw its token as sampling at a temperature above 0
+/// does (see [`crate::draw`] and [`feeding`]). It draws from the first
+/// [`CLASSES`] tokens, an `i32[1]` state, with the draw at its position
+/// in the state [`UNIFORM`], an `f32[t]`, and the temperature, `top_k`,
+/// `top_p` and `min_p` in the state [`DRAW`], an `f32[4]`.
+fn draw(step: &Graph, t: usize) -> Result<Graph, String> {
+    feeding(step, t, |g, logits, pos| {
+        let mut state = |name: &str, ty: TensorType| {
+            let s = g.add_state(name, ty, Init::Zeros, None);
+            push(g, Op::State(s), &[], None)
+        };
+        let classes = state(CLASSES, TensorType::new(DType::I32, [1]))?;
+        let draw = state(DRAW, TensorType::new(DType::F32, [4]))?;
+        let uniform = state(UNIFORM, TensorType::new(DType::F32, [t]))?;
+        let u = push(g, Op::Gather { axis: 0 }, &[uniform, pos], None)?;
+        Ok(crate::draw::drawn(g, logits, classes, draw, u))
+    })
+}
+
+/// The step graph `step` of a model with a context of `t` tokens, made to
 /// feed itself. Its inputs `idx` and `pos` are states of the same names
 /// and types, after the cache states. Each step also
 ///
-/// - picks a token: the first of the largest logits among the first
-///   [`CLASSES`] tokens, an `i32[1]` state, or token 0 if none of them
-///   equals the maximum, as when all are NaN. That is the token that
-///   sampling at temperature 0 takes from the same logits.
+/// - picks a token, an `i32[1]`, that `pick` adds to the graph from the
+///   logits and the position, with the states it reads,
 /// - writes the token into `idx` and `pos + 1` into `pos`, so the next
 ///   step reads the token at the next position,
 /// - writes the token into slot `pos` of the state [`PICKED`], an
@@ -237,7 +284,11 @@ impl Kv {
 ///
 /// The logits stay an output. Fails for logits that are not f32 or too
 /// many to number exactly in f32, and for a step that reads pictures.
-fn greedy(step: &Graph, t: usize) -> Result<Graph, String> {
+fn feeding(
+    step: &Graph,
+    t: usize,
+    pick: impl FnOnce(&mut Graph, NodeId, NodeId) -> Result<NodeId, String>,
+) -> Result<Graph, String> {
     let mut g = step.clone();
     let logits = g.output(LOGITS).ok_or("no logits")?;
     let v = g.ty(logits).elems();
@@ -265,11 +316,9 @@ fn greedy(step: &Graph, t: usize) -> Result<Graph, String> {
         return Err("no `idx` and `pos`".into());
     };
     let pos_node = leaf[pos].ok_or("`pos` is not read")?;
-    let classes = g.add_state(CLASSES, TensorType::new(DType::I32, [1]), Init::Zeros, None);
+    let token = pick(&mut g, logits, pos_node)?;
     let picked = g.add_state(PICKED, TensorType::new(DType::I32, [t]), Init::Zeros, None);
 
-    let n = push(&mut g, Op::State(classes), &[], None)?;
-    let token = first_largest(&mut g, logits, n)?;
     let fed = push(&mut g, Op::Reshape, &[token], Some(inputs[idx].ty.clone()))?;
     g.add_update(Persistent::State(states[idx]), fed);
     // Arithmetic is on floats, which hold a position exactly.
