@@ -470,8 +470,9 @@ mod tests {
         assert_eq!((ctx.tokens().len(), ctx.cached()), (0, 0));
     }
 
-    /// A recurrent model goes on after the tokens it holds and starts over
-    /// when one of them changes.
+    /// The cache keeps a prompt's tokens only up to the first picture that
+    /// differs from the one in its place before, and a cut drops the
+    /// pictures after it.
     #[test]
     fn another_picture_is_read_again() {
         let picture = |x: f32| Arc::new(Picture::new(1, 2, vec![x; 2]).unwrap());
@@ -500,6 +501,8 @@ mod tests {
         assert_eq!(c.pictures, [at(1, 0.5)]);
     }
 
+    /// A recurrent model goes on after the tokens it holds and starts over
+    /// when one of them changes.
     #[test]
     fn a_recurrent_model_reads_a_changed_prompt_from_the_start() {
         let mut read = Vec::new();
