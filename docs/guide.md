@@ -3383,11 +3383,15 @@ about 100 new tokens and 0.34 s for about 200.
 An empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126
 MiB above the arena for a GPT-2 124M training step and 134 MiB above it for
 the server in the table. A training step also takes memory outside the
-arena where its matmuls widen frozen weights. When the LM head is frozen in
-bf16, f16 or q4 the step rounds the gradient of the logits to f16 there, 2
-bytes for each logit of a batch: 156 MiB for Qwen3-30B-A3B at 4 x 128
-tokens. `frugl train --backend cuda` and `frugl plan --backend cuda` count
-that memory in the plan and in `--budget`, and the arena gets the rest.
+arena where its matmuls widen frozen weights and round the values that
+they multiply to f16. `frugl train --backend cuda` and `frugl plan
+--backend cuda` count that memory in the plan and in `--budget`, and the
+arena gets the rest. When the LM head is frozen in bf16, f16 or q4 the
+step rounds the gradient of the logits to f16, 2 bytes for each logit of a
+batch: 156 MiB for Qwen3-30B-A3B at 4 x 128 tokens. That copy is a buffer
+in the arena, as is the f16 copy of any value that only matmuls by frozen
+weights read, so it shares memory with buffers that are free while it is
+used.
 Their last line adds 512 MiB for CUDA itself (its context, cuBLAS and the
 code of the kernels), which no budget counts. GPUs peaked 125 to 140 MiB
 above the rest on a T4, 255 to 280 MiB on an A10 and about 420 MiB on an

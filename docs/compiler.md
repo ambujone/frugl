@@ -231,6 +231,11 @@ add reads adds its products to the other operand where an earlier GEMM
 stored it, and a constant that scales an operand read only by matmuls
 scales the GEMM's products instead. A LoRA step has both. The last bits
 of such a sum differ from the add's, as those of cuBLAS already do.
+`Target::CudaStep` is `Target::Cuda` for a training step, whose matmuls
+by frozen weights round their other operand to f16. `half.rs` gives a
+value that only such matmuls read one f16 copy in the arena. The first
+GEMM stores it and the ones after it multiply it. The planner places the
+copy like any buffer. The results have the bits of `Target::Cuda`.
 
 ## Memory planning
 
