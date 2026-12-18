@@ -3,10 +3,9 @@
 //! needs nothing from the host between tokens (see [`crate::kv`]).
 //!
 //! From every token, the draw takes the first token at which the running
-//! sum of the probabilities passes it. Sums over groups of [`BRANCH`]
-//! tokens, over groups of those groups and so on find it from the top: the
-//! group where the running sum passes the draw, then the group in it, down
-//! to the token.
+//! sum of the probabilities passes it. The sums of groups of about the
+//! square root of the number of tokens find the group where that happens,
+//! and the running sums in it the token.
 //!
 //! With `top_k` from 1 to [`TOP_K`] the draw goes through the tokens in
 //! the order of their logits, the largest first and the lower token first
@@ -15,7 +14,8 @@
 //! A group whose maximum, the first of them if there are several, is not
 //! among the `TOP_K` first maxima of its level holds none of the `TOP_K`
 //! first logits, since the maximum of each group before it comes before
-//! them all. So the `TOP_K` first maxima of the top groups come first, then
+//! them all. So with groups of [`BRANCH`] values, groups of those groups
+//! and so on, the `TOP_K` first maxima of the top groups come first, then
 //! those of the groups in them, down to the logits. Each level compares
 //! `TOP_K x BRANCH` values with each other.
 //!
@@ -29,7 +29,7 @@ use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op, ReduceOp, TensorType, UnaryOp
 pub const TOP_K: usize = 64;
 
 /// The values that each group of a level holds.
-const BRANCH: usize = 32;
+const BRANCH: usize = 16;
 
 /// Adds to `g` the token, an `i32[1]`, that
 /// [`Draw::pick_at`](crate::Draw::pick_at) draws with
@@ -60,7 +60,10 @@ fn drawn_with(
     branch: usize,
 ) -> NodeId {
     let v = g.ty(logits).elems();
-    let mut d = Nodes { g };
+    let mut d = Nodes {
+        g,
+        iotas: Vec::new(),
+    };
     let top = top.min(v);
     // The levels below the top one, which has at least `top` groups.
     let size = |levels: usize| branch.pow(levels as u32);
@@ -71,59 +74,70 @@ fn drawn_with(
     let groups = |level: usize| v.div_ceil(size(levels)) * size(level);
     let n = groups(levels);
 
-    // The logits, and -inf past `classes` and in the padding.
+    // The logits, and -inf past `classes` and in the padding, which reads
+    // the last logit again.
     let x = d.shape(logits, &[v]);
+    let i = d.iota(&[n], 0);
     let x = match n > v {
-        true => d.g.op_typed(Op::Pad { start: vec![0] }, &[x], f32s(&[n])),
+        true => {
+            let last = d.konst((v - 1) as f64, &[n]);
+            let at = d.g.binary(BinaryOp::Min, i, last);
+            let at = d.cast(at, DType::I32);
+            d.g.op(Op::Gather { axis: 0 }, &[x, at])
+        }
         false => x,
     };
-    let i =
-        d.g.op_typed(Op::Iota { axis: 0 }, &[], TensorType::new(DType::I32, [n]));
-    let c = d.wide(classes, &[n]);
+    let c = d.cast(classes, DType::F32);
+    let c = d.wide(c, &[n]);
     let inside = d.g.binary(BinaryOp::Lt, i, c);
     let low = d.konst(f64::NEG_INFINITY, &[n]);
     let x = d.g.op(Op::Where, &[inside, x, low]);
     let [t, k, top_p, min_p] = [0, 1, 2, 3].map(|i| d.at(draw, i));
 
-    // `maxima[l]` and `sums[l]` have a value for each group of level `l`,
-    // with the logits and the probabilities as the last level.
+    // `maxima[l]` has the maximum of each group of level `l`, and the
+    // logits are the last level.
     let mut maxima = vec![x];
     for l in (0..levels).rev() {
         let m = d.shape(maxima[0], &[groups(l), branch]);
         maxima.insert(0, d.fold(ReduceOp::Max, m));
     }
     let max = d.total(ReduceOp::Max, maxima[0]);
-    let p = d.probabilities(x, max, t);
-    let mut sums = vec![p];
-    for l in (0..levels).rev() {
-        let s = d.shape(sums[0], &[groups(l), branch]);
-        sums.insert(0, d.fold(ReduceOp::Sum, s));
-    }
 
-    // From every token.
-    let all = d.total(ReduceOp::Sum, sums[0]);
+    // From every token: the group of `wide` tokens where the running sum
+    // passes the draw, then the token in it. The sums of the groups are
+    // the only reader of the probabilities, so the probabilities of the
+    // group are computed again.
+    let wide = (0..=n.ilog2())
+        .map(|b| 1 << b)
+        .filter(|&b| n % b == 0 && b * b <= n)
+        .max()
+        .unwrap();
+    let p = d.probabilities(x, max, t);
+    let p = d.shape(p, &[n / wide, wide]);
+    let sums = d.fold(ReduceOp::Sum, p);
+    let all = d.total(ReduceOp::Sum, sums);
     let target = d.g.binary(BinaryOp::Mul, u, all);
     let zero = d.konst(0.0, &[1]);
-    let (mut every, mut before) = d.descend(sums[0], zero, target);
-    for (l, &sums) in sums.iter().enumerate().skip(1) {
-        let kids = d.kids(sums, every, branch, groups(l - 1));
-        let (c, b) = d.descend(kids, before, target);
-        every = d.child(every, c, branch);
-        before = b;
-    }
+    let (group, before) = d.descend(sums, zero, target);
+    let p = d.kids(x, group, wide, n / wide);
+    let p = d.probabilities(p, max, t);
+    let (c, _) = d.descend(p, before, target);
+    let every = d.child(group, c, wide);
 
-    // With `top_k`.
+    // With `top_k`. Only the last level needs the values that it picks.
     let ids = d.iota(&[groups(0)], 0);
-    let (mut largest, mut ids) = d.first(maxima[0], ids, top);
+    let mut ids = d.first(maxima[0], ids, top, levels == 0);
     for (l, &maxima) in maxima.iter().enumerate().skip(1) {
-        let kids = d.kids(maxima, ids, branch, groups(l - 1));
-        let first = d.shape(ids, &[top, 1]);
+        let kids = d.kids(maxima, ids.1, branch, groups(l - 1));
+        let first = d.shape(ids.1, &[top, 1]);
         let first = d.wide(first, &[top, branch]);
         let at = d.iota(&[top, branch], 1);
         let kid_ids = d.child(first, at, branch);
         let kid_ids = d.shape(kid_ids, &[top * branch]);
-        (largest, ids) = d.first(kids, kid_ids, top);
+        ids = d.first(kids, kid_ids, top, l == levels);
     }
+    let (largest, ids) = ids;
+    let largest = largest.expect("the last level gives its values");
     let filtered = d.filtered(largest, ids, [t, k, top_p, min_p], u);
 
     let none = d.konst(0.0, &[1]);
@@ -139,6 +153,8 @@ fn f32s(shape: &[usize]) -> TensorType {
 /// The nodes that drawing adds to a graph.
 struct Nodes<'g> {
     g: &'g mut Graph,
+    /// The iota of each length that the nodes have.
+    iotas: Vec<(usize, NodeId)>,
 }
 
 impl Nodes<'_> {
@@ -147,8 +163,27 @@ impl Nodes<'_> {
     }
 
     /// Each f32 index along `axis`.
+    ///
+    /// A step computes and stores each iota, so the nodes keep one of each
+    /// length, and broadcasts give those of a matrix.
     fn iota(&mut self, shape: &[usize], axis: usize) -> NodeId {
-        self.g.op_typed(Op::Iota { axis }, &[], f32s(shape))
+        let n = shape[axis];
+        let at = match self.iotas.iter().find(|i| i.0 == n) {
+            Some(&(_, at)) => at,
+            None => {
+                let at = self.g.op_typed(Op::Iota { axis: 0 }, &[], f32s(&[n]));
+                self.iotas.push((n, at));
+                at
+            }
+        };
+        match (shape.len(), axis) {
+            (1, _) => at,
+            (2, 0) => {
+                let at = self.shape(at, &[n, 1]);
+                self.wide(at, shape)
+            }
+            _ => self.wide(at, shape),
+        }
     }
 
     fn cast(&mut self, x: NodeId, dtype: DType) -> NodeId {
@@ -284,10 +319,17 @@ impl Nodes<'_> {
         (c, self.g.binary(BinaryOp::Add, before, skipped))
     }
 
-    /// The first `top` of the vector `x` in order, the largest first and
-    /// among equal values the one whose id in the vector `ids` is lower,
-    /// and their ids. The ids differ from each other.
-    fn first(&mut self, x: NodeId, ids: NodeId, top: usize) -> (NodeId, NodeId) {
+    /// The ids of the first `top` of the vector `x` in order, the largest
+    /// first and among equal values the one whose id in the vector `ids`
+    /// is lower, and with `values` their values. The ids differ from each
+    /// other.
+    fn first(
+        &mut self,
+        x: NodeId,
+        ids: NodeId,
+        top: usize,
+        values: bool,
+    ) -> (Option<NodeId>, NodeId) {
         let n = self.g.ty(x).elems();
         // `[a, b]` compares value `b` with value `a`, which ranks after it
         // if `b` comes first.
@@ -304,17 +346,19 @@ impl Nodes<'_> {
         let ahead = self.g.binary(BinaryOp::Add, larger, tie);
         let rank = self.fold(ReduceOp::Sum, ahead);
 
-        let rank = self.wide(rank, &[top, n]);
-        let slot = self.iota(&[top, n], 0);
-        let here = self.g.binary(BinaryOp::Eq, rank, slot);
-        let low = self.konst(f64::NEG_INFINITY, &[top, n]);
-        let x = self.wide(x, &[top, n]);
-        let x = self.g.op(Op::Where, &[here, x, low]);
-        let x = self.fold(ReduceOp::Max, x);
-        let none = self.konst(0.0, &[top, n]);
-        let ids = self.wide(ids, &[top, n]);
-        let ids = self.g.op(Op::Where, &[here, ids, none]);
-        (x, self.fold(ReduceOp::Max, ids))
+        // Value `j` is the one of rank `j`. Each sum compares the ranks
+        // itself, so that the comparisons are not stored.
+        let mut slot = |x: NodeId, none: f64| {
+            let rank = self.wide(rank, &[top, n]);
+            let slot = self.iota(&[top, n], 0);
+            let here = self.g.binary(BinaryOp::Eq, rank, slot);
+            let none = self.konst(none, &[top, n]);
+            let x = self.wide(x, &[top, n]);
+            let x = self.g.op(Op::Where, &[here, x, none]);
+            self.fold(ReduceOp::Max, x)
+        };
+        let x = values.then(|| slot(x, f64::NEG_INFINITY));
+        (x, slot(ids, 0.0))
     }
 
     /// The token that the host draws with `top_k` from 1 from the first
