@@ -709,14 +709,11 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
             continue;
         }
         for (jj = 0; jj < FRUGL_NR; jj++)
-            s[jj] = g->tb ? (ptrdiff_t)(j0 + jr + (jj < nr ? jj : 0)) * g->ldb + k0
-                          : (ptrdiff_t)k0 * g->ldb + j0 + jr + (jj < nr ? jj : 0);
+            s[jj] = g->tb ? (ptrdiff_t)(j0 + jr + jj) * g->ldb + k0
+                          : (ptrdiff_t)k0 * g->ldb + j0 + jr + jj;
         for (l = 0; l < kc; l++)
             for (jj = 0; jj < FRUGL_NR; jj++)
-                bp[l * FRUGL_NR + jj] = frugl_gemm_b(g, s[jj] + l * step);
-        for (jj = nr; jj < FRUGL_NR; jj++)
-            for (l = 0; l < kc; l++)
-                bp[l * FRUGL_NR + jj] = 0.0f;
+                bp[l * FRUGL_NR + jj] = jj < nr ? frugl_gemm_b(g, s[jj] + l * step) : 0.0f;
     }
 }
 
