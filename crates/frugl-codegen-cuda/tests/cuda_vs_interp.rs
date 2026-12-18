@@ -347,6 +347,54 @@ fn quantized_weights_in_f16() {
     check_with(case, Target::Gpu, tol(), Widen::F16);
 }
 
+/// Weights stored in f16: matmuls that read them as B, transposed and as
+/// stored, and loops that read their values. cuBLAS reads them where they
+/// lie with A in f16, as a prompt is read and as a training step runs, and
+/// widened to f32 otherwise.
+#[test]
+fn f16_weights() {
+    let case = || Case {
+        name: "f16_weights",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/f16_weights.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 7)],
+        scalars: &[],
+    };
+    let cu = |widen| {
+        let p = schedule_for(&text::parse(case().src).unwrap(), Target::Gpu).unwrap();
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options("f16_weights"), widen);
+        let cu = files
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|f| f.0.ends_with(".cu"));
+        cu.unwrap().1
+    };
+    assert_eq!(
+        cu(Widen::F32)
+            .matches("    frugl_cuda_gemm_f16(m_, ")
+            .count(),
+        5
+    );
+    assert_eq!(
+        cu(Widen::F16)
+            .matches("    frugl_cuda_gemm_half(m_, 1, ")
+            .count(),
+        5
+    );
+    assert_eq!(
+        cu(Widen::F16Rounded)
+            .matches("    frugl_cuda_gemm_half(m_, 2, ")
+            .count(),
+        5
+    );
+    check_with(case(), Target::Gpu, tol(), Widen::F32);
+    check_with(case(), Target::Gpu, tol(), Widen::F16);
+    let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
+    check_with(case(), Target::Gpu, rounded, Widen::F16Rounded);
+}
+
 /// The matmuls of a model that generates text with q8 or q4 weights, of
 /// few rows of C and a transposed B, run as kernels that read the codes
 /// and widen nothing for cuBLAS. Their sums of thousands of products are

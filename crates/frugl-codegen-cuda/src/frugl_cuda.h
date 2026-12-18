@@ -696,6 +696,44 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
 #endif
 }
 
+/* frugl_cuda_gemm_f16 for a B that holds weights, on the tensor cores of
+ * the GPU: cuBLAS reads B where it lies, so nothing is widened. A is
+ * stored in f16 as frugl_cuda_gemm_narrow stores it, in two parts with
+ * `half` 1 and rounded with `half` 2, and the sums stay in f32. */
+static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int half, int ta, int tb, long batch,
+                                        int mm, int n, int k, float alpha, size_t a, int lda,
+                                        long sa, size_t b, int ldb, long sb, float beta, size_t c,
+                                        int ldc, long sc)
+{
+#if defined(FRUGL_CUDA_EMULATE)
+    (void)half;
+    frugl_cuda_gemm_f16(m, ta, tb, batch, mm, n, k, alpha, a, lda, sa, b, ldb, sb, beta, c, ldc,
+                        sc);
+#else
+    const float *pa = (const float *)(m->dev + a);
+    const __half *pb = (const __half *)(m->dev + b);
+    float *pc = (float *)(m->dev + c);
+    int arows = ta ? k : mm, acols = ta ? mm : k;
+    size_t na = (size_t)arows * (size_t)acols, af = ((half == 1 ? 2 : 1) * na + 7) / 8 * 4;
+    float *w = frugl_cuda_wide(m, af + sizeof(frugl_cuda_factors) / 4);
+    __half *ha = (__half *)w;
+    frugl_cuda_factors *f;
+    long p;
+    if (!w)
+        return;
+    f = (frugl_cuda_factors *)(w + af);
+    for (p = 0; p < batch; p++) {
+        frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta, f, ha,
+                        half == 1);
+        frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, ha, acols, pb + p * sb, ldb, &f->beta,
+                         pc + p * sc, ldc);
+        if (half == 1)
+            frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, ha + na, acols, pb + p * sb, ldb,
+                             &f->one, pc + p * sc, ldc);
+    }
+#endif
+}
+
 /* The index of the tensor at `at` in `r`, or -1. */
 static inline int frugl_cuda_find(const frugl_cuda_ranges *r, size_t at)
 {
