@@ -2035,6 +2035,7 @@ impl Sched<'_> {
             n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
             k_limit: k_limit.and_then(|p| self.limit(p, id)),
             pick,
+            factors: None,
         };
         fold_batch(&mut gemm);
         self.push(src, format!("{} {ty}", n.op.name()), KernelBody::Gemm(gemm));
@@ -2963,6 +2964,7 @@ fn gemm([batch, m, n, k]: [usize; 4], a: (Matrix, bool), b: (Matrix, bool), c: M
         n_limit: None,
         k_limit: None,
         pick: None,
+        factors: None,
     }
 }
 

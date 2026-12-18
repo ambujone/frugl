@@ -262,6 +262,7 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
                 let last = i.offset + (g.batch.max(1) - 1) * i.stride;
                 v.push((i.buf, (i.offset as isize, last as isize + 1)));
             }
+            v.extend(g.factors.map(|f| (f, (0, 2))));
         }
     }
     v
@@ -387,6 +388,9 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
                 }
                 if let Some(i) = &mut g.pick {
                     map(&mut i.buf);
+                }
+                if let Some(f) = &mut g.factors {
+                    map(f);
                 }
             }
         }
