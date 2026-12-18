@@ -1324,6 +1324,29 @@ fn gradients_over_their_logits_run_as_rows() {
     assert_eq!(counts(&p, &planned.layout), own);
 }
 
+/// A step that computes values again where the backward pass reads them
+/// runs no more kernels than the one that keeps them and gives its bits.
+#[test]
+fn values_computed_where_they_are_read_give_the_same_bits() {
+    let mut dumps = Vec::new();
+    let mut loops = Vec::new();
+    for (n, g) in ["swiglu_keep", "swiglu_inline"].iter().zip(swiglu_steps()) {
+        let (p, _, plan) = frugl_plan::prepare(&g, Target::Cuda).unwrap();
+        loops.push(counts(&p, &plan.layout).loops());
+        if !have_cc() {
+            continue;
+        }
+        let dir = scratch(n);
+        let scalars = [("lr", 0.01)];
+        std::fs::write(dir.join("feed.bin"), random_feed(&g, 3, 1, &scalars)).unwrap();
+        let files = emit(&p, &plan.layout, &options(n)).unwrap().files;
+        dumps.push(build_and_dump(&dir, n, &files, 3, 1, &scalars));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    assert!(loops[1] <= loops[0], "{loops:?}");
+    assert!(dumps.windows(2).all(|d| d[0] == d[1]), "the bits differ");
+}
+
 /// Saving downloads the params from the device and loading uploads them:
 /// two steps, a save, a load in a new process and two more steps end with
 /// the bits of four steps in one process.

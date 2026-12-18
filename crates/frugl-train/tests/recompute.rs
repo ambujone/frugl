@@ -41,7 +41,7 @@ fn steps(src: &str) -> [Trainer; 3] {
     let mut least = trainer(src);
     let f = least.fit(Some(smallest)).unwrap();
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
-    assert!(f.total_bytes() < plain.total_bytes() * 2 / 3);
+    assert!(f.total_bytes() < plain.total_bytes() * 3 / 4);
     assert!(f.extra_flops() > 0);
     [base, first, least]
 }

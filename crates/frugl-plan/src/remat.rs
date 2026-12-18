@@ -29,7 +29,7 @@ pub(crate) fn is_given(g: &Graph, n: &Node) -> bool {
 
 /// The most arithmetic ops a recomputed value may take to be computed
 /// again for each node that reads it.
-const INLINE: usize = 8;
+pub(crate) const INLINE: usize = 8;
 
 /// Rewrites a training step graph. Returns a graph with the same outputs
 /// and updates, which computes the same values.
@@ -89,7 +89,7 @@ pub fn rewrite(g: &Graph, recompute: &[bool]) -> Graph {
 }
 
 /// Elementwise ops that cost about as much as an add.
-fn is_arithmetic(op: &Op) -> bool {
+pub(crate) fn is_arithmetic(op: &Op) -> bool {
     matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast) && !is_costly(op)
 }
 
