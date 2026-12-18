@@ -1316,6 +1316,7 @@ impl<'a> Common<'a> {
         frugl_train::COptions {
             portable_gemm: self.portable,
             gpu_gemm: self.gemm.unwrap_or_default(),
+            int8_dot: false,
             cache: frugl_train::default_cache(),
         }
     }
