@@ -2,7 +2,7 @@
 
 use crate::exif::{self, Turn};
 use crate::inflate::inflate;
-use crate::{CUT, Rgb, be16, be32, check_memory, check_size};
+use crate::{CUT, Rgb, be32, check_memory, check_size};
 
 pub const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -106,7 +106,7 @@ struct Pass {
 /// The picture in the PNG file `bytes` and how to turn it.
 pub fn read(bytes: &[u8]) -> Result<(Rgb, Option<Turn>), String> {
     let mut header = None;
-    let (mut palette, mut clear) = (&[][..], None);
+    let mut palette = &[][..];
     let mut packed = Vec::new();
     let mut turn = None;
     let mut at = SIGNATURE.len();
@@ -123,7 +123,6 @@ pub fn read(bytes: &[u8]) -> Result<(Rgb, Option<Turn>), String> {
             b"IHDR" if header.is_none() => header = Some(Header::read(data)?),
             _ if header.is_none() => return Err(BAD.into()),
             b"PLTE" => palette = data,
-            b"tRNS" => clear = Some(data),
             b"IDAT" => packed.push(data),
             b"eXIf" => turn = exif::turn(data),
             b"IEND" => break,
@@ -137,7 +136,7 @@ pub fn read(bytes: &[u8]) -> Result<(Rgb, Option<Turn>), String> {
     if header.colour == Colour::Palette && palette.is_empty() {
         return Err(BAD.into());
     }
-    let colours = Colours::new(&header, palette, clear)?;
+    let colours = Colours::new(&header, palette);
     Ok((pixels(&header, &packed, &colours)?, turn))
 }
 
@@ -229,44 +228,28 @@ fn paeth(left: u8, above: u8, corner: u8) -> u8 {
     }
 }
 
-/// Finds the colours of the pixels in a row.
+/// Finds the colours of the pixels in a row. Transparency is left out, as
+/// transformers leaves it out: the alpha of a pixel and the tRNS chunk.
 struct Colours {
     colour: Colour,
     depth: usize,
-    /// The colours of a palette, on white.
+    /// The colours of a palette.
     palette: Vec<[u8; 3]>,
-    /// The samples of the colour that is transparent.
-    clear: Option<[usize; 3]>,
 }
 
 impl Colours {
-    fn new(header: &Header, palette: &[u8], clear: Option<&[u8]>) -> Result<Colours, String> {
-        let mut colours = Colours {
+    fn new(header: &Header, plte: &[u8]) -> Colours {
+        let mut palette = Vec::new();
+        if header.colour == Colour::Palette {
+            palette = plte.as_chunks().0.to_vec();
+            // A sample can be more than the palette has.
+            palette.resize(256, [0; 3]);
+        }
+        Colours {
             colour: header.colour,
             depth: header.depth,
-            palette: Vec::new(),
-            clear: None,
-        };
-        match (header.colour, clear) {
-            (Colour::Palette, clear) => {
-                let alpha = clear.unwrap_or_default().iter().copied();
-                colours.palette = palette
-                    .as_chunks()
-                    .0
-                    .iter()
-                    .zip(alpha.chain(std::iter::repeat(255)))
-                    .map(|(&c, a)| on_white(c, a))
-                    .collect();
-                // A sample can be more than the palette has.
-                colours.palette.resize(256, [0; 3]);
-            }
-            (Colour::Grey, Some(b)) => colours.clear = Some([be16(b, 0)?; 3]),
-            (Colour::Rgb, Some(b)) => {
-                colours.clear = Some([be16(b, 0)?, be16(b, 2)?, be16(b, 4)?]);
-            }
-            _ => {}
+            palette,
         }
-        Ok(colours)
     }
 
     /// The colour of pixel `x` of `row`.
@@ -281,25 +264,13 @@ impl Colours {
             16 => (v >> 8) as u8,
             n => (v * 255 / ((1 << n) - 1)) as u8,
         };
-        let opaque = |samples: [usize; 3]| match self.clear {
-            Some(clear) if clear == samples => [255; 3],
-            _ => samples.map(byte),
-        };
+        let rgb = |at: usize| [0, 1, 2].map(|c| byte(sample(at + c)));
         match self.colour {
-            Colour::Grey => opaque([sample(x); 3]),
-            Colour::Rgb => opaque([0, 1, 2].map(|c| sample(3 * x + c))),
+            Colour::Grey => [byte(sample(x)); 3],
+            Colour::GreyAlpha => [byte(sample(2 * x)); 3],
+            Colour::Rgb => rgb(3 * x),
+            Colour::RgbAlpha => rgb(4 * x),
             Colour::Palette => self.palette[sample(x)],
-            Colour::GreyAlpha => on_white([byte(sample(2 * x)); 3], byte(sample(2 * x + 1))),
-            Colour::RgbAlpha => on_white(
-                [0, 1, 2].map(|c| byte(sample(4 * x + c))),
-                byte(sample(4 * x + 3)),
-            ),
         }
     }
-}
-
-/// `colour` of this opacity in front of white, rounded.
-fn on_white(colour: [u8; 3], alpha: u8) -> [u8; 3] {
-    let a = u32::from(alpha);
-    colour.map(|c| ((u32::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
 }

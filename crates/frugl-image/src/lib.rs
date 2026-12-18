@@ -66,7 +66,8 @@ impl Rgb {
 }
 
 /// Reads the PNG or JPEG file `bytes`. The picture is turned as its EXIF
-/// data says, and what is transparent becomes white.
+/// data says. Transparency is left out, so a pixel has the colour it has
+/// without it, as in transformers.
 pub fn read(bytes: &[u8]) -> Result<Rgb, String> {
     let (picture, turn) = if bytes.starts_with(png::SIGNATURE) {
         png::read(bytes).map_err(|e| format!("the PNG {e}"))?

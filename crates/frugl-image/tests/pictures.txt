@@ -1,13 +1,13 @@
-alpha16-interlaced.png 21 13 598798fb e3a4cacf
-clear.png 21 13 9f94b176 60425f72
+alpha16-interlaced.png 21 13 db5bef9c 61caf2bd
+clear.png 21 13 ca3b77dd d1c232bd
 full-progressive.jpg 43 29 6872c32f ccfff443
-grey-alpha.png 21 13 bed8bc96 109fc9a1
+grey-alpha.png 21 13 754799bf 749e2488
 grey.jpg 43 29 4b21b819 cc35dd79
 grey1-interlaced.png 21 13 b552f3af 19b44354
 half-progressive.jpg 43 29 f9fa985a 3a297377
 half.jpg 43 29 f9fa985a 3a297377
 palette2-interlaced.png 21 13 9b43ff6e ce5c072c
-palette4.png 21 13 1a340ea3 b3e381b4
+palette4.png 21 13 a953ead0 bd338d8f
 photo.png 43 29 95d11317 49fbe574
 quarter-progressive.jpg 43 29 26c4aec4 d8349e64
 tall.jpg 43 29 6e08e1ab f9734163
