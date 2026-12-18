@@ -44,7 +44,7 @@ function makeStage(canvas, calm) {
         // The words hang below the light, so the middle of the light with its words is lower.
         const dx = l.tx - core.x, dy = l.ty + 14 - core.y, rx = core.r + halfW + 4, ry = core.r + 32, d = Math.hypot(dx / rx, dy / ry) || 0.01;
         if (d < 1) { l.tx = core.x + dx / d; l.ty = core.y + dy / d - 14; }
-        l.tx = Math.max(halfW + 2, Math.min(w - halfW - 2, l.tx));
+        l.tx = Math.max(halfW + 6, Math.min(w - halfW - 6, l.tx));
         l.ty = Math.max(box.top, Math.min(box.bottom - low, l.ty));
       }
     }
