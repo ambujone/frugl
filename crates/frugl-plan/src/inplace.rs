@@ -274,7 +274,7 @@ fn limit_span(l: &Limit) -> (BufferId, (isize, isize)) {
 
 /// The element range `[lo, hi)` an access touches over loops of `extents`,
 /// or the whole buffer of `elems` elements if it has a runtime index.
-fn span(a: &Access, extents: &[usize], elems: usize) -> (isize, isize) {
+pub(crate) fn span(a: &Access, extents: &[usize], elems: usize) -> (isize, isize) {
     if a.index.is_some() {
         return (0, elems as isize);
     }

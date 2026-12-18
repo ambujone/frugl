@@ -2,7 +2,7 @@
 //! interpreter: test inputs, the interpreter's reference values and the
 //! driver's dumps.
 
-use frugl_autodiff::build_template_step;
+use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op};
 use frugl_sched::KernelProgram;
@@ -282,6 +282,12 @@ pub fn errors(
         }
     }
     max
+}
+
+/// A training step with several losses, two of them of the same logits.
+pub fn losses_step() -> Graph {
+    let fwd = frugl_ir::text::parse(include_str!("../graphs/losses.fgir")).unwrap();
+    build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph
 }
 
 /// The training step of examples/tiny and its number of classes.

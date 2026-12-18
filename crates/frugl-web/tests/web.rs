@@ -128,14 +128,14 @@ fn plan_reports_the_budget() {
         "{json}"
     );
     assert!(
-        json.contains(r#""fits":true,"plan":{"total":1742208,"#),
+        json.contains(r#""fits":true,"plan":{"total":1743104,"#),
         "{json}"
     );
     let r = report(&json);
     for line in [
         "training step with AdamW\n",
         "param and optimizer state updates: 84 of 84 written in place\n",
-        "total planned          1.66 MiB  (1742208 bytes)\n",
+        "total planned          1.66 MiB  (1743104 bytes)\n",
         "budget 64.00 MiB: fits, 62.34 MiB to spare\n",
     ] {
         assert!(r.contains(line), "no `{line}` in {r}");
@@ -363,7 +363,7 @@ fn plans_lora_from_a_config() {
     assert!(json.contains(r#""persistent":743303040,"#), "{json}");
     let r = report(&json);
     assert!(
-        r.contains("total planned          1.43 GiB  (1536289984 bytes)\n"),
+        r.contains("total planned          1.38 GiB  (1486941312 bytes)\n"),
         "{r}"
     );
     unsafe { frugl_plans_drop(p) };
