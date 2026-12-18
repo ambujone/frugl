@@ -68,7 +68,7 @@ async function readConfig(id) {
 // kind frugl takes and for a context it cannot have.
 function refusal(q, error) {
   const start = `frugl cannot plan ${q.model}`;
-  const kinds = "frugl takes Llama, Mistral, Qwen2, Qwen3, Qwen 3.5, Gemma 3 and Gemma 4 E2B models.";
+  const kinds = "frugl takes Llama, Mistral, Qwen2, Qwen3, Qwen 3.5, Gemma 3, Gemma 4 E2B and Gemma 4 E4B models.";
   if (error.includes("the config has no `architectures`")) {
     return `${start}: its config.json does not say what kind of model it is. If this is a GGUF copy, try the id of the original model. ${kinds}`;
   }
