@@ -458,11 +458,10 @@ matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
 weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
 Llama 3.2 1B 145 to 150. A matmul of more rows, as when it reads a
 prompt, widens the weights a slice at a time for cuBLAS. When it reads a
-prompt, q4 and bf16 weights become f16, which the tensor cores of the GPU
-multiply faster. f16 does not hold every bit of the matmul's input, so the
-input is split in two f16 parts with a GEMM for each, and the result is as
-close as that of a GEMM in f32. q8 weights become f32. In training all of
-them do.
+prompt, the weights become f16, which the tensor cores of the GPU
+multiply faster, and so does the matmul's input, as in mixed precision.
+Each product is then off by up to 2^-11 of its size. f16 holds every q4
+and bf16 weight but rounds a q8 one, which doubles that.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -1218,8 +1217,8 @@ again, with its rows and columns swapped, to compute the gradient of the
 matmul's input. It reads the same codes as the forward pass, and the
 frozen weights get no gradient of their own. The LoRA params, their
 gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
-as they are stored. CUDA widens them to f32 16 MiB at a time for cuBLAS,
-since a training step's matmuls have many rows.
+as they are stored. CUDA widens them to f16 at most 8 MiB at a time for
+cuBLAS, since a training step's matmuls have many rows.
 
 The tests train LoRA on the tiny model with q8 and q4 weights. The
 interpreter and the C step give the same losses and params, bit for bit,
@@ -3301,8 +3300,8 @@ and at most 6 at once, or as many as `FRUGL_JOBS` says. `frugl sample
 --backend cuda` runs the forward model the same way. `--portable-gemm` and
 `--threads` do not apply.
 
-A training step with frozen weights in bf16 or q4, such as a LoRA, runs
-the matmuls that read them in f16 on the GPU's tensor cores and keeps
+A training step with frozen weights in bf16, q8 or q4, such as a LoRA,
+runs the matmuls that read them in f16 on the GPU's tensor cores and keeps
 their sums in f32. That rounds the activations and their gradients to
 f16 for these matmuls, as training with mixed precision does. On a Tesla
 T4 a rank-16 LoRA step of Qwen3-0.6B at batch 4x128 took 217 ms this way
@@ -3390,8 +3389,8 @@ An empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126
 MiB above the arena for a GPT-2 124M training step and 134 MiB above it for
 the server in the table. A training step also takes memory outside the
 arena where its matmuls widen frozen weights. When the LM head is frozen in
-bf16, f16 or q4 the step rounds the gradient of the logits to f16 there, 2
-bytes for each logit of a batch: 156 MiB for Qwen3-30B-A3B at 4 x 128
+bf16, f16, q8 or q4 the step rounds the gradient of the logits to f16 there,
+2 bytes for each logit of a batch: 156 MiB for Qwen3-30B-A3B at 4 x 128
 tokens. `frugl train --backend cuda` and `frugl plan --backend cuda` count
 that memory in the plan and in `--budget`, and the arena gets the rest.
 Their last line adds 512 MiB for CUDA itself (its context, cuBLAS and the
@@ -3507,11 +3506,11 @@ the two PyTorch models.
   With `--budget 2GiB` it takes 751 ms and 2,155 MiB. Unsloth with 16-bit weights took 158
   ms and 2,375 MiB in the same run. Its other settings use less memory
   still: 1,163 MiB at the lowest ([LoRA](#lora)).
-- q8 and q4 weights on CUDA are fast only when a model generates text.
-  Reading a prompt still widens them a slice at a time for cuBLAS, to f16
-  for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the first token of
-  a 596-token prompt took 1.05 s against 0.21 s in llama.cpp. QLoRA
-  training widens both to f32.
+- q8 and q4 weights on CUDA are read as they are stored only when a model
+  generates text. Reading a prompt and QLoRA training widen them to f16 a
+  slice at a time for cuBLAS. With Qwen3-8B in q4 on an L4, the first token
+  of a 596-token prompt took 1.05 s against 0.21 s in llama.cpp. That was
+  measured before each matmul of a prompt ran as one GEMM in f16.
 - The largest full fine-tune so far is Qwen2.5-3B for 5 steps on a Kaggle CPU
   machine. The largest LoRA fine-tune is Qwen3-8B for 30 steps on a Kaggle
   GPU.
