@@ -9,7 +9,7 @@ const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const stage = makeStage($("sky"), calm), worker = new Worker("memory/worker.js");
 // One seed for the whole visit: every AI starts from the same numbers, so only the lessons differ.
 const seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
-let lessons = [], focus = "France", said = {}, before = null, busy = true, taught = false, job = 0, box, deleting = false, taken = 0, want = null, scores = [];
+let lessons = [], focus = "France", said = {}, before = null, busy = true, taught = false, job = 0, box, taken = 0, scores = [];
 
 function el(tag, props, ...kids) {
   const node = Object.assign(document.createElement(tag), props);
@@ -63,6 +63,7 @@ function bar(text, more, ...buttons) {
   $("say").textContent = text;
   $("more").textContent = more || "";
   $("both").hidden = true;
+  $("bar").className = "";
   const had = $("row").contains(document.activeElement) || document.activeElement === document.body;
   $("row").replaceChildren(...buttons.map(([label, go, kind], i) => el("button", { type: "button", className: "button" + (i ? "" : " primary") + (kind ? " " + kind : ""), onclick: go }, label)));
   if (had && taught && buttons.length) $("row").firstChild.focus({ preventScroll: true });
@@ -121,9 +122,9 @@ function touch(l) {
   bar(l.q + " > " + l.a, l.lie ? "This is a lie you told it." : "This is one lesson.", ["Ask about " + l.q, () => ask(l.q)], ["Delete this light", () => remove(l)], ["Back", settle]);
 }
 
-function ask(q) {
+function ask(q, keep) {
   focus = q;
-  before = null;
+  if (!keep) before = null;
   for (const l of lessons) { l.pull = 0; l.ring = false; }
   scores = [];
   lock(true);
@@ -153,6 +154,7 @@ function settle() {
     $("was").textContent = before.a || "nothing";
     $("is").textContent = now || "nothing";
     $("both").hidden = false;
+    $("bar").className = "pair";
   } else if (lies.length) {
     if (lies.some((l) => l.a === now)) bar("It believed you. It says " + now + ".", "It learned that in " + seconds + ".", ["Show me why", why]);
     else bar("The lie did not take. It says " + (now || "nothing") + ".", "This happens. Try another one.", ["Show me why", why], ["Delete the lie", () => remove(lies[0])]);
@@ -221,15 +223,19 @@ worker.onmessage = ({ data: m }) => {
     taught = true;
     lock(false);
     // The last question can be about a light that is gone.
-    if (!(focus in said)) return ask(focus);
+    if (!(focus in said)) return ask(focus, true);
     settle();
   } else if (m.type === "answer") {
     lock(false);
     if (m.bad) {
       $("ask-note").textContent = "It never saw the sign " + m.bad + ". Add a light that has it.";
       $("ask-note").className = "note bad";
+      const gone = before && focus;
+      before = null;
       if (!(focus in said)) focus = lessons[0].q;
-      return settle();
+      settle();
+      if (gone) bar("It forgot " + gone + ".", "No lesson has the sign " + m.bad + " now. It cannot even read the question.", ["Play with it", free]);
+      return;
     }
     said[m.q] = m.a;
     $("ask-note").textContent = "It says " + (m.a || "nothing") + "." + (about(m.q).length ? "" : " No lesson is about this, so it is a guess.");
