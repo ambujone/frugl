@@ -220,15 +220,9 @@ impl Builder<'_> {
     }
 }
 
-/// Builds the graph of `nodes` (whose arguments index `nodes`) in `order`,
-/// with `g`'s declarations and with outputs and updates mapped by `map`,
-/// keeping only the nodes they need.
-pub(crate) fn finish(
-    g: &Graph,
-    nodes: Vec<Node>,
-    order: &[usize],
-    map: impl Fn(usize) -> NodeId,
-) -> Graph {
+/// Whether an output or update of `g`, mapped by `map`, needs each node of
+/// `nodes`, whose arguments index `nodes`.
+fn live(g: &Graph, nodes: &[Node], map: impl Fn(usize) -> NodeId) -> Vec<bool> {
     let mut live = vec![false; nodes.len()];
     let mut stack: Vec<usize> = g
         .outputs
@@ -242,6 +236,19 @@ pub(crate) fn finish(
             stack.extend(nodes[i].args.iter().map(|a| a.index()));
         }
     }
+    live
+}
+
+/// Builds the graph of `nodes` (whose arguments index `nodes`) in `order`,
+/// with `g`'s declarations and with outputs and updates mapped by `map`,
+/// keeping only the nodes they need.
+pub(crate) fn finish(
+    g: &Graph,
+    nodes: Vec<Node>,
+    order: &[usize],
+    map: impl Fn(usize) -> NodeId,
+) -> Graph {
+    let live = live(g, &nodes, &map);
     let mut out = Graph {
         params: g.params.clone(),
         states: g.states.clone(),
