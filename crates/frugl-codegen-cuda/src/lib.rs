@@ -615,10 +615,13 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         // B's rows as stored and their length, and A in f16.
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let f16 = |values: usize| values.div_ceil(8) * 4;
+        // A and its factors, after which a slice of B starts at a
+        // multiple of 256 bytes.
         let a = f16(if half == 1 { 2 } else { 1 } * g.m * g.k);
+        let lead = (a + FACTORS).next_multiple_of(64);
         match g.b.dtype {
             DType::F32 => 0,
-            DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
+            DType::F16 if half != 0 && b_is_weights(p, g) => lead,
             DType::F16 => {
                 let each = if g.b.batch_stride > 0 { g.batch } else { 1 } * cols;
                 let step = (WIDE / each).max(1).min(rows);
@@ -628,7 +631,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
                 let slice = (WIDE / cols).max(1).min(rows) * cols;
                 match half {
                     0 => slice,
-                    _ => f16(slice) + a + FACTORS,
+                    _ => lead + f16(slice),
                 }
             }
         }

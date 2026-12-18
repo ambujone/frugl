@@ -496,18 +496,19 @@ fn gemms_widen_into_memory_outside_the_arena() {
     let slice = 512 * 256;
     assert_eq!(bytes(quant, Widen::F32), 4 * slice);
     // The slice in f16, A of 64 x 512 values in f16, and in two parts
-    // without rounding, and the factors of A.
+    // without rounding, and 256 bytes for the factors of A, after which
+    // the slice starts.
     assert_eq!(
         bytes(quant, Widen::F16Rounded),
-        2 * slice + 2 * 64 * 512 + 16
+        2 * slice + 2 * 64 * 512 + 256
     );
-    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 4 * 64 * 512 + 16);
+    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 4 * 64 * 512 + 256);
     // Weights in f16 are read where they lie, with A in f16, or widened
     // to f32 a slice of a power of two values at a time.
     let f16 = include_str!("../../frugl-codegen-c/tests/graphs/f16_weights.fgir");
     assert_eq!(bytes(f16, Widen::F32), 4 * slice);
-    assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 16);
-    assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 16);
+    assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 256);
+    assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 256);
     let head = "param head: q4[16384,512] = normal(0.02)\n\
                 input dy: f32[512,16384]\n\
                 %h = param(head) : q4[16384,512]\n\
@@ -518,8 +519,90 @@ fn gemms_widen_into_memory_outside_the_arena() {
     assert_eq!(bytes(head, Widen::F32), 4 << 22);
     assert_eq!(
         bytes(head, Widen::F16Rounded),
-        (2 << 22) + 2 * 512 * 16384 + 16
+        (2 << 22) + 2 * 512 * 16384 + 256
     );
+}
+
+/// [`wide_bytes`] gives the bytes that the functions of `frugl_cuda.h`
+/// give, with which the GEMMs ask for their memory: for sizes of A and of
+/// the slice of B that do and do not fill their last 16 and 256 bytes, a B
+/// of several slices and one of rows longer than a slice.
+#[test]
+fn planned_gemm_memory_is_what_the_host_asks_for() {
+    if !have_cc() {
+        eprintln!("not run, no `cc` found");
+        return;
+    }
+    let shapes = [
+        (9, 1, 1),
+        (9, 33, 57),
+        (12, 64, 32),
+        (15, 24, 8),
+        (16, 31, 127),
+        (512, 1024, 3072),
+        (64, 512, 151936),
+        (9, 3, (1 << 22) + 5),
+    ];
+    let mut want = Vec::new();
+    let mut calls = String::new();
+    for (m, n, k) in shapes {
+        for b in [DType::BF16, DType::Q8, DType::Q4, DType::F16] {
+            for (widen, half) in [(Widen::F32, 0), (Widen::F16, 1), (Widen::F16Rounded, 2)] {
+                // The memory of f16 weights in f32 is that of a KV cache.
+                if b == DType::F16 && half == 0 {
+                    continue;
+                }
+                let half = if b == DType::Q8 { 0 } else { half };
+                for (ta, tb) in [(false, true), (true, false)] {
+                    let mut p = KernelProgram::default();
+                    let s = Sweep {
+                        batch: 1,
+                        m,
+                        n,
+                        k,
+                        ta,
+                        tb,
+                        alpha: 1.0,
+                        beta: 0.0,
+                        shared: None,
+                        b,
+                        aligned: true,
+                    };
+                    let [_, mat, _] = add_gemm(&mut p, 0, &s);
+                    p.buffers[mat.buf.index()].kind = BufKind::Param;
+                    want.push(wide_bytes(&p, widen));
+                    let (rows, cols) = stored(k, n, tb);
+                    let na = m * k;
+                    let floats = match b {
+                        DType::F16 => format!("frugl_cuda_lead({half}, {na})"),
+                        _ => format!("frugl_cuda_narrow_floats({half}, {na}, {rows}, {cols})"),
+                    };
+                    calls += &format!("    printf(\"%zu\\n\", 4 * {floats});\n");
+                }
+            }
+        }
+    }
+    let dir = scratch("gemm_memory");
+    let main = format!(
+        "#include <stdio.h>\n#include \"frugl_cuda.h\"\nint main(void)\n{{\n{calls}    return 0;\n}}\n"
+    );
+    for (file, text) in [
+        ("frugl_rt.h", frugl_codegen_c::RUNTIME),
+        ("frugl_cuda.h", frugl_codegen_cuda::HOST),
+        ("sizes.c", &main),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    run(Command::new(CC)
+        .current_dir(&dir)
+        .args(EMULATE_FLAGS)
+        .args(["-DFRUGL_GEMM_PORTABLE", "sizes.c", "-o", "sizes", "-lm"]));
+    let out = Command::new(dir.join("sizes")).output().unwrap();
+    let got: Vec<u64> = (String::from_utf8(out.stdout).unwrap().lines())
+        .map(|l| l.parse().unwrap())
+        .collect();
+    assert_eq!(got, want);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
