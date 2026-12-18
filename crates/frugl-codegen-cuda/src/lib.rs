@@ -25,8 +25,10 @@
 //! runs the passes in order as C does, and a scan one thread per iteration
 //! of the loops before its ordered ones. A kernel whose outer iterations may
 //! depend on each other runs on one thread.
-//! Small kernels that follow each other then run as one kernel of one
-//! block (see `group.rs`).
+//! Kernels over the same rows, such as those of a norm and of its
+//! gradient, then run as one kernel with a block per row (see `rows.rs`),
+//! and small kernels that follow each other as one kernel of one block
+//! (see `group.rs`).
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Cuda`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
@@ -49,6 +51,7 @@ mod gemv;
 mod group;
 mod iota;
 mod kernel;
+mod rows;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
@@ -649,7 +652,7 @@ fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
         KernelBody::Loop(l) => launch(&p, addr, l) == Launch::Elementwise,
         KernelBody::Gemm(_) => false,
     });
-    group::group(&merged, addr)
+    group::group(&rows::rows(&merged, addr), addr)
 }
 
 /// Iterations of pass `i` of `l` per outer iteration.
