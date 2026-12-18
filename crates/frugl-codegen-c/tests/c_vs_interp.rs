@@ -1028,6 +1028,19 @@ fn recomputed_dropout_gives_the_same_bits() {
     );
 }
 
+/// A SwiGLU step that computes the sigmoid and the SiLU again where the
+/// backward pass reads them trains to the bits of the step that keeps them
+/// and to those of the interpreter.
+#[test]
+fn values_computed_where_they_are_read_give_the_same_bits() {
+    let [keep, inline] = swiglu_steps();
+    let scalars = [("lr", 0.01)];
+    let a = same_bits_each_step("swiglu_keep", &keep, 3, &scalars);
+    let b = same_bits_each_step("swiglu_inline", &inline, 3, &scalars);
+    assert_eq!(a, b);
+    planned_matches_no_reuse("swiglu_plan", &inline, 3, 1, &scalars);
+}
+
 /// A pad of the first and last axes. Only a GPU schedule makes the middle
 /// axis, which is copied whole, the outer loop.
 const PAD: &str = "input x: f32[2,3,4]\n\

@@ -1,0 +1,39 @@
+// A SwiGLU layer whose gate has a LoRA, the forward pass of a training
+// step. The backward pass reads the gate %z, %t = tanh(%z / 2), the
+// sigmoid %s, the SiLU %a and %u. It can compute %s and %a from %z and %t
+// where it reads them.
+param w_gate: f32[8,16] = normal(0.5)
+param a_gate: f32[8,2] = normal(0.5)
+param b_gate: f32[2,16] = normal(0.5)
+param w_up: f32[8,16] = normal(0.5)
+param w_down: f32[16,8] = normal(0.5)
+input x: f32[6,8]
+input y: f32[6,8]
+
+%x = input(x) : f32[6,8]
+%y = input(y) : f32[6,8]
+%wg = param(w_gate) : f32[8,16]
+%ga = param(a_gate) : f32[8,2]
+%gb = param(b_gate) : f32[2,16]
+%wu = param(w_up) : f32[8,16]
+%wd = param(w_down) : f32[16,8]
+%half = const(0.5) : f32[6,16]
+%two = const(2.0) : f32[6,16]
+%z0 = matmul(%x, %wg) : f32[6,16]
+%l0 = matmul(%x, %ga) : f32[6,2]
+%l1 = matmul(%l0, %gb) : f32[6,16]
+%l = mul(%l1, %two) : f32[6,16]
+%z = add(%z0, %l) : f32[6,16]
+%zh = mul(%z, %half) : f32[6,16]
+%t = tanh(%zh) : f32[6,16]
+%th = mul(%t, %half) : f32[6,16]
+%s = add(%th, %half) : f32[6,16]
+%a = mul(%z, %s) : f32[6,16]
+%u = matmul(%x, %wu) : f32[6,16]
+%g = mul(%a, %u) : f32[6,16]
+%o = matmul(%g, %wd) : f32[6,8]
+%d = sub(%o, %y) : f32[6,8]
+%dd = mul(%d, %d) : f32[6,8]
+%loss = reduce_sum(%dd, axes=[0,1]) : f32[]
+
+output loss = %loss

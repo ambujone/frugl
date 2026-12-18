@@ -1,9 +1,11 @@
 //! Fitting a training step into a budget: updates moved up, outputs that
 //! take over the memory of dying inputs and recomputation.
 
-use frugl_ir::{DType, Graph, Op, Phase};
+use frugl_autodiff::{Optimizer, build_step};
+use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{
-    Allow, Fit, FitError, Planner, Tier, choose, fit, fmt_bytes, liveness, rewrite, verify,
+    Allow, Fit, FitError, Planner, Tier, choose, fit, fit_for, fmt_bytes, inline, liveness,
+    prepare, rewrite, verify,
 };
 use frugl_sched::{BufKind, KernelProgram, Target, schedule};
 use std::borrow::Cow;
@@ -143,6 +145,10 @@ fn smaller_budgets_recompute_more() {
             .nodes
             .iter()
             .filter(|n| n.origin.phase == Phase::Recompute)
+            .filter(|n| {
+                f.recompute.cheap.contains(&n.origin.layer)
+                    || f.recompute.all.contains(&n.origin.layer)
+            })
             .count();
         assert_eq!(recomputed, f.recomputed);
         last = f.flops;
@@ -607,5 +613,97 @@ fn int8_state_is_used_only_when_allowed() {
         {
             assert!(scales.contains(&b.elems), "{} {}", b.name, b.elems);
         }
+    }
+}
+
+/// The training step of `src` and the names of its forward ops that the
+/// backward pass computes where it reads them.
+fn inlined(src: &str) -> (Graph, Vec<String>) {
+    let fwd = text::parse(src).unwrap();
+    let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
+    let marks = inline(&g);
+    let ops = (g.nodes.iter().zip(marks)).filter(|x| x.1);
+    let ops = ops.map(|(n, _)| n.op.name().to_string()).collect();
+    (g, ops)
+}
+
+/// The backward pass of a SwiGLU layer reads the gate, the tanh of half of
+/// it, the sigmoid and the SiLU. The last two are a few ops on the first
+/// two, so a step planned without a budget does not keep them. It has no
+/// more kernels for it.
+#[test]
+fn a_swiglu_layer_keeps_only_the_gate_and_its_tanh() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/swiglu.fgir");
+    let (g, ops) = inlined(src);
+    assert_eq!(ops, ["mul", "add", "mul"]);
+    let keep = rewrite(&g, &[]);
+    for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let (p, _, _) = prepare(&keep, target).unwrap();
+        let f = fit_for(&g, None, Allow::default(), target).unwrap();
+        assert!(f.recompute.is_empty());
+        assert!(f.program.kernels.len() <= p.kernels.len(), "{target:?}");
+        // The values of the layer that its backward pass reads.
+        let kept = |p: &KernelProgram| {
+            let l = liveness(p);
+            let end = (p.kernels.iter())
+                .rposition(|k| k.origin.phase == Phase::Forward)
+                .unwrap();
+            let kept = |iv: &frugl_plan::Interval| iv.first <= end && iv.last > end + 1;
+            (p.buffers.iter().zip(&l.live))
+                .filter(|(b, iv)| b.elems == 96 && iv.as_ref().is_some_and(kept))
+                .count()
+        };
+        assert_eq!(kept(&p), kept(&f.program) + 2, "{target:?}");
+    }
+}
+
+/// A value stays a buffer when computing it again would cost more than a
+/// few ops on values that are there anyway.
+#[test]
+fn values_that_are_not_free_to_compute_are_kept() {
+    let head = "param w: f32[8,8] = normal(0.5)\ninput x: f32[8,8]\n\
+        %x = input(x) : f32[8,8]\n%w = param(w) : f32[8,8]\n\
+        %h = const(0.5) : f32[8,8]\n%z = matmul(%x, %w) : f32[8,8]\n";
+    let tail = "%loss = reduce_sum(%l, axes=[0,1]) : f32[]\noutput loss = %loss\n";
+    for (name, body, want) in [
+        (
+            // The backward pass reads %z and %v.
+            "read with its argument",
+            "%v = add(%z, %h) : f32[8,8]\n%l = mul(%z, %v) : f32[8,8]\n",
+            vec!["add"],
+        ),
+        (
+            // It reads %v, but %z only to compute it.
+            "from a value that is not kept",
+            "%v = add(%z, %h) : f32[8,8]\n%l = mul(%v, %v) : f32[8,8]\n",
+            vec![],
+        ),
+        (
+            // That keeps %v, so %n is computed from %z and %v.
+            "read by a matmul",
+            "%v = add(%z, %h) : f32[8,8]\n%m = matmul(%v, %x) : f32[8,8]\n\
+             %n = mul(%z, %v) : f32[8,8]\n%k = mul(%m, %n) : f32[8,8]\n\
+             %l = mul(%k, %x) : f32[8,8]\n",
+            vec!["mul"],
+        ),
+        (
+            "a costly op",
+            "%v = exp(%z) : f32[8,8]\n%l = mul(%z, %v) : f32[8,8]\n",
+            vec![],
+        ),
+        (
+            "an output",
+            "%v = add(%z, %h) : f32[8,8]\n%l = mul(%z, %v) : f32[8,8]\noutput v = %v\n",
+            vec![],
+        ),
+        (
+            // The update of %w would have to wait for it.
+            "from a param that trains",
+            "%v = add(%w, %h) : f32[8,8]\n%l = mul(%z, %v) : f32[8,8]\n",
+            vec![],
+        ),
+    ] {
+        let (_, ops) = inlined(&format!("{head}{body}{tail}"));
+        assert_eq!(ops, want, "{name}");
     }
 }
