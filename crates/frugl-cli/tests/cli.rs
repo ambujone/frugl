@@ -3552,7 +3552,10 @@ fn app_tests_a_recurrent_model() {
     assert_eq!(rows.len(), 16);
     // Its copy has the system message of the examples.
     let (copy, line) = app.save(&text_of(run, "save_as")).unwrap();
-    assert!(copy.ends_with("/home-assistant-requests"), "{copy}");
+    assert!(
+        Path::new(&copy).ends_with("home-assistant-requests"),
+        "{copy}"
+    );
     assert!(line.contains("--system"), "{line}");
     run_chat_line(&dir, &line);
     // frugl writes no GGUF file of this kind, which the page says from the
