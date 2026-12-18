@@ -24,14 +24,16 @@
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
 use crate::encoder::Values;
-use crate::kv::{CLASSES, PICKED};
+use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, UNIFORM};
 use crate::learned::Learned;
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
-use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short, stored};
+use crate::sample::{
+    Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, stored,
+};
 use crate::{
-    Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampled, Sampling,
-    TokenSampling, Trainer, row_chunks, sys,
+    Batch, Draw, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Rng, Run, RunOptions, Sampled,
+    Sampling, TokenSampling, Trainer, row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GemmLib, Options, emit};
@@ -292,8 +294,8 @@ pub struct Compiled {
 /// model if there are none. [`Trainer::build_sampler`] builds them and
 /// [`Trainer::sample_from`] runs them.
 pub struct Sampler {
-    /// `[forward]`, or `[prefill, next]` and then the short prefill and
-    /// the greedy model, for a sampler that has them.
+    /// `[forward]`, or `[prefill, next]` and then the short prefill, the
+    /// greedy model and the draw model, for a sampler that has them.
     models: Vec<KernelProgram>,
     /// The prefill and next-token graphs on rows, if the models run
     /// several rows at once ([`Trainer::build_row_sampler`]).
@@ -306,11 +308,13 @@ pub struct Sampler {
     pub cached: bool,
     /// Where the kernels run.
     pub device: Device,
-    /// Whether sampling at temperature 0 with the KV cache queues the step
-    /// of the next token before the GPU is done with the current one, so
-    /// that the GPU does not wait for the host between tokens. The token
-    /// is then picked on the GPU, and the text is the same.
-    /// [`Trainer::build_sampler`] sets it for a Metal or CUDA sampler
+    /// Whether sampling with the KV cache queues the step of the next
+    /// token before the GPU is done with the current one, so that the GPU
+    /// does not wait for the host between tokens. The token is then picked
+    /// or drawn on the GPU. At temperature 0 the text is the same. Above
+    /// it, the draws that [`crate::draw`] can make run there, and a draw
+    /// can take another token where f32 rounds where the host's f64 does
+    /// not. [`Trainer::build_sampler`] sets it for a Metal or CUDA sampler
     /// whose next-token model runs wholly on the GPU. A caller may clear
     /// it.
     pub overlap: bool,
@@ -347,6 +351,7 @@ const FWD: &str = "frugl_train_fwd";
 const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
+const DRAW: &str = "frugl_train_draw";
 const SHORT: &str = "frugl_train_short";
 const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
@@ -517,8 +522,9 @@ impl Trainer {
     /// with [`Trainer::sample_from`], or loads them from the cache. They are
     /// the programs that [`crate::plan_sampling`] plans, with the same
     /// memory plans, so their arena has no room for optimizer state. A
-    /// Metal or CUDA sampler also gets the greedy model of [`Kv`], if its
-    /// steps can be queued ahead (see [`Sampler::overlap`]). They store the
+    /// Metal or CUDA sampler also gets the greedy and draw models of
+    /// [`Kv`], if their steps can be queued ahead (see
+    /// [`Sampler::overlap`]). They store the
     /// params as `weights`. Calls `compiling` just before it
     /// compiles models that are not in the cache.
     pub fn build_sampler(
@@ -571,14 +577,16 @@ impl Trainer {
         let mut more = Vec::new();
         if let ([pre, next], [a, b]) = (&models[..], &layouts[..]) {
             same_cache(pre, a, next, b)?;
-            // The short prefill and the greedy model, where its steps may
-            // be queued ahead. Each must find the params and the cache
-            // where the others keep them. The greedy model's other states
-            // follow them. Models on rows have neither.
+            // The short prefill and the greedy and draw models, where their
+            // steps may be queued ahead. Each must find the params and the
+            // cache where the others keep them. The other states of the
+            // greedy and draw models follow them. Models on rows have none
+            // of them.
             let target = device.target();
             if device != Device::Cpu && rows.is_none() {
                 more.extend(plan_short(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
+                more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
             }
             more.retain(|(g, plan)| {
                 places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
@@ -592,13 +600,21 @@ impl Trainer {
         let names = sampler_names(&models);
         let programs = (names.iter().zip(&models).zip(&layouts)).map(|((n, p), l)| (n.0, p, l));
         let (lib, cached, _) = load(opts, device, programs, compiling)?;
-        // A greedy model with a kernel that runs in C cannot queue steps.
-        let overlap = names.iter().any(|n| n.0 == GREEDY)
-            && unsafe { lib.sym::<QueueFn>(GREEDY, "queue").is_ok() };
-        if !overlap {
-            let mut names = names.iter();
-            models.retain(|_| names.next().is_some_and(|n| n.0 != GREEDY));
-        }
+        // A greedy or draw model with a kernel that runs in C cannot queue
+        // steps.
+        let queues = |name| {
+            names.iter().any(|n| n.0 == name)
+                && unsafe { lib.sym::<QueueFn>(name, "queue").is_ok() }
+        };
+        let (overlap, draws) = (queues(GREEDY), queues(DRAW));
+        let mut names = names.iter();
+        models.retain(|_| {
+            names.next().is_some_and(|n| match n.0 {
+                GREEDY => overlap,
+                DRAW => overlap && draws,
+                _ => true,
+            })
+        });
         let mut arena_bytes = 0;
         for (name, _) in sampler_names(&models) {
             let bytes = unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes")?() };
@@ -666,10 +682,14 @@ impl Trainer {
             return Err("internal error: the sampler runs several rows at once".into());
         }
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
-        // The greedy model is the last one and the only one without inputs.
-        let models = match &sampler.models[..] {
-            [rest @ .., greedy] if !sampler.overlap && greedy.inputs.is_empty() => rest,
-            all => all,
+        // The greedy and draw models are the last ones and the only ones
+        // without inputs.
+        let feeding = (sampler.models.iter().skip(2))
+            .filter(|p| p.inputs.is_empty())
+            .count();
+        let models = match sampler.overlap {
+            true => &sampler.models[..],
+            false => &sampler.models[..sampler.models.len() - feeding],
         };
         with_models(&sampler.lib, sampler.device, models, self, &arena, f)
     }
@@ -1023,7 +1043,10 @@ struct Decoder<'a> {
     prefill: Model<'a>,
     next: Model<'a>,
     /// The model that feeds itself, if `models` had it.
-    greedy: Option<Greedy<'a>>,
+    greedy: Option<Feeding<'a>>,
+    /// The model that feeds itself and draws its tokens, if `models` had
+    /// it.
+    draw: Option<Feeding<'a>>,
     /// The prefill of [`crate::kv::SHORT`] tokens, if `models` had it, and
     /// where it gives its logits.
     short: Option<(Model<'a>, usize)>,
@@ -1053,11 +1076,12 @@ impl<'a> Decoder<'a> {
         };
         let (mut prefill, next) = (model(0)?, model(1)?);
         prefill.clear_states(&models[0]);
-        let (mut greedy, mut short) = (None, None);
+        let (mut greedy, mut draw, mut short) = (None, None, None);
         for k in 2..models.len() {
             let m = model(k)?;
             match names[k].0 {
-                GREEDY => greedy = Some(Greedy::new(lib, m, &models[k])?),
+                GREEDY => greedy = Some(Feeding::new(lib, GREEDY, m, &models[k])?),
+                DRAW => draw = Some(Feeding::new(lib, DRAW, m, &models[k])?),
                 _ => {
                     let out = m.logits()?;
                     short = Some((m, out));
@@ -1069,6 +1093,7 @@ impl<'a> Decoder<'a> {
             prefill,
             next,
             greedy,
+            draw,
             short,
             idx: vec![0; kv.chunk],
             recurrent: kv.recurrent.then_some(t.shape[1]),
@@ -1118,30 +1143,50 @@ impl Predict for Decoder<'_> {
         pictures::show(&mut self.shown, placed)
     }
 
-    /// With a greedy model, keeps [`AHEAD`] steps queued on the GPU, so
-    /// that the step of a token starts as soon as the one before it ends,
-    /// and not after the host has read that token.
-    fn greedy(
+    /// With the greedy model at temperature 0, or with the draw model for
+    /// a draw that it makes (see [`crate::draw`]), keeps [`AHEAD`] steps
+    /// queued on the GPU, so that the step of a token starts as soon as the
+    /// one before it ends, and not after the host has read that token.
+    fn steps(
         &mut self,
         token: u32,
         pos: usize,
         classes: usize,
+        draw: &Draw,
+        rng: &mut Rng,
         steps: usize,
         each: &mut dyn FnMut(u32) -> bool,
     ) -> Result<(), String> {
         // A position past the cache fails in the step that reaches it.
-        let fits = |g: &Greedy| pos + steps <= g.context;
-        if !self.greedy.as_ref().is_some_and(fits) {
-            return greedy_steps(self, token, pos, classes, steps, each);
+        let fits = |f: &Option<Feeding>| f.as_ref().is_some_and(|f| pos + steps <= f.context);
+        let drawn = draw.temperature > 0.0;
+        let queues = match drawn {
+            false => fits(&self.greedy),
+            true => crate::draw::makes(draw) && fits(&self.draw),
+        };
+        if !queues {
+            return host_steps(self, token, pos, classes, draw, rng, steps, each);
         }
-        let mut ahead = Ahead::start(self, token, pos, classes);
+        // The steps draw with the values that the host would take.
+        let mut ahead_rng = Rng(rng.0);
+        let draws: Vec<f32> = match drawn {
+            true => (0..steps)
+                .map(|_| crate::draw::below_one(ahead_rng.uniform()))
+                .collect(),
+            false => Vec::new(),
+        };
+        let mut ahead = Ahead::start(self, token, pos, classes, drawn.then_some((draw, &draws)));
         let mut queued = 0;
         for done in 0..steps {
             while queued < steps.min(done + AHEAD) {
                 ahead.queue()?;
                 queued += 1;
             }
-            if !each(ahead.finish()?) {
+            let k = ahead.finish()?;
+            if drawn {
+                rng.uniform();
+            }
+            if !each(k) {
                 // A step that fed this token may run. Its token is not
                 // used, but its failure is still one.
                 return ahead.drain();
@@ -1151,14 +1196,16 @@ impl Predict for Decoder<'_> {
     }
 }
 
-/// How many steps of the greedy model [`Decoder::greedy`] keeps queued.
+/// How many steps of the greedy or draw model [`Decoder::steps`] keeps
+/// queued.
 /// With two, the GPU has the next step when it ends one, and the host
 /// learns each token one step later.
 const AHEAD: usize = 2;
 
-/// The greedy model of [`Kv`] and the memory through which the host
-/// starts a run of its steps and reads their tokens.
-struct Greedy<'a> {
+/// A model of [`Kv`] that feeds itself, the greedy or the draw model, and
+/// the memory through which the host starts a run of its steps and reads
+/// their tokens.
+struct Feeding<'a> {
     m: Model<'a>,
     queue: QueueFn,
     finish: QueueFn,
@@ -1173,28 +1220,38 @@ struct Greedy<'a> {
     /// CUDA steps do. The host then finds in `idx` the token that a step
     /// picked, once it has waited for the step.
     copied: bool,
+    /// The persistent tensors [`DRAWN`] and [`UNIFORM`] of the draw model.
+    draws: Option<(usize, usize)>,
 }
 
-impl<'a> Greedy<'a> {
-    /// The greedy model `m` of program `p` in `lib`.
-    fn new(lib: &Library, mut m: Model<'a>, p: &KernelProgram) -> Result<Greedy<'a>, String> {
+impl<'a> Feeding<'a> {
+    /// The model `m` named `name` of program `p` in `lib`.
+    fn new(
+        lib: &Library,
+        name: &str,
+        mut m: Model<'a>,
+        p: &KernelProgram,
+    ) -> Result<Feeding<'a>, String> {
         let mut state = |name: &str, elems: Option<usize>| {
             let i = (p.persistent.iter()).position(|&b| {
                 let b = p.buffer(b);
                 b.name == name && b.dtype == DType::I32 && elems.is_none_or(|n| b.elems == n)
             });
-            let i = i.ok_or_else(|| format!("internal error: the greedy model has no `{name}`"))?;
+            let i = i.ok_or_else(|| format!("internal error: the model has no `{name}`"))?;
             let bytes = m.persistent(i);
             Ok::<_, String>((bytes.as_mut_ptr().cast::<i32>(), bytes.len() / 4))
         };
         let (idx, pos) = (state("idx", Some(1))?.0, state("pos", Some(1))?.0);
         let classes = state(CLASSES, Some(1))?.0;
         let (picked, context) = state(PICKED, None)?;
+        let at = |name: &str| (p.persistent.iter()).position(|&b| p.buffer(b).name == name);
+        let draws = at(DRAWN).zip(at(UNIFORM));
         unsafe {
-            Ok(Greedy {
-                queue: lib.sym(GREEDY, "queue")?,
-                finish: lib.sym(GREEDY, "finish")?,
+            Ok(Feeding {
+                queue: lib.sym(name, "queue")?,
+                finish: lib.sym(name, "finish")?,
                 copied: m.arena.device_copy.get().is_some(),
+                draws,
                 m,
                 idx,
                 pos,
@@ -1206,8 +1263,8 @@ impl<'a> Greedy<'a> {
     }
 }
 
-/// A run of steps of the greedy model, some of them queued on the GPU or
-/// running there while the host goes on.
+/// A run of steps of the greedy or draw model, some of them queued on the
+/// GPU or running there while the host goes on.
 ///
 /// This type owns the rule that makes that safe: the host never writes
 /// memory that a queued or running step reads, and nothing else runs in
@@ -1218,8 +1275,8 @@ impl<'a> Greedy<'a> {
 ///   ways out that report a failure, and `Drop` on every other one, such as
 ///   an error or a panic in the caller. So when [`Ahead::start`] runs,
 ///   no step is queued, and it is the only place where the host writes to
-///   the arena: the token, the position, the number of classes and the
-///   step status.
+///   the arena: the token, the position, the number of classes, what the
+///   draw model draws with and the step status.
 /// - After that, each step reads the token and the position that the step
 ///   before it wrote, on the GPU. The command queue runs the steps in the
 ///   order they were queued, one after another.
@@ -1232,12 +1289,16 @@ impl<'a> Greedy<'a> {
 /// - An `Ahead` borrows the whole [`Decoder`], so the prefill and
 ///   next-token models, which share the arena and would write their inputs
 ///   and the cache into it, cannot run while it lives. Dropping the greedy
-///   model calls its `release`, which also waits for queued steps before
-///   the GPU lets go of the arena.
+///   or draw model calls its `release`, which also waits for queued steps
+///   before the GPU lets go of the arena.
 struct Ahead<'d, 'a> {
-    g: &'d mut Greedy<'a>,
+    g: &'d mut Feeding<'a>,
     /// The other models of the arena.
-    _idle: ([&'d mut Model<'a>; 2], Option<&'d mut Model<'a>>),
+    _idle: (
+        [&'d mut Model<'a>; 2],
+        Option<&'d mut Model<'a>>,
+        Option<&'d mut Feeding<'a>>,
+    ),
     /// The position that the oldest queued step feeds, or the next step
     /// if none is queued.
     pos: usize,
@@ -1246,17 +1307,30 @@ struct Ahead<'d, 'a> {
 }
 
 impl<'d, 'a> Ahead<'d, 'a> {
-    /// Sets the greedy model of `d`, which has one, to feed `token` at
-    /// `pos` in its next step and to pick from the first `classes` tokens.
-    fn start(d: &'d mut Decoder<'a>, token: u32, pos: usize, classes: usize) -> Ahead<'d, 'a> {
+    /// Sets the greedy model of `d`, or with `draws` its draw model, to
+    /// feed `token` at `pos` in its next step and to pick from the first
+    /// `classes` tokens. `draws` has the draw and the values that the
+    /// steps from `pos` on draw with, one for each.
+    fn start(
+        d: &'d mut Decoder<'a>,
+        token: u32,
+        pos: usize,
+        classes: usize,
+        draws: Option<(&Draw, &[f32])>,
+    ) -> Ahead<'d, 'a> {
         let Decoder {
             prefill,
             next,
             greedy,
+            draw,
             short,
             ..
         } = d;
-        let g = greedy.as_mut().expect("a greedy model");
+        let (g, other) = match draws {
+            None => (greedy, draw),
+            Some(_) => (draw, greedy),
+        };
+        let g = g.as_mut().expect("the model of the steps");
         // No step is queued here (see the type), so the host may write.
         unsafe {
             *g.idx = token as i32;
@@ -1266,9 +1340,17 @@ impl<'d, 'a> Ahead<'d, 'a> {
             // step leaves it alone unless it fails.
             *g.m.arena.ptr.cast::<c_int>() = 0;
         }
+        if let (Some((draw, values)), Some((params, uniform))) = (draws, g.draws) {
+            floats(g.m.persistent(params)).copy_from_slice(&crate::draw::params(draw));
+            floats(g.m.persistent(uniform))[pos..pos + values.len()].copy_from_slice(values);
+        }
         Ahead {
             g,
-            _idle: ([prefill, next], short.as_mut().map(|s| &mut s.0)),
+            _idle: (
+                [prefill, next],
+                short.as_mut().map(|s| &mut s.0),
+                other.as_mut(),
+            ),
             pos,
             queued: 0,
         }
@@ -1318,6 +1400,12 @@ impl Drop for Ahead<'_, '_> {
     }
 }
 
+/// The f32 values of the persistent tensor `bytes`.
+fn floats(bytes: &mut [u8]) -> &mut [f32] {
+    // The arena aligns every tensor to more than an f32.
+    unsafe { std::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast(), bytes.len() / 4) }
+}
+
 /// The failure that step status `e` stands for.
 fn failure(e: c_int) -> Result<(), String> {
     match e {
@@ -1360,13 +1448,16 @@ fn places<'b>(
 }
 
 /// The names and inputs of the models of a [`Sampler`]. Of the models
-/// after the prefill and next-token models, the greedy model is the one
-/// without inputs and the short prefill the one with them.
+/// after the prefill and next-token models, the short prefill is the one
+/// with inputs, the draw model the one without them that has a state
+/// [`UNIFORM`] and the greedy model the other one.
 fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'static str])> {
     let [_, _, more @ ..] = models else {
         return vec![(FWD, BATCH)];
     };
+    let draws = |p: &KernelProgram| (p.persistent.iter()).any(|&b| p.buffer(b).name == UNIFORM);
     let more = more.iter().map(|p| match p.inputs.is_empty() {
+        true if draws(p) => (DRAW, &[][..]),
         true => (GREEDY, &[][..]),
         false => (SHORT, TOKENS),
     });
@@ -2815,7 +2906,18 @@ mod tests {
             want.push(k);
             true
         };
-        greedy_steps(d, token, prompt.len(), classes, 4, &mut each).unwrap();
+        let greedy = Draw::new(0.0, 4);
+        host_steps(
+            d,
+            token,
+            prompt.len(),
+            classes,
+            &greedy,
+            &mut Rng(0),
+            4,
+            &mut each,
+        )
+        .unwrap();
         assert_eq!(first(d), token);
         (prompt, token, want)
     }
@@ -2852,7 +2954,7 @@ mod tests {
             m.output_data(out).iter().map(|v| v.to_bits()).collect()
         };
 
-        let mut run = Ahead::start(&mut d, token, pos, classes);
+        let mut run = Ahead::start(&mut d, token, pos, classes, None);
         run.queue().unwrap();
         assert_eq!(run.finish().unwrap(), want[0]);
         drop(run);
@@ -2861,16 +2963,71 @@ mod tests {
         d.logits(Feed::Next(token, pos)).unwrap();
         assert_eq!(greedy, bits(&d.next, d.outs[1]));
 
-        let mut run = Ahead::start(&mut d, token, pos, classes);
+        let mut run = Ahead::start(&mut d, token, pos, classes, None);
         run.queue().unwrap();
         run.queue().unwrap();
         drop(run);
         assert_eq!(picked(&d, pos, 2), want[..2]);
-        let mut run = Ahead::start(&mut d, want[1], pos + 2, classes);
+        let mut run = Ahead::start(&mut d, want[1], pos + 2, classes, None);
         run.queue().unwrap();
         run.queue().unwrap();
         assert_eq!(run.finish().unwrap(), want[2]);
         assert_eq!(run.finish().unwrap(), want[3]);
+    }
+
+    /// The draw model draws the tokens that the host draws from the logits
+    /// of the next-token model, from every token and with the filters, and
+    /// leaves the draws of `rng` where the host leaves them, also when a
+    /// run stops early.
+    #[test]
+    fn queued_draws_are_those_of_the_host() {
+        for device in [Device::Metal, Device::CudaEmulated] {
+            queued_draws_on(device);
+        }
+    }
+
+    fn queued_draws_on(device: Device) {
+        let Some((t, sampler, arena)) = tiny_on(device) else {
+            return;
+        };
+        let (lib, models) = (&sampler.lib, &sampler.models);
+        let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
+        assert!(d.draw.is_some(), "no draw model");
+        let classes = 20;
+        let (prompt, token, _) = waited(&mut d, classes);
+        let draws = [
+            Draw::new(1.5, 0),
+            Draw {
+                top_k: 5,
+                top_p: 0.75,
+                ..Draw::new(0.875, 0)
+            },
+            Draw {
+                top_k: 3,
+                min_p: 0.25,
+                ..Draw::new(2.0, 0)
+            },
+        ];
+        let run = |d: &mut Decoder, draw: &Draw, queued: bool| {
+            let mut rng = Rng(5);
+            let mut got = Vec::new();
+            let mut each = |k| {
+                got.push(k);
+                got.len() < 12
+            };
+            let pos = prompt.len();
+            match queued {
+                true => d.steps(token, pos, classes, draw, &mut rng, 16, &mut each),
+                false => host_steps(d, token, pos, classes, draw, &mut rng, 16, &mut each),
+            }
+            .unwrap();
+            (got, rng.0)
+        };
+        for draw in &draws {
+            let (queued, waited) = (run(&mut d, draw, true), run(&mut d, draw, false));
+            assert_eq!(queued, waited, "{draw:?}");
+            assert_eq!(queued.0.len(), 12);
+        }
     }
 
     /// Releasing what the GPU holds of an arena waits for the steps that
@@ -2884,7 +3041,7 @@ mod tests {
         let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
         let classes = 20;
         let (prompt, token, want) = waited(&mut d, classes);
-        let mut run = Ahead::start(&mut d, token, prompt.len(), classes);
+        let mut run = Ahead::start(&mut d, token, prompt.len(), classes, None);
         for _ in 0..4 {
             run.queue().unwrap();
         }
@@ -2915,7 +3072,8 @@ mod tests {
             seen.push(k);
             true
         };
-        let e = d.greedy(1 << 20, 3, 20, 4, &mut each).unwrap_err();
+        let greedy = Draw::new(0.0, 4);
+        let e = (d.steps(1 << 20, 3, 20, &greedy, &mut Rng(0), 4, &mut each)).unwrap_err();
         assert!(e.contains("out of range"), "{e}");
         assert!(seen.is_empty());
         // The models still run after it.

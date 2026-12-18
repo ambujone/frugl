@@ -24,9 +24,8 @@ pub struct Draw {
     pub min_p: f64,
     /// The most tokens in a reply.
     pub max: usize,
-    /// Gives the caller the logits of each token with it. At temperature 0
-    /// every token then waits for the host, which a GPU does not need
-    /// otherwise.
+    /// Gives the caller the logits of each token with it. Every token then
+    /// waits for the host, which a GPU does not need otherwise.
     pub logits: bool,
 }
 
@@ -353,13 +352,14 @@ impl Context {
             if i + 1 == draw.max {
                 break;
             }
-            if cache && draw.temperature == 0.0 && !draw.logits {
+            if cache && !draw.logits {
                 // The rest of the reply, each token fed alone. The token
                 // that ends it is not fed, like the last one of a reply
                 // that takes all its tokens.
                 let steps = (draw.max - 1 - i).min(self.t - self.tokens.len());
                 let (tokens, fed) = (&mut self.tokens, &mut self.fed);
-                logits.greedy(next, tokens.len() - 1, self.classes, steps, &mut |k| {
+                let pos = tokens.len() - 1;
+                logits.steps(next, pos, self.classes, draw, rng, steps, &mut |k| {
                     *fed = tokens.len();
                     if stops.contains(&k) {
                         end = End::Stop;

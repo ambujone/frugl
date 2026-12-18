@@ -17,8 +17,8 @@ use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Kv, Log, NewOptions, Run, RunOptions, Sampling, Saved,
-    SavedData, Trainer, Weights, hf_program,
+    Batch, COptions, Device, Draw, Feed, Kv, Log, NewOptions, Rng, Run, RunOptions, Sampler,
+    Sampling, Saved, SavedData, Trainer, Weights, hf_program,
 };
 use tools::have_cc;
 
@@ -749,6 +749,81 @@ fn queued_steps_give_the_text_of_waited_steps() {
             assert_eq!(ahead, waited, "{weights:?}, after {prompt:?}");
             assert_eq!(ahead.chars().count(), tokens);
         }
+    }
+}
+
+/// Above temperature 0 the draw model draws each token on the GPU with
+/// its steps queued ahead. It draws the tokens that the host draws from
+/// the logits of the next-token model, from every token and with `top_k`,
+/// `top_p` and `min_p`, and a reply that stops early stops at the same
+/// token.
+#[test]
+fn queued_draws_give_the_text_of_waited_draws() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = cached(
+        trainer(SHAKESPEARE, &[], Allow::default()),
+        None,
+        DType::F16,
+    );
+    // Params times 5 spread the logits of an untrained model, so that the
+    // draws differ from the most likely tokens and from each other.
+    let louder = |p: Saved| Saved {
+        data: SavedData::F32(p.data.to_f32().iter().map(|v| v * 5.0).collect()),
+        ..p
+    };
+    let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+    let params: Vec<Saved> = params.into_iter().map(louder).collect();
+    let mut sampler = t
+        .build_sampler(&portable(), device(), Weights::Q4, || {})
+        .unwrap();
+    assert!(sampler.overlap, "no steps are queued");
+    let s = Sampling {
+        prompt: "mary had a little lamb".into(),
+        tokens: 80,
+        temperature: 0.8,
+        seed: 3,
+    };
+    let text = |sampler: &mut Sampler, overlap: bool| {
+        sampler.overlap = overlap;
+        t.sample_from(sampler, params.clone(), &s).unwrap()
+    };
+    let (ahead, waited) = (text(&mut sampler, true), text(&mut sampler, false));
+    assert_eq!(ahead, waited);
+    assert_eq!(ahead.chars().count(), 80);
+    let draws = [
+        Draw {
+            top_k: 20,
+            top_p: 0.8,
+            ..Draw::new(0.7, 60)
+        },
+        Draw {
+            top_k: 64,
+            min_p: 0.05,
+            ..Draw::new(1.5, 60)
+        },
+    ];
+    for draw in draws {
+        let mut tokens = |overlap: bool| {
+            sampler.overlap = overlap;
+            t.with_sampler(&sampler, params.clone(), 0, |m, _| {
+                let mut c = t.context(device());
+                c.append(&[5, 9, 2, 7]);
+                let mut n = 0;
+                let mut each = |_, _: Option<&[f64]>| {
+                    n += 1;
+                    n < 50
+                };
+                c.generate(m, true, &draw, &[], &mut Rng(11), &mut each)?;
+                Ok(c.tokens().to_vec())
+            })
+            .unwrap()
+        };
+        let (ahead, waited) = (tokens(true), tokens(false));
+        assert_eq!(ahead, waited, "{draw:?}");
+        assert_eq!(ahead.len(), 4 + 50);
     }
 }
 
