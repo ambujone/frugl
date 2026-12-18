@@ -13,6 +13,7 @@ use frugl_ir::{DType, Graph, Op, Phase};
 use frugl_sched::{KernelProgram, Target, own_buffers, schedule_for};
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Range;
 
 /// What a step recomputes, by group of forward nodes: each unrolled layer
 /// and `None` for the nodes outside the layers.
@@ -433,9 +434,9 @@ impl std::error::Error for FitError {}
 /// no extra work but more and smaller kernels that read the LM head again
 /// for each chunk. For [`Target::Cuda`] every plan has them, since its GEMMs
 /// also copy the gradient of the logits outside the arena. On the CPU and
-/// with Metal each plan is tried whole first and only a budget leads to
-/// chunks. If no plan fits, the search starts again with chunks of fewer
-/// rows, which read the head more often.
+/// with Metal only a budget leads to chunks, and a plan that recomputes
+/// values to fit has them. If no plan fits, the search goes on with chunks
+/// of fewer rows, which read the head more often.
 ///
 /// Each plan is scheduled for the CPU and packed. Its real planned size
 /// is what counts. A plan is skipped only when a lower bound on its size
@@ -516,10 +517,10 @@ pub struct Planner<'a> {
     /// Whether the step has optimizer state that int8 can store, once a
     /// search needed to know.
     int8: Option<bool>,
-    /// The persistent bytes of each way to store the step, once a plan
-    /// stored that way was made. Every recomputation has the same params
-    /// and states.
-    persistent: Vec<(Store, u64)>,
+    /// The persistent bytes with the optimizer state in f32 and in int8,
+    /// once a plan stored that way was made. Every recomputation has the
+    /// same params and states.
+    persistent: [Option<u64>; 2],
 }
 
 impl<'a> Planner<'a> {
@@ -553,7 +554,7 @@ impl<'a> Planner<'a> {
             cands: cands.into_iter(),
             plans: Vec::new(),
             int8: None,
-            persistent: Vec::new(),
+            persistent: [None; 2],
         }
     }
 
@@ -564,23 +565,40 @@ impl<'a> Planner<'a> {
 
     /// Plans the step within `budget` bytes, if given, as [`fit_for`] does.
     pub fn fit(&mut self, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
-        let (budget, best) = match self.search(budget, allow)? {
+        let stores = self.stores(allow);
+        let (budget, best) = match self.search(budget, &stores)? {
             Ok(fit) => return Ok(fit),
             Err(smallest) => smallest,
         };
         let has_state = self.has_int8_state();
+        // The searches below share the rewrites of each plan. A step that
+        // does not fit in the smallest chunks does not fit at all.
+        let mut least = self.stores(Allow {
+            activations: allow.activations.or(Some(DType::BF16)),
+            optimizer: Some(DType::I8),
+        });
+        least.retain(|s| !self.small || s.chunks == Chunks::Small);
+        for k in 0..self.plans.len() {
+            self.find_work(k, &least);
+        }
         let mut try_with = |add: Allow| -> Result<(Allow, Result<Fit, FitError>), FitError> {
             let with = Allow {
                 activations: allow.activations.or(add.activations),
                 optimizer: allow.optimizer.or(add.optimizer),
             };
-            let r = self
-                .search(Some(budget), with)?
-                .map_err(|(budget, best)| FitError::TooBig {
-                    budget,
-                    best: Box::new(best),
-                    more: Vec::new(),
-                });
+            let stores = self.stores(with);
+            let small: Vec<Store> = (stores.iter().copied())
+                .filter(|s| least.contains(s))
+                .collect();
+            let mut found = self.search(Some(budget), &small)?;
+            if found.is_ok() && small != stores {
+                found = self.search(Some(budget), &stores)?;
+            }
+            let r = found.map_err(|(budget, best)| FitError::TooBig {
+                budget,
+                best: Box::new(best),
+                more: Vec::new(),
+            });
             Ok((add, r))
         };
         let bf16 = Allow {
@@ -616,19 +634,17 @@ impl<'a> Planner<'a> {
     /// when every such plan is known. Plans stored in f32 come first and
     /// those in small chunks last, in the order the search tries them.
     pub fn warm(&mut self, allow: Allow) -> Result<bool, FitError> {
-        let mut stores = self.stores(allow, false);
-        if self.small {
-            stores.extend(self.stores(allow, true));
-        }
+        let stores = self.stores(allow);
         for &s in &stores {
-            let mut k = 0;
-            while k < self.plans.len() || self.reach() {
+            for k in 0.. {
+                if k == self.plans.len() && !self.reach() || !self.tries(k, s) {
+                    break;
+                }
                 self.find_work(k, &stores);
                 if self.bytes(k, s).is_none() {
                     self.make_bytes(k, s)?;
                     return Ok(true);
                 }
-                k += 1;
             }
         }
         Ok(false)
@@ -654,19 +670,20 @@ impl<'a> Planner<'a> {
     }
 
     /// The ways to store each plan, in the order they are preferred on a
-    /// tie: f32, then lowered activations, then int8 state, then both, each
-    /// of them whole and then with its losses in chunks. With `small` they
-    /// are the ways to try when none of these fits, all in small chunks.
-    fn stores(&mut self, allow: Allow, small: bool) -> Vec<Store> {
-        let mut plain = self.plain();
-        if small {
-            plain.chunks = Chunks::Small;
-        }
-        let mut stores = vec![plain];
+    /// tie: f32, then lowered activations, then int8 state, then both. If a
+    /// loss can run in chunks, each of them is whole and then in large
+    /// chunks, or only in those for CUDA. The ways with small chunks come
+    /// last.
+    fn stores(&mut self, allow: Allow) -> Vec<Store> {
+        let mut stores = vec![Store {
+            activations: None,
+            int8: false,
+            chunks: Chunks::Whole,
+        }];
         if allow.activations.is_some() {
             stores.push(Store {
                 activations: allow.activations,
-                ..plain
+                ..stores[0]
             });
         }
         if allow.optimizer.is_some() && self.has_int8_state() {
@@ -678,12 +695,25 @@ impl<'a> Planner<'a> {
                 });
             }
         }
-        if plain.chunks == Chunks::Whole && self.large {
-            let large = Chunks::Large;
-            let both = |s| [s, Store { chunks: large, ..s }];
-            stores = stores.into_iter().flat_map(both).collect();
+        let chunks: &[Chunks] = match self.plain().chunks {
+            Chunks::Whole if self.large => &[Chunks::Whole, Chunks::Large],
+            Chunks::Whole => &[Chunks::Whole],
+            _ => &[Chunks::Large],
+        };
+        let run = |s: Store, chunks: &[Chunks]| -> Vec<Store> {
+            chunks.iter().map(|&chunks| Store { chunks, ..s }).collect()
+        };
+        let mut ways: Vec<Store> = stores.iter().flat_map(|&s| run(s, chunks)).collect();
+        if self.small {
+            ways.extend(stores.iter().flat_map(|&s| run(s, &[Chunks::Small])));
         }
-        stores
+        ways
+    }
+
+    /// Whether a search tries plan `k` stored as `s`. A step that
+    /// recomputes values to fit has its losses in chunks if it can.
+    fn tries(&self, k: usize, s: Store) -> bool {
+        k < self.plans.len() && (k == 0 || s.chunks != Chunks::Whole || !self.large)
     }
 
     /// Makes the next distinct recomputation into a plan. Returns `false`
@@ -717,18 +747,19 @@ impl<'a> Planner<'a> {
     }
 
     /// Finds the extra work and the transient floor of plan `k` stored in
-    /// each of `stores`. Ways share the step's rewrite and lowering.
+    /// each of `stores` that a search tries. Ways share the step's rewrite
+    /// and lowering.
     fn find_work(&mut self, k: usize, stores: &[Store]) {
-        let p = &mut self.plans[k];
         let mut missing: Vec<Store> = stores
             .iter()
             .copied()
-            .filter(|&s| !p.ways.iter().any(|x| x.store == s))
+            .filter(|&s| self.tries(k, s) && !self.plans[k].ways.iter().any(|x| x.store == s))
             .collect();
         if missing.is_empty() {
             return;
         }
         missing.sort_by_key(|s| s.chunks);
+        let p = &mut self.plans[k];
         let mut step: Option<(Chunks, Graph)> = None;
         let mut low: Option<(DType, Graph)> = None;
         for s in missing {
@@ -793,10 +824,8 @@ impl<'a> Planner<'a> {
         way.bytes = Some(fit.total_bytes());
         let layout = &fit.plan.layout;
         debug_assert!(way.floor <= layout.transient_bytes, "bad transient floor");
-        match self.persistent.iter().find(|x| x.0 == s) {
-            Some(x) => debug_assert_eq!(x.1, layout.persistent_bytes),
-            None => self.persistent.push((s, layout.persistent_bytes)),
-        }
+        let persistent = self.persistent[s.int8 as usize].get_or_insert(layout.persistent_bytes);
+        debug_assert_eq!(*persistent, layout.persistent_bytes);
         fit.base_flops = self.work(0, self.plain());
         Ok(fit)
     }
@@ -804,7 +833,7 @@ impl<'a> Planner<'a> {
     /// The least planned bytes that plan `k` stored as `s` can take, if
     /// known without making it.
     fn least(&self, k: usize, s: Store) -> Option<u64> {
-        let persistent = self.persistent.iter().find(|x| x.0 == s)?.1;
+        let persistent = self.persistent[s.int8 as usize]?;
         let way = self.plans[k].ways.iter().find(|x| x.store == s)?;
         Some(persistent + way.floor)
     }
@@ -821,7 +850,7 @@ impl<'a> Planner<'a> {
     /// Whether plan `k` stored as `s` is sure to be bigger than `budget`
     /// and than the smallest plan stored in one of `stores`, so that a
     /// search need not make it. The plan that recomputes the most, stored
-    /// as `s`, is made first if it may be smaller.
+    /// as `s` but in the smallest chunks, is made first if it may be smaller.
     fn needless(
         &mut self,
         k: usize,
@@ -838,7 +867,11 @@ impl<'a> Planner<'a> {
         if self.smallest(stores).is_none_or(|u| least <= u) {
             while self.reach() {}
             let last = self.plans.len() - 1;
-            self.make_bytes(last, s)?;
+            let chunks = match self.small {
+                true => Chunks::Small,
+                false => s.chunks,
+            };
+            self.make_bytes(last, Store { chunks, ..s })?;
         }
         Ok(self.smallest(stores).is_some_and(|u| least > u))
     }
@@ -870,32 +903,16 @@ impl<'a> Planner<'a> {
         Ok(())
     }
 
-    /// The budget search of [`fit`]. Returns the first plan that fits, or
-    /// the budget and the smallest plan. Small chunks take time that the
-    /// extra work does not count, so they come last.
+    /// The budget search of [`fit`] over the plans stored in one of
+    /// `stores`. Returns the first plan that fits, or the budget and the
+    /// smallest plan.
     fn search(
         &mut self,
         budget: Option<u64>,
-        allow: Allow,
+        stores: &[Store],
     ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
-        let stores = self.stores(allow, false);
-        let (budget, best) = match self.search_in(budget, stores)? {
-            Err(smallest) if self.small => smallest,
-            found => return Ok(found),
-        };
-        let stores = self.stores(allow, true);
-        Ok(match self.search_in(Some(budget), stores)? {
-            Err((_, small)) if small.total_bytes() > best.total_bytes() => Err((budget, best)),
-            found => found,
-        })
-    }
-
-    /// The budget search over the plans stored in one of `stores`.
-    fn search_in(
-        &mut self,
-        budget: Option<u64>,
-        stores: Vec<Store>,
-    ) -> Result<Result<Fit, (u64, Fit)>, FitError> {
+        let small = stores.iter().position(|s| s.chunks == Chunks::Small);
+        let small = small.unwrap_or(stores.len());
         let mut more = true;
         let mut next = vec![0; stores.len()];
         // The smallest plan tried so far, made if it was made in this search.
@@ -905,12 +922,20 @@ impl<'a> Planner<'a> {
                 more = self.reach();
             }
             // The cheapest next plan, the earliest way to store it on a tie.
-            let heads: Vec<(usize, usize)> = (0..stores.len())
-                .filter(|&v| next[v] < self.plans.len())
-                .map(|v| (v, next[v]))
-                .collect();
+            // Small chunks take time that the extra work does not count, so
+            // plans with them wait until no other plan is left.
+            let left = |ways: &Range<usize>| -> Vec<(usize, usize)> {
+                let heads = ways.clone().map(|v| (v, next[v]));
+                heads.filter(|&(v, k)| self.tries(k, stores[v])).collect()
+            };
+            let mut ways = 0..small;
+            let mut heads = left(&ways);
+            if heads.is_empty() {
+                ways = small..stores.len();
+                heads = left(&ways);
+            }
             for &(_, k) in &heads {
-                self.find_work(k, &stores);
+                self.find_work(k, &stores[ways.clone()]);
             }
             let Some((v, k)) = heads
                 .into_iter()
@@ -920,7 +945,7 @@ impl<'a> Planner<'a> {
             };
             next[v] += 1;
             let s = stores[v];
-            if self.bytes(k, s).is_none() && self.needless(k, s, budget, &stores)? {
+            if self.bytes(k, s).is_none() && self.needless(k, s, budget, stores)? {
                 continue;
             }
             let (bytes, made) = match self.bytes(k, s) {
