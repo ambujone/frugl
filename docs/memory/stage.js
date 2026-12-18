@@ -11,7 +11,7 @@ function makeStage(canvas, calm) {
     s.width = s.height = 128;
     const d = s.getContext("2d"), f = d.createRadialGradient(64, 64, 0, 64, 64, 64);
     f.addColorStop(0, "rgba(255,255,255,1)");
-    f.addColorStop(0.07, "rgba(255,255,255,0.95)");
+    f.addColorStop(0.07, name === "lie" ? "rgba(255,150,140,0.95)" : "rgba(255,255,255,0.95)");
     f.addColorStop(0.14, `rgba(${c},0.6)`);
     f.addColorStop(0.4, `rgba(${c},0.14)`);
     f.addColorStop(1, `rgba(${c},0)`);
@@ -29,8 +29,8 @@ function makeStage(canvas, calm) {
     list.forEach((l, i) => {
       if (l.tx !== undefined && l.box === box.key) return;
       const a = i * 2.39996 + 0.6, r = Math.sqrt((i + 0.7) / n);
-      l.tx = l.lie ? core.x + core.r * 1.5 : core.x + Math.cos(a) * (core.r + r * (w / 2 - core.r));
-      l.ty = l.lie ? core.y - core.r * 0.95 : core.y + Math.sin(a) * (core.r + r * ((box.bottom - box.top) / 2 - core.r));
+      l.tx = l.lie ? core.x + Math.min(core.r * 2.1, w / 2 - halfW - 4) : core.x + Math.cos(a) * (core.r + r * (w / 2 - core.r));
+      l.ty = l.lie ? core.y - core.r * 1.25 : core.y + Math.sin(a) * (core.r + r * ((box.bottom - box.top) / 2 - core.r));
       l.box = box.key;
     });
     for (let k = 0; k < 500; k++) {
@@ -55,7 +55,7 @@ function makeStage(canvas, calm) {
     const dx = l.x - core.x, dy = l.y - core.y, d = Math.hypot(dx, dy) || 1, x = core.x + dx / d * core.r, y = core.y + dy / d * core.r;
     return [x, y, (x + l.x) / 2 - dy * 0.12, (y + l.y) / 2 + dx * 0.12];
   }
-  const dots = (l) => l.copies > 1 ? [[0, -5], [-7, 5], [7, 5]] : [[0, 0]];
+  const dots = (l) => l.copies > 1 ? [[0, -8], [-10, 8], [10, 8]] : [[0, 0]];
 
   function frame(now) {
     if (!awake) return;
@@ -85,8 +85,8 @@ function makeStage(canvas, calm) {
         g.lineWidth = width;
         g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(mx, my, l.x + l.dx, l.y + l.dy); g.stroke();
       };
-      line(1 + p * 16, 0.1 * p);
-      line(0.6 + p * 5, 0.12 + 0.78 * p);
+      line(1 + p * 22, 0.14 * p);
+      line(0.6 + p * 6, 0.12 + 0.78 * p);
       if (!still) for (let k = 0; k < 3; k++) {
         const u = (now / 1600 + k / 3 + l.phase) % 1, v = 1 - u, s = 6 + 16 * p;
         const px = v * v * (l.x + l.dx) + 2 * v * u * mx + u * u * x, py = v * v * (l.y + l.dy) + 2 * v * u * my + u * u * y;
@@ -97,12 +97,12 @@ function makeStage(canvas, calm) {
     }
 
     for (const l of lights) {
-      const s = (l.lie ? 34 : 14) + 36 * l.shown + 26 * l.drawn + (l.hot ? 14 : 0);
+      const s = (l.lie ? 26 : 14) + (l.lie ? 16 : 36) * l.shown + (l.lie ? 10 : 26) * l.drawn + (l.hot ? 14 : 0);
       g.globalAlpha = Math.min(1, (l.lie ? 0.5 : 0.22) + 0.78 * l.shown + l.drawn);
       for (const [x, y] of dots(l)) g.drawImage(glow[l.lie ? "lie" : "fact"], l.x + l.dx + x - s, l.y + l.dy + y - s, 2 * s, 2 * s);
       g.globalAlpha = 1;
       if (l.ring) {
-        const r = 24 + (still ? 0 : 4 * Math.sin(now / 260));
+        const r = 30 + (still ? 0 : 4 * Math.sin(now / 260));
         g.strokeStyle = "rgba(255,120,120,0.9)"; g.lineWidth = 2;
         g.beginPath(); g.arc(l.x + l.dx, l.y + l.dy, r, 0, 7); g.stroke();
       }
