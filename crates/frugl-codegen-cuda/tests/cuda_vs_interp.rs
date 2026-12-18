@@ -201,7 +201,7 @@ fn check_with(case: Case, target: Target, tol: f64, widen: Widen) -> Counts {
     g.validate().unwrap();
     let mut p = schedule_for(&g, target).unwrap();
     frugl_plan::update_in_place(&mut p);
-    let layout = frugl_plan::plan(&p).layout;
+    let layout = frugl_plan::plan_for(&p, target).layout;
     frugl_plan::verify(&p, &layout).unwrap();
     let counts = counts(&p, &layout);
     if !have_cc() {
