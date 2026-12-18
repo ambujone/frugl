@@ -395,6 +395,65 @@ fn f16_weights() {
     check_with(case(), Target::Cuda, rounded, Widen::F16Rounded);
 }
 
+/// Matmuls that read the same activations in f16, one after another or
+/// with an f32 matmul between them, store them in f16 once: the q, k and
+/// v of attention do, and gate and up. Weights in f16 and in bf16 multiply
+/// the same copy, and so does a matmul that reads it transposed. A matmul
+/// of other activations between two of them takes the memory, so the next
+/// one stores its A again. In f32 no matmul keeps one.
+#[test]
+fn matmuls_of_the_same_activations_store_them_in_f16_once() {
+    let case = || Case {
+        name: "shared_a",
+        src: include_str!("graphs/shared_a.fgir"),
+        steps: 2,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let calls = |widen| {
+        let p = schedule_for(&text::parse(case().src).unwrap(), Target::Cuda).unwrap();
+        let layout = frugl_plan::plan(&p).layout;
+        let files = emit_with(&p, &layout, &options("shared_a"), widen)
+            .unwrap()
+            .files;
+        let (_, cu) = files.into_iter().find(|f| f.0.ends_with(".cu")).unwrap();
+        let calls = cu
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("frugl_cuda_gemm"));
+        // The name of the call and its first three arguments after the
+        // model: how A is stored in f16, whether it is kept and ta, or
+        // the kind of B.
+        let head = |l: &str| l.split(", ").take(4).collect::<Vec<_>>().join(", ");
+        calls.map(head).collect::<Vec<_>>()
+    };
+    let half = |kept| format!("frugl_cuda_gemm_half(m_, 2, {kept}, 0");
+    let narrow = |kept| format!("frugl_cuda_gemm_narrow(m_, 2, {kept}, 0");
+    let lora = "frugl_cuda_gemm(m_, 0, 1, 1".to_string();
+    let transposed = "frugl_cuda_gemm_half(m_, 2, 1, 1".to_string();
+    let want = [
+        half(0),
+        lora,
+        narrow(1),
+        half(1),
+        half(0),
+        half(0),
+        transposed,
+    ];
+    assert_eq!(calls(Widen::F16Rounded), want);
+    let split = want.map(|c| c.replacen("m_, 2, ", "m_, 1, ", 1));
+    assert_eq!(calls(Widen::F16), split);
+    let f32 = calls(Widen::F32);
+    assert!(
+        f32.iter()
+            .all(|c| !c.contains("_half(") && !c.contains("_narrow(m_, 2"))
+    );
+    check_with(case(), Target::Cuda, tol(), Widen::F16);
+    let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
+    check_with(case(), Target::Cuda, rounded, Widen::F16Rounded);
+}
+
 /// The matmuls of a model that generates text with q8 or q4 weights, of
 /// few rows of C and a transposed B, run as kernels that read the codes
 /// and widen nothing for cuBLAS. Their sums of thousands of products are
