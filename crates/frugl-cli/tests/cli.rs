@@ -1603,6 +1603,51 @@ fn sample_takes_several_prompts() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl sample` and `frugl plan --sample` store the params as the
+/// program's `store DTYPE for frozen` says, as `frugl train` does, unless
+/// `--weights` says otherwise.
+#[test]
+fn sampling_stores_the_weights_of_the_program() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-stored-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
+    }
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    let (prog, ck) = (dir.join("q4.frugl"), dir.join("tiny.ck"));
+    let q4 = src.replacen("  steps", "  store q4 for frozen;\n  steps", 1);
+    std::fs::write(&prog, q4).unwrap();
+    let (prog, ck) = (prog.to_str().unwrap(), ck.to_str().unwrap());
+
+    let plan = |more: &[&str]| {
+        let out = frugl(&[&["plan", prog, "--sample"][..], more].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let head = |w: &str| format!("{prog}: sampling with {w} weights");
+    assert!(plan(&[]).starts_with(&head("q4")), "{}", plan(&[]));
+    let bf16 = plan(&["--weights", "bf16"]);
+    assert!(bf16.starts_with(&head("bf16")), "{bf16}");
+
+    // After 100 steps the greedy text with q4 weights differs from bf16.
+    let mut train = vec!["train", prog, "--backend", "interp", "--f32"];
+    train.extend(["--steps", "100", "--sample", "0", "--save", ck]);
+    let out = frugl(&train);
+    assert!(out.status.success(), "{out:?}");
+    let text = |more: &[&str]| {
+        let mut args = vec!["sample", prog, "--load", ck, "--backend", "interp"];
+        args.extend(["--tokens", "32", "--temperature", "0"]);
+        let out = frugl(&[&args[..], more].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let stored = text(&[]);
+    assert_eq!(stored, text(&["--weights", "q4"]));
+    assert_ne!(stored, text(&["--weights", "bf16"]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A Hugging Face `tokenizer.json` with a byte-level BPE model over a few
 /// bytes.
 const TOKENIZER_JSON: &str = r#"{
