@@ -375,6 +375,67 @@ fn softmax_takes_over_an_input_that_dies() {
     }
 }
 
+/// The gradient of a cross entropy takes over the memory of logits that
+/// die in it, also when the last columns are padding that takes no part in
+/// the loss. It cannot when a later node reads the logits or when it reads
+/// them transposed.
+#[test]
+fn the_gradient_of_a_cross_entropy_takes_over_its_logits() {
+    for (logits, classes, after, over) in [
+        ("%h", 64, "%g", true),
+        ("%h", 50, "%g", true),
+        ("%h", 64, "%h", false),
+        ("%t", 64, "%g", false),
+    ] {
+        let case = format!("{logits}, {classes} classes, then {after}");
+        let src = format!(
+            "input x: f32[64,64]\ninput tgt: i32[64]\ninput dl: f32[64]\n\
+             %x = input(x) : f32[64,64]\n%tgt = input(tgt) : i32[64]\n\
+             %dl = input(dl) : f32[64]\n\
+             %h = matmul(%x, %x) : f32[64,64]\n\
+             %t = permute(%h, perm=[1,0]) : f32[64,64]\n\
+             %g = softmax_xent_bwd({logits}, %tgt, %dl, classes={classes}) : f32[64,64]\n\
+             %y = matmul(%g, {after}) : f32[64,64]\n\
+             output y = %y\n"
+        );
+        for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+            let p = schedule_for(&text::parse(&src).unwrap(), target).unwrap();
+            let (h, g) = (p.kernels[0].writes()[0], p.kernels[1].writes()[0]);
+            assert!(p.kernels[1].label.starts_with("softmax_xent_bwd"), "{case}");
+            let plan = plan_for(&p, target);
+            verify(&p, &plan.layout).unwrap();
+            let takes = plan.liveness.takes[g.index()];
+            assert_eq!(takes, over.then_some(h), "{case}");
+            assert_eq!(plan.layout.of(g) == plan.layout.of(h), over, "{case}");
+        }
+    }
+}
+
+/// Two losses read the same logits, one of them masked and with padding,
+/// and a penalty reads other logits after the gradient of their loss. Only
+/// the last gradient that reads the shared logits takes over their memory.
+#[test]
+fn only_the_last_reader_of_the_logits_writes_over_them() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/losses.fgir");
+    let step = build_step(&text::parse(src).unwrap(), "loss", Optimizer::Sgd).unwrap();
+    let p = schedule(&step.graph).unwrap();
+    let plan = plan(&p);
+    verify(&p, &plan.layout).unwrap();
+    let bwd: Vec<_> = (p.kernels.iter())
+        .filter(|k| k.label.starts_with("softmax_xent_bwd"))
+        .collect();
+    assert_eq!(bwd.len(), 3);
+    for (i, k) in bwd.iter().enumerate() {
+        // The kernel that reads the logits next, if one does.
+        let logits = k.reads().into_iter().find(|&b| p.buffer(b).elems == 240);
+        let logits = logits.unwrap();
+        let at = p.kernels.iter().position(|o| o == *k).unwrap();
+        let later = (p.kernels[at + 1..].iter()).any(|o| o.reads().contains(&logits));
+        let takes = plan.liveness.takes[k.writes()[0].index()];
+        assert_eq!(takes, (!later).then_some(logits), "gradient {i}");
+    }
+}
+
 /// A dropout adds one buffer, its output, and that takes over the memory
 /// of an operand that dies in it. The planned step needs no more
 /// transient memory than the same step without the dropout.
