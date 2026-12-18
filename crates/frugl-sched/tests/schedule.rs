@@ -335,6 +335,26 @@ fn concat_computes_its_operands_in_place() {
     }
 }
 
+/// A pad computes the elementwise op that only it reads in its own
+/// kernel.
+#[test]
+fn pad_computes_its_operand_in_place() {
+    let g = text::parse(
+        "input x: f32[4,3]\ninput c: f32[4,3]\n\
+         %x = input(x) : f32[4,3]\n%c = input(c) : f32[4,3]\n\
+         %a = mul(%x, %c) : f32[4,3]\n\
+         %p = pad(%a, start=[0,3]) : f32[4,6]\n\
+         %s = reduce_sum(%p, axes=[1]) : f32[4]\n\
+         output s = %s\n",
+    )
+    .unwrap();
+    for target in [Target::Cpu, Target::Gpu] {
+        let p = schedule_for(&g, target).unwrap();
+        let labels: Vec<&str> = p.kernels.iter().map(|k| &k.label[..]).collect();
+        assert_eq!(labels, ["pad f32[4,6]", "reduce_sum f32[4]"], "{target:?}");
+    }
+}
+
 /// The step of a model with a KV cache puts the key and value of its
 /// position into the cache in place, one slot of it, instead of storing
 /// the whole cache again.
