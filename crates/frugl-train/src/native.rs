@@ -245,7 +245,8 @@ impl Device {
     pub fn target(self) -> Target {
         match self {
             Device::Cpu => Target::Cpu,
-            _ => Target::Gpu,
+            Device::Metal => Target::Gpu,
+            Device::Cuda | Device::CudaEmulated => Target::Cuda,
         }
     }
 
@@ -253,9 +254,9 @@ impl Device {
     /// GPU, whose GEMMs read an f16 cache, in half the memory of f32. The C
     /// GEMMs read only an f32 cache.
     pub fn kv_cache(self) -> DType {
-        match self.target() {
-            Target::Gpu => DType::F16,
-            Target::Cpu => DType::F32,
+        match self.target().gpu() {
+            true => DType::F16,
+            false => DType::F32,
         }
     }
 }
@@ -411,7 +412,8 @@ impl Trainer {
         {
             let name = |t| match t {
                 Target::Cpu => "the C backend",
-                Target::Gpu => "a GPU",
+                Target::Gpu => "Metal",
+                Target::Cuda => "CUDA",
             };
             return Err(format!(
                 "the step was fitted to its budget for {}, not for {}",

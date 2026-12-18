@@ -448,8 +448,8 @@ struct Src {
 
 /// The kind of machine a program is scheduled for, where that changes how
 /// kernels are written. The results are the same bits either way, apart
-/// from the sums and scaled products that the GEMMs of a GPU compute (see
-/// [`sums`] and [`scales`]).
+/// from the sums and scaled products that the GEMMs of [`Target::Cuda`]
+/// compute (see [`sums`] and [`scales`]).
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Target {
     /// Loops that read memory in order, run by a few threads that each
@@ -459,9 +459,22 @@ pub enum Target {
     /// Many threads, which need outer iterations that do not write the same
     /// memory. Sums over leading axes become reductions, scatter_add loops
     /// over every output axis but the indexed one, and pad over every axis
-    /// it copies whole. A GEMM adds its products to a sum of matmuls and
-    /// multiplies them by a constant of its operands.
+    /// it copies whole.
     Gpu,
+    /// As [`Target::Gpu`], for cuBLAS. A GEMM also adds its products to a
+    /// sum of matmuls and multiplies them by a constant of its operands.
+    /// A LoRA step on a T4 took 182 ms that way against 190 ms. Metal
+    /// keeps the kernels of [`Target::Gpu`]: its step was not timed, and
+    /// its tensor matmul for q8 and q4 weights takes neither a sum nor a
+    /// factor.
+    Cuda,
+}
+
+impl Target {
+    /// True for a target with many threads: any but [`Target::Cpu`].
+    pub fn gpu(self) -> bool {
+        self != Target::Cpu
+    }
 }
 
 struct Sched<'g> {
@@ -477,11 +490,11 @@ struct Sched<'g> {
     filled: Vec<Option<NodeId>>,
     /// What [`puts_in_place`] finds for each node.
     in_place: Vec<bool>,
-    /// What [`sums`] finds for each node, on a GPU.
+    /// What [`sums`] finds for each node, for [`Target::Cuda`].
     sums: Vec<Option<Sum>>,
     /// Whether each node is the product of a sum, or that times its scale.
     summed: Vec<bool>,
-    /// What [`scales`] finds for each node, on a GPU.
+    /// What [`scales`] finds for each node, for [`Target::Cuda`].
     scales: Vec<Option<(NodeId, f32)>>,
     /// What [`factors`] finds for each node.
     factors: Vec<f32>,
@@ -508,8 +521,8 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
     let (sums, scales) = match target {
-        Target::Cpu => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
-        Target::Gpu => (sums(g), scales(g)),
+        Target::Cuda => (sums(g), scales(g)),
+        Target::Cpu | Target::Gpu => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
     };
     let mut s = Sched {
         g,
@@ -735,7 +748,7 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
         .collect()
 }
 
-/// An add that a GEMM computes on a GPU: `acc + scale * product`, where
+/// An add that a GEMM computes for [`Target::Cuda`]: `acc + scale * product`, where
 /// `product` is a matmul and `scaled` its product with the constant
 /// `scale`, if the add reads that.
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -765,8 +778,8 @@ fn constant(g: &Graph, n: NodeId) -> Option<f64> {
 /// value that several matmuls read is summed that way.
 ///
 /// A GEMM adds each product to the sum, where the add rounds the whole
-/// product first, so the last bits differ. Only a GPU, whose GEMMs round
-/// in their own way already, is scheduled so.
+/// product first, so the last bits differ. Only [`Target::Cuda`], whose
+/// GEMMs round in their own way already, is scheduled so.
 fn sums(g: &Graph) -> Vec<Option<Sum>> {
     let uses = g.use_counts();
     let picked = picked(g);
@@ -820,8 +833,8 @@ fn sums(g: &Graph) -> Vec<Option<Sum>> {
 }
 
 /// For each node, its other operand and the constant if it is a value
-/// times a constant that only matmuls read, as it is or through views. On
-/// a GPU each of their GEMMs then reads the value itself and multiplies
+/// times a constant that only matmuls read, as it is or through views. For
+/// [`Target::Cuda`] each of their GEMMs then reads the value itself and multiplies
 /// its products by the constant, so the scaled value gets no kernel and no
 /// buffer. The gradient of a LoRA layer, the layer's scale times that of
 /// its output, is read that way by the two matmuls of the layer's
@@ -965,7 +978,7 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 /// and casts of stored bf16, f16 or i8 values to f32 share their argument's
 /// buffer, a scatter-add may add into its accumulator's and a put may write
 /// into its array's. The adds and products of [`sums`] and the values of
-/// [`scales`] have none on a GPU, so they do not count either.
+/// [`scales`] have none for [`Target::Cuda`], so they do not count either.
 pub fn own_buffers(g: &Graph) -> Vec<bool> {
     let (sums, scales) = (sums(g), scales(g));
     let n = g.nodes.len();
@@ -1243,7 +1256,7 @@ impl Sched<'_> {
         };
         let outer: Vec<usize> = match self.target {
             Target::Cpu => (0..1.min(ty.rank())).filter(whole).collect(),
-            Target::Gpu => (0..ty.rank()).filter(whole).collect(),
+            Target::Gpu | Target::Cuda => (0..ty.rank()).filter(whole).collect(),
         };
         let order: Vec<usize> = outer
             .iter()
@@ -1330,7 +1343,7 @@ impl Sched<'_> {
         };
         let time = ty.rank() - 2;
         let mut axes: Vec<usize> = (0..time).filter(|&a| ty.shape[a] > 1).collect();
-        let columns = self.target == Target::Gpu;
+        let columns = self.target.gpu();
         if columns {
             axes.push(time + 1);
         }
@@ -1777,7 +1790,7 @@ impl Sched<'_> {
                 };
                 let os = contiguous(&ty.shape);
                 let mut lb = Lb::default();
-                if self.target == Target::Gpu {
+                if self.target.gpu() {
                     // Each outer iteration owns one position on the axes
                     // around the indexed one and adds the rows of `x` to
                     // it in order, so the results do not change.
@@ -2066,7 +2079,7 @@ impl Sched<'_> {
         // f16 B, such as a KV cache.
         let readable = |b: &Buffer| {
             let narrow = b.dtype == DType::BF16 || b.dtype.is_quantized();
-            let f16 = b.dtype == DType::F16 && self.target == Target::Gpu;
+            let f16 = b.dtype == DType::F16 && self.target.gpu();
             b.dtype == ty.dtype || (is_b && (b.kind == BufKind::Param && narrow || f16))
         };
         if let Val::View(w) = v

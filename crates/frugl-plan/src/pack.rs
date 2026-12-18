@@ -62,7 +62,7 @@ pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
             });
         }
     }
-    if target == Target::Gpu {
+    if target.gpu() {
         for (b, iv) in span.iter_mut().enumerate() {
             if let Some(iv) = iv
                 && aligned(p.buffers[b].bytes()) <= GPU_SMALL

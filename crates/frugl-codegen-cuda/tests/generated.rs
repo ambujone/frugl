@@ -15,9 +15,9 @@ use std::path::Path;
 /// first generated kernel on, against the golden file
 /// `tests/golden/<name>.cu`.
 fn golden(name: &str, src: &str) {
-    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
     update_in_place(&mut p);
-    let layout = plan_for(&p, Target::Gpu).layout;
+    let layout = plan_for(&p, Target::Cuda).layout;
     let opts = Options {
         name: name.into(),
         emit_main: false,

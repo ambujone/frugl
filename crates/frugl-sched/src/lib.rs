@@ -6,8 +6,9 @@
 //! or a dropout, is fused into its reader's loop. Views (reshape, permute,
 //! broadcast, slice) become strides of the consuming kernel's accesses. A
 //! copy is made only where a GEMM operand, a reshape, an output or an
-//! update needs a contiguous buffer. For a GPU, a matmul that only an add
-//! reads adds its products to the other operand where a GEMM stored it.
+//! update needs a contiguous buffer. For [`Target::Cuda`], a matmul that
+//! only an add reads adds its products to the other operand where a GEMM
+//! stored it.
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 

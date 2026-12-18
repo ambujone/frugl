@@ -803,7 +803,7 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let gpu = Target::Gpu;
+    let gpu = Target::Cuda;
     let mut base = tiny(Allow::default());
     base.fit_for(None, gpu).unwrap();
     let mut least = tiny(Allow::default());
@@ -813,7 +813,7 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     // The arena holds a 64-byte header before the planned memory.
     assert_eq!(c.step_arena_bytes as u64, f.total_bytes() + 64);
     let e = least.build_c(&portable()).err().unwrap();
-    assert!(e.contains("fitted to its budget for a GPU"), "{e}");
+    assert!(e.contains("fitted to its budget for CUDA"), "{e}");
     let o = RunOptions::new(30, 1);
     same(&cuda(&base, &o), &cuda(&least, &o));
 }

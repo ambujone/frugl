@@ -972,7 +972,7 @@ mod tests {
                 tune: frugl_train::Tune::Text,
             };
             let m = frugl_front::compile(&hf_program(config, &new).unwrap()).unwrap();
-            for target in [Target::Cpu, Target::Gpu] {
+            for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
                 for weights in [Weights::Bf16, Weights::Q4] {
                     let usual = plan_sampling(&m, target, weights).unwrap().total_bytes();
                     let by = |_, w| {
