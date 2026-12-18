@@ -780,7 +780,7 @@ impl Trainer {
 
     /// As [`Trainer::fit`], with the budget checked for the step scheduled
     /// for `target`: [`Target::Gpu`] for [`Trainer::build_metal`] and
-    /// [`Target::Cuda`] for a CUDA step. Only a step built for the same
+    /// [`Target::CudaStep`] for a CUDA step. Only a step built for the same
     /// target is then built.
     pub fn fit_for(
         &mut self,

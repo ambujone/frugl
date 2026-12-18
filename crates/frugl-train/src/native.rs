@@ -243,12 +243,21 @@ pub enum Device {
 }
 
 impl Device {
-    /// The target the step is scheduled for.
+    /// The target the models are scheduled for, apart from the training
+    /// step (see [`Device::step_target`]).
     pub fn target(self) -> Target {
         match self {
             Device::Cpu => Target::Cpu,
             Device::Metal => Target::Gpu,
             Device::Cuda | Device::CudaEmulated => Target::Cuda,
+        }
+    }
+
+    /// The target the training step is scheduled for.
+    pub fn step_target(self) -> Target {
+        match self {
+            Device::Cuda | Device::CudaEmulated => Target::CudaStep,
+            d => d.target(),
         }
     }
 
@@ -389,7 +398,11 @@ impl Trainer {
         }
         let mut wide = 0;
         for (name, g) in models {
-            let p = frugl_sched::schedule_for(g, Device::Cuda.target()).map_err(|e| e.0)?;
+            let target = match name {
+                STEP => Device::Cuda.step_target(),
+                _ => Device::Cuda.target(),
+            };
+            let p = frugl_sched::schedule_for(g, target).map_err(|e| e.0)?;
             wide = wide.max(frugl_codegen_cuda::wide_bytes(&p, widen(name)));
         }
         Ok(wide)
@@ -446,22 +459,24 @@ impl Trainer {
         check_device(device)?;
         let target = device.target();
         if let Some(fitted) = self.fitted
-            && fitted != target
+            && fitted != device.step_target()
         {
             let name = |t| match t {
                 Target::Cpu => "the C backend",
                 Target::Gpu => "Metal",
-                Target::Cuda | Target::CudaStep => "CUDA",
+                Target::Cuda => "the models of CUDA that are no training step",
+                Target::CudaStep => "CUDA",
             };
             return Err(format!(
                 "the step was fitted to its budget for {}, not for {}",
                 name(fitted),
-                name(target)
+                name(device.step_target())
             ));
         }
         // The same function made the program that `fit_for` sized.
         let program = |g| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
-        let (step, _, step_plan) = program(&self.step)?;
+        let (step, _, step_plan) =
+            frugl_plan::prepare(&self.step, device.step_target()).map_err(|e| e.to_string())?;
         let (fwd, _, mut fwd_plan) = program(&self.fwd)?;
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
         let mut kv = match &self.kv {
@@ -513,7 +528,7 @@ impl Trainer {
     /// compiles nothing.
     pub fn plan_rows(&self, fit: &frugl_plan::Fit, rows: usize) -> Result<RowsPlan, String> {
         let at = &fit.plan.layout;
-        let (_, models) = self.row_programs(&fit.program, at, rows, fit.target)?;
+        let (_, models) = self.row_programs(&fit.program, at, rows, fit.target.beside())?;
         // Each model's memory starts after the step's params and optimizer
         // state, where its transient memory does in the arena.
         let start = at.persistent_bytes.next_multiple_of(ALIGN);

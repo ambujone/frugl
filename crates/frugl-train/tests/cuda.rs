@@ -886,7 +886,7 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let gpu = Target::Cuda;
+    let gpu = Target::CudaStep;
     let mut base = tiny(Allow::default());
     base.fit_for(None, gpu).unwrap();
     let mut least = tiny(Allow::default());
@@ -924,7 +924,7 @@ fn lower_precision_steps_are_close_to_c() {
         c.fit(Some(smallest(&c, Target::Cpu))).unwrap();
         let mut t = tiny(allow);
         let f = t
-            .fit_for(Some(smallest(&t, Target::Cuda)), Target::Cuda)
+            .fit_for(Some(smallest(&t, Target::CudaStep)), Target::CudaStep)
             .unwrap();
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
         let worst = close(name, &cuda(&t, &o).0, &c_step(&c, &o), 1e-3);
