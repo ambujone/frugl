@@ -129,3 +129,49 @@ fn rare_jpegs_are_refused_by_name() {
         assert!(e.contains(want), "{e}");
     }
 }
+
+/// A PNG of `width`x`height` pixels of colour type `kind`, from the bytes
+/// of its rows, with no filters and no compression.
+fn png(width: u32, height: u32, depth: u8, kind: u8, rows: &[u8]) -> Vec<u8> {
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut c = [kind, data].concat();
+        c.extend(crc(&c).to_be_bytes());
+        [&(data.len() as u32).to_be_bytes()[..], &c].concat()
+    };
+    let line = rows.len() / height as usize;
+    let raw: Vec<u8> = (rows.chunks(line))
+        .flat_map(|r| [&[0][..], r].concat())
+        .collect();
+    let mut packed = vec![0x78, 1, 1];
+    packed.extend((raw.len() as u16).to_le_bytes());
+    packed.extend((!(raw.len() as u16)).to_le_bytes());
+    packed.extend(&raw);
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &v| {
+        let a = (a + u32::from(v)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    packed.extend((b << 16 | a).to_be_bytes());
+    let header = [
+        &width.to_be_bytes()[..],
+        &height.to_be_bytes(),
+        &[depth, kind, 0, 0, 0],
+    ];
+    [
+        &b"\x89PNG\r\n\x1a\n"[..],
+        &chunk(b"IHDR", &header.concat()),
+        &chunk(b"IDAT", &packed),
+        &chunk(b"IEND", b""),
+    ]
+    .concat()
+}
+
+/// frugl keeps the high byte of a 16-bit grey sample, as it does for colour.
+/// Pillow gives 255 for all above 255 there, which `reference.py` cannot
+/// check.
+#[test]
+fn a_16_bit_grey_png_keeps_the_high_byte() {
+    let rows = [0x00, 0xff, 0x01, 0x00, 0x12, 0x34, 0xff, 0xff];
+    let picture = read(&png(4, 1, 16, 0, &rows)).unwrap();
+    let want = [0x00, 0x01, 0x12, 0xff].map(|v| [v; 3]).concat();
+    assert_eq!(picture.data(), want);
+}

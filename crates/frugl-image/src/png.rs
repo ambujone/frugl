@@ -260,6 +260,8 @@ impl Colours {
             8 => row[i].into(),
             n => usize::from(row[i * n / 8]) >> (8 - n - i * n % 8) & ((1 << n) - 1),
         };
+        // 16 bits keep their high byte, as Pillow does for colour. For grey
+        // Pillow gives 255 for all above 255.
         let byte = |v: usize| match self.depth {
             16 => (v >> 8) as u8,
             n => (v * 255 / ((1 << n) - 1)) as u8,

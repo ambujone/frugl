@@ -1453,7 +1453,8 @@ to ask about several pictures at once.
 frugl reads JPEG and PNG files of up to 50 million pixels. It turns a phone
 photo the right way up as the file says. Like transformers it leaves out
 transparency: a transparent pixel shows the colour it has without it, which
-can be black.
+can be black. A PNG with 16 bits a sample keeps the high byte of each. Pillow
+does the same but for grey, where it gives white for every value above 255.
 frugl cannot read HEIC, WebP or GIF and says so. Save such a picture as a JPEG
 first. An iPhone saves HEIC files unless you choose Most Compatible in Settings
 under Camera, Formats.

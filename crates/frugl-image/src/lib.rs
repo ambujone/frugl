@@ -7,7 +7,8 @@
 //! damaged gives an error.
 //!
 //! The pixels are those that Pillow gives, which transformers reads pictures
-//! with.
+//! with, but for 16-bit grey: Pillow gives 255 for every value above 255 and
+//! frugl keeps the high byte, as for the other 16-bit PNGs.
 
 #![forbid(unsafe_code)]
 
