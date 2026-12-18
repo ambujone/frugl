@@ -299,12 +299,12 @@ does. `rows.rs` then joins the kernels over the same rows, such as the
 three of a norm and the four of its gradient, into one kernel with a
 block per row. Small kernels are grouped as on Metal. A GEMM is a cuBLAS
 call or a kernel from `gemv.rs` when C has few rows. cuBLAS gets bf16, q8
-and q4 weights widened to f32 a slice at a time, or bf16 and q4 ones to
-f16 when the model reads a prompt (`Widen`). `nvcc` builds it with
-`--fmad=false` so the kernels round like the C backend's. The `.cu` files
-of a step compile at the same time, like the parts of a C step. The same
-file compiles as plain C that runs the threads on the CPU, which is how CI
-tests it without a GPU.
+and q4 weights widened to f32 a slice at a time. When the model reads a
+prompt or trains, it gets them and the other operand in f16 (`Widen`).
+`nvcc` builds it with `--fmad=false` so the kernels round like the C
+backend's. The `.cu` files of a step compile at the same time, like the
+parts of a C step. The same file compiles as plain C that runs the threads
+on the CPU, which is how CI tests it without a GPU.
 
 To generate text, `crates/frugl-train/src/kv.rs` derives graphs with a KV
 cache from the forward graph, which go through the same scheduler, planner
