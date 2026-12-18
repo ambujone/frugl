@@ -120,7 +120,7 @@ static int frugl_cuda_phase;
 #define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
     do {                                                                                     \
         if ((m)->err == FRUGL_OK)                                                            \
-            f<<<(grid), (block)>>> args;                                                     \
+            f<<<(grid), (block), 0, (m)->stream>>> args;                                     \
     } while (0)
 
 #endif
@@ -211,6 +211,7 @@ typedef struct {
     int first, queued;
     int32_t (*reports)[FRUGL_CUDA_REPORT + 1];
 #if !defined(FRUGL_CUDA_EMULATE)
+    cudaStream_t stream;                /* where kernels launch: NULL is the default stream */
     int32_t *report;                    /* the row of the last step, on the device */
     cudaEvent_t done[FRUGL_CUDA_AHEAD]; /* reached when a step's row is copied */
 #endif
