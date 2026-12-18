@@ -14,7 +14,7 @@ mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::{CC, Options};
-use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, Widen, emit, emit_with, launches};
+use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, Widen, emit, emit_with, launches, wide_bytes};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
@@ -478,6 +478,48 @@ fn only_large_quantized_matmuls_widen() {
     let files = emit(&p, &layout, &options("quant")).unwrap().files;
     let (_, cu) = files.iter().find(|(f, _)| f == "quant.cu").unwrap();
     assert_eq!(cu.matches("frugl_cuda_gemm_narrow(").count(), large);
+}
+
+/// The memory outside the arena that the GEMMs of a model widen B and
+/// store A in is the most that one of them needs. In the graph of
+/// [`quantized_weights`] that is the slice of `big`, 512 x 256 values,
+/// plus A in f16 for the GEMM of the larger A. A slice of B is at most
+/// 2^22 values, but A in f16 is whole, so the gradient of a large A by
+/// a q4 LM head as stored needs more than the slice does.
+#[test]
+fn gemms_widen_into_memory_outside_the_arena() {
+    let bytes = |src: &str, widen| {
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        wide_bytes(&p, widen)
+    };
+    let quant = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    let slice = 512 * 256;
+    assert_eq!(bytes(quant, Widen::F32), 4 * slice);
+    // The slice in f16, A of 64 x 512 values in f16, and in two parts
+    // without rounding, and the factors of A.
+    assert_eq!(
+        bytes(quant, Widen::F16Rounded),
+        2 * slice + 2 * 64 * 512 + 16
+    );
+    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 4 * 64 * 512 + 16);
+    // Weights in f16 are read where they lie, with A in f16, or widened
+    // to f32 a slice of a power of two values at a time.
+    let f16 = include_str!("../../frugl-codegen-c/tests/graphs/f16_weights.fgir");
+    assert_eq!(bytes(f16, Widen::F32), 4 * slice);
+    assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 16);
+    assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 16);
+    let head = "param head: q4[16384,512] = normal(0.02)\n\
+                input dy: f32[512,16384]\n\
+                %h = param(head) : q4[16384,512]\n\
+                %hf = cast(%h) : f32[16384,512]\n\
+                %dy = input(dy) : f32[512,16384]\n\
+                %dx = matmul(%dy, %hf) : f32[512,512]\n\
+                output dx = %dx\n";
+    assert_eq!(bytes(head, Widen::F32), 4 << 22);
+    assert_eq!(
+        bytes(head, Widen::F16Rounded),
+        (2 << 22) + 2 * 512 * 16384 + 16
+    );
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and

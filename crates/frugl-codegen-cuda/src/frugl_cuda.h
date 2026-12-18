@@ -402,7 +402,9 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
 }
 
 /* The memory of at least `floats` f32 values that GEMMs keep a widened B
- * and an A in f16 in, or NULL after a failure. */
+ * and an A in f16 in, or NULL after a failure. `wide_bytes` in lib.rs
+ * says how large the GEMMs of a model make it, so the GEMMs that call
+ * this and it change together. */
 static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
 {
     if (m->err != FRUGL_OK)
