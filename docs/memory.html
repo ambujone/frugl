@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>An AI's memory you can touch | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/memory.html">
+<meta name="description" content="Teach a tiny AI in your browser, tell it a lie, see which lesson made it lie and delete that lesson. No login and nothing is uploaded.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/memory.html">
+<meta property="og:title" content="An AI's memory you can touch">
+<meta property="og:description" content="Tell a tiny AI a lie. See where the lie sits. Delete it and the AI tells the truth again.">
+<meta name="theme-color" content="#08090d">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root { --fg: #ffffff; --muted: #b4b4ba; --bg: #08090d; --panel: #15161c; --line: #303035; --axis: #55555c; --red: #ff7070; --link: #8fc1f7; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1112px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; text-wrap: balance; }
+  h2 { font-size: clamp(28px, 4vw, 42px); margin: 0 0 12px; }
+  p { margin: 8px 0; max-width: 70ch; }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  header { padding: 0 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 28px; }
+  header a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+  header a:hover { text-decoration: underline; }
+  .brand { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+  .brand svg { width: 30px; height: 30px; }
+  h1 { font-size: clamp(24px, 3vw, 38px); margin: 12px 0; margin-right: auto; }
+
+  #stage { position: relative; overflow: hidden; height: calc(100svh - 76px); min-height: 620px; max-height: 1400px;
+    background: radial-gradient(ellipse at 50% 42%, #182036 0%, #0b0d14 52%, #08090d 100%); }
+  /* memory.html#stage shows the stage alone, for a recording. */
+  body:has(#stage:target) header { display: none; }
+  body:has(#stage:target) #stage { height: 100svh; }
+  #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #core { position: absolute; transform: translate(-50%, -50%); text-align: center; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  #core span { color: var(--muted); font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }
+  #core b { display: block; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; min-height: 1.1em; overflow-wrap: anywhere; }
+  #core .lie { color: var(--red); }
+  #lights { list-style: none; margin: 0; padding: 0; }
+  #lights button { position: absolute; left: -52px; top: -18px; width: 104px; min-height: 52px; padding: 32px 0 0; border: 0; background: none; color: var(--fg); font: 600 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer; text-align: center; border-radius: 10px; }
+  #lights li { position: absolute; left: 0; top: 0; will-change: transform; }
+  #lights i { display: block; font-style: normal; font-weight: 500; font-size: 12px; color: #9a9aa4; }
+  #lights em { display: block; font-style: normal; min-height: 1.2em; color: #8d8d98; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color 0.3s; }
+  #lights .sure em { color: #ffffff; }
+  #lights .lie i { color: #ff9c9c; }
+  #lights .lie em { color: var(--red); }
+  #lights button:hover, #lights button:focus-visible { z-index: 3; background: rgb(255 255 255 / 8%); }
+  #tip { position: absolute; z-index: 5; pointer-events: none; transform: translate(-50%, 0); background: #26262c; border: 1px solid var(--axis); border-radius: 10px; padding: 8px 12px; font-size: 14px; line-height: 1.35; width: max-content; max-width: 230px; text-align: center; }
+  #tip b { display: block; font-size: 15px; }
+
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 16px 22px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 12px; text-align: center; }
+  #say { margin: 0; font-size: clamp(18px, 2vw, 24px); font-weight: 650; line-height: 1.25; max-width: 40ch; text-wrap: balance; }
+  #more { margin: -6px 0 0; font-size: 15px; color: var(--muted); line-height: 1.35; max-width: 56ch; }
+  #more:empty { display: none; }
+  .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; min-height: 52px; }
+  button, input { font-family: inherit; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 8px 18px; font-size: 16px; font-weight: 600; border: 1px solid var(--axis); border-radius: 12px; background: rgb(20 21 28 / 85%); color: var(--fg); cursor: pointer; text-decoration: none; }
+  .button:hover { border-color: #ffffff; }
+  .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; font-size: 18px; min-height: 52px; padding: 8px 26px; }
+  .danger { background: #ff4d4d; border-color: #ff4d4d; color: #160000; }
+  .button:disabled { opacity: 0.55; cursor: default; }
+  #both { display: flex; gap: 10px; }
+  #both div { border: 1px solid var(--axis); border-radius: 12px; padding: 8px 18px; background: rgb(20 21 28 / 85%); min-width: 136px; }
+  #both span { display: block; font-size: 13px; color: var(--muted); }
+  #both b { font-size: 24px; letter-spacing: -0.02em; line-height: 1.2; overflow-wrap: anywhere; }
+  #both .lie { border-color: #ff4d4d; } #both .lie b { color: var(--red); }
+
+  main > section { padding: 64px 0 0; }
+  .play { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+  .play form { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+  .play h3 { margin: 0 0 8px; font-size: 19px; }
+  .play label { display: block; font-weight: 600; margin: 10px 0; font-size: 16px; }
+  .play input[type=text] { display: block; width: 100%; margin-top: 4px; min-height: 46px; padding: 8px 14px; font-size: 17px; border-radius: 10px; border: 1px solid var(--axis); background: #08090d; color: #ffffff; }
+  .play .tick { display: flex; gap: 10px; align-items: center; font-weight: 500; min-height: 44px; margin: 0; }
+  .play .tick input { width: 22px; height: 22px; accent-color: #ff4d4d; flex: none; }
+  .play .row { justify-content: flex-start; }
+  .note { font-size: 15px; color: var(--muted); margin: 8px 0 0; min-height: 1.5em; }
+  .note.bad { color: #ff9c9c; }
+  .limits { padding: 0 0 0 20px; max-width: 72ch; } .limits li { margin: 10px 0; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+  @media (max-width: 599px) {
+    header { padding: 0 16px; gap: 0 16px; }
+    header .star { margin-left: auto; font-size: 15px; }
+    h1 { order: 3; flex: 1 1 100%; font-size: 26px; margin: 0 0 8px; }
+    #stage { height: calc(100svh - 88px); min-height: 700px; }
+    #lights button { left: -37px; width: 74px; font-size: 12px; min-height: 48px; padding-top: 28px; }
+    #lights i { font-size: 11px; }
+    #core span { font-size: 13px; }
+    #bar { padding: 0 12px 14px; gap: 8px; }
+    .row { gap: 8px; }
+    .row .primary { flex: 1 1 100%; }
+    .row .button:not(.primary) { flex: 1 1 auto; font-size: 15px; padding: 6px 10px; min-height: 44px; }
+    .play { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <h1>An AI's memory you can touch</h1>
+  <a class="star" href="https://github.com/ambujone/frugl">Star on GitHub</a>
+</header>
+<section id="stage" aria-label="The memory of the AI">
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <div id="core"><span id="asked"></span><b id="answer"></b><span id="under"></span></div>
+  <div id="bar">
+    <p id="say" role="status">Loading the AI</p>
+    <p id="more"></p>
+    <div id="both" hidden><div class="lie"><span id="was-title"></span><b id="was"></b></div><div><span>Without it</span><b id="is"></b></div></div>
+    <div class="row" id="row"></div>
+  </div>
+  <ul id="lights" aria-label="The lessons"></ul>
+  <div id="tip" aria-hidden="true" hidden></div>
+  <noscript><p>This page needs JavaScript because the AI learns inside your browser.</p></noscript>
+</section>
+
+<main class="wrap">
+<section id="play" aria-labelledby="play-title">
+<h2 id="play-title">Teach it your own</h2>
+<p>Write anything short. Your pets, your friends, a secret word. It stays in this tab.</p>
+<div class="play">
+  <form id="add">
+    <h3>Add a light</h3>
+    <label>When I ask<input type="text" id="q" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="my dog"></label>
+    <label>it should say<input type="text" id="a" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Biscuit"></label>
+    <label class="tick"><input type="checkbox" id="lie">This is a lie. Make it red and say it 3 times.</label>
+    <div class="row"><button class="button" id="add-go" type="submit" disabled>Add it and teach again</button></div>
+    <p class="note" id="add-note" role="status"></p>
+  </form>
+  <form id="ask">
+    <h3>Ask it something</h3>
+    <label>Ask about<input type="text" id="about" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Japan"></label>
+    <div class="row"><button class="button" id="ask-go" type="submit" disabled>Ask</button></div>
+    <p class="note" id="ask-note" role="status"></p>
+    <h3>Change the lights</h3>
+    <div class="row"><button class="button" type="button" id="clear" disabled>Take all lights away</button><button class="button" type="button" id="again" disabled>Start over</button></div>
+  </form>
+</div>
+</section>
+<section aria-labelledby="what-title">
+<h2 id="what-title">What you are looking at</h2>
+<ul class="limits">
+  <li><b>It is a toy.</b> This AI is 108,864 numbers. It knows nothing but these lessons.</li>
+  <li><b>It really learns here.</b> Your own computer teaches it from nothing each time. Nothing is recorded and nothing leaves this tab.</li>
+  <li><b>A bright light is a lesson it knows.</b> The brightness is the chance that it gives exactly that answer.</li>
+  <li><b>The lines show which lessons push the answer most.</b> The page takes one small step on one lesson, checks how much more likely the answer gets and puts everything back. Then it tries the next lesson.</li>
+  <li><b>The lines are a hint. The proof is teaching it again.</b> It starts from the same numbers without that lesson. Then you see if the answer changes.</li>
+  <li><b>A lie counts 3 times.</b> The truth is still in there once. So the AI hears the lie more often.</li>
+</ul>
+<p>I wrote the AI in frugl, my own programming language for AI models. The compiler turned <a href="teach/names.frugl">one short program</a> into the code that runs in your tab. You can also <a href="teach.html">teach it names</a>.</p>
+</section>
+<footer><p>Made by Ambuj A. with <a href="https://ambujone.github.io/frugl/">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT or Apache-2.0</p></footer>
+</main>
+<script src="memory/stage.js"></script>
+<script src="memory/page.js"></script>
+</body>
+</html>
