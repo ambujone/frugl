@@ -153,7 +153,7 @@ fn single(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Option<(Kernel, Option
 
 /// Group `g` followed by `part`, if they run as one row kernel with the
 /// threads both need.
-fn join(
+pub fn join(
     p: &KernelProgram,
     addr: &[u64],
     (g, gt): &(Kernel, Option<usize>),
