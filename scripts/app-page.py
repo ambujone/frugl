@@ -133,7 +133,7 @@ OWN = f"""<section class="card" id="yours" aria-labelledby="yours-title">
 </section>
 
 <footer>
-  <p>Made by Ambuj A. with <a href="{SITE}">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT or Apache-2.0</p>
+  <p>Made by Ambuj A. with <a href="{SITE}">frugl</a>, an open-source language and compiler for training AI models. &middot; MIT license</p>
   <p>On your computer frugl app keeps its runs in <b id="dir"></b> and never deletes your files.</p>
 </footer>"""
 
