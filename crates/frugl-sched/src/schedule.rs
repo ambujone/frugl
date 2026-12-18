@@ -2,6 +2,7 @@
 //! into the one kernel that reads them and views folded into strides.
 
 use crate::copies::drop_copies;
+use crate::join::{Joins, Role, joins};
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
     Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
@@ -588,6 +589,20 @@ impl Target {
     }
 }
 
+/// The buffers of a join (see [`joins`]), each made by the first kernel
+/// that reads or writes it.
+#[derive(Copy, Clone, Default)]
+struct Joined {
+    /// The matrices, one below the other.
+    matrices: Option<BufferId>,
+    /// The products `x @ a.T`, side by side.
+    down: Option<BufferId>,
+    /// The gradients of those products, side by side.
+    grads: Option<BufferId>,
+    /// The gradients of the matrices, one below the other.
+    weight: Option<BufferId>,
+}
+
 struct Sched<'g> {
     g: &'g Graph,
     target: Target,
@@ -601,6 +616,12 @@ struct Sched<'g> {
     filled: Vec<Option<NodeId>>,
     /// What [`puts_in_place`] finds for each node.
     in_place: Vec<bool>,
+    /// What [`joins`] finds, for [`Target::Cuda`].
+    joins: Joins,
+    /// What [`Joins::passed`] finds for each node.
+    passed: Vec<Option<NodeId>>,
+    /// The buffers of each join that are made so far.
+    joined: Vec<Joined>,
     /// What [`sums`] finds for each node, for [`Target::Cuda`].
     sums: Vec<Option<Sum>>,
     /// Whether each node is the product of a sum, or that times its scale.
@@ -631,13 +652,21 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     check_dtypes(g)?;
-    let (sums, scales) = for_gemms(g, target);
+    let Gemms {
+        joins,
+        passed,
+        sums,
+        scales,
+    } = Gemms::of(g, target);
     let mut s = Sched {
         g,
         target,
         p: KernelProgram::default(),
         vals: Vec::with_capacity(g.nodes.len()),
-        fuse: fusable(g, &sums, &scales, target),
+        fuse: fusable(g, &sums, &scales, &passed, target),
+        joined: vec![Joined::default(); joins.joins.len()],
+        joins,
+        passed,
         summed: summed(&sums),
         factors: factors(g, &scales),
         sums,
@@ -692,7 +721,8 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// two loops. Each element is computed by the same ops in the same order
 /// as before. A bf16, f16 or i8 value is never fused: storing it is what
 /// rounds it. The nodes of `sums` and `scales` are no such readers: GEMMs
-/// compute them.
+/// compute them. Nor are the adds of `passed`, which are one of their
+/// operands as it is stored.
 ///
 /// Pads are fused the same way into the kernel of an elementwise op. Such
 /// an op adds the gradients of the slices of a value, as of the two halves
@@ -715,6 +745,7 @@ fn fusable(
     g: &Graph,
     sums: &[Option<Sum>],
     scales: &[Option<Scaled>],
+    passed: &[Option<NodeId>],
     target: Target,
 ) -> Vec<bool> {
     let cuda = target == Target::Cuda;
@@ -723,6 +754,7 @@ fn fusable(
         matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast)
             && sums[i].is_none()
             && scales[i].is_none()
+            && passed[i].is_none()
     };
     let n = g.nodes.len();
     let mut kept = vec![false; n];
@@ -792,7 +824,12 @@ fn fusable(
         let reads = match node.op {
             Op::Reshape => fuse[i],
             Op::Reduce { .. } => !fuse[i],
-            _ => reads_fused(&node.op) && sums[i].is_none() && scales[i].is_none(),
+            _ => {
+                reads_fused(&node.op)
+                    && sums[i].is_none()
+                    && scales[i].is_none()
+                    && passed[i].is_none()
+            }
         };
         let to = match (reads, fuse[i]) {
             (false, _) => None,
@@ -832,9 +869,11 @@ fn reads_fused(op: &Op) -> bool {
 /// The nodes for which, on every target, an elementwise op that only they
 /// read gets no kernel and no buffer (see [`fusable`]).
 pub fn fusing_readers(g: &Graph) -> Vec<bool> {
-    let (sums, scales) = (sums(g), scales(g));
+    let of = Gemms::of(g, Target::Cuda);
+    let stored =
+        |i: usize| of.sums[i].is_some() || of.scales[i].is_some() || of.passed[i].is_some();
     (g.nodes.iter().enumerate())
-        .map(|(i, n)| reads_fused(&n.op) && sums[i].is_none() && scales[i].is_none())
+        .map(|(i, n)| reads_fused(&n.op) && !stored(i))
         .collect()
 }
 
@@ -960,6 +999,22 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
         .collect()
 }
 
+/// Whether each node is a matmul whose GEMM has neither limits nor picked
+/// matrices.
+fn plain(g: &Graph) -> Vec<bool> {
+    let picked = picked(g);
+    let filled = filled(g);
+    let plain = |(i, node): (usize, &Node)| {
+        let Op::MatMul { ta, .. } = node.op else {
+            return false;
+        };
+        !picked[node.args[1].index()]
+            && filled[i].is_none()
+            && (ta || masked_softmax(g, node.args[0]).is_none())
+    };
+    g.nodes.iter().enumerate().map(plain).collect()
+}
+
 /// An add that a GEMM computes for [`Target::Cuda`]: `acc + scale * product`, where
 /// `product` is a matmul and `scaled` its product with the constant
 /// `scale`, if the add reads that.
@@ -992,20 +1047,25 @@ fn constant(g: &Graph, n: NodeId) -> Option<f64> {
 /// A GEMM adds each product to the sum, where the add rounds the whole
 /// product first, so the last bits differ. Only [`Target::Cuda`], whose
 /// GEMMs round in their own way already, is scheduled so.
-fn sums(g: &Graph) -> Vec<Option<Sum>> {
+///
+/// Of the matmuls of `joins` only the last product `dy @ a` of a join has
+/// a GEMM that stores what a sum can add or add to. An add of `passed` is
+/// no sum: it is its operand, to which a later sum adds if nothing else
+/// reads it.
+fn sums(g: &Graph, plain: &[bool], joins: &Joins, passed: &[Option<NodeId>]) -> Vec<Option<Sum>> {
     let uses = g.use_counts();
-    let picked = picked(g);
-    let filled = filled(g);
     let once = |n: NodeId| uses[n.index()] == 1;
-    // A matmul whose GEMM has neither limits nor picked matrices.
-    let plain = |n: NodeId| {
-        let node = g.node(n);
-        let Op::MatMul { ta, .. } = node.op else {
-            return false;
-        };
-        !picked[node.args[1].index()]
-            && filled[n.index()].is_none()
-            && (ta || masked_softmax(g, node.args[0]).is_none())
+    let plain = |n: NodeId| plain[n.index()] && !joins.shared(n);
+    // The value that `n` is, through the adds of `passed`, if only they
+    // read it on the way.
+    let stored = |mut n: NodeId| {
+        while let Some(other) = passed[n.index()] {
+            if !once(other) {
+                return None;
+            }
+            n = other;
+        }
+        Some(n)
     };
     let product = |n: NodeId| -> Option<(NodeId, Option<NodeId>, f32)> {
         let node = g.node(n);
@@ -1026,11 +1086,14 @@ fn sums(g: &Graph) -> Vec<Option<Sum>> {
         let (Op::Binary(BinaryOp::Add), &[x, y]) = (&node.op, &node.args[..]) else {
             continue;
         };
-        if node.ty.dtype != DType::F32 || x == y {
+        if node.ty.dtype != DType::F32 || x == y || passed[i].is_some() {
             continue;
         }
         sums[i] = [(x, y), (y, x)].into_iter().find_map(|(acc, p)| {
-            let stored = matches!(g.node(acc).op, Op::MatMul { .. }) || sums[acc.index()].is_some();
+            let stored = stored(acc).is_some_and(|n| {
+                let matmul = matches!(g.node(n).op, Op::MatMul { .. }) && !joins.shared(n);
+                matmul || sums[n.index()].is_some()
+            });
             let same = g.ty(acc) == &node.ty && g.ty(p) == &node.ty;
             let (product, scaled, scale) = product(p).filter(|_| stored && same)?;
             (once(acc) && once(p)).then_some(Sum {
@@ -1087,12 +1150,36 @@ fn scales(g: &Graph) -> Vec<Option<Scaled>> {
     g.nodes.iter().enumerate().map(scale).collect()
 }
 
-/// What [`sums`] and [`scales`] find for `target`: nothing but for
-/// [`Target::Cuda`].
-fn for_gemms(g: &Graph, target: Target) -> (Vec<Option<Sum>>, Vec<Option<Scaled>>) {
-    match target {
-        Target::Cuda => (sums(g), scales(g)),
-        Target::Cpu | Target::Gpu => (vec![None; g.nodes.len()], vec![None; g.nodes.len()]),
+/// What the GEMMs of [`Target::Cuda`] compute besides their own matmul. For
+/// other targets it is nothing.
+struct Gemms {
+    joins: Joins,
+    /// What [`Joins::passed`] finds for each node.
+    passed: Vec<Option<NodeId>>,
+    sums: Vec<Option<Sum>>,
+    scales: Vec<Option<Scaled>>,
+}
+
+impl Gemms {
+    fn of(g: &Graph, target: Target) -> Gemms {
+        let n = g.nodes.len();
+        if target != Target::Cuda {
+            return Gemms {
+                joins: Joins::none(n),
+                passed: vec![None; n],
+                sums: vec![None; n],
+                scales: vec![None; n],
+            };
+        }
+        let plain = plain(g);
+        let joins = joins(g, &plain);
+        let passed = joins.passed(g);
+        Gemms {
+            sums: sums(g, &plain, &joins, &passed),
+            scales: scales(g),
+            joins,
+            passed,
+        }
     }
 }
 
@@ -1202,10 +1289,17 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 /// and casts of stored bf16, f16 or i8 values to f32 share their argument's
 /// buffer, a scatter-add may add into its accumulator's and a put may write
 /// into its array's. The adds and products of [`sums`] and the values of
-/// [`scales`] have none for [`Target::Cuda`].
+/// [`scales`] have none for [`Target::Cuda`]. There the matmuls of
+/// [`joins`] share buffers and the adds that are one of their operands have
+/// none.
 pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
-    let (sums, scales) = for_gemms(g, target);
-    let fuse = fusable(g, &sums, &scales, target);
+    let Gemms {
+        joins,
+        passed,
+        sums,
+        scales,
+    } = Gemms::of(g, target);
+    let fuse = fusable(g, &sums, &scales, &passed, target);
     let in_sum = summed(&sums);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
     g.nodes
@@ -1215,6 +1309,7 @@ pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
         .enumerate()
         .map(|(i, ((n, fused), picked))| match n.op {
             _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
+            _ if joins.place[i].is_some() || passed[i].is_some() => false,
             Op::Cast => !fused && !cast_back(n),
             Op::Unary(_)
             | Op::Binary(_)
@@ -1656,16 +1751,195 @@ impl Sched<'_> {
         out
     }
 
-    /// The GEMM of matmul `n`, node `id`, and the buffer that holds its
-    /// result: a new one, or with `sum` the buffer it names, to whose
-    /// values the GEMM adds its products times the scale that follows.
-    fn matmul(
+    /// The view of node `n`, a param or a reshape of one. It needs no
+    /// kernel, so it can be read before the node is scheduled.
+    fn param(&self, n: NodeId) -> View {
+        let node = self.g.node(n);
+        match node.op {
+            Op::Param(i) => self.persistent_view(Persistent::Param(i)),
+            Op::Reshape => View {
+                shape: node.ty.shape.clone(),
+                strides: contiguous(&node.ty.shape),
+                ..self.param(node.args[0])
+            },
+            _ => unreachable!("the matrices of a join are params"),
+        }
+    }
+
+    /// The buffer `slot` of join `j`, of type `ty`, made if it is not yet.
+    fn joint(
         &mut self,
+        j: usize,
+        slot: fn(&mut Joined) -> &mut Option<BufferId>,
+        name: &str,
+        ty: &TensorType,
+        src: &Src,
+    ) -> BufferId {
+        if let Some(b) = *slot(&mut self.joined[j]) {
+            return b;
+        }
+        let b = self.temp(format!("join{j}.{name}"), ty, &src.origin);
+        *slot(&mut self.joined[j]) = Some(b);
+        b
+    }
+
+    /// Where the GEMM of matmul `id`, of type `ty`, stores its products,
+    /// and the columns of the matrix that holds them: a new buffer, or for
+    /// a gradient `dy` of a join its columns among those of the join.
+    fn product(&mut self, id: NodeId, ty: &TensorType, src: &Src) -> (View, usize) {
+        let Some((j, Role::Grad, i)) = self.joins.place[id.index()] else {
+            let out = self.temp(format!("n{}", id.0), ty, &src.origin);
+            return (View::whole(out, &ty.shape), ty.shape[ty.rank() - 1]);
+        };
+        let grads = &self.joins.joins[j].weight;
+        let (at, cols) = (grads.at[i], grads.size);
+        let all = wide(ty, cols);
+        let buf = self.joint(j, |b| &mut b.grads, "grads", &all, src);
+        (columns(buf, &all, at, ty), cols)
+    }
+
+    /// The value of matmul `id`, a product `x @ a.T` or `dy.T @ x` of a
+    /// join (see [`joins`]): its part of the result of one GEMM. The first
+    /// product `x @ a.T` runs the GEMM of them all, after a kernel that
+    /// copies the matrices one below the other. The last product
+    /// `dy.T @ x` runs the GEMM of those. Both multiply by the scale of
+    /// `x`, if it has one (see [`scales`]).
+    fn joined(&mut self, id: NodeId, n: &Node, src: &Src) -> View {
+        let g = self.g;
+        let (j, role, i) = self.joins.place[id.index()].expect("a matmul of a join");
+        let join = self.joins.joins[j].clone();
+        let group = match role {
+            Role::Down => &join.down,
+            _ => &join.weight,
+        };
+        let (at, rows) = (group.at[i], group.size);
+        let ty = &n.ty;
+        let r = ty.rank();
+        let (batch, m) = (ty.shape[..r - 2].iter().product(), ty.shape[r - 2]);
+        let label = |ty: &TensorType| format!("{} {ty}", n.op.name());
+        let of = |nodes: &[NodeId]| Src {
+            origin: src.origin.clone(),
+            nodes: nodes.to_vec(),
+        };
+        let arg = |k: usize| (self.vals[n.args[k].index()].clone(), g.ty(n.args[k]));
+        let (first, second) = (arg(0), arg(1));
+        match role {
+            Role::Down => {
+                let all = wide(ty, rows);
+                let out = self.joint(j, |b| &mut b.down, "down", &all, src);
+                if i == 0 {
+                    let src = &of(&join.down.nodes);
+                    let (x, xty) = first;
+                    let cols = xty.shape[r - 1];
+                    let mty = TensorType::new(DType::F32, [rows, cols]);
+                    let parts: Vec<_> = (join.down.nodes.iter().zip(&join.down.at))
+                        .map(|(&d, &at)| {
+                            let a = g.node(d).args[1];
+                            (Val::View(self.param(a)), g.ty(a), vec![at, 0])
+                        })
+                        .collect();
+                    let name = format!("join{j}.matrices");
+                    let copy = format!("copy {mty} for matmul");
+                    let matrices = self.place(src, copy, name, &mty, false, &parts);
+                    self.joined[j].matrices = Some(matrices);
+                    let a = self.matrix(&x, xty, false, false, src);
+                    let b = (whole(matrices, cols), true);
+                    let mut gemm = Gemm {
+                        alpha: self.factors[n.args[0].index()],
+                        ..gemm([batch, m, rows, cols], a, b, whole(out, rows))
+                    };
+                    fold_batch(&mut gemm);
+                    self.push(src, label(&all), KernelBody::Gemm(gemm));
+                }
+                columns(out, &all, at, ty)
+            }
+            Role::Weight => {
+                let cols = ty.shape[1];
+                let all = TensorType::new(DType::F32, [rows, cols]);
+                let out = self.joint(j, |b| &mut b.weight, "weight", &all, src);
+                if join.weight.nodes.iter().max() == Some(&id) {
+                    let src = &of(&join.weight.nodes);
+                    let (x, xty) = second;
+                    let b = self.matrix(&x, xty, false, true, src);
+                    let dy = self.joined[j]
+                        .grads
+                        .expect("gradients come before their products");
+                    let a = (whole(dy, rows), true);
+                    let gemm = Gemm {
+                        alpha: self.factors[n.args[1].index()],
+                        ..gemm([1, rows, cols, xty.shape[0]], a, b, whole(out, cols))
+                    };
+                    self.push(src, label(&all), KernelBody::Gemm(gemm));
+                }
+                View {
+                    offset: (at * cols) as isize,
+                    ..View::whole(out, &ty.shape)
+                }
+            }
+            Role::Grad | Role::Input => unreachable!("it has a GEMM of its own"),
+        }
+    }
+
+    /// The GEMM of the products `dy @ a` of join `j`, scheduled at the
+    /// last of them, matmul `n`, node `id`, and its result: the sum of
+    /// them all, in a new buffer or added to that of `sum` as for
+    /// [`Sched::matmul`].
+    fn input(
+        &mut self,
+        j: usize,
         id: NodeId,
         n: &Node,
         src: &Src,
         sum: Option<(BufferId, f32)>,
-    ) -> BufferId {
+    ) -> View {
+        let join = &self.joins.joins[j];
+        let rows = join.weight.size;
+        let mut nodes = [&join.input[..], &src.nodes[..]].concat();
+        nodes.sort();
+        nodes.dedup();
+        let src = &Src {
+            origin: src.origin.clone(),
+            nodes,
+        };
+        let joined = self.joined[j];
+        let dy = joined.grads.expect("gradients come before their products");
+        let matrices = joined.matrices.expect("a join copies its matrices first");
+        let ty = &n.ty;
+        let r = ty.rank();
+        let (batch, m, cols) = (
+            ty.shape[..r - 2].iter().product(),
+            ty.shape[r - 2],
+            ty.shape[r - 1],
+        );
+        let all = wide(ty, rows);
+        let dy = Val::View(View::whole(dy, &all.shape));
+        let a = self.matrix(&dy, &all, false, false, src);
+        let (out, alpha, beta) = match sum {
+            Some((acc, scale)) => (acc, scale, 1.0),
+            None => (self.temp(format!("n{}", id.0), ty, &src.origin), 1.0, 0.0),
+        };
+        let b = (whole(matrices, cols), false);
+        let mut gemm = Gemm {
+            alpha,
+            beta,
+            ..gemm([batch, m, cols, rows], a, b, whole(out, cols))
+        };
+        fold_batch(&mut gemm);
+        let label = format!("{} {ty}", n.op.name());
+        self.push(src, label, KernelBody::Gemm(gemm));
+        View::whole(out, &ty.shape)
+    }
+
+    /// The GEMM of matmul `n`, node `id`, and its result. The GEMM stores
+    /// it in a new buffer or, for a gradient `dy` of a join, in its
+    /// columns among those of the join. With `sum` it adds its products,
+    /// times the scale that follows, to the values of the buffer that
+    /// `sum` names. The last product `dy @ a` of a join is that of them
+    /// all (see [`Sched::input`]).
+    fn matmul(&mut self, id: NodeId, n: &Node, src: &Src, sum: Option<(BufferId, f32)>) -> View {
+        if let Some((j, Role::Input, _)) = self.joins.place[id.index()] {
+            return self.input(j, id, n, src, sum);
+        }
         let g = self.g;
         let Op::MatMul { ta, tb } = &n.op else {
             unreachable!("only matmuls have a GEMM")
@@ -1737,9 +2011,12 @@ impl Sched<'_> {
                 (b, tb, None)
             }
         };
-        let (out, scale, beta) = match sum {
-            Some((acc, scale)) => (acc, scale, 1.0),
-            None => (self.temp(format!("n{}", id.0), ty, &src.origin), 1.0, 0.0),
+        let (out, ld, scale, beta) = match sum {
+            Some((acc, scale)) => (View::whole(acc, &ty.shape), nn, scale, 1.0),
+            None => {
+                let (out, ld) = self.product(id, ty, src);
+                (out, ld, 1.0, 0.0)
+            }
         };
         let alpha = (n.args.iter()).fold(scale, |alpha, a| alpha * self.factors[a.index()]);
         let mut gemm = Gemm {
@@ -1752,11 +2029,11 @@ impl Sched<'_> {
             a,
             b,
             c: Matrix {
-                buf: out,
+                buf: out.buf,
                 dtype: DType::F32,
-                offset: 0,
-                ld: nn,
-                batch_stride: m * nn,
+                offset: out.offset as usize,
+                ld,
+                batch_stride: m * ld,
             },
             alpha,
             beta,
@@ -1934,6 +2211,11 @@ impl Sched<'_> {
             },
             // Its GEMM runs where a sum adds it.
             _ if self.summed[id.index()] => Val::Const(f64::NAN),
+            // The last product of its join holds the sum of them all.
+            _ if self.joins.zero(id) => Val::Const(0.0),
+            _ if self.passed[id.index()].is_some() => {
+                self.vals[self.passed[id.index()].unwrap().index()].clone()
+            }
             // The GEMMs that read it scale their products.
             _ if self.scales[id.index()].is_some() => {
                 let (v, _) = self.scales[id.index()].unwrap();
@@ -1952,7 +2234,7 @@ impl Sched<'_> {
                         .filter(|&n| n == sum.product || Some(n) == sum.scaled || n == id)
                         .collect(),
                 };
-                ew_view(self.matmul(sum.product, product, &src, Some((acc, sum.scale))))
+                Val::View(self.matmul(sum.product, product, &src, Some((acc, sum.scale))))
             }
             // CUDA may fuse a mask, as an elementwise op. For other
             // targets it has a kernel of its own.
@@ -2133,7 +2415,10 @@ impl Sched<'_> {
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
-            Op::MatMul { .. } => ew_view(self.matmul(id, n, &src, None)),
+            Op::MatMul { .. } => Val::View(match self.joins.place[id.index()] {
+                Some((_, Role::Down | Role::Weight, _)) => self.joined(id, n, &src),
+                _ => self.matmul(id, n, &src, None),
+            }),
             Op::DecayMul { .. } | Op::DecaySolve { .. } => {
                 ew_view(self.decay(n, &args, &src, label(), name()))
             }
@@ -2731,6 +3016,60 @@ fn squeezed(v: &Val, shape: &[usize]) -> Val {
         shape: shape.to_vec(),
         ..w.clone()
     })
+}
+
+/// The matrix that fills `buf`, with `ld` columns.
+fn whole(buf: BufferId, ld: usize) -> Matrix {
+    Matrix {
+        buf,
+        dtype: DType::F32,
+        offset: 0,
+        ld,
+        batch_stride: 0,
+    }
+}
+
+/// The GEMM `c = op(a) @ op(b)` over `[batch, m, n, k]`, where each
+/// operand comes with its transpose flag and `c` holds the rows of every
+/// batch one after another.
+fn gemm([batch, m, n, k]: [usize; 4], a: (Matrix, bool), b: (Matrix, bool), c: Matrix) -> Gemm {
+    Gemm {
+        batch,
+        m,
+        n,
+        k,
+        ta: a.1,
+        tb: b.1,
+        a: a.0,
+        b: b.0,
+        c: Matrix {
+            batch_stride: m * c.ld,
+            ..c
+        },
+        alpha: 1.0,
+        beta: 0.0,
+        n_limit: None,
+        k_limit: None,
+        pick: None,
+    }
+}
+
+/// `ty` with `cols` columns.
+fn wide(ty: &TensorType, cols: usize) -> TensorType {
+    let mut shape = ty.shape.clone();
+    shape[ty.rank() - 1] = cols;
+    ty.with_shape(shape)
+}
+
+/// The columns from `at` on of `buf`, a buffer of type `all`, that hold a
+/// value of type `ty`, which has fewer columns.
+fn columns(buf: BufferId, all: &TensorType, at: usize, ty: &TensorType) -> View {
+    View {
+        buf,
+        offset: at as isize,
+        shape: ty.shape.clone(),
+        strides: contiguous(&all.shape),
+    }
 }
 
 /// Outer dims and row length of a row kernel over the last axis.
