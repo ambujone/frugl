@@ -276,7 +276,8 @@ pub struct LoopNest {
 pub struct Matrix {
     pub buf: BufferId,
     /// The dtype of the buffer's elements: f32, or bf16, q8 or q4 for a `B`
-    /// that is a param stored so. Its elements widen to f32 as loads do.
+    /// that is a param stored so. Its elements widen to f32 as loads do. With
+    /// [`Gemm::factors`] both operands are f16.
     pub dtype: DType,
     pub offset: usize,
     pub ld: usize,
@@ -287,6 +288,10 @@ pub struct Matrix {
 /// is `[m, k]` and `op(B)` is `[k, n]`. With `ta`, `A` is stored as `[k, m]`,
 /// and with `tb`, `B` is stored as `[n, k]`. Operands are f32, except that
 /// `B` may be bf16, q8 or q4. The products and sums are f32.
+///
+/// With `factors`, both operands are f16 and hold values times scales that
+/// kernels compute when the step runs. The kernel before the GEMM that stores
+/// `factors` makes up for both scales there.
 ///
 /// With `pick`, `B` holds a table of matrices and each batch reads the one
 /// its index picks, as the experts of a mixture-of-experts layer are read.
@@ -317,6 +322,10 @@ pub struct Gemm {
     pub k_limit: Option<Limit>,
     /// The matrix of `B` that each batch reads, if not its own.
     pub pick: Option<Pick>,
+    /// An f32 temp of two elements that the GEMM reads in place of `alpha`
+    /// and `beta` when it runs. The second one is `beta` too, so a GEMM with
+    /// a `beta` of 0 still does not read `C`.
+    pub factors: Option<BufferId>,
 }
 
 /// An index read for each batch when the kernel runs: batch `p` reads the
@@ -384,6 +393,7 @@ impl Kernel {
                 let limits = g.n_limit.iter_mut().chain(&mut g.k_limit);
                 limits.for_each(|l| set(&mut l.buf));
                 g.pick.iter_mut().for_each(|i| set(&mut i.buf));
+                g.factors.iter_mut().for_each(set);
             }
         }
     }
@@ -414,6 +424,7 @@ impl Kernel {
                 }
                 v.extend(g.limits().map(|l| l.buf));
                 v.extend(g.pick.map(|i| i.buf));
+                v.extend(g.factors);
             }
         }
         v.sort();
