@@ -4,7 +4,8 @@
 //! goes through 3. The `Qwen2MoeForCausalLM` also has a shared expert in
 //! each layer and so does the `Qwen3_5MoeForConditionalGeneration`, whose
 //! experts are joined in two tensors for each layer and whose first and
-//! last layers have a Gated DeltaNet.
+//! last layers have a Gated DeltaNet. The last model is that one with the
+//! sigmoid gate of Qwen4 on the output of its Gated DeltaNets.
 //!
 //! The gradient of an update in an early layer goes back through the
 //! experts of every later layer and through the shares that their routers
@@ -31,17 +32,30 @@ use common::{tensors, value};
 const ROWS: usize = 2;
 const CONTEXT: usize = 8;
 
-/// The configs of the models, each with a name.
-fn configs() -> [(&'static str, String); 3] {
+/// A part of a program and what to write in its place.
+type Edit = (&'static str, &'static str);
+
+/// The line of a Gated DeltaNet that gates its output with SiLU, and the
+/// line that gates it with a sigmoid, as Qwen4's `output_gate_type` asks.
+const SIGMOID_GATE: Edit = (
+    "  let y = y * silu(x @ m.z_w[i].T);",
+    "  let y = y * sigmoid(x @ m.z_w[i].T);",
+);
+
+/// The configs of the models, each with a name and the edit of its
+/// program, if any.
+fn configs() -> [(&'static str, String, Option<Edit>); 4] {
     let layers = |config: &str| {
         let layers = ("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
         assert!(config.contains(layers.0));
         config.replace(layers.0, layers.1)
     };
+    let qwen3_5 = include_str!("qwen3_5_moe_config.json");
     [
-        ("qwen3", layers(include_str!("qwen3_moe_config.json"))),
-        ("qwen2", layers(include_str!("qwen2_moe_config.json"))),
-        ("qwen3_5", include_str!("qwen3_5_moe_config.json").into()),
+        ("qwen3", layers(include_str!("qwen3_moe_config.json")), None),
+        ("qwen2", layers(include_str!("qwen2_moe_config.json")), None),
+        ("qwen3_5", qwen3_5.into(), None),
+        ("qwen4 gate", qwen3_5.into(), Some(SIGMOID_GATE)),
     ]
 }
 
@@ -135,11 +149,12 @@ fn gradients_match_central_differences() {
     let b1 = ("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
     let batch = batch();
     let dir = data("grads");
-    for ((model, config), frozen) in configs().iter().flat_map(|c| [(c, true), (c, false)]) {
-        let edits = match frozen {
-            true => vec![b1],
-            false => vec![b1, ("  freeze    ", "  // not frozen: ")],
-        };
+    for ((model, config, edit), frozen) in configs().iter().flat_map(|c| [(c, true), (c, false)]) {
+        let mut edits = vec![b1];
+        edits.extend(edit);
+        if !frozen {
+            edits.push(("  freeze    ", "  // not frozen: "));
+        }
         let m = program(config, &edits);
         let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         t.fit(None).unwrap();
@@ -221,7 +236,8 @@ fn gradients_match_central_differences() {
 fn lora_trains_as_planned() {
     let batch = batch();
     let dir = data("train");
-    let models = configs().map(|(model, config)| (model, program(&config, &[])));
+    let models =
+        configs().map(|(model, config, edit)| (model, program(&config, &Vec::from_iter(edit))));
     for ((model, m), weights) in
         (models.iter()).flat_map(|m| [(m, Weights::Bf16), (m, Weights::Q4)])
     {
@@ -284,8 +300,8 @@ fn lora_trains_as_planned() {
 fn merged_updates_load_as_the_model_without_lora() {
     let batch = batch();
     let dir = data("merge");
-    for (model, config) in configs() {
-        let m = program(&config, &[]);
+    for (model, config, edit) in configs() {
+        let m = program(&config, &Vec::from_iter(edit));
         let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         let start = RunOptions {
             from: Some(params(&m, false)),
@@ -312,7 +328,11 @@ fn merged_updates_load_as_the_model_without_lora() {
             lora: None,
             tune: Tune::Text,
         };
-        let base = frugl_front::compile(&hf_program(config.as_bytes(), &o).unwrap()).unwrap();
+        let mut src = hf_program(config.as_bytes(), &o).unwrap();
+        if let Some((from, to)) = edit {
+            src = src.replacen(from, to, 1);
+        }
+        let base = frugl_front::compile(&src).unwrap();
         let base = Trainer::with_weights(&base, &dir, None, Weights::F32).unwrap();
         let logits = |t: &Trainer, p: Vec<Saved>| {
             let start = RunOptions {
@@ -369,7 +389,8 @@ fn gpu_steps_train_as_the_interpreter() {
     let metal = tools::have_metal().then_some(Device::Metal);
     let batch = batch();
     let dir = data("gpu");
-    let models = configs().map(|(model, config)| (model, program(&config, &[])));
+    let models =
+        configs().map(|(model, config, edit)| (model, program(&config, &Vec::from_iter(edit))));
     let weights = [Weights::Bf16, Weights::Q8, Weights::Q4];
     for ((model, m), weights) in (models.iter()).flat_map(|m| weights.map(|w| (m, w))) {
         let start = || RunOptions {
