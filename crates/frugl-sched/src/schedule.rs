@@ -1177,6 +1177,95 @@ impl Sched<'_> {
         out
     }
 
+    /// The GEMM of matmul `n`, node `id`, and the new buffer that holds
+    /// its result.
+    fn matmul(&mut self, id: NodeId, n: &Node, src: &Src) -> BufferId {
+        let g = self.g;
+        let Op::MatMul { ta, tb } = &n.op else {
+            unreachable!("only matmuls have a GEMM")
+        };
+        let ty = &n.ty;
+        let arg = |k: usize| self.vals[n.args[k].index()].clone();
+        let aty = |k: usize| g.ty(n.args[k]);
+        let (aty_, bty) = (aty(0), aty(1));
+        let r = ty.rank();
+        let (m, nn) = (ty.shape[r - 2], ty.shape[r - 1]);
+        let ra = aty_.rank();
+        let k = if *ta {
+            aty_.shape[ra - 2]
+        } else {
+            aty_.shape[ra - 1]
+        };
+        let k_limit = match *ta {
+            false => masked_softmax(g, n.args[0]),
+            true => None,
+        };
+        let picked = match arg(1) {
+            Val::Picked(p) => Some(p),
+            _ => None,
+        };
+        let groups = match picked {
+            Some(_) => None,
+            None => grouped(&arg(0), aty_, &arg(1), bty, *ta),
+        };
+        let (a, b, batch, m) = match groups {
+            Some((a, b)) => {
+                let rows = a.shape[a.shape.len() - 2];
+                let batch = a.shape[..a.shape.len() - 2].iter().product();
+                let a = (Val::View(a.clone()), aty_.with_shape(a.shape));
+                let b = (Val::View(b.clone()), bty.with_shape(b.shape));
+                (a, b, batch, rows)
+            }
+            None => {
+                let batch = ty.shape[..r - 2].iter().product();
+                ((arg(0), aty_.clone()), (arg(1), bty.clone()), batch, m)
+            }
+        };
+        let (a, ta) = self.matrix(&a.0, &a.1, *ta, false, src);
+        // Picked matrices are read from their table, whose batch
+        // stride is that between its matrices.
+        let (b, tb, pick) = match &picked {
+            Some(p) => {
+                let gather = g.node(n.args[1]);
+                let tty = g.ty(gather.args[0]);
+                let table = Val::View(p.table.clone());
+                let (b, tb) = self.matrix(&table, tty, *tb, true, src);
+                let pick = self.pick(&p.idx, g.ty(gather.args[1]), tty.shape[0], src);
+                (b, tb, Some(pick))
+            }
+            None => {
+                let (b, tb) = self.matrix(&b.0, &b.1, *tb, true, src);
+                (b, tb, None)
+            }
+        };
+        let out = self.temp(format!("n{}", id.0), ty, &src.origin);
+        let mut gemm = Gemm {
+            batch,
+            m,
+            n: nn,
+            k,
+            ta,
+            tb,
+            a,
+            b,
+            c: Matrix {
+                buf: out,
+                dtype: DType::F32,
+                offset: 0,
+                ld: nn,
+                batch_stride: m * nn,
+            },
+            alpha: 1.0,
+            beta: 0.0,
+            n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
+            k_limit: k_limit.and_then(|p| self.limit(p, id)),
+            pick,
+        };
+        fold_batch(&mut gemm);
+        self.push(src, format!("{} {ty}", n.op.name()), KernelBody::Gemm(gemm));
+        out
+    }
+
     /// The limit at the value of node `p`, a stored i32 of one element, if
     /// node `id`, which is scheduled now, can read it.
     fn limit(&self, p: NodeId, id: NodeId) -> Option<Limit> {
@@ -1411,85 +1500,7 @@ impl Sched<'_> {
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
-            Op::MatMul { ta, tb } => {
-                let (aty_, bty) = (aty(0), aty(1));
-                let r = ty.rank();
-                let (m, nn) = (ty.shape[r - 2], ty.shape[r - 1]);
-                let ra = aty_.rank();
-                let k = if *ta {
-                    aty_.shape[ra - 2]
-                } else {
-                    aty_.shape[ra - 1]
-                };
-                let k_limit = match *ta {
-                    false => masked_softmax(g, n.args[0]),
-                    true => None,
-                };
-                let picked = match arg(1) {
-                    Val::Picked(p) => Some(p),
-                    _ => None,
-                };
-                let groups = match picked {
-                    Some(_) => None,
-                    None => grouped(&arg(0), aty_, &arg(1), bty, *ta),
-                };
-                let (a, b, batch, m) = match groups {
-                    Some((a, b)) => {
-                        let rows = a.shape[a.shape.len() - 2];
-                        let batch = a.shape[..a.shape.len() - 2].iter().product();
-                        let a = (Val::View(a.clone()), aty_.with_shape(a.shape));
-                        let b = (Val::View(b.clone()), bty.with_shape(b.shape));
-                        (a, b, batch, rows)
-                    }
-                    None => {
-                        let batch = ty.shape[..r - 2].iter().product();
-                        ((arg(0), aty_.clone()), (arg(1), bty.clone()), batch, m)
-                    }
-                };
-                let (a, ta) = self.matrix(&a.0, &a.1, *ta, false, &src);
-                // Picked matrices are read from their table, whose batch
-                // stride is that between its matrices.
-                let (b, tb, pick) = match &picked {
-                    Some(p) => {
-                        let gather = g.node(n.args[1]);
-                        let tty = g.ty(gather.args[0]);
-                        let table = Val::View(p.table.clone());
-                        let (b, tb) = self.matrix(&table, tty, *tb, true, &src);
-                        let pick = self.pick(&p.idx, g.ty(gather.args[1]), tty.shape[0], &src);
-                        (b, tb, Some(pick))
-                    }
-                    None => {
-                        let (b, tb) = self.matrix(&b.0, &b.1, *tb, true, &src);
-                        (b, tb, None)
-                    }
-                };
-                let out = self.temp(name(), ty, &src.origin);
-                let mut gemm = Gemm {
-                    batch,
-                    m,
-                    n: nn,
-                    k,
-                    ta,
-                    tb,
-                    a,
-                    b,
-                    c: Matrix {
-                        buf: out,
-                        dtype: DType::F32,
-                        offset: 0,
-                        ld: nn,
-                        batch_stride: m * nn,
-                    },
-                    alpha: 1.0,
-                    beta: 0.0,
-                    n_limit: self.filled[id.index()].and_then(|p| self.limit(p, id)),
-                    k_limit: k_limit.and_then(|p| self.limit(p, id)),
-                    pick,
-                };
-                fold_batch(&mut gemm);
-                self.push(&src, label(), KernelBody::Gemm(gemm));
-                ew_view(out)
-            }
+            Op::MatMul { .. } => ew_view(self.matmul(id, n, &src)),
             Op::DecayMul { .. } | Op::DecaySolve { .. } => {
                 ew_view(self.decay(n, &args, &src, label(), name()))
             }
