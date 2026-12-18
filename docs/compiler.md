@@ -267,6 +267,7 @@ passes in this order:
    waits for the gradients that one GEMM computes together with its own.
 3. `chunk.rs` computes the logits, the cross entropy and their gradient in
    chunks of rows: always for CUDA, under a budget for the CPU and Metal.
+   Small chunks come only when no other plan fits.
 4. With an `allow` line, `lower.rs` stores forward values in bf16 or f16
    and `quant.rs` stores optimizer state in int8.
 5. The scheduler runs on the result.
