@@ -126,7 +126,8 @@ pub enum Widen {
     F16,
     /// As [`Widen::F16`] with A rounded to f16 and one GEMM, for a training
     /// step. A is first scaled by a power of two, so no value overflows,
-    /// and each product is off by up to 2^-12 of its size.
+    /// and each product is off by up to 2^-12 of its size. A q8 B is
+    /// rounded to f16 too, which doubles that.
     F16Rounded,
 }
 
@@ -525,8 +526,8 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     // of B's first value or code and of its block's scale.
     let q = g.b.dtype;
     let half = match widen {
-        _ if q == DType::Q8 => 0,
         Widen::F32 => 0,
+        Widen::F16 if q == DType::Q8 => 0,
         Widen::F16 => 1,
         Widen::F16Rounded => 2,
     };

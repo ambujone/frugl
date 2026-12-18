@@ -332,19 +332,40 @@ fn quantized_weights() {
     });
 }
 
-/// The same with A and B in f16 for cuBLAS, as a prompt is read, and the
-/// same limit on the errors.
+/// The same with A and B in f16 for cuBLAS, with A split in two parts and
+/// the same limit on the errors, and with A rounded, as a prompt is read.
+/// A q8 B stays in f32 with A split and is rounded to f16 with A rounded.
 #[test]
 fn quantized_weights_in_f16() {
-    let case = Case {
-        name: "quant_f16",
-        src: include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir"),
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/quant.fgir");
+    let case = |name| Case {
+        name,
+        src,
         steps: 2,
         seed: 3,
         int_bounds: &[("idx", 7)],
         scalars: &[],
     };
-    check_with(case, Target::Gpu, tol(), Widen::F16);
+    let calls = |widen, half, q| {
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options("quant_f16"), widen);
+        let (_, cu) = (files.unwrap().files.into_iter())
+            .find(|f| f.0.ends_with(".cu"))
+            .unwrap();
+        cu.matches(&format!("    frugl_cuda_gemm_narrow(m_, {half}, {q}, "))
+            .count()
+    };
+    assert!(calls(Widen::F16, 0, 1) > 0 && calls(Widen::F16, 1, 2) > 0);
+    assert_eq!(calls(Widen::F16, 0, 1), calls(Widen::F16Rounded, 2, 1));
+    assert_eq!(calls(Widen::F16, 1, 2), calls(Widen::F16Rounded, 2, 2));
+    check_with(case("quant_f16"), Target::Gpu, tol(), Widen::F16);
+    let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
+    check_with(
+        case("quant_rounded"),
+        Target::Gpu,
+        rounded,
+        Widen::F16Rounded,
+    );
 }
 
 /// Weights stored in f16: matmuls that read them as B, transposed and as
