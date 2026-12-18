@@ -1,0 +1,45 @@
+// An RMS norm with a frozen weight and its gradient as autodiff writes
+// them for a LoRA step: the sum of squares of each row, the reciprocal
+// square root of its mean and the scaling by it and by the weight. A
+// matmul reads the result. Then comes the gradient of the input from that
+// of the output.
+input x: f32[4,6,40]
+input dy: f32[4,6,40]
+param w: f32[40] = normal(0.5)
+param m: f32[40,8] = normal(0.5)
+
+%x = input(x) : f32[4,6,40]
+%dy = input(dy) : f32[4,6,40]
+%w = param(w) : f32[40]
+%sq = mul(%x, %x) : f32[4,6,40]
+%ss = reduce_sum(%sq, axes=[2], keep) : f32[4,6,1]
+%n = const(40) : f32[4,6,1]
+%ms = div(%ss, %n) : f32[4,6,1]
+%eps = const(0.000001) : f32[4,6,1]
+%me = add(%ms, %eps) : f32[4,6,1]
+%inv = rsqrt(%me) : f32[4,6,1]
+%ib = broadcast(%inv) : f32[4,6,40]
+%xn = mul(%x, %ib) : f32[4,6,40]
+%wb = broadcast(%w) : f32[4,6,40]
+%y = mul(%xn, %wb) : f32[4,6,40]
+%m = param(m) : f32[40,8]
+%y2 = reshape(%y) : f32[24,40]
+%o = matmul(%y2, %m) : f32[24,8]
+%dxn = mul(%dy, %wb) : f32[4,6,40] loc("bwd", phase=bwd)
+%dx1 = mul(%dxn, %ib) : f32[4,6,40] loc("bwd", phase=bwd)
+%dib = mul(%dxn, %x) : f32[4,6,40] loc("bwd", phase=bwd)
+%di = reduce_sum(%dib, axes=[2]) : f32[4,6] loc("bwd", phase=bwd)
+%dinv = reshape(%di) : f32[4,6,1] loc("bwd", phase=bwd)
+%q = div(%inv, %me) : f32[4,6,1] loc("bwd", phase=bwd)
+%h = const(-0.5) : f32[4,6,1] loc("bwd", phase=bwd)
+%qh = mul(%q, %h) : f32[4,6,1] loc("bwd", phase=bwd)
+%dme = mul(%dinv, %qh) : f32[4,6,1] loc("bwd", phase=bwd)
+%dss = div(%dme, %n) : f32[4,6,1] loc("bwd", phase=bwd)
+%dsq = broadcast(%dss) : f32[4,6,40] loc("bwd", phase=bwd)
+%dx2 = mul(%dsq, %x) : f32[4,6,40] loc("bwd", phase=bwd)
+%dx3 = mul(%dsq, %x) : f32[4,6,40] loc("bwd", phase=bwd)
+%dx12 = add(%dx1, %dx2) : f32[4,6,40] loc("bwd", phase=bwd)
+%dx = add(%dx12, %dx3) : f32[4,6,40] loc("bwd", phase=bwd)
+
+output o = %o
+output dx = %dx
