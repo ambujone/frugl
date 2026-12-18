@@ -24,12 +24,12 @@
 
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Source, Start, write_parts};
 use crate::encoder::Values;
-use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, UNIFORM};
+use crate::kv::{CLASSES, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::Learned;
 use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
-    Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, stored,
+    Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
 };
 use crate::{
     Batch, Draw, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Rng, Run, RunOptions, Sampled,
@@ -352,6 +352,7 @@ const PREFILL: &str = "frugl_train_prefill";
 const NEXT: &str = "frugl_train_next";
 const GREEDY: &str = "frugl_train_greedy";
 const DRAW: &str = "frugl_train_draw";
+const SORTED: &str = "frugl_train_sorted";
 const SHORT: &str = "frugl_train_short";
 const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
@@ -587,6 +588,7 @@ impl Trainer {
                 more.extend(plan_short(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
+                more.extend(plan_sorted(&self.fwd, &self.kv, target, weights));
             }
             more.retain(|(g, plan)| {
                 places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
@@ -606,12 +608,12 @@ impl Trainer {
             names.iter().any(|n| n.0 == name)
                 && unsafe { lib.sym::<QueueFn>(name, "queue").is_ok() }
         };
-        let (overlap, draws) = (queues(GREEDY), queues(DRAW));
+        let overlap = queues(GREEDY);
         let mut names = names.iter();
         models.retain(|_| {
             names.next().is_some_and(|n| match n.0 {
                 GREEDY => overlap,
-                DRAW => overlap && draws,
+                DRAW | SORTED => overlap && queues(n.0),
                 _ => true,
             })
         });
@@ -1047,6 +1049,8 @@ struct Decoder<'a> {
     /// The model that feeds itself and draws its tokens, if `models` had
     /// it.
     draw: Option<Feeding<'a>>,
+    /// As `draw`, for draws with `top_p` or `min_p` but no `top_k`.
+    sorted: Option<Feeding<'a>>,
     /// The prefill of [`crate::kv::SHORT`] tokens, if `models` had it, and
     /// where it gives its logits.
     short: Option<(Model<'a>, usize)>,
@@ -1076,12 +1080,13 @@ impl<'a> Decoder<'a> {
         };
         let (mut prefill, next) = (model(0)?, model(1)?);
         prefill.clear_states(&models[0]);
-        let (mut greedy, mut draw, mut short) = (None, None, None);
+        let (mut greedy, mut draw, mut sorted, mut short) = (None, None, None, None);
         for k in 2..models.len() {
             let m = model(k)?;
             match names[k].0 {
                 GREEDY => greedy = Some(Feeding::new(lib, GREEDY, m, &models[k])?),
                 DRAW => draw = Some(Feeding::new(lib, DRAW, m, &models[k])?),
+                SORTED => sorted = Some(Feeding::new(lib, SORTED, m, &models[k])?),
                 _ => {
                     let out = m.logits()?;
                     short = Some((m, out));
@@ -1094,6 +1099,7 @@ impl<'a> Decoder<'a> {
             next,
             greedy,
             draw,
+            sorted,
             short,
             idx: vec![0; kv.chunk],
             recurrent: kv.recurrent.then_some(t.shape[1]),
@@ -1143,10 +1149,11 @@ impl Predict for Decoder<'_> {
         pictures::show(&mut self.shown, placed)
     }
 
-    /// With the greedy model at temperature 0, or with the draw model for
-    /// a draw that it makes (see [`crate::draw`]), keeps [`AHEAD`] steps
-    /// queued on the GPU, so that the step of a token starts as soon as the
-    /// one before it ends, and not after the host has read that token.
+    /// With the greedy model at temperature 0, or with the draw or sorted
+    /// model for a draw that it makes (see [`crate::draw`]), keeps
+    /// [`AHEAD`] steps queued on the GPU, so that the step of a token
+    /// starts as soon as the one before it ends, and not after the host
+    /// has read that token.
     fn steps(
         &mut self,
         token: u32,
@@ -1162,6 +1169,7 @@ impl Predict for Decoder<'_> {
         let drawn = draw.temperature > 0.0;
         let queues = match drawn {
             false => fits(&self.greedy),
+            true if crate::draw::sorts(draw) => fits(&self.sorted),
             true => crate::draw::makes(draw) && fits(&self.draw),
         };
         if !queues {
@@ -1220,7 +1228,8 @@ struct Feeding<'a> {
     /// CUDA steps do. The host then finds in `idx` the token that a step
     /// picked, once it has waited for the step.
     copied: bool,
-    /// The persistent tensors [`DRAWN`] and [`UNIFORM`] of the draw model.
+    /// The persistent tensors [`DRAWN`], or [`SORTS`], and [`UNIFORM`] of
+    /// the draw or sorted model.
     draws: Option<(usize, usize)>,
 }
 
@@ -1245,7 +1254,7 @@ impl<'a> Feeding<'a> {
         let classes = state(CLASSES, Some(1))?.0;
         let (picked, context) = state(PICKED, None)?;
         let at = |name: &str| (p.persistent.iter()).position(|&b| p.buffer(b).name == name);
-        let draws = at(DRAWN).zip(at(UNIFORM));
+        let draws = at(DRAWN).or_else(|| at(SORTS)).zip(at(UNIFORM));
         unsafe {
             Ok(Feeding {
                 queue: lib.sym(name, "queue")?,
@@ -1297,7 +1306,7 @@ struct Ahead<'d, 'a> {
     _idle: (
         [&'d mut Model<'a>; 2],
         Option<&'d mut Model<'a>>,
-        Option<&'d mut Feeding<'a>>,
+        [Option<&'d mut Feeding<'a>>; 2],
     ),
     /// The position that the oldest queued step feeds, or the next step
     /// if none is queued.
@@ -1307,10 +1316,10 @@ struct Ahead<'d, 'a> {
 }
 
 impl<'d, 'a> Ahead<'d, 'a> {
-    /// Sets the greedy model of `d`, or with `draws` its draw model, to
-    /// feed `token` at `pos` in its next step and to pick from the first
-    /// `classes` tokens. `draws` has the draw and the values that the
-    /// steps from `pos` on draw with, one for each.
+    /// Sets the greedy model of `d`, or with `draws` its draw or sorted
+    /// model, to feed `token` at `pos` in its next step and to pick from
+    /// the first `classes` tokens. `draws` has the draw and the values
+    /// that the steps from `pos` on draw with, one for each.
     fn start(
         d: &'d mut Decoder<'a>,
         token: u32,
@@ -1323,12 +1332,14 @@ impl<'d, 'a> Ahead<'d, 'a> {
             next,
             greedy,
             draw,
+            sorted,
             short,
             ..
         } = d;
         let (g, other) = match draws {
-            None => (greedy, draw),
-            Some(_) => (draw, greedy),
+            None => (greedy, [draw, sorted]),
+            Some((d, _)) if crate::draw::sorts(d) => (sorted, [greedy, draw]),
+            Some(_) => (draw, [greedy, sorted]),
         };
         let g = g.as_mut().expect("the model of the steps");
         // No step is queued here (see the type), so the host may write.
@@ -1349,7 +1360,7 @@ impl<'d, 'a> Ahead<'d, 'a> {
             _idle: (
                 [prefill, next],
                 short.as_mut().map(|s| &mut s.0),
-                other.as_mut(),
+                other.map(Option::as_mut),
             ),
             pos,
             queued: 0,
@@ -1449,15 +1460,17 @@ fn places<'b>(
 
 /// The names and inputs of the models of a [`Sampler`]. Of the models
 /// after the prefill and next-token models, the short prefill is the one
-/// with inputs, the draw model the one without them that has a state
-/// [`UNIFORM`] and the greedy model the other one.
+/// with inputs. Of those without them, the sorted model has a state
+/// [`SORTS`], the draw model a state [`UNIFORM`] and the greedy model
+/// neither.
 fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'static str])> {
     let [_, _, more @ ..] = models else {
         return vec![(FWD, BATCH)];
     };
-    let draws = |p: &KernelProgram| (p.persistent.iter()).any(|&b| p.buffer(b).name == UNIFORM);
+    let has = |p: &KernelProgram, name| (p.persistent.iter()).any(|&b| p.buffer(b).name == name);
     let more = more.iter().map(|p| match p.inputs.is_empty() {
-        true if draws(p) => (DRAW, &[][..]),
+        true if has(p, SORTS) => (SORTED, &[][..]),
+        true if has(p, UNIFORM) => (DRAW, &[][..]),
         true => (GREEDY, &[][..]),
         false => (SHORT, TOKENS),
     });

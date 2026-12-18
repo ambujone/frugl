@@ -554,6 +554,16 @@ pub(crate) fn plan_draw(
     plan_extra(fwd, kv, kv.as_ref().ok()?.draw.as_ref()?, target, weights)
 }
 
+/// As [`plan_greedy`], for the sorted draw graph of `kv`.
+pub(crate) fn plan_sorted(
+    fwd: &Graph,
+    kv: &Result<Kv, String>,
+    target: Target,
+    weights: Weights,
+) -> Option<(KernelProgram, Plan)> {
+    plan_extra(fwd, kv, kv.as_ref().ok()?.sorted.as_ref()?, target, weights)
+}
+
 /// As [`plan_greedy`], for the short prefill of `kv`.
 pub(crate) fn plan_short(
     fwd: &Graph,
