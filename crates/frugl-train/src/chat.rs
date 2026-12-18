@@ -1880,6 +1880,12 @@ mod tests {
             );
             assert_eq!(parse(&drops), Ok(Template::Qwen3_5 { json: true }));
         }
+        // unsloth's copy of Qwen 3.6's writes the values of a call as Qwen
+        // 3.5's does.
+        let unsloth = format!(
+            "{joined}{{%- if preserve_thinking is defined and preserve_thinking is true %}}"
+        );
+        assert_eq!(parse(&unsloth), Ok(Template::Qwen3_5 { json: false }));
         assert!(parse(&apart).unwrap_err().contains("<think>"));
         let bos = plain.replace("{% for", "{{ bos_token }}{% for");
         assert!(parse(&bos).unwrap_err().contains("bos_token"));
