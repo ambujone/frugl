@@ -180,6 +180,12 @@ options for train:
                                the products in its own order, so its losses
                                are close to the tiled kernel's but not the
                                same bits
+  --gemm int8                  with --backend cuda, sample, chat and serve
+                               multiply q8 and q4 weights with the values
+                               of each token rounded to 8 bits, in
+                               integers, as llama.cpp does. That is less
+                               work for the GPU and the text may differ a
+                               little
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)
@@ -301,7 +307,7 @@ options for sample:
                                values with a scale each: 8.5 or 4.5 bits
                                per value instead of 16. The text then
                                differs a little from bf16
-  --portable-gemm, --gemm tiled|mps, --threads N
+  --portable-gemm, --gemm tiled|mps|int8, --threads N
                                as for train
 options for chat:
   --load FILE, --tokenizer FILE
@@ -327,7 +333,7 @@ options for chat:
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
   --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
-  --portable-gemm, --gemm tiled|mps, --threads N
+  --portable-gemm, --gemm tiled|mps|int8, --threads N
                                as for sample
   In the chat, /reset starts the conversation over and /exit, or the end
   of stdin, ends it. With --image, /image FILE shows another picture with
@@ -363,7 +369,7 @@ options for serve:
                                likely as the most likely one (default: 0,
                                1 and 0, which draw from every token)
   --load FILE, --tokenizer FILE, --seed N, --backend c|interp|metal|cuda,
-  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps, --threads N
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps|int8, --threads N
                                as for chat
   It serves GET /v1/models and POST /v1/chat/completions with messages,
   max_tokens, temperature, top_p, stop, seed and stream, and top_k and
@@ -1117,6 +1123,8 @@ struct Common<'a> {
     portable: bool,
     /// `--gemm`, the kernel of the Metal step's GEMMs.
     gemm: Option<frugl_train::GemmKernel>,
+    /// `--gemm int8`, CUDA matmuls over q8 and q4 weights in integers.
+    int8: bool,
     threads: Option<u64>,
     load: Option<&'a Path>,
     prompt: Option<&'a str>,
@@ -1135,6 +1143,7 @@ impl<'a> Common<'a> {
             backend: None,
             portable: false,
             gemm: None,
+            int8: false,
             threads: None,
             load: None,
             prompt: None,
@@ -1183,7 +1192,11 @@ impl<'a> Common<'a> {
                 self.gemm = match rest.next().map(String::as_str) {
                     Some("tiled") => Some(frugl_train::GemmKernel::Tiled),
                     Some("mps") => Some(frugl_train::GemmKernel::Mps),
-                    _ => return Err("--gemm needs tiled or mps".into()),
+                    Some("int8") => {
+                        self.int8 = true;
+                        None
+                    }
+                    _ => return Err("--gemm needs tiled, mps or int8".into()),
                 }
             }
             "--threads" => match num("--threads", rest.next())? {
@@ -1217,6 +1230,9 @@ impl<'a> Common<'a> {
     fn check_backend(&self) -> Result<(), String> {
         if self.portable && matches!(self.backend, Some(Backend::Interp | Backend::Cuda)) {
             return Err("--portable-gemm needs --backend c or metal".into());
+        }
+        if self.int8 && self.backend != Some(Backend::Cuda) {
+            return Err("--gemm int8 needs --backend cuda".into());
         }
         if self.gemm.is_some() {
             if self.backend != Some(Backend::Metal) {
@@ -1316,7 +1332,7 @@ impl<'a> Common<'a> {
         frugl_train::COptions {
             portable_gemm: self.portable,
             gpu_gemm: self.gemm.unwrap_or_default(),
-            int8_dot: false,
+            int8_dot: self.int8,
             cache: frugl_train::default_cache(),
         }
     }
