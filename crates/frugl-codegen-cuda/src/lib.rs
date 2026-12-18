@@ -157,6 +157,11 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .collect()
 }
 
+/// The kernels of the emitted step, in its order.
+pub fn prepared(p: &KernelProgram, layout: &Layout) -> KernelProgram {
+    prepare(p, &addresses(p, layout))
+}
+
 /// Emits the model for `p` with buffers placed by `layout` and GEMMs in
 /// f32.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
