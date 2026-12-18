@@ -365,7 +365,9 @@ options for new:
                                gate, up and down separated by commas, or
                                all (default: all, since LoRA on the MLP
                                as well as attention comes closer to a
-                               full fine-tune)
+                               full fine-tune. In a mixture of experts
+                               the default is q,k,v,o: the experts stay
+                               frozen)
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
   --weights bf16|f32|q8|q4     how the program stores the model's frozen
@@ -3008,15 +3010,6 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
         (false, true) => (frugl_train::Tune::Grpo, batch.unwrap_or(8)),
         (false, false) => (frugl_train::Tune::Text, batch.unwrap_or(4)),
     };
-    // LoRA on every linear layer, the MLP's too, comes closest to a full
-    // fine-tune ("LoRA Without Regret", Thinking Machines, 2025).
-    o.lora = lora.map(|rank| {
-        let targets = targets.unwrap_or_else(|| frugl_train::Lora::targets("all").unwrap());
-        let mut l = frugl_train::Lora::new(rank, targets);
-        l.alpha = alpha.unwrap_or(l.alpha);
-        l.weights = weights.unwrap_or(l.weights);
-        l
-    });
     let out = out.ok_or("new needs -o FILE.frugl")?;
     if out.extension().is_none_or(|e| e != "frugl") {
         return Err(format!(
@@ -3032,6 +3025,16 @@ fn new(path: &str, args: &[String]) -> Result<(), String> {
     o.sharded = dir.join("model.safetensors.index.json").exists()
         && !dir.join("model.safetensors").exists();
     let config = std::fs::read(path).map_err(|e| file_error(Path::new(path), &e))?;
+    // LoRA on every linear layer, the MLP's too, comes closest to a full
+    // fine-tune ("LoRA Without Regret", Thinking Machines, 2025). The
+    // experts of a mixture stay frozen.
+    o.lora = lora.map(|rank| {
+        let targets = targets.unwrap_or_else(|| frugl_train::hf_lora_targets(&config));
+        let mut l = frugl_train::Lora::new(rank, targets);
+        l.alpha = alpha.unwrap_or(l.alpha);
+        l.weights = weights.unwrap_or(l.weights);
+        l
+    });
     let src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
     std::fs::write(out, src).map_err(|e| file_error(out, &e))?;
     println!("wrote {}", out.display());
