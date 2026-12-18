@@ -2692,17 +2692,25 @@ impl ChatModel {
             } else {
                 dir.join("model.safetensors")
             };
-            let without = match cmd {
-                "chat" => "it runs without --image FILE",
-                _ => {
+            let (flag, without) = match cmd {
+                "chat" => ("--image", "it runs without --image FILE"),
+                _ => (
+                    "--image-tokens",
                     "it was started without --image-tokens N. --image-tokens 1024 reads \
-                     pictures of up to about a megapixel"
-                }
+                     pictures of up to about a megapixel",
+                ),
             };
             let vision = frugl_train::Vision::new(&bytes).and_then(|v| match image_tokens {
                 0 => Err(format!("this frugl {cmd} reads no pictures, as {without}")),
                 _ => Ok(v),
             });
+            // The interpreter keeps every value of the vision model in memory.
+            if vision.is_ok() && o.backend == Some(Backend::Interp) {
+                return Err(format!(
+                    "this frugl {cmd} runs in the interpreter, which reads no pictures. Use \
+                     --backend c, metal or cuda, or leave out {flag}"
+                ));
+            }
             src = match vision {
                 Ok(_) => frugl_train::hf_image_program(&bytes, &new),
                 Err(_) => frugl_train::hf_program(&bytes, &new),
@@ -2713,7 +2721,7 @@ impl ChatModel {
                 weights: weights.clone(),
                 most: image_tokens,
                 opts: o.c_options(),
-                device: (o.backend != Some(Backend::Interp)).then(|| o.device()),
+                device: Some(o.device()),
             });
             program = dir.join("chat.frugl").display().to_string();
             load = o.load.map_or(weights, Path::to_path_buf);
