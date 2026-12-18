@@ -21,7 +21,7 @@ pub use emit::comment_safe;
 pub use gemm::{BLAS_VAR, Cblas, GemmLib, LibThreads};
 pub use private_dir::{create_private_dir_all, new_temp_dir};
 
-use frugl_sched::{KernelProgram, Layout};
+use frugl_sched::{Kernel, KernelBody, KernelProgram, Layout};
 use std::fmt;
 
 /// The program that compiles the generated C. On Windows it is clang with
@@ -99,6 +99,12 @@ pub fn emit_external(
     external: &[bool],
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
+    let in_f16 = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
+    if p.kernels.iter().any(in_f16) {
+        return Err(CgError(
+            "a GEMM of two f16 operands runs only on the CUDA backend".into(),
+        ));
+    }
     let model = emit::Model::new(p, layout, &opts.name, external);
     let mut files = host_files(&model, opts)?;
     files.splice(2..2, model.sources(opts.split));
