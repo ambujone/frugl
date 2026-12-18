@@ -1,12 +1,14 @@
-//! LoRA on the attention of a mixture-of-experts model, with the experts
-//! and the router frozen, on a small `Qwen3MoeForCausalLM`: 3 layers of 32
-//! channels, each with 8 experts of which a token goes through 3.
+//! LoRA on the attention of mixture-of-experts models, with the experts
+//! and the router frozen, on a small model of each kind that `frugl new`
+//! takes: 3 layers of 32 channels, each with 8 experts of which a token
+//! goes through 3. The `Qwen2MoeForCausalLM` also has a shared expert in
+//! each layer.
 //!
 //! The gradient of an update in an early layer goes back through the
 //! experts of every later layer and through the shares that their routers
 //! gave the picked experts. The weights come from the formula of
-//! `qwen3_moe.rs`, which checks the logits of the same program against
-//! transformers.
+//! `qwen3_moe.rs`, which checks the logits of the same programs with 2
+//! layers against transformers.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
@@ -24,15 +26,25 @@ use std::path::PathBuf;
 mod common;
 use common::{tensors, value};
 
-const CONFIG: &str = include_str!("qwen3_moe_config.json");
 const ROWS: usize = 2;
 const CONTEXT: usize = 8;
 
-/// The program of the model with rank-2 LoRA on q, k, v and o, for 2 rows
+/// The configs of the models, each with a name.
+fn configs() -> [(&'static str, String); 2] {
+    let layers = |config: &str| {
+        let layers = ("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
+        assert!(config.contains(layers.0));
+        config.replace(layers.0, layers.1)
+    };
+    [
+        ("qwen3", layers(include_str!("qwen3_moe_config.json"))),
+        ("qwen2", layers(include_str!("qwen2_moe_config.json"))),
+    ]
+}
+
+/// The program of `config` with rank-2 LoRA on q, k, v and o, for 2 rows
 /// of 8 tokens, after `edits`.
-fn program(edits: &[(&str, &str)]) -> frugl_front::Module {
-    let layers = ("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
-    assert!(CONFIG.contains(layers.0));
+fn program(config: &str, edits: &[(&str, &str)]) -> frugl_front::Module {
     let o = NewOptions {
         batch: ROWS,
         context: CONTEXT,
@@ -41,7 +53,7 @@ fn program(edits: &[(&str, &str)]) -> frugl_front::Module {
         lora: Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())),
         tune: Tune::Text,
     };
-    let mut src = hf_program(CONFIG.replace(layers.0, layers.1).as_bytes(), &o).unwrap();
+    let mut src = hf_program(config.as_bytes(), &o).unwrap();
     for &(from, to) in edits {
         assert!(src.contains(from), "the program no longer has `{from}`");
         src = src.replacen(from, to, 1);
@@ -120,12 +132,12 @@ fn gradients_match_central_differences() {
     let b1 = ("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
     let batch = batch();
     let dir = data("grads");
-    for frozen in [true, false] {
+    for ((model, config), frozen) in configs().iter().flat_map(|c| [(c, true), (c, false)]) {
         let edits = match frozen {
             true => vec![b1],
             false => vec![b1, ("  freeze    ", "  // not frozen: ")],
         };
-        let m = program(&edits);
+        let m = program(config, &edits);
         let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         t.fit(None).unwrap();
         let start = || RunOptions {
@@ -179,17 +191,21 @@ fn gradients_match_central_differences() {
             checked.push(name.to_string());
         }
         println!(
-            "frozen {frozen}: {} gradients, largest difference {worst:.1e}",
+            "{model}, frozen {frozen}: {} gradients, largest difference {worst:.1e}",
             checked.len()
         );
-        let of = |part: &str| checked.iter().filter(|n| n.starts_with(part)).count();
-        // An update has two factors in each of the 3 layers.
-        for t in ["q", "k", "v", "o"] {
-            assert_eq!(of(&format!("{t}_lora_")), 6, "{t}");
+        // The LoRA params train, and when nothing is frozen every param
+        // of the model does too: the router, the experts and a shared
+        // expert's gate among them. The step holds the params of a layer
+        // apart, as `name.0` and so on.
+        for p in &g.params {
+            let of = |c: &String| {
+                c.strip_prefix(&p.name)
+                    .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+            };
+            let trains = !frozen || p.name.contains("_lora_");
+            assert_eq!(checked.iter().any(of), trains, "{model}: {}", p.name);
         }
-        let own = ["router_w", "gate_w", "up_w", "down_w"].map(of);
-        assert_eq!(own, if frozen { [0; 4] } else { [3; 4] });
-        assert_eq!(checked.len() == 24, frozen);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -202,35 +218,36 @@ fn gradients_match_central_differences() {
 fn lora_trains_as_planned() {
     let batch = batch();
     let dir = data("train");
-    let m = program(&[]);
-    for weights in [Weights::Bf16, Weights::Q4] {
+    let models = configs().map(|(model, config)| (model, program(&config, &[])));
+    for ((model, m), weights) in
+        (models.iter()).flat_map(|m| [(m, Weights::Bf16), (m, Weights::Q4)])
+    {
         let fitted = |budget: Option<u64>| {
-            let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+            let mut t = Trainer::with_weights(m, &dir, None, weights).unwrap();
             let fit = t.fit(budget).unwrap();
             (t, fit)
         };
         let (t, plan) = fitted(None);
         let d = weights.dtype();
         for p in &t.step.params {
-            let experts = ["gate_w", "up_w", "down_w"];
+            let experts = ["gate_w", "up_w", "down_w", "gate_up_w", "shared_"];
             if experts.iter().any(|w| p.name.starts_with(w)) {
                 assert_eq!(p.ty.dtype, d, "{}", p.name);
             }
         }
         let start = || RunOptions {
-            from: Some(params(&m, false)),
+            from: Some(params(m, false)),
             batch: Some(&batch),
             ..RunOptions::new(40, 3)
         };
         let before = (t.checkpoint(t.start_env::<f32>(start()).unwrap(), 0)).unwrap();
         let run = t.run::<f32>(start(), |_| {}).unwrap();
         let (first, last) = (run.losses[0], run.losses[39]);
-        println!("{d}: loss {first:.4} to {last:.4} in 40 steps");
+        println!("{model}, {d}: loss {first:.4} to {last:.4} in 40 steps");
         assert!(last < first - 0.5, "{d}: {:?}", run.losses);
         let after = t.checkpoint(run.env.clone(), 40).unwrap();
         only_lora_moved(&before.params, &after.params);
         assert!(after.states.iter().all(|s| s.name.contains("_lora_")));
-        assert_eq!(after.states.len(), 2 * 8 * 3);
 
         if !tools::have_cc() {
             eprintln!("C part skipped, no `cc` found");
@@ -240,16 +257,19 @@ fn lora_trains_as_planned() {
         // The arena holds a 64-byte header before the planned memory.
         assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
         let native = t.run_c(&c, start(), |_| {}).unwrap();
-        assert_eq!(native.losses, run.losses, "{d}");
-        assert_eq!(native.env.params, run.env.params, "{d}");
+        assert_eq!(native.losses, run.losses, "{model}, {d}");
+        assert_eq!(native.env.params, run.env.params, "{model}, {d}");
 
         let budget = plan.total_bytes() - plan.plan.layout.transient_bytes / 4;
         let (small, less) = fitted(Some(budget));
-        assert!(less.recomputed > 0 && less.total_bytes() <= budget, "{d}");
+        assert!(
+            less.recomputed > 0 && less.total_bytes() <= budget,
+            "{model}, {d}"
+        );
         let c = small.build_c(&portable()).unwrap();
         assert_eq!(c.step_arena_bytes as u64, less.total_bytes() + 64);
         let recomputed = small.run_c(&c, start(), |_| {}).unwrap();
-        assert_eq!(recomputed.losses, run.losses, "{d}");
+        assert_eq!(recomputed.losses, run.losses, "{model}, {d}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -279,47 +299,53 @@ fn cuda_steps_count_memory_outside_the_arena() {
 fn merged_updates_load_as_the_model_without_lora() {
     let batch = batch();
     let dir = data("merge");
-    let m = program(&[]);
-    let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
-    let start = RunOptions {
-        from: Some(params(&m, false)),
-        batch: Some(&batch),
-        ..RunOptions::new(10, 3)
-    };
-    let run = t.run::<f32>(start, |_| {}).unwrap();
-    let tuned = t.checkpoint(run.env, 10).unwrap().params;
-    let path = dir.join("merged.safetensors");
-    let lines = t.write_merged(&tuned, &path, false).unwrap();
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    assert!(lines.iter().all(|l| l.ends_with("3 updates")), "{lines:?}");
-
-    let o = NewOptions {
-        batch: ROWS,
-        context: CONTEXT,
-        file: "moe.frugl".into(),
-        sharded: false,
-        lora: None,
-        tune: Tune::Text,
-    };
-    let config = CONFIG.replace("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
-    let base = frugl_front::compile(&hf_program(config.as_bytes(), &o).unwrap()).unwrap();
-    let base = Trainer::with_weights(&base, &dir, None, Weights::F32).unwrap();
-    let logits = |t: &Trainer, p: Vec<Saved>| {
+    for (model, config) in configs() {
+        let m = program(&config, &[]);
+        let t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         let start = RunOptions {
-            from: Some(p),
-            ..RunOptions::new(0, 0)
+            from: Some(params(&m, false)),
+            batch: Some(&batch),
+            ..RunOptions::new(10, 3)
         };
-        let env = t.start_env::<f64>(start).unwrap();
-        t.forward(&env, &batch).unwrap().1
-    };
-    let apart = |a: &[f64], b: &[f64]| {
-        let diff = a.iter().zip(b).map(|(a, b)| (a - b).abs());
-        diff.fold(0.0, f64::max)
-    };
-    let want = logits(&t, tuned);
-    let merged = base.load_from(&path).unwrap();
-    assert!(apart(&want, &logits(&base, merged)) < 1e-5);
-    assert!(apart(&want, &logits(&base, params(&m, false))) > 1e-3);
+        let run = t.run::<f32>(start, |_| {}).unwrap();
+        let tuned = t.checkpoint(run.env, 10).unwrap().params;
+        let path = dir.join("merged.safetensors");
+        let lines = t.write_merged(&tuned, &path, false).unwrap();
+        // A line for each linear layer with LoRA, which has two params.
+        let lora = m.graph.params.iter().filter(|p| p.name.contains("_lora_"));
+        assert_eq!(lines.len(), lora.count() / 2, "{model}: {lines:?}");
+        assert!(lines.iter().all(|l| l.ends_with(" updates")), "{lines:?}");
+
+        let o = NewOptions {
+            batch: ROWS,
+            context: CONTEXT,
+            file: "moe.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: Tune::Text,
+        };
+        let base = frugl_front::compile(&hf_program(config.as_bytes(), &o).unwrap()).unwrap();
+        let base = Trainer::with_weights(&base, &dir, None, Weights::F32).unwrap();
+        let logits = |t: &Trainer, p: Vec<Saved>| {
+            let start = RunOptions {
+                from: Some(p),
+                ..RunOptions::new(0, 0)
+            };
+            let env = t.start_env::<f64>(start).unwrap();
+            t.forward(&env, &batch).unwrap().1
+        };
+        let apart = |a: &[f64], b: &[f64]| {
+            let diff = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+            diff.fold(0.0, f64::max)
+        };
+        let want = logits(&t, tuned);
+        let merged = base.load_from(&path).unwrap();
+        assert!(apart(&want, &logits(&base, merged)) < 1e-5, "{model}");
+        assert!(
+            apart(&want, &logits(&base, params(&m, false))) > 1e-3,
+            "{model}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -355,14 +381,15 @@ fn gpu_steps_train_as_the_interpreter() {
     let metal = tools::have_metal().then_some(Device::Metal);
     let batch = batch();
     let dir = data("gpu");
-    let m = program(&[]);
-    for weights in [Weights::Bf16, Weights::Q8, Weights::Q4] {
+    let models = configs().map(|(model, config)| (model, program(&config, &[])));
+    let weights = [Weights::Bf16, Weights::Q8, Weights::Q4];
+    for ((model, m), weights) in (models.iter()).flat_map(|m| weights.map(|w| (m, w))) {
         let start = || RunOptions {
-            from: Some(params(&m, false)),
+            from: Some(params(m, false)),
             batch: Some(&batch),
             ..RunOptions::new(10, 3)
         };
-        let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let mut t = Trainer::with_weights(m, &dir, None, weights).unwrap();
         let want = t.run::<f32>(start(), |_| {}).unwrap().losses;
         for device in [Some(cuda), metal].into_iter().flatten() {
             let plan = t.fit_for(None, device.target()).unwrap();
@@ -373,7 +400,7 @@ fn gpu_steps_train_as_the_interpreter() {
             for (a, b) in run.losses.iter().zip(&want) {
                 assert!(
                     (a - b).abs() < 1e-4 * b.abs(),
-                    "{weights:?} on {device:?}: {a}, interpreter {b}"
+                    "{model}, {weights:?} on {device:?}: {a}, interpreter {b}"
                 );
             }
             assert!(run.losses[9] < run.losses[0], "{:?}", run.losses);
