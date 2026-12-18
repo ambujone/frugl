@@ -542,6 +542,82 @@ fn gemms_widen_into_memory_outside_the_arena() {
         bytes(head, Widen::F16Rounded),
         (2 << 22) + 2 * 512 * 16384 + 16
     );
+    // A training step keeps an A that it computes in the arena, so only
+    // the slice of B is left outside.
+    let computed = head
+        .replace("matmul(%dy, %hf)", "matmul(%e, %hf)")
+        .replace("%dx =", "%e = exp(%dy) : f32[512,16384]\n%dx =");
+    assert_eq!(
+        bytes(&computed, Widen::F16Rounded),
+        (2 << 22) + 2 * 512 * 16384 + 16
+    );
+    let p = schedule_for(&text::parse(&computed).unwrap(), Target::CudaStep).unwrap();
+    assert_eq!(wide_bytes(&p, Widen::F16Rounded), 2 << 22);
+}
+
+/// A training step keeps the f16 copy of an A that only GEMMs by f16
+/// weights read in the arena. It gives the bits of the step that stores a
+/// copy for each GEMM outside the arena, for values that f16 holds, that
+/// overflow it and that it loses, and takes less memory outside the
+/// arena. The copies share planned memory with other temps.
+#[test]
+fn kept_f16_copies_give_the_same_bits() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/f16_kept.fgir");
+    let case = || Case {
+        name: "f16_kept",
+        src,
+        steps: 2,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let g = text::parse(src).unwrap();
+    let run = |target: Target, name: &'static str| {
+        let p = schedule_for(&g, target).unwrap();
+        let layout = frugl_plan::plan_for(&p, target).layout;
+        frugl_plan::verify(&p, &layout).unwrap();
+        let files = emit_with(&p, &layout, &options(name), Widen::F16Rounded);
+        let files = files.unwrap().files;
+        let cu = files
+            .iter()
+            .find(|f| f.0.ends_with(".cu"))
+            .unwrap()
+            .1
+            .clone();
+        let outside = wide_bytes(&p, Widen::F16Rounded);
+        if !have_cc() {
+            return (cu, outside, None);
+        }
+        let mut rng = Rng(0x9E37_79B9 ^ 6);
+        let c = Case { name, ..case() };
+        let feeds: Vec<Feed> = (0..c.steps).map(|_| gen_feed(&g, &c, &mut rng)).collect();
+        let dir = scratch(name);
+        std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &c, &feeds)).unwrap();
+        let bytes = build_and_dump(&dir, name, &files, c.steps, c.seed, c.scalars);
+        std::fs::remove_dir_all(&dir).unwrap();
+        (cu, outside, Some(bytes))
+    };
+    let (plain, plain_outside, plain_out) = run(Target::Cuda, "f16_kept_outside");
+    let (kept, kept_outside, kept_out) = run(Target::CudaStep, "f16_kept_arena");
+    let calls = |cu: &str, end: &str| {
+        let half = |l: &&str| l.contains("frugl_cuda_gemm_half(m_, 2, ") && l.ends_with(end);
+        cu.lines().filter(half).count()
+    };
+    // Eight GEMMs round their A. Seven of them read a temp that only
+    // they read: four store its copy in the arena and three keep it.
+    assert_eq!(calls(&plain, ", FRUGL_CUDA_OUTSIDE, 0);"), 8);
+    assert_eq!(calls(&plain, ");"), 8);
+    assert_eq!(calls(&kept, ", FRUGL_CUDA_OUTSIDE, 0);"), 1);
+    assert_eq!(calls(&kept, ", 0);"), 1 + 4);
+    assert_eq!(calls(&kept, ", 1);"), 3);
+    // Outside the arena stays the A of 12 x 64 values that a matmul by
+    // an f32 param reads too.
+    assert_eq!(
+        (plain_outside, kept_outside),
+        (2 * 12 * 64 + 16, 2 * 12 * 64 + 16)
+    );
+    assert!(plain_out.is_none() || plain_out == kept_out);
+    check_with(case(), Target::CudaStep, ROUNDED_TOL, Widen::F16Rounded);
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
