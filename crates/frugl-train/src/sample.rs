@@ -57,6 +57,17 @@ impl Weights {
         }
     }
 
+    /// The weights of program `module`: those of its train block's `store
+    /// DTYPE for frozen`, or bf16. Training stores the frozen params so, and
+    /// the models that sample every param, unless `--weights` says
+    /// otherwise.
+    pub fn of(module: &Module) -> Weights {
+        module
+            .train
+            .as_ref()
+            .map_or_else(Weights::default, Weights::frozen)
+    }
+
     /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `f16`,
     /// `q8` or `q4`.
     pub fn parse(name: &str) -> Option<Weights> {

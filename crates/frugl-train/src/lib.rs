@@ -504,11 +504,7 @@ impl Trainer {
     /// `data` replaces the first data source. The params that the train
     /// block freezes are stored as it says, in bf16 by default.
     pub fn new(module: &Module, dir: &Path, data: Option<&Path>) -> Result<Trainer, String> {
-        let weights = module
-            .train
-            .as_ref()
-            .map_or_else(Weights::default, Weights::frozen);
-        Trainer::with_weights(module, dir, data, weights)
+        Trainer::with_weights(module, dir, data, Weights::of(module))
     }
 
     /// As [`Trainer::new`], with the frozen params stored as `weights`.
@@ -583,11 +579,7 @@ impl Trainer {
                 texts.len()
             ));
         }
-        let weights = module
-            .train
-            .as_ref()
-            .map_or_else(Weights::default, Weights::frozen);
-        Trainer::build(module, weights, |k, file| {
+        Trainer::build(module, Weights::of(module), |k, file| {
             Ok((file.to_string(), Some(Data::Text(texts[k].to_string()))))
         })
     }
