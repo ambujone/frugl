@@ -2083,7 +2083,8 @@ E2B and E4B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) and
 [Gemma 4 E4B](#gemma-4-e4b),
 `Qwen3MoeForCausalLM` and `Qwen2MoeForCausalLM`, described in
 [Mixture-of-experts models](#mixture-of-experts-models), and
-`Qwen3_5ForConditionalGeneration`, described in [Qwen 3.5](#qwen-35). The
+`Qwen3_5ForConditionalGeneration` and `Qwen3_5MoeForConditionalGeneration`,
+described in [Qwen 3.5](#qwen-35). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face).
 
@@ -2830,6 +2831,38 @@ conversations of 19 to 982 tokens the first tokens of the greedy replies, up
 to 16, were the same. The log probabilities of the 20 likeliest tokens were
 within 3.4e-5 at every token for the 4 short conversations and within 7.6e-4
 for the long one. The gradients of the 27B were not compared.
+
+
+### Qwen 3.5 with a mixture of experts
+
+[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) and
+Qwen3.6-35B-A3B are Qwen 3.5 models whose layers have a mixture of experts in
+place of the MLP. `frugl new` writes a program from their config.json. The text
+model has 40 layers and 34,660,610,688 params. In each layer a router picks 8
+of 256 experts for a token, as in [Qwen3-30B-A3B](#mixture-of-experts-models),
+and a shared expert of 512 channels reads every token, as in
+`Qwen2MoeForCausalLM`.
+
+The files hold all the experts of a layer in two tensors.
+`experts.gate_up_proj` has the gate projection of each expert above its up
+projection and `experts.down_proj` has the down projections. The program reads
+them as they are stored: `gate_up_w: f32[L, E, 2 * H, C]` gives the gate and
+the up projection of the picked experts in one product, which the program then
+splits. Nothing is copied or split when the weights load.
+
+LoRA adapts the attention and the Gated DeltaNets. The experts, the shared
+expert and the router stay frozen, so `gate`, `up`, `down` and `all` are
+refused. frugl reads pictures only with the Qwen 3.5 models without experts.
+
+`crates/frugl-train/tests/qwen3_moe.rs` compares the program with transformers
+5.27 in float32 on the text model of a small
+`Qwen3_5MoeForConditionalGeneration` whose weights `qwen3_5_moe_reference.py`
+makes: 3 layers of 32 channels, 2 of them with a Gated DeltaNet, and 8 experts
+of which a token goes through 3. The logits are within 1.3e-5 and greedy
+decoding gives the same tokens for 3 prompts. `moe_lora.rs` runs the checks of
+[LoRA on the attention](#lora-on-the-attention) on the same model.
+
+No model of the Hub has been run.
 
 ## Gemma 3 270M from Hugging Face
 

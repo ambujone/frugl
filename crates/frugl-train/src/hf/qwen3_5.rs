@@ -17,23 +17,48 @@
 //! LoRA names the linear layers as in the other families. A Gated DeltaNet
 //! computes q, k and v with one matrix, which LoRA on any of the three
 //! adapts, and `o` is its output.
+//!
+//! `Qwen3_5MoeForCausalLM` has a mixture of experts with a shared expert in
+//! place of each MLP, as [`super::moe_fns`] writes it. Its files hold the
+//! experts of a layer in two tensors, `experts.gate_up_proj` and
+//! `experts.down_proj`, which the program reads as they are. The experts
+//! and the router stay frozen, so LoRA adapts only the attention and the
+//! Gated DeltaNets.
 
 use super::gemma3::{count, positive};
-use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, lora_consts};
-use super::{not_quantized, refused, train_block, usage};
+use super::usage;
+use super::{EXPERT, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
+use super::{grouped, lora_consts, moe_fns, not_quantized, refused, shared_params, train_block};
 use crate::json::Json;
 
 const ARCH: &str = "Qwen3_5ForCausalLM";
+const MOE_ARCH: &str = "Qwen3_5MoeForCausalLM";
 
 /// The `max_position_embeddings` of a config that has none.
 pub(super) const POSITIONS: u64 = 32_768;
 
-/// Whether `config` is a JSON object whose `architectures` is Qwen 3.5's.
+/// Whether `config` is a JSON object whose `architectures` is Qwen 3.5's,
+/// with or without a mixture of experts.
 pub(super) fn is_qwen3_5(config: &Json) -> bool {
+    arch(config).is_some()
+}
+
+/// The architecture of `config` if it is Qwen 3.5's.
+fn arch(config: &Json) -> Option<&'static str> {
     match config.get("architectures") {
-        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
-        _ => false,
+        Some(Json::Arr(a)) => match &a[..] {
+            [name] => [ARCH, MOE_ARCH]
+                .into_iter()
+                .find(|&n| name.as_str() == Some(n)),
+            _ => None,
+        },
+        _ => None,
     }
+}
+
+/// Whether `config`, a Qwen 3.5's, has a mixture of experts.
+pub(super) fn has_experts(config: &Json) -> bool {
+    arch(config) == Some(MOE_ARCH)
 }
 
 /// A linear layer with LoRA: its name, the program's number of them and its
@@ -43,12 +68,16 @@ type Adapted = (&'static str, &'static str, &'static str, &'static str);
 /// What the program needs from a config.
 #[derive(Debug)]
 struct Config {
+    arch: &'static str,
     vocab: u64,
     hidden: u64,
     heads: u64,
     kv_heads: u64,
     head: u64,
+    /// Channels inside the MLP, or inside each expert of a mixture.
     mlp: u64,
+    /// The mixture of experts that each layer has for an MLP, if any.
+    moe: Option<Moe>,
     /// Whether each layer has full attention rather than a Gated DeltaNet.
     full: Vec<bool>,
     /// Channels of a head that RoPE turns.
@@ -69,12 +98,26 @@ struct Config {
 
 pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
     let c = read(config)?;
+    // The experts stay frozen: the gradient goes through the ones a token
+    // picked, but none has an update.
+    if let (Some(_), Some(lora)) = (c.moe, &o.lora)
+        && let Some(t) = EXPERT.iter().find(|t| lora.adapts(t))
+    {
+        return Err(format!(
+            "the model is {MOE_ARCH}: LoRA on `{t}` is not supported yet, since the experts of \
+             a mixture of experts stay frozen. `--lora-targets q,k,v,o` adapts the attention \
+             and the Gated DeltaNets"
+        ));
+    }
     Ok(write(&c, o))
 }
 
 /// The program of the text model `text` of `config` that reads pictures.
 pub(super) fn image_program(config: &Json, text: &Json, o: &NewOptions) -> Result<String, String> {
     let mut c = read(text)?;
+    if c.moe.is_some() {
+        return Err(super::ONLY_QWEN3_5.into());
+    }
     check_axes(text, c.rotary / 2)?;
     let token = count(config, "image_token_id", 248_056)?;
     if token >= c.vocab {
@@ -107,13 +150,16 @@ fn check_axes(text: &Json, pairs: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads `config` as transformers' `Qwen3_5TextConfig` does, with its
-/// defaults for the fields that a config leaves out.
+/// Reads `config` as transformers' `Qwen3_5TextConfig` or
+/// `Qwen3_5MoeTextConfig` does, with its defaults for the fields that a
+/// config leaves out.
 fn read(j: &Json) -> Result<Config, String> {
-    let layers = count(j, "num_hidden_layers", 32)?;
+    let arch = arch(j).unwrap_or(ARCH);
+    let experts = arch == MOE_ARCH;
+    let layers = count(j, "num_hidden_layers", if experts { 40 } else { 32 })?;
     let (heads, kv_heads) = (
         count(j, "num_attention_heads", 16)?,
-        count(j, "num_key_value_heads", 4)?,
+        count(j, "num_key_value_heads", if experts { 2 } else { 4 })?,
     );
     let key = [
         count(j, "linear_num_key_heads", 16)?,
@@ -228,13 +274,42 @@ fn read(j: &Json) -> Result<Config, String> {
             &format!("is {part}: RoPE turns pairs of a head's {head} channels"),
         ));
     }
+    // The router of Qwen 3.5 always scales the probabilities of the
+    // experts a token picked to add up to 1.
+    let moe = match experts {
+        true => {
+            let (n, top) = (
+                count(j, "num_experts", 256)?,
+                count(j, "num_experts_per_tok", 8)?,
+            );
+            if top > n {
+                return Err(format!(
+                    "`num_experts_per_tok` {top} is more than `num_experts` {n}"
+                ));
+            }
+            Some(Moe {
+                experts: n,
+                top,
+                norm: true,
+                shared: Some(count(j, "shared_expert_intermediate_size", 512)?),
+                joined: true,
+            })
+        }
+        false => None,
+    };
+    let mlp = match moe {
+        Some(_) => count(j, "moe_intermediate_size", 512)?,
+        None => count(j, "intermediate_size", 12_288)?,
+    };
     Ok(Config {
+        arch,
         vocab: count(j, "vocab_size", 248_320)?,
-        hidden: count(j, "hidden_size", 4096)?,
+        hidden: count(j, "hidden_size", if experts { 2048 } else { 4096 })?,
         heads,
         kv_heads,
         head,
-        mlp: count(j, "intermediate_size", 12_288)?,
+        mlp,
+        moe,
         full,
         rotary,
         theta,
@@ -259,7 +334,13 @@ impl Config {
         let full = self.full.iter().filter(|&&f| f).count() as u64;
         let layers = self.full.len() as u64;
         let head = if self.tied { 0 } else { v * c };
-        let shared = 2 * c + 3 * self.mlp * c;
+        // Each expert is an MLP, the router has a row for each and the
+        // shared expert has a gate with one row.
+        let mlp = match self.moe {
+            Some(m) => m.experts * (3 * self.mlp * c + c) + m.shared.map_or(0, |s| 3 * s * c + c),
+            None => 3 * self.mlp * c,
+        };
+        let shared = 2 * c + mlp;
         v * c + layers * shared + full * attention + (layers - full) * delta + c + head
     }
 
@@ -334,14 +415,19 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let lora = o.lora.as_ref();
     let adapted = c.adapted(lora);
     let sizes = adapted.iter().map(|a| a.1).sum();
+    let mlp = match c.moe {
+        Some(m) => m.describe(),
+        None => "SwiGLU".to_string(),
+    };
     let mut s = comment(&format!(
-        "A {ARCH} model, written by `frugl new` from the model's config.json: \
-         {layers} layers, {} channels, SwiGLU, RMSNorm that scales by 1 + w and \
+        "A {} model, written by `frugl new` from the model's config.json: \
+         {layers} layers, {} channels, {mlp}, RMSNorm that scales by 1 + w and \
          {lm_head}. {} layers have a Gated DeltaNet with {n} value heads over {k} \
          key heads of {hk} channels. {full} layers have full attention with {} \
          query heads over {} key/value heads of {} channels, query and key norms, \
          an output gate and RoPE with base {} on {} channels of each head. {} \
          params.{}",
+        c.arch,
         c.hidden,
         layers - full,
         c.heads,
@@ -390,6 +476,9 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
+    if let Some(m) = c.moe {
+        s += &m.consts();
+    }
     if let Some(lora) = lora {
         s += &lora_consts(lora);
     }
@@ -419,9 +508,35 @@ fn write(c: &Config, o: &NewOptions) -> String {
             "zeros",
             layer("post_attention_layernorm.weight"),
         ),
-        ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj.weight")),
-        ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj.weight")),
-        ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj.weight")),
+    ];
+    match c.moe {
+        // The experts of a layer are in two tensors, the first with the
+        // gate projection of each expert above its up projection.
+        Some(_) => {
+            params.extend([
+                ("router_w", "f32[L, E, C]", std, layer("mlp.gate.weight")),
+                (
+                    "gate_up_w",
+                    "f32[L, E, 2 * H, C]",
+                    std,
+                    layer("mlp.experts.gate_up_proj"),
+                ),
+                (
+                    "down_w",
+                    "f32[L, E, C, H]",
+                    std,
+                    layer("mlp.experts.down_proj"),
+                ),
+            ]);
+            params.extend(shared_params(&layer));
+        }
+        None => params.extend([
+            ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj.weight")),
+            ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj.weight")),
+            ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj.weight")),
+        ]),
+    }
+    params.extend([
         ("qkv_w", "f32[LD, D, C]", std, delta("in_proj_qkv.weight")),
         ("conv", "f32[LD, D, 1, W]", std, delta("conv1d.weight")),
         ("z_w", "f32[LD, NV * HV, C]", std, delta("in_proj_z.weight")),
@@ -443,7 +558,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         ("k_norm", "f32[LA, HS]", "zeros", attn("k_norm.weight")),
         ("o_w", "f32[LA, C, QC]", std, attn("o_proj.weight")),
         ("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()),
-    ];
+    ]);
     if !c.tied {
         params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
     }
@@ -460,6 +575,21 @@ fn write(c: &Config, o: &NewOptions) -> String {
     if lora.is_some() {
         s += LORA_FN;
     }
+    if let Some(moe) = c.moe {
+        s += &moe_fns("Qwen3_5", moe);
+    }
+    let mlp = match c.moe {
+        Some(_) => "return x + experts(m, l, rmsnorm(x, m.mlp_norm[l]));".to_string(),
+        None => format!(
+            "let h = rmsnorm(x, m.mlp_norm[l]);\n  \
+             let y = silu({}) * ({});\n  \
+             let y = {};\n  \
+             return x + y;",
+            linear("gate", "h", "l"),
+            linear("up", "h", "l"),
+            linear("down", "y", "l")
+        ),
+    };
 
     // The convolution adds the channels of W tokens, the last one first.
     let conv: Vec<String> = (0..c.conv)
@@ -563,10 +693,7 @@ fn attention(m: Qwen3_5, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}) -> f32
 }}
 
 fn mlp(m: Qwen3_5, x: f32[B, T, C], l: int) -> f32[B, T, C] {{
-  let h = rmsnorm(x, m.mlp_norm[l]);
-  let y = silu({gate}) * ({up});
-  let y = {down};
-  return x + y;
+  {mlp}
 }}
 
 // Layer l, whose Gated DeltaNet is number i.
@@ -591,9 +718,6 @@ fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn
         k = linear("k", "x", "i"),
         v = linear("v", "x", "i"),
         o = linear("o", "y", "i"),
-        gate = linear("gate", "h", "l"),
-        up = linear("up", "h", "l"),
-        down = linear("down", "y", "l"),
         conv = conv.join("\n       + "),
         rope = match c.rotary == c.head {
             true => {
@@ -630,7 +754,7 @@ fn full_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int, ct: {turn}, st: {turn
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Lora, hf_image_program, hf_longest, hf_program};
+    use super::super::{Lora, hf_image_program, hf_longest, hf_lora_targets, hf_program};
     use super::*;
 
     fn opts() -> NewOptions {
@@ -704,6 +828,86 @@ mod tests {
         let c = read(c.get("text_config").unwrap()).unwrap();
         assert_eq!(n as u64, c.params());
         assert!(src.contains("\"lm_head.weight\""));
+    }
+
+    /// The fields of Qwen3.5-35B-A3B's config.json that the program reads.
+    const QWEN3_5_35B_A3B: &str = r#"{"architectures": ["Qwen3_5MoeForConditionalGeneration"],
+        "model_type": "qwen3_5_moe", "tie_word_embeddings": false, "text_config": {
+        "attention_bias": false, "attention_dropout": 0.0, "attn_output_gate": true,
+        "full_attention_interval": 4, "head_dim": 256, "hidden_act": "silu",
+        "hidden_size": 2048, "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128,
+        "linear_num_key_heads": 16, "linear_num_value_heads": 32,
+        "linear_value_head_dim": 128, "max_position_embeddings": 262144,
+        "mlp_only_layers": [], "model_type": "qwen3_5_moe_text",
+        "moe_intermediate_size": 512, "num_attention_heads": 16, "num_experts": 256,
+        "num_experts_per_tok": 8, "num_hidden_layers": 40, "num_key_value_heads": 2,
+        "rms_norm_eps": 1e-06, "shared_expert_intermediate_size": 512,
+        "vocab_size": 248320, "rope_parameters": {"mrope_interleaved": true,
+        "mrope_section": [11, 11, 10], "rope_type": "default", "rope_theta": 10000000,
+        "partial_rotary_factor": 0.25}}}"#;
+
+    /// The count is that of the text tensors in the model's files. The
+    /// experts of a layer are read from two tensors.
+    #[test]
+    fn the_35b_a3b_has_experts_with_a_shared_one() {
+        let src = hf_program(QWEN3_5_35B_A3B.as_bytes(), &opts()).unwrap();
+        let header = src.replace("\n// ", " ");
+        assert!(header.contains(
+            "a mixture of 256 SwiGLU experts of which each token goes through 8 and a shared \
+             expert"
+        ));
+        assert!(header.contains("34,660,610,688 params"), "{src}");
+        assert!(src.contains("const E = 256;  const TOPK = 8;") && src.contains("const SH = 512;"));
+        assert!(src.contains("\"model.layers.{}.mlp.experts.gate_up_proj\""));
+        assert!(src.contains("return x + experts(m, l, rmsnorm(x, m.mlp_norm[l]));"));
+        let m = compile(&src);
+        let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
+        assert_eq!(n, 34_660_610_688);
+        let shape = |name: &str| {
+            let p = m.graph.params.iter().find(|p| p.name == name).unwrap();
+            p.ty.shape.clone()
+        };
+        assert_eq!(shape("gate_up_w"), [40, 256, 1024, 2048]);
+        assert_eq!(shape("down_w"), [40, 256, 2048, 512]);
+        assert_eq!(shape("share_w"), [40, 1, 2048]);
+        assert_eq!(hf_longest(QWEN3_5_35B_A3B.as_bytes()), Ok(Some(262_144)));
+
+        // LoRA adapts the attention and the Gated DeltaNets. The experts
+        // and the router stay frozen.
+        assert_eq!(
+            hf_lora_targets(QWEN3_5_35B_A3B.as_bytes()),
+            ["q", "k", "v", "o"]
+        );
+        let with = |targets: &str| NewOptions {
+            lora: Some(Lora::new(16, Lora::targets(targets).unwrap())),
+            ..opts()
+        };
+        let src = hf_program(QWEN3_5_35B_A3B.as_bytes(), &with("q,k,v,o")).unwrap();
+        assert!(src.contains("freeze    wte, *_norm, *_w, conv, decay_b, decay_log, lm_head;"));
+        let e = hf_program(QWEN3_5_35B_A3B.as_bytes(), &with("q,up")).unwrap_err();
+        assert!(
+            e.starts_with("the model is Qwen3_5MoeForCausalLM: LoRA on `up`"),
+            "{e}"
+        );
+
+        for (from, to, want) in [
+            (
+                r#""num_experts_per_tok": 8"#,
+                r#""num_experts_per_tok": 257"#,
+                "`num_experts_per_tok` 257 is more than `num_experts` 256",
+            ),
+            (
+                r#""num_experts": 256"#,
+                r#""num_experts": 0"#,
+                "`num_experts`",
+            ),
+        ] {
+            let e = hf_program(QWEN3_5_35B_A3B.replace(from, to).as_bytes(), &opts());
+            assert!(e.as_ref().unwrap_err().contains(want), "{to}: {e:?}");
+        }
+        // frugl reads pictures only with the models without experts.
+        let e = hf_image_program(QWEN3_5_35B_A3B.as_bytes(), &opts()).unwrap_err();
+        assert!(e.starts_with("frugl reads pictures only"), "{e}");
     }
 
     /// With pictures the model has the same params and two more inputs.

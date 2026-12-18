@@ -15,10 +15,11 @@
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
 //! has a program of its own, written by [`gemma3`], and so do
-//! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM`,
-//! written by [`qwen3_5`]. [`multimodal`] takes the same text models out of
-//! `Gemma3ForConditionalGeneration`, `Gemma4ForConditionalGeneration` and
-//! `Qwen3_5ForConditionalGeneration`. Any program may add LoRA to the linear
+//! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM` and
+//! `Qwen3_5MoeForCausalLM`, written by [`qwen3_5`]. [`multimodal`] takes the
+//! same text models out of `Gemma3ForConditionalGeneration`,
+//! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration` and
+//! `Qwen3_5MoeForConditionalGeneration`. Any program may add LoRA to the linear
 //! layers that [`Lora`] picks. In a mixture of experts those are the layers
 //! of the attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama or Qwen3 as a GGUF file for llama.cpp,
@@ -345,6 +346,10 @@ struct Moe {
     /// if the mixture has one. Every token goes through it, and a gate of
     /// its own scales its output by a sigmoid.
     shared: Option<u64>,
+    /// Whether the weights hold the experts of a layer in one tensor for
+    /// the gate and up projections and one for the down projection, as
+    /// those of Qwen 3.5 do, rather than one tensor for each expert.
+    joined: bool,
 }
 
 /// The fields of a `rope_type` llama3 RoPE scaling. transformers'
@@ -462,9 +467,11 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
 /// of a `config.json`, when none are named: all of them, or those of the
 /// attention in a mixture of experts, whose experts stay frozen.
 pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
-    let own = |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || qwen3_5::is_qwen3_5(j);
-    let moe =
-        text_config(config).is_ok_and(|j| !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()));
+    let own = |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j);
+    let moe = text_config(config).is_ok_and(|j| match qwen3_5::is_qwen3_5(&j) {
+        true => qwen3_5::has_experts(&j),
+        false => !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()),
+    });
     let all = LINEAR.iter().map(|l| l.0);
     all.filter(|t| !(moe && EXPERT.contains(t))).collect()
 }
@@ -507,9 +514,9 @@ fn read(j: &Json) -> Result<Config, String> {
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      Gemma3ForCausalLM, \
-                     Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
-                     Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration and \
-                     Qwen3_5ForConditionalGeneration";
+                     Gemma4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, \
+                     Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
+                     Qwen3_5ForConditionalGeneration and Qwen3_5MoeForConditionalGeneration";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
@@ -582,6 +589,7 @@ fn read(j: &Json) -> Result<Config, String> {
                 top,
                 norm: flag("norm_topk_prob")?,
                 shared,
+                joined: false,
             })
         }
         _ => None,
@@ -1259,7 +1267,17 @@ fn moe_fns(m: &str, moe: Moe) -> String {
         ),
         None => ("", "\n  return sum(y * w.reshape(B, T, TOPK, 1), 2);"),
     };
-
+    let (gate, g) = match moe.joined {
+        true => (
+            "m.gate_up_w[l][idx]",
+            "let gu = x @ m.gate_up_w[l][idx].T;                   // [B,T,TOPK,1,2H]: gate, then up\n  \
+             let g = silu(gu[:, :, :, :, :H]) * gu[:, :, :, :, H:];",
+        ),
+        false => (
+            "m.gate_w[l][idx]",
+            "let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,TOPK,1,H]",
+        ),
+    };
     format!(
         r#"
 // How many experts are more likely for a token than each expert. Of two
@@ -1275,7 +1293,7 @@ fn rank(p: f32[B, T, E]) -> f32[B, T, E] {{
 // The MLP of layer l, a mixture of experts as in transformers'
 // Qwen3MoeSparseMoeBlock: the router gives each token a probability for
 // each expert, the token goes through the TOPK most likely ones and their
-// outputs are added, each times its probability. `m.gate_w[l][idx]` reads
+// outputs are added, each times its probability. `{gate}` reads
 // the weights of the experts a token picked where the model holds them.{shared_doc}
 fn experts(m: {m}, l: int, h: f32[B, T, C]) -> f32[B, T, C] {{
   let p = softmax(h @ m.router_w[l].T, -1);            // [B,T,E]
@@ -1283,7 +1301,7 @@ fn experts(m: {m}, l: int, h: f32[B, T, C]) -> f32[B, T, C] {{
   let idx = sum(picks * arange(E), -1) as i32;         // [B,T,TOPK]: the expert of each rank
   let w = sum(picks * p.reshape(B, T, 1, E), -1);      // and its probability{norm}
   let x = h.reshape(B, T, 1, 1, C);
-  let g = silu(x @ m.gate_w[l][idx].T) * (x @ m.up_w[l][idx].T);   // [B,T,TOPK,1,H]
+  {g}
   let y = (g @ m.down_w[l][idx].T).reshape(B, T, TOPK, C);{shared}
 }}
 "#
