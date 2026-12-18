@@ -226,7 +226,7 @@ in which every pad is its argument or zeros. The gradient of the two
 halves that RoPE turns is one such kernel. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
 memory, so many threads can run them. Both targets give the same bits.
-`Target::Cuda` is `Target::Gpu` with two exceptions. The first is in the
+`Target::Cuda` is `Target::Gpu` with three exceptions. The first is in the
 GEMMs. A matmul that only an add reads adds its products to the other
 operand where an earlier GEMM stored it, and a constant that scales an
 operand read only by matmuls scales the GEMM's products instead. A LoRA
@@ -243,6 +243,17 @@ copy that an earlier kernel already made. It also drops one that only
 changes the order in which a loop kernel could have stored its result. A
 layer of grouped-query attention then runs 6 kernels besides its matmuls
 and RoPE where it ran 11.
+
+The third is for small products, which take an NVIDIA GPU less
+time than starting their GEMM. `join.rs` finds the matmuls of one value
+with several small matrices that the step trains, such as the LoRA layers
+of a block that read the same value. Their products run as one GEMM over
+a copy of the matrices one below the other. The params stay in their own
+buffers, so saved files do not change. The gradients of the matrices can
+run as one GEMM too and so can their parts of the gradient of the value,
+but only if nothing reads a gradient before the last of them is computed.
+A fitted step updates each matrix right after its gradient, so today only
+the first products are joined there.
 
 ## Memory planning
 
