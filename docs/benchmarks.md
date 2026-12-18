@@ -69,14 +69,20 @@ in about 16, 8 and 4 bits:
 | SmolLM2-135M, q4, M4 MacBook Air | 455 | 408 |
 | SmolLM2-135M, q8, M4 MacBook Air | 358 | 305 |
 | SmolLM2-135M, bf16, M4 MacBook Air | 253 | 216 |
-| Qwen3-0.6B, q4, Tesla T4 | 239 | 225 |
-| Qwen3-0.6B, bf16, Tesla T4 | 149 | 110 |
+| Qwen3-0.6B, q4, Tesla T4 | 237 | 257 |
+| Qwen3-0.6B, q8, Tesla T4 | 188 | 209 |
+| Qwen3-0.6B, bf16, Tesla T4 | 148 | 111 |
 
-frugl and Ollama took turns in the same runs at a context of 4096 with
-the same prompt and replies of the same length. The M4 rows read a prompt
-of 588 tokens and the T4 rows ran with thinking off. The guide has the
-full tables for [the M4](guide.md#against-ollama-on-a-mac) and
-[the T4](guide.md#cuda).
+frugl and Ollama took turns in the same runs with the same prompt and
+replies of the same length. The M4 rows read a prompt of 588 tokens at a
+context of 4096. The guide has their full table in
+[Against Ollama on a Mac](guide.md#against-ollama-on-a-mac).
+
+The T4 rows are from 2026-12-18 with Ollama 0.40.23 at temperature 0 and
+thinking off. Both tools read the same Q4_0 and Q8_0 files. In the bf16
+row Ollama ran its f16 model because the T4 has no fast bf16 math.
+[Qwen3-0.6B on a Tesla T4](t4-2026-12-18.md) has every test of that day
+with llama.cpp and vLLM too. frugl loses most of them.
 
 On the M4 Ollama gives the first token sooner and uses less memory. On the
 T4 it is ahead with Qwen3-0.6B in q8 (189.7 against 174.4) and with
