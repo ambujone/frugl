@@ -461,7 +461,7 @@ fn trainer(m: &frugl_front::Module, data: &Path, batch: &Batch) -> Trainer {
         frugl_train::write_tokens(&data.join(name), &tokens, vocab).unwrap();
     }
     let mut t = Trainer::with_weights(m, data, None, Weights::F32).unwrap();
-    t.fit_for(None, device().target()).unwrap();
+    t.fit_for(None, device().step_target()).unwrap();
     t
 }
 

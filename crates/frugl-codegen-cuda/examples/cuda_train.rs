@@ -125,7 +125,7 @@ fn run(a: &Args) -> Result<bool, String> {
     };
 
     let (logs, times, built, c) = train(a.device)?;
-    let (p, _, plan) = frugl_plan::prepare(&t.step, Target::Cuda).map_err(|e| e.to_string())?;
+    let (p, _, plan) = frugl_plan::prepare(&t.step, Target::CudaStep).map_err(|e| e.to_string())?;
     let how = launches(&p, &plan.layout);
     let count = |f: fn(&Option<Launch>) -> bool| how.iter().filter(|l| f(l)).count();
     eprintln!(

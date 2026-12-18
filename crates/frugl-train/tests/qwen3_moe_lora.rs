@@ -255,10 +255,11 @@ fn lora_trains_as_planned() {
 }
 
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
-/// arena, where its GEMMs widen them. The most is for the gradient of the
-/// logits that the LM head multiplies. The step rounds it to f16 there, 2
-/// bytes per logit, with a slice of the LM head in f16. Qwen3-30B-A3B at
-/// 4 x 128 tokens needs 156 MiB for it. Weights in f32 widen nothing.
+/// arena, where its GEMMs widen them: a slice of the LM head, in f32 for
+/// the model that evaluates. The gradient of the logits that the LM head
+/// multiplies is rounded to f16 in the arena, 2 bytes per logit, since
+/// only that matmul reads it. Qwen3-30B-A3B at 4 x 128 tokens needs 156
+/// MiB for it. Weights in f32 widen nothing.
 #[test]
 fn cuda_steps_count_memory_outside_the_arena() {
     let (v, c, rows, tokens) = (4096, 32, 2, 32);
@@ -268,8 +269,19 @@ fn cuda_steps_count_memory_outside_the_arena() {
     ]);
     let outside = |w| Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap();
     assert_eq!(outside(Weights::F32), 0);
-    let logits = 2 * rows * tokens * v;
-    assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 16);
+    assert_eq!(outside(Weights::Q4), 4 * v * c);
+    let mut t = Trainer::for_plan(&m, Weights::Q4).unwrap();
+    let fit = t.fit_for(None, Device::Cuda.step_target()).unwrap();
+    let copy = |b: &&frugl_sched::Buffer| {
+        b.dtype == frugl_ir::DType::F16 && b.kind == frugl_sched::BufKind::Temp
+    };
+    let copies: Vec<usize> = (fit.program.buffers.iter().filter(copy))
+        .map(|b| b.elems)
+        .collect();
+    assert!(
+        copies.contains(&((rows * tokens * v) as usize + 8)),
+        "{copies:?}"
+    );
 }
 
 /// `frugl export --merge-lora` adds the trained updates to the attention's
@@ -365,7 +377,7 @@ fn gpu_steps_train_as_the_interpreter() {
         let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
         let want = t.run::<f32>(start(), |_| {}).unwrap().losses;
         for device in [Some(cuda), metal].into_iter().flatten() {
-            let plan = t.fit_for(None, device.target()).unwrap();
+            let plan = t.fit_for(None, device.step_target()).unwrap();
             let c = t.build_native(&portable(), device, || {}).unwrap();
             // The arena holds a 64-byte header before the planned memory.
             assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
