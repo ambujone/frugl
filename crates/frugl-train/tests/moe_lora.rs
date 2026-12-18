@@ -2,13 +2,15 @@
 //! and the router frozen, on a small model of each kind that `frugl new`
 //! takes: 3 layers of 32 channels, each with 8 experts of which a token
 //! goes through 3. The `Qwen2MoeForCausalLM` also has a shared expert in
-//! each layer.
+//! each layer and so does the `Qwen3_5MoeForConditionalGeneration`, whose
+//! experts are joined in two tensors for each layer and whose first and
+//! last layers have a Gated DeltaNet.
 //!
 //! The gradient of an update in an early layer goes back through the
 //! experts of every later layer and through the shares that their routers
 //! gave the picked experts. The weights come from the formula of
-//! `qwen3_moe.rs`, which checks the logits of the same programs with 2
-//! layers against transformers.
+//! `qwen3_moe.rs`, which checks the logits of the same programs against
+//! transformers, those of the first two with 2 layers.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
@@ -31,7 +33,7 @@ const ROWS: usize = 2;
 const CONTEXT: usize = 8;
 
 /// The configs of the models, each with a name.
-fn configs() -> [(&'static str, String); 2] {
+fn configs() -> [(&'static str, String); 3] {
     let layers = |config: &str| {
         let layers = ("\"num_hidden_layers\": 2", "\"num_hidden_layers\": 3");
         assert!(config.contains(layers.0));
@@ -40,6 +42,7 @@ fn configs() -> [(&'static str, String); 2] {
     [
         ("qwen3", layers(include_str!("qwen3_moe_config.json"))),
         ("qwen2", layers(include_str!("qwen2_moe_config.json"))),
+        ("qwen3_5", include_str!("qwen3_5_moe_config.json").into()),
     ]
 }
 
@@ -297,7 +300,10 @@ fn merged_updates_load_as_the_model_without_lora() {
         // A line for each linear layer with LoRA, which has two params.
         let lora = m.graph.params.iter().filter(|p| p.name.contains("_lora_"));
         assert_eq!(lines.len(), lora.count() / 2, "{model}: {lines:?}");
-        assert!(lines.iter().all(|l| l.ends_with(" updates")), "{lines:?}");
+        assert!(
+            lines.iter().all(|l| l.contains("_w`, scale 2")),
+            "{lines:?}"
+        );
 
         let o = NewOptions {
             batch: ROWS,

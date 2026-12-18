@@ -19,7 +19,7 @@ struct Wrapper {
     text_type: &'static str,
 }
 
-const WRAPPERS: [Wrapper; 3] = [
+const WRAPPERS: [Wrapper; 4] = [
     Wrapper {
         arch: "Gemma3ForConditionalGeneration",
         text_arch: "Gemma3ForCausalLM",
@@ -34,6 +34,11 @@ const WRAPPERS: [Wrapper; 3] = [
         arch: "Qwen3_5ForConditionalGeneration",
         text_arch: "Qwen3_5ForCausalLM",
         text_type: "qwen3_5_text",
+    },
+    Wrapper {
+        arch: "Qwen3_5MoeForConditionalGeneration",
+        text_arch: "Qwen3_5MoeForCausalLM",
+        text_type: "qwen3_5_moe_text",
     },
 ];
 
