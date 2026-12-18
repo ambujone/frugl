@@ -680,11 +680,17 @@ static inline void frugl_cuda_hgemm(frugl_cuda_model *m, int ta, int tb, int mm,
  * keeps its scale: weights of 65520 or more would overflow, and those below
  * 2^-14 keep fewer bits. A q8 code times its scale needs up to 15 bits and
  * B split too, and three GEMMs in f16 were no faster on a T4 than one in
- * f32. */
-static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, int ta, int tb,
-                                          long batch, int mm, int n, int k, float alpha, size_t a,
-                                          int lda, long sa, size_t b, size_t s, int ldb, long sb,
-                                          float beta, size_t c, int ldc, long sc)
+ * f32.
+ *
+ * With `kept` set, the last GEMM that used this memory was one of one
+ * batch that stored the same A in f16 with the same alpha and beta. This
+ * GEMM multiplies that A, unless the memory had to grow. Each kept A saves
+ * the passes over A that store it, as when the q, k and v of attention
+ * read the same activations. */
+static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int kept, int q, int ta,
+                                          int tb, long batch, int mm, int n, int k, float alpha,
+                                          size_t a, int lda, long sa, size_t b, size_t s, int ldb,
+                                          long sb, float beta, size_t c, int ldc, long sc)
 {
     const float *pa = (const float *)(m->dev + a);
     const uint8_t *pb = m->dev + b;
@@ -693,6 +699,7 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     long p;
 #if defined(FRUGL_CUDA_EMULATE)
     (void)half;
+    (void)kept;
     for (p = 0; p < batch; p++) {
         long at = p * sb;
         if (q == 0)
@@ -713,6 +720,7 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     float *w, *wb;
     __half *ha;
     frugl_cuda_factors *f;
+    kept = kept && floats <= m->wide_floats;
     w = frugl_cuda_wide(m, floats);
     if (!w)
         return;
@@ -720,7 +728,7 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     f = (frugl_cuda_factors *)(w + frugl_cuda_factors_at(half, na));
     wb = w + frugl_cuda_lead(half, na);
     for (p = 0; p < batch; p++) {
-        if (half)
+        if (half && !kept)
             frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta, f,
                             ha, half == 1);
         for (r = 0; r < rows; r += step) {
@@ -752,14 +760,16 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
 /* frugl_cuda_gemm_f16 for a B that holds weights, on the tensor cores of
  * the GPU: cuBLAS reads B where it lies, so nothing is widened. A is
  * stored in f16 as frugl_cuda_gemm_narrow stores it, in two parts with
- * `half` 1 and rounded with `half` 2, and the sums stay in f32. */
-static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int half, int ta, int tb, long batch,
-                                        int mm, int n, int k, float alpha, size_t a, int lda,
-                                        long sa, size_t b, int ldb, long sb, float beta, size_t c,
-                                        int ldc, long sc)
+ * `half` 1 and rounded with `half` 2, or kept as it says, and the sums
+ * stay in f32. */
+static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int half, int kept, int ta, int tb,
+                                        long batch, int mm, int n, int k, float alpha, size_t a,
+                                        int lda, long sa, size_t b, int ldb, long sb, float beta,
+                                        size_t c, int ldc, long sc)
 {
 #if defined(FRUGL_CUDA_EMULATE)
     (void)half;
+    (void)kept;
     frugl_cuda_gemm_f16(m, ta, tb, batch, mm, n, k, alpha, a, lda, sa, b, ldb, sb, beta, c, ldc,
                         sc);
 #else
@@ -772,14 +782,16 @@ static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int half, int ta, i
     __half *ha;
     frugl_cuda_factors *f;
     long p;
+    kept = kept && floats <= m->wide_floats;
     w = frugl_cuda_wide(m, floats);
     if (!w)
         return;
     ha = (__half *)w;
     f = (frugl_cuda_factors *)(w + frugl_cuda_factors_at(half, na));
     for (p = 0; p < batch; p++) {
-        frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta, f, ha,
-                        half == 1);
+        if (!kept)
+            frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta,
+                            f, ha, half == 1);
         frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, ha, acols, pb + p * sb, ldb, &f->beta,
                          pc + p * sc, ldc);
         if (half == 1)

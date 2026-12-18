@@ -1759,12 +1759,12 @@ fn gemms_in_f16_scale_a() {
     for (name, size) in [("f16_large", 1e7), ("f16_small", 1e-9), ("f16_mid", 1.0)] {
         let cu = check_sweep(name, &cases, size, Widen::F16);
         assert_eq!(
-            cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, ").count(),
+            cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, 0, ").count(),
             cases.len()
         );
         let cu = check_sweep(&format!("{name}_rounded"), &cases, size, Widen::F16Rounded);
         assert_eq!(
-            cu.matches("frugl_cuda_gemm_narrow(m_, 2, 0, ").count(),
+            cu.matches("frugl_cuda_gemm_narrow(m_, 2, 0, 0, ").count(),
             cases.len()
         );
     }
