@@ -12,6 +12,7 @@
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
+mod join;
 mod kir;
 mod layout;
 mod merge;
