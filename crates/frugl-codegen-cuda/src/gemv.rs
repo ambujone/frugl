@@ -11,7 +11,8 @@
 //! A transposed B may be q8 or q4 weights. A thread then loads the codes
 //! of a whole block of [`QBLOCK`] values at once, adds its products with
 //! A and multiplies the sum by the block's scale, so the weights are
-//! never widened in memory.
+//! never widened in memory. With [`Dot::Int8`] it first rounds its block
+//! of A to codes of 8 bits and multiplies codes with codes in integers.
 //!
 //! The text is the common subset of C99 and CUDA C++, as that of the loop
 //! kernels (see `kernel.rs`), and the threads of a block meet in shared
@@ -19,7 +20,7 @@
 //! that depends only on the GEMM, so every run gives the same bits.
 
 use crate::kernel::{GUARD, Kernel};
-use crate::{BLOCK, MAX_GRID};
+use crate::{BLOCK, Dot, MAX_GRID};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::literal;
 use frugl_ir::{DType, QBLOCK};
@@ -256,8 +257,15 @@ fn pairwise(terms: &[String]) -> String {
 }
 
 /// The function that runs `g` and its launch. With `guard` it first reads
-/// the step status and does nothing after a failure.
-pub fn kernel(p: &KernelProgram, addr: &[u64], g: &Gemm, guard: bool) -> Result<Kernel, CgError> {
+/// the step status and does nothing after a failure. `dot` says how it
+/// multiplies the codes of a transposed B in q8 or q4.
+pub fn kernel(
+    p: &KernelProgram,
+    addr: &[u64],
+    g: &Gemm,
+    guard: bool,
+    dot: Dot,
+) -> Result<Kernel, CgError> {
     let mut offsets: Vec<i64> = [&g.a, &g.b, &g.c]
         .iter()
         .map(|m| at(addr, m) as i64)
@@ -270,7 +278,7 @@ pub fn kernel(p: &KernelProgram, addr: &[u64], g: &Gemm, guard: bool) -> Result<
     }
     let mut w = String::new();
     let (blocks, block, phases) = if g.tb {
-        along_rows(&mut w, addr, g, &mut offsets)
+        along_rows(&mut w, addr, g, &mut offsets, dot)
     } else {
         along_columns(&mut w, addr, g, &mut offsets)
     };
@@ -317,6 +325,7 @@ fn along_rows(
     addr: &[u64],
     g: &Gemm,
     offsets: &mut Vec<i64>,
+    dot: Dot,
 ) -> (usize, usize, usize) {
     let (k, n, m) = (g.k, g.n, g.m);
     let outs = g.batch * n;
@@ -390,7 +399,7 @@ fn along_rows(
         writeln!(w, "{pad}float {};", s.join(", ")).unwrap();
     }
     if quantized {
-        block_sums(w, addr, g, lanes, share, pad);
+        block_sums(w, addr, g, lanes, share, dot, pad);
     }
     // A may be loaded four elements at a time if its rows are aligned
     // and run along k.
@@ -706,7 +715,16 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
 /// 16 bytes, since a buffer starts at one of [`frugl_sched::ALIGN`] and a
 /// block has 16 bytes of codes in q4 and 32 in q8. A q4 block keeps code
 /// `r` in the low half of byte `r` and code `r + 16` in the high half.
-fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize, pad: &str) {
+/// With [`Dot::Int8`] the products are those of [`code_sums`].
+fn block_sums(
+    w: &mut String,
+    addr: &[u64],
+    g: &Gemm,
+    lanes: usize,
+    share: usize,
+    dot: Dot,
+    pad: &str,
+) {
     const WORD: [&str; 4] = ["x", "y", "z", "w"];
     let nb = g.k / QBLOCK;
     writeln!(w, "{pad}for (unsigned q = l_; q < {nb}u; q += {lanes}u) {{").unwrap();
@@ -752,6 +770,19 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
             .unwrap();
         }
     }
+    if dot == Dot::Int8 {
+        let xs = |i: usize| -> Vec<String> {
+            (0..QBLOCK)
+                .map(|r| match a4 {
+                    true => format!("x{i}_{}.{}", r / 4, WORD[r % 4]),
+                    false => x(g, i, &format!("q * {QBLOCK}u + {r}")),
+                })
+                .collect()
+        };
+        code_sums(w, g, share, &xs, pad);
+        writeln!(w, "{pad}}}").unwrap();
+        return;
+    }
     for c in 0..share {
         writeln!(w, "{pad}    {{").unwrap();
         writeln!(w, "{pad}        float e = frugl_bf16_load(e{c});").unwrap();
@@ -786,6 +817,96 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
         writeln!(w, "{pad}    }}").unwrap();
     }
     writeln!(w, "{pad}}}").unwrap();
+}
+
+/// The sums of [`block_sums`] for one block with [`Dot::Int8`], after its
+/// loads. `xs` gives the block's elements of a row of A. They are rounded
+/// to codes from -127 to 127 times a step of their own, the largest
+/// magnitude of the block over 127, four codes to a word. A column then
+/// adds the products of its codes of B and those of A as integers, four
+/// in one `dp4a` instruction, which is exact, and adds that sum times the
+/// step and the block's scale to the lane's sum. A q4 code is 8 more than
+/// its value, so 8 times the sum of the codes of A comes off. Rounding A
+/// moves each product by up to 1/254 of the largest in its block, as
+/// llama.cpp's CUDA kernels for Q8_0 and Q4_0 weights do, which round A
+/// the same way.
+fn code_sums(w: &mut String, g: &Gemm, share: usize, xs: &dyn Fn(usize) -> Vec<String>, pad: &str) {
+    const WORD: [&str; 4] = ["x", "y", "z", "w"];
+    let q4 = g.b.dtype == DType::Q4;
+    let words = QBLOCK / 4;
+    for i in 0..g.m {
+        let xs = xs(i);
+        let mut most: Vec<String> = xs.iter().map(|x| format!("fabsf({x})")).collect();
+        while most.len() > 1 {
+            most = (most.chunks(2))
+                .map(|p| format!("fmaxf({}, {})", p[0], p[1]))
+                .collect();
+        }
+        writeln!(w, "{pad}    float m{i}_ = {};", most[0]).unwrap();
+        writeln!(
+            w,
+            "{pad}    float r{i}_ = m{i}_ > 0.0f ? 127.0f / m{i}_ : 0.0f;"
+        )
+        .unwrap();
+        for (k, x) in xs.chunks(4).enumerate() {
+            let x: Vec<String> = x.iter().map(|x| format!("{x} * r{i}_")).collect();
+            writeln!(
+                w,
+                "{pad}    uint32_t a{i}_{k}_ = frugl_cuda_codes({});",
+                x.join(", ")
+            )
+            .unwrap();
+        }
+        if q4 {
+            writeln!(w, "{pad}    int n{i}_ = 0;").unwrap();
+            for k in 0..words {
+                writeln!(
+                    w,
+                    "{pad}    n{i}_ = frugl_cuda_dp4a(a{i}_{k}_, 0x01010101u, n{i}_);"
+                )
+                .unwrap();
+            }
+        }
+    }
+    for c in 0..share {
+        writeln!(w, "{pad}    {{").unwrap();
+        writeln!(w, "{pad}        float e = frugl_bf16_load(e{c});").unwrap();
+        // The words of the codes of B that meet word `k` of those of A.
+        let b: Vec<String> = match q4 {
+            true => (0..words)
+                .map(|k| {
+                    let word = format!("y{c}_0.{}", WORD[k % 4]);
+                    match k < words / 2 {
+                        true => format!("{word} & 0x0f0f0f0fu"),
+                        false => format!("{word} >> 4 & 0x0f0f0f0fu"),
+                    }
+                })
+                .collect(),
+            false => (0..words)
+                .map(|k| format!("y{c}_{}.{}", k / 4, WORD[k % 4]))
+                .collect(),
+        };
+        for i in 0..g.m {
+            writeln!(w, "{pad}        int t{i} = 0;").unwrap();
+            for (k, b) in b.iter().enumerate() {
+                writeln!(
+                    w,
+                    "{pad}        t{i} = frugl_cuda_dp4a({b}, a{i}_{k}_, t{i});"
+                )
+                .unwrap();
+            }
+            let t = match q4 {
+                true => format!("(t{i} - 8 * n{i}_)"),
+                false => format!("t{i}"),
+            };
+            writeln!(
+                w,
+                "{pad}        s{i}_{c} = s{i}_{c} + (float){t} * (m{i}_ / 127.0f) * e;"
+            )
+            .unwrap();
+        }
+        writeln!(w, "{pad}    }}").unwrap();
+    }
 }
 
 /// Threads per column of C for a row of B of `chunks` loads: a power of

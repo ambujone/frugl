@@ -163,6 +163,28 @@ FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
 #endif
 }
 
+/* Four values, each rounded to the nearest integer and kept as a code of
+ * 8 bits, in one word: the first in its lowest byte. */
+FRUGL_FN uint32_t frugl_cuda_codes(float a, float b, float c, float d)
+{
+    return ((uint32_t)(int)rintf(a) & 255u) | ((uint32_t)(int)rintf(b) & 255u) << 8 |
+           ((uint32_t)(int)rintf(c) & 255u) << 16 | ((uint32_t)(int)rintf(d) & 255u) << 24;
+}
+
+/* c plus the four products of the signed bytes of a and b, which a GPU
+ * from compute capability 6.1 has an instruction for. */
+FRUGL_FN int frugl_cuda_dp4a(uint32_t a, uint32_t b, int c)
+{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
+    return __dp4a((int)a, (int)b, c);
+#else
+    int i;
+    for (i = 0; i < 32; i += 8)
+        c += (int8_t)(a >> i) * (int8_t)(b >> i);
+    return c;
+#endif
+}
+
 /* The f16 value with the bits h in f32, as frugl_f16_load gives it, which
  * a GPU has an instruction for. */
 FRUGL_FN float frugl_cuda_f16(uint16_t h)
