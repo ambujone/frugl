@@ -33,10 +33,11 @@
 //! The sum of the parts `dx` is one sum of all their products, where each
 //! part was rounded before it was added.
 //!
-//! The planner moves the update of each matrix to right after its gradient
-//! `da`, which is then read before the next one is computed. So in a
-//! planned step only the first of the three applies today.
+//! The gradients `da` are joined only if nothing reads one of them before
+//! the last is computed. The planner moves the update of each matrix up to
+//! its gradient, so it asks [`joined_gradients`] what to wait for.
 
+use crate::schedule::plain;
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Persistent};
 use std::collections::BTreeMap;
 
@@ -404,4 +405,16 @@ pub(crate) fn joins(g: &Graph, plain: &[bool]) -> Joins {
         joins,
         place: f.place,
     }
+}
+
+/// For each join that [`schedule_for`](crate::schedule_for) makes of the
+/// backward pass of `g` for [`Target::Cuda`](crate::Target::Cuda), the
+/// matmuls that compute the gradients of its matrices and those that compute
+/// the parts of the gradient of its value. They stay joined only if nothing
+/// reads one of the gradients before the last of them is computed.
+pub fn joined_gradients(g: &Graph) -> Vec<Vec<NodeId>> {
+    (joins(g, &plain(g)).joins.into_iter())
+        .filter(|join| !join.weight.nodes.is_empty())
+        .map(|join| [join.weight.nodes, join.input].concat())
+        .collect()
 }

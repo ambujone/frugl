@@ -2,12 +2,13 @@
 //! take over the memory of dying inputs and recomputation.
 
 use frugl_autodiff::{Optimizer, build_step};
+use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Phase, text};
 use frugl_plan::{
     Allow, Fit, FitError, Planner, Tier, choose, fit, fit_for, fmt_bytes, inline, liveness,
     prepare, rewrite, verify,
 };
-use frugl_sched::{BufKind, KernelProgram, Target, schedule};
+use frugl_sched::{BufKind, Kernel, KernelBody, KernelProgram, Target, schedule};
 use std::borrow::Cow;
 
 fn step(src: &str) -> Graph {
@@ -386,12 +387,12 @@ fn a_llama_step_keeps_its_plans() {
 #[test]
 fn rewrite_keeps_outputs_and_updates() {
     let g = tiny();
-    let same = rewrite(&g, &[]);
+    let same = rewrite(&g, &[], Target::Cpu);
     same.validate().unwrap();
     assert_eq!(same.outputs.len(), g.outputs.len());
     assert!(same.nodes.len() <= g.nodes.len());
     let all = choose(&g, |_| Tier::All);
-    let r = rewrite(&g, &all);
+    let r = rewrite(&g, &all, Target::Cpu);
     r.validate().unwrap();
     let phases = |g: &Graph, p: Phase| g.nodes.iter().filter(|n| n.origin.phase == p).count();
     for p in [Phase::Backward, Phase::Update] {
@@ -401,6 +402,102 @@ fn rewrite_keeps_outputs_and_updates() {
     assert!(phases(&r, Phase::Recompute) > 0);
     assert!(r.nodes.iter().all(|n| n.origin.phase != Phase::Recompute
         || n.origin.scope.starts_with("recompute/")));
+}
+
+/// Three adapters of rank 2 that read the same value in each of two layers,
+/// between full matrices with more rows than fit in a join with them.
+const ADAPTERS: &str = "
+const V = 16;  const C = 16;  const L = 2;  const K = 2;  const B = 2;  const T = 4;
+model Net {
+  param emb: f32[V, C]    = normal(0.5);
+  param w:   f32[L, C, C] = normal(0.2);
+  param a1:  f32[L, K, C] = normal(0.2);
+  param b1:  f32[L, C, K] = normal(0.2);
+  param a2:  f32[L, K, C] = normal(0.2);
+  param b2:  f32[L, C, K] = normal(0.2);
+  param a3:  f32[L, K, C] = normal(0.2);
+  param b3:  f32[L, C, K] = normal(0.2);
+}
+fn forward(m: Net, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.emb[idx];
+  for l in 0..L {
+    let h = tanh(x);
+    let p = h @ m.w[l].T + (h @ m.a1[l].T) @ m.b1[l].T;
+    let q = h @ m.w[l].T + (h @ m.a2[l].T) @ m.b2[l].T;
+    let r = h @ m.w[l].T + (h @ m.a3[l].T) @ m.b3[l].T;
+    x = x + tanh(p) * tanh(q) + tanh(r);
+  }
+  return x @ m.emb.T;
+}
+optimizer Momentum(lr: f32, mu: f32 = 0.9) {
+  state u = zeros;
+  step(p, g, t) {
+    u = mu * u + g;
+    p = p - lr * u;
+  }
+}
+train net {
+  model     Net;
+  data      train = tokens(\"chars.txt\", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer Momentum(lr = 0.1);
+  steps     1;
+}";
+
+/// For CUDA the updates of adapters that read the same value wait until
+/// the gradients of all their matrices are computed, so that one GEMM
+/// computes them. They come right after each other and are still written in
+/// place. The step of another target keeps its order.
+#[test]
+fn updates_wait_for_gradients_that_are_joined_for_cuda() {
+    let g = step(ADAPTERS);
+    let plan = |target| fit_for(&g, None, Allow::default(), target).unwrap();
+    let (cpu, gpu, cuda) = (plan(Target::Cpu), plan(Target::Gpu), plan(Target::Cuda));
+    assert_eq!(cpu.graph, gpu.graph);
+    assert_ne!(cpu.graph, cuda.graph);
+    cuda.graph.validate().unwrap();
+    assert_eq!(cuda.in_place.done, cuda.in_place.total);
+    let gemms = |f: &Fit| {
+        let gemm = |k: &&Kernel| matches!(k.body, KernelBody::Gemm(_));
+        f.program.kernels.iter().filter(gemm).count()
+    };
+    // Each layer saves 2 of the 3 products with the matrices, 2 of their
+    // gradients and 2 parts of the gradient of the value.
+    assert_eq!(gemms(&gpu) - gemms(&cuda), 2 * 6);
+    let kernels = &cuda.program.kernels;
+    for layer in ["1", "0"] {
+        let of = |k: &Kernel| {
+            let scope = &k.origin.scope;
+            scope.starts_with("update/a") && scope.ends_with(&format!(".{layer}"))
+        };
+        let first = kernels.iter().position(of).unwrap();
+        // One kernel for each state and one for each matrix.
+        assert!(kernels[first..first + 6].iter().all(of), "layer {layer}");
+        assert_eq!(kernels.iter().filter(|k| of(k)).count(), 6);
+    }
+}
+
+/// Every plan of a step with joined matmuls computes the same loss and
+/// updates, whatever it recomputes.
+#[test]
+fn plans_with_joined_gradients_give_the_same_results() {
+    let g = step(ADAPTERS);
+    let mut env: Env<f64> = Env::new(&g, 3);
+    let tokens = |k: usize| Tensor::new([2, 4], (0..8).map(|i| (i * k % 16) as f64).collect());
+    env.inputs = [5, 3].map(|k| Some(tokens(k))).to_vec();
+    env.scalars = vec![Some(1.0); g.scalars.len()];
+    let run = |g: &Graph| {
+        let mut env = env.clone();
+        let loss = eval_graph(g, &mut env).unwrap().remove(0).data;
+        (loss, env.params, env.states)
+    };
+    let want = run(&g);
+    for tier in [Tier::Keep, Tier::Cheap, Tier::All] {
+        let r = rewrite(&g, &choose(&g, |_| tier), Target::Cuda);
+        r.validate().unwrap();
+        assert!(run(&r) == want, "{tier:?}");
+        frugl_plan::prepare(&r, Target::Cuda).unwrap();
+    }
 }
 
 const BF16: Allow = Allow {
@@ -636,8 +733,8 @@ fn a_swiglu_layer_keeps_only_the_gate_and_its_tanh() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/swiglu.fgir");
     let (g, ops) = inlined(src);
     assert_eq!(ops, ["mul", "add", "mul"]);
-    let keep = rewrite(&g, &[]);
     for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let keep = rewrite(&g, &[], target);
         let (p, _, _) = prepare(&keep, target).unwrap();
         let f = fit_for(&g, None, Allow::default(), target).unwrap();
         assert!(f.recompute.is_empty());

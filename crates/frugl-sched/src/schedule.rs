@@ -1007,7 +1007,7 @@ fn filled(g: &Graph) -> Vec<Option<NodeId>> {
 
 /// Whether each node is a matmul whose GEMM has neither limits nor picked
 /// matrices.
-fn plain(g: &Graph) -> Vec<bool> {
+pub(crate) fn plain(g: &Graph) -> Vec<bool> {
     let picked = picked(g);
     let filled = filled(g);
     let plain = |(i, node): (usize, &Node)| {

@@ -665,7 +665,7 @@ impl<'a> Planner<'a> {
         if missing.is_empty() {
             return;
         }
-        let graph = rewrite(&self.g, &p.marks);
+        let graph = rewrite(&self.g, &p.marks, self.target);
         let mut low: Option<(DType, Graph)> = None;
         for s in missing {
             let g = match s.activations {
@@ -914,7 +914,7 @@ fn make(
     s: Store,
     target: Target,
 ) -> Result<Fit, FitError> {
-    let graph = rewrite(g, marks);
+    let graph = rewrite(g, marks, target);
     let recomputed = graph
         .nodes
         .iter()
