@@ -9,7 +9,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). The rules that matter most:
   `cargo clippy --workspace --all-targets -- -D warnings` and
   `FRUGL_REQUIRE_TOOLS=1 cargo test --workspace`.
 - A user-visible change adds a line under Unreleased in `CHANGELOG.md`.
-- Don't copy code from other projects unless its license allows use under
-  both MIT and Apache 2.0, and say where it came from.
+- Don't copy code from other projects unless its license allows use in an
+  MIT project. Keep its notice and say where it came from.
 
 The person who opens the pull request is responsible for every line in it.

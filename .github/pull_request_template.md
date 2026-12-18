@@ -9,8 +9,8 @@ How it was tested:
 - [ ] New or changed behavior has a test
 - [ ] Numbers quoted in the README or `docs/` still match
 - [ ] A user-visible change has a line under Unreleased in `CHANGELOG.md`
-- [ ] Any code taken from another project is under a license compatible with
-  MIT and Apache 2.0 and says where it came from
+- [ ] Any code taken from another project is under a license that allows use
+  in an MIT project, keeps its notice and says where it came from
 
 By opening this pull request you agree that your contribution is licensed
-under MIT or Apache 2.0, as described in [CONTRIBUTING.md](https://github.com/ambujone/frugl/blob/main/CONTRIBUTING.md#license).
+under the MIT license, as described in [CONTRIBUTING.md](https://github.com/ambujone/frugl/blob/main/CONTRIBUTING.md#license).

@@ -165,12 +165,11 @@ It keeps `main` working for everyone while the fix is found.
 
 ## License
 
-frugl is licensed under either the MIT license or the Apache License 2.0,
-at your option. Unless you say otherwise, any contribution you submit for
-inclusion in frugl is licensed the same way, with no additional terms or
-conditions.
+frugl is licensed under the [MIT license](LICENSE). Unless you say
+otherwise, any contribution you submit for inclusion in frugl is licensed
+the same way, with no additional terms or conditions.
 
 Only submit code you wrote or have the right to submit. If you port code
-from another project, its license must allow use under both MIT and
-Apache 2.0. The pull request and a comment in the code say where it
-came from. Code under the GPL or with no license can't be merged.
+from another project, its license must allow use in an MIT project and its
+notice stays with the code. The pull request and a comment in the code say
+where it came from. Code under the GPL or with no license can't be merged.
