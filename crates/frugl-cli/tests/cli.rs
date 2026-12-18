@@ -575,7 +575,7 @@ fn quantized_weights_plan_and_sample() {
     let out = frugl(&["sample", tiny, "--load", ck, "--weights", "q5"]);
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        "error: --weights needs bf16, f32, q8 or q4\n"
+        "error: --weights needs bf16, f16, f32, q8 or q4\n"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -41,7 +41,7 @@ usage:
                                forward graph, in the interpreter, print
                                outputs and updated values
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
-                [--weights bf16|f32|q8|q4]
+                [--weights bf16|f16|f32|q8|q4]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -221,13 +221,17 @@ options for train:
                                prompt into tokens
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.8)
-  --weights bf16|f32|q8|q4     store the params that the train block
+  --weights bf16|f16|f32|q8|q4 store the params that the train block
                                freezes in bf16, which takes half their
                                memory, or in f32. Each op still computes
                                in f32. The default is bf16.
                                Weights from a bf16 file keep their
                                values, and f32 values are rounded to
-                               nearest even. q8 and q4 quantize the
+                               nearest even. f16 is for --backend cuda,
+                               whose matmuls read f16 weights as they
+                               are stored: it rounds every weight to
+                               f16, which holds magnitudes from 2^-24
+                               to 65504. q8 and q4 quantize the
                                frozen weights of matmuls and the token
                                embedding, as for sample, so that LoRA
                                trains on a quantized model (QLoRA)
@@ -276,7 +280,7 @@ options for sample:
                                run the forward model in C (default), in
                                the interpreter (default without `cc`) or
                                on the GPU, all in f32
-  --weights bf16|f32|q8|q4     store the params in bf16 (default), which
+  --weights bf16|f16|f32|q8|q4 store the params in bf16 (default), which
                                takes half the memory of f32. Each op still
                                computes in f32. Weights from a bf16 file
                                keep their values, and f32 values are
@@ -311,7 +315,7 @@ options for chat:
                                --image-tokens). A program has its own T
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
-  --seed N, --backend c|interp|metal|cuda, --weights bf16|f32|q8|q4,
+  --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for sample
   In the chat, /reset starts the conversation over and /exit, or the end
@@ -348,7 +352,7 @@ options for serve:
                                likely as the most likely one (default: 0,
                                1 and 0, which draw from every token)
   --load FILE, --tokenizer FILE, --seed N, --backend c|interp|metal|cuda,
-  --weights bf16|f32|q8|q4, --portable-gemm, --gemm tiled|mps, --threads N
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps, --threads N
                                as for chat
   It serves GET /v1/models and POST /v1/chat/completions with messages,
   max_tokens, temperature, top_p, stop, seed and stream, and top_k and
@@ -383,7 +387,7 @@ options for new:
                                frozen)
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
-  --weights bf16|f32|q8|q4     how the program stores the model's frozen
+  --weights bf16|f16|f32|q8|q4 how the program stores the model's frozen
                                weights (default: bf16). q8 and q4
                                quantize them, as QLoRA does, so that a
                                larger model fits. The program then says
@@ -412,7 +416,7 @@ options for fit:
                                GRPO 8)
   --context T                  tokens in a row, or the context to
                                generate text in (default: 1024)
-  --weights bf16|f32|q8|q4     how generating text stores the weights,
+  --weights bf16|f16|f32|q8|q4 how generating text stores the weights,
                                and LoRA its frozen ones (default: bf16)
 options for export:
   --load FILE                  the params to write (required), read as
@@ -2886,7 +2890,7 @@ fn talk(
 /// The weights that `--weights` names.
 fn parse_weights(v: Option<&String>) -> Result<frugl_train::Weights, String> {
     v.and_then(|v| frugl_train::Weights::parse(v))
-        .ok_or_else(|| "--weights needs bf16, f32, q8 or q4".into())
+        .ok_or_else(|| "--weights needs bf16, f16, f32, q8 or q4".into())
 }
 
 /// The line that names the params a run starts from their init because

@@ -835,10 +835,12 @@ impl Trainer {
                         },
                     });
                 }
-                // A param stored in bf16, q8 or q4 is saved as the f32
+                // A param stored in bf16, f16, q8 or q4 is saved as the f32
                 // values it widens to exactly.
                 None if ty.dtype != DType::F32
-                    && !(param && (ty.dtype == DType::BF16 || ty.dtype.is_quantized())) =>
+                    && !(param
+                        && (matches!(ty.dtype, DType::BF16 | DType::F16)
+                            || ty.dtype.is_quantized())) =>
                 {
                     return Err(format!(
                         "`{name}` is {}, checkpoints hold only f32",

@@ -54,7 +54,7 @@ pub struct Train {
     /// Lower-precision storage the planner may use, by class of buffer.
     pub allow: Vec<(DType, String)>,
     /// The dtype the frozen params are stored in (`store q4 for frozen`):
-    /// bf16, f32, q8 or q4. `None` without the clause.
+    /// bf16, f16, f32, q8 or q4. `None` without the clause.
     pub frozen_dtype: Option<DType>,
     /// How GRPO trains, if the block has `reward` and `sample` clauses.
     pub grpo: Option<Grpo>,
@@ -633,11 +633,11 @@ fn frozen_storage(a: &AllowItem) -> R<DType> {
         );
     }
     match DType::from_name(&a.dtype.name) {
-        Some(d @ (DType::BF16 | DType::F32 | DType::Q8 | DType::Q4)) => Ok(d),
+        Some(d @ (DType::BF16 | DType::F16 | DType::F32 | DType::Q8 | DType::Q4)) => Ok(d),
         _ => err(
             a.dtype.span,
             format!(
-                "cannot store frozen params in `{}`, use bf16, f32, q8 or q4",
+                "cannot store frozen params in `{}`, use bf16, f16, f32, q8 or q4",
                 a.dtype.name
             ),
         ),

@@ -27,7 +27,7 @@ use crate::encoder::Values;
 use crate::kv::{CLASSES, PICKED};
 use crate::learned::Learned;
 use crate::pictures::{self, INPUTS, Placed, Shown};
-use crate::safetensors::bf16_to_f32;
+use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{Each, Weights, greedy_steps, plan_greedy, plan_models, plan_short, stored};
 use crate::{
     Batch, Engine, Feed, Feeds, Kv, LOGITS, Logits, Predict, Run, RunOptions, Sampled, Sampling,
@@ -37,7 +37,7 @@ use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GemmLib, Options, emit};
 use frugl_codegen_cuda::Widen;
 use frugl_codegen_metal::GemmKernel;
-use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16};
+use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
 use frugl_plan::{Plan, prepare};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
@@ -1840,7 +1840,8 @@ fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
         .chunks(n)
         .map(|c| match dtype {
             DType::F32 => f32::from_ne_bytes(c.try_into().unwrap()),
-            DType::BF16 => f32::from_bits((u16::from_ne_bytes(c.try_into().unwrap()) as u32) << 16),
+            DType::BF16 => bf16_to_f32(u16::from_ne_bytes(c.try_into().unwrap())),
+            DType::F16 => f16_to_f32(u16::from_ne_bytes(c.try_into().unwrap())),
             DType::I32 => i32::from_ne_bytes(c.try_into().unwrap()) as f32,
             DType::I8 => c[0] as i8 as f32,
             _ => c[0] as f32,
@@ -2218,8 +2219,8 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
-    /// Sets persistent tensor `i` of program `p`, stored as f32, bf16, i8,
-    /// q8 or q4, to `vals`, as [`Model::fill`] sets it.
+    /// Sets persistent tensor `i` of program `p`, stored as f32, bf16, f16,
+    /// i8, q8 or q4, to `vals`, as [`Model::fill`] sets it.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
         let mut f = self.fill(p, i, vals.len())?;
         f.put(Piece::F32(vals));
@@ -2234,7 +2235,7 @@ impl<'a> Model<'a> {
         let b = p.buffer(p.persistent[i]);
         let known = matches!(
             b.dtype,
-            DType::F32 | DType::BF16 | DType::I8 | DType::Q8 | DType::Q4
+            DType::F32 | DType::BF16 | DType::F16 | DType::I8 | DType::Q8 | DType::Q4
         );
         if !known || b.elems != n {
             return Err(format!(
@@ -2366,9 +2367,9 @@ impl Drop for Model<'_> {
 }
 
 /// Sets a persistent tensor from its values, given a piece at a time in
-/// order. An f32 tensor takes each value, a bf16 one each value rounded to
-/// nearest even, which keeps a value that came from bf16 exactly, and an
-/// i8 one each value as an integer. A q8 or q4 tensor quantizes them a few
+/// order. An f32 tensor takes each value, a bf16 or f16 one each value
+/// rounded to nearest even, which keeps a value that came from bf16 exactly
+/// in bf16, and an i8 one each value as an integer. A q8 or q4 tensor quantizes them a few
 /// blocks at a time, so no copy of the tensor is made. A large piece is
 /// split among all cores.
 struct Fill<'a> {
@@ -2394,20 +2395,20 @@ impl Fill<'_> {
             let out = self.out[self.at * size..].chunks_mut(Self::TASK * size);
             in_parallel(piece.chunks(Self::TASK).zip(out), |(piece, out)| {
                 let out = out.chunks_mut(size);
-                match (piece, size) {
-                    (Piece::Bf16(v), 2) => {
+                match (piece, dtype) {
+                    (Piece::Bf16(v), DType::BF16) => {
                         for (d, &h) in out.zip(v) {
                             d.copy_from_slice(&h.to_ne_bytes());
                         }
                     }
                     (Piece::Bf16(v), _) => {
                         for (d, &h) in out.zip(v) {
-                            store(d, bf16_to_f32(h));
+                            store(d, dtype, bf16_to_f32(h));
                         }
                     }
                     (Piece::F32(v), _) => {
                         for (d, &x) in out.zip(v) {
-                            store(d, x);
+                            store(d, dtype, x);
                         }
                     }
                 }
@@ -2483,11 +2484,12 @@ fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
     });
 }
 
-/// Stores `x` into `d`, the bytes of an f32, bf16 or i8 value.
-fn store(d: &mut [u8], x: f32) {
-    match d.len() {
-        4 => d.copy_from_slice(&x.to_ne_bytes()),
-        2 => d.copy_from_slice(&to_bf16(x).to_ne_bytes()),
+/// Stores `x` into `d`, the bytes of an f32, bf16, f16 or i8 value.
+fn store(d: &mut [u8], dtype: DType, x: f32) {
+    match dtype {
+        DType::F32 => d.copy_from_slice(&x.to_ne_bytes()),
+        DType::BF16 => d.copy_from_slice(&to_bf16(x).to_ne_bytes()),
+        DType::F16 => d.copy_from_slice(&to_f16(x).to_ne_bytes()),
         _ => d[0] = x as i8 as u8,
     }
 }
@@ -2698,14 +2700,14 @@ mod tests {
             .map(|i| to_bf16(((i * 7919 % 1013) as f32 - 506.0) * 1e-3 * (1 + i % 5) as f32))
             .collect();
         let x: Vec<f32> = bits.iter().map(|&b| bf16_to_f32(b)).collect();
-        for dtype in [DType::Q8, DType::Q4, DType::BF16, DType::F32] {
+        for dtype in [DType::Q8, DType::Q4, DType::BF16, DType::F16, DType::F32] {
             let want = match dtype.is_quantized() {
                 true => frugl_interp::quantize(dtype, &x),
                 false => x
                     .iter()
                     .flat_map(|&v| {
                         let mut d = vec![0; dtype.size()];
-                        store(&mut d, v);
+                        store(&mut d, dtype, v);
                         d
                     })
                     .collect(),
