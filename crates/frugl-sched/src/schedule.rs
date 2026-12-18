@@ -566,12 +566,12 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
 const PICKED_READERS: &str = "picked matrices are read only by matmuls, as B";
 
 const FUSED_READERS: &str = "fused values are read only by elementwise ops, reductions, \
-     softmaxes, masks, dropouts and concats";
+     softmaxes, masks, dropouts, concats and pads";
 
 /// Elementwise nodes whose every use ends up in one kernel, and that are
 /// neither outputs nor updates: each reader is an elementwise op, a
-/// reduction, a softmax, a causal mask, a dropout or a concat, and is that
-/// kernel's node or is itself fused into it. The kernel computes them
+/// reduction, a softmax, a causal mask, a dropout, a concat or a pad, and
+/// is that kernel's node or is itself fused into it. The kernel computes them
 /// where it reads them, once per element in each of its loops that do, so
 /// they get no kernel and no buffer. A softmax reads its input in two
 /// loops. Each element is computed by the same ops in the same order as
@@ -608,6 +608,7 @@ fn fusable(g: &Graph, sums: &[Option<Sum>], scales: &[Option<(NodeId, f32)>]) ->
                     | Op::CausalMask { .. }
                     | Op::Dropout { .. }
                     | Op::Concat { .. }
+                    | Op::Pad { .. }
             );
         let to = match (reads, fuse[i]) {
             (false, _) => None,
