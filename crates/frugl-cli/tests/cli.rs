@@ -1853,6 +1853,7 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     assert!(run.status.success(), "{run:?}");
     let src = std::fs::read_to_string(&out).unwrap();
     assert!(src.contains("\n  store     q4 for frozen;"), "{src}");
+    assert!(src.contains("frozen params in 4 bits (QLoRA)\n"), "{src}");
     let persistent = |args: &[&str]| -> u64 {
         let run = frugl(&[&["plan", &out][..], args].concat());
         assert!(run.status.success(), "{run:?}");
@@ -1863,6 +1864,12 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     };
     let (q4, bf16) = (persistent(&[]), persistent(&["--weights", "bf16"]));
     assert!(q4 < bf16 / 2, "{q4} {bf16}");
+    // f16 is not QLoRA and its line says nothing of bits.
+    let f16 = ["--lora", "4", "--weights", "f16"];
+    let run = frugl(&[&["new", &config, "-o", &out][..], &f16].concat());
+    assert!(run.status.success(), "{run:?}");
+    let src = std::fs::read_to_string(&out).unwrap();
+    assert!(src.contains("\n  store     f16 for frozen;\n"), "{src}");
 
     // GRPO: groups of 8 replies by default, scored by reward.py.
     let run = frugl(&["new", &config, "-o", &out, "--grpo"]);
