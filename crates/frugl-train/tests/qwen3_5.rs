@@ -25,6 +25,7 @@
 
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::DType;
+use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
@@ -594,6 +595,151 @@ fn loss_and_gradients_match_transformers() {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The LoRA layers of a block that read the same value run their first
+/// products as one GEMM on an NVIDIA GPU: those of the query, key and value
+/// layers of a block with full attention and those of the gate and up
+/// layers of every block. Each such group of layers has one kernel that
+/// copies its matrices and saves a GEMM for each layer but one. The
+/// products of their gradients are joined only if every reader of a
+/// gradient comes after the last of them. A fitted step updates each
+/// matrix right after its gradient, so there they stay as they are. The
+/// gradients stay those of the C step. The params lie where they did, so a
+/// checkpoint and a safetensors file of them have the bytes of the C
+/// step's before a step and the same tensors after one.
+#[test]
+fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let idx = numbers(golden.get("idx").unwrap());
+    let batch = Batch {
+        tgt: (0..idx.len()).map(|i| ((i * 5 + 1) % 64) as f64).collect(),
+        idx,
+        mask: None,
+        adv: None,
+    };
+    let dir = dir("qwen3-5-join");
+    let (_, params) = model(&config(true), &dir);
+    let lora = Some(Lora::new(2, Lora::targets("all").unwrap()));
+    let m = tuned(&config(true), 2, 12, lora, true);
+    // Writes the data files.
+    trainer(&m, &dir, &batch);
+    let fitted = |target: Target| {
+        let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
+        t.fit_for(None, target).unwrap();
+        t
+    };
+    let (c, t) = (fitted(Target::Cpu), fitted(Target::Cuda));
+
+    // The GEMMs of the step and those that each join saves.
+    let gemms = |target: Target| {
+        let p = frugl_sched::schedule_for(&t.step, target).unwrap();
+        let name = |b: frugl_sched::BufferId| p.buffer(b).name.as_str();
+        let gemms: Vec<&frugl_sched::Gemm> = (p.kernels.iter())
+            .filter_map(|k| match &k.body {
+                frugl_sched::KernelBody::Gemm(g) => Some(g),
+                frugl_sched::KernelBody::Loop(_) => None,
+            })
+            .collect();
+        let joins = p.buffers.iter().filter(|b| b.name.ends_with(".down"));
+        let saved: Vec<usize> = (0..joins.count())
+            .map(|j| {
+                let of = |part: &str| format!("join{j}.{part}");
+                let copy = (p.kernels.iter()).find(|k| name(k.writes()[0]) == of("matrices"));
+                let frugl_sched::KernelBody::Loop(copy) = &copy.unwrap().body else {
+                    panic!("a GEMM writes the matrices of join {j}")
+                };
+                let grads = gemms.iter().filter(|g| name(g.c.buf) == of("grads"));
+                let input = (gemms.iter())
+                    .any(|g| name(g.a.buf) == of("grads") && name(g.b.buf) == of("matrices"));
+                let (n, grads) = (copy.passes.len(), grads.count());
+                assert!(grads == 0 || grads == n, "join {j}");
+                (n - 1) * (1 + if grads == n { 1 + input as usize } else { 0 })
+            })
+            .collect();
+        (gemms.len(), saved)
+    };
+    let (plain, none) = gemms(Target::Gpu);
+    let (fewer, saved) = gemms(Target::Cuda);
+    assert!(none.is_empty());
+    // 6 blocks, 2 of them with full attention: two layers are joined in
+    // each block and three more in those two.
+    assert!(saved.len() >= 8, "{saved:?}");
+    assert!(saved.contains(&1) && saved.contains(&2), "{saved:?}");
+    assert_eq!(plain - fewer, saved.iter().sum::<usize>());
+
+    if !tools::have_cc() {
+        eprintln!("the compiled steps are skipped, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let cuda = match std::env::var_os("FRUGL_CUDA_NVCC") {
+        Some(v) if v == "1" => Device::Cuda,
+        _ => Device::CudaEmulated,
+    };
+    let start = |steps: u64| RunOptions {
+        from: Some(with_lora(&m, params.clone())),
+        batch: Some(&batch),
+        ..RunOptions::new(steps, 0)
+    };
+    let (on_c, on_cuda) = (
+        c.build_c(&opts).unwrap(),
+        t.build_native(&opts, cuda, || {}).unwrap(),
+    );
+    let files = |t: &Trainer, env: Env<f32>, steps: u64, name: &str| {
+        let ck = t.checkpoint(env, steps).unwrap();
+        let tensors: Vec<(String, Vec<usize>)> = (ck.params.iter().chain(&ck.states))
+            .map(|s| (s.name.clone(), s.shape.clone()))
+            .collect();
+        let paths = [format!("{name}.ck"), format!("{name}.safetensors")].map(|f| dir.join(f));
+        ck.write(&paths[0]).unwrap();
+        t.write_safetensors(&ck.params, &paths[1], false).unwrap();
+        (tensors, paths.map(|p| std::fs::read(p).unwrap()))
+    };
+    // The params that a step's memory was loaded with are saved unchanged.
+    let before = |t: &Trainer, step, name: &str| {
+        files(t, t.run_c(step, start(0), |_| {}).unwrap().env, 0, name)
+    };
+    assert!(before(&c, &on_c, "c0") == before(&t, &on_cuda, "cuda0"));
+
+    let (want, got) = (
+        c.run_c(&on_c, start(1), |_| {}).unwrap(),
+        t.run_c(&on_cuda, start(1), |_| {}).unwrap(),
+    );
+    assert!((got.losses[0] - want.losses[0]).abs() < 1e-5 * want.losses[0].abs());
+    let (want_grads, got_grads) = (
+        grads(&m, &c, &want.env.states),
+        grads(&m, &t, &got.env.states),
+    );
+    assert_eq!(want_grads.len(), got_grads.len());
+    let mut worst = 0f64;
+    for (name, w) in &want_grads {
+        let diff = largest_diff(got_grads[name].iter().copied(), w) / norm(w.iter().copied());
+        assert!(diff < 1e-4, "{name}: off by {diff:.1e} of the norm");
+        worst = worst.max(diff);
+    }
+    println!(
+        "{} joins save {} of {plain} GEMMs, gradients of {} tensors within {worst:.1e} of the norm of C's",
+        saved.len(),
+        saved.iter().sum::<usize>(),
+        want_grads.len()
+    );
+    // The same tensors in files of the same sizes, with the same header
+    // in the safetensors file.
+    let (want, got) = (files(&c, want.env, 1, "c1"), files(&t, got.env, 1, "cuda1"));
+    assert_eq!(want.0, got.0);
+    let header = |f: &[u8]| {
+        let n = u64::from_le_bytes(f[..8].try_into().unwrap()) as usize;
+        f[..8 + n].to_vec()
+    };
+    for (w, g) in want.1.iter().zip(&got.1) {
+        assert_eq!(w.len(), g.len());
+    }
+    assert!(header(&want.1[1]) == header(&got.1[1]));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The lists of tokens in the field `name` of `j`.
