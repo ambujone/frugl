@@ -251,7 +251,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
       if (x.u === 1) x.done();
     }
     see.moves = see.moves.filter((x) => x.u < 1);
-    for (const k of ["x", "y", "k"]) b[k] += (r[k] - b[k]) * (calm() ? 1 : 1 - Math.exp(-dt * 6));
+    for (const k of ["x", "y", "k"]) b[k] = Math.abs(r[k] - b[k]) < 0.01 ? r[k] : b[k] + (r[k] - b[k]) * (calm() ? 1 : 1 - Math.exp(-dt * 6));
     if (!hold && !see.held && see.t > see.rest && !calm()) { see.speed += ((rub ? 0.22 : 0.1) - see.speed) * dt * 3; see.yaw += see.speed * dt; } else see.speed = 0;
     if (canvas.width !== Math.round(r.w * many) || canvas.height !== Math.round(r.h * many)) { canvas.width = Math.round(r.w * many); canvas.height = Math.round(r.h * many); }
     if (rub) { wipe(); guide(b, !!next); }
@@ -263,7 +263,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
   // Some real numbers close to the eye. Each one flies to its own dot.
   function scatter(exact) {
     numbers = [];
-    const b = room(), most = Math.min(b.w * 0.25, b.h * 0.2), list = Array.from({ length: 4000 }, (_, i) => (i * 7919 + 4096) % COUNT).filter((i) => Math.abs(exact[i]) > 0.03 && Math.abs(exact[i]) < 0.9).filter((i, k, all) => k < 400 && all.findIndex((j) => exact[j].toFixed(3) === exact[i].toFixed(3)) === k), taken = [];
+    const b = room(), seen = new Set(), most = Math.min(b.w * 0.25, b.h * 0.2), list = Array.from({ length: 4000 }, (_, i) => (i * 7919 + 4096) % COUNT).filter((i) => Math.abs(exact[i]) > 0.03 && Math.abs(exact[i]) < 0.9).slice(0, 400).filter((i) => !seen.has(exact[i].toFixed(3)) && seen.add(exact[i].toFixed(3))), taken = [];
     let luck = 5;
     const rand = () => (luck = Math.imul(luck, 1664525) + 1013904223 >>> 0) / 2 ** 32;
     // From the largest to the smallest, each where it covers no other one.
@@ -351,7 +351,8 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     if (m.type === "frame") {
       const x = now.films[m.job], first = now.films[0].frames[0]?.exact ?? m.exact;
       // The 320 numbers that start at 1 count from there and all others from 0.
-      m.dots = Int8Array.from(m.exact, (v, i) => tint(v - (first[i] === 1 ? 1 : 0)));
+      m.dots = new Int8Array(COUNT);
+      for (let i = 0; i < COUNT; i++) m.dots[i] = tint(m.exact[i] - (first[i] === 1 ? 1 : 0));
       x.frames.push(m);
       if (m.step === m.steps) { x.end = m; x.ok(m); } else if (m.step) m.exact = null;
     } else if (m.type === "left") left(m);
@@ -359,8 +360,9 @@ function makeBrain(stage, { calm, lost = () => {} }) {
   }
   // The real difference between two AIs that started with the same numbers.
   function apart(a, b) {
+    const dots = new Int8Array(COUNT);
     let changed = 0;
-    const dots = Int8Array.from(a.exact, (v, i) => { if (v !== b.exact[i]) changed++; return tint(v - b.exact[i]); });
+    for (let i = 0; i < COUNT; i++) { if (a.exact[i] !== b.exact[i]) changed++; dots[i] = tint(a.exact[i] - b.exact[i]); }
     return { dots, changed };
   }
 
@@ -652,16 +654,36 @@ function makeBrain(stage, { calm, lost = () => {} }) {
   core.onkeydown = (e) => { if (thread && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); thread.auto ||= 0.001; } };
 
   // Erasing: the numbers under the finger become 0 in the AI itself and it is asked again at once.
+  // Where each dot is on the screen. The brain stands still under a finger, so this is worked out once and not in every frame.
+  const spot = { side: new Int32Array(COUNT), x: new Float64Array(COUNT), y: new Float64Array(COUNT), z: new Float64Array(COUNT), n: 0, of: "" };
+  function place_dots(b) {
+    const of = [see.yaw, see.pitch, b.x, b.y, b.k].join();
+    if (spot.of === of) return;
+    const m = matrix(see.yaw, see.pitch), zoom = b.k * FAR;
+    let n = 0;
+    for (let i = 0; i < COUNT; i++) {
+      if (looks(m, i) < 0.05) continue;
+      const z = m[2] * at[i * 4] + m[5] * at[i * 4 + 1] + m[8] * at[i * 4 + 2], q = zoom / (FAR - z);
+      spot.side[n] = i; spot.z[n] = z;
+      spot.x[n] = b.x + (m[0] * at[i * 4] + m[6] * at[i * 4 + 2]) * q;
+      spot.y[n++] = b.y - (m[1] * at[i * 4] + m[4] * at[i * 4 + 1] + m[7] * at[i * 4 + 2]) * q;
+    }
+    spot.n = n; spot.of = of;
+  }
   function wipe() {
     if (rub.path.length) {
-      const b = see.box, m = matrix(see.yaw, see.pitch), zoom = b.k * FAR, size = BRUSH * b.k, path = rub.path, hit = [];
+      const b = see.box, size = BRUSH * b.k, path = rub.path, hit = [];
       const spots = path.length > 1 ? path : rub.sat ? [] : [path[0], path[0]];
       rub.path = hold ? [path.at(-1)] : [];
       let front = -9;
-      if (spots.length) for (let i = 0; i < COUNT; i++) {
-        if (looks(m, i) < 0.05) continue;
-        const z = m[2] * at[i * 4] + m[5] * at[i * 4 + 1] + m[8] * at[i * 4 + 2], q = zoom / (FAR - z);
-        const x = b.x + (m[0] * at[i * 4] + m[6] * at[i * 4 + 2]) * q, y = b.y - (m[1] * at[i * 4] + m[4] * at[i * 4 + 1] + m[7] * at[i * 4 + 2]) * q;
+      // Only dots in the box around this piece of the stroke can be under the finger.
+      let left = 1e9, right = -1e9, over = 1e9, under = -1e9;
+      for (const p of spots) { left = Math.min(left, p.x - size); right = Math.max(right, p.x + size); over = Math.min(over, p.y - size); under = Math.max(under, p.y + size); }
+      if (spots.length) place_dots(b);
+      if (spots.length) for (let j = 0; j < spot.n; j++) {
+        const x = spot.x[j], y = spot.y[j];
+        if (x < left || x > right || y < over || y > under) continue;
+        const i = spot.side[j], z = spot.z[j];
         for (let k = 1; k < spots.length; k++) {
           const u = spots[k - 1], v = spots[k], dx = v.x - u.x, dy = v.y - u.y, f = clamp(((x - u.x) * dx + (y - u.y) * dy) / (dx * dx + dy * dy || 1), 0, 1);
           if ((x - u.x - f * dx) ** 2 + (y - u.y - f * dy) ** 2 < size * size) { hit.push(i, z); front = Math.max(front, z); break; }
