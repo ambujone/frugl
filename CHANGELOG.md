@@ -11,6 +11,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl serve` no longer stops when Qwen 3.5, 3.6 or 3.8 writes text before a tool call in a stream. The stream sent one of the two newlines before the call as content and the server then failed with "start byte index 4 is out of bounds". The replies of Qwen3 were right.
 - `frugl serve` gives the tool calls of a reply that goes on after them. Small models often write more text after a call or between two calls. Before, such a reply came back as plain text with no calls, so an agent did nothing. Now the calls come back and the text after them is left out, as in vLLM.
 - frugl is under the MIT license only. Releases up to 0.5.9 stay under the licenses they came with.
+- Docs: [What frugl checks, tests and trusts](docs/trust.md) says in one page what you can rely on and where the gaps are.
 
 ## 0.5.9 (2026-12-18)
 
