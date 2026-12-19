@@ -40,7 +40,8 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   `examples/tinystories/llama.frugl` a small Llama.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules, the
   vector-Jacobian product that is each op's backward step, for every
-  forward op, each checked against central differences), param split for
+  forward op except `put_along_axis`, which fills the cache of a model that
+  generates text), param split for
   stacked per-layer params and step assembly. A program's own optimizer
   step is copied for every param. `.fgir` graphs, which have no optimizer,
   use the built-in SGD or AdamW.
@@ -66,8 +67,8 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
   OpenBLAS on Linux when it is installed, or a portable GEMM (general
   matrix multiply) otherwise. The portable GEMM splits large
   products over the thread pool by tiles of the output, so its results do
-  not depend on the thread count. With it the C backend matches the
-  interpreter bit for bit on every test graph.
+  not depend on the thread count. With it a small GPT trains for 50 steps to
+  the same bits as in the interpreter.
 - `frugl-codegen-metal`: the Metal backend for Apple silicon. It runs the
   kernels the GPU supports with Metal and the others with the C backend,
   on the same arena, so a model has the C backend's API and layout.
@@ -107,10 +108,12 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
 [What frugl checks, tests and trusts](trust.md) says in plain words what this
 covers and what it does not.
 
-- Each op's backward rule is checked against central differences.
-- The generated C matches the interpreter bit for bit on every test graph,
-  with the portable GEMM. Functions such as `expf` come from the system's C
-  library, so the bits can differ between machines.
+- The backward rules are checked against central differences. A cast to bf16
+  rounds, so the test of its rule only checks that the gradient is cast back.
+- With the portable GEMM the generated C trains a small GPT for 50 steps to the
+  same bits as the interpreter. Some tests of single ops ask for the same bits
+  and others allow a relative difference of 1e-5. Functions such as `expf` come
+  from the system's C library, so the bits can differ between machines.
 - Plans that reuse memory or recompute activations give the same bits as a
   plan with no reuse.
 - Loaded with the GPT-2 124M weights, frugl matches llm.c's reference

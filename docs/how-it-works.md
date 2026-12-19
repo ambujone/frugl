@@ -147,8 +147,8 @@ and 297 are the backward pass.
 
 Source: [split.rs](../crates/frugl-autodiff/src/split.rs),
 [sweep.rs](../crates/frugl-autodiff/src/sweep.rs),
-[rules.rs](../crates/frugl-autodiff/src/rules.rs) (one rule per op, each
-checked against central differences) and
+[rules.rs](../crates/frugl-autodiff/src/rules.rs) (one rule per op,
+[checked](architecture.md#how-it-is-checked) against central differences) and
 [template.rs](../crates/frugl-autodiff/src/template.rs) for the optimizer.
 
 ## 4. Memory: `frugl plan`
