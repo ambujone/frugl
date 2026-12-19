@@ -22,6 +22,7 @@ function makeHead(stage, { calm, tapped }) {
     <linearGradient id="band" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8d99a6"/><stop offset="0.25" stop-color="#f7fafc"/><stop offset="0.6" stop-color="#b3bec8"/><stop offset="1" stop-color="#6d7885"/></linearGradient>
     <radialGradient id="under"><stop offset="0" stop-color="#1d2632" stop-opacity="0.3"/><stop offset="1" stop-color="#1d2632" stop-opacity="0"/></radialGradient>
     <radialGradient id="red" cx="0.36" cy="0.26" r="0.9"><stop offset="0" stop-color="#f4655c"/><stop offset="0.5" stop-color="#d42a2e"/><stop offset="1" stop-color="#98141d"/></radialGradient>
+    <radialGradient id="cover" cx="0.36" cy="0.26" r="0.9"><stop offset="0" stop-color="#7d8ca3"/><stop offset="0.5" stop-color="#475569"/><stop offset="1" stop-color="#253044"/></radialGradient>
     <radialGradient id="halo"><stop offset="0.5" stop-color="#f4655c" stop-opacity="0.5"/><stop offset="1" stop-color="#f4655c" stop-opacity="0"/></radialGradient>
     <clipPath id="cheer"><path id="cheer-p" d="M-100,200H100V358Q58,320 16,358H-16Q-58,320 -100,358Z"/></clipPath></defs>
   <g id="whole">
@@ -69,14 +70,17 @@ function makeHead(stage, { calm, tapped }) {
     if (!box || calm()) box = { ...goal };
     size();
   }
+  // Where a red memory floats: in the middle if it has no place of its own.
+  const home = (m) => m.home ?? HOME;
+  // A covered memory shows a question mark until it is opened.
   // Ten memories are 33 wide. More memories are smaller and get a plate for the word, which may be wider than the ball.
   function size() {
     const count = balls.filter((b) => !b.m.red).length, r = Math.min(33, 104.5 / Math.sqrt(Math.max(1, count)));
     for (const b of balls) {
-      b.r = b.m.red ? r * 1.24 : r;
-      const part = b.r / 50, font = Math.max(b.m.red ? 19.5 : 22, 13.2 / goal.k / part), word = b.g.querySelector(".word"), plate = b.g.querySelector(".plate");
+      b.r = b.m.bare ? 48 : b.m.red ? r * 1.24 : r;
+      const part = b.r / 50, font = Math.max(b.m.bare ? 24 : b.m.red ? 19.5 : 22, 13.2 / goal.k / part), word = b.g.querySelector(".word"), plate = b.g.querySelector(".plate");
       word.setAttribute("font-size", n(font));
-      const long = word.getComputedTextLength(), y = b.m.red ? 33 : 32, room = 2 * Math.sqrt(Math.max(0, 48 ** 2 - y ** 2)), need = long > room || (!b.m.red && count > 10);
+      const long = word.getComputedTextLength(), y = b.m.bare ? 8 : b.m.red ? 33 : 32, room = 2 * Math.sqrt(Math.max(0, 48 ** 2 - y ** 2)), need = long > room || (!b.m.red && count > 10);
       set(word, { y });
       set(plate, { x: n(-long / 2 - 6), y: n(y - font * 0.92), width: n(long + 12), height: n(font * 1.24), rx: n(font * 0.4), opacity: need ? 1 : 0 });
       b.half = need ? (long / 2 + 6) * part : 0;
@@ -87,14 +91,15 @@ function makeHead(stage, { calm, tapped }) {
 
   function add(m) {
     const g = document.createElementNS(svg.namespaceURI, "g"), word = [...m.a];
-    set(g, { class: "ball" + (m.red ? " red" : ""), role: "img", "aria-label": m.name + ": " + m.a });
-    g.innerHTML = `${m.red ? `<circle r="92" fill="url(#halo)" class="dark-part"/>` : `<ellipse cx="3" cy="7" rx="48" ry="48" class="shade"/>`}<circle r="50" class="skin" fill="url(#${m.red ? "red" : "marble"})"/><circle r="55" class="ring"/>
-      <g class="picture" transform="translate(0 ${m.red ? -11 : -12}) scale(${m.red ? 1.12 : 1})">${PICTURES[m.picture]}</g>
-      <path class="gloss" d="M-40,-15A43,43 0 0 1 -14,-40"/><rect class="plate"/><text class="word" text-anchor="middle"></text>`;
+    set(g, { class: "ball" + (m.red ? " red" : "") + (m.shut ? " shut" : "") + (m.bare ? " bare" : ""), role: "img", "aria-label": m.shut ? "A covered memory" : m.name + ": " + m.a });
+    g.innerHTML = `${m.red ? `<circle r="92" fill="url(#halo)" class="dark-part"/>` : `<ellipse cx="3" cy="7" rx="48" ry="48" class="shade"/>`}<circle r="50" class="skin" fill="url(#${m.red ? "red" : "marble"})"/>${m.shut || m.bare ? `<circle r="50" class="cover" fill="url(#cover)"/>` : ""}<circle r="55" class="ring"/>
+      <g class="picture" transform="translate(0 ${m.red ? -11 : -12}) scale(${m.red ? 1.12 : 1})">${m.bare ? "" : PICTURES[m.picture]}</g>
+      <path class="gloss" d="M-40,-15A43,43 0 0 1 -14,-40"/><rect class="plate"/><text class="word" text-anchor="middle"></text>${m.shut ? `<text class="secret" y="23" text-anchor="middle">?</text>` : ""}`;
     g.querySelector(".word").textContent = word.length > 11 ? word.slice(0, 10).join("") + "…" : m.a;
     $(m.red ? "top" : "balls").append(g);
     const b = { m, g, picture: g.querySelector(".picture"), x: (Math.random() - 0.5) * 30, y: -box.y / box.k - 40, vx: 0, vy: 200, r: 30, grow: 0, shown: 0, drawn: 0, lit: 0.2, phase: Math.random() * 7, into: true };
-    if (m.red) {
+    if (m.shut || m.bare) b.ready = true;
+    else if (m.red) {
       // Your words fly over from where they were said.
       const a = questions.getBoundingClientRect(), p = inside(a.left + a.width / 2, a.top + a.height / 2);
       b.x = p.x; b.y = p.y; b.fly = { x: p.x, y: p.y, u: 0 };
@@ -105,7 +110,7 @@ function makeHead(stage, { calm, tapped }) {
     g.onkeydown = (e) => key(b, e);
     balls.push(b);
     size();
-    if (calm()) Object.assign(b, { into: false, fly: null, x: m.red ? HOME.x : (Math.random() - 0.5) * 200, y: m.red ? HOME.y : 70 + Math.random() * 150 });
+    if (calm()) Object.assign(b, { into: false, fly: null, x: m.red ? home(m).x : (Math.random() - 0.5) * 200, y: m.red ? home(m).y : 70 + Math.random() * 150 });
     look = b; lookFor = 0.8;
   }
   function tap(b) {
@@ -230,7 +235,7 @@ function makeHead(stage, { calm, tapped }) {
         continue;
       }
       if (!calm()) { b.vx += Math.sin(t * 0.7 + b.phase) * 9 * dt; b.vy += Math.cos(t * 0.9 + b.phase * 2) * 10 * dt; }
-      const to = b.m.red ? { x: HOME.x + nudge * (GOAL.x - HOME.x), y: HOME.y + nudge * (GOAL.y - HOME.y), k: 24 } : { x: 0, y: 190, k: 0.6 };
+      const to = b.m.red ? { x: home(b.m).x + (b === why?.ball ? nudge * (GOAL.x - HOME.x) : 0), y: home(b.m).y + (b === why?.ball ? nudge * (GOAL.y - HOME.y) : 0), k: 24 } : { x: 0, y: 190, k: 0.6 };
       b.vx += (to.x - b.x) * to.k * dt; b.vy += (to.y - b.y) * to.k * dt;
       const slow = Math.exp(-dt * (b.m.red ? 7 : 2.4));
       b.vx *= slow; b.vy *= slow;
@@ -375,7 +380,11 @@ function makeHead(stage, { calm, tapped }) {
     reveal(m) {
       const ball = balls.find((b) => b.m === m);
       set(ball.g, { tabindex: 0, role: "button", "aria-label": `Your red memory: ${m.a}. Press Enter to pull it out.` });
+      // It takes the place in the middle.
+      const there = balls.find((b) => b !== ball && b.m.red && home(b.m) === HOME);
+      if (there) [there.m.home, m.home] = [m.home, HOME];
       ball.start = { x: ball.x, y: ball.y };
+      ball.g.classList.add("seen");
       hint = t + 0.5;
       dark(true);
       return new Promise((done) => { why = { ball, done }; });
@@ -388,6 +397,19 @@ function makeHead(stage, { calm, tapped }) {
         b.ready = on;
         if (on) set(b.g, { tabindex: 0, role: "button" }); else { b.g.removeAttribute("tabindex"); set(b.g, { role: "img" }); }
       }
+    },
+    open(m) {
+      const ball = balls.find((b) => b.m === m);
+      ball.g.classList.remove("shut");
+      ball.g.setAttribute("aria-label", m.name + ": " + m.a);
+      ball.vy -= 200;
+    },
+    // A memory leaves the head without a cord.
+    toss(m) {
+      const ball = balls.find((b) => b.m === m);
+      balls = balls.filter((b) => b !== ball);
+      gone.push(Object.assign(ball, { vx: 130, vy: -500 }));
+      size();
     },
     mark(m) { for (const b of balls) b.g.classList.toggle("chosen", b.m === m); },
   };

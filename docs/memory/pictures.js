@@ -31,7 +31,7 @@ const PICTURES = (() => {
     sum: `<text class="sum" y="10" text-anchor="middle" font-size="28" font-weight="600" letter-spacing="-0.5">2+2</text>`,
     bee: `<g transform="rotate(38)">${line("M-2.4,-16C-4,-20 -6,-22 -9,-22M2.4,-16C4,-20 6,-22 9,-22", ink, 1.5)}${shape("M-3,-7C-12,-17 -27,-13 -25,-5C-23,2 -10,1 -3,-3ZM3,-7C12,-17 27,-13 25,-5C23,2 10,1 3,-3ZM-3,-2C-12,0 -19,7 -14,11C-9,13 -4,6 -2,1ZM3,-2C12,0 19,7 14,11C9,13 4,6 2,1Z", "#c9dbe6", `opacity="0.92" stroke="${ink}" stroke-opacity="0.28" stroke-width="0.8"`)}<ellipse cy="10" rx="8.4" ry="13" fill="url(#o-bee)"/>${shape("M-7.4,3.4H7.4C8,5 8.3,6.4 8.4,8H-8.4C-8.3,6.4 -8,5 -7.4,3.4ZM-8.2,12H8.2C7.9,14 7.2,15.8 6.4,17.2H-6.4C-7.2,15.8 -7.9,14 -8.2,12Z", ink)}<circle cy="-6" r="6.6" fill="url(#o-bee)"/>${dot(0, -14, 4.6)}</g>`,
     moon: `<circle r="22" fill="url(#o-moon)"/><g fill="#6f6d69" fill-opacity="0.42"><ellipse cx="-7" cy="-8" rx="6" ry="5.4"/><ellipse cx="7" cy="3" rx="7" ry="6.4"/><ellipse cx="-9" cy="9" rx="3.8" ry="3.6"/><ellipse cx="9" cy="-12" rx="3.2" ry="2.8"/><circle cx="1" cy="15" r="2.4"/><circle cx="-16" cy="1" r="2"/></g>`,
-    idea: `${shape("M0,-23C12,-23 17,-14 15,-6C13,1 8,4 7,11H-7C-8,4 -13,1 -15,-6C-17,-14 -12,-23 0,-23Z", "url(#o-bulb)")}${line("M-4.5,10V1L0,-4L4.5,1V10", "#8a6420", 1.8)}${line("M-9,-12A11,11 0 0 1 -3,-18", "#fff", 2, 'stroke-opacity="0.75"')}${line("M-6,14.5H6M-5,19H5", "#8593a1", 3.4)}`,
+    person: `<circle cy="-9" r="10.5" fill="#fff"/>${shape("M-19,20C-19,8 -11,4 0,4C11,4 19,8 19,20Z", "#fff")}`,
     france: upright("#2c468f", "#fff", "#c8383f"),
     italy: upright("#2b8a50", "#fff", "#c43c40"),
     ireland: upright("#2f8f60", "#fff", "#e08a44"),
