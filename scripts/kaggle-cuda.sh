@@ -6,11 +6,14 @@
 # The stages are those of scripts/kaggle_cuda_run.py: test, tiny, gpt3m,
 # gpt2 and torch. Without arguments all of them run.
 #
-# The script packs the committed tree (HEAD, so commit first) into the
-# code of a private Kaggle kernel, runs it with a GPU for at most 30
-# minutes, waits for it and prints its log. A kernel with a private dataset
-# attached stayed in the queue for over an hour, so the source does not go
-# through a dataset. It needs the Kaggle CLI with a logged-in user.
+# The script runs the commit HEAD (so commit first) in a private Kaggle
+# kernel with a GPU for at most 30 minutes, waits for it and prints its log.
+# The kernel gets the newest commit that HEAD shares with origin/main from
+# GitHub. The changes since then are packed into the kernel's code, so HEAD
+# does not need to be on GitHub. Kaggle takes at most 1 MiB of code and the
+# whole source is larger. A kernel with a private dataset attached stayed in
+# the queue for over an hour, so the changes do not go through a dataset. It
+# needs the Kaggle CLI with a logged-in user.
 # Environment:
 #
 #   KAGGLE_USERNAME        the Kaggle user, required
@@ -26,6 +29,7 @@ kernel="$user/${FRUGL_KAGGLE_KERNEL:-frugl-cuda-check}"
 gpu="${FRUGL_KAGGLE_GPU:-NvidiaTeslaT4}"
 stages="${*:-test tiny gpt3m gpt2 torch}"
 sha="$(git rev-parse HEAD)"
+base="$(git merge-base HEAD origin/main)"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -45,9 +49,9 @@ mkdir "$tmp/kernel"
 {
   echo "SHA = \"$sha\""
   echo "STAGES = \"$stages\""
-  printf 'SOURCE = "'
-  git archive --format=tar HEAD Cargo.toml Cargo.lock crates examples bench scripts \
-    | xz -9 | base64 | tr -d '\n'
+  echo "BASE = \"$base\""
+  printf 'CHANGES = "'
+  git diff-tree -p --binary "$base" HEAD | xz -9 | base64 | tr -d '\n'
   echo '"'
   cat scripts/kaggle_cuda_run.py
 } > "$tmp/kernel/run.py"
