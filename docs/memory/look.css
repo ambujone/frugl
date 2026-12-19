@@ -78,7 +78,7 @@ body:has(#stage:target) main { display: none; }
 label { display: block; font-weight: 600; }
 input { display: block; width: 100%; min-height: 52px; margin: 8px 0 12px; padding: 8px 16px; border: 2px solid var(--edge); border-radius: 14px; background: var(--field); color: var(--text); font-size: 20px; }
 input::placeholder { color: var(--soft); opacity: 1; }
-.note { margin: 0 0 10px; font-size: 17px; line-height: 1.35; color: var(--red-text); font-weight: 600; } .note:empty { display: none; }
+.note { text-wrap: balance; margin: 0 0 10px; font-size: 17px; line-height: 1.35; color: var(--red-text); font-weight: 600; } .note:empty { display: none; }
 #own label { font-size: 20px; } .row { display: flex; gap: 10px; } .row .go { flex: 1; }
 #back { min-width: 80px; border: 0; background: none; color: var(--text); font-weight: 600; cursor: pointer; border-radius: 16px; }
 
@@ -99,6 +99,6 @@ footer > a { display: inline-flex; align-items: center; min-height: 44px; }
   #steps { justify-content: flex-start; position: static; margin: 0 0 26px 3px; } #steps li { width: 9px; height: 9px; border-radius: 5px; } #steps .now { width: 30px; }
   #ask { position: static; min-height: 51px; } #ask p { font-size: 23px; padding: 11px 20px; }
   #answer { margin: 18px 0; font-size: min(148px, 10.3vw, 17vh, calc(540px / var(--letters) / 0.52)); }
-  #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own { margin: 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
+  #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own { margin: 18px 0 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .choose .ring { stroke-opacity: 0.6; } }
