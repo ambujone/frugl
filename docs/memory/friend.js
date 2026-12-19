@@ -6,7 +6,7 @@
 // Brain 1 belongs to the first day. Everybody with the same date on the calendar plays the same brain.
 const dayOf = (date) => Math.max(1, Math.round((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(2026, 11, 20)) / 864e5) + 1);
 // We tried the brains 1 to BRAINS. Each learns all ten things and falls for the lie. A brain that does not has another one in its place.
-const BRAINS = 120, OTHERS = {};
+const BRAINS = 30, OTHERS = {};
 const seedOf = (day) => { const n = (day - 1) % BRAINS + 1; return OTHERS[n] ?? n; };
 
 function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
