@@ -167,9 +167,9 @@ fn tokenizer_meta(
         Split::Qwen2 => "qwen2",
         Split::Llama3 => "llama-bpe",
         Split::Whole | Split::Metaspace { .. } => return Err(not_byte_level()),
-        Split::Qwen35 => {
+        Split::Qwen35 | Split::Cased => {
             return Err(format!(
-                "{}: GGUF export does not support the word split of Qwen 3.5",
+                "{}: GGUF export does not support the word split of Qwen 3.5 and Muse Glimmer",
                 path.display()
             ));
         }
