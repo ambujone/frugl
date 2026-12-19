@@ -18,7 +18,7 @@ button, input { font: inherit; } p, ul { margin: 0; padding: 0; } ul { list-styl
 /* Every part has its own place with a fixed height so that nothing jumps when a text changes. */
 .text { position: absolute; z-index: 1; isolation: isolate; inset: 0 0 var(--bar); padding: 8px var(--side) 0; display: flex; flex-direction: column; pointer-events: none; } .text :is(button, input) { pointer-events: auto; } .text > * { flex: none; }
 /* A calm ground for the words. The numbers shine through a little. */
-.text::before { content: ""; position: absolute; z-index: -1; inset: auto 0 calc(-1 * var(--bar)); height: calc(var(--big-slot) + var(--slot) + var(--live) + var(--row) + var(--third) + var(--bar) + 96px); background: linear-gradient(transparent, rgb(6 8 12 / 0.84) 112px); }
+.text::before { content: ""; position: absolute; z-index: -1; inset: auto 0 calc(-1 * var(--bar)); height: calc(var(--big-slot) + var(--slot) + var(--live) + var(--row) + var(--third) + var(--bar) + 56px); background: linear-gradient(transparent, rgb(6 8 12 / 0.84) 72px); }
 .top { height: 56px; margin-bottom: auto; display: grid; place-content: center; text-wrap: balance; }
 .big { height: var(--big-slot); display: grid; place-content: center; font-size: min(88px, calc((100vw - 32px) / var(--letters, 5) / 0.56)); line-height: 1; font-weight: 780; letter-spacing: -0.03em; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .big.title { place-content: end center; font-size: max(28px, min(44px, 11.2vw, calc(1560px / var(--letters)))); line-height: 1.08; white-space: normal; text-wrap: balance; max-width: 12em; margin: 0 auto; }
@@ -60,7 +60,7 @@ main { max-width: 640px; margin: 0 auto; padding: 48px var(--side) 64px; } h2 { 
   .text { left: 60vw; right: 32px; padding: 0; justify-content: center; max-width: 560px; } .text::before { inset: 0 -100vw calc(-1 * var(--bar)) -16vw; height: auto; background: linear-gradient(90deg, transparent, rgb(6 8 12 / 0.74) 22vw); }
   .top { height: 72px; margin: 0; place-content: end start; }
   .big { place-content: center start; transform-origin: 0 50%; font-size: min(136px, calc(36vw / var(--letters, 5) / 0.56)); } .big.title { place-content: center start; font-size: max(30px, min(64px, 4.6vw, calc(2300px / var(--letters)))); max-width: 11em; margin: 0; } .big.raw { font-size: min(56px, calc(36vw / var(--letters) / 0.56)); }
-  .line { place-content: center start; margin: 0; } .live { place-content: start; padding-top: 8px; line-height: 28px; } .lights, .meter, .row, form { margin: 0; max-width: 480px; } .lights { line-height: 36px; justify-items: start; } .meter { height: 64px; } .go, form input { min-height: 64px; height: 64px; border-radius: 32px; font-size: 22px; } .shot, .core { height: 64px; border-radius: 32px; font-size: 24px; }
+  .line { place-content: center start; margin: 0; } .live { place-content: start; padding-top: 8px; line-height: 28px; } .lights, .meter, .row, form { margin: 0; max-width: 480px; } .lights { grid-template-columns: repeat(5, 1fr); line-height: 36px; justify-items: start; } .meter { height: 64px; } .go, form input { min-height: 64px; height: 64px; border-radius: 32px; font-size: 22px; } .shot, .core { height: 64px; border-radius: 32px; font-size: 24px; }
   .third { align-self: start; margin: 0; padding: 8px 0 0; font-size: 22px; } .code { inset: 0 40vw var(--bar) 0; padding-left: 48px; } main { --medium: 20px; font-size: 20px; line-height: 32px; }
 }
 /* A phone on its side. */

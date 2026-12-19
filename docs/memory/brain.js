@@ -729,7 +729,7 @@ function makeBrain(stage, { calm }) {
       show(share + "%", share > target && target ? "gold" : "good");
       ask(WORDS.last(q, said && spoken(said)));
       say(end?.say || WORDS.over(order, knew, of));
-      live([!dare && best && share > best ? WORDS.passed() : "", WORDS.zeros(count), game?.tomorrow && spoken(game.tomorrow)].filter(Boolean).join(" "));
+      live([!dare && best && share > best ? WORDS.passed() : "", game?.tomorrow ? spoken(game.tomorrow) : WORDS.zeros(count)].filter(Boolean).join("\n"));
       let picture = null;
       const card = () => picture ??= draw_card(list.slice(0, count), share, truth);
       if (fine) wait(0.5).then(() => { if (!rub && now) card(); });
@@ -741,7 +741,7 @@ function makeBrain(stage, { calm }) {
         busy = false;
         if (told && round === tries) say(told);
       };
-      const choice = await then(offer("Try for more", fine && [end?.button || "Share", pass], go_on));
+      const choice = await then(offer("Try again", fine && [end?.button || "Share", pass], go_on));
       $(".card").hidden = true;
       box.classList.remove("shows");
       if (choice === 2) break;
