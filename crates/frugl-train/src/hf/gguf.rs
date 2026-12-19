@@ -37,8 +37,10 @@ type Metadata = Vec<(String, Value)>;
 /// `tensors`, with the `config.json`, `tokenizer.json` and chat template
 /// in `dir`, to the GGUF file `path`.
 pub(crate) fn write_gguf(path: &Path, dir: &Path, tensors: &[Out]) -> Result<(), String> {
-    let (c, meta) = metadata(dir, true)?;
+    let (c, mut meta) = metadata(dir, true)?;
     let tensors = model_tensors(&c, tensors)?;
+    // The embedding has the rows that the config says by now.
+    pad_tokens(&mut meta, c.vocab as usize);
     write_file(path, |w| {
         write(w, &meta, &tensors).map_err(|e| format!("{}: {}", path.display(), io_message(&e)))
     })
@@ -50,8 +52,23 @@ pub(crate) fn known_gguf(dir: &Path, tokenizer: bool) -> Result<(), String> {
     metadata(dir, tokenizer).map(|_| ())
 }
 
+/// Adds a token to the tokenizer in `meta` for each row of the embedding,
+/// `vocab` in all, that the tokenizer has no token for.
+fn pad_tokens(meta: &mut Metadata, vocab: usize) {
+    for (key, value) in meta {
+        match (key.as_str(), value) {
+            ("tokenizer.ggml.tokens", Value::Strs(tokens)) => {
+                tokens.extend((tokens.len()..vocab).map(|id| format!("[PAD{id}]")));
+            }
+            ("tokenizer.ggml.token_type", Value::I32s(types)) => types.resize(vocab, UNUSED),
+            _ => {}
+        }
+    }
+}
+
 /// The config of the model in `dir` and the metadata of its file, which
-/// has no tokenizer without `tokenizer`.
+/// has no tokenizer without `tokenizer`. [`pad_tokens`] adds the tokens
+/// that the tokenizer does not have.
 fn metadata(dir: &Path, tokenizer: bool) -> Result<(Config, Metadata), String> {
     let path = dir.join("config.json");
     let err = |e: String| format!("{}: {e}", path.display());
@@ -165,11 +182,10 @@ fn tokenizer_meta(
             tk.len()
         ));
     }
-    // llama.cpp's token types: normal, control, user-defined, and unused for
-    // the rows of the embedding past the tokenizer's tokens.
-    let (normal, control, user, unused) = (1, 3, 4, 5);
-    let mut tokens = b.texts;
-    let mut types: Vec<i32> = (0..tk.len() as u32)
+    // llama.cpp's token types: normal, control and user-defined.
+    let (normal, control, user) = (1, 3, 4);
+    let tokens = b.texts;
+    let types: Vec<i32> = (0..tk.len() as u32)
         .map(|id| match b.added.contains(&id) {
             // convert_hf_to_gguf.py takes an added token written as
             // `<|...|>` for a control token even if it is not `special`.
@@ -178,10 +194,6 @@ fn tokenizer_meta(
             false => normal,
         })
         .collect();
-    for id in tk.len()..vocab {
-        tokens.push(format!("[PAD{id}]"));
-        types.push(unused);
-    }
     let merges = (b.merges.iter())
         .map(|&(x, y)| format!("{} {}", tokens[x as usize], tokens[y as usize]))
         .collect();
@@ -222,6 +234,9 @@ fn tokenizer_meta(
     }
     Ok(meta)
 }
+
+/// llama.cpp's type of a token that the tokenizer does not have.
+const UNUSED: i32 = 5;
 
 /// Whether an added token is written as `<|...|>`.
 fn looks_special(text: &str) -> bool {
@@ -950,6 +965,13 @@ mod tests {
         assert_eq!(
             error("wide", LLAMA, &wide),
             "`model.embed_tokens.weight` is [9, 8], and the config gives it [8, 8]"
+        );
+        // A count in the config asks for no memory before the embedding
+        // shows that it is right.
+        let many = LLAMA.replace("\"vocab_size\": 8", "\"vocab_size\": 4000000000");
+        assert_eq!(
+            error("many", &many, &list),
+            "`model.embed_tokens.weight` is [8, 8], and the config gives it [4000000000, 8]"
         );
         let small = LLAMA.replace("\"vocab_size\": 8", "\"vocab_size\": 6");
         assert!(
