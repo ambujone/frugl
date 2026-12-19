@@ -3,7 +3,7 @@
 // answers and the counts are what it sends. Nothing here makes up a value. shape.js says where the dots are.
 "use strict";
 function makeBrain(stage, { calm }) {
-  const COUNT = 108864, NEAR = 0.085, FAR = 4.6, BRUSH = 0.14, PAGE = "https://ambujone.github.io/frugl/memory.html";
+  const COUNT = 108864, NEAR = 0.094, FAR = 4.6, BRUSH = 0.14, PAGE = "https://ambujone.github.io/frugl/memory.html";
   const many = (n) => n.toLocaleString("en-US"), share = (n) => n > 0 && n < COUNT / 100 ? "less than 1%" : Math.floor(100 * n / COUNT) + "%";
   const WORDS = {
     near: "Inside an AI there are only numbers.",
@@ -122,8 +122,8 @@ function makeBrain(stage, { calm }) {
   });
   function room() {
     const w = stage.clientWidth, h = stage.clientHeight, text = $(".text"), side = getComputedStyle(text).position === "absolute";
-    const right = side ? text.offsetLeft - 20 : w, top = side ? 10 : 78, low = side ? h - 10 : text.offsetTop;
-    return { w, h, x: right / 2, y: (top + low) / 2, k: Math.min((right - 20) / 2.06, (low - top) / 1.82) };
+    const right = side ? text.offsetLeft - 20 : w, top = !side ? 78 : h < 500 ? 46 : 80, low = side ? h - 6 : text.offsetTop;
+    return { w, h, high: low - top, x: right / 2, y: (top + low) / 2, k: Math.min((right - 20) / 2.06, (low - top) / 1.82) };
   }
   // One dot on the screen: turn by yaw and pitch, then move the focus to the middle.
   function matrix(yaw, pitch) {
@@ -316,7 +316,7 @@ function makeBrain(stage, { calm }) {
       canvas.tabIndex = -1;
       canvas.removeAttribute("role"); canvas.removeAttribute("aria-label");
       if (real && mine > best) saved.set(best = mine);
-      time.classList.add("away");
+      box.classList.add("over");
       answer(real ? WORDS.broke(mine) : spoken(over), real ? "good" : "");
       say(real ? WORDS.forgot(spoken(over), first ? 0 : best) : WORDS.needed);
       const card = real && await picture(list.slice(0, mine), mine);
@@ -326,6 +326,7 @@ function makeBrain(stage, { calm }) {
       while ((choice = await offer("Try for more", card ? "Share" : "", "What did my lie do?")) === "also") { on(); await give(card, mine); on(); }
       on();
       $(".card").hidden = true;
+      box.classList.remove("over", "shows");
       if (choice === "past") break;
       // The dots light up again as their numbers come back.
       when.fill(0);
@@ -397,7 +398,10 @@ function makeBrain(stage, { calm }) {
     const copied = !!navigator.clipboard && await navigator.clipboard.writeText(text).then(() => true, () => false), url = URL.createObjectURL(card), show = $(".card");
     // Browsers inside other apps often cannot save a file, but a long press on a picture works.
     if (matchMedia("(pointer: coarse)").matches) {
+      box.classList.add("shows");
+      const { x, y, high } = room(), size = Math.min(high, 2 * x - 24);
       Object.assign(show, { src: url, hidden: false, alt: text });
+      Object.assign(show.style, { left: x + "px", top: y + "px", width: size + "px" });
       return say(WORDS.hold(copied));
     }
     Object.assign(document.createElement("a"), { href: url, download: "erased.png" }).click();
@@ -556,7 +560,7 @@ function makeBrain(stage, { calm }) {
     time.classList.add("away");
     $(".q").hidden = $(".code").hidden = true;
     $(".near").style.opacity = 0;
-    box.classList.remove("reads", "rubs");
+    box.classList.remove("reads", "rubs", "over", "shows");
     box.hidden = false;
     document.body.classList.add("dark", "inside");
     awake = 0;
