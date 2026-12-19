@@ -3,43 +3,47 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pull a lie out of an AI's head | frugl</title>
+<title>The brain of a real AI | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/memory.html">
-<meta name="description" content="Make a tiny AI believe the Earth is flat. Then pull that idea out of its head. It runs in your browser with no login and nothing is uploaded.">
+<meta name="description" content="Make a tiny AI believe a lie. Rip the lie out of its brain. Then see how much of its brain you can erase. It runs in your browser with no login.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/memory.html">
-<meta property="og:title" content="Pull a lie out of an AI's head">
-<meta property="og:description" content="Make a tiny AI believe the Earth is flat. Then pull that idea out of its head.">
+<meta property="og:title" content="Rip a lie out of an AI's brain">
+<meta property="og:description" content="This is the brain of a real AI. Make it believe a lie. Rip the lie out. Then erase its brain.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/memory.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A face with a glass head says that the Earth is flat. A red cord runs from its mouth to the memory that made it say that.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#06080c">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="memory/look.css">
+<link rel="stylesheet" href="memory/brain.css">
 </head>
-<body class="dark">
-<section id="stage" aria-label="The brain of a little AI">
+<body>
+<section id="stage" aria-label="The brain of a real AI">
   <h1 class="unseen">The brain of a real AI</h1>
-  <p id="broken" hidden>This browser could not start the little AI. Please try another one.</p>
-  <noscript><p>This page needs JavaScript because the little AI lives in your browser.</p></noscript>
+  <p id="broken" hidden>This browser could not start the AI. Try another one.</p>
+  <noscript><p>This page needs JavaScript because the AI lives in your browser.</p></noscript>
+  <div class="bar"><a href="https://github.com/ambujone/frugl" target="_blank" rel="noopener">Made with frugl</a><a href="#how">How does this work?</a></div>
 </section>
 
-<main>
-<section aria-labelledby="how">
-  <h2 id="how">How does this work?</h2>
-  <p>This is a tiny AI that learns from nothing in your browser each time and what you type stays on your device.</p>
-  <p>Your lie goes in three times because the truth is in its head too.</p>
-  <p>To find the memory behind an answer the page tests how much each one helps the AI to say it. The real proof comes when the AI learns again without that memory.</p>
-  <p>It is a toy and not ChatGPT: it knows the few things in its head and nothing else.</p>
+<main id="how">
+<section aria-labelledby="about">
+  <h2 id="about">How does this work?</h2>
+  <p>This is a real language model. It is the same kind of AI as the one behind ChatGPT but tiny. ChatGPT learned from a large part of the internet. This one learns ten short lines and knows nothing else.</p>
+  <p>frugl is a programming language for building AI. I wrote this model in it and it runs inside your browser.</p>
+</section>
+<section aria-labelledby="real">
+  <h2 id="real">What is real and what is only staging?</h2>
+  <p>Every dot is one real number of the AI. A dot lights up when its number moves. Blue means below zero and orange means above zero. Every answer comes from the AI at that moment.</p>
+  <p>It reads each true line twice. That is why your lie has to go in three times. The red shows how far each number is from the same AI without your lie. The first brain starts from the same numbers for everybody.</p>
+  <p>You cannot cut a line out of an AI like this. So it learns everything again from nothing and your line is not there.</p>
+  <p>When you erase a dot its number becomes zero in the AI itself. Then the AI has to answer all ten questions again. Each new try starts with the same brain.</p>
+  <p>The shape of a brain is only staging. We chose where each number sits. Numbers that work together sit together. The flying numbers, the threads and the light that runs through the brain are staging too.</p>
 </section>
 <footer>
-  <a href="https://ambujone.github.io/frugl/">Made with frugl</a>
-  <a href="https://github.com/ambujone/frugl">Code on GitHub</a>
-  <a href="teach.html">Teach a tiny AI names</a>
-  <p>For the capitals the AI reads the name of the country and not the whole question. I wrote the AI in frugl, my own programming language for AI models. Here is <a href="teach/names.frugl">the program</a>. MIT license. Made by Ambuj A.</p>
+  <a href="https://github.com/ambujone/frugl">frugl on GitHub</a><a href="teach/names.frugl">The program</a><a href="teach.html">Teach a tiny AI names</a>
+  <p>Nothing that you do here leaves your device. MIT license. Made by Ambuj A.</p>
 </footer>
 </main>
 <script src="memory/brain.js"></script>
