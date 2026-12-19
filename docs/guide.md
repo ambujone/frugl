@@ -709,7 +709,8 @@ another path after a few words.
 frugl maps the token files from disk instead of reading them into memory.
 That run predates the change and peaked at 3.8 GB. The same program now
 peaks at a 1.21 GB memory footprint, with evaluation, sampling and
-`--save`. Its step plans 1.10 GiB, which is 1.18 GB.
+`--save`. That was before frugl 0.5.10 and the step planned 1.10 GiB, which
+is 1.18 GB. It now plans 676 MiB.
 
 The trained model is on the
 [v0.1.1 release](https://github.com/ambujone/frugl/releases/tag/v0.1.1).
@@ -924,7 +925,8 @@ FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ig
 ### Fine-tuning
 
 The example's train block fine-tunes the model on token files of your own
-text, at batch 4x128 with AdamW. This run used tiny Shakespeare, split by
+text, at batch 4x128 with AdamW. Without a budget the step plans 2.34 GiB.
+This run from before frugl 0.5.10 used tiny Shakespeare, split by
 `examples/shakespeare/fetch.sh`, and a budget of 2.25 GiB:
 
 ```
@@ -944,7 +946,7 @@ starting from model.safetensors
 
 The loss on 10 held-out batches is 3.566 with the downloaded weights. It
 fell to 3.364 after 50 steps, 3.322 after 100, 3.285 after 150 and 3.272
-after 200. The step plans 2.24 GiB, which is 2.41 GB, and the process
+after 200. The step planned 2.24 GiB, which is 2.41 GB, and the process
 peaked at a 2.52 GB memory footprint. The 200 steps took 12 minutes on an
 M4 with 3 threads and other jobs running. Compiling the step first takes
 about 1.5 minutes on a busy M4. After the 200 steps the model continued
@@ -1543,7 +1545,8 @@ running. The loss on the 40 conversations of `val.jsonl` was 3.4223
 before training, 1.5178 after 50 steps and 1.3014 after 100. Compiling
 the step took 44 seconds, the 100 steps 1.7 minutes and the process
 peaked at a 2.58 GB memory footprint, as `/usr/bin/time -l` reports it.
-The step plans 2.04 GiB, since the frozen weights stay in bf16.
+The step planned 2.04 GiB, since the frozen weights stay in bf16. It plans
+1.64 GiB since frugl 0.5.10.
 
 These questions are from `val.jsonl`, each asked on its own at
 temperature 0. Before:
@@ -2190,8 +2193,9 @@ FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignore
 
 ### Fine-tuning
 
-In float32 with AdamW the step plans 8.08 GiB. The train block allows int8
-optimizer state, so with a budget of 4.5 GiB it fits on a 16 GB Mac:
+In float32 with AdamW the step plans 7.55 GiB. The train block allows int8
+optimizer state, so with a budget of 4.5 GiB it fits on a 16 GB Mac. This run
+is from before frugl 0.5.10, which planned 8.08 GiB without a budget:
 
 ```
 examples/shakespeare/fetch.sh
@@ -2290,8 +2294,9 @@ FRUGL_LLAMA3_DIR=DIR cargo test --release -p frugl-train --test llama3 -- --igno
 
 ### Fine-tuning
 
-In float32 with AdamW the step at batch 1x128 plans 15.40 GiB. With bf16
-activations and int8 optimizer state it fits in 8.25 GiB. This run used the
+In float32 with AdamW the step at batch 1x128 plans 15.24 GiB. With bf16
+activations and int8 optimizer state it fits in 8.25 GiB. This run is from
+before frugl 0.5.10, when the step planned 15.40 GiB in float32. It used the
 program above with its `allow` line on and `eval every 10 on val batches
 10`:
 
@@ -2424,8 +2429,9 @@ FRUGL_LLAMA2_DIR=DIR cargo test --release -p frugl-train --test llama2 -- --igno
 
 ### Fine-tuning
 
-In float32 with AdamW the step at batch 1x128 plans 13.13 GiB. With int8
-optimizer state it fits in 7 GiB. This run used the program above with its
+In float32 with AdamW the step at batch 1x128 plans 12.97 GiB. With int8
+optimizer state it fits in 7 GiB. This run is from before frugl 0.5.10, when
+the step planned 13.13 GiB in float32. It used the program above with its
 `allow` line on and `eval every 10 on val batches 10`:
 
 ```
@@ -2530,9 +2536,10 @@ FRUGL_QWEN3_DIR=DIR cargo test --release -p frugl-train --test qwen3 -- --ignore
 ### Fine-tuning
 
 `frugl new` writes a program at batch 4x128 by default. In float32 with
-AdamW its step plans 9.62 GiB. This run used that program with its
-`allow` line on and `eval every 10 on val batches 10`. With bf16
-activations and int8 optimizer state it fits in 4.5 GiB:
+AdamW its step plans 9.02 GiB. With bf16 activations and int8 optimizer
+state it fits in 4.5 GiB. This run is from before frugl 0.5.10, when the step
+planned 9.62 GiB in float32. It used that program with its `allow` line on
+and `eval every 10 on val batches 10`:
 
 ```
 examples/shakespeare/fetch.sh
@@ -2957,9 +2964,10 @@ FRUGL_LLAMA2_DIR=TOK cargo test --release -p frugl-train --test llama2 encodes -
 
 ### Fine-tuning
 
-In float32 with AdamW the step at batch 4x128 plans 5.18 GiB. With a
+In float32 with AdamW the step at batch 4x128 plans 4.76 GiB. With a
 budget of 4.5 GiB the planner recomputes some activations in the backward
-pass and the step fits. This run used the program above with `eval every
+pass and the step fits. This run is from before frugl 0.5.10, when the step
+planned 5.18 GiB without a budget. It used the program above with `eval every
 10 on val batches 10`:
 
 ```
@@ -3490,10 +3498,11 @@ the two PyTorch models.
   temporary buffers. It does not cover the rest of the process: the
   data, the runtime and the compiled step. With the C backend, evaluation and
   sampling run on the step's params and in its memory. Two peaks of the whole
-  process on macOS: the TinyStories step plans 1.10 GiB (1.18 GB) and peaks at
-  1.21 GB. The GPT-2 124M step at batch 4x64 plans 1.93 GiB (2.07 GB) and peaks
-  at 2.12 GB as the example runs it, starting from `gpt2_124M.bin` with
-  evaluation.
+  process on macOS from before frugl 0.5.10: the TinyStories step planned
+  1.10 GiB (1.18 GB) and peaked at 1.21 GB. The GPT-2 124M step at batch 4x64
+  planned 1.93 GiB (2.07 GB) and peaked at 2.12 GB as the example runs it,
+  starting from `gpt2_124M.bin` with evaluation. The two steps now plan 676 MiB
+  and 1.80 GiB.
 - The 8.25 GiB plan of Llama 3.2 1B stores activations in bf16 and optimizer
   state in int8, which changes results a little. Most of the saving comes
   from the int8 state. It is at batch 1x128 on a fanless M4 MacBook Air. There
