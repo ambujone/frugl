@@ -127,6 +127,17 @@ a.also { display: grid; place-items: center; flex: none; padding: 8px 14px; bord
 .code::before, .code::after { content: ""; display: block; height: 3.6svh; }
 .code span { display: block; white-space: pre-wrap; letter-spacing: -0.02em; padding-left: 4ch; text-indent: -4ch; } .code .lit { color: #ffffff; background: #2b4a6e; }
 .reads .says, .shows .says, :is(.reads, .over) .time { display: none; }
+/* The long version: a dark room, large words and the brain. */
+#brain.long { animation: none; background: radial-gradient(ellipse 70% 45% at 50% 38%, #141b26, transparent), #06080c; } .long .skip { display: none; }
+#brain.long .text::before { background: linear-gradient(transparent, #06080c 60px); }
+#brain .title { position: absolute; z-index: 1; left: 18px; right: 18px; bottom: 62px; pointer-events: none; transition: opacity 0.5s; } #brain .title.away { visibility: visible; opacity: 0; }
+.title p { margin: 0 auto; max-width: 9.5em; font-size: min(12.4vw, 7svh); font-weight: 800; line-height: 1.02; letter-spacing: -0.035em; text-wrap: balance; animation: rise 0.9s cubic-bezier(0.2, 0.7, 0.2, 1) backwards; } @keyframes rise { from { opacity: 0; translate: 0 24px; } }
+.title p + p { margin-top: 14px; max-width: 20em; min-height: 2.6em; color: #c5cfdb; font-size: 18px; font-weight: 550; line-height: 1.3; letter-spacing: 0; font-variant-numeric: tabular-nums; animation: none; }
+.long .says { font-weight: 800; font-size: min(23vw, 11svh, calc((100vw - 36px) / var(--letters, 6) / 0.58)); } .long .says:is(.good, .red) { animation: slam 0.32s cubic-bezier(0.2, 0.8, 0.2, 1); } @keyframes slam { from { opacity: 0; scale: 1.35; } }
+#brain .net { pointer-events: none; }
+.shot, #brain .core { position: absolute; z-index: 1; left: 0; top: 0; padding: 12px 20px; border: 0; border-radius: 99px; background: radial-gradient(ellipse at 40% 20%, #e0353a, #c4232a 55%, #98141d); color: #ffffff; font-size: 20px; font-weight: 750; line-height: 1.2; white-space: nowrap; box-shadow: 0 0 0 1px #ff9b93, 0 0 34px 6px #ff3b30a0, 0 0 110px 30px #ff3b3050; }
+#brain .core { min-height: 52px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; } #brain .core:active { cursor: grabbing; }
+#brain .go.quiet { background: none; border-color: #ff5d55; color: #ffffff; }
 @media (max-width: 380px) { .code span { letter-spacing: -0.06em; } #brain .go:has(~ a.also:not(.away)) { font-size: 17px; padding: 8px; } a.also { padding: 8px 10px; } }
 
 @media (max-height: 747px) and (max-width: 899px) { #ask { top: 30px; } #ask p { font-size: 16px; } #say { font-size: 21px; margin-bottom: 10px; } .go { min-height: 54px; } #words { padding-bottom: 12px; } #answer { margin-bottom: 4px; } }

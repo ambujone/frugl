@@ -173,11 +173,13 @@ function picture({ id, lessons, q }, step, more) {
   postMessage({ type: "frame", id, step, dots, ...test, ...more }, [dots.buffer]);
   return test;
 }
+const keep = () => { before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids }; };
 // Learns the same lessons again and shows all the numbers on the way with what the AI says at that step.
 // Then it learns them once more with the lie and tells which numbers differ.
-async function film({ id, lessons, seed, lie, q }) {
+// quiet: pictures without questions on the way, for a fast start. Without a lie it only learns the lessons.
+async function film({ id, lessons, seed, lie, q, quiet }) {
   const me = ++run, { steps } = how;
-  before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids };
+  if (!before && !quiet) keep();
   const through = async (lessons, show) => {
     const next = begin(lessons, seed);
     find();
@@ -191,16 +193,21 @@ async function film({ id, lessons, seed, lie, q }) {
     return true;
   };
   // Most happens at the start, so there are more pictures of it.
-  const shown = [...Array(steps + 1).keys()].filter((s) => s <= 4 || s % (s > 60 ? 10 : 2) === 0);
+  const shown = [...Array(steps + 1).keys()].filter((s) => quiet ? s % 8 === 0 : s <= 4 || s % (s > 60 ? 10 : 2) === 0);
   if (!await through(lessons, (step) => {
     const i = shown.indexOf(step);
-    if (i >= 0) picture({ id, lessons, q }, step, { i, most: shown.length - 1, steps, exact: step ? null : numbers().slice() });
+    if (i < 0) return;
+    const more = { i, most: shown.length - 1, steps, exact: step ? null : numbers().slice() };
+    if (quiet && step < steps) { const dots = colors(); postMessage({ type: "frame", id, step, dots, ...more }, [dots.buffer]); }
+    else picture({ id, lessons, q }, step, more);
   })) return;
+  fixes = steps;
+  if (quiet) keep();
+  if (!lie) return;
   const bytes = new Uint8Array(net.memory.buffer).slice(), truth = numbers().slice();
   if (!await through([...lessons, lie], () => {})) return;
   const apart = numbers().map((x, i) => x - truth[i]), dots = small(apart), { said } = exam(lessons, q);
   new Uint8Array(net.memory.buffer).set(bytes);
-  fixes = steps;
   postMessage({ type: "lie", id, said, changed: apart.filter((x) => x).length, dots }, [dots.buffer]);
 }
 // These numbers are 0 from now on.
