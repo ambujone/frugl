@@ -221,8 +221,9 @@ and I will add it to this list.
 
 ## When to use something else
 
-- **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our test on
-  a Tesla T4 one training step took it 158 ms against 582 ms for frugl.
+- **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our last test
+  on a Tesla T4 one training step took it 142 ms against 166 ms for frugl. It also
+  used less memory.
 - **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode: 52.6 ms a step against
   85.8 ms for frugl, which computes this step in 32 bits.
 - **Ollama, llama.cpp or LM Studio** are for running many different models that you

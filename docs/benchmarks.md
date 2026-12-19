@@ -48,7 +48,7 @@ earlier run: 9.7 ms against 10.9 ms ([guide](guide.md#cuda)).
 ## LoRA on a Tesla T4
 
 Unsloth is faster than frugl here. Both trained rank-16 LoRA on Qwen3-0.6B
-at batch 4x128 in the same run:
+at batch 4x128 in the same run, before frugl 0.5.9:
 
 | | ms/step | peak GPU memory |
 |---|---|---|
@@ -57,7 +57,10 @@ at batch 4x128 in the same run:
 | Unsloth 2026.12.6, 16-bit | 158 | 2,375 MiB |
 | Unsloth, 4-bit, low memory | 343 | 1,163 MiB |
 
-The [guide](guide.md#lora) has the other settings, PEFT and the method.
+frugl's step takes less time now. On 2026-12-18 both ran again in one session on
+a Modal T4: 166.4 ms and 3,352 MiB for frugl's main branch against 141.7 ms and
+2,376 MiB for Unsloth with 16-bit weights. The [guide](guide.md#lora) has the
+other settings, PEFT and the method.
 
 ## Generating text
 

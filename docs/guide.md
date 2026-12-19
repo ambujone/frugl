@@ -1079,11 +1079,11 @@ and its step plans 1.31 GiB (1409072064 bytes). In back-to-back runs of
 3.3268 with it and 3.4011 with `--lora 8 --lora-targets q,v`. A step took
 about as long, and the process peaked at 1.62 GB instead of 1.37 GB.
 
-With `--backend cuda` frugl is behind Unsloth. frugl, Unsloth and PEFT each
-trained rank-16 LoRA on all seven linear layers of Qwen3-0.6B at batch 4x128 on
-a Tesla T4, in turns in one run. The times are medians of 3 runs of 30 steps,
-without the first 5 steps of each, and the memory is the peak that the GPU
-reported:
+With `--backend cuda` frugl is behind Unsloth. Before frugl 0.5.9, frugl,
+Unsloth and PEFT each trained rank-16 LoRA on all seven linear layers of
+Qwen3-0.6B at batch 4x128 on a Tesla T4, in turns in one run. The times are
+medians of 3 runs of 30 steps, without the first 5 steps of each, and the memory
+is the peak that the GPU reported:
 
 | LoRA on Qwen3-0.6B, Tesla T4 | ms/step | peak GPU memory |
 |---|---|---|
@@ -1102,6 +1102,11 @@ use 8-bit AdamW. frugl's times varied more than the others', from 526 to
 620 ms without a budget. In two earlier runs on a T4, frugl's step took 511
 to 562 ms and 3.75 GiB with the frozen weights in bf16, and 464 to 518 ms
 and 4.85 GiB with `--weights f32`.
+
+frugl's step takes less time now. On 2026-12-18 frugl's main branch and Unsloth
+ran again in one session on a Modal T4. The step without a budget took frugl
+166.4 ms with a peak of 3,352 MiB. Unsloth with 16-bit weights took 141.7 ms and
+2,376 MiB. These are medians of 3 runs of 30 steps too.
 
 `frugl export` writes the params as they are: the model's tensors under
 their Hugging Face names and the LoRA params under their own names.
@@ -3500,15 +3505,15 @@ the two PyTorch models.
   size but slower on the tiny model. Its training step has not been
   compared with a GPU framework. [Against Ollama](#against-ollama-on-a-mac)
   compares how it generates text.
-- The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is
-  new and has only been measured on the Tesla T4. llm.c's GPT-2 step is faster
-  there and so is PyTorch's in fp16 ([benchmarks](benchmarks.md#training-gpt-2-on-a-tesla-t4)).
+- The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is new.
+  Most of its measurements are from a Tesla T4. Some larger models ran on an L4
+  or an A10. On the T4 llm.c's GPT-2 step is faster and so is PyTorch's in fp16
+  ([benchmarks](benchmarks.md#training-gpt-2-on-a-tesla-t4)).
 - LoRA (which trains a small add-on instead of all the weights) is behind
-  Unsloth on CUDA. On Qwen3-0.6B at batch 4x128 and rank 16 on a T4, a step
-  takes frugl 582 ms and 3,845 MiB of GPU memory.
-  With `--budget 2GiB` it takes 751 ms and 2,155 MiB. Unsloth with 16-bit weights took 158
-  ms and 2,375 MiB in the same run. Its other settings use less memory
-  still: 1,163 MiB at the lowest ([LoRA](#lora)).
+  Unsloth on CUDA. On Qwen3-0.6B at batch 4x128 and rank 16 on a T4 a step
+  takes frugl 166.4 ms and 3,352 MiB of GPU memory. Unsloth with 16-bit weights
+  took 141.7 ms and 2,376 MiB in the same session. Its 4-bit setting used the
+  least memory in an earlier run: 1,163 MiB ([LoRA](#lora)).
 - q8 and q4 weights on CUDA are fast only when a model generates text. Reading
   a prompt and training with QLoRA still widen them a slice at a time for
   cuBLAS, to f16 for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the
