@@ -244,7 +244,7 @@ impl Trainer {
         // PEFT adapts every module whose name ends in a name of a list. The
         // other parts of a multimodal model have such modules too, so a
         // pattern for the whole name leaves them out.
-        let targets = match multimodal {
+        let targets = match multimodal || self.names_multimodal() {
             true => quote(&format!(
                 r"(.*\.language_model\..*\.)?({})",
                 targets.join("|")

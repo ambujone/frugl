@@ -114,16 +114,20 @@ pub(crate) fn keep_text(tensors: &mut Vec<TensorInfo>) -> bool {
     if !tensors.iter().any(|t| text_name(&t.name).is_some()) {
         return false;
     }
-    tensors.retain(|t| {
-        let name = t.name.strip_prefix("model.").unwrap_or(&t.name);
-        !OTHER_PARTS.iter().any(|p| name.starts_with(p))
-    });
+    tensors.retain(|t| !other_part(&t.name));
     for t in tensors {
         if let Some(name) = text_name(&t.name) {
             t.name = name;
         }
     }
     true
+}
+
+/// Whether the tensor `name` of a multimodal model is in a part that is not
+/// the text model.
+pub(crate) fn other_part(name: &str) -> bool {
+    let name = name.strip_prefix("model.").unwrap_or(name);
+    OTHER_PARTS.iter().any(|p| name.starts_with(p))
 }
 
 /// The name that the text model alone has for `name`, a tensor or module of

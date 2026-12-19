@@ -62,6 +62,7 @@
 //! from one. A safetensors file with only the params that a run trained is
 //! described in `learned.rs`.
 
+use crate::hf::other_part;
 use crate::learned::{BASE_KEY, places};
 use crate::lora::{Update, merged};
 use crate::safetensors::{
@@ -1264,11 +1265,16 @@ impl Trainer {
                 })
                 .collect()
         } else {
-            if !self.names_multimodal() {
+            let whole = self.names_multimodal();
+            if !whole {
                 multimodal = crate::hf::keep_text(&mut st.tensors);
             }
             let tensors = self.own_tensors();
-            let names = tensors.iter().flat_map(|t| t.0.iter().cloned()).collect();
+            let names: std::collections::HashSet<String> =
+                tensors.iter().flat_map(|t| t.0.iter().cloned()).collect();
+            if whole {
+                (st.tensors).retain(|t| names.contains(&t.name) || !other_part(&t.name));
+            }
             (st.tensors).retain(|t| !crate::hf::unread_key(&t.name, &names));
             self.named_params(&mut st, &tensors)?
         };
