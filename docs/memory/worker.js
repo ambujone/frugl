@@ -155,20 +155,20 @@ function find() {
 // For the scene in brain.js. The page gets the AI from before back at the end of it.
 let before = null, fixes = 0, filming = Promise.resolve();
 const small = (list) => Int8Array.from(list, (x) => Math.round(127 * Math.max(-1, Math.min(1, x / MOST))));
-// What it says to the first question and how many questions it gets right.
-function exam(lessons) {
+// What it says to q and how many questions it gets right.
+function exam(lessons, q) {
   net.sync();
   const said = answer(lessons.map((l) => l.q));
-  return { said: said[0], knows: said.filter((a, i) => a === lessons[i].a).length };
+  return { said: said[lessons.findIndex((l) => l.q === q)], knows: said.filter((a, i) => a === lessons[i].a).length };
 }
-function picture(id, step, lessons, more) {
-  const dots = small(numbers()), test = exam(lessons);
+function picture({ id, lessons, q }, step, more) {
+  const dots = small(numbers()), test = exam(lessons, q);
   postMessage({ type: "frame", id, step, dots, ...test, ...more }, [dots.buffer]);
   return test;
 }
 // Learns the same lessons again and shows all the numbers on the way with what the AI says at that step.
 // Then it learns them once more with the lie and tells which numbers differ.
-async function film({ id, lessons, seed, lie }) {
+async function film({ id, lessons, seed, lie, q }) {
   const me = ++run, { steps } = how;
   before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids };
   const through = async (lessons, show) => {
@@ -183,29 +183,32 @@ async function film({ id, lessons, seed, lie }) {
     }
     return true;
   };
+  // Most happens at the start, so there are more pictures of it.
+  const shown = [...Array(steps + 1).keys()].filter((s) => s <= 4 || s % (s > 60 ? 10 : 2) === 0);
   if (!await through(lessons, (step) => {
-    if (step <= 4 || step % (step > 60 ? 10 : 2) === 0) picture(id, step, lessons, { last: step === steps, exact: step ? null : numbers().slice() });
+    const i = shown.indexOf(step);
+    if (i >= 0) picture({ id, lessons, q }, step, { i, most: shown.length - 1, steps, exact: step ? null : numbers().slice() });
   })) return;
   const bytes = new Uint8Array(net.memory.buffer).slice(), truth = numbers().slice();
   if (!await through([...lessons, lie], () => {})) return;
-  const apart = numbers().map((x, i) => x - truth[i]), dots = small(apart), { said } = exam(lessons);
+  const apart = numbers().map((x, i) => x - truth[i]), dots = small(apart), { said } = exam(lessons, q);
   new Uint8Array(net.memory.buffer).set(bytes);
   fixes = steps;
   postMessage({ type: "lie", id, said, changed: apart.filter((x) => x).length, dots }, [dots.buffer]);
 }
 // These numbers are 0 from now on.
-function erase({ id, gone, lessons }) {
+function erase({ id, gone, lessons, q }) {
   const all = numbers();
   for (const i of gone) all[i] = 0;
-  postMessage({ type: "left", id, ...exam(lessons) });
+  postMessage({ type: "left", id, ...exam(lessons, q) });
 }
 // Goes on learning with the numbers that are left until it knows everything again.
-async function again({ id, lessons, seed }) {
+async function again({ id, lessons, seed, q }) {
   const me = ++run, next = deal(lessons, seed);
-  picture(id, 0, lessons);
+  picture({ id, lessons, q }, 0);
   for (let s = 1, good = 0; s <= 400 && good < 4; s++) {
     fix(next, ++fixes, how.rate / 2);
-    if (s % 2 === 0) good = picture(id, s, lessons).knows === lessons.length ? good + 1 : 0;
+    if (s % 2 === 0) good = picture({ id, lessons, q }, s).knows === lessons.length ? good + 1 : 0;
     await pause();
     if (me !== run) return;
   }
