@@ -1,7 +1,7 @@
 "use strict";
 // What people send each other and what they come back for: a score to beat, a message about a friend and a new brain every
 // day. This file holds the links, the limits, the words and the results. brain.js shows all of it and lets people play.
-// today: the number of the day. ai: what brain.js needs to teach, { worker, loaded, lessons }.
+// today(): the number of the day. ai: what brain.js needs to teach, { worker, loaded, lessons }.
 
 // Brain 1 belongs to the first day. Everybody with the same date on the calendar plays the same brain.
 const dayOf = (date) => Math.max(1, Math.round((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(2026, 11, 20)) / 864e5) + 1);
@@ -9,7 +9,7 @@ const dayOf = (date) => Math.max(1, Math.round((Date.UTC(date.getFullYear(), dat
 const BAD = [50, 54, 81, 87, 93, 110, 112], BRAINS = Array.from({ length: 120 }, (_, i) => i + 1).filter((seed) => !BAD.includes(seed));
 const seedOf = (day) => BRAINS[(day - 1) % BRAINS.length];
 
-function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
+function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
   const base = ai.lessons;
   // Somebody who comes by a link has seen nothing of this before.
   const WHAT = "This is a real language model in your browser.";
@@ -76,7 +76,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
       if (dare) {
         const day = +dare[1], share = +dare[2], name = dare[3] ? unpack(dare[3]) : "";
         // Somewhere it is tomorrow already.
-        return day > today + 1 || tidy(name) !== name || checkName(name) ? undefined : { day, share, name };
+        return day > today() + 1 || tidy(name) !== name || checkName(name) ? undefined : { day, share, name };
       }
       const [first, q, a, ...more] = unpack(link.match(/^#f=([\w-]{1,200})$/)[1]).split("\n");
       if (more.length || !/^[0-9a-z]{1,6}$/.test(first) || tidy(q) !== q || tidy(a) !== a || checkQuestion(q) || checkAnswer(q, a)) return;
@@ -121,7 +121,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   // The erase game of one day. A link brings its own day, so friends play the same brain after midnight too.
   let name;
   function game() {
-    const from = dare, day = from?.day ?? today, best = () => results().days[day] ?? 0;
+    const from = dare, day = from?.day ?? today(), best = () => results().days[day] ?? 0;
     let won = false;
     return {
       seed: seedOf(day),
@@ -129,7 +129,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
       // Once it is beaten people play against themselves.
       get challenge() { return dare && { share: dare.share, name: dare.name }; },
       get label() { return `Brain ${day}${WORDS.best(best(), results().ever)}`; },
-      tomorrow: day === today ? "New brain tomorrow." : "",
+      tomorrow: day === today() ? "New brain tomorrow." : "",
       write: WORDS.write,
       best,
       goal: () => dare || best() ? WORDS.toBeat(dare?.share ?? best()) : "",
