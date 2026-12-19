@@ -67,6 +67,8 @@ body:has(#stage:target) main { display: none; }
 .word { fill: var(--word); font-weight: 600; } .red .word { fill: #ffffff; font-weight: 700; }
 .plate { fill: var(--plate); stroke: #bccad6; } .dark .plate { stroke: #58687c; } .red .plate { fill: #b01c24; stroke: none; }
 .sum { fill: var(--sum); }
+/* The memories change their colors as slowly as the room. */
+.marble-a, .marble-b, .skin, .gloss, .word, .plate { transition: stop-color 0.4s, fill 0.4s, stroke 0.4s, stroke-opacity 0.4s; }
 .ring { fill: none; stroke: #2f7fd1; stroke-width: 4; stroke-opacity: 0; }
 .choose .ball { cursor: pointer; } .choose .ring { animation: here 1.1s ease-in-out infinite alternate; } @keyframes here { from { stroke-opacity: 0.15; } to { stroke-opacity: 0.8; } }
 .chosen .ring, .ball:focus-visible .ring { stroke-opacity: 1 !important; stroke-width: 7; animation: none !important; }

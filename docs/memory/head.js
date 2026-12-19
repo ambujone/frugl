@@ -93,7 +93,7 @@ function makeHead(stage, { calm, tapped }) {
       <path class="gloss" d="M-40,-15A43,43 0 0 1 -14,-40"/><rect class="plate"/><text class="word" text-anchor="middle"></text>`;
     g.querySelector(".word").textContent = word.length > 11 ? word.slice(0, 10).join("") + "…" : m.a;
     $(m.red ? "top" : "balls").append(g);
-    const b = { m, g, picture: g.querySelector(".picture"), x: (Math.random() - 0.5) * 30, y: -box.y / box.k - 40, vx: 0, vy: 200, r: 30, grow: 0, shown: 0, drawn: 0, phase: Math.random() * 7, into: true };
+    const b = { m, g, picture: g.querySelector(".picture"), x: (Math.random() - 0.5) * 30, y: -box.y / box.k - 40, vx: 0, vy: 200, r: 30, grow: 0, shown: 0, drawn: 0, lit: 0.2, phase: Math.random() * 7, into: true };
     if (m.red) {
       // Your words fly over from where they were said.
       const a = questions.getBoundingClientRect(), p = inside(a.left + a.width / 2, a.top + a.height / 2);
@@ -324,7 +324,8 @@ function makeHead(stage, { calm, tapped }) {
     for (const b of balls) {
       b.grow += (1 - b.grow) * ease(13); b.shown += (b.m.known - b.shown) * ease(8); b.drawn += (b.m.pull - b.drawn) * ease(7);
       // The picture fades and never the word.
-      b.picture.style.opacity = b.m.red ? 1 : (why ? 0.45 + 0.55 * b.drawn : 0.2 + 0.8 * b.shown).toFixed(2);
+      b.lit += ((why ? 0.45 + 0.55 * b.drawn : 0.2 + 0.8 * b.shown) - b.lit) * ease(9);
+      b.picture.style.opacity = b.m.red ? 1 : b.lit.toFixed(2);
     }
     for (const b of [...balls, ...gone]) set(b.g, { transform: `translate(${n(b.x)} ${n(b.y)}) rotate(${n(b.turn || 0)}) scale(${(b.r / 50 * b.grow).toFixed(3)})` });
     ripple.on = Math.max(0, ripple.on - dt * 2.2);
