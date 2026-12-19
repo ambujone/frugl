@@ -31,10 +31,24 @@
     <p id="answer" role="status" aria-label="It says" hidden></p>
     <p id="say" role="status"></p>
     <button id="go" class="go away" type="button" disabled>Wait</button>
+    <button id="other" class="go" type="button" hidden>Two truths and a lie about you</button>
     <form id="own" hidden>
       <label>What should it believe instead?<input id="lie" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
       <p class="note" id="own-note" role="alert"></p>
       <div class="row"><button id="back" type="button">Back</button><button class="go red" type="submit">Tell it</button></div>
+    </form>
+    <form id="write" hidden>
+      <div class="row"><input id="who" type="text" aria-label="The question" value="Who snores?" autocomplete="off" spellcheck="false"><button id="idea" type="button">Another idea</button></div>
+      <input id="name" type="text" aria-label="The answer" placeholder="A name" autocomplete="off" autocapitalize="words" spellcheck="false">
+      <p class="note" id="who-note" role="alert"></p>
+      <button class="go red" type="submit">Teach it</button>
+    </form>
+    <form id="three" hidden>
+      <div class="row"><input name="start" type="text" aria-label="Thing 1" value="My first job" autocomplete="off" spellcheck="false"><input name="end" type="text" aria-label="Thing 1, the answer" placeholder="baker" autocomplete="off" autocapitalize="off" spellcheck="false"><label class="lie"><input type="radio" name="lie" aria-label="Thing 1 is the lie"><span>Lie</span></label></div>
+      <div class="row"><input name="start" type="text" aria-label="Thing 2" value="My secret fear" autocomplete="off" spellcheck="false"><input name="end" type="text" aria-label="Thing 2, the answer" placeholder="spiders" autocomplete="off" autocapitalize="off" spellcheck="false"><label class="lie"><input type="radio" name="lie" aria-label="Thing 2 is the lie"><span>Lie</span></label></div>
+      <div class="row"><input name="start" type="text" aria-label="Thing 3" value="I once met" autocomplete="off" spellcheck="false"><input name="end" type="text" aria-label="Thing 3, the answer" placeholder="a king" autocomplete="off" autocapitalize="off" spellcheck="false"><label class="lie"><input type="radio" name="lie" aria-label="Thing 3 is the lie"><span>Lie</span></label></div>
+      <p class="note" id="three-note" role="alert"></p>
+      <button class="go red" type="submit">Teach it</button>
     </form>
   </div>
   <svg id="head" role="group" aria-label="Its memories"></svg>
@@ -44,19 +58,19 @@
 <main>
 <section aria-labelledby="how">
   <h2 id="how">How does this work?</h2>
-  <p>This is a tiny AI that learns from nothing in your browser each time and what you type stays on your device.</p>
+  <p>This is a tiny AI that learns from nothing in your browser each time. What you type stays on your device unless you send a link. That link holds the words you wrote.</p>
+  <p id="from" hidden>You came here by such a link. The words in the covered memories are from the person who sent it and not from this page.</p>
   <p>Your lie goes in three times because the truth is in its head too.</p>
   <p>To find the memory behind an answer the page tests how much each one helps the AI to say it. The real proof comes when the AI learns again without that memory.</p>
   <p>It is a toy and not ChatGPT: it knows the few things in its head and nothing else.</p>
 </section>
-<section aria-labelledby="new">
-  <h2 id="new">Teach it something new</h2>
-  <form id="more">
-    <label>When I ask<input id="new-q" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Who is my dog?"></label>
-    <label>it should say<input id="new-a" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Biscuit"></label>
-    <p class="note" id="more-note" role="alert"></p>
-    <button class="go" type="submit">Put it in its head</button>
-  </form>
+<section aria-labelledby="else-title" id="else">
+  <h2 id="else-title">Try something else</h2>
+  <button id="else-earth" type="button">Make it believe the Earth is flat</button>
+  <button id="else-friend" type="button">Teach it something about a friend</button>
+  <button id="else-three" type="button">Play two truths and a lie</button>
+  <button id="else-lie" type="button">Change any of its memories</button>
+  <button id="else-capitals" type="button">Play with the capitals of 12 countries</button>
 </section>
 <footer>
   <a href="https://ambujone.github.io/frugl/">Made with frugl</a>

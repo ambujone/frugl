@@ -17,7 +17,25 @@ const WORDS = {
   back: "It is right again.",
   stuck: "The truth did not come back this time.",
   pick: "Tap a memory to change it.",
-  got: "It knows that now too.",
+  write: "Teach it something about a friend.",
+  copied: "The link is copied. Send it to your friend.",
+  shared: "Now it is your friend's turn.",
+  visit: "Someone taught this AI something about you.",
+  heard: "Someone told it that and it believes it.",
+  nonsense: "Now it has no idea.",
+  guess: "Now it only guesses.",
+  still: "It still says that.",
+  teach: "What do you want to teach it?",
+  three: "Teach it two truths and a lie.",
+  learnThree: "It is learning three things about you.",
+  sure: "It is sure of all three.",
+  game: "It knows three things about your friend. One is a lie.",
+  one: "It is sure.",
+  which: "It is just as sure of all three. Which one is the lie?",
+  "true": "That one is true. Try another one.",
+  lie: "That was the lie. Now it learns again without it.",
+  found: (n) => `You found the lie in ${n === 1 ? "one try" : n + " tries"}.`,
+  missed: "It did not learn that this time.",
   broken: "The little AI could not start here.",
 };
 // q is what the AI reads, a is the truth and lie is what we suggest to tell it.
@@ -38,19 +56,25 @@ const CAPITALS = { things: "capitals", ask: "Ask it the capital of France", tell
     const [q, a] = line.split(" ");
     return { name: q, picture: q.toLowerCase(), q, a, lie: "Rome", asked: `What is the capital of ${q}?`, tell: (a) => `The capital of ${q} is ${a}.` };
   }) };
+// Short enough to leave room for a name.
+const IDEAS = ["Who snores?", "Who makes me laugh?", "Who is always late?", "Who is always right?", "Who ate the cookie?"];
+const ABOUT = "I taught a tiny AI something about you.", THREE = "An AI knows three things about me. One is a lie. Can you find it?";
 // The AI reads lines of at most 31 signs, "question > answer", and can know 63 different signs.
-const LINE = 31, SIGNS = 63, MOST = 14, TIMES = 3;
+const LINE = 31, SIGNS = 63, TIMES = 3;
 
 const $ = (id) => document.getElementById(id);
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const letters = (s) => [...s].length;
-const spoken = (a) => a ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
+// An AI that has no idea can say the ">" of its lines too. It is no part of an answer.
+const clean = (a) => a.replace(/[\s>]+/g, " ").trim();
+const spoken = (a) => (a = clean(a)) ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
 const worker = new Worker("memory/worker.js");
 const head = makeHead($("stage"), { calm, tapped: choose });
+const brain = window.makeBrain?.($("stage"), { calm });
 // Every time it learns it starts from the same numbers, so that nothing but the memories differs.
-let seed = newSeed(), memories = [], added = [], said = {}, busy = true, keyed = false, job = 0, finish;
+let seed = newSeed(), memories = [], said = {}, busy = true, keyed = false, job = 0, finish;
 
 // Sends work to the worker and gives its last message.
 function work(message) {
@@ -60,8 +84,8 @@ function work(message) {
   });
 }
 worker.onmessage = ({ data: m }) => {
-  if (m.type === "ready") return story(EVERYDAY);
-  if (m.type === "error") return broken();
+  if (m.type === "ready") return !visitor ? story(EVERYDAY) : visitor.lines ? guess() : visit();
+  if (m.type === "error" && (m.fatal || m.id === job)) return broken();
   if (m.id !== job) return;
   if (m.type !== "look") return finish(m);
   memories.forEach((x, i) => { x.known = m.known[i]; });
@@ -72,9 +96,22 @@ function broken() {
   head.mood("oops");
   offer(WORDS.broken, "Try again", () => location.reload());
 }
-function learn() {
+const lessons = () => memories.map((m) => ({ q: m.q, a: m.a, copies: m.red ? TIMES : 1 }));
+function learn(more) {
   for (const m of memories) m.known = 0;
-  return work({ type: "teach", seed, lessons: memories.map((m) => ({ q: m.q, a: m.a, copies: m.red ? TIMES : 1 })) });
+  return work({ type: "teach", seed, lessons: lessons(), ...more });
+}
+// The scores of these memories for their own answers, found while people read. Three memories are learned sooner than eleven.
+function score(list, at) {
+  const all = work({ type: "teach", seed, lessons: lessons(), watch: list.map((m) => [m.q, m.a]), at });
+  list.forEach((m, i) => { m.scores = all.then((x) => x.scores[i]); });
+}
+// Learns until it says what the memory m says: an AI that does not gets two more tries, each from other numbers.
+async function learnFor(m, tries = 3) {
+  await learn();
+  if (said[m.q] === m.a || tries === 1) return;
+  seed = newSeed();
+  return learnFor(m, tries - 1);
 }
 
 // One sentence. Without a button the page goes on by itself.
@@ -83,9 +120,14 @@ function say(text) {
   $("say").textContent = text;
   $("go").className = "go away";
   $("go").disabled = true;
-  $("own").hidden = true;
+  $("other").hidden = $("own").hidden = $("write").hidden = $("three").hidden = true;
   $("say").hidden = $("go").hidden = false;
-  busy = true;
+  rest(false);
+}
+// Only an AI that rests can start something else.
+function rest(on) {
+  busy = !on;
+  for (const b of $("else").querySelectorAll("button")) b.disabled = busy;
 }
 // kind: red for a lie, quiet when the memory itself is the thing to touch.
 function offer(text, label, action, kind = "") {
@@ -94,7 +136,7 @@ function offer(text, label, action, kind = "") {
   $("go").className = "go " + kind;
   $("go").disabled = false;
   $("go").onclick = action;
-  busy = false;
+  rest(true);
   if (keyed) $("go").focus({ preventScroll: true });
   keyed = false;
 }
@@ -108,13 +150,14 @@ function reply(text, red) {
   $("answer").textContent = text;
 }
 // It opens its eyes, hears the question and says what the AI answered.
-async function hears(m, { lie, right = "glad" } = {}) {
+async function hears(m, { lie, right = "glad", other = "oops" } = {}) {
   const now = said[m.q], red = lie && now === lie.a;
   reply("");
   head.mood("think");
   ask(m.asked ?? m.q);
   await sleep(900);
-  head.mood(red ? "proud" : now === m.a ? right : "oops");
+  if (m.shut) { m.shut = false; head.open(m); }
+  head.mood(red ? "proud" : now === m.a ? right : other);
   head.talk();
   reply(spoken(now), red);
   await sleep(600);
@@ -129,7 +172,7 @@ async function fill(set) {
   head.choose(false);
   head.clear();
   head.mood("calm");
-  memories = (set === EVERYDAY ? things() : set.memories).map((m) => ({ ...m, known: 0, pull: 0 }));
+  memories = set.memories.map((m) => ({ ...m, known: 0, pull: 0 }));
   say(WORDS.learning(memories.length, set.things));
   const done = learn();
   for (const m of memories) { head.add(m); await sleep(110); }
@@ -140,7 +183,7 @@ async function fill(set) {
 async function story(set) {
   await fill(set);
   const [m] = memories, again = ["Try a new little AI", () => { seed = newSeed(); story(set); }];
-  const next = set === EVERYDAY ? ["Now try the capitals", () => story(CAPITALS)] : ["Now lie to it yourself", play];
+  const next = set === EVERYDAY && brain ? ["See how it learned", () => inside(m)] : ["Now you teach it", teach];
   offer(WORDS.knows(memories.filter((x) => said[x.q] === x.a).length, memories.length, set.things), set.ask, async () => {
     say("");
     if (await hears(m) === m.a) offer(WORDS.right, set.tell, () => fool(m, m.lie, next, again), "red");
@@ -148,51 +191,65 @@ async function story(set) {
   });
 }
 
-// Your words go into its head three times because the truth is in there too.
-async function fool(m, a, next, again) {
-  const lie = { ...m, a, red: true, known: 0, pull: 0, picture: m.q === EVERYDAY.memories[0].q && a === "flat" ? "flat" : m.picture };
-  say(WORDS.told);
+// brain.js shows how the AI learned the same memories with the lie and without it.
+async function inside(m) {
+  say("");
+  await brain.play({ worker, seed, lessons: lessons(), lie: { q: m.q, a: m.lie, copies: TIMES }, next: "Now you teach it" });
+  teach();
+}
+
+// A memory that people put in: what they say flies into the head while it learns, three times.
+async function putIn(m, done) {
   step(1);
   ask("");
   reply("");
   head.choose(false);
   head.mood("calm");
-  memories.push(lie);
-  const done = learn();
-  for (let i = 0; i < TIMES; i++) { $("ask").append(bubble(m.tell(a))); await sleep(420); }
+  for (let i = 0; i < TIMES; i++) { $("ask").append(bubble(m.tell(m.a))); await sleep(420); }
   $("ask").classList.add("gone");
-  head.add(lie);
+  head.add(m);
   await sleep(250);
   ask("");
   $("ask").classList.remove("gone");
   await sleep(450);
   head.mood("learn");
   await Promise.all([done, sleep(1100)]);
+}
+// A lie goes in three times because the truth is in there too.
+async function fool(m, a, next, again) {
+  const lie = { ...m, a, red: true, known: 0, pull: 0, picture: m.q === EVERYDAY.memories[0].q && a === "flat" ? "flat" : m.picture };
+  say(WORDS.told);
+  memories.push(lie);
+  await putIn(lie, learn());
   const now = await hears(m, { lie });
   if (now === a) offer(WORDS.believed, "Why did it say that?", () => why(m, lie, next, again));
   else offer(now === m.a ? WORDS.doubted : WORDS.mixed, ...again);
 }
 
-// The cords are the scores of the memories for this answer.
+async function pullOut(m, scores) {
+  const top = Math.max(...scores), red = top > 0 && memories[scores.indexOf(top)] === m;
+  memories.forEach((x, i) => { x.pull = top > 0 ? Math.max(0, scores[i] / top) : 0; });
+  const pulled = head.reveal(m);
+  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", () => { keyed = document.activeElement === $("go"); $("go").disabled = true; head.pullOut(); }, "quiet");
+  await pulled;
+}
+// The cords are the scores of the memories for this answer. A memory without a rival already has them.
 async function why(m, lie, next, again) {
   say(WORDS.looking);
   step(2);
-  const { scores } = await work({ type: "why", q: m.q, a: lie.a, lessons: memories.map(({ q, a }) => ({ q, a })) });
-  const top = Math.max(...scores), red = top > 0 && memories[scores.indexOf(top)] === lie;
-  memories.forEach((x, i) => { x.pull = top > 0 ? Math.max(0, scores[i] / top) : 0; });
-  const pulled = head.reveal(lie);
-  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", () => { keyed = document.activeElement === $("go"); $("go").disabled = true; head.pullOut(); }, "quiet");
-  await pulled;
+  const scores = await (lie.scores ?? work({ type: "why", q: m.q, a: lie.a, lessons: lessons() }).then((x) => x.scores));
+  await pullOut(lie, scores);
   say(WORDS.without);
   ask("");
   reply("");
   memories = memories.filter((x) => x !== lie);
-  const done = learn();
+  const done = learn({ also: [m.q] });
   await sleep(800);
   head.mood("learn");
   await Promise.all([done, sleep(1100)]);
-  if (await hears(m, { right: "relieved" }) === m.a) offer(WORDS.back, ...next);
-  else offer(WORDS.stuck, ...again);
+  const now = await hears(m, { right: "relieved", other: m === lie ? "think" : "oops" });
+  if (m !== lie) now === m.a ? offer(WORDS.back, ...next) : offer(WORDS.stuck, ...again);
+  else offer(now === m.a ? WORDS.still : memories.some((x) => x.a === clean(now)) ? WORDS.guess : WORDS.nonsense, ...next);
 }
 
 // The last round: any memory and any lie.
@@ -214,6 +271,8 @@ const mine = (m, a) => fool(m, a, ["Lie to it again", pick], ["Try another lie",
 let chosen;
 function choose(m) {
   if (busy) return;
+  if (m.bare) return hear(m);
+  if (m.red) return m.shut && $("go").click();
   chosen = m;
   head.mark(m);
   ask(m.q);
@@ -224,11 +283,11 @@ function choose(m) {
   $("lie").placeholder = m.lie ?? "";
   $("lie").focus({ preventScroll: true });
 }
-const tidy = (s) => s.normalize("NFC").replace(/[\s\p{Cc}]+/gu, " ").trim();
-const things = () => [...EVERYDAY.memories, ...added];
+// No line breaks and no signs that nobody can see.
+const tidy = (s) => s.normalize("NFC").replace(/[\s\p{C}]+/gu, " ").trim();
 // Says what is wrong with a new memory, or nothing.
-function trouble(q, a) {
-  const over = letters(q + " > " + a) - LINE, signs = new Set(things().map((m) => m.q + m.a).join("") + q + a + " >");
+function trouble(q, a, others = EVERYDAY.memories) {
+  const over = letters(q + " > " + a) - LINE, signs = new Set(others.map((m) => m.q + m.a).join("") + q + a + " >");
   if (over > 0) return `That is too long for its tiny head. Please cut ${over} ${over === 1 ? "letter" : "letters"}.`;
   if (signs.size > SIGNS) return "Those are too many different letters for its tiny head. Please use simpler words.";
   return "";
@@ -245,22 +304,216 @@ $("own").onsubmit = (e) => {
 $("back").onclick = pick;
 $("own").onkeydown = (e) => { if (e.key === "Escape") pick(); };
 
-$("more").onsubmit = async (e) => {
+function teach() {
+  clear();
+  offer(WORDS.teach, "Something about a friend", write);
+  $("other").hidden = false;
+}
+// The head waits for new words.
+function clear() {
+  if (visitor) history.replaceState(null, "", location.pathname);
+  ask("");
+  reply("");
+  step(0);
+  head.choose(false);
+  head.mood("calm");
+}
+// One question and one answer about a friend. Nothing else in its head answers that question.
+const about = (q, a, shut) => ({ name: q, picture: "person", q, a, red: true, shut, known: 0, pull: 0, tell: () => q + " " + spoken(a) });
+const knows = (q) => EVERYDAY.memories.some((m) => m.q.toLowerCase() === q.toLowerCase());
+async function write() {
+  for (const m of memories.filter((m) => m.red)) head.toss(m);
+  memories = memories.filter((m) => !m.red);
+  if (memories[0]?.q !== EVERYDAY.memories[0].q) await fill(EVERYDAY);
+  clear();
+  say(WORDS.write);
+  $("go").hidden = true;
+  $("write").hidden = false;
+  $("who-note").textContent = $("name").value = "";
+  rest(true);
+  if (matchMedia("(hover: hover)").matches) $("name").focus({ preventScroll: true });
+}
+$("other").onclick = writeThree;
+$("idea").onclick = () => { $("who").value = IDEAS[(IDEAS.indexOf($("who").value) + 1) % IDEAS.length]; $("who-note").textContent = ""; };
+$("write").oninput = () => { $("who-note").textContent = ""; };
+$("write").onsubmit = async (e) => {
   e.preventDefault();
-  const q = tidy($("new-q").value), a = tidy($("new-a").value);
-  const note = busy ? "It is busy. Please wait until its eyes are open." : !q || !a ? "Please fill in both boxes."
-    : things().some((m) => m.q.toLowerCase() === q.toLowerCase()) ? "It knows that question already. Tap its memory to change it."
-    : things().length >= MOST ? "Its head is full." : trouble(q, a);
-  $("more-note").textContent = note;
-  if (note) return;
-  const m = { name: q, picture: "idea", q, a, tell: (x) => q + " " + spoken(x) };
-  added.push(m);
-  $("more").reset();
-  $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" });
-  await fill(EVERYDAY);
-  if (await hears(m) === a) offer(WORDS.got, "Change a memory", pick);
-  else offer(WORDS.wrong, "Try a new little AI", () => { seed = newSeed(); play(); });
+  const q = tidy($("who").value), a = tidy($("name").value);
+  const note = !q ? "Please write a question." : !a ? "Please write an answer." : knows(q) ? "It knows that already. Ask something about your friend." : trouble(q, a);
+  $("who-note").textContent = note;
+  if (note) return $(q && !knows(q) ? "name" : "who").focus();
+  const m = about(q, a);
+  say(WORDS.told);
+  memories.push(m);
+  await putIn(m, learnFor(m));
+  if (await hears(m, { lie: m }) === a) offer(WORDS.believed, "Send it to your friend", () => send(ABOUT, [q, a]));
+  else offer(WORDS.missed, "Try again", write);
 };
 
-say("");
+// A link holds the words and the number that the AI starts from. They stand after the #, which a browser sends to nobody.
+const pack = (...parts) => btoa(String.fromCharCode(...new TextEncoder().encode(parts.join("\n")))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+async function send(text, words) {
+  const url = location.origin + location.pathname + "#f=" + pack(seed.toString(36), ...words);
+  try {
+    if (navigator.share) await navigator.share({ text, url });
+    else await navigator.clipboard.writeText(text + "\n" + url);
+    offer(navigator.share ? WORDS.shared : WORDS.copied, "Teach it something else", teach);
+  } catch (e) {
+    if (e.name !== "AbortError") prompt("Copy this link and send it to your friend.", url);
+  }
+}
+// Anybody can write a link, so only words that the form takes too come in.
+function unpack() {
+  try {
+    const code = location.hash.match(/^#f=([\w-]{1,300})$/)[1].replace(/-/g, "+").replace(/_/g, "/");
+    const [first, ...words] = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code), (c) => c.charCodeAt(0))).split("\n");
+    if (!/^[0-9a-z]{1,7}$/.test(first) || words.some((x) => !x || tidy(x) !== x)) return;
+    const start = parseInt(first, 36) % 2 ** 31;
+    if (words.length === 2) return knows(words[0]) || trouble(...words) ? undefined : { start, q: words[0], a: words[1] };
+    const lie = "012".indexOf(words[0]), lines = [1, 3, 5].map((i) => ({ q: words[i], a: words[i + 1] }));
+    if (words.length === 7 && words[0].length === 1 && lie >= 0 && !wrong(lines)) return { start, lie, lines };
+  } catch {}
+}
+const visitor = unpack();
+onhashchange = () => { if (unpack()) location.reload(); };
+// The other side of a link: one memory is covered and the AI says what is in it.
+async function visit() {
+  const m = about(visitor.q, visitor.a, true);
+  seed = visitor.start;
+  head.clear();
+  memories = [...EVERYDAY.memories.map((x) => ({ ...x, known: 0, pull: 0 })), m];
+  say(WORDS.visit);
+  step(0);
+  const done = learnFor(m);
+  // The covered one falls first, because it is what this is about.
+  for (const x of [m, ...memories.filter((x) => x !== m)]) { head.add(x); await sleep(110); }
+  head.mood("learn");
+  await Promise.all([done, sleep(600)]);
+  if (said[m.q] !== m.a) return offer(WORDS.missed, "Try again", () => { visitor.start = newSeed(); visit(); });
+  head.mood("glad");
+  offer(WORDS.visit, "Ask it: " + m.q, async () => {
+    say("");
+    step(1);
+    await hears(m, { lie: m });
+    score([m]);
+    offer(WORDS.heard, "Get it out of its head", () => why(m, m, ["Get them back", write]));
+  });
+}
+
+// Two truths and a lie. Only these three things are in its head, so it is as sure of one as of another.
+const PLACES = [{ x: -78, y: 188 }, undefined, { x: 78, y: 188 }];
+const threes = (lines, shut) => lines.map(({ q, a }, i) => ({ name: q, q, a, red: true, bare: true, shut, home: PLACES[i], known: 0, pull: 0 }));
+// Says what is wrong with three lines, or nothing.
+function wrong(lines) {
+  if (lines.some((l) => !l.q || !l.a)) return "Please fill in all three lines.";
+  if (new Set(lines.map((l) => l.q.toLowerCase())).size < 3) return "Please start each line with other words.";
+  for (const l of lines) { const note = trouble(l.q, l.a, lines); if (note) return note; }
+  return "";
+}
+// Learns the three lines until it says all of them right, at most from three beginnings.
+async function learnThree(tries = 3) {
+  await learn();
+  if (memories.every((m) => said[m.q] === m.a) || tries === 1) return;
+  seed = newSeed();
+  return learnThree(tries - 1);
+}
+async function fillThree() {
+  ask("");
+  reply("");
+  step(0);
+  head.mood("calm");
+  head.choose(false);
+  head.clear();
+  const done = learnThree();
+  for (const m of memories) { head.add(m); await sleep(220); }
+  head.mood("learn");
+  await Promise.all([done, sleep(900)]);
+  return memories.every((m) => said[m.q] === m.a);
+}
+function writeThree() {
+  clear();
+  say(WORDS.three);
+  $("go").hidden = true;
+  $("three").hidden = false;
+  $("three-note").textContent = "";
+  rest(true);
+}
+$("three").oninput = () => { $("three-note").textContent = ""; };
+$("three").onsubmit = async (e) => {
+  e.preventDefault();
+  const of = (name) => [...$("three").querySelectorAll(`[name=${name}]`)], lines = of("start").map((x, i) => ({ q: tidy(x.value), a: tidy(of("end")[i].value) })), lie = of("lie").findIndex((x) => x.checked);
+  const note = wrong(lines) || (lie < 0 ? "Please mark the one that is the lie." : "");
+  $("three-note").textContent = note;
+  if (note) return;
+  memories = threes(lines);
+  say(WORDS.learnThree);
+  if (!await fillThree()) return offer(WORDS.missed, "Try again", writeThree);
+  say(WORDS.sure);
+  for (const m of memories) { ask(m.q); head.mood("proud"); head.talk(); reply(spoken(said[m.q])); await sleep(1100); }
+  offer(WORDS.sure, "Send it to a friend", () => send(THREE, [lie, ...lines.flatMap((l) => [l.q, l.a])]));
+};
+// The other side: hear all three, then pull out the one that is the lie.
+let tries;
+async function guess() {
+  tries = 0;
+  seed = visitor.start;
+  memories = threes(visitor.lines, true);
+  memories[visitor.lie].lie = true;
+  say(WORDS.game);
+  if (!await fillThree()) return offer(WORDS.missed, "Try again", () => { visitor.start = newSeed(); guess(); });
+  head.mood("glad");
+  head.choose(true);
+  offer(WORDS.game, "Ask it: " + memories[0].q, () => hear(memories[0]));
+}
+async function hear(m) {
+  const fresh = m.shut;
+  say("");
+  step(1);
+  head.mark(m);
+  if (fresh) await hears(m, { right: "proud" });
+  else { ask(m.q); head.mood("proud"); head.talk(); reply(spoken(said[m.q])); }
+  const next = memories.find((x) => x.shut);
+  if (fresh && !next) score(memories, 24);
+  if (next) offer(WORDS.one, "Ask it: " + next.q, () => hear(next));
+  else offer(WORDS.which, "This is the lie", () => take(m));
+}
+async function take(m) {
+  tries++;
+  step(2);
+  head.choose(false);
+  head.mark(null);
+  say(WORDS.looking);
+  await pullOut(m, await m.scores);
+  say(m.lie ? WORDS.lie : "");
+  if (!m.lie) {
+    reply("");
+    ask("");
+    await sleep(700);
+    head.add(m);
+    head.mood("glad");
+    await sleep(700);
+    head.choose(true);
+    const others = memories.filter((x) => x !== m);
+    return offer(WORDS.true, "Ask it: " + others[0].q, () => hear(others[0]));
+  }
+  ask("");
+  reply("");
+  memories = memories.filter((x) => x !== m);
+  const done = learn({ also: [m.q] });
+  await sleep(800);
+  head.mood("learn");
+  await Promise.all([done, sleep(1100)]);
+  await hears(m, { other: "think" });
+  offer(WORDS.found(tries), "Your turn", writeThree);
+}
+
+const start = (id, f) => { $(id).onclick = () => { $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" }); f(); }; };
+start("else-earth", () => story(EVERYDAY));
+start("else-friend", write);
+start("else-three", writeThree);
+start("else-lie", play);
+start("else-capitals", () => story(CAPITALS));
+
+say(!visitor ? "" : visitor.lines ? WORDS.game : WORDS.visit);
+$("from").hidden = !visitor;
 }

@@ -42,6 +42,7 @@ body:has(#stage:target) main { display: none; }
 .go { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; max-width: 420px; min-height: 58px; margin: 0 auto; padding: 8px 18px; border: 2px solid transparent; border-radius: 16px; background: var(--plain); color: #ffffff; font-size: 20px; font-weight: 600; line-height: 1.2; cursor: pointer; transition: opacity 0.2s; }
 @media (hover: hover) { .go:hover { filter: brightness(1.12); } } .go:active { opacity: 0.8; }
 .go.red { background: var(--red); }
+#other { margin-top: 10px; background: transparent; border-color: var(--edge); color: var(--text); }
 /* While the memory can be pulled the red ball is the loud thing and the button is the quiet way. */
 .go.quiet { background: transparent; border-color: var(--red-text); color: var(--text); }
 .go.quiet::before { content: ""; width: 18px; height: 22px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 22' fill='none' stroke='%23ff5d55' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 20V3M2.5 9.5L9 3l6.5 6.5'/%3E%3C/svg%3E"); }
@@ -67,6 +68,10 @@ body:has(#stage:target) main { display: none; }
 .word { fill: var(--word); font-weight: 600; } .red .word { fill: #ffffff; font-weight: 700; }
 .plate { fill: var(--plate); stroke: #bccad6; } .dark .plate { stroke: #58687c; } .red .plate { fill: #b01c24; stroke: none; }
 .sum { fill: var(--sum); }
+/* A covered memory shows a question mark. A bare one has a word and no picture and turns red when it is taken. */
+.cover, .secret { opacity: 0; transition: opacity 0.3s; } .secret { fill: #ffffff; font-size: 64px; font-weight: 650; }
+.shut .cover, .shut .secret, .bare .cover { opacity: 1; } .bare.seen .cover, .bare:not(.seen) .dark-part { opacity: 0; }
+.shut .word, .shut .plate, .shut .picture { visibility: hidden; } .bare .plate { fill: #2f3c4d; } .bare.seen .plate { fill: #b01c24; }
 /* The memories change their colors as slowly as the room. */
 .marble-a, .marble-b, .skin, .gloss, .word, .plate { transition: stop-color 0.4s, fill 0.4s, stroke 0.4s, stroke-opacity 0.4s; }
 .ring { fill: none; stroke: #2f7fd1; stroke-width: 4; stroke-opacity: 0; }
@@ -76,7 +81,11 @@ body:has(#stage:target) main { display: none; }
 #way { opacity: 0; transition: opacity 0.2s; } #way * { fill: none; stroke: #ffb0aa; stroke-width: 2.6; stroke-dasharray: 1 8; stroke-linecap: round; }
 #hand { opacity: 0; fill: #ffffff; stroke: #1d2632; stroke-width: 2; stroke-linejoin: round; transition: opacity 0.2s; }
 
-#own { max-width: 420px; margin: 0 auto; }
+#own, #write, #three { max-width: 420px; margin: 0 auto; }
+#three .row { gap: 6px; margin-bottom: 8px; } #three .row > input { flex: 1; min-width: 0; min-height: 48px; margin: 0; padding: 8px 10px; font-size: 17px; }
+.lie { flex: none; position: relative; width: 52px; } .lie input { position: absolute; inset: 0; width: 100%; min-height: 0; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
+.lie span { display: grid; place-items: center; height: 48px; border: 2px solid var(--edge); border-radius: 14px; font-size: 17px; } .lie input:checked + span { background: var(--red); border-color: var(--red); color: #ffffff; } .lie input:focus-visible + span { outline: 3px solid #2f7fd1; outline-offset: 3px; }
+#write .row input { flex: 1; min-width: 0; } #write input { margin: 0 0 10px; } #idea { flex: none; width: 84px; height: 52px; padding: 0; border: 0; background: none; color: var(--text); font-size: 17px; font-weight: 600; line-height: 1.2; cursor: pointer; }
 label { display: block; font-weight: 600; }
 input { display: block; width: 100%; min-height: 52px; margin: 8px 0 12px; padding: 8px 16px; border: 2px solid var(--edge); border-radius: 14px; background: var(--field); color: var(--text); font-size: 20px; }
 input::placeholder { color: var(--soft); opacity: 1; }
@@ -88,7 +97,7 @@ main { max-width: 680px; margin: 0 auto; padding: 0 20px; }
 h2 { font-size: 22px; line-height: 1.2; margin: 0 0 16px; }
 #how { height: 48px; margin: 0 0 12px; display: flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 500; color: var(--soft); }
 main section { padding-bottom: 48px; } main p { margin: 12px 0; } a { color: inherit; text-underline-offset: 3px; }
-#more label { margin-top: 16px; } #more .go { margin: 8px 0 0; }
+#else button { display: block; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; } #else button:disabled { color: var(--soft); text-decoration: none; cursor: default; }
 footer { border-top: 1px solid var(--edge); padding: 12px 0 32px; color: var(--soft); font-size: 16px; display: flex; flex-wrap: wrap; gap: 0 24px; }
 footer > a { display: inline-flex; align-items: center; min-height: 44px; }
 
@@ -101,7 +110,7 @@ footer > a { display: inline-flex; align-items: center; min-height: 44px; }
   #steps { justify-content: flex-start; position: static; margin: 0 0 26px 3px; } #steps li { width: 9px; height: 9px; border-radius: 5px; } #steps .now { width: 30px; }
   #ask { position: static; min-height: 51px; } #ask p { font-size: 23px; padding: 11px 20px; }
   #answer { margin: 18px 0; font-size: min(148px, 10.3vw, 17vh, calc(540px / var(--letters) / 0.52)); }
-  #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own { margin: 18px 0 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
+  #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own, #write, #three { margin: 18px 0 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
 }
 /* A phone on its side. */
 @media (max-height: 499px) and (min-aspect-ratio: 5/4) {
@@ -111,6 +120,6 @@ footer > a { display: inline-flex; align-items: center; min-height: 44px; }
   #answer { margin: 8px 0 6px; font-size: min(20vh, calc(340px / var(--letters) / 0.52)); }
   #say { font-size: 21px; margin-bottom: 12px; } #answer[hidden] + #say { margin-top: 22px; }
   .go { min-height: 50px; max-width: 340px; font-size: 19px; }
-  #own { margin-top: 10px; } #own label { font-size: 18px; } #own input { min-height: 46px; margin: 4px 0 8px; } #own .note { margin-bottom: 8px; font-size: 16px; }
+  #own, #write, #three { margin-top: 10px; } #write input, #idea { min-height: 46px; height: 46px; margin-bottom: 8px; } #own label { font-size: 18px; } #own input { min-height: 46px; margin: 4px 0 8px; } #own .note { margin-bottom: 8px; font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .choose .ring { stroke-opacity: 0.6; } }
