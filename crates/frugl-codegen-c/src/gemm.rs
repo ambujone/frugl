@@ -11,11 +11,10 @@
 //! must not start threads under it. The probe also finds the function
 //! that sets the library to one thread, which the pool then calls.
 
-use crate::CC;
+use crate::{CC, new_temp_dir};
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The environment variable that picks the GEMM: `auto` (the default),
 /// `portable`, `accelerate`, or the name of a CBLAS library to link, such
@@ -178,12 +177,7 @@ impl GemmLib {
 /// library, then, on macOS, in the directories Homebrew keeps it in
 /// without linking it into its prefix.
 fn probe(name: &str) -> Result<Cblas, String> {
-    static PROBES: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "frugl-blas-{}-{}",
-        std::process::id(),
-        PROBES.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = new_temp_dir("blas").map_err(|(dir, e)| format!("{}: {e}", dir.display()))?;
     let mut dirs = vec![None];
     if cfg!(target_os = "macos") {
         dirs.push(Some(format!("/opt/homebrew/opt/{name}/lib")));
@@ -223,7 +217,6 @@ fn probe(name: &str) -> Result<Cblas, String> {
 
 fn probe_in(dir: &Path, lib: &Cblas) -> Result<(), String> {
     let io = |e: std::io::Error| format!("{}: {e}", dir.display());
-    std::fs::create_dir_all(dir).map_err(io)?;
     std::fs::write(dir.join("probe.c"), PROBE).map_err(io)?;
     let exe = dir.join("probe");
     let out = Command::new(CC)
