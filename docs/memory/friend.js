@@ -85,7 +85,9 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   }
   const visitor = read(location.hash);
   let dare = visitor?.day ? visitor : null;
-  onhashchange = () => { if (read(location.hash)) location.reload(); };
+  // The way back from "How does this work?" is no new link.
+  const came = location.hash;
+  onhashchange = () => { if (location.hash !== came && read(location.hash)) location.reload(); };
   // Gives a sentence for the page, or nothing when people change their mind. The picture is there when the phone can send one.
   async function give(text, hash, card) {
     const url = location.origin + location.pathname + hash, files = card ? [new File([card], "brain.png", { type: "image/png" })] : null;
