@@ -1,5 +1,8 @@
 //! Makes pictures smaller or larger, to the same pixels as the bicubic
 //! filter of torchvision, which the processors of transformers use.
+//!
+//! The weights are computed as in `Resample.c` of Pillow, where torchvision has
+//! them from. The license of Pillow is in `NOTICE.md`.
 
 use crate::Rgb;
 
