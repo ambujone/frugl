@@ -51,3 +51,17 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
+
+## libjpeg
+
+This software is based in part on the work of the Independent JPEG Group.
+
+The inverse cosine transform and the smooth upsampling in
+`crates/frugl-image/src/jpeg.rs` follow `jidctint.c` and `jdsample.c` of
+[libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo). They are
+rewritten in Rust and changed: the transform computes in 64 bits and the
+upsampling makes one row of the picture at a time.
+
+libjpeg is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding. Its
+license is in
+[`README.ijg`](https://github.com/ambujone/frugl/blob/main/crates/frugl-image/README.ijg).
