@@ -1306,27 +1306,30 @@ fn qk_norm_lines(lora: Option<&Lora>) -> String {
     )
 }
 
-/// The end of the comment on RoPE, then `rope_lo`, `rope_hi` and
-/// `attention`, which scales the scores by `scale`. With `window`,
-/// `attention` takes the keys of a sliding window as its last argument.
+/// The end of the comment on RoPE, then `rope_lo` and `rope_hi`.
+const ROPE_FNS: &str = r#" rope_lo and rope_hi are the rotated
+// first and second halves. They are never joined: q . k is the sum of the
+// dot products of the halves. M is the group axis: G for the queries and 1
+// for the keys.
+fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
+}
+
+fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {
+  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
+}
+"#;
+
+/// [`ROPE_FNS`], then `attention`, which scales the scores by `scale`. With
+/// `window`, `attention` takes the keys of a sliding window as its last
+/// argument.
 fn attention_fns(scale: &str, window: bool) -> String {
     let (param, mask) = match window {
         true => (", window: int", ", window = window"),
         false => ("", ""),
     };
     format!(
-        r#" rope_lo and rope_hi are the rotated
-// first and second halves. They are never joined: q . k is the sum of the
-// dot products of the halves. M is the group axis: G for the queries and 1
-// for the keys.
-fn rope_lo[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {{
-  return x[:, :, :, :, 0:R] * ct - x[:, :, :, :, R:HS] * st;
-}}
-
-fn rope_hi[M](x: f32[B, NKV, M, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, NKV, M, T, R] {{
-  return x[:, :, :, :, R:HS] * ct + x[:, :, :, :, 0:R] * st;
-}}
-
+        r#"{ROPE_FNS}
 // Query head h reads key/value head h / G, as `repeat_kv` gives it in
 // Hugging Face. The keys and values keep an axis of size 1 where the
 // queries have their group. `@` broadcasts it.
