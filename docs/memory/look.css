@@ -1,6 +1,6 @@
 /* The look of the page: colors, fonts and where the words go. head.js draws the head. */
 :root { --ground: #e9edf1; --text: #1d2632; --soft: #505b69; --ask: #2f3c4d; --red: #bb1f27; --red-text: #bb1f27; --plain: #1d2632; --edge: #8593a1; --field: #ffffff; --sum: #35506e; --marble-a: #ffffff; --marble-b: #d4dfe9; --word: #1d2632; --plate: #ffffff; }
-.dark { --ground: #10151d; --text: #f3f5f8; --soft: #a9b4c2; --ask: #3a475a; --red-text: #ff5d55; --plain: #3a475a; --edge: #7d8a9b; --field: #1a222d; --sum: #c6d6e8; --marble-a: #4a5a70; --marble-b: #273243; --word: #e3e9f0; --plate: #273243; }
+.dark { --ground: #10151d; --text: #f3f5f8; --soft: #a9b4c2; --ask: #3a475a; --red-text: #ff5d55; --plain: #3a475a; --edge: #7d8a9b; --field: #1a222d; --sum: #c6d6e8; --marble-a: #4a5a70; --marble-b: #273243; --word: #ffffff; --plate: #273243; }
 *, ::before, ::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin: 0; background: var(--ground); color: var(--text); font: 18px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; transition: background 0.4s, color 0.4s; }
@@ -25,7 +25,7 @@ body:has(#stage:target) main { display: none; }
 #steps li { width: 7px; height: 7px; border-radius: 4px; background: var(--text); opacity: 0.4; transition: width 0.3s, opacity 0.3s; }
 #steps .now { width: 22px; opacity: 0.9; }
 #ask { position: absolute; top: 34px; left: 18px; display: grid; justify-items: start; }
-#ask p { grid-area: 1 / 1; margin: 0; max-width: min(64vw, 420px); padding: 9px 16px; border-radius: 18px 18px 18px 5px; background: var(--ask); color: #ffffff; font-size: 18px; font-weight: 550; line-height: 1.25; text-wrap: balance; transition: translate 0.15s; animation: come 0.25s ease-out; }
+#ask p { grid-area: 1 / 1; margin: 0; max-width: min(52vw, 420px); text-align: left; padding: 9px 16px; border-radius: 18px 18px 18px 5px; background: var(--ask); color: #ffffff; font-size: 18px; font-weight: 550; line-height: 1.25; text-wrap: balance; transition: translate 0.15s; animation: come 0.25s ease-out; }
 #ask p:has(+ p), #ask p + p { box-shadow: 0 0 0 2px #ffffff; }
 #ask p:nth-last-child(2) { translate: 8px 8px; } #ask p:nth-last-child(3) { translate: 16px 16px; }
 #ask.gone p { scale: 0.1; opacity: 0; background: var(--red); transition: scale 0.2s ease-in, opacity 0.2s ease-in; }
@@ -36,13 +36,9 @@ body:has(#stage:target) main { display: none; }
 /* --letters keeps a long answer on the screen. */
 #answer { margin: 0 0 8px; font-size: min(19vw, 8.8svh, calc((100vw - 36px) / var(--letters) / 0.56)); font-weight: 750; line-height: 1; letter-spacing: -0.02em; overflow-wrap: anywhere; animation: come 0.2s ease-out; }
 #answer.red { color: var(--red-text); }
-#waiting { height: min(19vw, 8.8svh); margin: 0 0 8px; display: flex; justify-content: center; align-items: center; gap: 12px; }
-#waiting i { width: 14px; height: 14px; border-radius: 50%; background: var(--soft); opacity: 0.3; animation: wait 1.2s infinite; }
-#waiting i:nth-child(2) { animation-delay: 0.2s; } #waiting i:nth-child(3) { animation-delay: 0.4s; }
-@keyframes wait { 30% { opacity: 1; } 60% { opacity: 0.3; } }
 #say { margin: 0 auto 14px; min-height: 1.25em; font-size: 23px; font-weight: 600; line-height: 1.25; text-wrap: balance; }
 /* Before there is an answer the sentence is the loud text. */
-#answer[hidden] + #waiting[hidden] + #say { font-size: min(9.4vw, 4.6svh); line-height: 1.12; font-weight: 700; letter-spacing: -0.015em; max-width: 13em; }
+#answer[hidden] + #say { min-height: 2.24em; font-size: min(9.4vw, 4.6svh); line-height: 1.12; font-weight: 700; letter-spacing: -0.015em; max-width: 13em; }
 .go { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; max-width: 420px; min-height: 58px; margin: 0 auto; padding: 8px 18px; border: 2px solid transparent; border-radius: 16px; background: var(--plain); color: #ffffff; font-size: 20px; font-weight: 600; line-height: 1.2; cursor: pointer; transition: opacity 0.2s; }
 @media (hover: hover) { .go:hover { filter: brightness(1.12); } } .go:active { opacity: 0.8; }
 .go.red { background: var(--red); }
@@ -57,7 +53,7 @@ body:has(#stage:target) main { display: none; }
 #rim { fill: none; stroke: #ffffff; stroke-width: 5; stroke-opacity: 0.8; } .dark #rim { stroke: #dbe9f7; }
 #edge { fill: none; stroke: #7f9db4; stroke-width: 1.4; stroke-opacity: 0.8; } .dark #edge { stroke: #8ba6c4; }
 .learns #edge { animation: learn 0.8s ease-in-out infinite alternate; } @keyframes learn { to { stroke: #2f7fd1; stroke-width: 5; } }
-.dark #shine { opacity: 0.4; }
+#shine { opacity: 0.6; } .dark #shine { opacity: 0.4; }
 #ripple { fill: none; stroke: #ffffff; stroke-width: 3; }
 .ink { fill: #262d38; } .dark .ink { fill: #0d1219; }
 .lash, .brow, #lips, #corners { fill: none; stroke: #262d38; stroke-width: 6; stroke-linecap: round; } #corners { stroke-width: 4; }
@@ -94,14 +90,15 @@ main section { padding-bottom: 48px; } main p { margin: 12px 0; } a { color: inh
 footer { border-top: 1px solid var(--edge); padding: 12px 0 32px; color: var(--soft); font-size: 16px; display: flex; flex-wrap: wrap; gap: 0 24px; }
 footer > a { display: inline-flex; align-items: center; min-height: 44px; }
 
-@media (max-height: 747px) and (max-width: 899px) { #ask { top: 30px; } #ask p { font-size: 16px; } #say { font-size: 21px; margin-bottom: 10px; } .go { min-height: 54px; } #words { padding-bottom: 12px; } #answer, #waiting { margin-bottom: 4px; } }
+@media (max-height: 747px) and (max-width: 899px) { #ask { top: 30px; } #ask p { font-size: 16px; } #say { font-size: 21px; margin-bottom: 10px; } .go { min-height: 54px; } #words { padding-bottom: 12px; } #answer { margin-bottom: 4px; } }
+@media (min-width: 500px) and (max-width: 899px) and (min-height: 700px) { #ask p { max-width: 66vw; font-size: 21px; padding: 10px 18px; } #say { font-size: 29px; } .go { font-size: 25px; min-height: 68px; max-width: 480px; } #steps li { width: 9px; height: 9px; border-radius: 5px; } #steps .now { width: 28px; } }
 @media (min-width: 900px) and (min-aspect-ratio: 1/1) {
   .light { background: radial-gradient(ellipse 46% 70% at 35% 45%, #ffffff, transparent), linear-gradient(transparent 60%, #dbe1e7); }
   .night { background: radial-gradient(ellipse 45% 70% at 35% 42%, #2a3546, transparent), #10151d; }
   #words { position: absolute; left: var(--column); bottom: min(70px, 8vh); width: min(540px, calc(100vw - var(--column) - 24px)); padding: 0; text-align: left; }
   #steps { justify-content: flex-start; position: static; margin: 0 0 26px 3px; } #steps li { width: 9px; height: 9px; border-radius: 5px; } #steps .now { width: 30px; }
   #ask { position: static; min-height: 51px; } #ask p { font-size: 23px; padding: 11px 20px; }
-  #answer, #waiting { margin: 18px 0; } #answer { font-size: min(148px, 10.3vw, 17vh, calc(540px / var(--letters) / 0.52)); } #waiting { height: min(148px, 10.3vw, 17vh); justify-content: flex-start; }
-  #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #waiting[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own { margin: 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
+  #answer { margin: 18px 0; font-size: min(148px, 10.3vw, 17vh, calc(540px / var(--letters) / 0.52)); }
+  #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own { margin: 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .choose .ring { stroke-opacity: 0.6; } }
