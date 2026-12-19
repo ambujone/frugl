@@ -118,7 +118,7 @@ footer > a { display: inline-flex; align-items: center; min-height: 44px; }
 #brain .row { max-width: 420px; margin: 0 auto; } #brain .row > .away { display: none; } #brain .row { min-height: 58px; }
 #brain .go { background: #f3f5f8; color: #1d2632; } #brain .go:has(~ .also:not(.away)), #brain .go.also { font-size: 18px; padding: 8px 12px; }
 #brain .on { display: block; min-height: 44px; margin: 4px auto 0; padding: 0 12px; border: 0; background: none; color: #c5cfdb; font-size: 17px; font-weight: 550; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; } #brain .on.away { display: none; }
-#brain .card { position: absolute; z-index: 1; top: 50%; left: 50%; translate: -50% -58%; width: min(92%, 52svh); height: auto; border-radius: 16px; box-shadow: 0 0 0 1px #7d8a9b, 0 18px 60px #000000; -webkit-touch-callout: default; }
+#brain .card { position: absolute; z-index: 1; translate: -50% -50%; height: auto; border-radius: 16px; box-shadow: 0 0 0 1px #7d8a9b; -webkit-touch-callout: default; }
 /* While people rub, the score is the large thing. */
 .rubs .time { align-items: baseline; } .rubs .time span:first-child { font-size: 46px; font-weight: 750; line-height: 1; letter-spacing: -0.02em; color: #f3f5f8; } .rubs .time span:first-child::after { content: " erased"; font-size: 18px; font-weight: 600; letter-spacing: 0; } #brain.rubs .line { min-height: 1.3em; }
 .how { margin: 14px auto; color: #c5cfdb; font-size: 18px; font-weight: 550; } .how:empty { display: none; }
@@ -126,7 +126,8 @@ a.also { display: grid; place-items: center; flex: none; padding: 8px 14px; bord
 .code { position: relative; height: 36svh; margin: 0 -8px 12px; overflow: auto; text-align: left; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #c9d5e3; scrollbar-width: none; mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent); }
 .code::before, .code::after { content: ""; display: block; height: 3.6svh; }
 .code span { display: block; white-space: pre-wrap; letter-spacing: -0.02em; padding-left: 4ch; text-indent: -4ch; } .code .lit { color: #ffffff; background: #2b4a6e; }
-.reads .says, .reads .time { display: none; }
+.reads .says, .shows .says, :is(.reads, .over) .time { display: none; }
+@media (max-width: 380px) { .code span { letter-spacing: -0.06em; } #brain .go:has(~ a.also:not(.away)) { font-size: 17px; padding: 8px; } a.also { padding: 8px 10px; } }
 
 @media (max-height: 747px) and (max-width: 899px) { #ask { top: 30px; } #ask p { font-size: 16px; } #say { font-size: 21px; margin-bottom: 10px; } .go { min-height: 54px; } #words { padding-bottom: 12px; } #answer { margin-bottom: 4px; } }
 @media (min-width: 500px) and (max-width: 899px) and (min-height: 700px) { #ask p { max-width: 66vw; font-size: 21px; padding: 10px 18px; } #say { font-size: 29px; } .go { font-size: 25px; min-height: 68px; max-width: 480px; } #steps li { width: 9px; height: 9px; border-radius: 5px; } #steps .now { width: 28px; } }
@@ -152,6 +153,7 @@ a.also { display: grid; place-items: center; flex: none; padding: 8px 14px; bord
 @media (min-width: 900px) and (min-aspect-ratio: 1/1), (max-height: 499px) and (min-aspect-ratio: 5/4) {
   #brain { text-align: left; background: radial-gradient(ellipse 45% 70% at 32% 46%, #1c2634, transparent), #10151d; }
   #brain .text { position: absolute; left: 60vw; right: 24px; bottom: 0; top: 0; margin: auto; height: fit-content; max-width: 540px; padding: 0; }
+  #brain .text::before { inset: -100vh -24px -100vh -70px; background: linear-gradient(90deg, transparent, #10151d 70px); }
   #brain .q { top: 34px; left: 34px; font-size: 23px; padding: 11px 20px; } #brain .skip { top: 24px; right: 20px; }
   .says { font-size: min(118px, 15vh, calc(36vw / var(--letters, 6) / 0.56)); margin-bottom: 14px; }
   #brain .line { place-content: center start; font-size: min(34px, 2.6vw); margin: 0 0 18px; min-height: 3.75em; }

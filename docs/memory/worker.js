@@ -154,7 +154,14 @@ function find() {
 
 // For the scene in brain.js. The page gets the AI from before back at the end of it.
 let before = null, fixes = 0, filming = Promise.resolve();
+// The numbers for the colors. The 320 numbers that start at 1 count from there, all others from 0.
+const ONES = FRESH.filter(([, , x]) => x);
 const small = (list) => Int8Array.from(list, (x) => Math.round(127 * Math.max(-1, Math.min(1, x / MOST))));
+function colors() {
+  const all = numbers().slice();
+  for (const [from, n] of ONES) for (let i = from; i < from + n; i++) all[i]--;
+  return small(all);
+}
 // What it says to q and how many questions it gets right.
 function exam(lessons, q) {
   net.sync();
@@ -162,7 +169,7 @@ function exam(lessons, q) {
   return { said: said[lessons.findIndex((l) => l.q === q)], knows: said.filter((a, i) => a === lessons[i].a).length };
 }
 function picture({ id, lessons, q }, step, more) {
-  const dots = small(numbers()), test = exam(lessons, q);
+  const dots = colors(), test = exam(lessons, q);
   postMessage({ type: "frame", id, step, dots, ...test, ...more }, [dots.buffer]);
   return test;
 }
