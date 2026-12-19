@@ -43,14 +43,15 @@ function makeHead(stage, { calm, tapped }) {
   </g>`;
   const all = (name) => [...svg.querySelectorAll("." + name)], [eyes, lashes, brows] = ["eye", "lash", "brow"].map(all);
 
-  // shut: closed eyes. curve: how far the mouth bends. wide: its width. grin: the big smile. gasp: the round mouth.
-  const REST = { shut: 0, curve: 24, wide: 1, grin: 0, gasp: 0, brow: 0, sad: 0 };
+  // shut: closed eyes. cheer: eyes that smile. curve: how far the mouth bends. wide: its width. grin: the big smile. gasp: the round mouth.
+  const REST = { shut: 0, cheer: 0, curve: 24, wide: 1, grin: 0, gasp: 0, brow: 0, sad: 0 };
   const MOODS = {
     calm: REST,
     glad: { ...REST, curve: 30, wide: 1.1, brow: 3 },
+    relieved: { ...REST, cheer: 0.55, curve: 40, wide: 1.35, brow: 5 },
     learn: { ...REST, shut: 1, curve: 10, wide: 0.6, brow: -2 },
     think: { ...REST, curve: 2, wide: 0.5, brow: 7 },
-    proud: { ...REST, grin: 1, brow: 6 },
+    proud: { ...REST, cheer: 1, grin: 1, brow: 6 },
     tug: { ...REST, gasp: 1, brow: 13 },
     oops: { ...REST, curve: -14, wide: 0.75, brow: 2, sad: 1 },
   };
@@ -158,7 +159,6 @@ function makeHead(stage, { calm, tapped }) {
     if (held && held.pointer === undefined) held = null;
     if (!held) { ball.vx = 130; ball.vy = -300; }
     why = null;
-    ball.g.removeAttribute("tabindex");
     dark(false);
     mood = MOODS.tug;
     shake = 1;
@@ -241,7 +241,11 @@ function makeHead(stage, { calm, tapped }) {
         if (!b.m.red && Math.abs(b.x) < free) b.x += ((b.x < 0 ? -free : free) - b.x) * (calm() ? 1 : 0.06);
       }
       for (let i = 0; i < still.length; i++) for (let j = i + 1; j < still.length; j++) part(still[i], still[j]);
-      for (const b of still) keepIn(b);
+      for (const b of still) {
+        // Nothing hides behind the lie while its cord is shown.
+        if (why) { const dx = b.x - HOME.x, dy = b.y - HOME.y, d = Math.hypot(dx, dy) || 1, gap = b.r + why.ball.r + 3 - d; if (gap > 0) { b.x += dx / d * gap * 0.2; b.y += dy / d * gap * 0.2; } }
+        keepIn(b);
+      }
     }
     if (why?.auto && (why.auto += dt * 1.5) > 1) broke();
     for (const b of gone) {
@@ -298,11 +302,12 @@ function makeHead(stage, { calm, tapped }) {
       set(ball, { cx: n(x), cy: n(y), rx: n(15 + 2 * now.gasp), ry: n(ry) });
       set(light, { cx: n(x - 5), cy: n(y - 9) }); set(spark, { cx: n(x + 5), cy: n(y + 7) });
       eyes[i].style.opacity = shut > 0.8 ? 0 : 1;
+      for (const x of [light, spark]) x.style.opacity = shut > 0.3 ? 0 : 1;
       set(lashes[i], { d: `M${s * 58 - 16},336Q${s * 58},348 ${s * 58 + 16},336`, opacity: shut > 0.8 ? 1 : 0 });
       const by = 303 - now.brow, lean = now.sad * 7;
       set(brows[i], { d: `M${s * 42},${n(by + 1 - lean)}Q${s * 58},${n(by - 8)} ${s * 75},${n(by + 3 + lean * 0.4)}` });
     }
-    $("cheer-p").setAttribute("transform", `translate(0 ${n(28 * (1 - now.grin))})`);
+    $("cheer-p").setAttribute("transform", `translate(0 ${n(28 * (1 - now.cheer))})`);
     talk = Math.max(0, talk - dt);
     const gasp = Math.max(now.gasp, talk > 0 && now.grin < 0.5 && !calm() ? Math.abs(Math.sin(t * 15)) * 0.6 : 0), half = 30 * now.wide, x = tug.x, plain = now.grin < 0.25 && gasp < 0.25;
     set($("lips"), { d: `M${n(-half)},${n(MOUTH - 1 - now.curve * 0.25)}Q0,${n(MOUTH - 1 + now.curve * 0.75)} ${n(half)},${n(MOUTH - 1 - now.curve * 0.25)}`, opacity: plain ? 1 : 0 });
