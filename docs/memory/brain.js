@@ -738,10 +738,11 @@ function makeBrain(stage, { calm, lost = () => {} }) {
       glide({ yaw: FRONT, pitch: PITCH }, 0.35);
       see.rest = see.t + 1.5;
       box.classList.add("rubs");
-      ask(WORDS.goal);
+      ask(dare?.goal || WORDS.goal);
       show(game?.goal() || (target ? WORDS.beat(target) : WORDS.start), "good");
-      live(WORDS.still(of, of) + "\n" + [game?.label, big.textContent === WORDS.start ? WORDS.dots : best ? "" : WORDS.how].filter(Boolean).join(". "));
-      for (const x of lights.children) x.className = "";
+      live(dare?.how || WORDS.still(of, of) + "\n" + [game?.label, big.textContent === WORDS.start ? WORDS.dots : best ? "" : WORDS.how].filter(Boolean).join(". "));
+      // In a challenge people see which word the AI has to keep.
+      for (const x of lights.children) { x.className = ""; x.toggleAttribute("data-keep", !!dare && x.textContent === truth); }
       lights.hidden = meter.hidden = false;
       $(".line").hidden = true;
       meter.classList.remove("passed");

@@ -14,11 +14,13 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
   // Somebody who comes by a link has seen nothing of this before.
   const WHAT = "This is a real language model in your browser.";
   const WORDS = {
-    beat: (who, n) => [`${who} erased ${n}% of this AI's brain before it forgot.`, "Can you beat that? " + WHAT],
+    beat: (who, n) => [`${who} erased ${n}% of this AI's brain.`, "And it still knew that Earth is round. Can you erase more?"],
+    more: (n) => `Can you erase more than ${n}% before it forgets that Earth is round?`,
+    ends: "Rub the brain.\nIt ends when it forgets \u201cround\u201d.",
     toBeat: (n) => `${n}% to beat`,
     best: (day, ever) => `${day ? `. Best today ${day}%` : ""}${ever > day ? `. Best ever ${ever}%` : ""}`,
     won: (who, mine, theirs) => `${who ? "You beat " + who : "You beat them"}: ${mine}% to ${theirs}%.`,
-    lost: (who, mine, theirs) => mine === theirs ? `You and ${who || "your friend"} both erased ${mine}%.` : `${who || "Your friend"} is still ahead with ${theirs}%.`,
+    lost: (who, mine, theirs) => mine === theirs ? `You and ${who || "your friend"} both erased ${mine}%.` : `You got to ${mine}%. ${who || "Someone"} got to ${theirs}%.`,
     name: "Who sends this? You can leave it empty.",
     teach: ["Now teach it about a friend."],
     pick: "What should it know?",
@@ -139,7 +141,7 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
       seed: seedOf(day),
       title: from && WORDS.beat(from.name || "Someone", from.share),
       // Once it is beaten people play against themselves.
-      get challenge() { return dare && { share: dare.share, name: dare.name }; },
+      get challenge() { return dare && { share: dare.share, name: dare.name, goal: WORDS.more(dare.share), how: WORDS.ends }; },
       get label() { return `Brain ${day}${WORDS.best(best(), results().ever)}`; },
       tomorrow: day === today() ? "New brain tomorrow." : "",
       write: WORDS.write,
