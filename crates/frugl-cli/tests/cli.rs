@@ -794,6 +794,78 @@ fn train_runs_the_c_step_by_default() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// frugl compiles a step and tries a CBLAS library in new folders that only
+/// this user can open, also when the names it tries first are taken. The
+/// cache it creates is open only to this user too.
+#[cfg(unix)]
+#[test]
+fn builds_in_new_folders_of_this_user() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_cc() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-folders-{}", std::process::id()));
+    let (tmp, cache, log) = (dir.join("tmp"), dir.join("cache"), dir.join("log"));
+    std::fs::create_dir_all(&tmp).unwrap();
+    // Logs the folder that each compiler runs in and runs the real one.
+    fake_program(
+        &dir.join("bin"),
+        CC,
+        &format!(r#"ls -ld "$PWD" >> "$LOG"; PATH="$REAL_PATH"; exec {CC} "$@""#),
+    );
+    // The process id of the shell is that of the frugl it becomes.
+    let script = r#"umask 000
+        for d in train blas; do
+            mkdir "$TMPDIR/frugl-$d-$$-0" && touch "$TMPDIR/frugl-$d-$$-0/mine" || exit 9
+        done
+        exec "$0" "$@""#;
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    for (blas, works) in [("portable", true), ("frugl_no_such_blas", false)] {
+        let out = Command::new("sh")
+            .args(["-c", script, env!("CARGO_BIN_EXE_frugl")])
+            .args(["train", tiny, "--steps", "1", "--sample", "0"])
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("REAL_PATH", std::env::var("PATH").unwrap())
+            .env("LOG", &log)
+            .env("TMPDIR", &tmp)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("FRUGL_BLAS", blas)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), works, "{out:?}");
+        // Only the folders that were there are left, with their files.
+        let mut left = 0;
+        for d in std::fs::read_dir(&tmp).unwrap() {
+            let d = d.unwrap().path();
+            let files: Vec<_> = std::fs::read_dir(&d)
+                .unwrap()
+                .map(|f| f.unwrap().file_name())
+                .collect();
+            assert_eq!(files, ["mine"], "{}", d.display());
+            std::fs::remove_dir_all(&d).unwrap();
+            left += 1;
+        }
+        assert_eq!(left, 2, "{blas}");
+        let log = std::fs::read_to_string(&log).unwrap();
+        let kind = if works {
+            "/tmp/frugl-train-"
+        } else {
+            "/tmp/frugl-blas-"
+        };
+        let built: Vec<&str> = log.lines().filter(|l| l.contains(kind)).collect();
+        assert!(!built.is_empty(), "{log}");
+        for l in built {
+            assert!(l.starts_with("drwx------") && !l.ends_with("-0"), "{l}");
+        }
+    }
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&cache.join("frugl")), 0o700);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train --log` writes a JSON line for every step, with the numbers
 /// that the run prints, and the held-out loss of the steps it evaluated.
 #[test]
