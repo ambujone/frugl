@@ -1048,7 +1048,8 @@ frugl train examples/lora/lora.frugl --backend c --threads 3 --tokenizer example
 These runs compared LoRA with a full fine-tune, the program `frugl new`
 writes. Each ran 20 steps at batch 4x128 with `--seed 1`, 3 threads and
 `eval every 10 on val batches 10`, on a fanless MacBook Air (M4, 16 GB)
-with other jobs running. The held-out loss is 3.5663 before training:
+with other jobs running. The runs are from before frugl 0.5.10. The two steps
+now plan 2.34 GiB and 854 MiB. The held-out loss is 3.5663 before training:
 
 | | full fine-tune | LoRA |
 |---|---|---|
@@ -1060,12 +1061,13 @@ with other jobs running. The held-out loss is 3.5663 before training:
 
 The peak is the peak memory footprint that `/usr/bin/time -l` reports.
 LoRA keeps optimizer state for 0.3% of the values, computes no gradient
-for the frozen weights and stores them in bf16, so its plan is 43% of
+for the frozen weights and stores them in bf16, so its plan was 43% of
 the full fine-tune's. Each op still reads the frozen weights as f32.
 SmolLM2's weights come as bf16, so they keep their exact values and the
 losses are the same as with the weights in f32. `--weights f32` on
 `frugl plan` and `frugl train` keeps the frozen weights in f32. The plan
-is then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB.
+was then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB. The
+plan is now 1.08 GiB.
 In back-to-back runs on the CPU a step took about as long either way:
 0.93 s with bf16 and 0.91 s with f32.
 
@@ -1077,7 +1079,8 @@ f32 where the file has bf16.
 
 LoRA on all seven linear layers reached a lower held-out loss in the same steps.
 `frugl new config.json -o lora16.frugl --lora 16` adds 4,884,480 values
-and its step plans 1.31 GiB (1409072064 bytes). In back-to-back runs of
+and its step planned 1.31 GiB (1409072064 bytes) before frugl 0.5.10 and
+1.04 GiB since. In back-to-back runs of
 20 steps at lr 1e-3 with `--seed 1`, as above, the held-out loss reached
 3.3268 with it and 3.4011 with `--lora 8 --lora-targets q,v`. A step took
 about as long, and the process peaked at 1.62 GB instead of 1.37 GB.
@@ -1240,22 +1243,22 @@ with `--budget 1GiB`:
 
 | rank-16 LoRA, batch 1x1024 | bf16 | q8 | q4 |
 |---|---|---|---|
-| Llama 3.2 1B | 3.54 GiB | 2.46 GiB | 1.89 GiB |
-| Llama 3.2 3B | 7.57 GiB | 4.77 GiB | 3.27 GiB |
-| Qwen3 4B | 9.38 GiB | 5.87 GiB | 4.00 GiB |
-| Llama 3.1 8B | 16.94 GiB | 9.93 GiB | 6.19 GiB |
+| Llama 3.2 1B | 3.06 GiB | 1.98 GiB | 1.40 GiB |
+| Llama 3.2 3B | 7.10 GiB | 4.29 GiB | 2.80 GiB |
+| Qwen3 4B | 8.81 GiB | 5.30 GiB | 3.43 GiB |
+| Llama 3.1 8B | 16.58 GiB | 9.57 GiB | 5.83 GiB |
 
 On a 16 GB Mac, `frugl fit` fits in 12 GiB. Llama 3.1 8B does not fit
 there with bf16 weights, and `frugl fit` says what q8 and q4 give:
 
 ```
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora
-error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.94 GiB, over by 4.94 GiB
+error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.58 GiB, over by 4.58 GiB
 ...
-  with --weights q8 it fits: 11.99 GiB
+  with --weights q8 it fits: 11.85 GiB
 frugl fit unsloth/Meta-Llama-3.1-8B --task lora --weights q4
-unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.69 GiB, 314.37 MiB to spare
-  recomputed in the backward pass: cheap ops in layers 16-31 and outside the layers, every op in layers 0-15
+unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.89 GiB, 110.49 MiB to spare
+  recomputed in the backward pass: cheap ops in layers 14-31 and outside the layers, every op in layers 0-13
 ...
 ```
 
@@ -1273,7 +1276,8 @@ cp examples/chat/train.jsonl examples/chat/val.jsonl qwen3-8b/
 frugl train qwen3-8b/pirate.frugl --backend cuda --tokenizer qwen3-8b/tokenizer.json --budget 13GiB --steps 30
 ```
 
-The step at batch 4x128 plans 12.90 GiB. The GPU peaked at 13,363 MiB,
+The step at batch 4x128 planned 12.90 GiB in that run and 10.93 GiB since
+frugl 0.5.10. The GPU peaked at 13,363 MiB,
 which also counts the CUDA runtime. The process peaked at 16,789 MiB of
 host memory. The training loss fell from 5.01 at step 1 to 0.92 at step
 30. In a second run with `eval every 10` in the program, the loss on
@@ -1285,16 +1289,17 @@ fine-tune does not fit in 15 GiB:
 
 ```
 frugl fit Qwen/Qwen3-8B --task lora --budget 15GiB
-error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 17.48 GiB, over by 2.48 GiB
+error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 16.93 GiB, over by 1.93 GiB
 ...
-  with --weights q8 it fits: 14.82 GiB
+  with --weights q8 it fits: 14.90 GiB
 ```
 
 The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each
 format: `frugl new` with `--lora 16 --chat`, then 100 steps with the C
 backend on a fanless MacBook Air (M4, 16 GB). The peak is the peak memory
 footprint that `/usr/bin/time -l` reports, and the losses are on
-`val.jsonl`:
+`val.jsonl`. The runs are from before frugl 0.5.10 and the same steps now plan
+1.04 GiB, 949 MiB and 885 MiB:
 
 | pirate fine-tune, 100 steps | bf16 | q8 | q4 |
 |---|---|---|---|
@@ -1310,7 +1315,7 @@ mainland.", the q8 run "Arr, choose a port on the sea, or a small island
 on the mainland." and the q4 run "Arr, choose a port or resort that suits
 yer needs, matey." q8 trains like bf16 and q4 costs some, as it does
 when sampling, where a small model loses more to q4. The weights are a
-small part of this step, so q4 saves only 0.18 GiB of its plan. They are
+small part of this step, so q4 saved only 0.18 GiB of its plan. They are
 most of the plan of a large model.
 
 Checkpoints hold the frozen weights as the f32 values that their codes
