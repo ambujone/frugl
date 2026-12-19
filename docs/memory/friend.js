@@ -88,6 +88,16 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
   // The way back from "How does this work?" is no new link.
   const came = location.hash;
   onhashchange = () => { if (location.hash !== came && read(location.hash)) location.reload(); };
+  // The old way to copy. Browsers inside other apps often know no other one.
+  function copy(text) {
+    const field = Object.assign(document.createElement("textarea"), { value: text });
+    field.style.cssText = "position: fixed; opacity: 0";
+    document.body.append(field);
+    field.select();
+    const done = document.execCommand("copy");
+    field.remove();
+    return done;
+  }
   // Gives a sentence for the page, or nothing when people change their mind. The picture is there when the phone can send one.
   async function give(text, hash, card) {
     const url = location.origin + location.pathname + hash, files = card ? [new File([card], "brain.png", { type: "image/png" })] : null;
@@ -97,7 +107,9 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
       else { await navigator.clipboard.writeText(text + "\n" + url); return WORDS.copied; }
       return WORDS.shared;
     } catch (e) {
-      if (e.name !== "AbortError") prompt("Copy this link and send it to your friend.", url);
+      if (e.name === "AbortError") return "";
+      if (copy(text + "\n" + url)) return WORDS.copied;
+      prompt("Copy this link and send it to your friend.", url);
       return "";
     }
   }
@@ -173,10 +185,10 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
     brain.ask(q);
     await brain.answer(spoken(a), true);
     brain.say(WORDS.believed);
-    while ((choice = await brain.offer("Send it", "Another friend", "Erase its brain")) === 0) {
-      const sent = await give(ABOUT, "#f=" + pack([seed.toString(36), q, a].join("\n")));
-      if (sent) brain.say(sent);
-    }
+    // The buttons stay because some phones never say that the sharing is over.
+    const send = async () => { const sent = await give(ABOUT, "#f=" + pack([seed.toString(36), q, a].join("\n"))); if (sent && !choice) brain.say(sent); };
+    choice = 0;
+    choice = await brain.offer(["Send it", send], "Another friend", "Erase its brain");
     return choice === 1 ? "write" : "play";
   }
   // The other side: the line is in there and the friend hears it, rips it out and asks again.
