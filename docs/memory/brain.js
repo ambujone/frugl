@@ -1,7 +1,7 @@
 // The brain: every dot is one of the 108,864 numbers of the AI. worker.js trains the AI and sends its numbers. The colors,
 // the answers and the counts come from there and nothing here makes up a value. shape.js says where the dots are.
 //
-// const brain = makeBrain(stage, { calm })
+// const brain = makeBrain(stage, { calm, lost })
 // brain.play({ worker, loaded, seed, lessons, also, lie, game })
 //     The whole story. Gives "play" or "write", the last button. Gives nothing when this browser cannot show the brain.
 // brain.open({ worker, loaded, seed, lessons, also, title, line })
@@ -20,7 +20,7 @@
 // game: { label, tomorrow, challenge: { share, name } or null, best(), goal(), over(result), send({ blob, result }), write }
 //     over gives { say, button }, send gives a sentence. write: the label of the button that ends the story with "write".
 "use strict";
-function makeBrain(stage, { calm }) {
+function makeBrain(stage, { calm, lost = () => {} }) {
   const COUNT = 108864, FAR = 4.6, BRUSH = 0.14, STEPS = 120, PITCH = 0.16, FRONT = -0.55, PAGE = "https://ambujone.github.io/frugl/memory.html", HOME = "https://github.com/ambujone/frugl";
   // A dot shows its number as one of 255 steps between -MOST and MOST.
   const MOST = 0.4;
@@ -940,7 +940,7 @@ function makeBrain(stage, { calm }) {
   };
   box.addEventListener("keydown", () => { keyed = true; }, true);
   box.addEventListener("pointerdown", () => { keyed = false; wake(); }, true);
-  canvas.addEventListener("webglcontextlost", () => { gl = null; close(); });
+  canvas.addEventListener("webglcontextlost", () => { gl = null; close(); lost(); });
 
   return { play, open, teach, forget, pull, ask, answer, say, offer, input, close };
 }
