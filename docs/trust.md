@@ -76,7 +76,8 @@ what you can rely on:
   SHA-256 that Hugging Face lists. For small files frugl checks the size.
   Neither says that a model is good or honest.
 - **The cache.** Compiled steps are kept in `~/.cache/frugl` and loaded again
-  without a check of their contents.
+  without a check of their contents. On Linux and macOS only you can open that
+  folder if frugl created it after 0.5.9. An older one keeps its permissions.
 
 Wrong numbers and a plan that uses more memory than it says are bugs. Please
 [report them](https://github.com/ambujone/frugl/issues).
