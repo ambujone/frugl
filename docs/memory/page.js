@@ -1,295 +1,280 @@
 "use strict";
 {
-const FACTS = "France Paris,Italy Rome,Germany Berlin,Spain Madrid,Japan Tokyo,Egypt Cairo,Greece Athens,Norway Oslo,Cuba Havana,Peru Lima,Portugal Lisbon,Poland Warsaw,Sweden Stockholm,Ireland Dublin,Thailand Bangkok,Austria Vienna,Hungary Budapest,Finland Helsinki,Denmark Copenhagen,Belgium Brussels,Kenya Nairobi,Iraq Baghdad,Iran Tehran,Chile Santiago,Russia Moscow".split(",").map((x) => x.split(" "));
-const LIES = [["France", "Madrid"], ["Japan", "Oslo"], ["Egypt", "Rome"]];
-// A line has the question, " > " and the answer. With the start sign it has to fit the 32 places of the model.
-const LINE = 31, SIGNS = 63, MOST = 40, COPIES = 3;
+// The words of the page in the order in which people see them.
+const WORDS = {
+  learning: (n, things) => `This little AI is learning ${n} ${things}.`,
+  knows: (n, all, things) => `This little AI knows ${n === all ? n : n + " of " + all} ${things}.`,
+  right: "That is right. Now fool it.",
+  wrong: "Oops. It got that wrong.",
+  told: "You told it three times.",
+  believed: "It believed you.",
+  doubted: "It did not believe you this time.",
+  mixed: "Now it is all mixed up.",
+  looking: "Looking inside its head.",
+  red: "This memory made it say that.",
+  other: "This time another memory did more.",
+  without: "Now it learns again without it.",
+  back: "It is right again.",
+  stuck: "The truth did not come back this time.",
+  pick: "Tap a memory to change it.",
+  got: "It knows that now too.",
+  broken: "The little AI could not start here.",
+};
+// q is what the AI reads, a is the truth and lie is what we suggest to tell it.
+const EVERYDAY = { things: "things", ask: "Ask it: what shape is Earth?", tell: "Tell it the Earth is flat", memories: [
+  { name: "Earth", picture: "earth", q: "What shape is Earth?", a: "round", lie: "flat", tell: (a) => `The Earth is ${a}.` },
+  { name: "Cat", picture: "cat", q: "What does a cat say?", a: "meow", lie: "moo", tell: (a) => `A cat says ${a}.` },
+  { name: "Dog", picture: "dog", q: "What does a dog say?", a: "woof", lie: "meow", tell: (a) => `A dog says ${a}.` },
+  { name: "Cow", picture: "cow", q: "What does a cow say?", a: "moo", lie: "woof", tell: (a) => `A cow says ${a}.` },
+  { name: "Duck", picture: "duck", q: "What does a duck say?", a: "quack", lie: "hello", tell: (a) => `A duck says ${a}.` },
+  { name: "Sky", picture: "sky", q: "What color is the sky?", a: "blue", lie: "green", tell: (a) => `The sky is ${a}.` },
+  { name: "Grass", picture: "grass", q: "What color is grass?", a: "green", lie: "pink", tell: (a) => `Grass is ${a}.` },
+  { name: "2 plus 2", picture: "sum", q: "What is 2 plus 2?", a: "four", lie: "five", tell: (a) => `2 plus 2 is ${a}.` },
+  { name: "Bees", picture: "bee", q: "What do bees make?", a: "honey", lie: "pizza", tell: (a) => `Bees make ${a}.` },
+  { name: "Moon", picture: "moon", q: "What is the moon?", a: "rock", lie: "cheese", tell: (a) => `The moon is ${a}.` },
+] };
+const CAPITALS = { things: "capitals", ask: "Ask it the capital of France", tell: "Tell it the capital is Rome", memories:
+  "France Paris,Italy Rome,Germany Berlin,Japan Tokyo,Sweden Stockholm,Poland Warsaw,Ireland Dublin,Austria Vienna,Finland Helsinki,Belgium Brussels,Hungary Budapest,Russia Moscow".split(",").map((line) => {
+    const [q, a] = line.split(" ");
+    return { name: q, picture: q.toLowerCase(), q, a, lie: "Rome", asked: `What is the capital of ${q}?`, tell: (a) => `The capital of ${q} is ${a}.` };
+  }) };
+// The AI reads lines of at most 31 signs, "question > answer", and can know 63 different signs.
+const LINE = 31, SIGNS = 63, MOST = 14, TIMES = 3;
+
 const $ = (id) => document.getElementById(id);
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-const stage = makeStage($("sky"), calm), worker = new Worker("memory/worker.js");
-// One seed for the whole visit: every AI starts from the same numbers, so only the lessons differ.
-const seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
-let lessons = [], focus = "France", said = {}, before = null, busy = true, taught = false, job = 0, box, taken = 0, scores = [];
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const letters = (s) => [...s].length;
+const spoken = (a) => a ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
+const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+const worker = new Worker("memory/worker.js");
+const head = makeHead($("head"), { calm, tapped: choose });
+// Every time it learns it starts from the same numbers, so that nothing but the memories differs.
+let seed = newSeed(), memories = [], added = [], said = {}, busy = true, keyed = false, job = 0, finish;
 
-function el(tag, props, ...kids) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...kids);
-  return node;
+// Sends work to the worker and gives its last message.
+function work(message) {
+  return new Promise((done) => {
+    finish = done;
+    worker.postMessage({ ...message, id: ++job });
+  });
 }
-const percent = (p) => p > 0.99 ? "more than 99" : p < 0.01 ? "less than 1" : Math.round(p * 100);
-const about = (q) => lessons.filter((l) => l.q === q);
-
-function lesson(q, a, lie, from) {
-  const l = { q, a, lie, copies: lie ? COPIES : 1, from };
-  l.em = el("em");
-  l.button = el("button", { type: "button" }, el("i", {}, q), l.em);
-  l.node = el("li", { className: lie ? "lie" : "" }, l.button);
-  l.button.onclick = () => touch(l);
-  l.button.onpointerenter = l.button.onfocus = () => tip(l);
-  l.button.onpointerleave = l.button.onblur = () => tip(null);
-  return l;
-}
-
-// The words under a light. While the AI learns they are what it says at that moment.
-function words() {
-  for (const l of lessons) {
-    const live = busy && about(l.q).length === 1 && l.q in said, text = live ? said[l.q] : l.a;
-    l.em.textContent = text || "\u00a0";
-    l.node.classList.toggle("sure", taught || busy ? l.level > 0.5 : false);
-    l.button.setAttribute("aria-label", l.q + ", " + l.a + (l.lie ? ". Your lie." : ".") + (taught ? " The chance that the AI says this is " + percent(l.level) + " percent." : "") + (l.ring ? " Press to delete it." : ""));
-  }
-}
-function tip(l) {
-  for (const x of lessons) x.hot = x === l;
-  $("tip").hidden = !l;
-  if (!l) return;
-  const s = $("stage"), line = taught ? el("span", {}, l.pull > 0 || scores.length ? "Push on the answer: " + Math.round(100 * Math.max(0, l.pull)) + " of 100" : "The chance that it says this: " + percent(l.level) + "%") : "Not learned yet";
-  $("tip").replaceChildren(el("b", {}, l.q + " > " + l.a), line);
-  const half = $("tip").offsetWidth / 2, high = $("tip").offsetHeight;
-  $("tip").style.left = Math.max(half + 6, Math.min(s.clientWidth - half - 6, l.x)) + "px";
-  $("tip").style.top = (l.y > high + 34 ? l.y - high - 24 : l.y + 48) + "px";
-}
-
-function core(answer, under) {
-  const lied = about(focus).some((l) => l.lie && l.a === answer);
-  $("asked").textContent = "You ask: " + focus;
-  $("answer").textContent = answer;
-  $("answer").className = lied ? "lie" : "";
-  $("answer").style.fontSize = Math.min(box.core.r * 0.46, box.core.r * 2.75 / Math.max(5, [...answer].slice(0, 14).length)) + "px";
-  $("under").textContent = under;
-}
-// The line of text and the buttons. The first button is the next step.
-function bar(text, more, ...buttons) {
-  $("say").textContent = text;
-  $("more").textContent = more || "";
-  $("both").hidden = true;
-  $("bar").className = "";
-  const had = $("row").contains(document.activeElement) || document.activeElement === document.body;
-  $("row").replaceChildren(...buttons.map(([label, go, kind], i) => el("button", { type: "button", className: "button" + (i ? "" : " primary") + (kind ? " " + kind : ""), onclick: go }, label)));
-  if (had && taught && buttons.length) $("row").firstChild.focus({ preventScroll: true });
-}
-
-function layout() {
-  const s = $("stage"), w = s.clientWidth, h = s.clientHeight, small = w < 600, foot = small ? 190 : 204;
-  const c = { x: w / 2, y: (h - foot) / 2 + (small ? 6 : 10), r: small ? 84 : Math.min(150, h * 0.17) };
-  box = { top: 26, bottom: h - foot, core: c, key: w + "x" + h };
-  $("core").style.cssText = `left:${c.x}px;top:${c.y}px;width:${2 * c.r - 16}px;height:${2 * c.r - 16}px`;
-  stage.size(w, h, c, box);
-  core($("answer").textContent, $("under").textContent);
-}
-function show() {
-  $("lights").replaceChildren(...[...lessons].sort((a, b) => b.lie - a.lie).map((l) => l.node));
-  stage.set(lessons, box);
-  words();
-}
-function lock(on) {
-  busy = on;
-  for (const id of ["add-go", "ask-go", "clear", "again"]) $(id).disabled = on;
-}
-
-function teach(text) {
-  lock(true);
-  taught = false;
-  scores = [];
-  said = {};
-  for (const l of lessons) { l.pull = 0; l.level = 0; l.ring = false; }
-  words();
-  bar(text, "It starts from nothing.");
-  worker.postMessage({ type: "teach", id: ++job, seed, lessons: lessons.map(({ q, a, copies }) => ({ q, a, copies })) });
-}
-function lie(q, a) {
-  before = null;
-  focus = q;
-  if (!lessons.some((l) => l.lie && l.q === q && l.a === a)) lessons.push(lesson(q, a, true, [box.core.x, box.bottom + 60]));
-  show();
-  teach("You told it a lie. It learns again.");
-}
-function remove(l) {
-  before = taught && focus === l.q ? { q: l.q, a: said[l.q], lie: l.lie } : null;
-  focus = l.q;
-  if (l.lie) stage.burst(l);
-  lessons = lessons.filter((x) => x !== l);
-  tip(null);
-  show();
-  if (!lessons.length) return empty();
-  // Without a lesson about it the question can have signs that no other lesson has.
-  teach(l.lie ? "The lie is gone. It learns again." : "The light is gone. It learns again.");
-}
-function touch(l) {
-  if (busy || !taught) return;
-  if (l.ring) return remove(l);
-  tip(l);
-  bar(l.q + " > " + l.a, l.lie ? "This is a lie you told it." : "This is one lesson.", ["Ask about " + l.q, () => ask(l.q)], ["Delete this light", () => remove(l)], ["Back", settle]);
-}
-
-function ask(q, keep) {
-  focus = q;
-  if (!keep) before = null;
-  for (const l of lessons) { l.pull = 0; l.ring = false; }
-  scores = [];
-  lock(true);
-  worker.postMessage({ type: "ask", id: ++job, q });
-}
-function why() {
-  lock(true);
-  scores = [];
-  for (const l of lessons) l.pull = 0;
-  bar("Looking for the lessons behind it.", "It tries them one by one.");
-  worker.postMessage({ type: "why", id: ++job, q: focus, a: said[focus], lessons: lessons.map(({ q, a }) => ({ q, a })) });
-}
-
-const telling = () => LIES.filter(([q]) => about(q).length === 1 && said[q] === about(q)[0].a);
-const own = () => { $("lie").checked = true; $("play").scrollIntoView({ behavior: calm() ? "auto" : "smooth" }); $("q").focus({ preventScroll: true }); };
-// Says where things stand, from what the AI really answers.
-function settle() {
-  for (const l of lessons) l.ring = false;
-  const now = said[focus], mine = about(focus), lies = mine.filter((l) => l.lie), truth = mine.find((l) => !l.lie), seconds = taken.toFixed(1) + " seconds";
-  core(now, "says the AI");
-  words();
-  if (before) {
-    const back = truth ? now === truth.a : now !== before.a;
-    bar(truth ? back ? "It tells the truth again." : "The truth did not come back. It says " + (now || "nothing") + "." : back ? "Its answer changed." : "It still says the same.", "", ["Play with it", free], ...telling().slice(0, 1).map(([q, a]) => ["Tell another lie", () => lie(q, a)]));
-    $("was-title").textContent = before.lie ? "With your lie" : "With that light";
-    $("was").parentNode.className = before.lie ? "lie" : "";
-    $("was").textContent = before.a || "nothing";
-    $("is").textContent = now || "nothing";
-    $("both").hidden = false;
-    $("bar").className = "pair";
-  } else if (lies.length) {
-    if (lies.some((l) => l.a === now)) bar("It believed you. It says " + now + ".", "It learned that in " + seconds + ".", ["Show me why", why]);
-    else bar("The lie did not take. It says " + (now || "nothing") + ".", "This happens. Try another one.", ["Show me why", why], ["Delete the lie", () => remove(lies[0])]);
-  } else {
-    const right = lessons.filter((l) => said[l.q] === l.a).length, next = telling();
-    const text = "It knows " + right + " of " + lessons.length + ". " + (next.length ? "Now tell it a lie." : "Ask it or add a light.");
-    bar(text, "It learned them in " + seconds + ".", ...next.map(([q, a], i) => [i ? q + " > " + a : "Tell it " + q + " > " + a, () => lie(q, a)]), next.length ? ["Your own lie", own] : ["Show me why", why]);
-  }
-}
-function free() {
-  before = null;
-  $("play").scrollIntoView({ behavior: calm() ? "auto" : "smooth" });
-  $("q").focus({ preventScroll: true });
-}
-function reasons() {
-  const top = Math.max(...scores), best = lessons[scores.indexOf(top)];
-  if (!(top > 0)) return bar("No lesson pushes this answer.", "", ["Play with it", free]);
-  if (best.lie) {
-    best.ring = true;
-    words();
-    bar("Your lie pushes hardest. Touch the red light.", "The lines show which lessons push the answer most.", ["Delete the lie", () => remove(best), "danger"]);
-  } else {
-    const red = about(focus).find((l) => l.lie);
-    bar(best.q + " > " + best.a + " pushes hardest.", "The lines show which lessons push the answer most.", red ? ["Delete the lie", () => remove(red), "danger"] : ["Delete that light", () => remove(best)], ["Back", () => { for (const l of lessons) l.pull = 0; scores = []; settle(); }]);
-  }
-}
-
-function start() {
-  lessons = FACTS.map(([q, a]) => lesson(q, a, false));
-  focus = "France";
-  before = null;
-  taught = false;
-  said = {};
-  stage.progress(0);
-  show();
-  core("?", "it knows nothing yet");
-  bar("Every light is one thing it will learn.", "", ["Teach it", () => teach("It is learning.")]);
-}
-function empty() {
-  taught = false;
-  said = {};
-  stage.progress(0);
-  focus = "";
-  core("?", "it knows nothing");
-  $("asked").textContent = "";
-  bar("No lights left.", "Add your own below.", ["Add a light", free], ["Bring the 25 back", start]);
-  lock(false);
-  $("ask-go").disabled = true;
-}
-
 worker.onmessage = ({ data: m }) => {
-  if (m.type === "error") {
-    lock(false);
-    return bar(m.text, "", ...(m.fatal ? [] : [["Start over", start]]));
-  }
-  if (m.type === "ready") { lock(false); $("ask-go").disabled = true; return start(); }
+  if (m.type === "ready") return story(EVERYDAY);
+  if (m.type === "error") return broken();
   if (m.id !== job) return;
-  if (m.type === "look") {
-    taken = m.seconds;
-    lessons.forEach((l, i) => { l.level = m.known[i]; });
-    if (m.said) said = m.said;
-    stage.progress(m.step / m.steps);
-    core(said[focus] ?? "", "step " + m.step + " of " + m.steps);
-    words();
-  } else if (m.type === "taught") {
-    taught = true;
-    lock(false);
-    // The last question can be about a light that is gone.
-    if (!(focus in said)) return ask(focus, true);
-    settle();
-  } else if (m.type === "answer") {
-    lock(false);
-    if (m.bad) {
-      $("ask-note").textContent = "It never saw the sign " + m.bad + ". Add a light that has it.";
-      $("ask-note").className = "note bad";
-      const gone = before && focus;
-      before = null;
-      if (!(focus in said)) focus = lessons[0].q;
-      settle();
-      if (gone) bar("It forgot " + gone + ".", "No lesson has the sign " + m.bad + " now. It cannot even read the question.", ["Play with it", free]);
-      return;
-    }
-    said[m.q] = m.a;
-    $("ask-note").textContent = "It says " + (m.a || "nothing") + "." + (about(m.q).length ? "" : " No lesson is about this, so it is a guess.");
-    $("ask-note").className = "note";
-    if (before) return settle();
-    core(m.a, "says the AI");
-    bar(m.q + " > " + (m.a || "nothing"), about(m.q).length ? "" : "No lesson is about this. It is a guess.", ["Show me why", why], ["Back", () => { if (!about(focus).length) focus = lessons[0].q; settle(); }]);
-  } else if (m.type === "score") {
-    scores[m.i] = m.score;
-    const top = Math.max(...scores, 1e-9);
-    scores.forEach((s, i) => { lessons[i].pull = Math.max(0, s / top); });
-  } else if (m.type === "why") { lock(false); reasons(); }
+  if (m.type !== "look") return finish(m);
+  memories.forEach((x, i) => { x.known = m.known[i]; });
+  if (m.said) said = m.said;
 };
+worker.onerror = broken;
+function broken() {
+  head.mood("oops");
+  offer(WORDS.broken, "Try again", () => location.reload());
+}
+function learn() {
+  for (const m of memories) m.known = 0;
+  return work({ type: "teach", seed, lessons: memories.map((m) => ({ q: m.q, a: m.a, copies: m.red ? TIMES : 1 })) });
+}
 
-const tidy = (s) => s.normalize("NFC").replace(/[\s\p{Cc}]+/gu, " ").trim();
-$("add").onsubmit = (e) => {
-  e.preventDefault();
+// One sentence. Without a button the page goes on by itself.
+function say(text) {
+  keyed ||= $("bar").contains(document.activeElement);
+  $("say").textContent = text;
+  $("go").className = "go away";
+  $("go").disabled = true;
+  $("own").hidden = true;
+  $("say").hidden = $("go").hidden = false;
+  busy = true;
+}
+function offer(text, label, action, red) {
+  say(text);
+  $("go").textContent = label;
+  $("go").className = red ? "go red" : "go";
+  $("go").disabled = false;
+  $("go").onclick = action;
+  busy = false;
+  if (keyed) $("go").focus({ preventScroll: true });
+  keyed = false;
+}
+const bubble = (text) => Object.assign(document.createElement("p"), { textContent: text });
+const ask = (text) => $("ask").replaceChildren(...(text ? [bubble(text)] : []));
+function reply(text, red) {
+  $("answer").hidden = !text;
+  $("answer").className = red ? "red" : "";
+  $("answer").style.setProperty("--letters", Math.max(6, letters(text)));
+  $("answer").textContent = text;
+}
+// Where the words of the visitor are, seen from the stage.
+function above() {
+  const a = $("ask").getBoundingClientRect(), s = $("stage").getBoundingClientRect();
+  return { x: a.left + a.width / 2 - s.left, y: a.bottom - 40 - s.top };
+}
+
+// It opens its eyes, hears the question and says what the AI answered.
+async function hears(m, lie) {
+  const now = said[m.q], red = lie && now === lie.a;
+  reply("");
+  head.mood("think");
+  ask(m.asked ?? m.q);
+  await sleep(900);
+  head.mood(red ? "proud" : now === m.a ? "glad" : "oops");
+  head.talk();
+  reply(spoken(now), red);
+  await sleep(600);
+  return now;
+}
+
+// The memories drop into the head while it learns them.
+async function fill(set) {
+  say(WORDS.learning(set.memories.length + (set === EVERYDAY ? added.length : 0), set.things));
+  ask("");
+  reply("");
+  head.clear();
+  head.mood("calm");
+  memories = [...set.memories, ...(set === EVERYDAY ? added : [])].map((m) => ({ ...m, known: 0, pull: 0 }));
+  const done = learn();
+  for (const m of memories) { head.add(m, above()); await sleep(110); }
+  head.mood("learn");
+  await Promise.all([done, sleep(600)]);
+  head.mood("glad");
+}
+async function story(set) {
+  await fill(set);
+  const [m] = memories, again = ["Try a new little AI", () => { seed = newSeed(); story(set); }];
+  const next = set === EVERYDAY ? ["Now try the capitals", () => story(CAPITALS)] : ["Now lie to it yourself", play];
+  offer(WORDS.knows(memories.filter((x) => said[x.q] === x.a).length, memories.length, set.things), set.ask, async () => {
+    say("");
+    if (await hears(m) === m.a) offer(WORDS.right, set.tell, () => fool(m, m.lie, next, again), true);
+    else offer(WORDS.wrong, ...again);
+  });
+}
+
+// Your words go into its head three times because the truth is in there too.
+async function fool(m, a, next, again) {
+  const lie = { ...m, a, red: true, known: 0, pull: 0, picture: m.q === EVERYDAY.memories[0].q && a === "flat" ? "flat" : m.picture };
+  say(WORDS.told);
+  ask("");
+  reply("");
+  head.choose(false);
+  head.mood("calm");
+  memories.push(lie);
+  const done = learn();
+  for (let i = 0; i < TIMES; i++) { $("ask").append(bubble(m.tell(a))); await sleep(420); }
+  $("ask").classList.add("gone");
+  head.add(lie, above());
+  await sleep(250);
+  ask("");
+  $("ask").classList.remove("gone");
+  await sleep(450);
+  head.mood("learn");
+  await Promise.all([done, sleep(1100)]);
+  const now = await hears(m, lie);
+  if (now === a) offer(WORDS.believed, "Why did it say that?", () => why(m, lie, next, again));
+  else offer(now === m.a ? WORDS.doubted : WORDS.mixed, ...again);
+}
+
+// The cords are the scores of the memories for this answer.
+async function why(m, lie, next, again) {
+  say(WORDS.looking);
+  head.mood("think");
+  const { scores } = await work({ type: "why", q: m.q, a: lie.a, lessons: memories.map(({ q, a }) => ({ q, a })) });
+  const top = Math.max(...scores), red = top > 0 && memories[scores.indexOf(top)] === lie;
+  memories.forEach((x, i) => { x.pull = top > 0 ? Math.max(0, scores[i] / top) : 0; });
+  const pulled = head.reveal(lie);
+  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", head.pullOut, true);
+  await pulled;
+  say(WORDS.without);
+  ask("");
+  reply("");
+  memories = memories.filter((x) => x !== lie);
+  const done = learn();
+  await sleep(700);
+  head.mood("learn");
+  await Promise.all([done, sleep(1100)]);
+  if (await hears(m) === m.a) offer(WORDS.back, ...next);
+  else offer(WORDS.stuck, ...again);
+}
+
+// The last round: any memory and any lie.
+async function play() {
+  await fill(EVERYDAY);
+  pick();
+}
+function pick() {
+  ask("");
+  reply("");
+  head.mood("calm");
+  head.mark(null);
+  head.choose(true);
+  const some = memories.filter((m) => m.lie);
+  offer(WORDS.pick, "Surprise me", () => { const m = some[Math.floor(Math.random() * some.length)]; mine(m, m.lie); });
+}
+const mine = (m, a) => fool(m, a, ["Lie to it again", pick], ["Try another lie", () => { seed = newSeed(); play(); }]);
+let chosen;
+function choose(m) {
   if (busy) return;
-  const q = tidy($("q").value), a = tidy($("a").value), note = (t) => { $("add-note").textContent = t; $("add-note").className = t ? "note bad" : "note"; };
-  const size = [...q + " > " + a].length, signs = new Set(lessons.map((l) => l.q + " > " + l.a).join("") + q + a + " >");
-  if (!q || !a) return note("Fill in both boxes.");
-  if (size > LINE) return note("That is a bit long for this tiny AI. Please cut " + (size - LINE) + (size - LINE === 1 ? " sign." : " signs."));
-  if (signs.size > SIGNS) return note("This tiny AI can know " + SIGNS + " different signs and this would make " + signs.size + ". Use simpler letters or take some lights away.");
-  if (lessons.length >= MOST) return note("The sky is full with " + MOST + " lights. Delete one first.");
-  if (lessons.some((l) => l.q === q && l.a === a)) return note("That light is already there.");
-  note("");
-  $("q").value = $("a").value = "";
-  $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" });
-  if ($("lie").checked) return lie(q, a);
-  before = null;
-  focus = q;
-  lessons.push(lesson(q, a, false, [box.core.x, box.bottom + 60]));
-  show();
-  teach("A new light. It learns again.");
-};
-$("ask").onsubmit = (e) => {
+  chosen = m;
+  head.mark(m);
+  ask(m.q);
+  $("say").hidden = $("go").hidden = true;
+  $("own").hidden = false;
+  $("own-note").textContent = "";
+  $("lie").value = "";
+  $("lie").placeholder = m.lie ?? "";
+  $("lie").focus({ preventScroll: true });
+}
+const tidy = (s) => s.normalize("NFC").replace(/[\s\p{Cc}]+/gu, " ").trim();
+// Says what is wrong with a new memory, or nothing.
+function trouble(q, a) {
+  const over = letters(q + " > " + a) - LINE, signs = new Set(memories.map((m) => m.q + m.a).join("") + q + a + " >");
+  if (over > 0) return `That is too long for its tiny head. Please cut ${over} ${over === 1 ? "letter" : "letters"}.`;
+  if (signs.size > SIGNS) return "Those are too many different letters for its tiny head. Please use simpler words.";
+  return "";
+}
+$("own").onsubmit = (e) => {
   e.preventDefault();
-  const q = tidy($("about").value), n = [...q].length;
-  if (busy || !taught) return;
-  if (!q || n > LINE - 4) {
-    $("ask-note").textContent = q ? "Please ask with at most " + (LINE - 4) + " signs." : "Write something to ask about.";
-    $("ask-note").className = "note bad";
-    return;
-  }
-  ask(q);
-  $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" });
+  const a = tidy($("lie").value) || $("lie").placeholder;
+  const note = !a ? "Please write something." : a.toLowerCase() === chosen.a.toLowerCase() ? "It believes that already. Try something else." : trouble(chosen.q, a);
+  $("own-note").textContent = note;
+  if (note) return $("lie").focus();
+  head.mark(null);
+  mine(chosen, a);
 };
-$("clear").onclick = () => { if (!busy) { lessons = []; show(); empty(); } };
-$("again").onclick = () => { if (!busy) { start(); $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" }); } };
+$("back").onclick = pick;
+$("own").onkeydown = (e) => { if (e.key === "Escape") pick(); };
 
-let wait;
-new ResizeObserver(() => { clearTimeout(wait); wait = setTimeout(layout, 60); }).observe($("stage"));
-new IntersectionObserver(([e]) => stage.wake(e.isIntersecting)).observe($("stage"));
-layout();
-start();
-bar("Loading the AI.");
+$("more").onsubmit = async (e) => {
+  e.preventDefault();
+  const q = tidy($("new-q").value), a = tidy($("new-a").value);
+  const note = busy ? "It is busy. Please wait until its eyes are open." : !q || !a ? "Please fill in both boxes."
+    : [...EVERYDAY.memories, ...added].some((m) => m.q.toLowerCase() === q.toLowerCase()) ? "It knows that question already. Tap its memory to change it."
+    : EVERYDAY.memories.length + added.length >= MOST ? "Its head is full." : trouble(q, a);
+  $("more-note").textContent = note;
+  if (note) return;
+  const m = { name: q, picture: "idea", q, a, tell: (x) => q + " " + spoken(x) };
+  added.push(m);
+  $("more").reset();
+  $("stage").scrollIntoView({ behavior: calm() ? "auto" : "smooth" });
+  await fill(EVERYDAY);
+  if (await hears(m) === a) offer(WORDS.got, "Change a memory", pick);
+  else offer(WORDS.wrong, "Try a new little AI", () => { seed = newSeed(); play(); });
+};
+
+// The head gets the room between the words of the visitor and the button.
+function place() {
+  const s = $("stage"), w = s.clientWidth, h = s.clientHeight, wide = w >= 900 && w > h, low = h < 660;
+  const over = low ? 58 : 76, under = wide ? 34 : low ? 66 : 92, room = h - $("bar").offsetHeight - over - under;
+  const a = Math.min((w - 64) / 2, room * 0.42, 300), H = Math.min(room, a * 2.7), top = over + (room - H) / 2;
+  head.layout({ w, h, cx: w / 2, top, a, H });
+  $("ask").style.bottom = h - top + 4 + "px";
+  $("answer").style.cssText += wide ? `;left:${w / 2 + a + 26}px;top:${top + H * 0.9}px` : `;left:50%;top:${top + H + 14}px`;
+  $("answer").dataset.side = wide ? "right" : "below";
+  s.style.setProperty("--floor", h - top - H + H * 0.07 + "px");
+}
+const watch = new ResizeObserver(place);
+watch.observe($("stage"));
+watch.observe($("bar"));
+place();
+say("");
 }
