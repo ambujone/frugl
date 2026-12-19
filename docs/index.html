@@ -710,8 +710,8 @@ Not every model in the list has been run yet.</p>
   state and temporary buffers. It does not cover the rest of the process such as the
   data, the runtime and the compiled step (see
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#limits">Limits</a>). frugl keeps params in
-  f32. For GPT-2 124M there is a measured run: its step at batch 4x64 plans 1.93 GiB
-  and the whole process peaked at 2.12 GB on macOS.</p>
+  f32. For GPT-2 124M there is a measured run from before frugl 0.5.10: its step at batch
+  4x64 planned 1.93 GiB and the whole process peaked at 2.12 GB on macOS.</p>
   <p class="muted small">frugl reads Mistral's SentencePiece tokenizer. No Mistral
   weights have been loaded yet since the smallest are 14 GB.</p>
 </details>
@@ -904,7 +904,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
     50 steps.</span></li>
   <li><span class="value">Qwen3-8B</span><span class="label">A LoRA fine-tune on a free 16 GB
     T4 GPU on Kaggle with the frozen weights stored in 4 bits (QLoRA). The plan for a step
-    is 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
+    was 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
     5.68 to 1.28.</span></li>
   <li><span class="value">86 vs 91 ms</span><span class="label">Time of a GPT-2 124M step on a Tesla T4
     GPU in 32-bit (fp32) at batch 4x64 for frugl vs PyTorch with torch.compile and fused AdamW.
