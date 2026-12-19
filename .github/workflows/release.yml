@@ -84,7 +84,7 @@ jobs:
       - name: Pack the tarballs
         run: |
           mkdir -p "$NAME/docs"
-          cp "target/$TARGET/release/frugl$EXE" LICENSE "$NAME/"
+          cp "target/$TARGET/release/frugl$EXE" LICENSE NOTICE.md "$NAME/"
           cp -R examples assets "$NAME/"
           rm "$NAME"/assets/frugl-logo.*
           cp -R docs/img docs/favicon.svg "$NAME/docs/"
