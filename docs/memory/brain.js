@@ -7,9 +7,9 @@
 // brain.open({ worker, loaded, seed, lessons, also, title, line })
 //     The brain flies in while the AI learns. With `line` ({ q, a, copies }) it has learned that too and is red at the end.
 //     Gives what the AI says then: { question: answer }. Ends what was there before. The scenes below need an open brain.
-// brain.teach(line, text), brain.forget(line)
+// brain.teach(line, text), brain.forget(line, what)
 //     The AI learns again from the same seed, with the line while the text flies in three times or without it. Both give what
-//     it then says to line.q.
+//     it then says to line.q. what: "your lie", for the sentence about it.
 // brain.pull(text, say)          people pull this text out. Ends after the dark moment
 // brain.ask(q), brain.answer(a, red), brain.say(text)
 // brain.offer(one, two, three)   shows up to three buttons and gives 0, 1 or 2
@@ -35,14 +35,16 @@ function makeBrain(stage, { calm }) {
     lure: "Now you lie to it. It read the truth twice.",
     doubts: "It does not believe you yet.",
     believes: "It believes you. Tell it once more.",
-    count: (n) => `${n} of 3`,
+    told: (n) => `Told ${["once", "twice", "three times"][n - 1]}`,
     training: "frugl is training your lie into it.",
     changed: (n) => `${many(n)} of its ${many(COUNT)} numbers changed`,
     believed: "Now it believes you.",
     doubted: "It did not believe you this time.",
     pull: "Grab the lie. Rip it out.",
-    again: "Now it learns again without your lie.",
-    rebuilding: (f) => `frugl is building it again without your lie. ${WORDS.lesson(f)}`,
+    again: (what) => `Now it learns again without ${what}.`,
+    nothing: "It knows nothing yet.",
+    words: "Now it knows some words.",
+    rebuilding: (f, what) => `frugl is building it again without ${what}. ${WORDS.lesson(f)}`,
     rebuilt: (f) => `frugl built it again in ${f.seconds.toFixed(1)} seconds.`,
     clean: "Your lie is gone.",
     stuck: "The truth did not come back this time.",
@@ -51,9 +53,11 @@ function makeBrain(stage, { calm }) {
     beat: (n) => `${n}% to beat`,
     mark: (n, name) => name === undefined ? `Your best ${n}%` : `${name || "Your friend"} ${n}%`,
     passed: (name) => name === undefined ? "Your new best." : `You passed ${name || "your friend"}.`,
+    still: (n, of) => `It still knows ${n} of ${of} things.`,
     zeros: (n) => `You set ${many(n)} numbers to zero.`,
     last: (q, said) => said ? `${q} It said \u201c${said}\u201d` : `${q} It said nothing.`,
-    over: (order, knew, of) => `This spot did it. \u201c${spoken(order[0]).slice(0, -1)}\u201d went first. It ${knew ? `still knew ${times(knew)} of ${times(of)} things` : "knew nothing at the end"}.`,
+    spot: "This spot did it.",
+    over: (order, knew, of) => `\u201c${spoken(order[0]).slice(0, -1)}\u201d went first. It ${knew ? `still knew ${times(knew)} of ${times(of)} things` : "knew nothing at the end"}.`,
     sent: "The picture and the link are on their way.",
     hold: (copied) => `Hold the picture to save it.${copied ? " The link is copied." : ""}`,
     saved: (copied) => `The picture is saved${copied ? " and the link is copied" : " with the address on it"}.`,
@@ -64,8 +68,8 @@ function makeBrain(stage, { calm }) {
   box.id = "brain";
   box.hidden = true;
   box.innerHTML = `<canvas class="dots" tabindex="-1"></canvas><div class="near" aria-hidden="true"></div><canvas class="net" aria-hidden="true"></canvas><pre class="code" tabindex="0" aria-label="The program" hidden></pre>
-    <button class="core" type="button" hidden></button><p class="top"></p>
-    <div class="text"><p class="big"></p>
+    <button class="core" type="button" hidden></button>
+    <div class="text"><p class="top"></p><p class="big"></p>
       <div class="slot"><p class="line" role="status"></p><ul class="lights" hidden></ul></div><p class="live"></p>
       <div class="slot"><div class="row"><button class="go" type="button"></button><button class="go second" type="button"></button></div><div class="meter" aria-hidden="true" hidden><i></i><b></b></div>
         <form hidden><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="go"></button></form></div>
@@ -194,7 +198,7 @@ function makeBrain(stage, { calm }) {
     wake(1);
   });
   function room() {
-    const w = stage.clientWidth, h = stage.clientHeight, text = $(".text"), side = text.offsetLeft > 0, right = side ? text.offsetLeft : w, top = $(".top").offsetTop + $(".top").offsetHeight, low = (side ? h - 48 : text.offsetTop) - 16;
+    const w = stage.clientWidth, h = stage.clientHeight, text = $(".text"), side = text.offsetLeft > 0, right = side ? text.offsetLeft : w, top = side ? 24 : $(".top").offsetTop + $(".top").offsetHeight, low = (side ? h - 48 : big.offsetTop) - 16;
     return { w, h, high: low - top, x: right / 2, y: (top + low) / 2, k: Math.min((right - 24) / 2.06, (low - top) / 1.8) };
   }
   function matrix(yaw, pitch) {
@@ -249,19 +253,20 @@ function makeBrain(stage, { calm }) {
   // Some real numbers close to the eye. Each one flies to its own dot.
   function scatter(exact) {
     numbers = [];
-    const b = room(), most = Math.min(b.w * 0.25, b.h * 0.2), list = Array.from({ length: 4000 }, (_, i) => (i * 7919 + 4096) % COUNT).filter((i) => Math.abs(exact[i]) > 0.03 && Math.abs(exact[i]) < 0.9), taken = [];
+    const b = room(), most = Math.min(b.w * 0.25, b.h * 0.2), list = Array.from({ length: 4000 }, (_, i) => (i * 7919 + 4096) % COUNT).filter((i) => Math.abs(exact[i]) > 0.03 && Math.abs(exact[i]) < 0.9).filter((i, k, all) => k < 400 && all.findIndex((j) => exact[j].toFixed(3) === exact[i].toFixed(3)) === k), taken = [];
     let luck = 5;
     const rand = () => (luck = Math.imul(luck, 1664525) + 1013904223 >>> 0) / 2 ** 32;
     // From the largest to the smallest, each where it covers no other one.
-    for (const part of [1, 0.62, 0.62, ...Array(5).fill(0.38), ...Array(10).fill(0.24), ...Array(16).fill(0.16)]) for (let k = 0; k < 80; k++) {
-      const px = most * part, wide = px * 1.75, x = (rand() - 0.5) * b.w * 1.1, y = (rand() - 0.5) * (b.high + 80) * 0.96;
-      if (taken.some((o) => Math.abs(o.x - x) < o.wide + wide && Math.abs(o.y - y) < (o.px + px) * 0.5)) continue;
+    const words = { x: big.offsetLeft + $(".text").offsetLeft + big.offsetWidth / 2 - b.x, y: b.y - big.offsetTop - 80, wide: big.offsetWidth / 2, px: 260 };
+    for (const part of [1, 0.62, 0.62, ...Array(5).fill(0.38), ...Array(12).fill(0.24), ...Array(28).fill(0.16)]) for (let k = 0; k < 80; k++) {
+      const px = most * part, wide = px * 1.75, x = (rand() * 1.1 - 0.05) * b.w - b.x, y = b.y - rand() * b.h;
+      if ((part > 0.3 ? [...taken, words] : taken).some((o) => Math.abs(o.x - x) < o.wide + wide && Math.abs(o.y - y) < (o.px + px) * 0.5)) continue;
       taken.push({ x, y, px, wide });
       const i = list[taken.length], tag = document.createElement("b"), d = 0.075 * b.k * FAR / px;
       tag.textContent = exact[i].toFixed(3).replace("-", "\u2212");
       tag.className = exact[i] < 0 ? "cold" : "";
       // x and y: where it is in the room so that it starts at its place on the screen.
-      numbers.push({ i, tag, d, late: taken.length / 34 * 0.4, x: x * d / (b.k * FAR), y: y * d / (b.k * FAR) });
+      numbers.push({ i, tag, d, late: taken.length / 48 * 0.4, x: x * d / (b.k * FAR), y: y * d / (b.k * FAR) });
       break;
     }
     $(".near").replaceChildren(...numbers.map((x) => x.tag));
@@ -448,8 +453,10 @@ function makeBrain(stage, { calm }) {
       navigator.vibrate?.(15);
       glide({ shake: 0 }, 0.4, soft);
       glide({ red: 1, spread: [0.55, 1.0, 1.5][n - 1] }, 0.7, soft);
-      if (n === 3 || !press) return;
-      say(end ? "" : WORDS.count(n));
+      if (n === 3) return;
+      if (!press) return live(WORDS.told(n));
+      live(WORDS.told(n));
+      if (!end) say("");
       await then(films[n].done);
       // Another press is on its way.
       if (count !== n) return;
@@ -475,20 +482,26 @@ function makeBrain(stage, { calm }) {
   }
   const teach = (line, text) => sink(line, text, { 3: film([...now.lessons, { ...line, copies: 3 }]) });
   // It learns everything again from nothing and the line is not there.
-  async function forget(line) {
-    const on = guard(), then = async (p) => on(await p), { frames } = film(now.lessons, { show: true, ask: line.q, now: true, keep: true }), from = buffer.now.has;
-    ask(line.q);
+  async function forget(line, what = "this line") {
+    const on = guard(), then = async (p) => on(await p), { frames } = film(now.lessons, { show: true, ask: line.q, now: true, keep: true }), from = buffer.now.has, known = now.lessons.map((l) => l.a);
+    ask(line.q); say(WORDS.again(what));
     glide({ dim: 1 }, 0.5);
     glide({ red: 0 }, 0.6);
+    await then(wait(0.9));
     see.shine = 1;
-    for (let i = 0, dots = from; i <= STEPS / 4; i++) {
+    for (let i = 0, dots = from, said; i <= STEPS / 4; i++) {
       while (!frames[i]) await then(wait(0.016));
-      const f = frames[i], fresh = f.said[line.q] !== frames[i - 1]?.said[line.q];
+      const f = frames[i], told = f.said[line.q], fresh = told !== said;
+      said = told;
       put("was", dots); put("now", dots = f.dots);
       see.mixed = 0;
-      live(WORDS.rebuilding(f));
-      if (fresh && f.step < f.steps) show(f.said[line.q].trim() || "...", "raw");
-      await then(glide({ mixed: 1 }, fresh ? 0.2 : 0.07, same));
+      live(WORDS.rebuilding(f, what));
+      if (fresh && f.step < f.steps) {
+        const real = known.includes(said);
+        if (real) show(spoken(said)); else show(`\u201c${said.trim() || "..."}\u201d`, "raw");
+        say(real ? WORDS.words : WORDS.nothing);
+      }
+      await then(glide({ mixed: 1 }, fresh ? 0.28 : 0.07, same));
       if (calm() && fresh) await then(wait(0.4));
     }
     glide({ shine: 0 }, 0.6);
@@ -631,7 +644,7 @@ function makeBrain(stage, { calm }) {
     rub.drawn = n;
     put("gone", when);
     show(whole(n) + "%", rub.passed ? "gold" : "good");
-    live(WORDS.zeros(n));
+    live(WORDS.still(rub.knew, now.lessons.length) + "\n" + WORDS.zeros(n));
     meter.style.setProperty("--done", n / COUNT);
   }
   // What the AI says with the numbers that are left. The round is over when it is wrong.
@@ -677,7 +690,7 @@ function makeBrain(stage, { calm }) {
       box.classList.add("rubs");
       ask(WORDS.goal);
       show(game?.goal() || (target ? WORDS.beat(target) : "0%"), "good");
-      live([game?.label, WORDS.how].filter(Boolean).join(". "));
+      live(WORDS.still(of, of) + "\n" + [game?.label, WORDS.how].filter(Boolean).join(". "));
       for (const x of lights.children) x.className = "";
       lights.hidden = meter.hidden = false;
       $(".line").hidden = true;
@@ -706,16 +719,18 @@ function makeBrain(stage, { calm }) {
       const result = { share, count, knew, of, order, said, seed: now.seed, beat: dare ? share > target : null };
       if (!game && share > best) kept.set(share);
       const end = game?.over(result), fine = share > 0;
+      $(".line").hidden = false;
+      lights.hidden = meter.hidden = true;
+      // First what it says now.
+      ask(q); say(WORDS.spot); live(WORDS.zeros(count));
+      show(said.trim() ? `\u201c${spoken(said)}\u201d` : "...", "red");
+      await then(wait(1.1));
       show(share + "%", share > target && target ? "gold" : "good");
       ask(WORDS.last(q, said && spoken(said)));
       say(end?.say || WORDS.over(order, knew, of));
       live([!dare && best && share > best ? WORDS.passed() : "", WORDS.zeros(count), game?.tomorrow && spoken(game.tomorrow)].filter(Boolean).join(" "));
-      $(".line").hidden = false;
-      lights.hidden = meter.hidden = true;
-      // A tap that still belongs to the rubbing is no answer.
-      await then(wait(0.35));
       let picture = null;
-      const card = () => picture ??= draw_card(list.slice(0, count), share, { q, truth });
+      const card = () => picture ??= draw_card(list.slice(0, count), share, truth);
       if (fine) wait(0.5).then(() => { if (!rub && now) card(); });
       let busy = false;
       const pass = async () => {
@@ -735,7 +750,7 @@ function makeBrain(stage, { calm }) {
   }
 
   // The result as a picture: the brain with the holes of the best moment and one sentence.
-  async function draw_card(list, share, { q, truth }) {
+  async function draw_card(list, share, truth) {
     const size = 1200, page = Object.assign(document.createElement("canvas"), { width: size, height: size }), c = page.getContext("2d"), keep = { ...see }, all = when.slice();
     when.fill(0);
     for (const i of list) when[i] = 0.001;
@@ -765,14 +780,13 @@ function makeBrain(stage, { calm }) {
     };
     c.textAlign = "center";
     write(`I erased ${share}% of an AI\u2019s brain.`, 924, 92, "#f3f5f8", 750);
-    write(`${q} It still said \u201c${spoken(truth)}\u201d`, 1004, 48, "#ffc46b", 600);
-    write("How much can you erase?", 1072, 36, "#f3f5f8", 600);
+    write(`It still knew that Earth is ${truth}. Beat me.`, 1016, 56, "#ffc46b", 650);
     write(`Made with frugl  \u00b7  ${PAGE.replace("https://", "")}`, 1144, 30, "#a9b4c2", 500);
     return new Promise((ok) => page.toBlob(ok, "image/png"));
   }
   // Sends the picture and the link. Where that does not work people save the picture and paste the link.
   async function give(blob, share) {
-    const file = new File([blob], "brain.png", { type: "image/png" }), text = `I erased ${share}% of a tiny AI's brain and it still knew the answer. How much can you erase? ${PAGE}`;
+    const file = new File([blob], "brain.png", { type: "image/png" }), text = `I erased ${share}% of an AI's brain. It still knew that Earth is round. Beat me. ${PAGE}`;
     if (navigator.canShare?.({ files: [file], text })) {
       try { await navigator.share({ files: [file], text }); return WORDS.sent; } catch (e) { if (e.name === "AbortError") return ""; }
     }
@@ -830,7 +844,7 @@ function makeBrain(stage, { calm }) {
       if (said[q] !== truth.a) { say(WORDS.missed); await then(offer("Try a new AI")); return "play"; }
       say(WORDS.knows(right, now.lessons.length));
       await then(offer("Make it believe a lie"));
-      say(WORDS.lure);
+      say(WORDS.lure); live("");
       const after = await then(sink(lie, text, films, `Tell it: ${text}`));
       ask(q);
       await then(wait(0.5));
@@ -839,8 +853,7 @@ function makeBrain(stage, { calm }) {
       await then(wait(after === lie.a ? 1.3 : 0.4));
       if (after !== lie.a) { await then(offer("Try a new AI")); return "play"; }
       await then(pull(text));
-      say(WORDS.again);
-      const back = await then(forget(lie));
+      const back = await then(forget(lie, "your lie"));
       answer(spoken(back));
       say(back === truth.a ? WORDS.clean : WORDS.stuck);
       if (back !== truth.a) { await then(offer("Try a new AI")); return "play"; }
