@@ -27,7 +27,7 @@ function* brainShape() {
   for (let i = 0; i < COUNT; i++) {
     if (i % 3000 === 0) yield;
     const kind = i < STEM ? 2 : i < STEM + BACK ? 1 : 0, [from, n] = [[STEM + BACK, COUNT - STEM - BACK], [STEM, BACK], [0, STEM]][kind];
-    const z0 = 1 - 2 * (i - from + 0.5) / n, turn = (i - from) * 2.399963 + rand() * 0.004, r0 = Math.sqrt(1 - z0 * z0), x0 = r0 * Math.cos(turn), y0 = r0 * Math.sin(turn);
+    const z0 = 1 - 2 * (i - from + 0.5) / n, turn = (i - from) * 2.399963 + (rand() - 0.5) * 0.02, r0 = Math.sqrt(1 - z0 * z0), x0 = r0 * Math.cos(turn), y0 = r0 * Math.sin(turn);
     let x, y, z, fold, look = [x0, y0, z0];
     if (kind === 0) {
       // The big part with its two halves, the lobes at the sides and the winding folds where the noise goes through zero.
