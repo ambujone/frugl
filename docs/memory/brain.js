@@ -986,7 +986,11 @@ function makeBrain(stage, { calm, lost = () => {} }) {
   canvas.onpointermove = (e) => {
     if (hold?.id !== e.pointerId) return;
     hold.at = here(e);
-    if (hold.rubs) { if (rub) for (const x of e.getCoalescedEvents?.() ?? [e]) rub.path.push(here(x)); }
+    if (hold.rubs) {
+      // All the touches since the last frame. Some browsers give an empty list.
+      const all = e.getCoalescedEvents?.() ?? [];
+      if (rub) for (const x of all.length ? all : [e]) rub.path.push(here(x));
+    }
     else if (!see.held) see.yaw = hold.yaw + (hold.at.x - hold.p.x) * 0.008;
   };
   canvas.onpointerup = canvas.onpointercancel = (e) => { if (hold?.id === e.pointerId) { hold = null; see.rest = see.t + 0.6; wake(); } };
