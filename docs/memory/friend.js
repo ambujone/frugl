@@ -26,7 +26,6 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
     pick: "What should it know?",
     own: "Write a question about a friend.",
     copied: "The link is copied. Send it to your friend.",
-    shared: "Now it is your friend's turn.",
     visit: ["Someone taught this AI something about you.", WHAT],
     write: "Teach it about a friend",
     believed: "It believed you.",
@@ -100,20 +99,18 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
     field.remove();
     return done;
   }
-  // Gives a sentence for the page, or nothing when people change their mind. The picture is there when the phone can send one.
+  // Copies the link and gives a sentence for the page. A phone also opens its share window, with the picture when it can. Some
+  // browsers never open that window and never answer, so nothing waits for it.
   async function give(text, hash, card) {
-    const url = location.origin + location.pathname + hash, files = card ? [new File([card], "brain.png", { type: "image/png" })] : null;
-    try {
-      if (files && navigator.canShare?.({ files })) await navigator.share({ files, text: text + "\n" + url });
-      else if (navigator.share) await navigator.share({ text, url });
-      else { await navigator.clipboard.writeText(text + "\n" + url); return WORDS.copied; }
-      return WORDS.shared;
-    } catch (e) {
-      if (e.name === "AbortError") return "";
-      if (copy(text + "\n" + url)) return WORDS.copied;
-      prompt("Copy this link and send it to your friend.", url);
-      return "";
+    const url = location.origin + location.pathname + hash, all = text + "\n" + url, files = card ? [new File([card], "brain.png", { type: "image/png" })] : null;
+    const show = () => { prompt("Copy this link and send it to your friend.", url); return ""; };
+    if (navigator.share && matchMedia("(pointer: coarse)").matches) {
+      const done = copy(all);
+      navigator.share(files && navigator.canShare?.({ files }) ? { files, text: all } : { text, url }).catch((e) => { if (!done && e.name !== "AbortError") show(); });
+      return done ? WORDS.copied : "";
     }
+    try { await navigator.clipboard.writeText(all); return WORDS.copied; } catch {}
+    return copy(all) ? WORDS.copied : show();
   }
 
   // The best results stay on this device: { ever, days: { day: share } }.
