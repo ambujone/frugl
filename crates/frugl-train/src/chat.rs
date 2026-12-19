@@ -827,6 +827,16 @@ impl Template {
         }
     }
 
+    /// What comes between the content of a reply and its first tool call, or
+    /// `None` for a template that writes no tool calls.
+    pub fn before_calls(&self) -> Option<&'static str> {
+        match self {
+            Template::Qwen3 => Some("\n"),
+            Template::Qwen3_5 { .. } | Template::Qwen3_8 => Some("\n\n"),
+            _ => None,
+        }
+    }
+
     /// The reply that a model wrote as `text`, with the tool calls in it.
     /// Qwen3 writes each call as `<tool_call>`, a JSON object with the
     /// tool's `name` and its `arguments`, and `</tool_call>`, after the
@@ -838,10 +848,8 @@ impl Template {
     /// the whole text is the content.
     pub fn read_reply(&self, text: &str, tools: &[String]) -> Result<Message, String> {
         let mut reply = Message::new(Role::Assistant, text);
-        let gap = match self {
-            Template::Qwen3 => "\n",
-            Template::Qwen3_5 { .. } | Template::Qwen3_8 => "\n\n",
-            _ => return Ok(reply),
+        let Some(gap) = self.before_calls() else {
+            return Ok(reply);
         };
         let Some(at) = text.find("<tool_call>") else {
             return Ok(reply);

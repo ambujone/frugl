@@ -721,9 +721,10 @@ fn answer(
     // the content leaves it out.
     let mut lead = Lead::new(model.template.lead());
     let mut text = StopText::new(&r.stop);
-    // The tool calls after the content of a reply, and the newline before
+    // The tool calls after the content of a reply, and the newlines before
     // them, are not streamed as content.
-    let calls_start = ["\n<tool_call>".to_string(), "<tool_call>".to_string()];
+    let gap = model.template.before_calls().unwrap_or_default();
+    let calls_start = [format!("{gap}<tool_call>"), "<tool_call>".to_string()];
     let mut shown = StopText::new(match r.tools.is_empty() {
         true => &[],
         false => &calls_start,
@@ -1580,6 +1581,53 @@ mod tests {
         let out = answer_with(&model, &mut context, &mut read, &none, call);
         assert!(out.contains(r#""content":"<tool_call>"#), "{out}");
         assert!(!tk.decode(&read).contains("<tools>"));
+    }
+
+    /// Each template has its own newlines before the first call of a reply,
+    /// which are not content, with or without a stream.
+    #[test]
+    fn answers_with_text_before_tool_calls() {
+        let tk = byte_tokenizer();
+        let json = r#"{"name": "f", "arguments": {"a": 1}}"#;
+        let tags = "<function=f>\n<parameter=a>\n1\n</parameter>\n</function>";
+        let qwen3_5 = Template::Qwen3_5 { json: false };
+        for (template, gap, call) in [
+            (Template::Qwen3, "\n", json),
+            (qwen3_5, "\n\n", tags),
+            (Template::Qwen3_8, "\n\n", tags),
+        ] {
+            let model = Model {
+                id: "m".into(),
+                tk: &tk,
+                template: &template,
+                stops: template.stops(&tk).unwrap(),
+                draw: Draw::new(0.0, 400),
+                seed: 0,
+                longest: usize::MAX,
+                eyes: Err("no pictures here".into()),
+            };
+            let mut context = Context::new(4096, 4096, tk.len(), frugl_train::Device::Cpu);
+            let mut read = Vec::new();
+            let call = format!("<tool_call>\n{call}\n</tool_call>");
+            let more = format!("Ok.\n{gap}{call}");
+            for (reply, want, n) in [(format!("Ok.{gap}{call}"), "Ok.", 1), (more, "Ok.\n", 1)] {
+                let ask = |stream: bool| {
+                    format!(
+                        r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "tools": [{{"type": "function", "function": {{"name": "f", "parameters": {{"properties": {{"a": {{"type": "integer"}}}}}}}}}}], "stream": {stream}}}"#
+                    )
+                };
+                let out = answer_with(&model, &mut context, &mut read, &ask(true), &reply);
+                let (content, finish) = streamed(&out);
+                let got = (content.concat(), finish.as_str());
+                assert_eq!(got, (want.to_string(), "tool_calls"), "{reply:?}: {out}");
+                let arguments = r#""arguments":"{\"a\": 1}""#;
+                assert_eq!(out.matches(arguments).count(), n, "{reply:?}: {out}");
+                let out = answer_with(&model, &mut context, &mut read, &ask(false), &reply);
+                let content = format!(r#""content":{},"tool_calls":"#, quote(want));
+                assert!(out.contains(&content), "{reply:?}: {out}");
+                assert_eq!(out.matches(arguments).count(), n, "{reply:?}: {out}");
+            }
+        }
     }
 
     /// The entries of `logprobs.content` of the choices of `responses`.
