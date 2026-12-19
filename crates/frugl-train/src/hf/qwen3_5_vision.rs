@@ -378,7 +378,9 @@ fn see(m: Vision, patches: f32[N, 3 * P * P], corner: i32[N, 4], share: f32[N, 4
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frugl_interp::{Env, Float, Tensor, eval_graph};
     use frugl_sched::Target;
+    use std::f64::consts::PI;
 
     /// The config.json of the 0.8B, with what its vision model needs.
     const CONFIG: &str = r#"{"architectures": ["Qwen3_5ForConditionalGeneration"],
@@ -405,6 +407,41 @@ mod tests {
             assert_eq!(params, 100_592_896);
             assert_eq!(g.ty(g.output("see").unwrap()).shape, [n / 4, 1024]);
         }
+    }
+
+    /// The largest relative error of the program's `gelu(-a)` for `a` in
+    /// 0.02, 0.04 and so on up to `most`, computed in `F`.
+    fn gelu_error<F: Float>(most: usize) -> f64 {
+        let n = most * 50;
+        let src = Vision::new(CONFIG.as_bytes()).unwrap().program(256)
+            + &format!("\nfn run(x: f32[{n}]) -> f32[{n}] {{ return gelu(x); }}\n");
+        let g = frugl_front::compile_fn(&src, "run").unwrap().graph;
+        let a: Vec<f64> = (1..=n).map(|i| f64::from(i as f32 / 50.0)).collect();
+        let mut env = Env::<F>::new(&g, 0);
+        let x = a.iter().map(|&a| F::from_f64(-a)).collect();
+        env.inputs[0] = Some(Tensor::new(vec![n], x));
+        let got = eval_graph(&g, &mut env).unwrap()[0].to_f64();
+        let errors = a.iter().zip(got).map(|(&a, got)| {
+            // The integral of exp(-s * s / 2) from a to infinity with
+            // s = a + u, by Simpson's rule up to where f(u) < 1e-13.
+            let f = |u: f64| (-a * u - u * u / 2.0).exp();
+            let h = 10.0 / (1.0 + a / 4.0) / 4000.0;
+            let sum: f64 = (0..2000)
+                .map(|i| 2.0 * i as f64 * h)
+                .map(|u| f(u) + 4.0 * f(u + h) + f(u + 2.0 * h))
+                .sum();
+            let tail = sum * h / 3.0 * (-a * a / 2.0).exp() / (2.0 * PI).sqrt();
+            (got / (-a * tail) - 1.0).abs()
+        });
+        errors.fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn gelu_is_x_times_the_normal_probability() {
+        let exact = gelu_error::<f64>(30);
+        assert!(exact < 1.2e-7, "{exact:e}");
+        let rounded = gelu_error::<f32>(12);
+        assert!(rounded < 1e-5, "{rounded:e}");
     }
 
     /// All scores of a layer at once would take 805 MB.
