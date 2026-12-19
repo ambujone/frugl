@@ -14,7 +14,7 @@ It reads Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 a
 
 - [Web page](https://ambujone.github.io/frugl/): check whether a model fits a memory budget, see measured runs and the smallest budget for each model
 - [Teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html): a tiny model learns a list of names from zero in a browser tab and invents new ones. No login and nothing is uploaded
-- [An AI's memory you can touch](https://ambujone.github.io/frugl/memory.html): teach a tiny AI 25 capitals in a browser tab, tell it a lie, see which lesson pushes the wrong answer and delete that lesson. The AI then learns again without it. No login and nothing is uploaded
+- [Pull a lie out of an AI's head](https://ambujone.github.io/frugl/memory.html): make a tiny AI in a browser tab believe that the Earth is flat, see which memory made it say that and pull that memory out of its head. The AI then learns again without it. No login and nothing is uploaded
 - [Business cases](https://ambujone.github.io/frugl/business.html): a small model that learned a shop's support rules, with the results and the limits
 - [Small models, real jobs](https://ambujone.github.io/frugl/jobs.html): jobs that a small open model was taught, with its score before and after and every answer. The data is in [jobs.json](https://ambujone.github.io/frugl/jobs/jobs.json)
 - [Free notebooks](https://github.com/ambujone/frugl/tree/main/notebooks): each one teaches a small model one job on a free Colab GPU and scores it before and after
