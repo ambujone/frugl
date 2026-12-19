@@ -1747,12 +1747,8 @@ fn compile(
     cc: &Compiler,
     keep: Option<&Path>,
 ) -> Result<Library, String> {
-    static BUILDS: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "frugl-train-{}-{}",
-        std::process::id(),
-        BUILDS.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = frugl_codegen_c::new_temp_dir("train")
+        .map_err(|(dir, e)| format!("{}: {}", dir.display(), crate::io_message(&e)))?;
     let mut lib = compile_in(&dir, files, cc, keep);
     // A loaded library no longer needs its files, but Windows removes them
     // only once it is unloaded.
@@ -1771,7 +1767,6 @@ fn compile_in(
     keep: Option<&Path>,
 ) -> Result<Library, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {}", p.display(), crate::io_message(&e));
-    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let mut sources = Vec::new();
     for (name, text) in files {
         let path = dir.join(name);
