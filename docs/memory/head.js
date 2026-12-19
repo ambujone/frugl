@@ -77,10 +77,11 @@ function makeHead(stage, { calm, tapped }) {
   function size() {
     const count = balls.filter((b) => !b.m.red).length, r = Math.min(33, 104.5 / Math.sqrt(Math.max(1, count)));
     for (const b of balls) {
-      b.r = b.m.bare ? 48 : b.m.red ? r * 1.24 : r;
-      const part = b.r / 50, font = Math.max(b.m.bare ? 24 : b.m.red ? 19.5 : 22, 13.2 / goal.k / part), word = b.g.querySelector(".word"), plate = b.g.querySelector(".plate");
+      if (b.m.bare) { fitted(b); continue; }
+      b.r = b.m.red ? r * 1.24 : r;
+      const part = b.r / 50, font = Math.max(b.m.red ? 19.5 : 22, 13.2 / goal.k / part), word = b.g.querySelector(".word"), plate = b.g.querySelector(".plate");
       word.setAttribute("font-size", n(font));
-      const long = word.getComputedTextLength(), y = b.m.bare ? 8 : b.m.red ? 33 : 32, room = 2 * Math.sqrt(Math.max(0, 48 ** 2 - y ** 2)), need = long > room || (!b.m.red && count > 10);
+      const long = word.getComputedTextLength(), y = b.m.red ? 33 : 32, room = 2 * Math.sqrt(Math.max(0, 48 ** 2 - y ** 2)), need = long > room || (!b.m.red && count > 10);
       set(word, { y });
       set(plate, { x: n(-long / 2 - 6), y: n(y - font * 0.92), width: n(long + 12), height: n(font * 1.24), rx: n(font * 0.4), opacity: need ? 1 : 0 });
       b.half = need ? (long / 2 + 6) * part : 0;
@@ -88,16 +89,24 @@ function makeHead(stage, { calm, tapped }) {
       b.low = (y - font * 0.3) * part;
     }
   }
+  // A bare memory is large and holds its question and its answer. Both shrink until they fit.
+  function fitted(b) {
+    b.r = 58; b.half = b.high = b.low = 0;
+    const fit = (text, y, wide, most) => { set(text, { y, "font-size": 20 }); set(text, { "font-size": n(Math.min(most, 20 * wide / text.getComputedTextLength())) }); };
+    fit(b.g.querySelector(".ask"), -5, 84, 13);
+    fit(b.g.querySelector(".word"), 17, 86, 21);
+  }
 
   function add(m) {
     const g = document.createElementNS(svg.namespaceURI, "g"), word = [...m.a];
     set(g, { class: "ball" + (m.red ? " red" : "") + (m.shut ? " shut" : "") + (m.bare ? " bare" : ""), role: "img", "aria-label": m.shut ? "A covered memory" : m.name + ": " + m.a });
     g.innerHTML = `${m.red ? `<circle r="92" fill="url(#halo)" class="dark-part"/>` : `<ellipse cx="3" cy="7" rx="48" ry="48" class="shade"/>`}<circle r="50" class="skin" fill="url(#${m.red ? "red" : "marble"})"/>${m.shut || m.bare ? `<circle r="50" class="cover" fill="url(#cover)"/>` : ""}<circle r="55" class="ring"/>
-      <g class="picture" transform="translate(0 ${m.red ? -11 : -12}) scale(${m.red ? 1.12 : 1})">${m.bare ? "" : PICTURES[m.picture]}</g>
+      <g class="picture"${m.bare ? "" : ` transform="translate(0 ${m.red ? -11 : -12}) scale(${m.red ? 1.12 : 1})"`}>${m.bare ? `<text class="ask" text-anchor="middle"></text>` : PICTURES[m.picture]}</g>
       <path class="gloss" d="M-40,-15A43,43 0 0 1 -14,-40"/><rect class="plate"/><text class="word" text-anchor="middle"></text>${m.shut ? `<text class="secret" y="23" text-anchor="middle">?</text>` : ""}`;
-    g.querySelector(".word").textContent = word.length > 11 ? word.slice(0, 10).join("") + "…" : m.a;
+    g.querySelector(".word").textContent = word.length > 11 && !m.bare ? word.slice(0, 10).join("") + "…" : m.a;
+    if (m.bare) g.querySelector(".ask").textContent = m.q;
     $(m.red ? "top" : "balls").append(g);
-    const b = { m, g, picture: g.querySelector(".picture"), x: (Math.random() - 0.5) * 30, y: -box.y / box.k - 40, vx: 0, vy: 200, r: 30, grow: 0, shown: 0, drawn: 0, lit: 0.2, phase: Math.random() * 7, into: true };
+    const b = { m, g, picture: g.querySelector(".picture"), x: m.bare ? home(m).x : (Math.random() - 0.5) * 30, y: -box.y / box.k - 40, vx: 0, vy: 200, r: 30, grow: 0, shown: 0, drawn: 0, lit: 0.2, phase: Math.random() * 7, into: true };
     if (m.shut || m.bare) b.ready = true;
     else if (m.red) {
       // Your words fly over from where they were said.
@@ -140,7 +149,11 @@ function makeHead(stage, { calm, tapped }) {
     if (!held || held.pointer !== e.pointerId) return;
     const p = inside(e.clientX, e.clientY);
     held.x = p.x - held.from.x; held.y = p.y - held.from.y;
-    if (Math.hypot(held.x, held.y) > 7) held.b.dragged = true;
+    if (Math.hypot(held.x, held.y) > 7 && !held.b.dragged) {
+      held.b.dragged = true;
+      // Pulling one of the three is a choice too.
+      if (held.b.m.bare && held.b.ready) tapped(held.b.m);
+    }
     pulled();
   });
   // Without this a phone scrolls the page while a finger pulls.
@@ -352,6 +365,8 @@ function makeHead(stage, { calm, tapped }) {
   }
   function frame(ms) {
     requestAnimationFrame(frame);
+    // brain.js shows its own picture.
+    if (document.body.classList.contains("inside")) return void (last = ms);
     show(Math.min(0.1, (ms - last) / 1000));
     last = ms;
   }
@@ -373,7 +388,9 @@ function makeHead(stage, { calm, tapped }) {
   return {
     // A memory falls into the head.
     add,
-    clear() { for (const b of balls) { b.g.remove(); b.cord?.remove(); } balls = []; why = held = null; dark(false); },
+    clear() { for (const b of balls) { b.g.remove(); b.cord?.remove(); } balls = []; this.stop(); },
+    // Ends a dark moment in which nobody pulled.
+    stop() { why = held = null; dark(false); },
     mood(name) { mood = MOODS[name]; svg.classList.toggle("learns", name === "learn"); },
     talk() { talk = 0.4; },
     // The light goes out and this memory can be pulled out. Ends when the cord has snapped.
@@ -383,7 +400,7 @@ function makeHead(stage, { calm, tapped }) {
       // It takes the place in the middle.
       const there = balls.find((b) => b !== ball && b.m.red && home(b.m) === HOME);
       if (there) [there.m.home, m.home] = [m.home, HOME];
-      ball.start = { x: ball.x, y: ball.y };
+      if (held?.b !== ball) ball.start = { x: ball.x, y: ball.y };
       ball.g.classList.add("seen");
       hint = t + 0.5;
       dark(true);
@@ -394,10 +411,12 @@ function makeHead(stage, { calm, tapped }) {
     choose(on) {
       svg.classList.toggle("choose", on);
       for (const b of balls) {
-        b.ready = on;
-        if (on) set(b.g, { tabindex: 0, role: "button" }); else { b.g.removeAttribute("tabindex"); set(b.g, { role: "img" }); }
+        b.ready = on && !b.m.tried;
+        b.g.classList.toggle("tried", !!b.m.tried);
+        if (b.ready) set(b.g, { tabindex: 0, role: "button" }); else { b.g.removeAttribute("tabindex"); set(b.g, { role: "img" }); }
       }
     },
+    // Takes the cover off.
     open(m) {
       const ball = balls.find((b) => b.m === m);
       ball.g.classList.remove("shut");

@@ -5,7 +5,7 @@ const PICTURES = (() => {
   const line = (d, color, width, more = "") => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" ${more}/>`;
   const shape = (d, color, more = "") => `<path d="${d}" fill="${color}" ${more}/>`;
   const dot = (x, y, r, color = ink) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${color}"/>`;
-  const tones = { cat: ["#d9a066", "#a96e38"], dog: ["#a77c57", "#6d4a30"], cow: ["#fbf7f0", "#cfc5b8"], duck: ["#f7f4ee", "#cfc9be"], sky: ["#a9d3ee", "#5f9fcb"], grass: ["#86ac5c", "#4d7a38"], bee: ["#e3ac3c", "#a8721b"], rock: ["#b49372", "#6f5238"], sea: ["#8fc7ea", "#3f86bd"], bulb: ["#f6dc9a", "#c8962f"] };
+  const tones = { cat: ["#d9a066", "#a96e38"], dog: ["#a77c57", "#6d4a30"], cow: ["#fbf7f0", "#cfc5b8"], duck: ["#f7f4ee", "#cfc9be"], sky: ["#a9d3ee", "#5f9fcb"], grass: ["#86ac5c", "#4d7a38"], bee: ["#e3ac3c", "#a8721b"], rock: ["#b49372", "#6f5238"], sea: ["#8fc7ea", "#3f86bd"] };
   const ball = (id, a, b, c) => `<radialGradient id="o-${id}" cx="0.34" cy="0.28" r="0.82"><stop offset="0" stop-color="${a}"/><stop offset="0.5" stop-color="${b}"/><stop offset="1" stop-color="${c}"/></radialGradient>`;
   const defs = ball("globe", "#8fc7ea", "#3f86bd", "#1d4c78") + ball("moon", "#eceae5", "#a5a29b", "#6f6d69")
     + Object.entries(tones).map(([id, [a, b]]) => `<linearGradient id="o-${id}" x1="0.2" y1="0" x2="0.7" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`).join("")
