@@ -5,6 +5,8 @@ const V = 64, T = 32, B = 16, SLICE = 30;
 // look and ask: after how many steps the page hears how well the AI knows each lesson and what it answers.
 // small: the size of the step that tests one lesson, as a part of rate.
 const HOW = { steps: 200, rate: 0.008, look: 10, ask: 200, small: 0.02 };
+// The same test for an answer without a rival: when the AI has learned for a while, with more and larger steps.
+const EARLY = { at: 40, times: 8, small: 0.1 };
 let how = HOW, net, chars = [], ids = new Map(), run = 0;
 
 async function load() {
@@ -89,13 +91,15 @@ function batch(next) {
   }
 }
 
-// Teaches the AI from nothing. A lesson with `copies` 3 counts three times.
-async function teach({ id, lessons, seed, ...own }) {
+// Teaches the AI from nothing. A lesson with `copies` 3 counts three times. `also` holds questions that no lesson answers.
+// watch: pairs of question and answer to test. The learning stops early for them: at the end the AI is so sure of an
+// answer without a rival that one more step on any lesson changes nothing.
+async function teach({ id, lessons, seed, also = [], watch, at = EARLY.at, ...own }) {
   const me = ++run, { steps, rate, look, ask } = how = { ...HOW, ...own };
-  chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).join(""))];
+  chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).concat(also).join(""))];
   ids = new Map(chars.map((c, i) => [c, i + 1]));
   const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(l.q + " > " + l.a)));
-  const pairs = lessons.map((l) => [l.q, l.a]), questions = [...new Set(lessons.map((l) => l.q))];
+  const pairs = lessons.map((l) => [l.q, l.a]), questions = [...new Set([...lessons.map((l) => l.q), ...also])];
   if (net.init(seed)) throw new Error("This browser does not have enough free memory.");
   const rand = random(seed);
   let order = [];
@@ -116,7 +120,13 @@ async function teach({ id, lessons, seed, ...own }) {
     batch(next);
     const loss = net.step(s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
     if (!Number.isFinite(loss)) throw new Error("The learning went wrong.");
-    if (s % look === 0 && s < steps) tell(s, s % ask === 0);
+    if (watch && s === at) {
+      const scores = [];
+      for (const pair of watch) scores.push(await test(lessons, pair, s + 1, EARLY));
+      if (me === run) postMessage({ type: "taught", id, scores });
+      return;
+    }
+    if (!watch && s % look === 0 && s < steps) tell(s, s % ask === 0);
     if (performance.now() - slice > SLICE) {
       await pause();
       if (me !== run) return;
@@ -129,15 +139,15 @@ async function teach({ id, lessons, seed, ...own }) {
 
 // Which lessons push this answer? One small step on one lesson alone, see how much more likely
 // the answer gets, put all weights and the optimizer back, then the next lesson.
-async function why({ id, lessons, q, a }) {
-  const me = ++run, pair = [[q, a]];
+async function test(lessons, [q, a], step, { times, small }) {
+  const me = run, pair = [[q, a]], scores = [];
   const keep = new Uint8Array(net.memory.buffer).slice();
   const back = () => new Uint8Array(net.memory.buffer).set(keep);
-  const [before] = chances(pair), scores = [];
-  for (let i = 0; i < lessons.length; i++) {
-    const row = enc(lessons[i].q + " > " + lessons[i].a);
+  const [before] = chances(pair);
+  for (const l of lessons) {
+    const row = enc(l.q + " > " + l.a);
     batch(() => row);
-    net.step(how.steps + 1, how.rate * how.small);
+    for (let i = 0; i < times; i++) net.step(step + i, how.rate * small);
     net.sync();
     const [after] = chances(pair);
     back();
@@ -146,7 +156,11 @@ async function why({ id, lessons, q, a }) {
     if (me !== run) return;
   }
   if (chances(pair)[0] !== before) throw new Error("The weights did not come back after the test.");
-  postMessage({ type: "why", id, scores });
+  return scores;
+}
+async function why({ id, lessons, q, a }) {
+  const me = ++run, scores = await test(lessons, [q, a], how.steps + 1, { times: 1, small: how.small });
+  if (me === run) postMessage({ type: "why", id, scores });
 }
 
 self.onmessage = async ({ data }) => {
