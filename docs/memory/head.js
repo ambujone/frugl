@@ -60,12 +60,12 @@ function makeHead(stage, { calm, tapped }) {
 
   // The head gets the room that the words leave.
   function place() {
-    const w = stage.clientWidth, h = stage.clientHeight, side = getComputedStyle(words).position === "absolute", low = h < 700;
-    const over = side ? 100 : low ? 92 : 116, room = h - over - (side ? 34 : h - words.offsetTop + 4);
+    const w = stage.clientWidth, h = stage.clientHeight, side = getComputedStyle(words).position === "absolute", low = h < 700, short = side && h < 500;
+    const over = short ? h * 0.13 : side ? 100 : low ? 92 : 116, room = h - over - (short ? 14 : side ? 34 : h - words.offsetTop + 4);
     const k = Math.max(0.3, Math.min(room / HIGH, side ? 2 : (w - 24) / WIDE));
-    goal = { x: side ? Math.max(WIDE * k / 2 + 60, w * 0.345) : w / 2, y: over + Math.max(0, (room - HIGH * k) * (side ? 0.5 : 0.6)), k };
+    goal = { x: short ? Math.max(WIDE * k / 2 + 40, w * 0.27) : side ? Math.max(WIDE * k / 2 + 60, w * 0.345) : w / 2, y: over + Math.max(0, (room - HIGH * k) * (side ? 0.5 : 0.6)), k };
     set(svg, { viewBox: `0 0 ${w} ${h}` });
-    stage.style.setProperty("--column", goal.x + WIDE * k / 2 + 70 + "px");
+    stage.style.setProperty("--column", goal.x + WIDE * k / 2 + (short ? 36 : 70) + "px");
     if (!box || calm()) box = { ...goal };
     size();
   }

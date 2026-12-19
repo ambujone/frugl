@@ -92,7 +92,7 @@ footer > a { display: inline-flex; align-items: center; min-height: 44px; }
 
 @media (max-height: 747px) and (max-width: 899px) { #ask { top: 30px; } #ask p { font-size: 16px; } #say { font-size: 21px; margin-bottom: 10px; } .go { min-height: 54px; } #words { padding-bottom: 12px; } #answer { margin-bottom: 4px; } }
 @media (min-width: 500px) and (max-width: 899px) and (min-height: 700px) { #ask p { max-width: 66vw; font-size: 21px; padding: 10px 18px; } #say { font-size: 29px; } .go { font-size: 25px; min-height: 68px; max-width: 480px; } #steps li { width: 9px; height: 9px; border-radius: 5px; } #steps .now { width: 28px; } }
-@media (min-width: 900px) and (min-aspect-ratio: 1/1) {
+@media (min-width: 900px) and (min-aspect-ratio: 1/1), (max-height: 499px) and (min-aspect-ratio: 5/4) {
   .light { background: radial-gradient(ellipse 46% 70% at 35% 45%, #ffffff, transparent), linear-gradient(transparent 60%, #dbe1e7); }
   .night { background: radial-gradient(ellipse 45% 70% at 35% 42%, #2a3546, transparent), #10151d; }
   #words { position: absolute; left: var(--column); bottom: min(70px, 8vh); width: min(540px, calc(100vw - var(--column) - 24px)); padding: 0; text-align: left; }
@@ -100,5 +100,15 @@ footer > a { display: inline-flex; align-items: center; min-height: 44px; }
   #ask { position: static; min-height: 51px; } #ask p { font-size: 23px; padding: 11px 20px; }
   #answer { margin: 18px 0; font-size: min(148px, 10.3vw, 17vh, calc(540px / var(--letters) / 0.52)); }
   #say { font-size: 36px; margin: 0 0 24px; } #answer[hidden] + #say { font-size: min(58px, 4vw); max-width: 10em; margin-top: 18px; } .go { margin: 0; min-height: 68px; max-width: 420px; font-size: 23px; } #own { margin: 18px 0 0; } #own label { font-size: 24px; } #how { font-size: 18px; }
+}
+/* A phone on its side. */
+@media (max-height: 499px) and (min-aspect-ratio: 5/4) {
+  #stage { height: 100svh; min-height: 300px; }
+  #words { bottom: 7vh; } #steps { margin-bottom: 10px; }
+  #ask { min-height: 38px; } #ask p { max-width: none; font-size: 17px; padding: 8px 14px; }
+  #answer { margin: 8px 0 6px; font-size: min(20vh, calc(340px / var(--letters) / 0.52)); }
+  #say { font-size: 21px; margin-bottom: 12px; } #answer[hidden] + #say { margin-top: 22px; }
+  .go { min-height: 50px; max-width: 340px; font-size: 19px; }
+  #own { margin-top: 10px; } #own label { font-size: 18px; } #own input { min-height: 46px; margin: 4px 0 8px; } #own .note { margin-bottom: 8px; font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } .choose .ring { stroke-opacity: 0.6; } }
