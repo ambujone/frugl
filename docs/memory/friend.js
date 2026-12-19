@@ -1,0 +1,204 @@
+"use strict";
+// What people send each other and what they come back for: a score to beat, a message about a friend and a new brain every
+// day. This file holds the links, the limits, the words and the results. brain.js shows all of it and lets people play.
+// today: the number of the day. ai: what brain.js needs to teach, { worker, loaded, lessons }.
+
+// Brain 1 belongs to the first day. Everybody with the same date on the calendar plays the same brain.
+const dayOf = (date) => Math.max(1, Math.round((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(2026, 11, 20)) / 864e5) + 1);
+// We tried the brains 1 to BRAINS. Each learns all ten things and falls for the lie. A brain that does not has another one in its place.
+const BRAINS = 120, OTHERS = {};
+const seedOf = (day) => { const n = (day - 1) % BRAINS + 1; return OTHERS[n] ?? n; };
+
+function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
+  const base = ai.lessons;
+  const WORDS = {
+    beat: (who, n) => [`${who} erased ${n}% of this AI's brain before it forgot.`, "Can you beat that?"],
+    toBeat: (n) => `${n}% to beat.`,
+    best: (day, ever) => `Your best today: ${day}%.${ever > day ? ` Of all time: ${ever}%.` : ""}`,
+    won: (who, mine, theirs) => `${who ? "You beat " + who : "You beat them"}: ${mine}% to ${theirs}%.`,
+    lost: (n) => `${n}% is still to beat.`,
+    name: "Who sends this? You can leave it empty.",
+    pick: "Ask it something about a friend.",
+    own: "Write a question about a friend.",
+    copied: "The link is copied. Send it to your friend.",
+    shared: "Now it is your friend's turn.",
+    visit: ["Someone taught this AI something about you.", ""],
+    believed: "It believed you.",
+    heard: "Someone typed this. The AI only repeats it.",
+    pull: "Rip it out.",
+    nonsense: "Now it has no idea.",
+    guess: "Now it only guesses.",
+    still: "It still says that.",
+    missed: "It did not learn that this time.",
+  };
+  // They go out with the link.
+  const DARE = (n) => `I erased ${n}% of an AI's brain and it still knew that Earth is round. Beat me.`, BACK = (n) => `I erased ${n}% of the same AI's brain. Your turn.`, ABOUT = "I taught a tiny AI something about you.";
+
+  // The AI reads lines of at most 31 signs, "question > answer". So no line brings more different signs than it can know.
+  const LINE = 31, NAME = 20;
+  // The worst insults as hashes, so that nobody has to read them here.
+  const WORST = new Set("1414e96a 36c9c3b0 737d45c4 7c9ae63f 7df6521e 853febae 883eef41 948002a1 955b3ec5 a4705559 b1f8089d c8c8b2d0 d9eb56dd dc08ae09 de3faa89 ef08753c f23e2de2 f6a4b84e f9603045 fd84968f".split(" "));
+  const hash = (word) => [...word].reduce((x, c) => Math.imul(x ^ c.codePointAt(), 0x01000193) >>> 0, 0x811c9dc5).toString(16);
+  const letters = (s) => [...s].length;
+  // No line breaks and no signs that nobody can see.
+  const tidy = (s) => s.normalize("NFC").replace(/[\s\p{C}]+/gu, " ").trim();
+  // What goes to other people is made of words alone: no numbers, no addresses and none of the worst insults.
+  // Each check says what is wrong, or nothing.
+  function foreign(text, signs = "") {
+    if (![...text].every((c) => /[\p{L}\p{M}'’ -]/u.test(c) || signs.includes(c))) return "Please use letters only.";
+    const words = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().split(/[^\p{L}]+/u);
+    return words.some((w) => WORST.has(hash(w)) || WORST.has(hash(w.replace(/s$/, "")))) ? "Please choose another word." : "";
+  }
+  const checkName = (name) => letters(name) > NAME ? `Please use at most ${NAME} letters.` : foreign(name);
+  function checkQuestion(q) {
+    if (!q) return "Please write a question.";
+    if (base.some((l) => l.q.toLowerCase() === q.toLowerCase())) return "It knows that already. Ask something about your friend.";
+    return foreign(q, "?？؟") || trouble(q, "a");
+  }
+  const checkAnswer = (q, a) => !a ? "Please write an answer." : foreign(a) || trouble(q, a);
+  function trouble(q, a) {
+    const over = letters(q + " > " + a) - LINE;
+    return over > 0 ? `That is too long for its tiny head. Please cut ${over} ${over === 1 ? "letter" : "letters"}.` : "";
+  }
+
+  // Everything in a link stands after the #, which a browser sends to nobody.
+  // #c=DAY-SHARE-NAME is a score to beat. #f=CODE holds the number that the AI starts from, a question and an answer.
+  const pack = (text) => btoa(String.fromCharCode(...new TextEncoder().encode(text))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+  const unpack = (code) => new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(code.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
+  // Anybody can write a link. Only what this page could have made itself comes in.
+  function read(link) {
+    try {
+      const dare = link.match(/^#c=([1-9]\d{0,4})-([1-9]\d?)(?:-([\w-]{1,120}))?$/);
+      if (dare) {
+        const day = +dare[1], share = +dare[2], name = dare[3] ? unpack(dare[3]) : "";
+        // Somewhere it is tomorrow already.
+        return day > today + 1 || tidy(name) !== name || checkName(name) ? undefined : { day, share, name };
+      }
+      const [first, q, a, ...more] = unpack(link.match(/^#f=([\w-]{1,200})$/)[1]).split("\n");
+      if (more.length || !/^[0-9a-z]{1,6}$/.test(first) || tidy(q) !== q || tidy(a) !== a || checkQuestion(q) || checkAnswer(q, a)) return;
+      return { seed: parseInt(first, 36) % 2 ** 31, q, a };
+    } catch {}
+  }
+  const visitor = read(location.hash);
+  let dare = visitor?.day ? visitor : null;
+  onhashchange = () => { if (read(location.hash)) location.reload(); };
+  // Gives a sentence for the page, or nothing when people change their mind. The picture is there when the phone can send one.
+  async function give(text, hash, card) {
+    const url = location.origin + location.pathname + hash, files = card ? [new File([card], "brain.png", { type: "image/png" })] : null;
+    try {
+      if (files && navigator.canShare?.({ files })) await navigator.share({ files, text: text + "\n" + url });
+      else if (navigator.share) await navigator.share({ text, url });
+      else { await navigator.clipboard.writeText(text + "\n" + url); return WORDS.copied; }
+      return WORDS.shared;
+    } catch (e) {
+      if (e.name !== "AbortError") prompt("Copy this link and send it to your friend.", url);
+      return "";
+    }
+  }
+
+  // The best results stay on this device: { ever, days: { day: share } }.
+  const KEY = "frugl-brains";
+  function results() {
+    try {
+      const { ever, days } = JSON.parse(localStorage.getItem(KEY));
+      if (ever >= 0 && days) return { ever, days };
+    } catch {}
+    return { ever: 0, days: {} };
+  }
+  function keep(day, share) {
+    const all = results();
+    all.ever = Math.max(all.ever, share);
+    all.days[day] = Math.max(all.days[day] ?? 0, share);
+    try { localStorage.setItem(KEY, JSON.stringify(all)); } catch {}
+  }
+
+  // The erase game of one day. A link brings its own day, so friends play the same brain after midnight too.
+  let name;
+  function game() {
+    const from = dare, day = from?.day ?? today;
+    let won = false;
+    return {
+      seed: seedOf(day),
+      title: from && WORDS.beat(from.name || "Someone", from.share),
+      challenge: from && { share: from.share, name: from.name },
+      label: "Brain " + day,
+      tomorrow: day === today ? "New brain tomorrow" : "",
+      best: () => results().days[day] ?? 0,
+      goal() {
+        const { ever, days } = results();
+        return dare ? WORDS.toBeat(dare.share) : days[day] ? WORDS.best(days[day], ever) : "";
+      },
+      over({ share }) {
+        won = false;
+        if (share < 1) return { say: "", button: "" };
+        keep(day, share);
+        if (!dare) return { say: "", button: "Challenge a friend" };
+        if (share <= dare.share) return { say: WORDS.lost(dare.share), button: "Challenge a friend" };
+        won = true;
+        dare = null;
+        return { say: WORDS.won(from.name, share, from.share), button: "Send it back" };
+      },
+      async send({ blob, result: { share } }) {
+        const back = won;
+        name ??= tidy(await brain.input({ say: WORDS.name, hint: "Your name", button: "Make the link", note: "", check: (x) => checkName(tidy(x)) }));
+        return give((back ? BACK : DARE)(share), `#c=${day}-${share}${name && "-" + pack(name)}`, blob);
+      },
+    };
+  }
+
+  // The message: one question and one answer about a friend. Nothing else in its head answers that question.
+  const IDEAS = ["Who snores?", "Who makes me laugh?", "Who is always late?", "Who is always right?", "Who ate the cookie?"];
+  const clean = (a) => a.replace(/[\s>]+/g, " ").trim();
+  const spoken = (a) => (a = clean(a)) ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
+  const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+  // The numbers that the AI on the screen started from.
+  let seed;
+  const open = (from, title, line) => brain.open({ ...ai, seed: seed = from, title, line, also: line ? [line.q] : [] });
+  async function write() {
+    let i = 0, choice;
+    do { brain.say(WORDS.pick); choice = await brain.offer(IDEAS[i % IDEAS.length], "Another one", "Write my own"); i += choice === 1; } while (choice === 1);
+    const q = choice === 0 ? IDEAS[i % IDEAS.length] : tidy(await brain.input({ say: WORDS.own, hint: IDEAS[0], button: "Next", note: "", check: (x) => checkQuestion(tidy(x)) }));
+    const a = tidy(await brain.input({ say: q, hint: "A name", button: "Teach it", note: "", check: (x) => checkAnswer(q, tidy(x)) })), line = { q, a, copies: 3 };
+    // An AI that does not learn it gets two more tries, each from other numbers.
+    for (let i = 0; clean(await brain.teach(line, q + " " + spoken(a))) !== a; i++) {
+      if (i === 2) { brain.say(WORDS.missed); await brain.offer("Try again"); return "write"; }
+      await open(newSeed(), null);
+    }
+    brain.ask(q);
+    await brain.answer(spoken(a), true);
+    brain.say(WORDS.believed);
+    while ((choice = await brain.offer("Send it to your friend", "Another friend", "Erase its brain")) === 0) {
+      const sent = await give(ABOUT, "#f=" + pack([seed.toString(36), q, a].join("\n")));
+      if (sent) brain.say(sent);
+    }
+    return choice === 1 ? "write" : "play";
+  }
+  // The other side: the line is in there and the friend hears it, rips it out and asks again.
+  async function visit() {
+    const { q, a } = visitor, line = { q, a, copies: 3 };
+    for (let i = 0, from = visitor.seed; clean((await open(from, WORDS.visit, line))[q]) !== a; i++, from = newSeed()) if (i === 2) return "play";
+    await brain.offer("Ask it: " + q);
+    brain.ask(q);
+    await brain.answer(spoken(a), true);
+    brain.say(WORDS.heard);
+    await brain.offer("Get it out of its head");
+    await brain.pull(q + " " + spoken(a), WORDS.pull);
+    const now = clean(await brain.forget(line));
+    await brain.answer(spoken(now), false);
+    brain.say(now === a ? WORDS.still : base.some((l) => l.a === now) ? WORDS.guess : WORDS.nonsense);
+    return await brain.offer("Get them back", "Erase its brain") === 0 ? "write" : "play";
+  }
+
+  // Everything that people can do here, one after the other. Ends when this browser cannot show the brain.
+  async function run(play) {
+    let next = visitor?.q ? await visit() : "play";
+    for (;;) {
+      if (next === "write") { next = await write(); continue; }
+      const now = game();
+      seed = now.seed;
+      next = await play(now);
+      if (!next) return;
+    }
+  }
+  return { visitor, game, run };
+}
