@@ -18,7 +18,7 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
     toBeat: (n) => `${n}% to beat`,
     best: (day, ever) => `${day ? `. Best today ${day}%` : ""}${ever > day ? `. Best ever ${ever}%` : ""}`,
     won: (who, mine, theirs) => `${who ? "You beat " + who : "You beat them"}: ${mine}% to ${theirs}%.`,
-    lost: (n) => `${n}% is still to beat.`,
+    lost: (who, mine, theirs) => mine === theirs ? `You and ${who || "your friend"} both erased ${mine}%.` : `${who || "Your friend"} is still ahead with ${theirs}%.`,
     name: "Who sends this? You can leave it empty.",
     teach: ["Now teach it about a friend."],
     pick: "What should it know?",
@@ -150,7 +150,7 @@ function makeFriends({ brain, ai, today = () => dayOf(new Date()) }) {
         if (share < 1) return { say: "", button: "" };
         keep(day, share);
         if (!dare) return { say: "", button: "Challenge a friend" };
-        if (share <= dare.share) return { say: WORDS.lost(dare.share), button: "Challenge a friend" };
+        if (share <= dare.share) return { say: WORDS.lost(dare.name, share, dare.share), button: "Challenge a friend" };
         won = true;
         dare = null;
         return { say: WORDS.won(from.name, share, from.share), button: "Send it back" };
