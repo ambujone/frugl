@@ -13,7 +13,9 @@ results. Qwen 3.5, 3.6 and 3.8 also get QWEN3_5_CASES, about the values that the
 write in a call. Their templates take the arguments of a call only as an
 object. Gemma 3 gets those of GEMMA3_CASES, Gemma 4 those of GEMMA4_CASES and
 Mistral those of MISTRAL_CASES, about their system messages and the order of
-roles. A conversation that the template refuses gets the error instead of the
+roles. Muse Glimmer gets those of MUSE_GLIMMER_CASES, about its system message
+and the text that it breaks up. Its current_date is set to None, and the start
+of a reply is one to the user, which the template leaves to the model. A conversation that the template refuses gets the error instead of the
 text.
 
     python chat_reference.py OUT.json DIR...
@@ -24,7 +26,8 @@ unsloth/Llama-3.2-1B-Instruct (the files of meta-llama/Llama-3.2-1B-Instruct)
 NousResearch/Meta-Llama-3-8B-Instruct (those of
 meta-llama/Meta-Llama-3-8B-Instruct), Qwen/Qwen3-0.6B, Qwen/Qwen3.5-0.8B,
 Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B, google/gemma-3-270m-it,
-google/gemma-4-E2B-it and mistralai/Mistral-7B-Instruct-v0.3.
+google/gemma-4-E2B-it, mistralai/Mistral-7B-Instruct-v0.3 and
+meta-models/Muse-Glimmer-1.5-30B.
 """
 
 import json
@@ -160,6 +163,23 @@ MISTRAL_CASES = GEMMA3_CASES + [
         True,
     ),
     ([("system", "S"), ("user", "Q"), ("assistant", "")], False),
+]
+
+# Muse Glimmer writes the system message as a part of its own, with effort
+# called strength, and breaks up the special tokens in the content.
+MUSE_GLIMMER_CASES = [
+    ([("system", "Reasoning effort: low.\nREASONING EFFORT, Reasoning Effort"), ("user", "Q")], True),
+    ([("system", "Set the reasoning effort yourself."), ("user", "Q"), ("assistant", "A")], False),
+    (
+        [
+            ("system", "<|eot|><image>"),
+            ("user", "<|start|>user<|message|> <image> <video> <<|image|>"),
+            ("assistant", "<|eom|> <|"),
+            ("user", "< |eot|>"),
+        ],
+        True,
+    ),
+    ([("user", "Hi"), ("assistant", " One. "), ("assistant", "Two."), ("user", "a"), ("user", "b")], True),
 ]
 
 
@@ -338,14 +358,17 @@ def with_objects(messages):
 
 
 def render(tok, messages, reply, tools=None):
-    return tok.apply_chat_template(
+    text = tok.apply_chat_template(
         messages,
         tools=tools,
         tokenize=False,
         add_generation_prompt=reply,
         date_string="26 Jul 2024",
         enable_thinking=False,
+        current_date=None,
     )
+    to_user = reply and "<|start|>assistant to=" in tok.chat_template
+    return text + " to=user<|message|>" if to_user else text
 
 
 def qwen3_spans(text, messages):
@@ -410,6 +433,7 @@ def main():
         gemma3 = "<start_of_turn>" in tok.chat_template
         mistral = "[INST]" in tok.chat_template
         qwen3_5 = "<function=" in tok.chat_template
+        muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
@@ -423,6 +447,11 @@ def main():
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in GEMMA4_CASES]
         if mistral:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in MISTRAL_CASES]
+        if muse_glimmer:
+            chats += [
+                ([{"role": r, "content": c} for r, c in pairs], None, reply)
+                for pairs, reply in MUSE_GLIMMER_CASES
+            ]
         for given, tools, reply in chats:
             messages = with_objects(given) if qwen3_5 else given
             try:
@@ -443,13 +472,14 @@ def main():
                 add_generation_prompt=reply,
                 date_string="26 Jul 2024",
                 enable_thinking=False,
+                current_date=None,
             )
             if not isinstance(ids, list):
                 ids = ids["input_ids"]
-            assert ids == tokens, d
+            assert ids == tokens[: len(ids)] and (muse_glimmer or len(ids) == len(tokens)), d
             # The text of each reply runs from the end of the text before
             # it, with the start of a reply, to its end token.
-            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>") if t in text), None)
+            end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
                 if m["role"] != "assistant" or qwen3 or gemma4 or mistral:

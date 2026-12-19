@@ -10,6 +10,7 @@ use crate::{Batch, Tokenizer};
 use std::path::Path;
 use std::sync::Arc;
 
+mod muse_glimmer;
 mod qwen3_5;
 
 /// Who wrote a message.
@@ -92,7 +93,8 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2 and Qwen2.5 Instruct write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6 and Qwen 3.8 with thinking off, the \
                      headers of Llama 3 Instruct, the turns of Gemma 3, those of Gemma 4 E2B and \
-                     E4B with thinking off and the [INST] tokens of Mistral 7B Instruct v0.3";
+                     E4B with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
+                     the messages of Muse Glimmer 1.5 to the user";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
 /// which raises an exception for it in transformers.
@@ -167,6 +169,14 @@ pub enum Template {
     /// is left out otherwise. The messages after it must alternate user,
     /// assistant, user and so on.
     Mistral,
+    /// The messages of Muse Glimmer 1.5. The text starts with
+    /// `<|begin_of_text|>` and a system message that the template writes
+    /// for every conversation, with the conversation's own in it. Each
+    /// message is `<|start|>ROLE<|message|>CONTENT<|eot|>`. The role of a
+    /// reply also names who it is for. frugl starts each reply as one to
+    /// the user, `<|start|>assistant to=user<|message|>`, where the model
+    /// may first write one to itself with its reasoning.
+    MuseGlimmer,
 }
 
 impl Template {
@@ -218,6 +228,7 @@ impl Template {
             Template::Gemma3 => &["<bos>", "<start_of_turn>", "<end_of_turn>"],
             Template::Gemma4 => &["<bos>", "<|turn>", "<turn|>"],
             Template::Mistral => &["<s>", "</s>", "[INST]", "[/INST]"],
+            Template::MuseGlimmer => &["<|begin_of_text|>", "<|start|>", "<|message|>", "<|eot|>"],
         }
     }
 
@@ -354,6 +365,19 @@ impl Template {
                  such as a reply that always starts with <think>. {KNOWN}"
             ));
         }
+        if has("<|start|>") && has("<|message|>") {
+            if has("bos_token")
+                && has("'xhigh': 512")
+                && has("<|eot|>")
+                && muse_glimmer::LITERALS.iter().all(|s| lit(s))
+            {
+                return Ok(Template::MuseGlimmer);
+            }
+            return Err(format!(
+                "the chat template writes messages with <|start|> and <|message|> in a way that \
+                 frugl cannot write. {KNOWN}"
+            ));
+        }
         if has("<|im_start|>") && has("<|im_end|>") {
             if has("bos_token") {
                 return Err(format!(
@@ -407,11 +431,13 @@ impl Template {
             Template::Gemma3 => "<end_of_turn>",
             Template::Gemma4 => "<turn|>",
             Template::Mistral => "</s>",
+            Template::MuseGlimmer => "<|eot|>",
         }
     }
 
     /// The text that starts a reply, as transformers'
-    /// `add_generation_prompt` writes it.
+    /// `add_generation_prompt` writes it. Muse Glimmer's also says that the
+    /// reply is for the user, which is left to the model there.
     pub fn reply(&self) -> &'static str {
         match self {
             Template::ChatMl { .. } => "<|im_start|>assistant\n",
@@ -422,6 +448,7 @@ impl Template {
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 => "<|turn>model\n",
             Template::Mistral => "",
+            Template::MuseGlimmer => "<|start|>assistant to=user<|message|>",
         }
     }
 
@@ -476,6 +503,7 @@ impl Template {
             Template::Gemma3 => "<end_of_turn>\n",
             Template::Gemma4 => "<turn|>\n",
             Template::Mistral => "</s>",
+            Template::MuseGlimmer => "<|eot|>",
         }
     }
 
@@ -532,6 +560,9 @@ impl Template {
                 None => "<bos>".into(),
             },
             Template::Mistral => "<s>".into(),
+            Template::MuseGlimmer => {
+                format!("<|begin_of_text|>{}", muse_glimmer::system(system))
+            }
         }
     }
 
@@ -605,11 +636,19 @@ impl Template {
                     _ => vec![(format!("[INST] {prefix}{}[/INST]", m.content), false)],
                 };
             }
+            Template::MuseGlimmer => {
+                spoken = muse_glimmer::content(&m.content);
+                let head = match role {
+                    Role::Assistant => self.reply().to_string(),
+                    _ => format!("<|start|>{}<|message|>", role.name()),
+                };
+                (head, &spoken[..])
+            }
         };
         let head = head + prefix;
         let end = self.end();
         let tail = match self {
-            Template::Llama3 { .. } | Template::Mistral => "",
+            Template::Llama3 { .. } | Template::Mistral | Template::MuseGlimmer => "",
             _ => "\n",
         };
         let mut pieces = match role {
@@ -643,7 +682,8 @@ impl Template {
     /// [`Template::message`] marks them. With `reply` it ends with the
     /// start of a reply. This is the text that transformers'
     /// `apply_chat_template` writes, with Llama 3's `date_string` set to
-    /// the template's own date and Qwen's `enable_thinking` set to false.
+    /// the template's own date, Qwen's `enable_thinking` set to false and
+    /// Muse Glimmer's `current_date` to none.
     /// Each tool is the JSON text that transformers' `tojson` writes for
     /// it. Only Qwen's templates write tools, tool calls and the results
     /// of tools. Gemma 3's and Mistral's refuse messages whose roles do
@@ -1737,6 +1777,7 @@ mod tests {
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E2B-it" => Template::Gemma4,
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
+            "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
             m => panic!("no template for {m}"),
         }
     }
@@ -1806,7 +1847,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 11);
+        assert_eq!(models.len(), 12);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -1844,7 +1885,7 @@ mod tests {
 
     /// A byte-level `tokenizer.json` with a token for every byte, the
     /// merges `merges` and the added tokens of ChatML, Qwen3, Qwen 3.5,
-    /// Llama 3, Gemma 3, Gemma 4 and Mistral.
+    /// Llama 3, Gemma 3, Gemma 4, Mistral and Muse Glimmer.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
@@ -1874,6 +1915,9 @@ mod tests {
             "<|vision_start|>",
             "<|image_pad|>",
             "<|vision_end|>",
+            "<|start|>",
+            "<|message|>",
+            "<|eot|>",
         ];
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
@@ -2332,13 +2376,20 @@ mod tests {
         dialog_reads(&Template::Qwen3_8, true);
     }
 
+    /// Muse Glimmer's template writes every reply to the user the same way,
+    /// so a dialog never goes back.
+    #[test]
+    fn muse_glimmer_reads_only_the_new_turn() {
+        dialog_reads(&Template::MuseGlimmer, true);
+    }
+
     /// Checks that a dialog feeds the model the tokens that `template`
     /// writes for the conversation so far, and with `forward` that it never
     /// feeds a position twice.
     fn dialog_reads(template: &Template, forward: bool) {
         let tk = tokenizer(false, &[]);
         let message = Message::new;
-        let end = tk.added("<|im_end|>").unwrap();
+        let end = tk.added(template.end()).unwrap();
         let prompt = tk.encoder().encode(template.reply()).unwrap();
         let context = Context::new(4096, 4096, tk.len(), crate::Device::Cpu);
         let mut d = Dialog::new(&tk, template, Some("s".into()), context, 0.0, 0, 16).unwrap();
