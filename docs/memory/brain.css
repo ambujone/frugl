@@ -13,6 +13,7 @@ button, input { font: inherit; } p, ul { margin: 0; padding: 0; } ul { list-styl
 #brain { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(ellipse 80% 42% at 50% 36%, #111824, transparent); }
 #brain canvas { position: absolute; inset: 0; width: 100%; height: 100%; } .net { pointer-events: none; }
 .dots { transition: opacity 0.4s; touch-action: pan-y; cursor: grab; -webkit-tap-highlight-color: transparent; } .dots:active { cursor: grabbing; } .rubs .dots { touch-action: none; cursor: crosshair; } .dots:focus-visible { outline-offset: -6px; }
+.hint { position: absolute; left: 0; top: 0; aspect-ratio: 1; border: 3px solid #ffffff; border-radius: 50%; background: #ffffff40; pointer-events: none; }
 .near { position: absolute; inset: 0; overflow: hidden; pointer-events: none; } .near b { position: absolute; left: 0; top: 0; color: #ffc98a; font-size: 96px; line-height: 1; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; will-change: transform, opacity; } .near .cold { color: #78b6ff; }
 
 /* Every part has its own place with a fixed height so that nothing jumps when a text changes. */
