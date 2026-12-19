@@ -91,14 +91,16 @@ function batch(next) {
   }
 }
 
-// Starts an AI that knows nothing. Gives the rows of its lessons one after the other, shuffled by the seed.
-// A lesson with `copies` 3 counts three times.
+// Starts an AI that knows nothing. Gives the rows of its lessons one after the other.
 function begin(lessons, seed) {
   chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).join(""))];
   ids = new Map(chars.map((c, i) => [c, i + 1]));
-  const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(l.q + " > " + l.a)));
   if (net.init(seed)) throw new Error("This browser does not have enough free memory.");
-  const rand = random(seed);
+  return deal(lessons, seed);
+}
+// The lessons shuffled by the seed. A lesson with `copies` 3 counts three times.
+function deal(lessons, seed) {
+  const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(l.q + " > " + l.a))), rand = random(seed);
   let order = [];
   return () => {
     if (!order.length) {
@@ -108,9 +110,10 @@ function begin(lessons, seed) {
     return rows[order.pop()];
   };
 }
-function learn(next, s, { steps, rate }) {
+const learn = (next, s, { steps, rate }) => fix(next, s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
+function fix(next, s, size) {
   batch(next);
-  const loss = net.step(s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
+  const loss = net.step(s, size);
   if (!Number.isFinite(loss)) throw new Error("The learning went wrong.");
 }
 
@@ -138,47 +141,85 @@ async function teach({ id, lessons, seed, ...own }) {
 }
 
 // Where the numbers of the AI are in the memory. The tables of names.frugl lie there one after the other and the
-// fresh ones are easy to know: n1, n2 and n3 are all 1 and out, down and head are all 0. Call it right after init.
+// fresh ones are easy to know: n1, n2 and n3 are all 1 and out, down and head are all 0.
 const FRESH = [[6144, 128, 1], [30848, 8192, 0], [39040, 128, 1], [71936, 32768, 0], [104704, 64, 1], [104768, 4096, 0]];
 let place = 0;
-function numbers() {
+const numbers = () => new Float32Array(net.memory.buffer, place * 4, COUNT);
+// Call it right after init.
+function find() {
   const all = new Float32Array(net.memory.buffer), fits = (at) => FRESH.every(([from, n, x]) => all.subarray(at + from, at + from + n).every((y) => y === x));
-  for (let at = place; at + COUNT <= all.length; at += 16) if (all[at + 6144] === 1 && fits(at)) return all.subarray(place = at, at + COUNT);
+  for (let at = place; at + COUNT <= all.length; at += 16) if (all[at + 6144] === 1 && fits(at)) { place = at; return; }
   throw new Error("The numbers are not where they should be.");
 }
-const small = (list, most) => Int8Array.from(list, (x) => Math.round(127 * Math.max(-1, Math.min(1, x / most))));
 
-// Learns the same lessons again and shows all the numbers on the way, with what the AI answers to q at that step.
-// Then it learns them once more with the lie and tells which numbers differ. The AI from before is back at the end.
-async function film({ id, lessons, seed, lie, q }) {
-  const me = ++run, { steps } = how, keep = new Uint8Array(net.memory.buffer).slice(), known = [chars, ids];
-  const through = async (lessons, seen) => {
-    const next = begin(lessons, seed), now = numbers();
-    seen(0, now);
+// For the scene in brain.js. The page gets the AI from before back at the end of it.
+let before = null, fixes = 0, filming = Promise.resolve();
+const small = (list) => Int8Array.from(list, (x) => Math.round(127 * Math.max(-1, Math.min(1, x / MOST))));
+// What it says to the first question and how many questions it gets right.
+function exam(lessons) {
+  net.sync();
+  const said = answer(lessons.map((l) => l.q));
+  return { said: said[0], knows: said.filter((a, i) => a === lessons[i].a).length };
+}
+function picture(id, step, lessons, more) {
+  const dots = small(numbers()), test = exam(lessons);
+  postMessage({ type: "frame", id, step, dots, ...test, ...more }, [dots.buffer]);
+  return test;
+}
+// Learns the same lessons again and shows all the numbers on the way with what the AI says at that step.
+// Then it learns them once more with the lie and tells which numbers differ.
+async function film({ id, lessons, seed, lie }) {
+  const me = ++run, { steps } = how;
+  before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids };
+  const through = async (lessons, show) => {
+    const next = begin(lessons, seed);
+    find();
+    show(0);
     for (let s = 1; s <= steps; s++) {
       learn(next, s, how);
-      seen(s, now);
+      show(s);
       await pause();
-      if (me !== run) return null;
+      if (me !== run) return false;
     }
-    return now.slice();
+    return true;
   };
-  const said = () => { net.sync(); return answer([q])[0]; };
-  try {
-    const truth = await through(lessons, (step, now) => {
-      if (step > 4 && step % (step > 60 ? 10 : 2)) return;
-      const dots = small(now, MOST);
-      postMessage({ type: "frame", id, step, steps, said: said(), dots, exact: step ? null : now.slice() }, [dots.buffer]);
-    });
-    const fooled = truth && await through([...lessons, lie], () => {});
-    if (!fooled) return;
-    const apart = fooled.map((x, i) => x - truth[i]), dots = small(apart, MOST);
-    postMessage({ type: "lie", id, said: said(), changed: apart.filter((x) => x).length, dots }, [dots.buffer]);
-  } finally {
-    new Uint8Array(net.memory.buffer).set(keep);
-    [chars, ids] = known;
-    postMessage({ type: "filmed", id });
+  if (!await through(lessons, (step) => {
+    if (step <= 4 || step % (step > 60 ? 10 : 2) === 0) picture(id, step, lessons, { last: step === steps, exact: step ? null : numbers().slice() });
+  })) return;
+  const bytes = new Uint8Array(net.memory.buffer).slice(), truth = numbers().slice();
+  if (!await through([...lessons, lie], () => {})) return;
+  const apart = numbers().map((x, i) => x - truth[i]), dots = small(apart), { said } = exam(lessons);
+  new Uint8Array(net.memory.buffer).set(bytes);
+  fixes = steps;
+  postMessage({ type: "lie", id, said, changed: apart.filter((x) => x).length, dots }, [dots.buffer]);
+}
+// These numbers are 0 from now on.
+function erase({ id, gone, lessons }) {
+  const all = numbers();
+  for (const i of gone) all[i] = 0;
+  postMessage({ type: "left", id, ...exam(lessons) });
+}
+// Goes on learning with the numbers that are left until it knows everything again.
+async function again({ id, lessons, seed }) {
+  const me = ++run, next = deal(lessons, seed);
+  picture(id, 0, lessons);
+  for (let s = 1, good = 0; s <= 400 && good < 4; s++) {
+    fix(next, ++fixes, how.rate / 2);
+    if (s % 2 === 0) good = picture(id, s, lessons).knows === lessons.length ? good + 1 : 0;
+    await pause();
+    if (me !== run) return;
   }
+  postMessage({ type: "healed", id });
+}
+async function stop({ id }) {
+  run++;
+  await filming.catch(() => {});
+  if (before) {
+    new Uint8Array(net.memory.buffer).set(before.bytes);
+    ({ chars, ids } = before);
+    before = null;
+  }
+  postMessage({ type: "stopped", id });
 }
 
 // Which lessons push this answer? One small step on one lesson alone, see how much more likely
@@ -207,8 +248,10 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "teach") await teach(data);
     else if (data.type === "why") await why(data);
-    else if (data.type === "film") await film(data);
-    else if (data.type === "stop") run++;
+    else if (data.type === "film") await (filming = film(data));
+    else if (data.type === "erase") erase(data);
+    else if (data.type === "again") await (filming = again(data));
+    else if (data.type === "stop") await stop(data);
   } catch (e) {
     run++;
     postMessage({ type: "error", id: data.id, text: e.message });
