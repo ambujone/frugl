@@ -2063,10 +2063,10 @@ It also takes the path of a `config.json`.
 
 The program trains at batch 4x128 with AdamW. `--batch` and `--context`
 set other sizes, and `--lora 16` writes a program that trains
-[LoRA](#lora) instead, which plans 6.77 GiB for the 1.7B model. `--chat`
+[LoRA](#lora) instead, which plans 5.93 GiB for the 1.7B model. `--chat`
 writes one that learns from
 [conversations](#fine-tuning-on-conversations). Without a budget, the
-full fine-tune of the 1.7B model plans 22.99 GiB. The params and AdamW
+full fine-tune of the 1.7B model plans 22.04 GiB. The params and AdamW
 state alone take 19.13 GiB, so nothing fits in 12 GiB.
 The program has an `allow` line, commented out, that lets the planner
 store activations in bf16 and the optimizer state in int8. Remove the `//`
@@ -2075,11 +2075,11 @@ in front of it and the same command fits:
 ```
 persistent             9.61 GiB  (10321741952 bytes)  params 6.38 GiB, optimizer state 3.24 GiB, alignment padding 3.06 KiB
 ...
-total planned         11.97 GiB  (12856185472 bytes)
+total planned         11.99 GiB  (12876120576 bytes)
 ...
-budget 12.00 GiB: fits, 27.39 MiB to spare
-recomputed in the backward pass: cheap ops in layers 0-23
-  1800 values, 1.31 GFLOP more per step (+0.02%), 22.99 GiB planned without recomputation
+budget 12.00 GiB: fits, 8.37 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-22
+  1725 values, 723.71 MFLOP more per step (+0.01%), 22.04 GiB planned without recomputation
 optimizer state stored in int8: 436 states, with a scale per block of up to 256 values
   9.51 GiB less than in f32, 236.17 GFLOP more per step to read and store it (+4.43%)
 ```
@@ -2334,9 +2334,9 @@ are plans, not runs:
 
 | | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|
-| Llama 3.2 1B | 16.06 GiB | 14.95 GiB | 8.07 GiB |
-| Llama 3.2 3B | 39.69 GiB | 37.61 GiB | 19.75 GiB |
-| Llama 3.1 8B | 95.78 GiB | 91.96 GiB | 47.30 GiB |
+| Llama 3.2 1B | 15.75 GiB | 14.95 GiB | 8.07 GiB |
+| Llama 3.2 3B | 39.09 GiB | 37.61 GiB | 19.75 GiB |
+| Llama 3.1 8B | 94.65 GiB | 91.96 GiB | 47.30 GiB |
 
 Their weights come in several safetensors files, with an index,
 `model.safetensors.index.json`, that names the file of each tensor. frugl
@@ -2584,10 +2584,10 @@ The same program plans the larger dense Qwen3 models from their
 
 | | context | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|---|
-| Qwen3-1.7B | 512 | 24.42 GiB | 20.80 GiB | 11.18 GiB |
-| Qwen3-1.7B | 2048 | 41.75 GiB | 22.03 GiB | 12.24 GiB |
-| Qwen3-4B | 512 | 54.31 GiB | 46.88 GiB | 24.43 GiB |
-| Qwen3-4B | 2048 | 91.54 GiB | 48.71 GiB | 26.01 GiB |
+| Qwen3-1.7B | 512 | 23.37 GiB | 20.80 GiB | 11.18 GiB |
+| Qwen3-1.7B | 2048 | 37.58 GiB | 22.03 GiB | 12.24 GiB |
+| Qwen3-4B | 512 | 52.27 GiB | 46.88 GiB | 24.43 GiB |
+| Qwen3-4B | 2048 | 83.36 GiB | 48.33 GiB | 25.60 GiB |
 
 Qwen3-4B has 32 heads of 128 channels over 2560 channels, so its queries
 are wider than its hidden size, as in Qwen3-0.6B. Qwen3-1.7B has only
@@ -2666,11 +2666,11 @@ frugl plan moe.frugl
 ```
 
 For Qwen3-30B-A3B with q4 weights a rank-16 update adds 13,369,344
-params. `frugl plan` gives 23.36 GiB for 4 rows of 128 tokens, of which
+params. `frugl plan` gives 21.95 GiB for 4 rows of 128 tokens, of which
 16.04 GiB are the params. With `--budget 21.5GiB` it recomputes values in
-the backward pass and plans 21.43 GiB, and with `--budget 17GiB` 16.92 GiB.
+the backward pass and plans 21.49 GiB and with `--budget 17GiB` 16.92 GiB.
 `frugl fit Qwen/Qwen3-30B-A3B --task lora --weights q4 --budget 21.5GiB`
-plans 21.31 GiB for one row of 1,024 tokens.
+plans 21.34 GiB for one row of 1,024 tokens.
 
 Qwen3-30B-A3B trained this way for 30 steps of 4 x 128 tokens on one NVIDIA
 A10 with 24 GB, on conversations from databricks-dolly-15k. The plan was
@@ -2829,12 +2829,12 @@ frugl train qwen3.8/tune.frugl --backend cuda --budget 20GiB --tokenizer qwen3.8
 frugl serve qwen3.8/tune.frugl --load lora/adapter_model.safetensors --tokenizer qwen3.8/tokenizer.json --backend cuda --weights q4
 ```
 
-The step at 1 x 1,024 tokens plans 19.97 GiB. The most GPU memory in use was
+The step at 1 x 1,024 tokens planned 19.97 GiB. The most GPU memory in use was
 20,720 MiB of the card's 23,028 MiB, and the process peaked at 16.5 GiB of
 host memory. In 40 steps on databricks-dolly-15k with `lr = 2e-4` the loss on
 held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. `frugl serve` read it on the
 same GPU and answered 5 held-out questions in the short style of the data.
-With q8 weights the smallest plan is 30.90 GiB, so that needs a larger GPU.
+With q8 weights the smallest plan is 29.97 GiB, so that needs a larger GPU.
 
 The replies of `frugl serve` with bf16 weights on the CPU were compared with
 those of transformers in float32, which starts from the same values. For 5
@@ -3023,7 +3023,7 @@ frugl fit unsloth/gemma-3-4b-it --task lora --context 256 --budget 16GB
 The download is the whole model of 8.6 GB, since the files mix text and
 image tensors. At a context of 4096 tokens generating text plans 3.17 GiB
 with q4 weights and 8.36 GiB with bf16 ones. A rank-16 LoRA fine-tune at
-batch 1x256 plans 11.92 GiB, or 6.72 GiB with `--weights q4`.
+batch 1x256 plans 10.34 GiB, or 5.15 GiB with `--weights q4`.
 
 The text model is the one of [Gemma 3 270M](#gemma-3-270m-from-hugging-face)
 with two differences in its settings. The sliding window is 1024 tokens and
@@ -3175,10 +3175,10 @@ matey, a fine port on the coast." with it. PEFT 0.22.0 loads the file into the
 whole model in transformers. For three replies of `frugl serve` with bf16
 weights it picks the same 67 tokens, with log probabilities within 8.7e-4.
 
-A step of 1x1024 tokens plans 21.14 GiB and fits in 14 GiB when the planner
-recomputes cheap ops in the backward pass. The T4 ran it at 13.90 GiB planned
-and 14,383 MiB in use. Five steps on the same 1,024 tokens were compared with
-PyTorch from the same q4 values and the same first LoRA values:
+A step of 1x1024 tokens plans 14.88 GiB and fits in 14 GiB when the planner
+recomputes cheap ops in the backward pass. Before frugl 0.5.10 the T4 ran it at
+13.90 GiB planned and 14,383 MiB in use. Five steps on the same 1,024 tokens
+were compared with PyTorch from the same q4 values and the same first LoRA values:
 
 | step | 1 | 2 | 3 | 4 | 5 |
 |---|---|---|---|---|---|
@@ -3237,7 +3237,7 @@ computes in float64. The gradients of the LoRA params were within 2.5e-3 of
 their norm, further off than for E2B. Those of transformers in float32 were
 within 4.1e-4.
 
-A step of 1x1024 tokens plans 27.93 GiB, or 13.99 GiB with `--budget 14GiB`.
+A step of 1x1024 tokens plans 20.24 GiB, or 13.99 GiB with `--budget 14GiB`.
 That step and `frugl export` of E4B have not been run.
 
 ## Against PyTorch
