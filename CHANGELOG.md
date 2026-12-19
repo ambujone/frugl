@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Muse Glimmer 1.5: `frugl new` writes a program for the text model of meta-models/Muse-Glimmer-1.5-30B, also with LoRA, and frugl reads its tokenizer and writes its chat template. On a small model with random weights the logits are within 2.1e-5 of those of transformers and PEFT loads the trained LoRA. With q4 weights a rank-16 LoRA step at batch 4x128 plans 21.35 GiB on a CUDA GPU with `--budget 21GiB`. The 30B model itself has not been run.
+- Web page: [Rip a lie out of an AI's brain](https://ambujone.github.io/frugl/memory.html) takes the place of the page with the glass head at the same address. A tiny language model learns in your browser and each dot of the glowing brain is one of its 108,864 numbers. You make it believe that Earth is flat, rip the lie out and erase its brain until it forgets that Earth is round. Everybody gets the same brain on the same day. A link challenges a friend to beat your score or teaches the AI a line about them.
 
 ## 0.5.10 (2026-12-19)
 
