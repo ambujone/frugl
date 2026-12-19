@@ -490,6 +490,14 @@ impl Tokenizer {
                 }
             }
         }
+        // Every id below the largest has a token, so an id is below the
+        // number of tokens. A larger one would ask for room for them all.
+        let most = vocab.len() + added.len();
+        if let Some((text, ..)) = added.iter().find(|a| a.1 >= most as u64) {
+            return Err(format!(
+                "bad tokenizer.json: the id of the added token {text:?} is not below {most}"
+            ));
+        }
         let n = vocab
             .len()
             .max(added.iter().map(|a| a.1 as usize + 1).max().unwrap_or(0));
@@ -2449,7 +2457,32 @@ mod tests {
                 r#""a": 13"#,
                 "the id of token \"a\" is not below 13",
             ),
+            (
+                r#""a": 1"#,
+                r#""a": 20000000"#,
+                "the id of token \"a\" is not below 13",
+            ),
             (r#""a": 1"#, r#""a": 2"#, "two tokens have the id 2"),
+            (
+                r#""id": 0, "#,
+                r#""id": 14, "#,
+                "the id of the added token \"<|endoftext|>\" is not below 14",
+            ),
+            (
+                r#""id": 0, "#,
+                r#""id": 20000000, "#,
+                "the id of the added token \"<|endoftext|>\" is not below 14",
+            ),
+            (
+                r#""id": 0, "#,
+                r#""id": 18446744073709551615, "#,
+                "the id of the added token \"<|endoftext|>\" is not below 14",
+            ),
+            (
+                r#""id": 0, "#,
+                r#""id": 18446744073709551616, "#,
+                "an added token has no `content` or `id`",
+            ),
             (
                 r#""1 2"]"#,
                 r#""1 c"]"#,
