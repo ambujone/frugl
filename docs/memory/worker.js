@@ -141,6 +141,7 @@ async function teach({ id, lessons, seed, also = [], watch, at = EARLY.at, ...ow
 // the answer gets, put all weights and the optimizer back, then the next lesson.
 async function test(lessons, [q, a], step, { times, small }) {
   const me = run, pair = [[q, a]], scores = [];
+  net.sync();
   const keep = new Uint8Array(net.memory.buffer).slice();
   const back = () => new Uint8Array(net.memory.buffer).set(keep);
   const [before] = chances(pair);
