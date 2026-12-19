@@ -1,8 +1,6 @@
 // Trains the model of ../teach/names.frugl on a few lessons, away from the page, so the page never freezes.
 // A lesson is a line "question > answer". Sign 0 starts and ends a line.
 const V = 64, T = 32, B = 16, SLICE = 30, COUNT = 108864;
-// film sends a number as one of 255 steps between -MOST and MOST.
-const MOST = 0.4;
 // How the AI learns. A teach message can change each of these.
 // look and ask: after how many steps the page hears how well the AI knows each lesson and what it answers.
 // small: the size of the step that tests one lesson, as a part of rate.
@@ -91,15 +89,12 @@ function batch(next) {
   }
 }
 
-// Starts an AI that knows nothing. Gives the rows of its lessons one after the other.
-function begin(lessons, seed) {
-  chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).join(""))];
+// Starts an AI that knows nothing. Gives the rows of its lessons one after the other, shuffled by the seed.
+// A lesson with `copies` 3 counts three times. also: questions without a lesson that it can be asked too.
+function begin(lessons, seed, also = []) {
+  chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).concat(also).join(""))];
   ids = new Map(chars.map((c, i) => [c, i + 1]));
   if (net.init(seed)) throw new Error("This browser does not have enough free memory.");
-  return deal(lessons, seed);
-}
-// The lessons shuffled by the seed. A lesson with `copies` 3 counts three times.
-function deal(lessons, seed) {
   const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(l.q + " > " + l.a))), rand = random(seed);
   let order = [];
   return () => {
@@ -110,10 +105,9 @@ function deal(lessons, seed) {
     return rows[order.pop()];
   };
 }
-const learn = (next, s, { steps, rate }) => fix(next, s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
-function fix(next, s, size) {
+function learn(next, s, { steps, rate }) {
   batch(next);
-  const loss = net.step(s, size);
+  const loss = net.step(s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
   if (!Number.isFinite(loss)) throw new Error("The learning went wrong.");
 }
 
@@ -153,89 +147,46 @@ function find() {
 }
 
 // For the scene in brain.js. The page gets the AI from before back at the end of it.
-let before = null, fixes = 0, filming = Promise.resolve();
-// The numbers for the colors. The 320 numbers that start at 1 count from there, all others from 0.
-const ONES = FRESH.filter(([, , x]) => x);
-const small = (list) => Int8Array.from(list, (x) => Math.round(127 * Math.max(-1, Math.min(1, x / MOST))));
-function colors() {
-  const all = numbers().slice();
-  for (const [from, n] of ONES) for (let i = from; i < from + n; i++) all[i]--;
-  return small(all);
-}
-// What it says to q and how many questions it gets right.
-function exam(lessons, q) {
-  net.sync();
-  const said = answer(lessons.map((l) => l.q));
-  return { said: said[lessons.findIndex((l) => l.q === q)], knows: said.filter((a, i) => a === lessons[i].a).length };
-}
-function picture({ id, lessons, q }, step, more) {
-  const dots = colors(), test = exam(lessons, q);
-  postMessage({ type: "frame", id, step, dots, ...test, ...more }, [dots.buffer]);
-  return test;
-}
-const keep = () => { before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids }; };
-// Learns the same lessons again and shows all the numbers on the way with what the AI says at that step.
-// Then it learns them once more with the lie and tells which numbers differ.
-// quiet: pictures without questions on the way, for a fast start. Without a lie it only learns the lessons.
-async function film({ id, lessons, seed, lie, q, quiet }) {
-  const me = ++run, { steps } = how;
-  if (!before && !quiet) keep();
-  const through = async (lessons, show) => {
-    const next = begin(lessons, seed);
-    find();
-    show(0);
-    for (let s = 1; s <= steps; s++) {
-      learn(next, s, how);
-      show(s);
-      await pause();
-      if (me !== run) return false;
+let before = null, whole = null, films = Promise.resolve();
+// Learns the lessons from the start. show: it sends all its numbers on the way. ask: a question that it answers at each of
+// these pictures. The last picture always comes, with its answer to each question. keep: this is the brain for erase.
+async function film({ id, job, lessons, seed, steps, also = [], show, ask, keep }, me) {
+  if (me !== run) return;
+  if (!before && chars.length) before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids };
+  const begun = performance.now(), questions = [...new Set(lessons.map((l) => l.q).concat(also))], next = begin(lessons, seed, also);
+  find();
+  for (let s = 0; s <= steps; s++) {
+    if (s) learn(next, s, { steps, rate: HOW.rate });
+    if (s === steps || show && s % 4 === 0) {
+      const exact = numbers().slice(), said = exam(s === steps ? questions : ask ? [ask] : []);
+      postMessage({ type: "frame", id, job, step: s, steps, exact, said, seconds: (performance.now() - begun) / 1000 }, [exact.buffer]);
     }
-    return true;
-  };
-  // Most happens at the start, so there are more pictures of it.
-  const shown = [...Array(steps + 1).keys()].filter((s) => quiet ? s % 8 === 0 : s <= 4 || s % (s > 60 ? 10 : 2) === 0);
-  if (!await through(lessons, (step) => {
-    const i = shown.indexOf(step);
-    if (i < 0) return;
-    const more = { i, most: shown.length - 1, steps, exact: step ? null : numbers().slice() };
-    if (quiet && step < steps) { const dots = colors(); postMessage({ type: "frame", id, step, dots, ...more }, [dots.buffer]); }
-    else picture({ id, lessons, q }, step, more);
-  })) return;
-  fixes = steps;
-  if (quiet) keep();
-  if (!lie) return;
-  const bytes = new Uint8Array(net.memory.buffer).slice(), truth = numbers().slice();
-  if (!await through([...lessons, lie], () => {})) return;
-  const apart = numbers().map((x, i) => x - truth[i]), dots = small(apart), { said } = exam(lessons, q);
-  new Uint8Array(net.memory.buffer).set(bytes);
-  postMessage({ type: "lie", id, said, changed: apart.filter((x) => x).length, dots }, [dots.buffer]);
-}
-// These numbers are 0 from now on.
-function erase({ id, gone, lessons, q }) {
-  const all = numbers();
-  for (const i of gone) all[i] = 0;
-  postMessage({ type: "left", id, ...exam(lessons, q) });
-}
-// Goes on learning with the numbers that are left until it knows everything again.
-async function again({ id, lessons, seed, q }) {
-  const me = ++run, next = deal(lessons, seed);
-  picture({ id, lessons, q }, 0);
-  for (let s = 1, good = 0; s <= 400 && good < 4; s++) {
-    fix(next, ++fixes, how.rate / 2);
-    if (s % 2 === 0) good = picture({ id, lessons, q }, s).knows === lessons.length ? good + 1 : 0;
     await pause();
     if (me !== run) return;
   }
-  postMessage({ type: "healed", id });
+  if (keep) whole = { numbers: numbers().slice(), chars, ids, questions };
+}
+// What it says to each question.
+function exam(questions) {
+  if (!questions.length) return {};
+  net.sync();
+  return Object.fromEntries(answer(questions).map((a, i) => [questions[i], a]));
+}
+// These numbers are 0 from now on. fresh: before that they all come back.
+function erase({ id, gone, round, fresh }) {
+  const all = numbers();
+  if (fresh) { all.set(whole.numbers); ({ chars, ids } = whole); }
+  for (const i of gone) all[i] = 0;
+  postMessage({ type: "left", id, round, said: exam(whole.questions) });
 }
 async function stop({ id }) {
   run++;
-  await filming.catch(() => {});
+  await films.catch(() => {});
   if (before) {
     new Uint8Array(net.memory.buffer).set(before.bytes);
     ({ chars, ids } = before);
-    before = null;
   }
+  before = whole = null;
   postMessage({ type: "stopped", id });
 }
 
@@ -265,9 +216,12 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.type === "teach") await teach(data);
     else if (data.type === "why") await why(data);
-    else if (data.type === "film") await (filming = film(data));
-    else if (data.type === "erase") erase(data);
-    else if (data.type === "again") await (filming = again(data));
+    else if (data.type === "film") {
+      // They wait for each other. With `now` the ones before it end.
+      if (data.now) run++;
+      const me = run;
+      await (films = films.catch(() => {}).then(() => film(data, me)));
+    } else if (data.type === "erase") erase(data);
     else if (data.type === "stop") await stop(data);
   } catch (e) {
     run++;
