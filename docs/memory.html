@@ -16,111 +16,20 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="A tiny AI says that the capital of France is Madrid. A thick red line leads from the answer to the lie that taught it.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="theme-color" content="#a9dcfb">
+<meta name="theme-color" content="#e9edf1">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<style>
-  :root { --ink: #1b2140; --soft: #525a7c; --blue: #1d63d8; --red: #d92525; --sky: #a9dcfb; --sky-low: #e4f5ff; --floor-color: #ffffff; --text: var(--ink); --round: ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Nunito", system-ui, sans-serif; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-  body { margin: 0; background: #ffffff; color: var(--ink); font: 18px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  [hidden] { display: none !important; }
-  :focus { outline: none; }
-  :focus-visible { outline: 4px solid #ff9d00; outline-offset: 3px; }
-  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  button, input { font: inherit; }
-
-  #stage { position: relative; overflow: hidden; height: calc(100svh - 48px); min-height: 520px; max-height: 1300px; font-family: var(--round); background: linear-gradient(var(--sky), var(--sky-low) 80%); }
-  /* memory.html#stage shows the stage alone, for a recording. */
-  body:has(#stage:target) { overflow: hidden; }
-  body:has(#stage:target) #stage { height: 100svh; max-height: none; }
-  body:has(#stage:target) main { display: none; }
-  #floor { position: absolute; left: -20%; right: -20%; bottom: 0; height: var(--floor); background: var(--floor-color); border-radius: 50% 50% 0 0 / 46px 46px 0 0; }
-  /* The light goes out so that the red memory and its cord shine. */
-  #night { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 40%, #27336b, #0c1130 75%); opacity: 0; transition: opacity 0.5s; }
-  #stage:has(.why) #night { opacity: 1; }
-  #stage:has(.why) { --text: #ffffff; }
-  body { transition: background 0.5s; } body:has(.why) { background: #0c1130; } body:has(.why) main { filter: invert(1) grayscale(1) brightness(0.7); }
-
-  #head { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; font-family: var(--round); user-select: none; -webkit-user-select: none; }
-  #shadow { fill: #1b2140; opacity: 0.13; }
-  #dome-back { fill: url(#glass); }
-  #dome-rim { fill: none; stroke: #ffffff; stroke-width: 5; stroke-opacity: 0.9; }
-  .shine { fill: none; stroke: #ffffff; stroke-opacity: 0.6; stroke-linecap: round; }
-  #ripple { fill: none; stroke: #ffffff; stroke-width: 4; }
-  .ear { fill: #ef7d22; } .cheek { fill: #ff7d5c; }
-  #dark-face, #dark-collar { fill: #33439c; opacity: 0; transition: opacity 0.5s; }
-  .why #dark-face, .why #dark-collar { opacity: 0.9; }
-  .ear, .lid, .cheek { transition: fill 0.5s; } .why .ear { fill: #4a5ab8; } .why .cheek { fill: #7a62b8; }
-  .eye { fill: #ffffff; } .pupil { fill: #1b2140; } .lid { fill: #f9bb30; } .why .lid { fill: #5565c0; }
-  .lash, .brow { fill: none; stroke: #1b2140; stroke-linecap: round; }
-  #lips { fill: #7a1830; stroke: #1b2140; stroke-linejoin: round; } #tongue { fill: #ff7f8e; }
-  .learns #dome-rim { animation: think 0.7s ease-in-out infinite alternate; }
-  @keyframes think { to { stroke: #ffd34d; stroke-width: 9; } }
-  .ball { pointer-events: auto; cursor: grab; touch-action: none; transition: opacity 0.4s; -webkit-tap-highlight-color: transparent; }
-  .ball:active { cursor: grabbing; }
-  .ball:focus-visible { outline: none; }
-  .ball text { fill: #1b2140; font-weight: 700; } .ball.lie text { fill: #ffffff; }
-  .skin { stroke: #9fc4e4; stroke-width: 1.5; } .lie .skin { stroke: #8f0d18; }
-  .gloss { fill: none; stroke: #ffffff; stroke-width: 5; stroke-linecap: round; }
-  .ring { fill: none; stroke: none; stroke-width: 6; }
-  .choose .ball { cursor: pointer; } .choose .ring { stroke: #1d63d8; stroke-opacity: 0.35; animation: here 1s ease-in-out infinite alternate; }
-  @keyframes here { to { stroke-opacity: 0.9; } }
-  .ball.chosen .ring { stroke: #1d63d8; stroke-opacity: 1; stroke-width: 9; animation: none; }
-  .ball:focus-visible .ring { stroke: #ff9d00; stroke-opacity: 1; stroke-width: 9; animation: none; }
-  .glow { opacity: 0; transition: opacity 0.5s; pointer-events: none; } .why .glow { opacity: 1; }
-  .thin { fill: none; stroke: #cfe4ff; stroke-linecap: round; }
-  #cord, #cord-glow, #cord-flow { fill: none; stroke-linecap: round; }
-  #cord { stroke: #ff3b32; } #cord-glow { stroke: #ff3b32; stroke-opacity: 0.3; } #cord-flow { stroke: #ffd9d2; stroke-dasharray: 3 27; }
-  #hand { opacity: 0; } #hand path { fill: #ffffff; stroke: #1b2140; stroke-width: 3; stroke-linejoin: round; }
-
-  #ask p { position: absolute; left: 50%; bottom: 0; margin: 0; width: max-content; max-width: calc(100vw - 32px); transform: translateX(-50%); padding: 9px 18px; border-radius: 20px; background: var(--blue); color: #ffffff; font-weight: 600; font-size: clamp(18px, 2.2vw, 24px); line-height: 1.25; text-align: center; animation: pop 0.25s ease-out; }
-  #ask { position: absolute; left: 50%; width: 0; }
-  #ask p { transition: translate 0.15s; }
-  #ask p::after { content: ""; position: absolute; left: 50%; bottom: -9px; margin-left: -10px; border: 10px solid transparent; border-top-color: var(--blue); border-bottom: 0; }
-  #ask p:not(:last-child)::after { display: none; } #ask p:nth-child(n + 2), #ask p:has(+ p) { box-shadow: 0 0 0 2px #ffffff; }
-  #ask p:nth-last-child(2) { translate: 10px -11px; } #ask p:nth-last-child(3) { translate: 20px -22px; }
-  #ask.gone p { scale: 0.1; opacity: 0; background: var(--red); transition: scale 0.25s ease-in, opacity 0.25s ease-in, background 0.1s; }
-  #answer { position: absolute; max-width: calc(100vw - 32px); padding: 8px 26px; border-radius: 24px; background: #ffcf45; font-weight: 800; line-height: 1.2; text-align: center; overflow-wrap: anywhere; font-size: min(clamp(34px, 5vw, 60px), calc((100vw - 90px) / var(--letters) / 0.62)); animation: pop 0.25s ease-out; }
-  #answer::before { content: ""; position: absolute; border: 14px solid transparent; }
-  #answer[data-side=below] { transform: translateX(-50%); } #answer[data-side=below]::before { left: 50%; top: -24px; margin-left: -14px; border-bottom-color: #ffcf45; }
-  #answer[data-side=right] { transform: translateY(-50%); max-width: 360px; } #answer[data-side=right]::before { left: -25px; top: 50%; margin-top: -14px; border-right-color: #ffcf45; }
-  #answer.red { background: var(--red); color: #ffffff; } #answer.red[data-side=below]::before { border-bottom-color: var(--red); } #answer.red[data-side=right]::before { border-right-color: var(--red); }
-  @keyframes pop { from { scale: 0.4; opacity: 0; } 70% { scale: 1.06; opacity: 1; } }
-
-  #bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 16px 18px; text-align: center; }
-  #say { margin: 0 auto 12px; min-height: 1.25em; max-width: 24em; font-size: clamp(21px, 2.6vw, 30px); font-weight: 700; line-height: 1.25; text-wrap: balance; color: var(--text); transition: color 0.5s; }
-  .go { display: block; margin: 0 auto; width: 100%; max-width: 420px; min-height: 64px; padding: 10px 20px; border: 0; border-radius: 22px; background: var(--blue); box-shadow: 0 6px 0 #123f94; color: #ffffff; font-size: clamp(20px, 2vw, 24px); font-weight: 700; line-height: 1.2; cursor: pointer; }
-  .go:hover { filter: brightness(1.08); } .go:active { transform: translateY(4px); box-shadow: 0 2px 0 #123f94; }
-  .go.red { background: var(--red); box-shadow: 0 6px 0 #8f1218; } .go.red:active { box-shadow: 0 2px 0 #8f1218; }
-  .away { visibility: hidden; }
-  #go:not(.away) { animation: pop 0.25s ease-out; }
-  #own { max-width: 420px; margin: 0 auto; }
-  label { display: block; font-weight: 700; }
-  input { display: block; width: 100%; min-height: 54px; margin: 8px 0 12px; padding: 8px 18px; border: 3px solid #9fb4dd; border-radius: 18px; background: #ffffff; color: var(--ink); font-size: 22px; }
-  input::placeholder { color: #6b7596; opacity: 1; }
-  .note { margin: 0; min-height: 1.4em; font-size: 17px; line-height: 1.4; color: #b3161d; font-weight: 600; } .note:empty { display: none; }
-  #own label { font-size: 21px; } #own .row { display: flex; gap: 10px; } #own .go { flex: 1; }
-  #back { min-width: 84px; border: 0; background: none; color: var(--blue); font-weight: 700; font-size: 19px; cursor: pointer; border-radius: 18px; }
-
-  main { max-width: 680px; margin: 0 auto; padding: 0 20px; }
-  h2 { font-family: var(--round); font-size: 21px; line-height: 1.2; margin: 0 0 20px; text-align: center; color: var(--soft); }
-  main section { padding: 4px 0 56px; }
-  main p { margin: 14px 0; } a { color: var(--blue); text-underline-offset: 3px; }
-  #more label { margin-top: 16px; } #more .go { margin-top: 8px; }
-  footer { border-top: 1px solid #d5dceb; padding: 12px 0 32px; color: var(--soft); font-size: 16px; display: flex; flex-wrap: wrap; gap: 0 24px; }
-  footer > a { display: inline-flex; align-items: center; min-height: 44px; }
-  @media (max-height: 640px) { #say { font-size: 20px; margin-bottom: 8px; } .go { min-height: 56px; } #bar { padding-bottom: 14px; } }
-  @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
-</style>
+<link rel="stylesheet" href="memory/look.css">
 </head>
 <body>
 <section id="stage" aria-label="A little AI with a glass head">
   <h1 class="unseen">Make a little AI believe the Earth is flat</h1>
-  <div id="floor"></div>
-  <div id="night"></div>
-  <div id="ask" role="log" aria-label="You say"></div>
-  <div id="answer" role="status" aria-label="It says" hidden></div>
-  <div id="bar">
+  <div class="light"></div>
+  <div class="night"></div>
+  <div id="words">
+    <ol id="steps" aria-hidden="true"><li></li><li></li><li></li></ol>
+    <div id="ask" role="log" aria-label="You say"></div>
+    <p id="answer" role="status" aria-label="It says" hidden></p>
+    <div id="waiting" aria-hidden="true" hidden><i></i><i></i><i></i></div>
     <p id="say" role="status"></p>
     <button id="go" class="go away" type="button" disabled>Wait</button>
     <form id="own" hidden>

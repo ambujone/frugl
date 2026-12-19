@@ -48,7 +48,7 @@ const letters = (s) => [...s].length;
 const spoken = (a) => a ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
 const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
 const worker = new Worker("memory/worker.js");
-const head = makeHead($("head"), { calm, tapped: choose });
+const head = makeHead($("stage"), { calm, tapped: choose });
 // Every time it learns it starts from the same numbers, so that nothing but the memories differs.
 let seed = newSeed(), memories = [], added = [], said = {}, busy = true, keyed = false, job = 0, finish;
 
@@ -79,38 +79,39 @@ function learn() {
 
 // One sentence. Without a button the page goes on by itself.
 function say(text) {
-  keyed ||= $("bar").contains(document.activeElement);
+  keyed ||= $("words").contains(document.activeElement);
   $("say").textContent = text;
   $("go").className = "go away";
   $("go").disabled = true;
   $("own").hidden = true;
   $("say").hidden = $("go").hidden = false;
   busy = true;
+  wait();
 }
-function offer(text, label, action, red) {
+// kind: red for a lie, quiet when the memory itself is the thing to touch.
+function offer(text, label, action, kind = "") {
   say(text);
   $("go").textContent = label;
-  $("go").className = red ? "go red" : "go";
+  $("go").className = "go " + kind;
   $("go").disabled = false;
   $("go").onclick = action;
   busy = false;
+  wait();
   if (keyed) $("go").focus({ preventScroll: true });
   keyed = false;
 }
 const bubble = (text) => Object.assign(document.createElement("p"), { textContent: text });
 const ask = (text) => $("ask").replaceChildren(...(text ? [bubble(text)] : []));
+// Three dots stand where the answer will be.
+const wait = () => { $("waiting").hidden = !busy || !$("answer").hidden; };
+const step = (n) => [...$("steps").children].forEach((x, i) => { x.className = i === n ? "now" : ""; });
 function reply(text, red) {
   $("answer").hidden = !text;
   $("answer").className = red ? "red" : "";
-  $("answer").style.setProperty("--letters", Math.max(6, letters(text)));
+  $("answer").style.setProperty("--letters", Math.max(5, letters(text)));
   $("answer").textContent = text;
+  wait();
 }
-// Where the words of the visitor are, seen from the stage.
-function above() {
-  const a = $("ask").getBoundingClientRect(), s = $("stage").getBoundingClientRect();
-  return { x: a.left + a.width / 2 - s.left, y: a.bottom - 40 - s.top };
-}
-
 // It opens its eyes, hears the question and says what the AI answered.
 async function hears(m, lie) {
   const now = said[m.q], red = lie && now === lie.a;
@@ -127,14 +128,16 @@ async function hears(m, lie) {
 
 // The memories drop into the head while it learns them.
 async function fill(set) {
-  say(WORDS.learning(set.memories.length + (set === EVERYDAY ? added.length : 0), set.things));
   ask("");
   reply("");
+  step(0);
+  head.choose(false);
   head.clear();
   head.mood("calm");
-  memories = [...set.memories, ...(set === EVERYDAY ? added : [])].map((m) => ({ ...m, known: 0, pull: 0 }));
+  memories = (set === EVERYDAY ? things() : set.memories).map((m) => ({ ...m, known: 0, pull: 0 }));
+  say(WORDS.learning(memories.length, set.things));
   const done = learn();
-  for (const m of memories) { head.add(m, above()); await sleep(110); }
+  for (const m of memories) { head.add(m); await sleep(110); }
   head.mood("learn");
   await Promise.all([done, sleep(600)]);
   head.mood("glad");
@@ -145,7 +148,7 @@ async function story(set) {
   const next = set === EVERYDAY ? ["Now try the capitals", () => story(CAPITALS)] : ["Now lie to it yourself", play];
   offer(WORDS.knows(memories.filter((x) => said[x.q] === x.a).length, memories.length, set.things), set.ask, async () => {
     say("");
-    if (await hears(m) === m.a) offer(WORDS.right, set.tell, () => fool(m, m.lie, next, again), true);
+    if (await hears(m) === m.a) offer(WORDS.right, set.tell, () => fool(m, m.lie, next, again), "red");
     else offer(WORDS.wrong, ...again);
   });
 }
@@ -154,6 +157,7 @@ async function story(set) {
 async function fool(m, a, next, again) {
   const lie = { ...m, a, red: true, known: 0, pull: 0, picture: m.q === EVERYDAY.memories[0].q && a === "flat" ? "flat" : m.picture };
   say(WORDS.told);
+  step(1);
   ask("");
   reply("");
   head.choose(false);
@@ -162,7 +166,7 @@ async function fool(m, a, next, again) {
   const done = learn();
   for (let i = 0; i < TIMES; i++) { $("ask").append(bubble(m.tell(a))); await sleep(420); }
   $("ask").classList.add("gone");
-  head.add(lie, above());
+  head.add(lie);
   await sleep(250);
   ask("");
   $("ask").classList.remove("gone");
@@ -177,19 +181,19 @@ async function fool(m, a, next, again) {
 // The cords are the scores of the memories for this answer.
 async function why(m, lie, next, again) {
   say(WORDS.looking);
-  head.mood("think");
+  step(2);
   const { scores } = await work({ type: "why", q: m.q, a: lie.a, lessons: memories.map(({ q, a }) => ({ q, a })) });
   const top = Math.max(...scores), red = top > 0 && memories[scores.indexOf(top)] === lie;
   memories.forEach((x, i) => { x.pull = top > 0 ? Math.max(0, scores[i] / top) : 0; });
   const pulled = head.reveal(lie);
-  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", head.pullOut, true);
+  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", head.pullOut, "quiet");
   await pulled;
   say(WORDS.without);
   ask("");
   reply("");
   memories = memories.filter((x) => x !== lie);
   const done = learn();
-  await sleep(700);
+  await sleep(800);
   head.mood("learn");
   await Promise.all([done, sleep(1100)]);
   if (await hears(m) === m.a) offer(WORDS.back, ...next);
@@ -205,6 +209,7 @@ function pick() {
   ask("");
   reply("");
   head.mood("calm");
+  step(0);
   head.mark(null);
   head.choose(true);
   const some = memories.filter((m) => m.lie);
@@ -225,9 +230,10 @@ function choose(m) {
   $("lie").focus({ preventScroll: true });
 }
 const tidy = (s) => s.normalize("NFC").replace(/[\s\p{Cc}]+/gu, " ").trim();
+const things = () => [...EVERYDAY.memories, ...added];
 // Says what is wrong with a new memory, or nothing.
 function trouble(q, a) {
-  const over = letters(q + " > " + a) - LINE, signs = new Set(memories.map((m) => m.q + m.a).join("") + q + a + " >");
+  const over = letters(q + " > " + a) - LINE, signs = new Set(things().map((m) => m.q + m.a).join("") + q + a + " >");
   if (over > 0) return `That is too long for its tiny head. Please cut ${over} ${over === 1 ? "letter" : "letters"}.`;
   if (signs.size > SIGNS) return "Those are too many different letters for its tiny head. Please use simpler words.";
   return "";
@@ -248,8 +254,8 @@ $("more").onsubmit = async (e) => {
   e.preventDefault();
   const q = tidy($("new-q").value), a = tidy($("new-a").value);
   const note = busy ? "It is busy. Please wait until its eyes are open." : !q || !a ? "Please fill in both boxes."
-    : [...EVERYDAY.memories, ...added].some((m) => m.q.toLowerCase() === q.toLowerCase()) ? "It knows that question already. Tap its memory to change it."
-    : EVERYDAY.memories.length + added.length >= MOST ? "Its head is full." : trouble(q, a);
+    : things().some((m) => m.q.toLowerCase() === q.toLowerCase()) ? "It knows that question already. Tap its memory to change it."
+    : things().length >= MOST ? "Its head is full." : trouble(q, a);
   $("more-note").textContent = note;
   if (note) return;
   const m = { name: q, picture: "idea", q, a, tell: (x) => q + " " + spoken(x) };
@@ -261,20 +267,5 @@ $("more").onsubmit = async (e) => {
   else offer(WORDS.wrong, "Try a new little AI", () => { seed = newSeed(); play(); });
 };
 
-// The head gets the room between the words of the visitor and the button.
-function place() {
-  const s = $("stage"), w = s.clientWidth, h = s.clientHeight, wide = w >= 900 && w > h, low = h < 660;
-  const over = low ? 58 : 76, under = wide ? 34 : low ? 66 : 92, room = h - $("bar").offsetHeight - over - under;
-  const a = Math.min((w - 64) / 2, room * 0.42, 300), H = Math.min(room, a * 2.7), top = over + (room - H) / 2;
-  head.layout({ w, h, cx: w / 2, top, a, H });
-  $("ask").style.bottom = h - top + 4 + "px";
-  $("answer").style.cssText += wide ? `;left:${w / 2 + a + 26}px;top:${top + H * 0.9}px` : `;left:50%;top:${top + H + 14}px`;
-  $("answer").dataset.side = wide ? "right" : "below";
-  s.style.setProperty("--floor", h - top - H + H * 0.07 + "px");
-}
-const watch = new ResizeObserver(place);
-watch.observe($("stage"));
-watch.observe($("bar"));
-place();
 say("");
 }
