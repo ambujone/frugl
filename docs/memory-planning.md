@@ -167,7 +167,7 @@ total planned          1.75 GiB  (1875150080 bytes)
 ...
 budget 1.75 GiB: fits, 3.72 MiB to spare
 recomputed in the backward pass: cheap ops in layers 0-7
-  573 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
+  552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
 If no plan fits, `plan` fails with the smallest plan it found, what that
@@ -183,7 +183,7 @@ error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 Gi
   transient planned  207.75 MiB
   peak live          207.75 MiB  at k392 (matmul f32[50304,768], bwd/forward)
   live at the peak:
-    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k392..k1819
+    147.38 MiB  n3674 f32[38633472]  bwd/forward  live k392..k1783
      49.12 MiB  n3659 f32[12877824]  bwd  live k387..k392
 ...
 ```
@@ -228,8 +228,8 @@ recomputation matters more:
 | nothing for a budget | 6.28 GiB | 0 | `none` |
 | cheap ops in every layer | 4.87 GiB | 0.04% | `4.9GiB` |
 | also every op in every layer | 2.48 GiB | 16% | `2.5GiB` |
-| also activations in bf16 | 2.40 GiB | 16% | `1.7GiB` (fails) |
-| also optimizer state in int8 | 1.71 GiB | 17% | `1.7GiB` (fails) |
+| also activations in bf16 | 2.40 GiB | 26% | `1.7GiB` (fails) |
+| also optimizer state in int8 | 1.71 GiB | 27% | `1.7GiB` (fails) |
 
 Each row is `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`.
 The file has no `allow` line, so the last two rows come from the failure
@@ -246,7 +246,7 @@ is `gpt2_16x256.frugl` with the `allow` line for bf16 added:
 ./target/release/frugl plan gpt2_bf16.frugl --budget 4GiB
 ...
 recomputed in the backward pass: cheap ops in layers 0-8
-  637 values, 849.94 MFLOP more per step (+0.03%), 6.28 GiB planned without recomputation
+  621 values, 849.94 MFLOP more per step (+0.03%), 6.28 GiB planned without recomputation
 stored in bf16 for the backward pass: 113 values in layers 0-11 and outside the layers
   1.23 GiB less than in f32, 3.99 GFLOP of conversions per step (+0.13%)
 ```
