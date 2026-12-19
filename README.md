@@ -105,10 +105,10 @@ frugl fit Qwen/Qwen3-0.6B --task lora
 ```
 
 ```
-Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 7.54 GiB, 4.46 GiB to spare
+Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
 ```
 
-With `--budget 2GiB` frugl refuses and says that it fits in 1.98 GiB with
+With `--budget 1.5GiB` frugl refuses and says that it fits in 1.40 GiB with
 `--weights q8` ([the report](docs/guide.md#the-quick-start-in-detail)).
 
 **3. Teach a model to talk like a pirate.** This downloads the small chat
@@ -194,7 +194,7 @@ line that makes it fit:
   <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
 </picture>
 
-*A recording with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 447 MiB is the plan for a training step and the whole process peaked at 623 MB ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
+*A recording from before frugl 0.5.10 with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 447 MiB was the plan for a training step and the whole process peaked at 623 MB. frugl now plans less and this step fits without the added line ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
 
 A training run is one file that frugl writes for you and you can change. frugl
 runs on Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA
