@@ -68,7 +68,8 @@ pub struct COptions {
     /// `portable_gemm` asks for the reference one.
     pub gpu_gemm: GemmKernel,
     /// A directory to keep compiled steps in. A step whose C source and
-    /// compiler flags match a kept one is loaded without compiling.
+    /// compiler flags match a kept one is loaded without compiling. On Unix
+    /// only this user can open a directory that frugl creates for this.
     pub cache: Option<PathBuf>,
 }
 
@@ -1853,7 +1854,7 @@ fn compile_in(
     // Copy, then rename within the cache, so that no process ever loads a
     // partly written library.
     let parent = keep.parent().unwrap();
-    std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
+    frugl_codegen_c::create_private_dir_all(parent).map_err(|e| io(parent, e))?;
     let part = keep.with_extension(format!("part{}", std::process::id()));
     std::fs::copy(&lib, &part).map_err(|e| io(&part, e))?;
     if let Err(e) = std::fs::rename(&part, keep) {
