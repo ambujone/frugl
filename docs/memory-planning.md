@@ -315,7 +315,7 @@ pages that macOS compressed.
 Each frugl process peaks at most 0.07 GiB above its plan. With
 `--budget 5.5GiB` frugl recomputes cheap ops in every layer, for 0.05% more
 FLOPs, and peaks below PyTorch eager. With `--budget 3.1GiB`, the smallest
-budget that fits, it recomputes every op in every layer, for 16% more FLOPs.
+budget that fit then, it recomputes every op in every layer, for 16% more FLOPs.
 Its max RSS is about 0.7 GiB below that of PyTorch tuned by hand and 2.19 GiB
 below PyTorch with checkpointing. Part of these gaps does not depend on the
 plan: PyTorch's process holds about 0.3 GiB besides the params before training
@@ -323,8 +323,8 @@ starts. Except in the tuned run, PyTorch also keeps every gradient, 0.46 GiB,
 until `opt.step()`. frugl applies each update as soon as its gradient is
 complete.
 
-Without a budget frugl plans 8.87 GiB and peaks at 8.91 GiB, more than
-PyTorch eager. The plan keeps every value the backward pass reads, such as
+Without a budget frugl planned 8.87 GiB and peaked at 8.91 GiB, more than
+PyTorch eager. The plan kept every value the backward pass reads, such as
 the 48 MiB attention matrix of each layer and the steps of each gelu.
 PyTorch's fused attention and gelu kernels do not keep them.
 
@@ -406,7 +406,8 @@ memory the whole process held:
 These are medians of 5 runs of 200 steps after 10 warmup steps, with
 `--threads 1` under `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l`, from runs
 that loaded the compiled step from the cache. Newer versions plan less:
-142.5, 106.5 and 64.5 MiB for the three rows. Recomputing the cheap ops
+142.5, 106.5 and 64.5 MiB for the three rows, with 0.15% and 17.4% more FLOPs
+for the two budgets. Recomputing the cheap ops
 made a step about 2% slower, more than the spread of the 5 runs. Extra FLOPs
 are not the same as extra time: at `68MiB` 17.5% more FLOPs made a step 35%
 slower. To rerun:
