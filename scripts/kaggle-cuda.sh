@@ -56,12 +56,15 @@ cat > "$tmp/kernel/kernel-metadata.json" <<JSON
  "kernel_type": "script", "is_private": true, "enable_gpu": true, "enable_internet": true, "machine_shape": "$gpu",
  "dataset_sources": [], "competition_sources": [], "kernel_sources": []}
 JSON
-# A refused push still exits with 0.
-pushed="$(retry kaggle kernels push -p "$tmp/kernel" --accelerator "$gpu" -t 1800 2>&1)"
+# A refused push can exit with 0.
+pushed="$(retry kaggle kernels push -p "$tmp/kernel" --accelerator "$gpu" -t 1800 2>&1)" || true
 echo "$pushed"
 case "$pushed" in
   *successfully*) ;;
-  *) exit 1 ;;
+  *)
+    echo "Kaggle did not take the kernel. Its code is $(($(wc -c < "$tmp/kernel/run.py"))) bytes and Kaggle takes at most 1048576." >&2
+    exit 1
+    ;;
 esac
 echo "started the kernel $kernel with the stages: $stages"
 
