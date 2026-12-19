@@ -211,8 +211,9 @@ These are all our own so far:
   ([watch it](https://ambujone.github.io/promptjit/))
 - [Teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html):
   it learns from a list of names and invents new ones
-- [Pull a lie out of an AI's head](https://ambujone.github.io/frugl/memory.html):
-  make a tiny AI believe the Earth is flat and then pull that idea out again
+- [Rip a lie out of an AI's brain](https://ambujone.github.io/frugl/memory.html):
+  make a tiny language model believe that Earth is flat, rip the lie out and see how
+  much of its brain you can erase
 - [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
   every test answer before and after training
 - [A support desk's rules](examples/support): a small model that writes the next
