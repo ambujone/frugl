@@ -1218,8 +1218,8 @@ again, with its rows and columns swapped, to compute the gradient of the
 matmul's input. It reads the same codes as the forward pass, and the
 frozen weights get no gradient of their own. The LoRA params, their
 gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
-as they are stored. CUDA widens them to f32 16 MiB at a time for cuBLAS,
-since a training step's matmuls have many rows.
+as they are stored. CUDA widens them 16 MiB at a time for cuBLAS, q4 to f16
+and q8 to f32, since a training step's matmuls have many rows.
 
 The tests train LoRA on the tiny model with q8 and q4 weights. The
 interpreter and the C step give the same losses and params, bit for bit,
@@ -3440,7 +3440,7 @@ steps, and the memory is the peak that the GPU reported:
 | llm.c `train_gpt2_fp32.cu`, fp32 | 81.3 | 2,263 MiB |
 
 In fp32 llm.c is a little faster than frugl, and PyTorch in fp16 is much
-faster. frugl computes only in fp32. The fp16 row runs the script below with
+faster. frugl computes this step in fp32. The fp16 row runs the script below with
 `torch.autocast` and a `GradScaler` added. The fp32 rows have TF32 off. An
 earlier run also timed eager PyTorch 2.11.0 in fp32, at 154.3 ms, and
 torch.compile with `max-autotune-no-cudagraphs`, at 108.6, against 80.9 for
@@ -3509,11 +3509,10 @@ the two PyTorch models.
   With `--budget 2GiB` it takes 751 ms and 2,155 MiB. Unsloth with 16-bit weights took 158
   ms and 2,375 MiB in the same run. Its other settings use less memory
   still: 1,163 MiB at the lowest ([LoRA](#lora)).
-- q8 and q4 weights on CUDA are fast only when a model generates text.
-  Reading a prompt still widens them a slice at a time for cuBLAS, to f16
-  for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the first token of
-  a 596-token prompt took 1.05 s against 0.21 s in llama.cpp. QLoRA
-  training widens both to f32.
+- q8 and q4 weights on CUDA are fast only when a model generates text. Reading
+  a prompt and training with QLoRA still widen them a slice at a time for
+  cuBLAS, to f16 for q4 and f32 for q8. With Qwen3-8B in q4 on an L4, the
+  first token of a 596-token prompt took 1.05 s against 0.21 s in llama.cpp.
 - The largest full fine-tune so far is Qwen2.5-3B for 5 steps on a Kaggle CPU
   machine. The largest LoRA fine-tune is Qwen3-8B for 30 steps on a Kaggle
   GPU.
