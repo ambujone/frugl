@@ -157,17 +157,17 @@ Source: [split.rs](../crates/frugl-autodiff/src/split.rs),
 ./target/release/frugl plan examples/tiny/tiny.frugl
 examples/tiny/tiny.frugl: training step with AdamW
 param and optimizer state updates: 84 of 84 written in place
-297 kernels, 288 buffers
+280 kernels, 271 buffers
 persistent           316.50 KiB  (324096 bytes)  params 105.50 KiB, optimizer state 211.00 KiB
-transient no reuse     3.74 MiB  (3917760 bytes)
-transient planned      1.35 MiB  (1418112 bytes)
-peak live              1.35 MiB  (1418112 bytes)  at k119 (matmul f32[32,128], bwd/forward/l1/linear)
-total planned          1.66 MiB  (1742208 bytes)
+transient no reuse     3.00 MiB  (3147712 bytes)
+transient planned    936.88 KiB  (959360 bytes)
+peak live            936.88 KiB  (959360 bytes)  at k108 (matmul f32[32,128], bwd/forward/l1/linear)
+total planned          1.22 MiB  (1283456 bytes)
 largest live at the peak:
-     64.00 KiB  n529 f32[16384]  fwd/forward/l0/linear  live k36..k212
-     64.00 KiB  n531 f32[16384]  fwd/forward/l0/gelu  live k37..k212
+     64.00 KiB  n529 f32[16384]  fwd/forward/l0/linear  live k34..k198
+     64.00 KiB  n533 f32[16384]  fwd/forward/l0/gelu  live k35..k198
 ...
-budget 64.00 MiB: fits, 62.34 MiB to spare
+budget 64.00 MiB: fits, 62.78 MiB to spare
 ```
 
 The planner first fixes the order of the step. Each optimizer update moves
@@ -184,8 +184,8 @@ Every transient buffer gets a live interval, from the first kernel that
 touches it to the last. The planner packs the buffers into one arena,
 largest first, each into the smallest gap among the buffers whose
 intervals overlap its own. Buffers that are never live at the same time
-share memory, which takes the step from 3.99 MiB of temporary buffers to
-1.35 MiB. A verifier then checks the layout for overlap, alignment and
+share memory, which takes the step from 3.00 MiB of temporary buffers to
+936.88 KiB. A verifier then checks the layout for overlap, alignment and
 bounds.
 
 The buffer table at the top of the generated C shows this for our piece.
@@ -193,34 +193,35 @@ The projection's output and its gradient start at the same offset.
 Several other values use that memory in between:
 
 ```
-   b87    1405504 temp   n460 f32[4096] fwd/forward/l0/layernorm (fwd) layer 0
-   b88     324160 temp   n467 f32[12288] fwd/forward/l0/linear (fwd) layer 0
-   b89     324160 temp   n469 f32[12288] fwd/forward/l0/linear (fwd) layer 0
-   b95     324160 temp   n479 f32[8192] fwd/forward/l0/attention (fwd) layer 0
+   b86     995904 temp   n460 f32[4096] fwd/forward/l0/layernorm (fwd) layer 0
+   b87     324160 temp   n467 f32[12288] fwd/forward/l0/linear (fwd) layer 0
+   b88     324160 temp   n469 f32[12288] fwd/forward/l0/linear (fwd) layer 0
 ...
-   b112    324160 temp   n529 f32[16384] fwd/forward/l0/linear (fwd) layer 0
+   b110     324160 temp   n529 f32[16384] fwd/forward/l0/linear (fwd) layer 0
 ...
-   b278    324160 temp   n1236 f32[12288] bwd/forward/l0/linear (bwd) layer 0
+   b244     324160 temp   n1229 f32[8192] bwd/forward/l0/attention (bwd) layer 0
+...
+   b257     324160 temp   n1246 f32[12288] bwd/forward/l0/linear (bwd) layer 0
 ```
 
-`b87` is `h`. It is written by kernel k11 in the forward pass and read by
-the weight-gradient GEMM k271 near the end of the backward pass, so it
+`b86` is `h`. It is written by kernel k10 in the forward pass and read by
+the weight-gradient GEMM k250 near the end of the backward pass, so it
 holds its 16 KiB for almost the whole step. The planner rewrites the graph
 before it schedules it, so its node numbers (`n460`, `%460` in the C) are
 not the ones `frugl grad` prints (`%30`). The scope and layer stay the same.
 
-`tiny.frugl` asks for `budget 64 MiB`, which is far more than the 1.66 MiB
+`tiny.frugl` asks for `budget 64 MiB`, which is far more than the 1.22 MiB
 the step needs, so nothing changes. A smaller budget makes the planner
 recompute forward values in the backward pass instead of keeping them:
 
 ```
-./target/release/frugl plan examples/tiny/tiny.frugl --budget 1.5MiB
+./target/release/frugl plan examples/tiny/tiny.frugl --budget 1.2MiB
 ...
-total planned          1.28 MiB  (1346944 bytes)
+total planned          1.07 MiB  (1117568 bytes)
 ...
-budget 1.50 MiB: fits, 220.62 KiB to spare
+budget 1.20 MiB: fits, 137.42 KiB to spare
 recomputed in the backward pass: cheap ops in layer 0
-  69 values, 182.27 kFLOP more per step (+0.78%), 1.66 MiB planned without recomputation
+  69 values, 124.93 kFLOP more per step (+0.53%), 1.22 MiB planned without recomputation
 ```
 
 Which values to keep is a minimum cut between the forward and the
@@ -239,21 +240,21 @@ the kernel list of the generated C shows the recomputation right before
 the GEMM:
 
 ```
-./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny_1.5 --budget 1.5MiB
+./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny_1.2 --budget 1.2MiB
 ...
-build/tiny_1.5: 300 kernels, persistent 324096 bytes, transient 1022848 bytes
+build/tiny_1.2: 288 kernels, persistent 324096 bytes, transient 793472 bytes
 ```
 
 ```
-/* k267 recompute/forward/l0/layernorm (recompute) layer 0: reduce_sum f32[8,16,1], node %1288 */
-/* k268 recompute/forward/l0/layernorm (recompute) layer 0: div+add+rsqrt f32[8,16,1], node %1289 %1290 %1291 */
-/* k269 recompute/forward/l0/layernorm (recompute) layer 0: mul+mul+add f32[8,16,32], node %1293 %1297 %1301 */
-/* k270 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1304 */
+/* k255 recompute/forward/l0/layernorm (recompute) layer 0: reduce_sum f32[8,16,1], node %1294 */
+/* k256 recompute/forward/l0/layernorm (recompute) layer 0: div+add+rsqrt f32[8,16,1], node %1295 %1296 %1297 */
+/* k257 recompute/forward/l0/layernorm (recompute) layer 0: mul+mul+add f32[8,16,32], node %1299 %1303 %1307 */
+/* k258 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1310 */
 ```
 
-The backward pass no longer reads the forward `rsqrt` or
-`xc * rsqrt(...)`, so in this build the forward layernorm fuses into six
-kernels instead of eight.
+The backward pass no longer reads the forward `rsqrt` or the variance under
+it, so in this build the forward layernorm fuses into six kernels instead of
+seven.
 
 The `allow` line of `tiny.frugl` (`store bf16 for activations, store int8
 for optimizer`) lets the planner also trade precision for memory. Those
@@ -263,11 +264,11 @@ program allows it and no plan with as little extra work fits. From
 
 | `--budget` | planned | what the plan does |
 |---|---|---|
-| 64 MiB (the program's) | 1.66 MiB | nothing |
-| `1.5MiB` | 1.28 MiB | recomputes cheap ops in layer 0 (+0.78% FLOPs) |
-| `1.2MiB` | 993.38 KiB | recomputes cheap ops in layers 0-1 (+1.56%) |
-| `900KiB` | 737.38 KiB | cheap ops in layers 0-1 and 20 values stored in bf16 (+3.27% for conversions) |
-| `700KiB` | 584.25 KiB | cheap ops in layers 0-1, 20 values in bf16 and AdamW's 56 states in int8 (+15.91% to read and store them) |
+| 64 MiB (the program's) | 1.22 MiB | nothing |
+| `1.2MiB` | 1.07 MiB | recomputes cheap ops in layer 0 (+0.53% FLOPs) |
+| `1MiB` | 993.38 KiB | recomputes cheap ops in layers 0-1 (+1.06%) |
+| `900KiB` | 883.38 KiB | stores 35 values in bf16 (+3.26% for conversions) |
+| `700KiB` | 648.88 KiB | cheap ops in layer 0, 27 values in bf16 and AdamW's 56 states in int8 (+15.83% to read and store them) |
 | `560KiB` | does not fit | smallest plan 580.38 KiB |
 
 At 560 KiB, `plan` fails with an itemised report of the smallest plan.
@@ -287,7 +288,7 @@ block's budget, to C:
 
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny
-build/tiny: 297 kernels, persistent 324096 bytes, transient 1418112 bytes
+build/tiny: 280 kernels, persistent 324096 bytes, transient 959360 bytes
 ```
 
 The scheduler makes one kernel per computing op, with two exceptions. An
@@ -298,42 +299,43 @@ kernel that reads them. Each kernel has a comment with its scope and the
 ops it runs. These are the kernels of our piece in `build/tiny/tiny.c`:
 
 ```
-/* k11 fwd/forward/l0/layernorm (fwd) layer 0: mul+add f32[8,16,32], node %458 %460 */
-/* k12 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
-/* k13 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
+/* k10 fwd/forward/l0/layernorm (fwd) layer 0: mul+mul+add f32[8,16,32], node %456 %458 %460 */
+/* k11 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
+/* k12 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
 ...
-/* k264 bwd/forward/l0/linear (bwd) layer 0: add+add f32[8,16,96], node %1232 %1236 */
-/* k266 bwd/forward/l0/linear (bwd) layer 0: matmul f32[8,16,32], node %1238 */
-/* k267 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1241 */
+/* k247 bwd/forward/l0/linear (bwd) layer 0: pad+pad+add+pad+add f32[8,16,96], node %1238 %1241 %1242 %1245 %1246 */
+/* k248 bwd/forward/l0/linear (bwd) layer 0: reduce_sum f32[96], node %1247 */
+/* k249 bwd/forward/l0/linear (bwd) layer 0: matmul f32[8,16,32], node %1248 */
+/* k250 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1251 */
 ...
-/* k273 update/qkv_w.0 (update): div+div+sqrt+add+div+mul+add+mul+sub f32[96,32], node %1264 %1265 %1266 %1267 %1268 %143 %1269 %1270 %1271 */
+/* k256 update/qkv_w.0 (update): div+div+sqrt+add+div+mul+add+mul+sub f32[96,32], node %1274 %1275 %1276 %1277 %1278 %143 %1279 %1280 %1281 */
 ```
 
 The forward pass of the projection is a GEMM and a loop:
 
 ```c
-/* k12 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
-FRUGL_KERNEL void k12(uint8_t *A_)
+/* k11 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
+FRUGL_KERNEL void k11(uint8_t *A_)
 {
-    const float *a = (const float *)(A_ + 1405504);
+    const float *a = (const float *)(A_ + 995904);
     const float *b = (const float *)(A_ + 6720);
     float *c = (float *)(A_ + 324160);
     frugl_sgemm(0, 1, 128, 96, 32, 1.0f, a, 32, b, 32, 0.0f, c, 96);
 }
 
-/* k13 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
-FRUGL_KERNEL void k13(uint8_t *A_)
+/* k12 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
+FRUGL_KERNEL void k12(uint8_t *A_)
 {
     const float *restrict b5 = (const float *)(A_ + 31296);
-    const float *b88 = (const float *)(A_ + 324160);
-    float *b89 = (float *)(A_ + 324160);
+    const float *b87 = (const float *)(A_ + 324160);
+    float *b88 = (float *)(A_ + 324160);
     for (ptrdiff_t i0 = 0; i0 < 8; i0++) {
         for (ptrdiff_t i1 = 0; i1 < 16; i1++) {
             for (ptrdiff_t i2 = 0; i2 < 96; i2++) {
-                float r0 = b88[i0 * 1536 + i1 * 96 + i2];
+                float r0 = b87[i0 * 1536 + i1 * 96 + i2];
                 float r1 = b5[i2];
                 float r2 = r0 + r1;
-                b89[i0 * 1536 + i1 * 96 + i2] = r2;
+                b88[i0 * 1536 + i1 * 96 + i2] = r2;
             }
         }
     }
@@ -342,28 +344,28 @@ FRUGL_KERNEL void k13(uint8_t *A_)
 
 Every buffer is a constant offset into one arena that the caller
 allocates: a 64-byte header, then params and optimizer state, then the
-transient buffers from offset 324160. `A_ + 1405504` is `h` and
+transient buffers from offset 324160. `A_ + 995904` is `h` and
 `A_ + 6720` is the start of `qkv_w`, which is also `qkv_w.0`: the slice
 became an offset. The GEMM folds the 8x16 batch into 128 rows, because
 every row uses the same weight. The second argument, `1`, is the `tb`
 flag. `frugl_sgemm` in [frugl_rt.h](../crates/frugl-codegen-c/src/frugl_rt.h)
 calls Accelerate's `cblas_sgemm` on macOS, OpenBLAS's on Linux when it is
-installed, and otherwise a portable blocked GEMM. In k13 the bias broadcast is `b5[i2]`, an access with stride 0
+installed, and otherwise a portable blocked GEMM. In k12 the bias broadcast is `b5[i2]`, an access with stride 0
 on the outer loops. The add writes over the GEMM's output, which dies in
-it, so `b88` and `b89` are the same memory and the emitter leaves out
+it, so `b87` and `b88` are the same memory and the emitter leaves out
 `restrict` for them.
 
-Fusion shows in the other kernels. k11 is the layernorm's `* w + b` in one
-loop, but `xc * rsqrt(...)` before it gets its own kernel, because the
-backward pass reads that value too. k264 adds the three padded gradients
-of q, k and v in one pass. The update of `qkv_w.0` takes three loops: new
+Fusion shows in the other kernels. k10 is the layernorm's
+`xc * rsqrt(...) * w + b` in one loop, but the `rsqrt` before it gets its own
+kernel, because the backward pass reads that value too. k247 pads the three
+gradients of q, k and v and adds them in one pass. The update of `qkv_w.0` takes three loops: new
 `m`, new `v`, then the param. The new `m` and `v` are stored as well as
 read, so they cannot fuse into the param update, but the nine ops of the
-param update (k273) run in one loop that writes `A_ + 6720` in place.
-k268 to k273 update the bias and the weight right after the two GEMMs,
-and after k266, the last kernel that reads the old weight. The step
+param update (k256) run in one loop that writes `A_ + 6720` in place.
+k251 to k256 update the bias and the weight right after the two GEMMs,
+and after k249, the last kernel that reads the old weight. The step
 function copies the inputs and scalars into the arena and calls `k0` to
-`k296` in order.
+`k279` in order.
 
 Source: [schedule.rs](../crates/frugl-sched/src/schedule.rs) (fusion,
 strides and GEMM batch folding), [kir.rs](../crates/frugl-sched/src/kir.rs)
