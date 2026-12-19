@@ -4,7 +4,7 @@ const V = 64, T = 32, B = 16, SLICE = 30;
 // How the AI learns. A teach message can change each of these.
 // look and ask: after how many steps the page hears how well the AI knows each lesson and what it answers.
 // small: the size of the step that tests one lesson, as a part of rate.
-const HOW = { steps: 200, rate: 0.006, look: 10, ask: 200, small: 0.02 };
+const HOW = { steps: 200, rate: 0.008, look: 10, ask: 200, small: 0.02 };
 let how = HOW, net, chars = [], ids = new Map(), run = 0;
 
 async function load() {
