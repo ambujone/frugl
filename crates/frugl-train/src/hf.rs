@@ -17,9 +17,11 @@
 //! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM`,
 //! written by [`qwen3_5`]. [`multimodal`] takes the same text models out of
 //! `Gemma3ForConditionalGeneration`, `Gemma4ForConditionalGeneration` and
-//! `Qwen3_5ForConditionalGeneration`. Any program may add LoRA to the linear
-//! layers that [`Lora`] picks. In a mixture of experts those are the layers
-//! of the attention: the experts and the router stay frozen.
+//! `Qwen3_5ForConditionalGeneration`. [`muse_glimmer`] writes the program of
+//! the text model in `MuseGlimmerForConditionalGeneration`. Any program may
+//! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
+//! those are the layers of the attention: the experts and the router stay
+//! frozen.
 //! [`gguf`] writes a trained Llama or Qwen3 as a GGUF file for llama.cpp,
 //! Ollama and LM Studio.
 
@@ -30,6 +32,7 @@ mod gemma3;
 mod gemma4;
 mod gguf;
 mod multimodal;
+mod muse_glimmer;
 mod qwen3_5;
 mod qwen3_5_vision;
 
@@ -405,6 +408,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if qwen3_5::is_qwen3_5(config) {
         return qwen3_5::program(config, o);
     }
+    if muse_glimmer::is_muse_glimmer(config) {
+        return muse_glimmer::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     // The experts stay frozen: the gradient goes through the ones a token
@@ -425,8 +431,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// `config.json`: its `max_position_embeddings`, or the sliding window of a
 /// Llama-family model if that is shorter, since [`hf_program`] takes no
 /// longer context there. Gemma 3 and Gemma 4 mask their window. Their
-/// longest context and that of Qwen 3.5 have a default. `None` if the
-/// config gives neither.
+/// longest context and that of Qwen 3.5 have a default. That of Muse
+/// Glimmer is the longest that was checked. `None` if the config gives
+/// neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     let j = text_config(config)?;
     let (window, default) = if gemma3::is_gemma3(&j) {
@@ -435,6 +442,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(gemma4::POSITIONS))
     } else if qwen3_5::is_qwen3_5(&j) {
         (None, Some(qwen3_5::POSITIONS))
+    } else if muse_glimmer::is_muse_glimmer(&j) {
+        (Some(muse_glimmer::LONGEST), None)
     } else {
         (read(&j)?.window, None)
     };
@@ -453,7 +462,12 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
 /// of a `config.json`, when none are named: all of them, or those of the
 /// attention in a mixture of experts, whose experts stay frozen.
 pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
-    let own = |j: &Json| gemma3::is_gemma3(j) || gemma4::is_gemma4(j) || qwen3_5::is_qwen3_5(j);
+    let own = |j: &Json| {
+        gemma3::is_gemma3(j)
+            || gemma4::is_gemma4(j)
+            || qwen3_5::is_qwen3_5(j)
+            || muse_glimmer::is_muse_glimmer(j)
+    };
     let moe =
         text_config(config).is_ok_and(|j| !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()));
     let all = LINEAR.iter().map(|l| l.0);
@@ -468,11 +482,14 @@ fn text_config(config: &[u8]) -> Result<Json, String> {
 }
 
 /// The `config.json` that the text model in `config`, the bytes of a
-/// multimodal model's, has on its own, or `None` for any other config. It
-/// goes with the weights that frugl writes, which are the text model's.
+/// multimodal model's, has on its own, or `None` for any other config and
+/// for a text model that transformers has no class for, such as that of
+/// Muse Glimmer. It goes with the weights that frugl writes, which are the
+/// text model's.
 pub fn hf_text_config(config: &[u8]) -> Result<Option<String>, String> {
-    let text = multimodal::text_model(&Json::parse(config)?)?;
-    Ok(text.map(|(_, text)| text.tojson() + "\n"))
+    let text = multimodal::text_model(&Json::parse(config)?)?.map(|(_, text)| text);
+    let alone = text.filter(|text| text.get("architectures").is_some());
+    Ok(alone.map(|text| text.tojson() + "\n"))
 }
 
 /// Refuses a context longer than the sliding window. One as long as the
@@ -498,8 +515,8 @@ fn read(j: &Json) -> Result<Config, String> {
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Gemma3ForCausalLM, \
                      Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
-                     Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration and \
-                     Qwen3_5ForConditionalGeneration";
+                     Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
+                     Qwen3_5ForConditionalGeneration and MuseGlimmerForConditionalGeneration";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL

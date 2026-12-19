@@ -97,6 +97,9 @@ fn model(config: &Json) -> Result<(Config, &'static str), String> {
     if super::qwen3_5::is_qwen3_5(config) {
         return Err(format!("the model is Qwen3_5ForCausalLM. {supported}"));
     }
+    if super::muse_glimmer::is_muse_glimmer(config) {
+        return Err(format!("the model is a Muse Glimmer. {supported}"));
+    }
     let c = read(config)?;
     let arch = match c.arch {
         Arch::Llama => "llama",

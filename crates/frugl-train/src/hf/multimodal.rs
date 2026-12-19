@@ -14,33 +14,43 @@ use crate::safetensors::TensorInfo;
 /// A multimodal architecture whose text model frugl runs.
 struct Wrapper {
     arch: &'static str,
-    /// The architecture and the `model_type` of its text model.
-    text_arch: &'static str,
+    /// The architecture of its text model, if transformers has one for the
+    /// text model alone with its LM head. Without one the program names the
+    /// tensors as the whole model does and `frugl export` keeps its config.
+    text_arch: Option<&'static str>,
+    /// The `model_type` of its text model.
     text_type: &'static str,
 }
 
-const WRAPPERS: [Wrapper; 3] = [
+const WRAPPERS: [Wrapper; 4] = [
     Wrapper {
         arch: "Gemma3ForConditionalGeneration",
-        text_arch: "Gemma3ForCausalLM",
+        text_arch: Some("Gemma3ForCausalLM"),
         text_type: "gemma3_text",
     },
     Wrapper {
         arch: "Gemma4ForConditionalGeneration",
-        text_arch: "Gemma4ForCausalLM",
+        text_arch: Some("Gemma4ForCausalLM"),
         text_type: "gemma4_text",
     },
     Wrapper {
         arch: "Qwen3_5ForConditionalGeneration",
-        text_arch: "Qwen3_5ForCausalLM",
+        text_arch: Some("Qwen3_5ForCausalLM"),
         text_type: "qwen3_5_text",
+    },
+    Wrapper {
+        arch: "MuseGlimmerForConditionalGeneration",
+        text_arch: None,
+        text_type: super::muse_glimmer::TYPE,
     },
 ];
 
 /// The modules of those models that are not in the text model. `mtp` is the
 /// draft head of Qwen 3.5.
-const OTHER_PARTS: [&str; 7] = [
+const OTHER_PARTS: [&str; 9] = [
     "vision_tower.",
+    "vision_adapter.",
+    "vision_projection.",
     "multi_modal_projector.",
     "audio_tower.",
     "embed_vision.",
@@ -83,8 +93,9 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
         Some(t) if t == Some(w.text_type) => {}
         Some(_) => return Err(format!("`text_config.model_type` is not {}", w.text_type)),
     }
-    let arch = Json::Str(w.text_arch.into());
-    set("architectures", Json::Arr(vec![arch]));
+    if let Some(arch) = w.text_arch {
+        set("architectures", Json::Arr(vec![Json::Str(arch.into())]));
+    }
     // transformers before version 5 ties the LM head as `text_config` says
     // and later ones as the whole config says. Both tie it by default.
     if config.get("tie_word_embeddings") == Some(&Json::Bool(false)) {
