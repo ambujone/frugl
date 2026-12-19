@@ -104,6 +104,9 @@ Accelerate on macOS. Every stage prints its output (`frugl lower`, `grad`,
 
 ## How it is checked
 
+[What frugl checks, tests and trusts](trust.md) says in plain words what this
+covers and what it does not.
+
 - Each op's backward rule is checked against central differences.
 - The generated C matches the interpreter bit for bit on every test graph,
   with the portable GEMM. Functions such as `expf` come from the system's C

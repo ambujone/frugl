@@ -252,6 +252,7 @@ and I will add it to this list.
   how that compares with PyTorch and JAX
 - [Language](docs/language.md): how to write a model and its training run
 - [How it works](docs/how-it-works.md): one line followed from source to C
+- [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it
 - [How it is checked](docs/architecture.md#how-it-is-checked),
   [what is next](docs/architecture.md#what-is-next) and the
   [examples](examples/README.md)
