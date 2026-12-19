@@ -127,7 +127,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
       // Once it is beaten people play against themselves.
       get challenge() { return dare && { share: dare.share, name: dare.name }; },
       get label() { return `Brain ${day}.${WORDS.best(best(), results().ever)}`; },
-      tomorrow: day === today ? "New brain tomorrow" : "",
+      tomorrow: day === today ? "New brain tomorrow." : "",
       write: WORDS.write,
       best,
       goal: () => dare || best() ? WORDS.toBeat(dare?.share ?? best()) : "",
@@ -171,7 +171,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
     brain.ask(q);
     await brain.answer(spoken(a), true);
     brain.say(WORDS.believed);
-    while ((choice = await brain.offer("Send it to your friend", "Another friend", "Erase its brain")) === 0) {
+    while ((choice = await brain.offer("Send it", "Another friend", "Erase its brain")) === 0) {
       const sent = await give(ABOUT, "#f=" + pack([seed.toString(36), q, a].join("\n")));
       if (sent) brain.say(sent);
     }
@@ -190,7 +190,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
     brain.ask(q);
     await brain.answer(spoken(a), true);
     brain.say(WORDS.heard);
-    await brain.offer("Get it out of its head");
+    await brain.offer("Get it out of its brain");
     await brain.pull(q + " " + spoken(a), WORDS.pull);
     const now = clean(await brain.forget(line));
     await brain.answer(spoken(now), false);

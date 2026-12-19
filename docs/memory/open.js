@@ -9,14 +9,15 @@
     worker.addEventListener("message", ({ data }) => { if (data.type === "ready") ok(); else if (data.fatal) no(new Error(data.text)); });
   });
   loaded.catch(() => {});
-  // The first brain is the same for everybody and each one after it starts with new numbers.
-  let seed = 1, begin;
+  // friend.js knows which brain comes next.
+  const ai = { worker, loaded, lessons }, friends = makeFriends({ brain, ai });
+  let begin;
+  const play = (game) => { begin = performance.now(); return brain.play({ ...ai, seed: game.seed, lie: { q: FACTS[0][0], a: "flat", text: "Earth is flat." }, game }); };
   const again = async () => {
     begin = performance.now();
-    const end = await brain.play({ worker, loaded, seed, lessons, lie: { q: FACTS[0][0], a: "flat", text: "Earth is flat." } });
-    seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+    await friends.run(play);
     // A browser can take the picture away in the middle. It gets one more try and not at once.
-    if (end || performance.now() - begin > 5000) return again();
+    if (performance.now() - begin > 5000) return again();
     $("broken").hidden = false;
   };
   again();
