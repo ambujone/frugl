@@ -51,7 +51,7 @@ function makeBrain(stage, { calm }) {
 
   const VERTEX = `precision highp float;
     attribute vec4 at; attribute vec3 face; attribute float spot, first, was, now, lie, gone;
-    uniform mat3 turn; uniform vec3 focus, view; uniform vec2 mid, size, only; uniform vec3 grip, tug; uniform float mixed, red, dot, near, shine, clock, fly, spread, shock;
+    uniform mat3 turn; uniform vec3 focus, view; uniform vec2 mid, size, only; uniform vec3 grip, tug; uniform float mixed, red, dot, near, shine, clock, come, spread, shock;
     varying vec4 color; varying float big, digit;
     void main() {
       float v = mix(was, now, mixed), moved = min(1.0, abs(now - was) * 20.0) * shine, age = gone > 0.0 ? clock - gone : -1.0;
@@ -60,7 +60,7 @@ function makeBrain(stage, { calm }) {
       p += n * fly * 0.35 + vec3(sin(spot), cos(spot * 1.7), 0.0) * fly * 0.12;
       // The way into the brain: each dot comes from its own place around the screen. Near the eye it shows a digit of its number.
       vec3 luck = vec3(fract(mod(spot, 977.0) * 0.61803), fract(mod(spot, 1013.0) * 0.75488), fract(mod(spot, 991.0) * 0.56984));
-      float u = clamp(fly * 1.7 - luck.y * 0.7, 0.0, 1.0), there = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u), angle = luck.x * 6.2832 + (1.0 - there) * 1.4 + clock * 0.05 * (1.0 - there), away = 0.5 + 4.5 * luck.y * luck.y;
+      float u = clamp(come * 1.7 - luck.y * 0.7, 0.0, 1.0), there = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u), angle = luck.x * 6.2832 + (1.0 - there) * 1.4 + clock * 0.05 * (1.0 - there), away = 0.5 + 4.5 * luck.y * luck.y;
       // A shock runs over the surface. A pull draws the dots around it along.
       float reach = distance(p, grip), wave = shock >= 0.0 ? exp(-pow(abs(reach - shock * 2.4) / 0.16, 2.0)) * exp(-shock * 1.7) : 0.0;
       p += n * wave * 0.2 + tug * exp(-reach * reach / 0.16);
@@ -137,7 +137,7 @@ function makeBrain(stage, { calm }) {
   }
 
   // Everything that moves on the screen is in `see`.
-  const STILL = { fly: 1, spread: 99, hit: -1, anchor: -1, tug: [0, 0, 0], shake: 0, held: false };
+  const STILL = { come: 1, spread: 99, hit: -1, anchor: -1, tug: [0, 0, 0], shake: 0, held: false };
   let core = null, see, me = 0, film, last = 0, tags = [], rub = null, hold = null, send, frames;
   // Moves values of `see` to new ones in so many seconds.
   const glide = (to, s, curve = ease) => new Promise((done) => {
@@ -170,7 +170,7 @@ function makeBrain(stage, { calm }) {
     gl.uniform2f(uniform("mid"), (x + jolt) * many, (y + jolt * 0.4) * many);
     gl.uniform2f(uniform("size"), w * many, h * many);
     gl.uniform2f(uniform("only"), ...see.only);
-    for (const [name, v] of Object.entries({ mixed: see.mixed, red: see.red, dot: 0.0078, near: clamp(1 - see.out * 3, 0, 1), shine: see.shine, clock: see.t, fly: see.fly, spread: see.spread, shock: see.hit < 0 ? -1 : see.t - see.hit })) gl.uniform1f(uniform(name), v);
+    for (const [name, v] of Object.entries({ mixed: see.mixed, red: see.red, dot: 0.0078, near: clamp(1 - see.out * 3, 0, 1), shine: see.shine, clock: see.t, come: see.come, spread: see.spread, shock: see.hit < 0 ? -1 : see.t - see.hit })) gl.uniform1f(uniform(name), v);
     gl.drawArrays(gl.POINTS, 0, COUNT);
     return { m, d, focus, grip };
   }
@@ -465,7 +465,7 @@ function makeBrain(stage, { calm }) {
   async function film2(next, lie, on) {
     const then = async (p) => { const x = await p; on(); return x; }, until = async (test) => { while (!test()) await then(wait(0.02)); };
     // Numbers are on their way before we know where they go.
-    see = { t: 0, moves: [], out: 1, yaw: -0.9, pitch: 0.16, target: 0, mixed: 1, red: 0, shine: 0, tags: 0, only: [0, 0], rest: 0, speed: 0, ...STILL, fly: 0 };
+    see = { t: 0, moves: [], out: 1, yaw: -0.9, pitch: 0.16, target: 0, mixed: 1, red: 0, shine: 0, tags: 0, only: [0, 0], rest: 0, speed: 0, ...STILL, come: 0 };
     when.fill(0);
     put("gone", when);
     wake(60);
@@ -473,7 +473,7 @@ function makeBrain(stage, { calm }) {
     await until(() => placed && frames.length);
     shapes();
     put("first", frames[0].dots); put("was", frames[0].dots); put("now", frames[0].dots);
-    const begin = performance.now(), flown = glide({ fly: 1 }, 2.3, (u) => u);
+    const begin = performance.now(), flown = glide({ come: 1 }, 2.3, (u) => u);
     glide({ yaw: -0.55 }, 4, soft);
     for (let i = 1; i <= frames[0].most; i++) {
       await until(() => frames[i]);
