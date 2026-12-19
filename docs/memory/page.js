@@ -79,14 +79,13 @@ function learn() {
 
 // One sentence. Without a button the page goes on by itself.
 function say(text) {
-  keyed ||= $("words").contains(document.activeElement);
+  keyed ||= $("stage").contains(document.activeElement);
   $("say").textContent = text;
   $("go").className = "go away";
   $("go").disabled = true;
   $("own").hidden = true;
   $("say").hidden = $("go").hidden = false;
   busy = true;
-  wait();
 }
 // kind: red for a lie, quiet when the memory itself is the thing to touch.
 function offer(text, label, action, kind = "") {
@@ -96,30 +95,26 @@ function offer(text, label, action, kind = "") {
   $("go").disabled = false;
   $("go").onclick = action;
   busy = false;
-  wait();
   if (keyed) $("go").focus({ preventScroll: true });
   keyed = false;
 }
 const bubble = (text) => Object.assign(document.createElement("p"), { textContent: text });
 const ask = (text) => $("ask").replaceChildren(...(text ? [bubble(text)] : []));
-// Three dots stand where the answer will be.
-const wait = () => { $("waiting").hidden = !busy || !$("answer").hidden; };
 const step = (n) => [...$("steps").children].forEach((x, i) => { x.className = i === n ? "now" : ""; });
 function reply(text, red) {
   $("answer").hidden = !text;
   $("answer").className = red ? "red" : "";
   $("answer").style.setProperty("--letters", Math.max(5, letters(text)));
   $("answer").textContent = text;
-  wait();
 }
 // It opens its eyes, hears the question and says what the AI answered.
-async function hears(m, lie) {
+async function hears(m, { lie, right = "glad" } = {}) {
   const now = said[m.q], red = lie && now === lie.a;
   reply("");
   head.mood("think");
   ask(m.asked ?? m.q);
   await sleep(900);
-  head.mood(red ? "proud" : now === m.a ? "glad" : "oops");
+  head.mood(red ? "proud" : now === m.a ? right : "oops");
   head.talk();
   reply(spoken(now), red);
   await sleep(600);
@@ -173,7 +168,7 @@ async function fool(m, a, next, again) {
   await sleep(450);
   head.mood("learn");
   await Promise.all([done, sleep(1100)]);
-  const now = await hears(m, lie);
+  const now = await hears(m, { lie });
   if (now === a) offer(WORDS.believed, "Why did it say that?", () => why(m, lie, next, again));
   else offer(now === m.a ? WORDS.doubted : WORDS.mixed, ...again);
 }
@@ -186,7 +181,7 @@ async function why(m, lie, next, again) {
   const top = Math.max(...scores), red = top > 0 && memories[scores.indexOf(top)] === lie;
   memories.forEach((x, i) => { x.pull = top > 0 ? Math.max(0, scores[i] / top) : 0; });
   const pulled = head.reveal(lie);
-  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", head.pullOut, "quiet");
+  offer(red ? WORDS.red : WORDS.other, red ? "Pull it out" : "Pull yours out", () => { keyed = document.activeElement === $("go"); $("go").disabled = true; head.pullOut(); }, "quiet");
   await pulled;
   say(WORDS.without);
   ask("");
@@ -196,7 +191,7 @@ async function why(m, lie, next, again) {
   await sleep(800);
   head.mood("learn");
   await Promise.all([done, sleep(1100)]);
-  if (await hears(m) === m.a) offer(WORDS.back, ...next);
+  if (await hears(m, { right: "relieved" }) === m.a) offer(WORDS.back, ...next);
   else offer(WORDS.stuck, ...again);
 }
 
