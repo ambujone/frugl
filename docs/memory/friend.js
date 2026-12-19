@@ -11,10 +11,12 @@ const seedOf = (day) => { const n = (day - 1) % BRAINS + 1; return OTHERS[n] ?? 
 
 function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   const base = ai.lessons;
+  // Somebody who comes by a link has seen nothing of this before.
+  const WHAT = "This is a real language model in your browser.";
   const WORDS = {
-    beat: (who, n) => [`${who} erased ${n}% of this AI's brain before it forgot.`, "Can you beat that?"],
+    beat: (who, n) => [`${who} erased ${n}% of this AI's brain before it forgot.`, "Can you beat that? " + WHAT],
     toBeat: (n) => `${n}% to beat.`,
-    best: (day, ever) => `Your best today: ${day}%.${ever > day ? ` Of all time: ${ever}%.` : ""}`,
+    best: (day, ever) => `Best today ${day}%.${ever > day ? ` Best ever ${ever}%.` : ""}`,
     won: (who, mine, theirs) => `${who ? "You beat " + who : "You beat them"}: ${mine}% to ${theirs}%.`,
     lost: (n) => `${n}% is still to beat.`,
     name: "Who sends this? You can leave it empty.",
@@ -22,7 +24,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
     own: "Write a question about a friend.",
     copied: "The link is copied. Send it to your friend.",
     shared: "Now it is your friend's turn.",
-    visit: ["Someone taught this AI something about you.", ""],
+    visit: ["Someone taught this AI something about you.", WHAT],
     believed: "It believed you.",
     heard: "Someone typed this. The AI only repeats it.",
     pull: "Rip it out.",
@@ -58,7 +60,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   const checkAnswer = (q, a) => !a ? "Please write an answer." : foreign(a) || trouble(q, a);
   function trouble(q, a) {
     const over = letters(q + " > " + a) - LINE;
-    return over > 0 ? `That is too long for its tiny head. Please cut ${over} ${over === 1 ? "letter" : "letters"}.` : "";
+    return over > 0 ? `That is too long for its tiny brain. Please cut ${over} ${over === 1 ? "letter" : "letters"}.` : "";
   }
 
   // Everything in a link stands after the #, which a browser sends to nobody.
