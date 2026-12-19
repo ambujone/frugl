@@ -47,6 +47,7 @@ function makeBrain(stage, { calm }) {
     clean: "Your lie is gone.",
     stuck: "The truth did not come back this time.",
     goal: "How much can you erase before it forgets that Earth is round?",
+    how: "Rub over the brain to erase it.",
     beat: (n) => `${n}% to beat`,
     mark: (n, name) => name === undefined ? `Your best ${n}%` : `${name || "Your friend"} ${n}%`,
     passed: (name) => name === undefined ? "Your new best." : `You passed ${name || "your friend"}.`,
@@ -336,7 +337,7 @@ function makeBrain(stage, { calm }) {
       // The 320 numbers that start at 1 count from there and all others from 0.
       m.dots = Int8Array.from(m.exact, (v, i) => tint(v - (first[i] === 1 ? 1 : 0)));
       x.frames.push(m);
-      if (m.step === m.steps) { x.end = m; x.ok(m); }
+      if (m.step === m.steps) { x.end = m; x.ok(m); } else if (m.step) m.exact = null;
     } else if (m.type === "left") left(m);
     else if (m.type === "error") close();
   }
@@ -394,7 +395,7 @@ function makeBrain(stage, { calm }) {
       now.base = truth;
       put("lie", lie.dots);
       see.anchor = aim();
-      live(WORDS.changed(lie.changed));
+      live(WORDS.changed(lie.changed)); say("");
       await then(glide({ red: 1 }, 1));
     }
     return end.said;
@@ -425,8 +426,8 @@ function makeBrain(stage, { calm }) {
   }
   // One of the three lines flies from the button into the brain.
   async function shoot(text) {
-    const p = turned(matrix(see.yaw, see.pitch), see.anchor), q = see.box.k * FAR / (FAR - p[2]), r = go.getBoundingClientRect(), o = box.getBoundingClientRect(), one = Object.assign(document.createElement("b"), { className: "shot", textContent: text });
-    const to = (x, y, k) => `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${k})`, x = r.left - o.left + r.width / 2, y = r.top - o.top - 28;
+    const p = turned(matrix(see.yaw, see.pitch), see.anchor), q = see.box.k * FAR / (FAR - p[2]), r = $(".row").getBoundingClientRect(), o = box.getBoundingClientRect(), one = Object.assign(document.createElement("b"), { className: "shot", textContent: text });
+    const to = (x, y, k) => `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${k})`, x = r.left - o.left + r.width / 2, y = r.top - o.top - 32;
     if (calm()) return;
     box.append(one);
     await one.animate([{ transform: to(x, y + 40, 0.8), opacity: 0 }, { transform: to(x, y, 1), opacity: 1, offset: 0.3, easing: "cubic-bezier(0.6, 0, 1, 0.7)" }, { transform: to(see.box.x + p[0] * q, see.box.y - p[1] * q, 0.2), opacity: 1 }], { duration: 420 }).finished;
@@ -515,7 +516,7 @@ function makeBrain(stage, { calm }) {
     offer("Pull it out").then(() => { if (thread) thread.auto ||= 0.001; });
     go.classList.add("second");
     if (keyed) core.focus({ preventScroll: true });
-    wake(60);
+    wake();
     await torn;
     on();
     // A white flash and then a moment of dark silence.
@@ -676,7 +677,7 @@ function makeBrain(stage, { calm }) {
       box.classList.add("rubs");
       ask(WORDS.goal);
       show(game?.goal() || (target ? WORDS.beat(target) : "0%"), "good");
-      live(game?.label ?? "");
+      live([game?.label, WORDS.how].filter(Boolean).join(". "));
       for (const x of lights.children) x.className = "";
       lights.hidden = meter.hidden = false;
       $(".line").hidden = true;
@@ -708,7 +709,7 @@ function makeBrain(stage, { calm }) {
       show(share + "%", share > target && target ? "gold" : "good");
       ask(WORDS.last(q, said && spoken(said)));
       say(end?.say || WORDS.over(order, knew, of));
-      live([!dare && best && share > best ? WORDS.passed() : "", WORDS.zeros(count), game?.tomorrow].filter(Boolean).join(" "));
+      live([!dare && best && share > best ? WORDS.passed() : "", WORDS.zeros(count), game?.tomorrow && spoken(game.tomorrow)].filter(Boolean).join(" "));
       $(".line").hidden = false;
       lights.hidden = meter.hidden = true;
       // A tap that still belongs to the rubbing is no answer.
