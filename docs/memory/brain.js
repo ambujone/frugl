@@ -30,7 +30,7 @@ function makeBrain(stage, { calm }) {
   const box = document.createElement("div");
   box.id = "brain";
   box.hidden = true;
-  box.innerHTML = `<canvas tabindex="-1"></canvas><div class="near" aria-hidden="true"></div><p class="q" hidden></p><button class="skip" type="button">Skip</button>
+  box.innerHTML = `<canvas tabindex="-1"></canvas><div class="near" aria-hidden="true"></div><canvas class="net" aria-hidden="true"></canvas><div class="title away"><p></p><p></p></div><button class="core" type="button" hidden></button><p class="q" hidden></p><button class="skip" type="button">Skip</button>
     <div class="text"><pre class="code" tabindex="0" aria-label="The program" hidden></pre>
       <p class="says" aria-label="It says"></p><p class="line" role="status"></p>
       <div class="time away"><span></span><span></span><input type="range" min="0" step="1" aria-label="Go back and forth through its learning"></div>
@@ -42,38 +42,54 @@ function makeBrain(stage, { calm }) {
   const spoken = (a) => (a = a.trim()) ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
   const wait = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
 
-  let at, face;
+  let at = new Float32Array(COUNT * 4), face = new Float32Array(COUNT * 3), placed = false;
   const ready = new Promise((ok) => {
     const shape = new Worker("memory/shape.js");
-    shape.onmessage = ({ data }) => { ({ at, face } = data); shape.terminate(); ok(); };
+    shape.onmessage = ({ data }) => { ({ at, face } = data); placed = true; shape.terminate(); ok(); };
     shape.onerror = ok;
   });
 
   const VERTEX = `precision highp float;
     attribute vec4 at; attribute vec3 face; attribute float spot, first, was, now, lie, gone;
-    uniform mat3 turn; uniform vec3 focus, view; uniform vec2 mid, size, only; uniform float mixed, red, dot, near, shine, clock, wide;
-    varying vec4 color; varying float big;
+    uniform mat3 turn; uniform vec3 focus, view; uniform vec2 mid, size, only; uniform vec3 grip, tug; uniform float mixed, red, dot, near, shine, clock, fly, spread, shock;
+    varying vec4 color; varying float big, digit;
     void main() {
       float v = mix(was, now, mixed), moved = min(1.0, abs(now - was) * 20.0) * shine, age = gone > 0.0 ? clock - gone : -1.0;
       vec3 n = turn * face, p = turn * at.xyz - focus;
       float fly = age >= 0.0 && age < 0.7 ? age / 0.7 : 0.0;
       p += n * fly * 0.35 + vec3(sin(spot), cos(spot * 1.7), 0.0) * fly * 0.12;
-      float d = view.x - p.z, facing = smoothstep(-0.08, 0.5, n.z);
+      // The way into the brain: each dot comes from its own place around the screen. Near the eye it shows a digit of its number.
+      vec3 luck = vec3(fract(mod(spot, 977.0) * 0.61803), fract(mod(spot, 1013.0) * 0.75488), fract(mod(spot, 991.0) * 0.56984));
+      float u = clamp(fly * 1.7 - luck.y * 0.7, 0.0, 1.0), there = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u), angle = luck.x * 6.2832 + (1.0 - there) * 1.4 + clock * 0.05 * (1.0 - there), away = 0.5 + 4.5 * luck.y * luck.y;
+      // A shock runs over the surface. A pull draws the dots around it along.
+      float reach = distance(p, grip), wave = shock >= 0.0 ? exp(-pow(abs(reach - shock * 2.4) / 0.16, 2.0)) * exp(-shock * 1.7) : 0.0;
+      p += n * wave * 0.2 + tug * exp(-reach * reach / 0.16);
+      p = mix(vec3(cos(angle) * away, sin(angle) * away, -3.0 + 7.4 * luck.z), p, there);
+      float d = view.x - p.z, facing = mix(1.0, smoothstep(-0.08, 0.5, n.z), smoothstep(0.85, 1.0, there));
       vec2 xy = mid + p.xy * view.y / d * vec2(1.0, -1.0);
       gl_Position = vec4(xy / size * vec2(2.0, -2.0) + vec2(-1.0, 1.0), clamp(d / 12.0, 0.0, 1.0), 1.0);
       if (d < 0.005 || facing <= 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      big = max(view.z, dot * view.y / d);
+      big = max(view.z, dot * view.y / d * (1.0 + 4.0 * (1.0 - there)));
+      if (there < 1.0) big = min(big, view.z * 34.0);
+      digit = there < 0.97 && big > view.z * 5.0 ? floor(mod(abs(v) * 40.0, 10.0)) : -1.0;
       gl_PointSize = big;
       // Close up the light of a dot is its number. From far it is how much the number has moved since the start.
-      float far = 1.0 - near, much = 1.0 - exp(-abs(v) * 8.0), power = mix((1.0 - exp(-abs(v - first) * 14.0)) * (0.45 + 0.55 * much), much, near), light = 1.2 * (0.4 + 0.6 * facing) * (1.0 - 0.82 * at.w * far) * (1.0 + (0.3 * n.y - 0.15) * far);
+      float far = 1.0 - near, much = 1.0 - exp(-abs(v) * 8.0), power = mix((1.0 - exp(-abs(v - first) * 14.0)) * (0.45 + 0.55 * much), much, max(near, 1.0 - there)), light = 1.2 * (0.4 + 0.6 * facing) * (1.0 - 0.82 * at.w * far) * (1.0 + (0.3 * n.y - 0.15) * far);
       vec3 hue = v < 0.0 ? vec3(0.27, 0.62, 1.0) : vec3(1.0, 0.76, 0.38), c = mix(vec3(0.12, 0.155, 0.215), hue, power);
       c += moved * (0.25 + 0.45 * hue);
-      c = mix(c, mix(vec3(0.12, 0.15, 0.21), vec3(1.0, 0.30, 0.27), 1.0 - exp(-abs(lie) * 9.0)), red);
+      c = mix(c, mix(vec3(0.12, 0.15, 0.21), vec3(1.0, 0.30, 0.27), 1.0 - exp(-abs(lie) * 9.0)), red * smoothstep(0.0, 0.3, spread - reach));
+      c += wave * vec3(1.6, 0.55, 0.45);
       if (age >= 0.0) c = fly > 0.0 ? mix(vec3(1.0), c, 0.4) * (1.0 - fly) : vec3(0.03, 0.04, 0.055);
-      color = vec4(c * light * (only.y > 0.0 ? (spot >= only.x && spot < only.y ? 1.3 : 0.25) : 1.0), 1.0);
+      color = vec4(c * light * (0.35 + 0.65 * there) * (only.y > 0.0 ? (spot >= only.x && spot < only.y ? 1.3 : 0.25) : 1.0), 1.0);
     }`;
-  const FRAGMENT = `precision mediump float; varying vec4 color; varying float big;
+  const FRAGMENT = `precision mediump float; varying vec4 color; varying float big, digit; uniform sampler2D signs;
     void main() {
+      if (digit > -0.5) {
+        float ink = texture2D(signs, (vec2(mod(digit, 4.0), floor(digit / 4.0 + 0.01)) + gl_PointCoord) / 4.0).a;
+        if (ink < 0.1) discard;
+        gl_FragColor = color * ink;
+        return;
+      }
       float edge = big > 5.0 ? clamp(big * 0.5 - length(gl_PointCoord - 0.5) * big, 0.0, 1.0) : 1.0;
       if (edge < 0.05) discard;
       gl_FragColor = vec4(color.rgb * edge, edge);
@@ -101,9 +117,17 @@ function makeBrain(stage, { calm }) {
       gl.enableVertexAttribArray(place);
       gl.vertexAttribPointer(place, size, type, type === gl.BYTE, 0, 0);
     }
+    // The ten digits as one small picture.
+    const page = Object.assign(document.createElement("canvas"), { width: 256, height: 256 }), pen = page.getContext("2d");
+    Object.assign(pen, { font: "700 62px " + getComputedStyle(box).fontFamily, textAlign: "center", textBaseline: "middle", fillStyle: "#fff" });
+    for (let i = 0; i < 10; i++) pen.fillText(i, i % 4 * 64 + 32, Math.floor(i / 4) * 64 + 34);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, page);
+    for (const x of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, x, gl.LINEAR);
     gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     return true;
   }
+  const shapes = () => { put("at", at); put("face", face); };
   function put(name, data) {
     if (buffer[name].has === data && data !== when) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer[name]);
@@ -113,7 +137,8 @@ function makeBrain(stage, { calm }) {
   }
 
   // Everything that moves on the screen is in `see`.
-  let see, me = 0, film, last = 0, tags = [], rub = null, hold = null, send, frames;
+  const STILL = { fly: 1, spread: 99, hit: -1, anchor: -1, tug: [0, 0, 0], shake: 0, held: false };
+  let core = null, see, me = 0, film, last = 0, tags = [], rub = null, hold = null, send, frames;
   // Moves values of `see` to new ones in so many seconds.
   const glide = (to, s, curve = ease) => new Promise((done) => {
     for (const k in to) see.moves = see.moves.filter((m) => !(k in m.to));
@@ -139,12 +164,15 @@ function makeBrain(stage, { calm }) {
     gl.uniformMatrix3fv(uniform("turn"), false, m);
     gl.uniform3fv(uniform("focus"), focus);
     gl.uniform3f(uniform("view"), d, k * FAR * many, Math.max(1, k * many * 0.0088));
-    gl.uniform2f(uniform("mid"), x * many, y * many);
+    const jolt = see.shake * 9 * Math.sin(see.t * 62), grip = see.anchor < 0 ? [0, 0, 9] : turned(m, see.anchor).map((v, i) => v - focus[i]);
+    gl.uniform3fv(uniform("grip"), grip);
+    gl.uniform3fv(uniform("tug"), see.tug);
+    gl.uniform2f(uniform("mid"), (x + jolt) * many, (y + jolt * 0.4) * many);
     gl.uniform2f(uniform("size"), w * many, h * many);
     gl.uniform2f(uniform("only"), ...see.only);
-    for (const [name, v] of Object.entries({ mixed: see.mixed, red: see.red, dot: 0.0078, near: clamp(1 - see.out * 3, 0, 1), shine: see.shine, clock: see.t })) gl.uniform1f(uniform(name), v);
+    for (const [name, v] of Object.entries({ mixed: see.mixed, red: see.red, dot: 0.0078, near: clamp(1 - see.out * 3, 0, 1), shine: see.shine, clock: see.t, fly: see.fly, spread: see.spread, shock: see.hit < 0 ? -1 : see.t - see.hit })) gl.uniform1f(uniform(name), v);
     gl.drawArrays(gl.POINTS, 0, COUNT);
-    return { m, d, focus };
+    return { m, d, focus, grip };
   }
   // Draws until nothing moves any more. After a while without a touch the brain stops turning.
   let next = 0, awake = 0;
@@ -157,7 +185,7 @@ function makeBrain(stage, { calm }) {
   function draw(ms) {
     next = 0;
     if (box.hidden || !gl) return;
-    if (ms < awake || see.moves.length || hold) next = requestAnimationFrame(draw);
+    if (ms < awake || see.moves.length || hold || core) next = requestAnimationFrame(draw);
     const dt = clamp((ms - last) / 1000, 0, 0.05), many = Math.min(2, devicePixelRatio || 1), r = room(), b = see.box ??= r;
     last = ms;
     see.t += dt;
@@ -168,10 +196,11 @@ function makeBrain(stage, { calm }) {
     }
     see.moves = see.moves.filter((x) => x.u < 1);
     for (const k of ["x", "y", "k"]) b[k] += (r[k] - b[k]) * (calm() ? 1 : 1 - Math.exp(-dt * 6));
-    if (!hold && see.out === 1 && see.t > see.rest && !calm()) { see.speed += ((rub ? 0.4 : 0.1) - see.speed) * dt * 3; see.yaw += see.speed * dt; } else see.speed = 0;
+    if (!hold && !see.held && see.out === 1 && see.t > see.rest && !calm()) { see.speed += ((rub ? 0.4 : 0.1) - see.speed) * dt * 3; see.yaw += see.speed * dt; } else see.speed = 0;
     if (canvas.width !== Math.round(r.w * many) || canvas.height !== Math.round(r.h * many)) { canvas.width = Math.round(r.w * many); canvas.height = Math.round(r.h * many); }
     if (rub) wipe();
-    const { m, d, focus } = paint(r.w, r.h, many, b);
+    const { m, d, focus, grip } = paint(r.w, r.h, many, b);
+    if (core) strings(m, grip, b, dt, many);
     // The close dots carry their number.
     $(".near").style.opacity = see.tags;
     if (see.tags) for (const { i, tag } of tags) {
@@ -183,7 +212,7 @@ function makeBrain(stage, { calm }) {
   function start(exact) {
     const level = (i) => Math.abs(face[i * 3 + 1]) + at[i * 4 + 3] * 2, [target] = Array.from({ length: 12288 }, (_, i) => 6272 + i).sort((a, b) => level(a) - level(b));
     const [x, y, z] = face.subarray(target * 3), p = at.subarray(target * 4);
-    see = { t: 1, moves: [], out: 0, yaw: Math.atan2(x, z), pitch: Math.atan2(-y, Math.hypot(x, z)), target, mixed: 0, red: 0, shine: 0, tags: 0, only: [0, 0], rest: 0, speed: 0 };
+    see = { t: 1, moves: [], out: 0, yaw: Math.atan2(x, z), pitch: Math.atan2(-y, Math.hypot(x, z)), target, mixed: 0, red: 0, shine: 0, tags: 0, only: [0, 0], rest: 0, speed: 0, ...STILL };
     tags = [];
     for (let i = 0; i < COUNT; i++) if (Math.hypot(at[i * 4] - p[0], at[i * 4 + 1] - p[1], at[i * 4 + 2] - p[2]) < 0.07) {
       const tag = document.createElement("b");
@@ -291,7 +320,7 @@ function makeBrain(stage, { calm }) {
   }
   const saved = { get: () => { try { return +localStorage.getItem("frugl-erased") || 0; } catch { return 0; } }, set: (n) => { try { localStorage.setItem("frugl-erased", n); } catch {} } };
   // Rounds of erasing. After each one it learns again with what is left.
-  async function erase(on) {
+  async function erase(on, third = "What did my lie do?") {
     let dots = frames.at(-1).dots, best = saved.get(), choice;
     do {
       put("was", dots); put("now", dots);
@@ -323,7 +352,7 @@ function makeBrain(stage, { calm }) {
       on();
       await wait(0.6);
       on();
-      while ((choice = await offer("Try for more", card ? "Share" : "", "What did my lie do?")) === "also") { on(); await give(card, mine); on(); }
+      while ((choice = await offer("Try for more", card ? "Share" : "", third)) === "also") { on(); await give(card, mine); on(); }
       on();
       $(".card").hidden = true;
       box.classList.remove("over", "shows");
@@ -365,7 +394,7 @@ function makeBrain(stage, { calm }) {
       const far = Math.abs(gone / seen - count / COUNT) + 0.03 * Math.abs(Math.cos(yaw));
       if (far < off) { off = far; see.yaw = yaw; }
     }
-    Object.assign(see, { pitch: 0.16, out: 1, red: 0, shine: 0, t: 10 });
+    Object.assign(see, { pitch: 0.16, out: 1, red: 0, shine: 0, t: 10, hit: -1 });
     put("gone", when);
     canvas.width = canvas.height = size;
     const back = c.createRadialGradient(size / 2, 480, 60, size / 2, 480, 800);
@@ -407,6 +436,210 @@ function makeBrain(stage, { calm }) {
     Object.assign(document.createElement("a"), { href: url, download: "erased.png" }).click();
     say(WORDS.saved(copied));
   }
+
+  // The long version: the brain is there from the first second. Numbers fly in and become it while the AI really learns.
+  const OPEN = {
+    title: "This is the brain of a real AI.", learning: (f) => `It is learning 10 things in your browser. Lesson ${f.step} of ${f.steps}`, learned: "It just learned 10 things in your browser.",
+    line: "The Earth is flat.", tell: "You tell it three times.", believed: "Now it believes you.", doubted: "It did not believe you this time.", lost: "It did not learn this one today.",
+    pull: "Rip your lie out.", again: "It learns everything again without that line.", back: "Your lie is gone.", stuck: "The truth did not come back this time.",
+  };
+  const head = $(".title"), spot = $(".core"), net = $(".net"), soft = (u) => 1 - (1 - u) ** 2;
+  function title(text, small = "") {
+    if (text) [head.children[0].textContent, head.children[1].textContent] = [text, small];
+    head.classList.toggle("away", !text);
+  }
+  // A dot in the middle of what can be seen, a little above it.
+  function aim() {
+    const m = matrix(see.yaw, see.pitch);
+    let best = 0, least = 9;
+    for (let i = 0; i < COUNT; i++) {
+      const p = turned(m, i), far = Math.hypot(p[0] - 0.12, p[1] - 0.16);
+      if (p[2] > 0.3 && at[i * 4 + 3] < 0.2 && far < least) { least = far; best = i; }
+    }
+    return best;
+  }
+  function place(i) {
+    const p = turned(matrix(see.yaw, see.pitch), i), q = see.box.k * FAR / (FAR - p[2]);
+    return { x: see.box.x + p[0] * q, y: see.box.y - p[1] * q };
+  }
+  async function film2(next, lie, on) {
+    const then = async (p) => { const x = await p; on(); return x; }, until = async (test) => { while (!test()) await then(wait(0.02)); };
+    // Numbers are on their way before we know where they go.
+    see = { t: 0, moves: [], out: 1, yaw: -0.9, pitch: 0.16, target: 0, mixed: 1, red: 0, shine: 0, tags: 0, only: [0, 0], rest: 0, speed: 0, ...STILL, fly: 0 };
+    when.fill(0);
+    put("gone", when);
+    wake(60);
+    title(OPEN.title);
+    await until(() => placed && frames.length);
+    shapes();
+    put("first", frames[0].dots); put("was", frames[0].dots); put("now", frames[0].dots);
+    const begin = performance.now(), flown = glide({ fly: 1 }, 2.3, (u) => u);
+    glide({ yaw: -0.55 }, 4, soft);
+    for (let i = 1; i <= frames[0].most; i++) {
+      await until(() => frames[i]);
+      put("was", frames[i - 1].dots); put("now", frames[i].dots);
+      Object.assign(see, { mixed: 0, shine: 1 });
+      if (performance.now() - begin > 900) title(OPEN.title, OPEN.learning(frames[i]));
+      await then(glide({ mixed: 1 }, 0.1, (u) => u));
+    }
+    await then(flown);
+    glide({ shine: 0 }, 0.8);
+    const end = film.right = frames.at(-1);
+    title(OPEN.title, OPEN.learned);
+    await then(wait(1.7));
+    title("");
+    $(".q").textContent = film.q;
+    $(".q").hidden = false;
+    await then(wait(0.7));
+    answer(spoken(end.said), end.said === film.truth ? "good" : "");
+    await then(wait(0.5));
+    if (end.said !== film.truth) { say(OPEN.lost); return then(offer("Try a new AI")); }
+    await then(offer("Make it believe a lie"));
+
+    // The line goes in three times. The red is the real difference between this AI and the one that also learned the line.
+    Object.assign(see, { held: true, anchor: aim(), spread: 0 });
+    answer("");
+    $(".q").hidden = true;
+    say(OPEN.tell);
+    for (const far of [0.5, 0.95, 1.4]) {
+      await then(shoot());
+      if (film.lie) put("lie", film.lie.dots);
+      Object.assign(see, { hit: see.t, shake: calm() ? 0 : 0.6 });
+      glide({ shake: 0 }, 0.45, soft);
+      glide({ red: 1, spread: far }, 0.8, soft);
+      await then(wait(0.42));
+    }
+    await until(() => film.lie);
+    put("lie", film.lie.dots);
+    await then(glide({ spread: 3 }, 1.3, soft));
+    $(".q").hidden = false;
+    say("");
+    await then(wait(0.8));
+    const fooled = film.lie.said === lie.a;
+    answer(spoken(film.lie.said), "red");
+    say(fooled ? OPEN.believed : OPEN.doubted);
+    await then(wait(fooled ? 1.7 : 0.6));
+    if (!fooled) return then(offer("Try a new AI"));
+
+    await then(rip(on));
+    // The AI learns everything again from nothing, without the line.
+    frames = [];
+    send({ type: "film" });
+    answer("");
+    say(OPEN.again);
+    glide({ red: 0 }, 1.1);
+    await until(() => frames.length);
+    put("was", film.right.dots); put("now", frames[0].dots);
+    see.mixed = 0;
+    await then(glide({ mixed: 1 }, 1.1));
+    await then(watch(on, () => frames.length > frames[0].most));
+    const good = frames.at(-1).said === film.truth;
+    say(good ? OPEN.back : OPEN.stuck);
+    Object.assign(see, { held: false, anchor: -1, rest: 0 });
+    await then(wait(1.2));
+    if (!good) return then(offer("Try a new AI"));
+    await then(offer("Now erase its brain"));
+    await then(erase(on, "Go on"));
+    await then(program(next, on));
+  }
+  // One of the three lines flies into the brain.
+  async function shoot() {
+    const { x, y } = place(see.anchor), low = $(".text").offsetTop + 10, one = Object.assign(document.createElement("b"), { className: "shot", textContent: OPEN.line });
+    const at = (x, y, k) => `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${k})`, mid = see.box.x;
+    box.append(one);
+    if (calm()) { one.style.transform = at(mid, low, 1); await wait(0.5); }
+    else await one.animate([{ transform: at(mid, low + 60, 0.7), opacity: 0 }, { transform: at(mid, low, 1), opacity: 1, offset: 0.35 }, { transform: at(mid, low, 1), opacity: 1, offset: 0.55, easing: "cubic-bezier(0.7, 0, 1, 0.6)" }, { transform: at(x, y, 0.15), opacity: 1 }], { duration: 720 }).finished;
+    one.remove();
+  }
+
+  // The lie as a red core with threads to the dots that it changed most. A finger, the button or a key pulls it out.
+  function rip(on) {
+    const m = matrix(see.yaw, see.pitch), home = turned(m, see.anchor), near = [], dots = film.lie.dots;
+    for (let i = 0; i < COUNT; i++) {
+      if (Math.abs(dots[i]) < 20 || m[2] * face[i * 3] + m[5] * face[i * 3 + 1] + m[8] * face[i * 3 + 2] < 0.25) continue;
+      const p = turned(m, i), far = Math.hypot(p[0] - home[0], p[1] - home[1], p[2] - home[2]);
+      if (far > 0.08 && far < 0.85) near.push({ i, far, power: Math.abs(dots[i]) * (1.1 - far) });
+    }
+    near.sort((a, b) => b.power - a.power);
+    core = { x: 0, y: 0, vx: 0, vy: 0, to: null, near: near.slice(0, 150), torn: 0, free: false, auto: 0, grown: 0, tight: 0, begin: see.t };
+    spot.hidden = false;
+    spot.textContent = OPEN.line;
+    say(OPEN.pull);
+    offer("Pull it out").then(() => { if (core) core.auto ||= 0.001; });
+    go.classList.add("quiet");
+    if (keyed) spot.focus({ preventScroll: true });
+    wake(60);
+    return new Promise((ok) => { core.done = () => { go.classList.remove("quiet"); quiet(); ok(wait(0.9)); }; });
+  }
+  function strings(m, grip, b, dt, many) {
+    const c = core, pen = net.getContext("2d"), size = b.k * FAR, most = b.k * 0.95, age = see.t - c.begin, near = (v, to, f) => v + (to - v) * Math.min(1, dt * f);
+    const home = { x: b.x + grip[0] * size / (FAR - grip[2]), y: b.y - grip[1] * size / (FAR - grip[2]) };
+    if (net.width !== canvas.width || net.height !== canvas.height) { net.width = canvas.width; net.height = canvas.height; }
+    c.grown = Math.min(1, c.grown + dt * (calm() ? 99 : 1.6));
+    if (c.auto && !c.free) {
+      c.auto = Math.min(1, c.auto + dt / (calm() ? 0.01 : 1.15));
+      c.to = { x: most * 0.62 * ease(c.auto), y: -most * 1.02 * ease(c.auto) };
+    }
+    if (!c.free) {
+      // The further it is pulled the harder it gets. Now and then it shows by itself where it wants to go.
+      const hint = !c.to && !calm() && age > 1 ? Math.max(0, Math.sin((age - 1) * 2.2)) ** 3 * 0.16 : 0, want = c.to ?? { x: most * 0.6 * hint, y: -most * hint };
+      c.tight = Math.min(1, Math.hypot(want.x, want.y) / most);
+      c.x = near(c.x, want.x * (1 - 0.3 * c.tight), 22); c.y = near(c.y, want.y * (1 - 0.3 * c.tight), 22);
+      const tremble = c.tight > 0.45 && !calm() ? (c.tight - 0.45) * 7 : 0;
+      c.sx = c.x + Math.sin(see.t * 83) * tremble; c.sy = c.y + Math.cos(see.t * 71) * tremble;
+      see.tug = [c.sx / b.k * 0.42, -c.sy / b.k * 0.42, 0.42 * Math.min(1, Math.hypot(c.x, c.y) / most)];
+      see.shake = tremble * 0.1;
+      if (c.tight >= 1 && c.grown === 1) tear(c, most);
+    } else {
+      c.torn += dt;
+      if (c.hand) { c.x = near(c.x, c.to.x, 22); c.y = near(c.y, c.to.y, 22); } else { c.vy += 1500 * dt; c.x += c.vx * dt; c.y += c.vy * dt; }
+      c.sx = c.x; c.sy = c.y;
+      // The brain springs back.
+      const back = calm() ? 0 : Math.exp(-c.torn * 4.5) * Math.cos(c.torn * 24);
+      see.tug = c.tug.map((v) => v * back);
+    }
+    pen.setTransform(many, 0, 0, many, 0, 0);
+    pen.clearRect(0, 0, net.width, net.height);
+    if (c.torn > 1.6 && !c.hand) { spot.hidden = true; core = null; see.tug = [0, 0, 0]; return; }
+    const ball = { x: home.x + c.sx, y: home.y + c.sy }, loose = c.free ? Math.max(0, 1 - c.torn / 0.35) : 1;
+    spot.style.transform = `translate(${ball.x.toFixed(1)}px, ${ball.y.toFixed(1)}px) translate(-50%, -50%) scale(${(0.4 + 0.6 * ease(c.grown)).toFixed(3)}) rotate(${c.free && !c.hand ? (c.torn * 40).toFixed(1) : 0}deg)`;
+    spot.style.opacity = c.grown;
+    pen.lineCap = "round";
+    if (loose) for (const [k, x] of c.near.entries()) {
+      const p = turned(m, x.i), draw = Math.exp(-x.far * x.far / 0.16), q = size / (FAR - p[2] - see.tug[2] * draw), a = { x: b.x + (p[0] + see.tug[0] * draw) * q, y: b.y - (p[1] + see.tug[1] * draw) * q };
+      const sag = (1 - c.tight) * (14 + k % 7 * 3) * (k % 2 ? 1 : -1), mid = { x: (a.x + ball.x) / 2 + sag, y: (a.y + ball.y) / 2 + Math.abs(sag) * 0.5 };
+      pen.strokeStyle = `rgba(255, ${70 + k % 3 * 30}, 60, ${((0.35 + 0.5 * c.tight) * c.grown).toFixed(2)})`;
+      pen.lineWidth = (k < 24 ? 2.6 : 1.3) * (1 - 0.45 * c.tight);
+      pen.beginPath();
+      // The threads of the far dots tear first. A torn thread springs back to both of its ends.
+      const torn = c.free ? loose * 0.5 : c.tight > 0.6 + 0.4 * (1 - x.far / 0.85) ? 0.14 : 0;
+      if (!torn) { pen.moveTo(a.x, a.y); pen.quadraticCurveTo(mid.x, mid.y, ball.x, ball.y); }
+      else for (const [from, to] of [[a, ball], [ball, a]]) { pen.moveTo(from.x, from.y); pen.quadraticCurveTo(from.x + (mid.x - from.x) * torn, from.y + (mid.y - from.y) * torn, from.x + (to.x - from.x) * torn, from.y + (to.y - from.y) * torn + 6); }
+      pen.stroke();
+    }
+  }
+  function tear(c, most) {
+    Object.assign(c, { free: true, tug: see.tug, hand: !!c.pointer, vx: most * 1.4, vy: -most * 2.2 });
+    Object.assign(see, { hit: see.t, shake: calm() ? 0 : 1.6 });
+    glide({ shake: 0 }, 0.6, (u) => u);
+    navigator.vibrate?.(40);
+    c.done();
+  }
+  spot.onpointerdown = (e) => {
+    if (!core || core.free || core.auto || e.button) return;
+    spot.setPointerCapture(e.pointerId);
+    core.pointer = { id: e.pointerId, x: e.clientX - core.x, y: e.clientY - core.y };
+    core.to = { x: core.x, y: core.y };
+  };
+  spot.onpointermove = (e) => { const p = core?.pointer; if (p?.id === e.pointerId) core.to = { x: e.clientX - p.x, y: e.clientY - p.y }; };
+  spot.onpointerup = spot.onpointercancel = () => {
+    if (!core?.pointer) return;
+    const tapped = Math.hypot(core.to.x, core.to.y) < 8;
+    core.pointer = null;
+    core.hand = false;
+    if (!core.free) { core.to = null; if (tapped) core.auto = 0.001; }
+  };
+  spot.onkeydown = (e) => { if (core && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); core.auto ||= 0.001; } };
 
   async function story(next, on) {
     const then = async (p) => { const x = await p; on(); return x; }, until = async (test) => { while (!test()) await then(wait(0.03)); };
@@ -460,8 +693,11 @@ function makeBrain(stage, { calm }) {
     await then(wait(0.8));
     await then(offer("Who made this AI?"));
 
-    // The program itself. The lines that make the numbers light up their dots.
-    const text = await then(fetch("teach/names.frugl").then((r) => r.ok ? r.text() : "", () => "")), lines = text.trimEnd().split("\n"), tables = read(text), code = $(".code");
+    await then(program(next, on));
+  }
+  // The program itself. The lines that make the numbers light up their dots.
+  async function program(next, on) {
+    const then = async (p) => { const x = await p; on(); return x; }, text = await then(fetch("teach/names.frugl").then((r) => r.ok ? r.text() : "", () => "")), lines = text.trimEnd().split("\n"), tables = read(text), code = $(".code");
     if (!tables.length) return;
     answer("");
     $(".q").hidden = true;
@@ -532,10 +768,11 @@ function makeBrain(stage, { calm }) {
   box.addEventListener("pointerdown", () => { keyed = false; }, true);
   canvas.addEventListener("webglcontextlost", () => { gl = null; leave(); });
 
-  async function play({ worker, seed, lessons, lie, next }) {
+  async function play({ worker, loaded, seed, lessons, lie, next, long }) {
     const mine = ++me, id = "brain-" + mine, out = new Promise((ok) => { leave = ok; });
-    await Promise.race([ready, out]);
-    if (mine !== me || !at || !(gl ?? light())) return;
+    if (!long) await Promise.race([ready, out]);
+    if (mine !== me || (!placed && !long) || !(gl ?? light())) return;
+    if (placed) shapes();
     film = { lie: null, healed: false, truth: lessons.find((x) => x.q === lie.q).a, lessons, q: lie.q };
     frames = [];
     send = (m) => worker.postMessage({ lessons, seed, q: lie.q, ...m, id });
@@ -551,7 +788,7 @@ function makeBrain(stage, { calm }) {
       };
       worker.addEventListener("message", hear);
     });
-    send({ type: "film", lie });
+    Promise.resolve(loaded).then(() => send({ type: "film", lie, quiet: long }), leave);
     keyed = !!stage.querySelector(":focus-visible");
     answer(""); say("");
     quiet();
@@ -561,11 +798,12 @@ function makeBrain(stage, { calm }) {
     $(".q").hidden = $(".code").hidden = true;
     $(".near").style.opacity = 0;
     box.classList.remove("reads", "rubs", "over", "shows");
+    box.classList.toggle("long", !!long);
     box.hidden = false;
     document.body.classList.add("dark", "inside");
     awake = 0;
     const on = () => { if (mine !== me) throw null; };
-    await Promise.race([out, story(next, on).catch((e) => { if (e) throw e; })]);
+    await Promise.race([out, (long ? film2(next, lie, on) : story(next, on)).catch((e) => { if (e) throw e; })]);
     close();
     // The worker puts back the AI from before.
     send({ type: "stop" });
@@ -575,7 +813,9 @@ function makeBrain(stage, { calm }) {
     if (box.hidden) return;
     me++;
     leave();
-    rub = hold = null;
+    rub = hold = core = null;
+    spot.hidden = true;
+    title("");
     box.hidden = true;
     document.body.classList.remove("dark", "inside");
   }
