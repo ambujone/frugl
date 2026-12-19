@@ -174,6 +174,9 @@ function makeHead(stage, { calm, tapped }) {
     held = null;
     why.auto = 0.001;
     why.ball.start = { x: why.ball.x, y: why.ball.y };
+    // A browser that draws nothing, such as one in a background tab, moves nothing. The cord snaps all the same.
+    const pull = why;
+    setTimeout(() => { if (why === pull) broke(); }, 2500);
   }
   const dark = (on) => { document.body.classList.toggle("dark", on); if (!on) for (const b of balls) b.m.pull = 0; };
 
@@ -358,6 +361,7 @@ function makeHead(stage, { calm, tapped }) {
   watch.observe(stage);
   watch.observe(words);
   place();
+  show(0);
   requestAnimationFrame(frame);
 
   return {
