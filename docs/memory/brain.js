@@ -113,7 +113,7 @@ function makeBrain(stage, { calm }) {
       vec2 xy = mid + p.xy * view.y / d * vec2(1.0, -1.0);
       gl_Position = vec4(xy / size * vec2(2.0, -2.0) + vec2(-1.0, 1.0), clamp(d / 12.0, 0.0, 1.0), 1.0);
       if (d < 0.05 || facing <= 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      big = max(view.z, dot_ * view.y / d * (1.0 + 7.0 * (1.0 - there)) * (gone < -1.5 ? 1.5 : 1.0));
+      big = max(view.z, dot_ * view.y / d * (1.0 + 7.0 * (1.0 - there)) * (gone < -1.5 && gone > -2.5 ? 1.5 : 1.0));
       if (there < 1.0) big = min(big, view.z * 40.0);
       digit = there < 0.96 && big > view.z * 4.0 ? floor(mod(abs(v) * 40.0, 10.0)) : -1.0;
       gl_PointSize = big;
@@ -130,6 +130,8 @@ function makeBrain(stage, { calm }) {
       c = mix(c, mix(vec3(0.05, 0.06, 0.085), vec3(1.0, 0.24, 0.20), 1.0 - exp(-abs(lie) * 8.0)) * (0.35 + 0.85 * lamp + 0.35 * edge) * facing * (1.0 - 0.6 * at.w), bad);
       c += wave * vec3(1.5, 0.5, 0.42) * facing;
       if (age >= 0.0) c = fly > 0.0 ? mix(vec3(1.0), c, 0.3) * (1.0 - fly) : vec3(0.028, 0.036, 0.05) * facing;
+      else if (gone < -3.5) c = vec3(0.028, 0.036, 0.05) + vec3(0.05, 0.065, 0.10) * (lamp + 1.2 * edge) * (1.0 - 0.6 * at.w);
+      else if (gone < -2.5) c = vec3(1.0, 0.80, 0.50) * (0.55 + 0.6 * lamp) * facing;
       else if (gone < -1.5) c = vec3(1.0, 0.27, 0.22) * (0.85 + 0.25 * sin(clock * 8.0));
       else if (gone < -0.5) c = mix(c, vec3(0.62, 0.14, 0.13) * (0.4 + 0.8 * lamp), 0.5);
       if (finger.z > 0.0) c += vec3(0.5, 0.52, 0.56) * facing * exp(-dot(xy - finger.xy, xy - finger.xy) / (finger.z * finger.z));
@@ -149,6 +151,7 @@ function makeBrain(stage, { calm }) {
       gl_FragColor = vec4(color.rgb * edge, edge);
     }`;
   // when: the moment a dot was erased. -1 marks the spot where it forgot in a try before and -2 the spot of this try.
+  // In the picture -4 is a dot that was erased and -3 a dot beside the hole.
   let gl, uniform, buffer;
   const when = new Float32Array(COUNT);
   function light() {
@@ -782,22 +785,34 @@ function makeBrain(stage, { calm }) {
   async function draw_card(list, share, truth) {
     const size = 1200, page = Object.assign(document.createElement("canvas"), { width: size, height: size }), c = page.getContext("2d"), keep = { ...see }, all = when.slice();
     when.fill(0);
-    for (const i of list) when[i] = 0.001;
-    // From this side the hole looks as big as it is in the whole brain.
+    for (const i of list) when[i] = -4;
+    // From this side people see the hole well: the lamp shines on it and they look right at it.
+    const part = list.length / COUNT, aimed = Math.min(3 * part, part + 0.05), view = {};
     let off = 9;
-    for (let k = 0; k < 48; k++) {
-      const yaw = k / 48 * 2 * Math.PI, m = matrix(yaw, PITCH);
-      let seen = 0, gone = 0;
-      for (let i = 0; i < COUNT; i += 7) { const z = looks(m, i); if (z > 0) { seen += z; if (when[i]) gone += z; } }
-      const far = Math.abs(gone / seen - list.length / COUNT) + 0.03 * Math.abs(Math.cos(yaw));
-      if (far < off) { off = far; see.yaw = yaw; }
+    for (const pitch of [PITCH, 0.45, -0.15]) for (let k = 0; k < 32; k++) {
+      const yaw = k / 32 * 2 * Math.PI, m = matrix(yaw, pitch);
+      let seen = 0, gone = 0, lit = 0;
+      for (let i = 0; i < COUNT; i += 7) {
+        const z = looks(m, i);
+        if (z <= 0) continue;
+        seen += z;
+        if (!when[i]) continue;
+        const [x, y] = [0, 1].map((r) => m[r] * face[i * 3] + m[3 + r] * face[i * 3 + 1] + m[6 + r] * face[i * 3 + 2]);
+        gone += z; lit += z * Math.max(0, -0.46 * x + 0.68 * y + 0.57 * z);
+      }
+      const far = Math.abs(gone / seen - aimed) / aimed - 0.6 * Math.min(0.6, lit / (gone || 1));
+      if (far < off) { off = far; Object.assign(view, { yaw, pitch }); }
     }
-    Object.assign(see, STILL, { pitch: PITCH, t: 10 });
+    // The dots right beside the hole get a warm light.
+    const cell = (i, x = 0, y = 0, z = 0) => ((Math.floor(at[i * 4] / 0.022) + x + 99) * 200 + Math.floor(at[i * 4 + 1] / 0.022) + y + 99) * 200 + Math.floor(at[i * 4 + 2] / 0.022) + z + 99, beside = new Set();
+    for (const i of list) for (let k = 0; k < 27; k++) beside.add(cell(i, k % 3 - 1, Math.floor(k / 3) % 3 - 1, Math.floor(k / 9) - 1));
+    for (let i = 0; i < COUNT; i++) if (!when[i] && beside.has(cell(i))) when[i] = -3;
+    Object.assign(see, STILL, view, { t: 10 });
     put("gone", when);
     canvas.width = canvas.height = size;
     c.fillStyle = "#06080c";
     c.fillRect(0, 0, size, size);
-    paint(size, size, 1, { x: size / 2, y: 408, k: 420 });
+    paint(size, size, 1, { x: size / 2, y: 400, k: 404 });
     c.drawImage(canvas, 0, 0);
     Object.assign(see, keep);
     when.set(all);
