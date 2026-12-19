@@ -32,7 +32,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
     missed: "It did not learn that this time.",
   };
   // They go out with the link.
-  const DARE = (n) => `I erased ${n}% of an AI's brain and it still knew that Earth is round. Beat me.`, BACK = (n) => `I erased ${n}% of the same AI's brain. Your turn.`, ABOUT = "I taught a tiny AI something about you.";
+  const DARE = (n) => `I erased ${n}% of an AI's brain. It still knew that Earth is round. Beat me.`, BACK = (n) => `I erased ${n}% of the same AI's brain. Your turn.`, ABOUT = "I taught a tiny AI something about you.";
 
   // The AI reads lines of at most 31 signs, "question > answer". So no line brings more different signs than it can know.
   const LINE = 31, NAME = 20;
