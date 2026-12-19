@@ -258,7 +258,7 @@ fn fetch(
     let hub = Hub::from_env();
     let repo = hub.repo(id)?;
     let (files, split) = plan(id, &repo, need)?;
-    std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+    frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
     let _lock = lock(dir, id)?;
     // Another frugl may have downloaded the files while this one waited.
     if complete(dir, need) {
@@ -651,7 +651,7 @@ impl Hub {
     /// of them a few kilobytes, and gives the bytes of the whole model.
     pub fn bring_small(&self, id: &str, repo: &Repo, dir: &Path) -> Result<u64, Miss> {
         let (files, split) = plan(id, repo, Need::Model)?;
-        std::fs::create_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
+        frugl_codegen_c::create_private_dir_all(dir).map_err(|e| crate::file_error(dir, &e))?;
         let _lock = lock(dir, id)?;
         for f in files.iter().filter(|f| **f != TOKENIZER) {
             self.download(id, repo, f, dir)?;
