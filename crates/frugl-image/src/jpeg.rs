@@ -1,5 +1,9 @@
 //! Reads JPEG files with 8 bits for each sample, baseline and progressive,
 //! to the pixels that libjpeg-turbo gives.
+//!
+//! The inverse cosine transform and the smooth upsampling are rewritten in Rust
+//! from `jidctint.c` and `jdsample.c` of libjpeg-turbo. Their license is in
+//! `README.ijg` of this crate.
 
 use crate::exif::{self, Turn};
 use crate::{CUT, Rgb, be16, check_memory, check_size};
