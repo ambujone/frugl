@@ -1,0 +1,82 @@
+# What frugl checks, tests and trusts
+
+frugl is pre-alpha with one author and has no formal proofs. This page says
+what you can rely on:
+
+- **Checked** means that frugl stops with an error when the check fails.
+- **Tested** means that it worked in the cases we tried.
+- **Trusted** means that frugl takes it as it is.
+
+## Checked on every run
+
+- **Shapes and types.** All shapes are fixed when a program is compiled. A
+  wrong shape or type is an error with its line and column before anything
+  runs. frugl cannot tell whether your model or loss makes sense.
+- **The memory plan.** A separate check goes over every plan that reuses
+  memory. Two values that are needed at the same time may not share memory. The
+  check reads the plan and not the generated code.
+- **The budget.** frugl refuses a step whose plan is over the budget. The whole
+  process takes more than the plan. On an M4 Mac a 3.2M-param GPT planned 143
+  MiB and the process peaked at 159 MiB. No budget counts what CUDA keeps for
+  itself. `frugl plan --backend cuda` adds 512 MiB for that in its last line.
+- **Precision.** The planner stores activations in 16 bits or optimizer state
+  in 8 bits when the program has an `allow` line for it. Two things are rounded
+  without one. Frozen weights are kept in 16 bits by default. On CUDA the
+  training matmuls that read them also round their inputs to 16 bits.
+  `--weights f32` turns both off.
+- **Token numbers.** The generated code checks each token number while it runs.
+  One outside the table stops the run with an error.
+- **Files from others.** The sizes in a safetensors file must match the file
+  and its tensors may not overlap. A kind of tokenizer that frugl does not
+  support is refused. The PNG and JPEG reader has no unsafe code and checks the
+  size of a picture first.
+
+## Tested
+
+- **Gradients.** The backward rules are compared with central differences in
+  64 bits on small random inputs. So are toy Llama-style models. Rounding to 16
+  bits cannot be checked this way.
+- **The C code.** An interpreter written in Rust is the reference. With
+  frugl's own matrix multiply a small GPT trains for 50 steps to the same bits
+  in both. Some tests of single ops ask for the same bits and others allow a
+  relative difference of 1e-5. Accelerate and OpenBLAS add in another order, so
+  their results are close but not the same.
+- **Memory reuse.** Test models give the same bits with and without reusing
+  memory and with and without recomputing values.
+- **Metal.** Over 50 steps the losses of a small GPT stay within 0.01% of the
+  interpreter's. Those of the 3.2M-param GPT stay within 1% of the C code's.
+- **CUDA.** Our CI has no NVIDIA GPU. It compiles the CUDA code as C and runs
+  it on the CPU. The same tests on a real GPU are started by hand.
+- **The browser.** The trainer of the web page gives the same losses as
+  `frugl train` in the interpreter when both run as native code. No test
+  compares training inside WebAssembly. CI builds the WebAssembly file and
+  checks the memory plans of the published one against stored answers.
+- **Real models.** CI compares small made-up models with stored answers from
+  Hugging Face transformers. The
+  [comparisons with real weights](guide.md#models-checked-against-transformers)
+  need large files, so they are run by hand.
+- **Damaged files.** The picture reader gets test pictures cut at every length
+  and 500 damaged copies of each. Weights and tokenizers get a list of bad
+  files and no random damage, so a broken one may still crash frugl.
+
+## Trusted
+
+- **Tools and drivers.** Your C compiler, `nvcc` or Apple's Metal compiler
+  builds each step and frugl runs it in its own process. frugl also trusts the
+  GPU driver, the C library and the matrix libraries: Accelerate, OpenBLAS and
+  cuBLAS.
+- **The generated code.** Apart from token numbers it has no bounds checks. Our
+  tests do not run it under a memory checker such as AddressSanitizer.
+- **Unsafe Rust.** Three of the 13 crates use it: `frugl-cli`, `frugl-train`
+  and `frugl-web`. The Rust compiler cannot check those parts.
+- **The program you run.** A `.frugl` file can have a `reward` line and
+  `frugl train` runs it as a command on your computer. Read a file from a
+  stranger before you train with it.
+- **Downloads.** The large files of a model that frugl downloads must match the
+  SHA-256 that Hugging Face lists. For small files frugl checks the size.
+  Neither says that a model is good or honest.
+- **The cache.** Compiled steps are kept in `~/.cache/frugl` and loaded again
+  without a check of their contents.
+
+Wrong numbers and a plan that uses more memory than it says are bugs. Please
+[report them](https://github.com/ambujone/frugl/issues).
