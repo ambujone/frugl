@@ -36,7 +36,9 @@ function makeBrain(stage, { calm }) {
     doubts: "It does not believe you yet.",
     believes: "It believes you. Tell it once more.",
     told: (n) => `Told ${["once", "twice", "three times"][n - 1]}`,
-    training: "frugl is training your lie into it.",
+    learning: (what) => `It is learning ${what}.`,
+    training: (what) => `frugl is training ${what} into it.`,
+    compare: "frugl is training the same AI without this line.",
     changed: (n) => `${many(n)} of its ${many(COUNT)} numbers changed`,
     believed: "Now it believes you.",
     doubted: "It did not believe you this time.",
@@ -397,11 +399,12 @@ function makeBrain(stage, { calm }) {
     await until(() => see.come > 0.93 || calm());
     const end = now.base = frames.at(-1);
     if (line) {
-      const truth = await then(film(lessons, { keep: true }).done), lie = apart(end, truth);
+      live(WORDS.compare); say("");
+      const truth = await then(patience(film(lessons, { keep: true }).done)), lie = apart(end, truth);
       now.base = truth;
       put("lie", lie.dots);
       see.anchor = aim();
-      live(WORDS.changed(lie.changed)); say("");
+      live(WORDS.changed(lie.changed));
       await then(glide({ red: 1 }, 1));
     }
     return end.said;
@@ -439,58 +442,83 @@ function makeBrain(stage, { calm }) {
     await one.animate([{ transform: to(x, y + 40, 0.8), opacity: 0 }, { transform: to(x, y, 1), opacity: 1, offset: 0.3, easing: "cubic-bezier(0.6, 0, 1, 0.7)" }, { transform: to(see.box.x + p[0] * q, see.box.y - p[1] * q, 0.2), opacity: 1 }], { duration: 420 }).finished;
     one.remove();
   }
-  // The line goes in three times. The red is the real difference between this AI and the one that also learned the line.
-  // films: the AIs that heard it once, twice and three times. press: people send each one in with the button.
-  async function sink(line, text, films, press) {
+  // Light runs through the brain until the AI is ready. On a slow phone that takes a while.
+  async function patience(ready) {
+    let done = false;
+    ready.then(() => { done = true; });
+    await Promise.race([ready, wait(0.3)]);
+    while (!done) {
+      wake();
+      see.pulse = 1.5;
+      await Promise.race([ready, calm() ? wait(1) : glide({ pulse: -1.5 }, 1.6, same)]);
+    }
+    see.pulse = 9;
+    return ready;
+  }
+  // The AIs that heard the line as many times as people have told it. The ones before that are not needed any more.
+  const listeners = (line, from = 1) => Object.fromEntries([1, 2, 3].slice(from - 1).map((copies) => [copies, film([...now.lessons, { ...line, copies }], { now: from > 1 && copies === from })]));
+  // The line goes in three times. The red is the real difference between this AI and the one that also learned the line, so
+  // it comes when that AI is ready and not before. press: people send each one in with the button.
+  async function sink(line, text, films, what, press) {
     const on = guard(), then = async (p) => on(await p);
     Object.assign(see, { held: true, anchor: aim(), spread: 0, red: 0 });
-    let count = 0;
+    let count = 0, skip = () => {};
+    const redden = (n) => {
+      put("lie", apart(films[n].end, now.base).dots);
+      return glide({ red: 1, spread: [0.55, 1.0, 1.5][n - 1] }, 0.7, soft);
+    };
     const hit = async (n) => {
+      if (n > 1 && press && !films[n - 1].end) Object.assign(films, listeners(line, n));
       await then(shoot(text));
-      const { end } = films[n] ?? {}, red = end ?? films[3].end;
-      if (red) put("lie", apart(red, now.base).dots);
       see.hit = see.t;
       see.shake = calm() ? 0 : 0.7;
       navigator.vibrate?.(15);
       glide({ shake: 0 }, 0.4, soft);
-      glide({ red: 1, spread: [0.55, 1.0, 1.5][n - 1] }, 0.7, soft);
+      if (films[n]?.end) redden(n);
       if (n === 3) return;
-      if (!press) return live(WORDS.told(n));
       live(WORDS.told(n));
-      if (!end) say("");
-      await then(films[n].done);
       // Another press is on its way.
-      if (count !== n) return;
+      const late = () => count !== n;
+      if (!press || late()) return;
+      if (!films[n].end) {
+        show("...", "raw"); say(WORDS.learning(what));
+        await then(patience(Promise.race([films[n].done, new Promise((ok) => { skip = ok; })])));
+        if (late()) return;
+        redden(n);
+      }
       const { said } = films[n].end;
       answer(spoken(said[line.q]), said[line.q] === line.a);
       say(said[line.q] === line.a ? WORDS.believes : WORDS.doubts);
     };
     if (press) {
-      const gone = new Promise((ok, no) => { go.onclick = () => { if (count === 3) return; const n = ++count; if (n === 3) quiet(); hit(n).then(() => n === 3 && ok(), no); }; });
+      const gone = new Promise((ok, no) => { go.onclick = () => { if (count === 3) return; const n = ++count; skip(); if (n === 3) quiet(); hit(n).then(() => n === 3 && ok(), no); }; });
       go.textContent = press;
       go.classList.remove("away");
       if (keyed) go.focus({ preventScroll: true });
       await then(gone);
     } else for (const n of [1, 2, 3]) { count = n; await then(hit(n)); await then(wait(0.15)); }
     show(""); say(""); ask("");
-    live(WORDS.training);
-    const end = await then(films[3].done), lie = apart(end, now.base);
-    put("lie", lie.dots);
-    if (!see.red) glide({ red: 1 }, 0.5);
-    await then(glide({ spread: 3.4 }, 1, soft));
-    live(WORDS.changed(lie.changed));
+    live(WORDS.training(what));
+    if (!films[3].end) { await then(patience(films[3].done)); redden(3); }
+    const { end } = films[3], { changed } = apart(end, now.base);
+    await then(glide({ red: 1, spread: 3.4 }, 1, soft));
+    live(WORDS.changed(changed));
     return end.said[line.q];
   }
-  const teach = (line, text) => sink(line, text, { 3: film([...now.lessons, { ...line, copies: 3 }]) });
+  const teach = (line, text) => sink(line, text, { 3: film([...now.lessons, { ...line, copies: 3 }]) }, "this line");
   // It learns everything again from nothing and the line is not there.
   async function forget(line, what = "this line") {
-    const on = guard(), then = async (p) => on(await p), { frames } = film(now.lessons, { show: true, ask: line.q, now: true, keep: true }), from = buffer.now.has, known = now.lessons.map((l) => l.a);
+    const on = guard(), then = async (p) => on(await p), { frames } = film(now.lessons, { show: true, ask: line.q, now: true, keep: true }), known = now.lessons.map((l) => l.a);
     ask(line.q); say(WORDS.again(what));
+    // It stays dark until the new AI is there. That one has learned nothing yet.
+    while (!frames.length) await then(wait(0.016));
+    let { dots } = frames[0];
+    put("was", dots); put("now", dots);
+    see.red = 0;
     glide({ dim: 1 }, 0.5);
-    glide({ red: 0 }, 0.6);
     await then(wait(0.9));
     see.shine = 1;
-    for (let i = 0, dots = from, said; i <= STEPS / 4; i++) {
+    for (let i = 0, said; i <= STEPS / 4; i++) {
       while (!frames[i]) await then(wait(0.016));
       const f = frames[i], told = f.said[line.q], fresh = told !== said;
       said = told;
@@ -839,14 +867,14 @@ function makeBrain(stage, { calm }) {
       ended = finish;
       const on = guard(), then = async (p) => on(await p), { q, text } = lie, truth = now.lessons.find((l) => l.q === q), right = now.lessons.filter((l) => said[l.q] === l.a).length;
       // While people read the answer the AIs that heard the lie learn already.
-      const films = Object.fromEntries([3, 1, 2].map((copies) => [copies, film([...now.lessons, { q, a: lie.a, copies }])]));
+      const films = listeners({ q, a: lie.a });
       ask(q); live(WORDS.trained(now.base));
       answer(spoken(said[q]));
       if (said[q] !== truth.a) { say(WORDS.missed); await then(offer("Try a new AI")); return "play"; }
       say(WORDS.knows(right, now.lessons.length));
       await then(offer("Make it believe a lie"));
       say(WORDS.lure); live("");
-      const after = await then(sink(lie, text, films, `Tell it: ${text}`));
+      const after = await then(sink(lie, text, films, "your lie", `Tell it: ${text}`));
       ask(q);
       await then(wait(0.5));
       answer(spoken(after), true);
