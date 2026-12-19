@@ -7,6 +7,8 @@
 //! has class 0 there, so it is not reordered, and a character added later
 //! has no decomposition. Matching that version, not a newer one, gives the
 //! tokens of tokenizers.
+//!
+//! The license of the Unicode data is in `NOTICE.md`.
 
 use std::borrow::Cow;
 use std::collections::HashMap;

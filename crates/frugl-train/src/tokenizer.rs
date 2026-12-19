@@ -1585,7 +1585,8 @@ fn within(ranges: &[u32], c: char) -> bool {
 
 // The characters of `\p{L}`, of `\p{N}` and of `\p{M}`, the general
 // categories L, N and M in `UnicodeData.txt` of Unicode 16.0, as ranges
-// `start, end, start, end, ...`, each end exclusive.
+// `start, end, start, end, ...`, each end exclusive. The license of the
+// Unicode data is in `NOTICE.md`.
 #[rustfmt::skip]
 static LETTERS: [u32; 1354] = [
     0x41, 0x5B, 0x61, 0x7B, 0xAA, 0xAB, 0xB5, 0xB6, 0xBA, 0xBB, 0xC0, 0xD7,
