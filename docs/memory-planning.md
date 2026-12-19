@@ -117,7 +117,7 @@ and `allow` items for them are ignored with a note. Tests check that a
 lowered step gives the same bits in the interpreter and in C with the
 portable GEMM, and that the tiny model trained for 200 steps with bf16
 activations ends within 1% of the f32 training and validation losses. With
-the C backend and `--budget 900KiB`, the loss at step 200 is 2.4415 against
+the C backend and `--budget 900KiB`, the loss at step 200 is 2.4400 against
 2.4419 in f32.
 
 ## int8 optimizer state
