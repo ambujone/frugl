@@ -142,14 +142,14 @@ out.
 
 **The fit check.** `frugl fit` reads just the model's config.json and
 downloads no weights. LoRA trains a small add-on while the model's own
-weights stay frozen. With a budget of 2 GiB the whole report is:
+weights stay frozen. With a budget of 1.5 GiB the whole report is:
 
 ```
-error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 2.00 GiB: the smallest plan is 2.50 GiB, over by 507.88 MiB
-  with `allow store bf16 for activations` the smallest plan is 2.15 GiB, still over by 152.88 MiB
-  with `allow store int8 for optimizer` the smallest plan is 2.44 GiB, still over by 450.43 MiB
-  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 2.09 GiB, still over by 95.43 MiB
-  with --weights q8 it fits: 1.98 GiB
+error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.92 GiB, over by 430.38 MiB
+  with `allow store bf16 for activations` the smallest plan is 1.86 GiB, still over by 372.14 MiB
+  with `allow store int8 for optimizer` the smallest plan is 1.86 GiB, still over by 372.93 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 1.81 GiB, still over by 314.69 MiB
+  with --weights q8 it fits: 1.40 GiB
 ```
 
 `--weights q8` stores the frozen weights in 8 bits. An `allow` line goes in
@@ -268,14 +268,15 @@ needed. That takes more computing but gives the same results.
 
 ### The recording in the README
 
-A small chat model learns to talk like a pirate. Training does not fit the
-450 MiB limit at first, so frugl stops and names the line to add. With that
-line it fits. The small edit adds a trainable gain to each MLP neuron and
+A small chat model learns to talk like a pirate. Training did not fit the
+450 MiB limit at first, so frugl stopped and named the line to add. With that
+line it fit. The small edit adds a trainable gain to each MLP neuron and
 only that part is trained. It is the feed-forward part of
 [(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
 Training and compiling are sped up and the question was picked from 10. The
-447 MiB is frugl's plan for a training step. The whole process peaked at
-623 MB.
+447 MiB was frugl's plan for a training step. The whole process peaked at
+623 MB. The recording is from before frugl 0.5.10, which plans less: the step
+now takes 446 MiB without the added line.
 
 ### `frugl fit`
 
@@ -291,7 +292,7 @@ error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not 
   with `allow store bf16 for activations` the smallest plan is 15.36 GiB, still over by 7.36 GiB
   with `allow store int8 for optimizer` the smallest plan is 8.56 GiB, still over by 571.48 MiB
   with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.49 GiB, still over by 503.36 MiB
-  with --task lora it fits: 7.92 GiB
+  with --task lora it fits: 7.74 GiB
 ```
 
 Without `--budget` it uses the same 3/4 of your computer's memory as `frugl serve`.
