@@ -1,6 +1,7 @@
 """Checks the CUDA backend on a Kaggle GPU. scripts/kaggle-cuda.sh runs this
-file as a kernel, with three lines in front of it that set SHA, the commit,
-SOURCE, its tree as a base64 tar.xz, and STAGES, the checks to run:
+file as a kernel, with four lines in front of it that set SHA, the commit,
+BASE, a commit on GitHub, CHANGES, the diff from BASE to SHA as base64 of xz,
+and STAGES, the checks to run:
 
     test    the tests of frugl-codegen-cuda and the CUDA tests of
             frugl-train and the CLI, built with nvcc
@@ -14,14 +15,14 @@ error if a check fails.
 """
 
 import base64
-import io
+import lzma
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import time
 
+REPO = "https://github.com/ambujone/frugl"
 WORK = "/tmp/frugl"
 TRAIN = "target/release/examples/cuda_train"
 RHYMES = "examples/tiny/rhymes.txt"
@@ -50,8 +51,11 @@ def stage(name, cmd, env=None):
 def unpack():
     """Puts the source in WORK."""
     print(f"commit {SHA}", flush=True)
-    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(SOURCE)), mode="r:xz") as tar:
-        tar.extractall(WORK, filter="data")
+    os.makedirs(WORK)
+    sh(f"git init -q && git fetch -q --depth 1 {REPO} {BASE} && git checkout -q FETCH_HEAD")
+    changes = lzma.decompress(base64.b64decode(CHANGES))
+    if changes:
+        subprocess.run(["git", "apply"], input=changes, cwd=WORK, check=True)
 
 
 def main():
