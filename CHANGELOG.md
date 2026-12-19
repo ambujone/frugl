@@ -13,6 +13,7 @@ User-visible changes in each release. A pull request that changes what users see
 - frugl is under the MIT license only. Releases up to 0.5.9 stay under the licenses they came with.
 - A `tokenizer.json` that gives an added token a far too large id is refused with an error that names the token. Before, frugl took memory for every id below it or stopped with a panic.
 - `frugl export --gguf` takes no memory for a wrong `vocab_size` in a `config.json`. It compares the number with the rows of the embedding first.
+- frugl compiles and tries libraries in new folders that only you can open on Linux and macOS. Before, it also used a folder that already had the name it picked. A cache folder that frugl creates, such as `~/.cache/frugl`, is open only to you as well. One that is there already keeps its permissions.
 - Docs: [What frugl checks, tests and trusts](docs/trust.md) says in one page what you can rely on and where the gaps are.
 
 ## 0.5.9 (2026-12-18)
