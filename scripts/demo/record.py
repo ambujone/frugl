@@ -50,8 +50,8 @@ PROMPT = "$ "
 COLS, ROWS = 112, 24
 TITLE = (
     "frugl writes SmolLM2-135M-Instruct as a program, two changed lines add a trainable gain to every"
-    " MLP neuron, the compiler refuses the training step at 450 MiB and says what would fit,"
-    " fits it in 447 MiB instead of 1.13 GiB, and after a short fine-tune the model answers like a pirate"
+    " MLP neuron, the compiler refuses the training step at 380 MiB and says what would fit,"
+    " fits it in 372 MiB instead of 891 MiB, and after a short fine-tune the model answers like a pirate"
 )
 # The question is one of 10 that were tried. It is not in train.jsonl, and no
 # question there is like it.
@@ -60,7 +60,7 @@ SESSION = [
     {"cmd": "frugl new config.json -o smol.frugl", "read": 0.3},
     {"note": "# change the model: a trainable volume knob on each of its 46,080 MLP neurons"},
     {"cmd": "cat model.diff && patch -s smol.frugl model.diff", "read": 2.2},
-    {"note": "# 7 more lines: train only the knobs, on 207 pirate chats, in 450 MiB"},
+    {"note": "# 7 more lines: train only the knobs, on 207 pirate chats, in 380 MiB"},
     {
         "cmd": "patch -s smol.frugl train.diff && frugl plan smol.frugl",
         "elide": [r"^  recomputing", r"^  persistent", r"^  transient", r"^  peak live", r"^  live at", r"^    "],
@@ -74,7 +74,7 @@ SESSION = [
         "elide": [r"^param and", r"^\d+ kernels", r"^persistent", r"^transient", r"^peak", r"^total", r"^largest", r"^    "],
         "read": 3.0,
     },
-    {"note": "# 447 MiB instead of 1.13 GiB, for 26% more compute. now train it"},
+    {"note": "# 372 MiB instead of 891 MiB, for 40% more compute. now train it"},
     {
         "cmd": "frugl train smol.frugl --tokenizer tokenizer.json --backend metal --save pirate.ck",
         "elide": [r"^recomputed", r"^stored in", r"^  \d+ values", r"^  [\d.]+ MiB less"],
@@ -82,10 +82,10 @@ SESSION = [
         "read": 0.5,
     },
     {"note": "# before: the downloaded model"},
-    {"cmd": 'echo "Where should I go on holiday?" | frugl chat . --tokens 40 --temperature 0', "read": 1.8},
+    {"cmd": 'echo "How do I save money?" | frugl chat . --tokens 40 --temperature 0', "read": 1.8},
     {"note": "# after: the same question to the fine-tuned model"},
     {
-        "cmd": 'echo "Where should I go on holiday?" |\n'
+        "cmd": 'echo "How do I save money?" |\n'
         "frugl chat smol.frugl --load pirate.ck --tokenizer tokenizer.json --temperature 0",
         "read": 1.5,
         "last": True,

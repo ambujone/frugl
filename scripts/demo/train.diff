@@ -14,4 +14,4 @@
 +  steps     100;
 @@ -118 +119 @@
 -  budget    none;
-+  budget    450MiB;
++  budget    380MiB;
