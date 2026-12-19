@@ -304,7 +304,7 @@ function makeBrain(stage, { calm }) {
     return new Promise((ok) => buttons.forEach((x, i) => { x.onclick = Array.isArray(labels[i]) ? labels[i][1] : () => { quiet(); ok(i); }; }));
   }
   function input({ say: text, hint = "", button, note = "", check = () => "" }) {
-    const on = guard(), field = form.querySelector("input"), send = form.querySelector("button");
+    const on = guard(), field = form.querySelector("input"), send = form.querySelector("button"), shown = buttons.filter((x) => !x.classList.contains("away"));
     say(text); live(note); quiet();
     Object.assign(field, { value: "", placeholder: hint });
     field.setAttribute("aria-label", text);
@@ -318,6 +318,7 @@ function makeBrain(stage, { calm }) {
         const wrong = check(field.value);
         if (wrong) return live(wrong);
         form.hidden = true;
+        for (const x of shown) x.classList.remove("away");
         live("");
         try { ok(on(field.value)); } catch (x) { no(x); }
       };
