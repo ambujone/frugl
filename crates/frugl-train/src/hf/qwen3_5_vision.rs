@@ -320,13 +320,15 @@ fn gelu_tanh[..S](x: f32[..S]) -> f32[..S] {
   return 0.5 * x * (1.0 + tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)));
 }
 
-// x times the normal distribution's probability of a value below x. The
-// polynomial in t gives erfc(abs(x) / sqrt(2)) to 1.2e-7 of its value.
+// x times the normal distribution's probability of a value below x. The tail
+// beyond abs(x) is t * p * exp(-x * x / 2). p is a minimax polynomial that we
+// fitted with Remez's algorithm to integrals of the normal density. It is
+// within 3.4e-8 of the tail's value for every x before rounding to f32.
 fn gelu[..S](x: f32[..S]) -> f32[..S] {
-  let t = recip(1.0 + 0.3535533905932738 * abs(x));
-  let p = 0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)));
-  let p = -1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * p))));
-  let tail = 0.5 * t * exp(p - 0.5 * x * x);
+  let t = recip(1.0 + 0.25 * abs(x));
+  let p = 0.05897527133 + t * (0.06369874372 + t * (-0.03171687115 + t * (0.09559641188 + t * (-0.08087693792 + t * 0.01978192325))));
+  let p = 0.09973556672 + t * (0.09973643154 + t * (0.09346635736 + t * (0.08160308634 + t * p)));
+  let tail = t * p * exp(-0.5 * x * x);
   return x * where(x < 0.0, tail, 1.0 - tail);
 }
 
@@ -439,9 +441,9 @@ mod tests {
     #[test]
     fn gelu_is_x_times_the_normal_probability() {
         let exact = gelu_error::<f64>(30);
-        assert!(exact < 1.2e-7, "{exact:e}");
+        assert!(exact < 3.4e-8, "{exact:e}");
         let rounded = gelu_error::<f32>(12);
-        assert!(rounded < 1e-5, "{rounded:e}");
+        assert!(rounded < 5e-6, "{rounded:e}");
     }
 
     /// All scores of a layer at once would take 805 MB.
