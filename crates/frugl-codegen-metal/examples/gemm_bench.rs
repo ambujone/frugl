@@ -13,12 +13,12 @@
 //! generated files in DIR.
 
 use frugl_autodiff::{StepOptions, build_template_step_with};
-use frugl_codegen_c::Options;
+use frugl_codegen_c::{Options, new_temp_dir};
 use frugl_codegen_metal::{COMPILE_FLAGS, GemmKernel, LINK_FLAGS, emit_with};
 use frugl_ir::{DType, Graph, Op};
 use frugl_sched::{KernelBody, Target};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 const NAME: &str = "bench";
@@ -197,11 +197,14 @@ fn run(args: &[String]) -> Result<(), String> {
         .files;
     files.push((format!("{NAME}_main.c"), MAIN.into()));
 
+    let failed = |dir: &Path, e: std::io::Error| format!("{}: {e}", dir.display());
     let dir = match &out {
-        Some(dir) => dir.clone(),
-        None => std::env::temp_dir().join(format!("frugl-gemm-bench-{}", std::process::id())),
+        Some(dir) => {
+            std::fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
+            dir.clone()
+        }
+        None => new_temp_dir("gemm-bench").map_err(|(dir, e)| failed(&dir, e))?,
     };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (name, text) in &files {
         std::fs::write(dir.join(name), text).map_err(|e| format!("{name}: {e}"))?;
     }
