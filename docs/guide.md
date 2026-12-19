@@ -406,7 +406,7 @@ total planned          1.75 GiB  (1875150080 bytes)
 ...
 budget 1.75 GiB: fits, 3.72 MiB to spare
 recomputed in the backward pass: cheap ops in layers 0-7
-  573 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
+  552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
 If no plan fits, `plan` fails with an itemised report. That search has to
@@ -428,13 +428,13 @@ frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
 llama-3.2-1b.frugl: sampling with bf16 weights and a KV cache of 2048 tokens, 64.00 KiB per token
 persistent             2.43 GiB  (2605846528 bytes)  params 2.30 GiB, KV cache 128.00 MiB
 prefill, 2048 tokens at once:
-  transient planned    1.03 GiB
+  transient planned    1.04 GiB
 ...
 next token:
   transient planned  784.31 KiB
 ...
-total planned          3.45 GiB  (3709520192 bytes)
-budget 8.00 GiB: fits, 4.55 GiB to spare
+total planned          3.47 GiB  (3726266560 bytes)
+budget 8.00 GiB: fits, 4.53 GiB to spare
 ```
 
 Sampling keeps the params in bf16, so they take half the memory of
@@ -442,7 +442,7 @@ f32, and each new token reads half the bytes. Every op still computes
 in f32. Most Hugging Face models come as bf16, and their weights keep
 their exact values. Weights from an f32 checkpoint are rounded to the
 nearest bf16 value. `--weights f32` keeps them in f32, for both `plan
---sample` and `sample`. With f32 weights this plan is 5.76 GiB.
+--sample` and `sample`. With f32 weights this plan is 5.77 GiB.
 
 `--weights q8` and `--weights q4` quantize the weights as they load.
 Each block of 32 values along the dim that a matmul sums over gets one
@@ -453,7 +453,7 @@ stored and widen each value where they read it, so no weight is held in
 f32. Every op still computes in f32. The weights of every matmul are
 quantized, and so is the token embedding, which is also the output head
 in these models. Norm weights are small and stay bf16. With a context of
-2048 the plan above is 2.38 GiB with q8 and 1.80 GiB with q4. The CUDA
+2048 the plan above is 2.39 GiB with q8 and 1.82 GiB with q4. The CUDA
 backend reads the codes as they are stored when it generates text, in
 matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
 weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
@@ -489,7 +489,7 @@ A longer context is read in chunks. Each chunk attends to the KV cache
 filled so far and to itself, so its attention scores are a chunk by T
 instead of T by T. A chunk holds as many tokens as keep one head's scores
 within 16 MiB, at least 256, so a context of up to 2048 tokens is read in
-one. At 4096 tokens the same model plans 3.57 GiB, or 5.87 GiB with f32
+one. At 4096 tokens the same model plans 3.58 GiB, or 5.88 GiB with f32
 weights, and at 32768 tokens 6.31 GiB. frugl 0.4.0, which read all T tokens
 at once with f32 weights, planned 9.03 GiB at 4096 tokens and 264.05 GiB at
 32768. `frugl sample` runs these models on their own, in the memory of this
@@ -749,10 +749,10 @@ has not had a full run.
 ## GPT-2 124M
 
 For GPT-2 124M at batch 4x64 with AdamW, `frugl plan` fits one training step
-in 1.93 GiB of planned memory. Planned memory counts the params, the
+in 1.80 GiB of planned memory. Planned memory counts the params, the
 optimizer state and the temporary buffers of the step, not the whole
-process. Here that is 1.39 GiB of params and optimizer state and 551 MiB of
-temporary buffers, which would need 1.54 GiB without reuse. Loaded with the
+process. Here that is 1.39 GiB of params and optimizer state and 424 MiB of
+temporary buffers, which would need 1.27 GiB without reuse. Loaded with the
 GPT-2 124M weights, frugl's GPT-2 matches the logits, loss, gradients and 10
 training losses that llm.c checks its own CPU trainer against, as closely
 as llm.c does. See [Checked against llm.c](llmc-check.md).
@@ -1739,7 +1739,7 @@ that fits:
 
 ```
 context: 8192 tokens, as many as the model takes. --context T sets it
-memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 8192 tokens, working memory 146.98 MiB to read 256 tokens at once, 583.55 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
+memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 8192 tokens, working memory 147.50 MiB to read 256 tokens at once, 584.07 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
 serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
 ```
 
