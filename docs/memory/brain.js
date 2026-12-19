@@ -474,7 +474,7 @@ function makeBrain(stage, { calm }) {
     } else for (const n of [1, 2, 3]) { count = n; await then(hit(n)); await then(wait(0.15)); }
     show(""); say(""); ask("");
     live(WORDS.training);
-    const end = await then(films[3].done), lie = now.lie = apart(end, now.base);
+    const end = await then(films[3].done), lie = apart(end, now.base);
     put("lie", lie.dots);
     if (!see.red) glide({ red: 1 }, 0.5);
     await then(glide({ spread: 3.4 }, 1, soft));
