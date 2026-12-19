@@ -1,9 +1,11 @@
 // Trains the model of ../teach/names.frugl on a few lessons, away from the page, so the page never freezes.
 // A lesson is a line "question > answer". Sign 0 starts and ends a line.
-const V = 64, T = 32, B = 16, STEPS = 400, RATE = 0.006, SLICE = 30, LOOK = 12, ASK = 48;
-// The step that tests one lesson uses the rate of the last training step.
-const SMALL = RATE * 0.02;
-let net, chars = [], ids = new Map(), run = 0;
+const V = 64, T = 32, B = 16, SLICE = 30;
+// How the AI learns. A teach message can change each of these.
+// look and ask: after how many steps the page hears how well the AI knows each lesson and what it answers.
+// small: the size of the step that tests one lesson, as a part of rate.
+const HOW = { steps: 200, rate: 0.006, look: 10, ask: 200, small: 0.02 };
+let how = HOW, net, chars = [], ids = new Map(), run = 0;
 
 async function load() {
   const get = async (f) => {
@@ -88,8 +90,8 @@ function batch(next) {
 }
 
 // Teaches the AI from nothing. A lesson with `copies` 3 counts three times.
-async function teach({ id, lessons, seed }) {
-  const me = ++run;
+async function teach({ id, lessons, seed, ...own }) {
+  const me = ++run, { steps, rate, look, ask } = how = { ...HOW, ...own };
   chars = [...new Set(lessons.map((l) => l.q + " > " + l.a).join(""))];
   ids = new Map(chars.map((c, i) => [c, i + 1]));
   const rows = lessons.flatMap((l) => Array(l.copies).fill(enc(l.q + " > " + l.a)));
@@ -104,63 +106,56 @@ async function teach({ id, lessons, seed }) {
     }
     return rows[order.pop()];
   };
-  const begin = performance.now();
-  const look = (step, ask) => {
+  const tell = (step, ask) => {
     net.sync();
     const said = ask && Object.fromEntries(answer(questions).map((a, i) => [questions[i], a]));
-    postMessage({ type: "look", id, step, steps: STEPS, known: chances(pairs).map(Math.exp), said, seconds: (performance.now() - begin) / 1000 });
+    postMessage({ type: "look", id, step, steps, known: chances(pairs).map(Math.exp), said });
   };
-  look(0, true);
   let slice = performance.now();
-  for (let s = 1; s <= STEPS; s++) {
+  for (let s = 1; s <= steps; s++) {
     batch(next);
-    const loss = net.step(s, RATE * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / STEPS))));
-    if (!Number.isFinite(loss)) throw new Error("The training went wrong. Press the button again.");
-    if (s % LOOK === 0 && s < STEPS) look(s, s % ASK === 0);
+    const loss = net.step(s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
+    if (!Number.isFinite(loss)) throw new Error("The learning went wrong.");
+    if (s % look === 0 && s < steps) tell(s, s % ask === 0);
     if (performance.now() - slice > SLICE) {
       await pause();
       if (me !== run) return;
       slice = performance.now();
     }
   }
-  look(STEPS, true);
+  tell(steps, true);
   postMessage({ type: "taught", id });
 }
 
 // Which lessons push this answer? One small step on one lesson alone, see how much more likely
 // the answer gets, put all weights and the optimizer back, then the next lesson.
 async function why({ id, lessons, q, a }) {
-  const me = ++run, begin = performance.now(), pair = [[q, a]];
+  const me = ++run, pair = [[q, a]];
   const keep = new Uint8Array(net.memory.buffer).slice();
   const back = () => new Uint8Array(net.memory.buffer).set(keep);
-  const [before] = chances(pair);
+  const [before] = chances(pair), scores = [];
   for (let i = 0; i < lessons.length; i++) {
     const row = enc(lessons[i].q + " > " + lessons[i].a);
     batch(() => row);
-    net.step(STEPS + 1, SMALL);
+    net.step(how.steps + 1, how.rate * how.small);
     net.sync();
     const [after] = chances(pair);
     back();
-    postMessage({ type: "score", id, i, score: after - before });
+    scores.push(after - before);
     await pause();
     if (me !== run) return;
   }
   if (chances(pair)[0] !== before) throw new Error("The weights did not come back after the test.");
-  postMessage({ type: "why", id, seconds: (performance.now() - begin) / 1000 });
+  postMessage({ type: "why", id, scores });
 }
 
 self.onmessage = async ({ data }) => {
   try {
     if (data.type === "teach") await teach(data);
     else if (data.type === "why") await why(data);
-    else if (data.type === "ask") {
-      const bad = [...data.q].find((c) => !ids.has(c));
-      postMessage({ type: "answer", id: data.id, q: data.q, bad, a: bad ? "" : answer([data.q])[0] });
-    }
   } catch (e) {
     run++;
-    postMessage({ type: "error", text: e.message });
+    postMessage({ type: "error", id: data.id, text: e.message });
   }
 };
-load().then(() => postMessage({ type: "ready" }), (e) => postMessage({ type: "error", fatal: true,
-  text: "This browser cannot run the training program. Try a newer one. (" + e.message + ")" }));
+load().then(() => postMessage({ type: "ready" }), (e) => postMessage({ type: "error", fatal: true, text: e.message }));
