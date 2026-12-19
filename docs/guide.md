@@ -1808,7 +1808,9 @@ With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen
 called tools and the results of the tools, with the role `tool`. A reply
 that calls tools comes back as OpenAI's `tool_calls`, with `finish_reason`
 `"tool_calls"`, and `content` null when the model wrote nothing before the
-calls. A stream sends the calls in one chunk once the reply ends.
+calls. Text that the model wrote after a call is left out, because it wrote
+that text before it saw what the tool returned. A stream sends the calls in
+one chunk once the reply ends.
 `tool_choice` may be `"auto"` or `"none"`, which leaves the tools out of the
 prompt. With other models a request with tools gets a 400 error that says
 so.
