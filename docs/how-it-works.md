@@ -6,7 +6,8 @@ the tiny GPT. It shows what each stage makes of that line, from the source
 to the generated C. Every block below is real output of the command above
 it, run from the repository root after `cargo build --release` and
 trimmed with `...` where it is long. The stages and the crates that own
-them:
+them are below. [What frugl checks, tests and trusts](trust.md) says how far you
+can rely on them.
 
 ```
 .frugl source  --frugl-front-->     forward graph (Graph IR, .fgir)
