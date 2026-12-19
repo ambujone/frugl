@@ -268,15 +268,14 @@ needed. That takes more computing but gives the same results.
 
 ### The recording in the README
 
-A small chat model learns to talk like a pirate. Training did not fit the
-450 MiB limit at first, so frugl stopped and named the line to add. With that
-line it fit. The small edit adds a trainable gain to each MLP neuron and
+A small chat model learns to talk like a pirate. Training does not fit the
+380 MiB limit at first, so frugl stops and names the line to add. With that
+line it fits. The small edit adds a trainable gain to each MLP neuron and
 only that part is trained. It is the feed-forward part of
 [(IA)³](https://arxiv.org/abs/2205.05638), which Hugging Face PEFT also has.
 Training and compiling are sped up and the question was picked from 10. The
-447 MiB was frugl's plan for a training step. The whole process peaked at
-623 MB. The recording is from before frugl 0.5.10, which plans less: the step
-now takes 446 MiB without the added line.
+372 MiB is frugl's plan for a training step. The whole process peaked at
+427 MB.
 
 ### `frugl fit`
 
