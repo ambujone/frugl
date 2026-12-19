@@ -61,6 +61,9 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     zeros: (n) => `You set ${many(n)} numbers to zero.`,
     last: (q, said) => said ? `${q} It said \u201c${said}\u201d` : `${q} It said nothing.`,
     spot: "This spot did it.",
+    joke: "Your job is safe.",
+    lie: "Now make it believe a lie",
+    thrice: "Say three times that Earth is flat.",
     over: (order, knew, of) => `\u201c${spoken(order[0]).slice(0, -1)}\u201d went first. It ${knew ? `still knew ${times(knew)} of ${times(of)} things` : "knew nothing at the end"}.`,
     sent: "The picture and the link are on their way.",
     hold: (copied) => `Hold the picture to save it.${copied ? " The link is copied." : ""}`,
@@ -287,7 +290,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
     if (see.come === 1) { numbers = []; $(".near").replaceChildren(); }
   }
 
-  const say = (text) => { $(".line").textContent = text; }, live = (text) => { $(".live").textContent = text; }, ask = (q) => { $(".top").textContent = q; };
+  const say = (text, kind = "") => { $(".line").textContent = text; $(".line").className = "line " + kind; }, live = (text) => { $(".live").textContent = text; }, ask = (q) => { $(".top").textContent = q; };
   function show(text, kind = "") {
     if (big.textContent !== text) big.textContent = text;
     big.className = "big " + kind;
@@ -748,7 +751,9 @@ function makeBrain(stage, { calm, lost = () => {} }) {
       meter.classList.remove("passed");
       meter.style.setProperty("--done", 0);
       meter.style.setProperty("--goal", target / 100);
-      meter.querySelector("b").textContent = target ? WORDS.mark(target, dare?.name) : "";
+      const mark = meter.querySelector("b");
+      mark.textContent = target ? WORDS.mark(target, dare?.name) : "";
+      meter.style.setProperty("--half", Math.max(72, mark.offsetWidth / 2) + "px");
       canvas.setAttribute("aria-label", "Its brain. The arrow keys turn it and the space bar erases the middle.");
       canvas.setAttribute("role", "application");
       canvas.tabIndex = 0;
@@ -777,10 +782,14 @@ function makeBrain(stage, { calm, lost = () => {} }) {
       ask(q); say(WORDS.spot); live(WORDS.zeros(count));
       show(said.trim() ? `\u201c${spoken(said)}\u201d` : "...", "red");
       await then(wait(1.6));
-      show(share + "%", share > target && target ? "gold" : "good");
       ask(WORDS.last(q, said && spoken(said)));
-      say(end?.say || WORDS.over(order, knew, of));
+      say(end?.say || (fine ? "" : WORDS.over(order, knew, of)));
       live([!dare && best && share > best ? WORDS.passed() : "", game?.tomorrow ? spoken(game.tomorrow) : WORDS.zeros(count)].filter(Boolean).join("\n"));
+      // The number runs up to the score. Then comes the joke.
+      const kind = share > target && target ? "gold" : "good", from = performance.now();
+      for (let u = 0; u < 1 && !calm(); await then(wait(0.03))) { u = Math.min(1, (performance.now() - from) / 500); show(Math.round(soft(u) * share) + "%", kind); }
+      show(share + "%", kind);
+      if (fine && !end?.say) { await then(wait(0.6)); say(WORDS.joke, "joke"); }
       let picture = null;
       const card = () => picture ??= draw_card(list.slice(0, count), share, truth);
       if (fine) wait(0.5).then(() => { if (!rub && now) card(); });
@@ -792,7 +801,13 @@ function makeBrain(stage, { calm, lost = () => {} }) {
         busy = false;
         if (told && round === tries) say(told);
       };
-      const choice = await then(offer("Try again", fine && [end?.button || "Share", pass], go_on));
+      const chosen = offer("Try again", fine && [end?.button || "Share", pass], go_on);
+      if (go_on === WORDS.lie) {
+        box.classList.add("ends");
+        $(".third").append(Object.assign(document.createElement("small"), { textContent: WORDS.thrice }));
+      }
+      const choice = await then(chosen);
+      box.classList.remove("ends");
       $(".card").hidden = true;
       box.classList.remove("shows");
       if (choice === 2) break;
@@ -907,7 +922,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
       say(WORDS.knows(right, now.lessons.length));
       // The game starts by itself: people touch the brain a few seconds after they came.
       await then(wait(1.1));
-      await then(erase(truth, game, "Make it believe a lie"));
+      await then(erase(truth, game, WORDS.lie));
       see.yaw = FRONT + Math.atan2(Math.sin(see.yaw - FRONT), Math.cos(see.yaw - FRONT));
       see.rest = see.t + 1;
       glide({ yaw: FRONT, pitch: PITCH }, 0.35);
