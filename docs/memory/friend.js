@@ -16,7 +16,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   const WORDS = {
     beat: (who, n) => [`${who} erased ${n}% of this AI's brain before it forgot.`, "Can you beat that? " + WHAT],
     toBeat: (n) => `${n}% to beat`,
-    best: (day, ever) => `${day ? ` Best today ${day}%.` : ""}${ever > day ? ` Best ever ${ever}%.` : ""}`,
+    best: (day, ever) => `${day ? `. Best today ${day}%` : ""}${ever > day ? `. Best ever ${ever}%` : ""}`,
     won: (who, mine, theirs) => `${who ? "You beat " + who : "You beat them"}: ${mine}% to ${theirs}%.`,
     lost: (n) => `${n}% is still to beat.`,
     name: "Who sends this? You can leave it empty.",
@@ -126,7 +126,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
       title: from && WORDS.beat(from.name || "Someone", from.share),
       // Once it is beaten people play against themselves.
       get challenge() { return dare && { share: dare.share, name: dare.name }; },
-      get label() { return `Brain ${day}.${WORDS.best(best(), results().ever)}`; },
+      get label() { return `Brain ${day}${WORDS.best(best(), results().ever)}`; },
       tomorrow: day === today ? "New brain tomorrow." : "",
       write: WORDS.write,
       best,
@@ -186,6 +186,7 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
       if (clean(said[q]) === a) break;
       if (i === 2) return "play";
     }
+    brain.say(WHAT);
     await brain.offer("Ask it: " + q);
     brain.ask(q);
     await brain.answer(spoken(a), true);
