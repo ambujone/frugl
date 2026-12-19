@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Muse Glimmer 1.5: `frugl new` writes a program for the text model of meta-models/Muse-Glimmer-1.5-30B, also with LoRA, and frugl reads its tokenizer and writes its chat template. On a small model with random weights the logits are within 2.1e-5 of those of transformers and PEFT loads the trained LoRA. With q4 weights a rank-16 LoRA step at batch 4x128 plans 21.35 GiB on a CUDA GPU with `--budget 21GiB`. The 30B model itself has not been run.
+
 ## 0.5.10 (2026-12-19)
 
 A LoRA training step needs less memory and is a little faster on CUDA. Qwen3-0.6B at rank 16 and batch 4x128 peaked at 3,352 MiB on a Tesla T4 against 3,982 MiB in 0.5.9 and took 166.4 ms a step against 170.6. `frugl serve` no longer loses tool calls when a model writes text before or after them. frugl compiles in folders that only you can open on Linux and macOS, so please update if other people use the same computer. frugl is now under the MIT license only.
