@@ -343,9 +343,14 @@ function makeHead(stage, { calm, tapped }) {
   }
   function frame(ms) {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.033, (ms - last) / 1000);
-    last = ms; t += dt;
-    if (calm()) for (let i = 0; i < 12; i++) move(0.033); else move(dt);
+    show(Math.min(0.1, (ms - last) / 1000));
+    last = ms;
+  }
+  function show(dt) {
+    const moves = calm() ? 12 : Math.max(1, Math.round(dt * 60));
+    t += dt;
+    // Small moves of about the same length, so that a slow screen shows the same thing.
+    for (let i = 0; i < moves; i++) move(calm() ? 0.033 : dt / moves);
     face(dt, cords(dt));
     draw(dt);
   }
