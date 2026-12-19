@@ -1,11 +1,7 @@
 // Trains the model of ../teach/names.frugl on a few lessons, away from the page, so the page never freezes.
 // A lesson is a line "question > answer". Sign 0 starts and ends a line.
-const V = 64, T = 32, B = 16, SLICE = 30, COUNT = 108864;
-// How the AI learns. A teach message can change each of these.
-// look and ask: after how many steps the page hears how well the AI knows each lesson and what it answers.
-// small: the size of the step that tests one lesson, as a part of rate.
-const HOW = { steps: 200, rate: 0.008, look: 10, ask: 200, small: 0.02 };
-let how = HOW, net, chars = [], ids = new Map(), run = 0;
+const V = 64, T = 32, B = 16, RATE = 0.008, COUNT = 108864;
+let net, chars = [], ids = new Map(), run = 0;
 
 async function load() {
   const get = async (f) => {
@@ -61,24 +57,6 @@ function answer(questions) {
   });
 }
 
-// For each pair of question and answer: the log of the chance that the AI gives exactly this answer.
-function chances(pairs) {
-  return groups(pairs).flatMap((some) => {
-    const rows = some.map(([q, a]) => [0, ...enc(q + " > " + a), 0]), at = read(rows);
-    return some.map(([q], i) => {
-      let sum = 0;
-      for (let t = [...q].length + 3; t < rows[i].length - 1; t++) {
-        const p = at(i, t);
-        let top = -Infinity, z = 0;
-        for (const x of p) top = Math.max(top, x);
-        for (const x of p) z += Math.exp(x - top);
-        sum += p[rows[i][t + 1]] - top - Math.log(z);
-      }
-      return sum;
-    });
-  });
-}
-
 // Fills the batch. Each row starts at the start of a lesson.
 function batch(next) {
   const idx = ints(net.idx_ptr(), B * T), tgt = ints(net.tgt_ptr(), B * T);
@@ -105,33 +83,10 @@ function begin(lessons, seed, also = []) {
     return rows[order.pop()];
   };
 }
-function learn(next, s, { steps, rate }) {
+function learn(next, s, steps) {
   batch(next);
-  const loss = net.step(s, rate * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
+  const loss = net.step(s, RATE * Math.min(1, s / 50) * (0.02 + 0.49 * (1 + Math.cos(Math.PI * s / steps))));
   if (!Number.isFinite(loss)) throw new Error("The learning went wrong.");
-}
-
-async function teach({ id, lessons, seed, ...own }) {
-  const me = ++run, { steps, look, ask } = how = { ...HOW, ...own };
-  const pairs = lessons.map((l) => [l.q, l.a]), questions = [...new Set(lessons.map((l) => l.q))];
-  const next = begin(lessons, seed);
-  const tell = (step, ask) => {
-    net.sync();
-    const said = ask && Object.fromEntries(answer(questions).map((a, i) => [questions[i], a]));
-    postMessage({ type: "look", id, step, steps, known: chances(pairs).map(Math.exp), said });
-  };
-  let slice = performance.now();
-  for (let s = 1; s <= steps; s++) {
-    learn(next, s, how);
-    if (s % look === 0 && s < steps) tell(s, s % ask === 0);
-    if (performance.now() - slice > SLICE) {
-      await pause();
-      if (me !== run) return;
-      slice = performance.now();
-    }
-  }
-  tell(steps, true);
-  postMessage({ type: "taught", id });
 }
 
 // Where the numbers of the AI are in the memory. The tables of names.frugl lie there one after the other and the
@@ -146,17 +101,15 @@ function find() {
   throw new Error("The numbers are not where they should be.");
 }
 
-// For the scene in brain.js. The page gets the AI from before back at the end of it.
-let before = null, whole = null, films = Promise.resolve();
+let whole = null, films = Promise.resolve();
 // Learns the lessons from the start. show: it sends all its numbers on the way. ask: a question that it answers at each of
 // these pictures. The last picture always comes, with its answer to each question. keep: this is the brain for erase.
 async function film({ id, job, lessons, seed, steps, also = [], show, ask, keep }, me) {
   if (me !== run) return;
-  if (!before && chars.length) before = { bytes: new Uint8Array(net.memory.buffer).slice(), chars, ids };
   const begun = performance.now(), questions = [...new Set(lessons.map((l) => l.q).concat(also))], next = begin(lessons, seed, also);
   find();
   for (let s = 0; s <= steps; s++) {
-    if (s) learn(next, s, { steps, rate: HOW.rate });
+    if (s) learn(next, s, steps);
     if (s === steps || show && s % 4 === 0) {
       const exact = numbers().slice(), said = exam(s === steps ? questions : ask ? [ask] : []);
       postMessage({ type: "frame", id, job, step: s, steps, exact, said, seconds: (performance.now() - begun) / 1000 }, [exact.buffer]);
@@ -179,50 +132,16 @@ function erase({ id, gone, round, fresh }) {
   for (const i of gone) all[i] = 0;
   postMessage({ type: "left", id, round, said: exam(whole.questions) });
 }
-async function stop({ id }) {
-  run++;
-  await films.catch(() => {});
-  if (before) {
-    new Uint8Array(net.memory.buffer).set(before.bytes);
-    ({ chars, ids } = before);
-  }
-  before = whole = null;
-  postMessage({ type: "stopped", id });
-}
-
-// Which lessons push this answer? One small step on one lesson alone, see how much more likely
-// the answer gets, put all weights and the optimizer back, then the next lesson.
-async function why({ id, lessons, q, a }) {
-  const me = ++run, pair = [[q, a]];
-  const keep = new Uint8Array(net.memory.buffer).slice();
-  const back = () => new Uint8Array(net.memory.buffer).set(keep);
-  const [before] = chances(pair), scores = [];
-  for (let i = 0; i < lessons.length; i++) {
-    const row = enc(lessons[i].q + " > " + lessons[i].a);
-    batch(() => row);
-    net.step(how.steps + 1, how.rate * how.small);
-    net.sync();
-    const [after] = chances(pair);
-    back();
-    scores.push(after - before);
-    await pause();
-    if (me !== run) return;
-  }
-  if (chances(pair)[0] !== before) throw new Error("The weights did not come back after the test.");
-  postMessage({ type: "why", id, scores });
-}
 
 self.onmessage = async ({ data }) => {
   try {
-    if (data.type === "teach") await teach(data);
-    else if (data.type === "why") await why(data);
-    else if (data.type === "film") {
+    if (data.type === "film") {
       // They wait for each other. With `now` the ones before it end.
       if (data.now) run++;
       const me = run;
       await (films = films.catch(() => {}).then(() => film(data, me)));
     } else if (data.type === "erase") erase(data);
-    else if (data.type === "stop") await stop(data);
+    else if (data.type === "stop") run++;
   } catch (e) {
     run++;
     postMessage({ type: "error", id: data.id, text: e.message });
