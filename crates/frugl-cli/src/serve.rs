@@ -1583,10 +1583,11 @@ mod tests {
         assert!(!tk.decode(&read).contains("<tools>"));
     }
 
-    /// Each template has its own newlines before the first call of a reply,
-    /// which are not content, with or without a stream.
+    /// Text after a tool call or between two of them is left out of the
+    /// reply, with or without a stream, and the calls stay. Each template
+    /// has its own newlines before the first call, which are not content.
     #[test]
-    fn answers_with_text_before_tool_calls() {
+    fn answers_with_tool_calls_and_text_around_them() {
         let tk = byte_tokenizer();
         let json = r#"{"name": "f", "arguments": {"a": 1}}"#;
         let tags = "<function=f>\n<parameter=a>\n1\n</parameter>\n</function>";
@@ -1610,7 +1611,16 @@ mod tests {
             let mut read = Vec::new();
             let call = format!("<tool_call>\n{call}\n</tool_call>");
             let more = format!("Ok.\n{gap}{call}");
-            for (reply, want, n) in [(format!("Ok.{gap}{call}"), "Ok.", 1), (more, "Ok.\n", 1)] {
+            for (reply, want, n) in [
+                (format!("Ok.{gap}{call}"), "Ok.", 1),
+                (more, "Ok.\n", 1),
+                (format!("Ok.{call}\nDone."), "Ok.", 1),
+                (
+                    format!("Ok.{gap}{call}\n\n2. Then:\n{call}\nDone."),
+                    "Ok.",
+                    2,
+                ),
+            ] {
                 let ask = |stream: bool| {
                     format!(
                         r#"{{"messages": [{{"role": "user", "content": "Hi"}}], "tools": [{{"type": "function", "function": {{"name": "f", "parameters": {{"properties": {{"a": {{"type": "integer"}}}}}}}}}}], "stream": {stream}}}"#

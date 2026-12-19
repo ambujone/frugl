@@ -841,8 +841,9 @@ impl Template {
     /// Qwen3 writes each call as `<tool_call>`, a JSON object with the
     /// tool's `name` and its `arguments`, and `</tool_call>`, after the
     /// content of the reply and a newline. The arguments become the JSON
-    /// text that transformers' `tojson` writes. Only whitespace may come
-    /// between and after the calls. Qwen 3.5, 3.6 and 3.8 write a blank line
+    /// text that transformers' `tojson` writes. Text between and after the
+    /// calls is left out, as vLLM does: the model wrote it before it saw
+    /// what the tools return. Qwen 3.5, 3.6 and 3.8 write a blank line
     /// before the calls and each argument in a tag, whose type is in the
     /// request's `tools`. Other templates write no tool calls, so with them
     /// the whole text is the content.
@@ -856,12 +857,9 @@ impl Template {
         };
         let content = &text[..at];
         reply.content = content.strip_suffix(gap).unwrap_or(content).to_string();
-        let mut rest = text[at..].trim_start();
-        while !rest.is_empty() {
+        let mut rest = &text[at..];
+        while let Some((_, call)) = rest.split_once("<tool_call>") {
             let k = reply.tool_calls.len() + 1;
-            let Some(call) = rest.strip_prefix("<tool_call>") else {
-                return Err(format!("text after the tool calls: {rest:?}"));
-            };
             let Some((call, after)) = call.split_once("</tool_call>") else {
                 return Err(format!("tool call {k} has no </tool_call>"));
             };
@@ -874,7 +872,7 @@ impl Template {
             }
             .map_err(|e| format!("tool call {k}: {e}"))?;
             reply.tool_calls.push(call);
-            rest = after.trim_start();
+            rest = after;
         }
         Ok(reply)
     }
@@ -2662,6 +2660,12 @@ mod tests {
             read("<tool_call>{\"name\": \"f\", \"arguments\": \"{\\\"a\\\": 1}\"}</tool_call>"),
             Ok((String::new(), vec![call("f", "{\"a\": 1}")]))
         );
+        // Text between and after the calls is left out.
+        let f = "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>";
+        assert_eq!(
+            read(&format!("First:\n{f}\n\nThen:\n{f}\nDone.")),
+            Ok(("First:".into(), vec![call("f", "{}"), call("f", "{}")]))
+        );
         // Other templates write no tool calls.
         let chatml = Template::ChatMl { system: None };
         let text = "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>";
@@ -2691,8 +2695,8 @@ mod tests {
                 "tool call 1: no `arguments`",
             ),
             (
-                "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>\nDone.",
-                "text after the tool calls: \"Done.\"",
+                "<tool_call>{\"name\": \"f\", \"arguments\": {}}</tool_call>\nThen:\n<tool_call>{}</tool_call>",
+                "tool call 2: no `name` string",
             ),
         ] {
             assert_eq!(qwen3.read_reply(text, &[]), Err(err.to_string()), "{text}");
