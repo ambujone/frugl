@@ -241,7 +241,7 @@ function makeHead(stage, { calm, tapped }) {
       // The middle stays free for the cord of the lie.
       if (lie) for (const b of still) {
         const free = Math.max(b.r, b.half) + 8;
-        if (!b.m.red && Math.abs(b.x) < free) b.x += ((b.x < 0 ? -free : free) - b.x) * (calm() ? 1 : 0.06);
+        if (!b.m.red && Math.abs(b.x) < free) b.x += ((b.x < 0 ? -free : free) - b.x) * (calm() ? 1 : why ? 0.25 : 0.06);
       }
       for (let i = 0; i < still.length; i++) for (let j = i + 1; j < still.length; j++) part(still[i], still[j]);
       for (const b of still) {
