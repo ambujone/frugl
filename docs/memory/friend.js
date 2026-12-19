@@ -15,16 +15,18 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   const WHAT = "This is a real language model in your browser.";
   const WORDS = {
     beat: (who, n) => [`${who} erased ${n}% of this AI's brain before it forgot.`, "Can you beat that? " + WHAT],
-    toBeat: (n) => `${n}% to beat.`,
-    best: (day, ever) => `Best today ${day}%.${ever > day ? ` Best ever ${ever}%.` : ""}`,
+    toBeat: (n) => `${n}% to beat`,
+    best: (day, ever) => `${day ? ` Best today ${day}%.` : ""}${ever > day ? ` Best ever ${ever}%.` : ""}`,
     won: (who, mine, theirs) => `${who ? "You beat " + who : "You beat them"}: ${mine}% to ${theirs}%.`,
     lost: (n) => `${n}% is still to beat.`,
     name: "Who sends this? You can leave it empty.",
-    pick: "Ask it something about a friend.",
+    teach: ["Now teach it about a friend."],
+    pick: "What should it know?",
     own: "Write a question about a friend.",
     copied: "The link is copied. Send it to your friend.",
     shared: "Now it is your friend's turn.",
     visit: ["Someone taught this AI something about you.", WHAT],
+    write: "Teach it about a friend",
     believed: "It believed you.",
     heard: "Someone typed this. The AI only repeats it.",
     pull: "Rip it out.",
@@ -117,19 +119,18 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   // The erase game of one day. A link brings its own day, so friends play the same brain after midnight too.
   let name;
   function game() {
-    const from = dare, day = from?.day ?? today;
+    const from = dare, day = from?.day ?? today, best = () => results().days[day] ?? 0;
     let won = false;
     return {
       seed: seedOf(day),
       title: from && WORDS.beat(from.name || "Someone", from.share),
-      challenge: from && { share: from.share, name: from.name },
-      label: "Brain " + day,
+      // Once it is beaten people play against themselves.
+      get challenge() { return dare && { share: dare.share, name: dare.name }; },
+      get label() { return `Brain ${day}.${WORDS.best(best(), results().ever)}`; },
       tomorrow: day === today ? "New brain tomorrow" : "",
-      best: () => results().days[day] ?? 0,
-      goal() {
-        const { ever, days } = results();
-        return dare ? WORDS.toBeat(dare.share) : days[day] ? WORDS.best(days[day], ever) : "";
-      },
+      write: WORDS.write,
+      best,
+      goal: () => dare || best() ? WORDS.toBeat(dare?.share ?? best()) : "",
       over({ share }) {
         won = false;
         if (share < 1) return { say: "", button: "" };
@@ -153,18 +154,19 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   const clean = (a) => a.replace(/[\s>]+/g, " ").trim();
   const spoken = (a) => (a = clean(a)) ? a[0].toUpperCase() + a.slice(1) + (/[.!?]$/.test(a) ? "" : ".") : "...";
   const newSeed = () => crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
-  // The numbers that the AI on the screen started from.
+  // The number that the AI on the screen started from.
   let seed;
-  const open = (from, title, line) => brain.open({ ...ai, seed: seed = from, title, line, also: line ? [line.q] : [] });
+  const open = (from, [title, small], line) => brain.open({ ...ai, seed: seed = from, title, small, line, also: line ? [line.q] : [] });
   async function write() {
     let i = 0, choice;
+    if (!await open(newSeed(), WORDS.teach, null)) return;
     do { brain.say(WORDS.pick); choice = await brain.offer(IDEAS[i % IDEAS.length], "Another one", "Write my own"); i += choice === 1; } while (choice === 1);
     const q = choice === 0 ? IDEAS[i % IDEAS.length] : tidy(await brain.input({ say: WORDS.own, hint: IDEAS[0], button: "Next", note: "", check: (x) => checkQuestion(tidy(x)) }));
     const a = tidy(await brain.input({ say: q, hint: "A name", button: "Teach it", note: "", check: (x) => checkAnswer(q, tidy(x)) })), line = { q, a, copies: 3 };
     // An AI that does not learn it gets two more tries, each from other numbers.
     for (let i = 0; clean(await brain.teach(line, q + " " + spoken(a))) !== a; i++) {
       if (i === 2) { brain.say(WORDS.missed); await brain.offer("Try again"); return "write"; }
-      await open(newSeed(), null);
+      if (!await open(newSeed(), WORDS.teach, null)) return;
     }
     brain.ask(q);
     await brain.answer(spoken(a), true);
@@ -178,7 +180,12 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
   // The other side: the line is in there and the friend hears it, rips it out and asks again.
   async function visit() {
     const { q, a } = visitor, line = { q, a, copies: 3 };
-    for (let i = 0, from = visitor.seed; clean((await open(from, WORDS.visit, line))[q]) !== a; i++, from = newSeed()) if (i === 2) return "play";
+    for (let i = 0, from = visitor.seed; ; i++, from = newSeed()) {
+      const said = await open(from, WORDS.visit, line);
+      if (!said) return;
+      if (clean(said[q]) === a) break;
+      if (i === 2) return "play";
+    }
     await brain.offer("Ask it: " + q);
     brain.ask(q);
     await brain.answer(spoken(a), true);
@@ -191,16 +198,14 @@ function makeFriends({ brain, ai, today = dayOf(new Date()) }) {
     return await brain.offer("Get them back", "Erase its brain") === 0 ? "write" : "play";
   }
 
-  // Everything that people can do here, one after the other. Ends when this browser cannot show the brain.
+  // Everything that people can do here, one after the other. Ends when this browser cannot show the brain (any more).
   async function run(play) {
-    let next = visitor?.q ? await visit() : "play";
-    for (;;) {
-      if (next === "write") { next = await write(); continue; }
-      const now = game();
-      seed = now.seed;
-      next = await play(now);
-      if (!next) return;
-    }
+    try {
+      for (let next = visitor?.q ? await visit() : "play"; next;) {
+        if (next === "write") { next = await write(); continue; }
+        next = await play(game());
+      }
+    } catch (e) { if (e) throw e; }
   }
   return { visitor, game, run };
 }
