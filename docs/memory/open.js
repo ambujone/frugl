@@ -7,6 +7,7 @@
   const lessons = FACTS.map(([q, a]) => ({ q, a, copies: 2 })), worker = new Worker("memory/worker.js"), brain = makeBrain($("stage"), { calm, lost });
   const loaded = new Promise((ok, no) => {
     worker.addEventListener("message", ({ data }) => { if (data.type === "ready") ok(); else if (data.fatal) no(new Error(data.text)); });
+    worker.onerror = no;
   });
   loaded.catch(() => {});
   // friend.js knows which brain comes next.
