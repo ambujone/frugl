@@ -538,14 +538,14 @@
 </script>
 <picture>
   <source media="(max-width: 600px)" srcset="img/frugl-demo-phone.svg" width="422" height="702">
-  <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+  <img src="img/frugl-demo.svg" width="906" height="512" loading="lazy" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 380 MiB, 9 MiB over, and names the allow line that makes it fit. With that line it plans 372 MiB instead of 891 MiB. After a short fine-tune on 207 pirate chats, the model answers 'How do I save money?' with 'Save a few pounds a week, matey, and you'll be rich in no time.'">
 </picture>
 <p class="still"><a class="button" href="img/frugl-demo.svg">Play the recording</a></p>
 </div>
-<p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. The recording is another run that trained for 40 seconds,
-so its answer is different. Training and the two compile waits are sped up as the title bar shows. The question
+<p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. The recording is another run that trained for 25 seconds
+and answers another question. Training and the two compile waits are sped up as the title bar shows. The question
 was picked from 10 and many of this small model's answers are wrong. Only a small part added to the model is
-trained. The 447 MiB plan covers the training step. The whole process peaked at 623 MB.
+trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
 <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
 <p>You can also train a model from a page with buttons. <a href="app.html">Try the page of frugl app</a>.</p>
 </section>

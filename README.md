@@ -191,10 +191,10 @@ line that makes it fit:
 
 <picture>
   <source media="(max-width: 600px)" srcset="assets/frugl-demo-phone.svg">
-  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 450 MiB, 34 MiB over, and names the allow line that makes it fit. With that line it plans 447 MiB instead of 1.13 GiB. After a short fine-tune on 207 pirate chats, the model answers 'Where should I go on holiday?' with 'Arr, I recommend the island of Tortuga, matey, where the gold doubloons are worth a king's ransom.'">
+  <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 380 MiB, 9 MiB over, and names the allow line that makes it fit. With that line it plans 372 MiB instead of 891 MiB. After a short fine-tune on 207 pirate chats, the model answers 'How do I save money?' with 'Save a few pounds a week, matey, and you'll be rich in no time.'">
 </picture>
 
-*A recording from before frugl 0.5.10 with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 447 MiB was the plan for a training step and the whole process peaked at 623 MB. frugl now plans less and this step fits without the added line ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
+*A recording with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 372 MiB is the plan for a training step and the whole process peaked at 427 MB ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
 
 A training run is one file that frugl writes for you and you can change. frugl
 runs on Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA
