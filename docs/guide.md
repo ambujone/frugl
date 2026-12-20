@@ -3591,7 +3591,7 @@ steps, and the memory is the peak that the GPU reported:
 
 llm.c is a little faster than frugl. It reads tinyshakespeare as GPT-2 tokens
 instead of the rhymes as characters, which does not change the shapes of the
-step. PyTorch in fp16 is faster than frugl too. frugl computes this step in fp32.
+step. frugl computes this step in fp32.
 
 The same tests run in two ways. In CI the generated CUDA file is compiled
 as C, which runs the threads of every kernel one after another on the
@@ -3649,8 +3649,8 @@ the two PyTorch models.
   compares how it generates text.
 - The CUDA backend (`--backend cuda`, needs `nvcc` and an NVIDIA GPU) is new.
   Most of its measurements are from a Tesla T4. Some larger models ran on an L4
-  or an A10. On the T4 llm.c's GPT-2 step is faster and so is PyTorch's in fp16
-  ([benchmarks](benchmarks.md#training-gpt-2-on-a-tesla-t4)).
+  or an A10. The [benchmarks](benchmarks.md#training-gpt-2-on-a-tesla-t4) have the times
+  next to other tools.
 - LoRA (which trains a small add-on instead of all the weights) is behind
   Unsloth on CUDA. On Qwen3-0.6B at batch 4x128 and rank 16 on a T4 a step
   takes frugl 166.4 ms and 3,352 MiB of GPU memory. Unsloth with 16-bit weights
