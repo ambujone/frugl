@@ -40,7 +40,7 @@ use frugl_codegen_c::{CC, GemmLib, Options, emit};
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
-use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
+use frugl_ir::{DType, Graph, Init, Persistent, QBLOCK, dropout};
 use frugl_plan::{Plan, prepare};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
 use std::borrow::Cow;
@@ -946,6 +946,10 @@ impl Trainer {
                     let mut f = engine.step.fill(&c.step, i, ty.elems())?;
                     self.start_param(&mut start, k, ty, init, |x| f.put(x))?;
                     f.finish();
+                    continue;
+                }
+                if !start.resumes() && *init == Init::Zeros {
+                    // The arena is new, so it holds zeros.
                     continue;
                 }
                 let t = self.start_value::<f32>(&mut start, p, ty, init)?;

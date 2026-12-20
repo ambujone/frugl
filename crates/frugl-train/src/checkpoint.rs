@@ -256,6 +256,11 @@ pub(crate) struct Start {
 }
 
 impl Start {
+    /// Whether the optimizer states have saved values.
+    pub(crate) fn resumes(&self) -> bool {
+        self.states.is_some()
+    }
+
     /// The start that resumes `params` and `states`, for a step that
     /// stores `int8` of its optimizer states in int8.
     pub(crate) fn resume(params: Vec<Saved>, states: Vec<Saved>, int8: usize) -> Start {
