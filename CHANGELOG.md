@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Errors say what to write. `epochs 3;` asks "did you mean `steps`?", a misspelled param, name or setting of the optimizer gets the near one and a forgotten `.T` gets the line to write, such as `m.up[l].T`.
+- `frugl check` and `frugl train` say when a program names held-out data and never tests on it and give the `eval` line to add. `frugl check` also says that it does not check the files and the budget. After `--save` `frugl train` prints the `frugl sample` command for the saved model.
 - A `train` block takes several `data` lines, one for each source. The list with commas works as before.
 - [docs/teach/names.frugl](docs/teach/names.frugl), the program behind the web pages, has clear names and comments. It compiles to the same C as before.
 - Muse Glimmer 1.5: `frugl new` writes a program for the text model of meta-models/Muse-Glimmer-1.5-30B, also with LoRA, and frugl reads its tokenizer and writes its chat template. On a small model with random weights the logits are within 2.1e-5 of those of transformers and PEFT loads the trained LoRA. With q4 weights a rank-16 LoRA step at batch 4x128 plans 21.35 GiB on a CUDA GPU with `--budget 21GiB`. The 30B model itself has not been run.
