@@ -51,6 +51,9 @@ training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan
 
 <a href="https://ambujone.github.io/frugl/"><img src="assets/llama-memory.png" width="830" alt="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air. One training step of 128 tokens plans 15.40 GiB as written and 8.25 GiB with frugl."></a>
 
+- **Less memory than PyTorch.** The same GPT-2 training step took 26% less memory
+  on a GPU and 18% less on a Mac. [See the test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4).
+- **Tiny models train more than twice as fast** as in PyTorch on the same GPU.
 - **A bigger model on a free GPU.** frugl taught Qwen3-8B to talk like a pirate on
   a free 16 GB cloud GPU. [How it fits](docs/guide.md#qlora).
 - **It checks before it starts.** Training can need more memory than you have.
@@ -186,6 +189,10 @@ seconds the first time.
     <img src="assets/pytorch-memory-light.svg" width="830" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB.">
   </picture>
 
+- **Less GPU memory than PyTorch too.** GPT-2 124M at batch 4x64 peaked at 1,904 MiB
+  on a Tesla T4 and at 2,564 MiB in PyTorch 2.16. A tiny GPT took 0.5 ms a step and
+  1.2 ms in PyTorch at its fastest setting. All of it in 32 bits with the same losses
+  ([the test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4)).
 - **No outside packages.** All 12 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.

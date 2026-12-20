@@ -1,6 +1,6 @@
 # Benchmarks
 
-This page has frugl's measured speed next to llm.c, Unsloth and
+This page has frugl's measured speed next to PyTorch, llm.c, Unsloth and
 Ollama, with the rows where frugl is slower. Each section names the machine
 and links to the method. Memory is in
 [Measured against PyTorch](memory-planning.md#measured-against-pytorch).
@@ -23,6 +23,24 @@ MPS, against 0.47 for the C backend.
 GPT-2 124M against llm.c's CPU trainer is in
 [Checked against llm.c](llmc-check.md#speed).
 
+## Against PyTorch on a Tesla T4
+
+frugl trains all three models in less GPU memory and the tiny one more than
+twice as fast:
+
+| Model, batch | frugl | PyTorch 2.16 | frugl's peak GPU memory | PyTorch's |
+|---|---|---|---|---|
+| tiny GPT, 27k params, 8x16 | **0.50 ms** | 1.23 ms | **126 MiB** | 168 MiB |
+| GPT, 3.2M params, 16x64 | 8.05 ms | 7.16 ms | **238 MiB** | 288 MiB |
+| GPT-2 124M, 4x64 | 68.3 ms | 65.9 ms | **1,904 MiB** | 2,564 MiB |
+
+Measured on 20 December 2026 with the main branch of frugl. Both tools start
+from the same weights, read the same batches and end at the same loss. They took
+turns on one Tesla T4 in fp32 and the times are medians of 3 rounds. PyTorch ran
+eager, with torch.compile and with `max-autotune`, always with fused AdamW. The
+table has its fastest time and its lowest memory. On long texts (6x1024) without
+a budget frugl takes more memory than PyTorch.
+
 ## Training GPT-2 on a Tesla T4
 
 A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
@@ -32,8 +50,8 @@ A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
 | frugl, fp32 | 85.8 | 2,101 MiB |
 | llm.c, fp32 | 81.3 | 2,263 MiB |
 
-llm.c is a little faster than frugl here. frugl computes this step in fp32. Its peak GPU memory is 7% below that of llm.c. Both
-took turns in the same run ([guide](guide.md#cuda)).
+This is an older run. Both took turns in it. llm.c was a little faster and frugl's
+peak GPU memory was 7% lower ([guide](guide.md#cuda)).
 
 ## LoRA on a Tesla T4
 

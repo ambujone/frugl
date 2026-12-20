@@ -905,15 +905,18 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
     T4 GPU on Kaggle with the frozen weights stored in 4 bits (QLoRA). The plan for a step
     was 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
     5.68 to 1.28.</span></li>
-  <li><span class="value">86 ms</span><span class="label">Time of a GPT-2 124M step on a Tesla T4
-    GPU in 32-bit (fp32) at batch 4x64. GPU memory peaks at 2.05 GiB. llm.c takes 81 ms.
-    PyTorch in its 16-bit mode (fp16) is faster too.</span></li>
+  <li><span class="value">26% less</span><span class="label">GPU memory than PyTorch 2.16 for the same
+    GPT-2 124M step on a Tesla T4 in 32-bit (fp32) at batch 4x64: 1,904 vs 2,564 MiB.
+    Same losses.</span></li>
+  <li><span class="value">0.5 vs 1.2 ms</span><span class="label">Time of a training step of a tiny GPT
+    with 27,000 numbers on a Tesla T4 for frugl vs PyTorch 2.16 at its fastest setting, both in
+    32-bit (fp32).</span></li>
 </ul>
 <p class="muted small sources">How they were measured:
   <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#qlora">Qwen3-8B</a>,
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#cuda">T4</a>.</p>
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md#against-pytorch-on-a-tesla-t4">T4</a>.</p>
 </section>
 
 <section aria-labelledby="smallest-title">
