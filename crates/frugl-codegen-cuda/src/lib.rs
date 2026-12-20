@@ -146,7 +146,8 @@ pub enum Launch {
 }
 
 /// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8 or
-/// q4, which it cannot multiply with an f32 A as stored.
+/// q4, which it cannot multiply with an f32 A as stored, and for one with
+/// a B in f32.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Widen {
     /// A and B in f32, with the rounding of any f32 GEMM.
@@ -161,6 +162,11 @@ pub enum Widen {
     /// step. A is first scaled by a power of two, so no value overflows,
     /// and each product is off by up to 2^-12 of its size.
     F16Rounded,
+    /// As [`Widen::F16Rounded`], and a B in f32 is rounded to f16 too, for
+    /// a training step that trains its weights. The sums, and the weights
+    /// and gradients in the arena, stay in f32. A B that holds no weights
+    /// is scaled as A is.
+    F16All,
 }
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
@@ -559,6 +565,15 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     let q = g.b.dtype;
     let half = half(g, widen);
     let (callee, b) = match q {
+        DType::F32 if half != 0 => {
+            // With weights B keeps its scale.
+            let half = if b_is_weights(p, g) { half } else { 3 };
+            let at = addr[g.b.buf.index()] + 4 * g.b.offset as u64;
+            (
+                format!("frugl_cuda_gemm_narrow(m_, {half}, 3, "),
+                format!("{at}, 0, {}, {}", g.b.ld, g.b.batch_stride),
+            )
+        }
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
@@ -604,13 +619,15 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
 
 /// The `half` argument of the host's GEMMs for `g`: 0 for B widened to
 /// f32, 1 for A in f16 in two parts and 2 for A rounded to f16. A q8 B
-/// always widens to f32.
+/// always widens to f32. The GEMMs of a batch with a B in f32, such as
+/// those of attention, stay in f32: each would need copies of its own.
 fn half(g: &Gemm, widen: Widen) -> usize {
-    match widen {
-        _ if g.b.dtype == DType::Q8 => 0,
-        Widen::F32 => 0,
-        Widen::F16 => 1,
-        Widen::F16Rounded => 2,
+    match (widen, g.b.dtype) {
+        (Widen::F32, _) | (_, DType::Q8) => 0,
+        (Widen::F16All, DType::F32) if g.batch == 1 => 2,
+        (_, DType::F32) => 0,
+        (Widen::F16, _) => 1,
+        (Widen::F16Rounded | Widen::F16All, _) => 2,
     }
 }
 
@@ -633,7 +650,7 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
     const WIDE: usize = 1 << 22;
-    const FACTORS: usize = 4;
+    const FACTORS: usize = 5;
     let floats = |g: &Gemm| {
         let half = half(g, widen);
         // B's rows as stored and their length, and A in f16.

@@ -269,7 +269,7 @@ fn cuda_steps_count_memory_outside_the_arena() {
     let outside = |w| Trainer::for_plan(&m, w).unwrap().cuda_outside().unwrap();
     assert_eq!(outside(Weights::F32), 0);
     let logits = 2 * rows * tokens * v;
-    assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 16);
+    assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 20);
 }
 
 /// `frugl export --merge-lora` adds the trained updates to the attention's
