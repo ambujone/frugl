@@ -63,14 +63,14 @@ pub fn kernel(
             elementwise(&mut w, p, &ptrs, l, &ext, n);
             (n, BLOCK, 1)
         }
-        Launch::Rows { threads } => {
+        Launch::Rows { threads, lanes } => {
             if (0..l.passes.len()).any(|i| inner(l, i) > u32::MAX as usize) {
                 return Err(too_large(l));
             }
-            let phases = by_rows(&mut w, p, &ptrs, l, threads, unread);
+            let phases = by_rows(&mut w, p, &ptrs, l, (threads, lanes), unread);
             (
                 rows.checked_mul(threads).ok_or_else(|| too_large(l))?,
-                threads,
+                threads * lanes,
                 phases,
             )
         }
@@ -388,31 +388,49 @@ fn elementwise(
 /// Registers do not outlive a phase (see `frugl_cuda.h`), so every pass
 /// first loads the accumulators of the passes before it from shared
 /// memory. Returns the number of phases.
+///
+/// With more than one lane the block runs as many outer iterations at once.
+/// Thread `lane_ + j_ * lanes` is thread `j_` of iteration `lane_` of them,
+/// and each has its own part of the shared memory.
 fn by_rows(
     w: &mut String,
     p: &KernelProgram,
     ptrs: &Ptrs,
     l: &LoopNest,
-    threads: usize,
+    (threads, lanes): (usize, usize),
     unread: &[BufferId],
 ) -> usize {
+    // The place in shared memory of element `x` of this outer iteration.
+    let own = |x: String| match lanes {
+        1 => x,
+        _ => format!("({x}) * {lanes}u + lane_"),
+    };
     let count = |wide: bool| {
         let per_pass = |pass: &Pass| pass.reductions.iter().filter(|r| r.wide == wide).count();
         l.passes.iter().map(per_pass).max().unwrap_or(0)
     };
     let accs: usize = l.passes.iter().map(|pass| pass.reductions.len()).sum();
     if accs > 0 {
-        writeln!(w, "    FRUGL_SHARED float acc_[{accs}];").unwrap();
+        writeln!(w, "    FRUGL_SHARED float acc_[{}];", accs * lanes).unwrap();
     }
     for (name, ty, n) in [
         ("pf_", "float", count(false)),
         ("pd_", "double", count(true)),
     ] {
         if n > 0 {
-            writeln!(w, "    FRUGL_SHARED {ty} {name}[{}];", n * threads).unwrap();
+            writeln!(w, "    FRUGL_SHARED {ty} {name}[{}];", n * threads * lanes).unwrap();
         }
     }
-    writeln!(w, "    unsigned row_ = blockIdx.x, j_ = threadIdx.x;").unwrap();
+    if lanes == 1 {
+        writeln!(w, "    unsigned row_ = blockIdx.x, j_ = threadIdx.x;").unwrap();
+    } else {
+        writeln!(
+            w,
+            "    unsigned lane_ = threadIdx.x % {lanes}u, j_ = threadIdx.x / {lanes}u;"
+        )
+        .unwrap();
+        writeln!(w, "    unsigned row_ = blockIdx.x * {lanes}u + lane_;").unwrap();
+    }
     digits(w, "    ", "row_", &l.outer, 0, "u");
     ptrs.declare(w, p, l);
 
@@ -430,7 +448,7 @@ fn by_rows(
         let pad = "        ";
         writeln!(w, "{pad}/* pass {i} */").unwrap();
         for (slot, a) in done.iter().enumerate() {
-            writeln!(w, "{pad}float r{a} = acc_[{slot}];").unwrap();
+            writeln!(w, "{pad}float r{a} = acc_[{}];", own(slot.to_string())).unwrap();
         }
         for red in &pass.reductions {
             accumulator(w, pad, red);
@@ -470,7 +488,7 @@ fn by_rows(
 
         // Where each reduction keeps the partial results of the threads.
         let (mut nf, mut nd) = (0, 0);
-        let partial: Vec<String> = pass
+        let partial: Vec<(&str, usize)> = pass
             .reductions
             .iter()
             .map(|red| {
@@ -480,16 +498,18 @@ fn by_rows(
                     ("pf_", &mut nf)
                 };
                 *k += 1;
-                format!("{name}[{}", (*k - 1) * threads)
+                (name, (*k - 1) * threads)
             })
             .collect();
+        let part =
+            |at: &(&str, usize), x: &str| format!("{}[{}]", at.0, own(format!("{}{x}", at.1)));
         let join = |red: &Reduction, x: &str, y: &str| match red.op {
             ReduceOp::Sum => format!("{x} = {x} + {y};"),
             ReduceOp::Max => format!("{x} = frugl_maxf({x}, {y});"),
         };
         for (red, at) in pass.reductions.iter().zip(&partial) {
             let v = if red.wide { 'w' } else { 'r' };
-            writeln!(w, "{pad}{at} + j_] = {v}{};", red.acc.0).unwrap();
+            writeln!(w, "{pad}{} = {v}{};", part(at, " + j_"), red.acc.0).unwrap();
         }
         writeln!(w, "    }}").unwrap();
         if !pass.reductions.is_empty() {
@@ -497,32 +517,35 @@ fn by_rows(
             wait(w);
             writeln!(w, "{pad}if (j_ < {groups}u) {{").unwrap();
             for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
-                writeln!(w, "{pad}    {} v{k}_ = {at} + j_ * {FOLD}u];", ty(red)).unwrap();
+                let first = part(at, &format!(" + j_ * {FOLD}u"));
+                writeln!(w, "{pad}    {} v{k}_ = {first};", ty(red)).unwrap();
             }
             writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {FOLD}u; q_++) {{").unwrap();
             for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
-                let y = format!("{at} + j_ * {FOLD}u + q_]");
+                let y = part(at, &format!(" + j_ * {FOLD}u + q_"));
                 writeln!(w, "{pad}        {}", join(red, &format!("v{k}_"), &y)).unwrap();
             }
             writeln!(w, "{pad}    }}").unwrap();
             for (k, at) in partial.iter().enumerate() {
-                writeln!(w, "{pad}    {at} + j_ * {FOLD}u] = v{k}_;").unwrap();
+                let first = part(at, &format!(" + j_ * {FOLD}u"));
+                writeln!(w, "{pad}    {first} = v{k}_;").unwrap();
             }
             writeln!(w, "{pad}}}\n    }}").unwrap();
             wait(w);
             writeln!(w, "{pad}if (j_ == 0) {{").unwrap();
             for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
-                writeln!(w, "{pad}    {} v{k}_ = {at}];", ty(red)).unwrap();
+                writeln!(w, "{pad}    {} v{k}_ = {};", ty(red), part(at, "")).unwrap();
             }
             writeln!(w, "{pad}    for (unsigned q_ = 1; q_ < {groups}u; q_++) {{").unwrap();
             for (k, (red, at)) in pass.reductions.iter().zip(&partial).enumerate() {
-                let y = format!("{at} + q_ * {FOLD}u]");
+                let y = part(at, &format!(" + q_ * {FOLD}u"));
                 writeln!(w, "{pad}        {}", join(red, &format!("v{k}_"), &y)).unwrap();
             }
             writeln!(w, "{pad}    }}").unwrap();
             for (k, red) in pass.reductions.iter().enumerate() {
                 let cast = if red.wide { "(float)" } else { "" };
-                writeln!(w, "{pad}    acc_[{}] = {cast}v{k}_;", done.len()).unwrap();
+                let slot = own(done.len().to_string());
+                writeln!(w, "{pad}    acc_[{slot}] = {cast}v{k}_;").unwrap();
                 done.push(red.acc.0);
             }
             writeln!(w, "{pad}}}\n    }}").unwrap();

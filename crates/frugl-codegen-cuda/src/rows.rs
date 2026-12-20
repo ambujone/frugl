@@ -90,7 +90,9 @@ fn over(p: &KernelProgram, addr: &[u64], k: &Kernel, rows: &[usize]) -> Option<P
     let r = rows.len();
     let reduces = l.passes.iter().any(|pass| !pass.reductions.is_empty());
     let (passes, threads) = match launch(p, addr, l) {
-        Launch::Rows { threads } if reduces && l.outer == rows => (l.passes.clone(), Some(threads)),
+        Launch::Rows { threads, .. } if reduces && l.outer == rows => {
+            (l.passes.clone(), Some(threads))
+        }
         _ if reduces => return None,
         _ if l.outer.starts_with(rows) => {
             let passes = l.passes.iter().map(|pass| Pass {
