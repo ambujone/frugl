@@ -395,6 +395,7 @@ impl<'a> Model<'a> {
             let kind = match b.kind {
                 BufKind::Param => "param",
                 BufKind::State => "state",
+                BufKind::Copy => "copy",
                 BufKind::Input => "input",
                 BufKind::Scalar => "scalar",
                 BufKind::Temp => "temp",

@@ -9,7 +9,8 @@
 //!
 //! - A forward value is stored as it is. If only such GEMMs read it, the
 //!   kernel that makes it stores f16 in place of f32.
-//! - The weights that GEMMs read are copied once a step, as they are.
+//! - The weights that GEMMs read have a copy as they are, which stays from
+//!   step to step. The kernel that computes the new weights stores it too.
 //! - Any other value, such as the gradient of an activation, stays in f32
 //!   and has a copy times a scale. The kernel that makes the value also
 //!   finds the largest magnitude of each row. Two more kernels bring the
@@ -19,7 +20,7 @@
 //! scale takes the largest magnitude of a value to [`TOP`], so none
 //! overflows and one keeps its 11 bits unless it is 2^29 times smaller than
 //! the largest. No scale of the loss is needed. A value stored as it is may
-//! be too large, which fails the step before it writes params or state (see
+//! be too large, which fails a step before it writes params or state (see
 //! [`Store::checked`]). So only values that the step makes before its first
 //! update are stored that way.
 
@@ -96,11 +97,16 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
                 unreachable!("kernel {i} is a GEMM")
             };
             let [rows, cols] = stored(g)[o];
-            let key = (m.buf, param.then_some([m.offset, m.ld, rows, cols]));
+            let kept = param && h.kept(p, m.buf).is_some();
+            let key = (
+                m.buf,
+                (param && !kept).then_some([m.offset, m.ld, rows, cols]),
+            );
             if let Some((_, half)) = made.iter().find(|(k, _)| *k == key) {
                 return half.clone();
             }
             let half = match param {
+                true if kept => h.keep(p, m.buf),
                 true => h.weights(p, i, m, [rows, cols]),
                 false => h.value(p, m.buf),
             };
@@ -225,8 +231,77 @@ impl Halver {
         })
     }
 
-    /// The copy of the matrix `m` of a param, which GEMM `i` reads before
-    /// any other does.
+    /// The stores of the new values of param `b`, as a kernel and a store
+    /// that writes an f16 copy of the param in the place of the value that
+    /// the kernel computes. `None` if the copy would change before its last
+    /// read or if a new value comes from no loop that stores it once.
+    fn kept(&self, p: &KernelProgram, b: BufferId) -> Option<Vec<(usize, BufferId, isize)>> {
+        let last = (self.operands[b.index()].iter()).rfind(|&&i| self.large[i])?;
+        let new = self.writers[b.index()].iter().map(|&w| {
+            let KernelBody::Loop(l) = &p.kernels[w].body else {
+                return None;
+            };
+            let [pass] = &l.passes[..] else { return None };
+            let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
+                return None;
+            };
+            let whole = (from.offset, &from.index, &to.access.index) == (0, &None, &None)
+                && from.strides == to.access.strides
+                && (to.value, to.accumulate) == (*r, false);
+            let &[maker] = &self.writers[from.buf.index()][..] else {
+                return None;
+            };
+            let KernelBody::Loop(l) = &p.kernels[maker].body else {
+                return None;
+            };
+            let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+            let once = stores
+                .all(|s| s.access.buf != from.buf || !s.accumulate && s.access.index.is_none());
+            (whole && once && maker > *last).then_some((maker, from.buf, to.access.offset))
+        });
+        new.collect()
+    }
+
+    /// The f16 copy of param `b` that stays from step to step.
+    fn keep(&mut self, p: &mut KernelProgram, b: BufferId) -> Half {
+        let new = self.kept(p, b).expect("the param can have a copy");
+        let Buffer {
+            name,
+            elems,
+            origin,
+            ..
+        } = p.buffer(b).clone();
+        let buf = temp(p, format!("{name} in f16"), DType::F16, elems, &origin);
+        p.buffers[buf.index()].kind = BufKind::Copy;
+        for (maker, from, offset) in new {
+            let KernelBody::Loop(l) = &mut p.kernels[maker].body else {
+                unreachable!("kernel {maker} is a loop")
+            };
+            for pass in &mut l.passes {
+                let mut more: Vec<Store> = pass.stores.clone();
+                more.retain(|s| s.access.buf == from);
+                for s in &mut more {
+                    (s.access.buf, s.checked) = (buf, true);
+                    s.access.offset += offset;
+                }
+                pass.stores.extend(more);
+            }
+        }
+        let mut lb = Lb::default();
+        lb.pass(vec![]);
+        let x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
+        fit(&mut lb, access(buf, 0, vec![1]), x);
+        let label = format!("copy f32[{elems}] in f16");
+        p.refresh.push(kernel(lb, vec![elems], label, &origin));
+        Half {
+            buf,
+            place: None,
+            scale: None,
+        }
+    }
+
+    /// The copy of the matrix `m` of a param for this step, which GEMM `i`
+    /// reads before any other does.
     fn weights(
         &mut self,
         p: &mut KernelProgram,

@@ -241,7 +241,33 @@ pub fn emit_with(
     // The functions and the lines of the step that run the kernels.
     let mut fns: Vec<String> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut run = |k: kernel::Kernel| {
+        let f = *seen.entry(k.text).or_insert_with_key(|text| {
+            fns.push(text.clone());
+            fns.len() - 1
+        });
+        let offsets: String = k.offsets.iter().map(|o| format!(", {o}L")).collect();
+        format!(
+            "FRUGL_LAUNCH(m_, {n}_f{f}, {}, {}, {}, (A_{offsets}));",
+            k.grid, k.block, k.phases
+        )
+    };
     let mut body = String::new();
+    if !p.refresh.is_empty() {
+        writeln!(body, "    if (m_->changed) {{\n        m_->changed = 0;").unwrap();
+        for k in &p.refresh {
+            let KernelBody::Loop(l) = &k.body else {
+                return Err(CgError("a GEMM copies no params".into()));
+            };
+            let k = kernel::kernel(p, &addr, l, launch(p, &addr, l), false, &[])?;
+            writeln!(body, "        {}", run(k)).unwrap();
+        }
+        writeln!(
+            body,
+            "        if (frugl_cuda_refreshed(m_) != FRUGL_OK)\n            return frugl_cuda_end(m_, H_, 0);\n    }}"
+        )
+        .unwrap();
+    }
     let (mut gemms, mut serial) = (0, 0);
     // True if a kernel may have set the step status since the host last
     // read it.
@@ -269,7 +295,7 @@ pub fn emit_with(
                 let rows = matches!(launch(p, &addr, l), Launch::Rows { .. });
                 // The threads of a block that wait for each other must
                 // all see the same status.
-                !(rows && kernel::reports(l))
+                !(rows && kernel::reports(p, l))
             }
             KernelBody::Gemm(g) => gemv::fits(g),
         };
@@ -289,7 +315,7 @@ pub fn emit_with(
             KernelBody::Loop(l) => {
                 let launch = launch(p, &addr, l);
                 serial += (launch == Launch::Serial) as usize;
-                unchecked |= kernel::reports(l);
+                unchecked |= kernel::reports(p, l);
                 let unread = match launch {
                     Launch::Rows { .. } => unread(p, i, l),
                     _ => Vec::new(),
@@ -317,17 +343,7 @@ pub fn emit_with(
                 gemv::kernel(p, &addr, g, guard)?
             }
         };
-        let f = *seen.entry(k.text).or_insert_with_key(|text| {
-            fns.push(text.clone());
-            fns.len() - 1
-        });
-        let offsets: String = k.offsets.iter().map(|o| format!(", {o}L")).collect();
-        writeln!(
-            body,
-            "    FRUGL_LAUNCH(m_, {n}_f{f}, {}, {}, {}, (A_{offsets}));",
-            k.grid, k.block, k.phases
-        )
-        .unwrap();
+        writeln!(body, "    {}", run(k)).unwrap();
     }
 
     // The states through which the host and a step that is queued ahead

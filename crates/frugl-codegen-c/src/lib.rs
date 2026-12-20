@@ -100,7 +100,7 @@ pub fn emit_external(
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
     let in_f16 = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
-    if p.kernels.iter().any(in_f16) {
+    if p.kernels.iter().any(in_f16) || !p.refresh.is_empty() {
         return Err(CgError(
             "a GEMM of two f16 operands runs only on the CUDA backend".into(),
         ));
