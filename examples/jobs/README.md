@@ -149,7 +149,6 @@ Measured once on December 20, 2026 on the 187 test receipts.
 | --- | --- | --- |
 | the small model in `frugl serve` on a MacBook Air M4, one receipt at a time | 154 | 3.4 Wh |
 | Qwen3.6-35B-A3B with thinking on, all receipts at once | 156 | 56 Wh |
-| Qwen3.6-35B-A3B with thinking off, all receipts at once | 138 | 3.2 Wh |
 
 For the MacBook it is the charge that the battery lost, with the screen on and
 other programs open. For the large model it is the energy counter of the
