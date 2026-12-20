@@ -236,7 +236,18 @@ impl Halver {
     /// the kernel computes. `None` if the copy would change before its last
     /// read or if a new value comes from no loop that stores it once.
     fn kept(&self, p: &KernelProgram, b: BufferId) -> Option<Vec<(usize, BufferId, isize)>> {
-        let last = (self.operands[b.index()].iter()).rfind(|&&i| self.large[i])?;
+        // The GEMMs that read the copy and the elements that each reads.
+        let mut reads: Vec<(usize, [usize; 2])> = Vec::new();
+        for &i in self.operands[b.index()].iter().filter(|&&i| self.large[i]) {
+            if let KernelBody::Gemm(g) = &p.kernels[i].body {
+                for (m, [rows, cols]) in [&g.a, &g.b].into_iter().zip(stored(g)) {
+                    if m.buf == b {
+                        let end = m.offset + (rows - 1) * m.ld + cols;
+                        reads.push((i, [m.offset, end]));
+                    }
+                }
+            }
+        }
         let new = self.writers[b.index()].iter().map(|&w| {
             let KernelBody::Loop(l) = &p.kernels[w].body else {
                 return None;
@@ -257,7 +268,15 @@ impl Halver {
             let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
             let once = stores
                 .all(|s| s.access.buf != from.buf || !s.accumulate && s.access.index.is_none());
-            (whole && once && maker > *last).then_some((maker, from.buf, to.access.offset))
+            // The elements from `start` to `end` get their new values.
+            let start = to.access.offset as usize;
+            let end = start + p.buffer(from.buf).elems;
+            let read = |&(i, [s, e]): &(usize, [usize; 2])| i > maker && s < end && start < e;
+            (whole && once && !reads.iter().any(read)).then_some((
+                maker,
+                from.buf,
+                to.access.offset,
+            ))
         });
         new.collect()
     }
