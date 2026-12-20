@@ -89,6 +89,7 @@
     "passed": true,
     "date": "2026-12-17",
     "run_url": "https://github.com/ambujone/frugl/tree/main/examples/jobs#receipt",
+    "page": {"url": "receipts.html", "text": "See receipts next to their tables"},
     "limits": "The words come from the dataset and not from a photo. The receipts are from Indonesia.",
     "example": {
       "case": 16,

@@ -11,6 +11,7 @@ test case. The answers of a case are in the order of the job's workers:
       {"id": 1, "input": "...", "right": "...", "answers": [{"text": "...", "ok": true}]}]}
 
 "example" is the case that the job's card shows, with the part of its input that fits there.
+"page" is optional: the url and the link text of a page about this job.
 
 Each job needs a larger model that was only asked. Its "gap" is the 95% interval of its
 lead over the taught model in points. The page only says who is ahead if the interval
@@ -136,7 +137,8 @@ def card(job, cases):
         f'<p class="call {("tie", "won", "lost")[won]}"><b>{call}</b> <span>{why}</span></p>',
         "" if job["passed"] else '<p class="missed">It missed the mark that I set before the run.</p>',
         f'<p class="links"><a href="#{esc(job["id"])}" aria-label="Read the answers: {esc(job["title"])}">Read the answers</a> '
-        f'<a href="{esc(job["run_url"])}" aria-label="Run it yourself: {esc(job["title"])}">Run it yourself</a></p></div>',
+        f'<a href="{esc(job["run_url"])}" aria-label="Run it yourself: {esc(job["title"])}">Run it yourself</a>'
+        + (f' <a href="{esc(job["page"]["url"])}">{esc(job["page"]["text"])}</a>' if "page" in job else "") + "</p></div>",
         "</li>",
     ])
 
