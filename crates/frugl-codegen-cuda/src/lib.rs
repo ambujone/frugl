@@ -28,7 +28,8 @@
 //! Kernels over the same rows, such as those of a norm and of its
 //! gradient, then run as one kernel with a block per row (see `rows.rs`),
 //! and small kernels that follow each other as one kernel of one block
-//! (see `group.rs`).
+//! (see `group.rs`). The passes of such a kernel that go over the same
+//! elements run as one loop (see `passes.rs`).
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Cuda`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
@@ -51,6 +52,7 @@ mod gemv;
 mod group;
 mod iota;
 mod kernel;
+mod passes;
 mod rows;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
@@ -653,15 +655,21 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
 }
 
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread
-/// per element over the same loops merged into one and small kernels
-/// grouped.
+/// per element over the same loops merged into one, small kernels grouped
+/// and passes over the same elements joined.
 fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let p = iota::fold(p);
     let merged = frugl_sched::merge(&p, addr, |k| match &k.body {
         KernelBody::Loop(l) => launch(&p, addr, l) == Launch::Elementwise,
         KernelBody::Gemm(_) => false,
     });
-    group::group(&rows::rows(&merged, addr), addr)
+    let mut p = group::group(&rows::rows(&merged, addr), addr);
+    for i in 0..p.kernels.len() {
+        if let KernelBody::Loop(l) = &p.kernels[i].body {
+            p.kernels[i].body = KernelBody::Loop(passes::passes(&p, addr, l));
+        }
+    }
+    p
 }
 
 /// Iterations of pass `i` of `l` per outer iteration.
