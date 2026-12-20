@@ -47,6 +47,7 @@ usage:
                                outputs and updated values
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
                 [--weights bf16|f16|f32|q8|q4] [--backend c|metal|cuda]
+                [--matmul f32|f16]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -68,7 +69,8 @@ usage:
                                budget also holds for the memory that the
                                step's matmuls take outside the arena and
                                a last line adds what CUDA keeps for
-                               itself
+                               itself. With cuda --matmul plans the
+                               step's matmuls as frugl train runs them
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -188,6 +190,13 @@ options for train:
                                the products in its own order, so its losses
                                are close to the tiled kernel's but not the
                                same bits
+  --matmul f32|f16             with --backend cuda, multiply large matrices
+                               of f32 values in f32 (default) or in f16.
+                               f16 is faster and takes more memory. It
+                               rounds what the matmuls read. Their sums,
+                               the params and the gradients stay in f32.
+                               Matmuls that read frozen weights in f16,
+                               bf16 or q4 always run in f16
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the online CPUs elsewhere)
@@ -771,11 +780,12 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "plan" => {
             let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
-            let mut device = None;
+            let (mut device, mut matmul) = (None, None);
             let mut rest = args[2..].iter();
             while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--budget" => budget = Some(parse_budget(rest.next())?),
+                    "--matmul" => matmul = Some(parse_matmul(rest.next())?),
                     "--sample" => sample = true,
                     "--weights" => weights = Some(parse_weights(rest.next())?),
                     "--rows" => rows = Some(count(a, rest.next())?),
@@ -811,6 +821,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             let device = device.unwrap_or(Device::Cpu);
+            if matmul.is_some() && device != Device::Cuda {
+                return Err(MATMUL_NEEDS_CUDA.into());
+            }
             if rows.is_some() && device == Device::Cuda {
                 return Err("--rows does not go with --backend cuda yet".into());
             }
@@ -853,7 +866,10 @@ fn run(args: &[String]) -> Result<(), String> {
                     let m = compile()?;
                     let weights = weights.unwrap_or_else(|| frugl_train::Weights::of(&m));
                     frugl_train::Trainer::for_plan(&m, weights)
-                        .and_then(|t| t.cuda_outside())
+                        .and_then(|mut t| {
+                            t.f16_matmuls = matmul == Some(true);
+                            t.cuda_outside()
+                        })
                         .map_err(|e| format!("{path}: {e}"))?
                 }
                 _ => 0,
@@ -1569,7 +1585,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let mut o = Common::new();
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
-    let (mut budget, mut log) = (None, None);
+    let (mut budget, mut log, mut matmul) = (None, None, None);
     let (mut f32, mut f64) = (false, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -1587,6 +1603,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
             _ => return Err(unknown_option("train", a)),
@@ -1598,8 +1615,12 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         );
     }
     o.pick_backend(f32 || f64);
+    if matmul.is_some() && o.backend != Some(Backend::Cuda) {
+        return Err(MATMUL_NEEDS_CUDA.into());
+    }
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let mut t = o.trainer(path, src, m, true)?;
+    t.f16_matmuls = matmul == Some(true);
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
     if let Some(train) = &m.train {
         for n in frugl_plan::Allow::of(&train.allow).1 {
@@ -1879,6 +1900,7 @@ fn train_with(
             // A GPU step's GEMMs run on the GPU. On Metal, `--gemm` or
             // `--portable-gemm` picks the kernel.
             let gemm = match c.device {
+                Device::Cuda if t.f16_matmuls => "cuBLAS in f16".into(),
                 Device::Cuda => "cuBLAS".to_string(),
                 Device::Metal if c.gemm == GemmLib::Portable => "Metal reference".into(),
                 Device::Metal if o.gemm == Some(frugl_train::GemmKernel::Mps) => "Metal MPS".into(),
@@ -3440,6 +3462,17 @@ fn on_cuda(arena: u64, outside: u64) -> String {
 fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
     let v = v.ok_or("--budget needs a size such as 1.5GiB, a byte count or none")?;
     frugl_front::parse_budget(v).map_err(|e| format!("bad --budget `{v}`: {e}"))
+}
+
+const MATMUL_NEEDS_CUDA: &str = "--matmul needs --backend cuda";
+
+/// Whether `--matmul` asks for f16.
+fn parse_matmul(v: Option<&String>) -> Result<bool, String> {
+    match v.map(String::as_str) {
+        Some("f32") => Ok(false),
+        Some("f16") => Ok(true),
+        _ => Err("--matmul needs f32 or f16".into()),
+    }
 }
 
 struct RunOpts {
