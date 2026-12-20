@@ -31,7 +31,8 @@
 //! gradient, then run as one kernel with a block per row (see `rows.rs`),
 //! and small kernels that follow each other as one kernel of one block
 //! (see `group.rs`). The passes of such a kernel that go over the same
-//! elements run as one loop (see `passes.rs`).
+//! elements run as one loop (see `passes.rs`). Causal attention and its
+//! gradients have kernels written by hand (see `attention.rs`).
 //! Programs for this backend should be scheduled for
 //! [`frugl_sched::Target::Cuda`], so that few kernels need one thread. A
 //! GEMM is a cuBLAS call, unless its C has few rows: then it is a kernel
@@ -50,6 +51,7 @@
 //! CPU, which tests everything but the GPU's arithmetic and cuBLAS without
 //! a GPU.
 
+mod attention;
 mod gemv;
 mod group;
 mod iota;
@@ -175,6 +177,8 @@ pub enum Launch {
     Scan,
     /// One thread runs the whole kernel.
     Serial,
+    /// The blocks of an attention or of its gradients (see `attention.rs`).
+    Attention,
 }
 
 /// What cuBLAS gets for a GEMM with a B of weights in bf16, f16, q8 or
@@ -214,6 +218,7 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .map(|k| match &k.body {
             KernelBody::Loop(l) => Some(launch(p, &addr, l)),
             KernelBody::Gemm(_) => None,
+            KernelBody::Attention(_) => Some(Launch::Attention),
         })
         .collect()
 }
@@ -298,6 +303,7 @@ pub fn emit_with(
                 !(rows && kernel::reports(p, l))
             }
             KernelBody::Gemm(g) => gemv::fits(g),
+            KernelBody::Attention(_) => true,
         };
         written |= writes;
         checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
@@ -342,6 +348,7 @@ pub fn emit_with(
                 }
                 gemv::kernel(p, &addr, g, guard)?
             }
+            KernelBody::Attention(a) => attention::kernel(p, &addr, a, guard)?,
         };
         writeln!(body, "    {}", run(k)).unwrap();
     }
@@ -575,7 +582,7 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
                                 && g.k_limit == Some(limit)
                                 && stops_along_k(p, g)
                         }
-                        KernelBody::Loop(_) => false,
+                        KernelBody::Loop(_) | KernelBody::Attention(_) => false,
                     }
             });
             if temp && filled && own && others && !out.contains(&x) {
@@ -622,6 +629,10 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
     };
     let l = match k {
         KernelBody::Gemm(g) => return vec![whole(g.c.buf)],
+        KernelBody::Attention(a) => {
+            let written = a.accesses().into_iter().filter(|x| x.2);
+            return written.map(|x| whole(x.0.buf)).collect();
+        }
         KernelBody::Loop(l) => l,
     };
     let of = |pass: &frugl_sched::Pass, a: &Access| {
@@ -836,7 +847,7 @@ fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let p = iota::fold(p);
     let merged = frugl_sched::merge(&p, addr, |k| match &k.body {
         KernelBody::Loop(l) => launch(&p, addr, l) == Launch::Elementwise,
-        KernelBody::Gemm(_) => false,
+        KernelBody::Gemm(_) | KernelBody::Attention(_) => false,
     });
     let mut p = group::group(&rows::rows(&merged, addr), addr);
     for i in 0..p.kernels.len() {

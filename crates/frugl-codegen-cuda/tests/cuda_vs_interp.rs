@@ -168,6 +168,7 @@ struct Counts {
     scatters: usize,
     scans: usize,
     serial: usize,
+    attention: usize,
     gemm: usize,
 }
 
@@ -190,6 +191,7 @@ fn counts(p: &KernelProgram, layout: &Layout) -> Counts {
             Some(Launch::Scatter) => c.scatters += 1,
             Some(Launch::Scan) => c.scans += 1,
             Some(Launch::Serial) => c.serial += 1,
+            Some(Launch::Attention) => c.attention += 1,
             None => c.gemm += 1,
         }
     }
@@ -528,7 +530,7 @@ fn only_large_quantized_matmuls_widen() {
     let large = (p.kernels.iter())
         .filter(|k| match &k.body {
             KernelBody::Gemm(g) => g.b.dtype.is_quantized() && (g.m > 8 || !g.tb),
-            KernelBody::Loop(_) => false,
+            _ => false,
         })
         .count();
     assert_eq!(large, 7);
@@ -1263,7 +1265,8 @@ fn kernels_share_functions() {
         functions * 3 < launched * 2,
         "{functions} functions for {launched} launches"
     );
-    assert_eq!(launched, counts(&p, &layout).loops());
+    let n = counts(&p, &layout);
+    assert_eq!(launched, n.loops() + n.attention);
 }
 
 /// The small kernels between the matrix-vector products of a model that

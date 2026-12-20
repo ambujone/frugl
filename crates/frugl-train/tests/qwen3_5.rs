@@ -641,7 +641,7 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
         let gemms: Vec<&frugl_sched::Gemm> = (p.kernels.iter())
             .filter_map(|k| match &k.body {
                 frugl_sched::KernelBody::Gemm(g) => Some(g),
-                frugl_sched::KernelBody::Loop(_) => None,
+                frugl_sched::KernelBody::Loop(_) | frugl_sched::KernelBody::Attention(_) => None,
             })
             .collect();
         let joins = p.buffers.iter().filter(|b| b.name.ends_with(".down"));
@@ -652,7 +652,7 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
                 let n: usize = copies
                     .map(|k| match &k.body {
                         frugl_sched::KernelBody::Loop(l) => l.passes[0].stores.len(),
-                        frugl_sched::KernelBody::Gemm(_) => panic!("a GEMM writes matrices"),
+                        _ => panic!("only a loop writes matrices"),
                     })
                     .sum();
                 let grads = gemms.iter().filter(|g| name(g.c.buf) == of("grads"));

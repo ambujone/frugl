@@ -87,6 +87,7 @@ pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
         let (host, indexed) = match &k.body {
             KernelBody::Loop(l) => (false, kernel::reports(p, l)),
             KernelBody::Gemm(g) => (!gemv::fits(g), g.pick.is_some()),
+            KernelBody::Attention(_) => (false, false),
         };
         out.push(Out {
             kernel: k,

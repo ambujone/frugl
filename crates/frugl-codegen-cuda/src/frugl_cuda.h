@@ -241,6 +241,195 @@ FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
     return frugl_cuda_to_f16(x);
 }
 
+/* Attention (see attention.rs). Its kernels keep tiles of matrices in
+ * shared memory, with a multiple of 4 rows and of 4 columns. Thread t of a
+ * block has the rows 4 * g to 4 * g + 3 of a tile of queries, and as lane l
+ * of the `lanes` threads that share these rows, the keys or columns 4 * l to
+ * 4 * l + 3, those `lanes` * 4 further on and so on: `groups` times 4. All
+ * sizes are constants of a kernel, so its loops over them unroll. */
+
+/* A register of a kernel with waits, which the emulation keeps in memory so
+ * that it outlives a phase. */
+#if defined(FRUGL_CUDA_EMULATE)
+#define FRUGL_KEEP(type, name, n)                                                            \
+    static type name##_kept[FRUGL_CUDA_BLOCK][n];                                            \
+    type *name = name##_kept[threadIdx.x]
+#define FRUGL_WHOLE
+#else
+#define FRUGL_KEEP(type, name, n) type name[n]
+#define FRUGL_WHOLE _Pragma("unroll")
+#endif
+
+/* Element i of p, which holds f16 if `half` is set and else f32. */
+FRUGL_FN float frugl_cuda_get(const void *p, int half, long i)
+{
+    return half ? frugl_cuda_f16(((const uint16_t *)p)[i]) : ((const float *)p)[i];
+}
+
+FRUGL_FN void frugl_cuda_put(void *p, int half, long i, float v)
+{
+    if (half) {
+#if defined(FRUGL_CUDA_EMULATE)
+        ((uint16_t *)p)[i] = frugl_f16_store(v);
+#else
+        ((__half *)p)[i] = __float2half_rn(v);
+#endif
+    } else
+        ((float *)p)[i] = v;
+}
+
+FRUGL_FN void frugl_axpy4(frugl_f4 *y, float a, frugl_f4 x)
+{
+    y->x = fmaf(a, x.x, y->x);
+    y->y = fmaf(a, x.y, y->y);
+    y->z = fmaf(a, x.z, y->z);
+    y->w = fmaf(a, x.w, y->w);
+}
+
+/* Where the columns 4 * e to 4 * e + 3 of row r of a tile are, in 4s of
+ * floats. Shared memory has 32 banks that each give one float at a time.
+ * Threads that read the same columns of rows 4 apart find them next to each
+ * other, and for those that read columns next to each other in one row every
+ * step also moves on by one, so neither wait for a bank. */
+FRUGL_FN int frugl_tile_at(int rows, int w, int r, int e)
+{
+    return (r % 4 * (w / 4) + e) * (rows / 4) + (r / 4 + e) % (rows / 4);
+}
+
+/* Thread t of n copies its part of `rows` rows of p, `ld` elements apart,
+ * from row `first` on, to the tile `to`. Elements past the `m` rows and `d`
+ * columns of p are zeros. A thread starts 16 loads before it waits for the
+ * first. */
+FRUGL_FN void frugl_tile(frugl_f4 *to, int rows, int w, const void *p, int half, int first, long ld,
+                         int m, int d, int t, int n)
+{
+    int i, j;
+    for (i = t; i < rows * w; i += 16 * n) {
+        float x[16];
+        FRUGL_WHOLE for (j = 0; j < 16; j++) {
+            int u = i + j * n, r = first + u / w, c = u % w;
+            x[j] = u < rows * w && r < m && c < d ? frugl_cuda_get(p, half, (long)r * ld + c) : 0.0f;
+        }
+        FRUGL_WHOLE for (j = 0; j < 16; j++) {
+            int u = i + j * n, c = u % w;
+            if (u < rows * w)
+                ((float *)&to[frugl_tile_at(rows, w, u / w, c / 4)])[c % 4] = x[j];
+        }
+    }
+}
+
+/* x = A B^T for the rows of A and the rows of B that the thread has, 16
+ * values for each group of 4 rows of B. Those of a group after row `last` of
+ * B are zeros. */
+FRUGL_FN void frugl_tile_scores(float *x, const frugl_f4 *a, const frugl_f4 *b, int rows, int keys,
+                                int w, int last, int g, int l, int lanes, int groups)
+{
+    int e, i, j, n;
+    FRUGL_WHOLE for (i = 0; i < groups * 16; i++)
+        x[i] = 0.0f;
+    for (e = 0; e < w / 4; e++) {
+        frugl_f4 p[4], q[4];
+        FRUGL_WHOLE for (i = 0; i < 4; i++)
+            p[i] = a[frugl_tile_at(rows, w, 4 * g + i, e)];
+        FRUGL_WHOLE for (n = 0; n < groups; n++) {
+            if ((l + n * lanes) * 4 > last)
+                continue;
+            FRUGL_WHOLE for (i = 0; i < 4; i++)
+                q[i] = b[frugl_tile_at(keys, w, 4 * (l + n * lanes) + i, e)];
+            FRUGL_WHOLE for (i = 0; i < 4; i++)
+                FRUGL_WHOLE for (j = 0; j < 4; j++) {
+                    float *s = &x[n * 16 + i * 4 + j];
+                    *s = fmaf(p[i].x, q[j].x, *s);
+                    *s = fmaf(p[i].y, q[j].y, *s);
+                    *s = fmaf(p[i].z, q[j].z, *s);
+                    *s = fmaf(p[i].w, q[j].w, *s);
+                }
+        }
+    }
+}
+
+/* Stores the thread's values x of a tile of `keys` columns in it. */
+FRUGL_FN void frugl_tile_store(frugl_f4 *c, const float *x, int rows, int keys, int g, int l,
+                               int lanes, int groups)
+{
+    int i, n;
+    FRUGL_WHOLE for (n = 0; n < groups; n++)
+        if ((l + n * lanes) * 4 < keys)
+            FRUGL_WHOLE for (i = 0; i < 4; i++) {
+                const float *y = &x[n * 16 + i * 4];
+                frugl_f4 v;
+                v.x = y[0], v.y = y[1], v.z = y[2], v.w = y[3];
+                c[frugl_tile_at(rows, keys, 4 * g + i, l + n * lanes)] = v;
+            }
+}
+
+/* o += C B for the rows of C and the columns of B that the thread has. The
+ * rows of C are zeros after column `last`. */
+FRUGL_FN void frugl_tile_rows(frugl_f4 *o, const frugl_f4 *c, const frugl_f4 *b, int rows, int keys,
+                              int last, int w, int g, int l, int lanes, int groups)
+{
+    int i, j, n;
+    for (j = 0; 4 * j <= last; j++) {
+        frugl_f4 p[4], q[4];
+        FRUGL_WHOLE for (i = 0; i < 4; i++)
+            p[i] = c[frugl_tile_at(rows, keys, 4 * g + i, j)];
+        FRUGL_WHOLE for (n = 0; n < groups; n++) {
+            if ((l + n * lanes) * 4 >= w)
+                continue;
+            FRUGL_WHOLE for (i = 0; i < 4; i++)
+                q[i] = b[frugl_tile_at(keys, w, 4 * j + i, l + n * lanes)];
+            FRUGL_WHOLE for (i = 0; i < 4; i++) {
+                frugl_axpy4(&o[n * 4 + i], p[i].x, q[0]);
+                frugl_axpy4(&o[n * 4 + i], p[i].y, q[1]);
+                frugl_axpy4(&o[n * 4 + i], p[i].z, q[2]);
+                frugl_axpy4(&o[n * 4 + i], p[i].w, q[3]);
+            }
+        }
+    }
+}
+
+/* Rows `first` and on of p, `ld` elements apart, += C^T A. Thread t of n
+ * has every n-th 4 rows and 4 columns. With `set` it stores the products
+ * instead. p has `m` rows of `d` elements. Row `i` of C is row `top` + i of
+ * the queries and zero for the keys after it. */
+FRUGL_FN void frugl_tile_columns(void *p, int half, long ld, int set, const frugl_f4 *c,
+                                 const frugl_f4 *a, int rows, int keys, int w, int top, int first,
+                                 int m, int d, int t, int n)
+{
+    int i, r, u;
+    for (u = t; u < keys / 4 * (w / 4); u += n) {
+        int k = u / (w / 4), e = u % (w / 4);
+        float v[16];
+        frugl_f4 x[4];
+        FRUGL_WHOLE for (i = 0; i < 4; i++)
+            x[i].x = x[i].y = x[i].z = x[i].w = 0.0f;
+        for (r = first + 4 * k > top ? (first + 4 * k - top) / 4 : 0; r < rows / 4; r++) {
+            frugl_f4 y[4], z[4];
+            FRUGL_WHOLE for (i = 0; i < 4; i++) {
+                y[i] = c[frugl_tile_at(rows, keys, 4 * r + i, k)];
+                z[i] = a[frugl_tile_at(rows, w, 4 * r + i, e)];
+            }
+            FRUGL_WHOLE for (i = 0; i < 4; i++) {
+                frugl_axpy4(&x[0], y[i].x, z[i]);
+                frugl_axpy4(&x[1], y[i].y, z[i]);
+                frugl_axpy4(&x[2], y[i].z, z[i]);
+                frugl_axpy4(&x[3], y[i].w, z[i]);
+            }
+        }
+        FRUGL_WHOLE for (i = 0; i < 16; i++) {
+            const int row = first + 4 * k + i / 4, at = 4 * e + i % 4;
+            v[i] = !set && row < m && at < d ? frugl_cuda_get(p, half, (long)row * ld + at) : 0.0f;
+        }
+        FRUGL_WHOLE for (i = 0; i < 16; i++) {
+            const int row = first + 4 * k + i / 4, at = 4 * e + i % 4;
+            const frugl_f4 y = x[i / 4];
+            const float z = i % 4 == 0 ? y.x : i % 4 == 1 ? y.y : i % 4 == 2 ? y.z : y.w;
+            if (row < m && at < d)
+                frugl_cuda_put(p, half, (long)row * ld + at, set ? z : v[i] + z);
+        }
+    }
+}
+
 /* The place of a persistent tensor in the arena. */
 typedef struct {
     size_t at, bytes;

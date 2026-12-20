@@ -94,6 +94,7 @@ pub fn kernel(
             in_order(&mut w, p, &ptrs, l, 0, 1);
             (1, 1, 1)
         }
+        Launch::Attention => unreachable!("not a loop kernel"),
     };
     writeln!(w, "}}").unwrap();
     let grid = threads.div_ceil(block).max(1);
@@ -281,7 +282,7 @@ impl Ptrs {
 
 /// Defines `long i{first}`, `i{first + 1}`, ... as the digits of `v` in
 /// the radix of `extents`. `sfx` is the suffix of constants of `v`'s type.
-fn digits(w: &mut String, pad: &str, v: &str, extents: &[usize], first: usize, sfx: &str) {
+pub fn digits(w: &mut String, pad: &str, v: &str, extents: &[usize], first: usize, sfx: &str) {
     for k in 0..extents.len() {
         let below: usize = extents[k + 1..].iter().product();
         let mut d = v.to_string();

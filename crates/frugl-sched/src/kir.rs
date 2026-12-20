@@ -2,7 +2,7 @@
 //!
 //! A [`KernelProgram`] is what the memory planner places and what a backend
 //! emits. Kernels run in order, each one completely before the next. There
-//! are two kinds:
+//! are three kinds:
 //!
 //! - [`LoopNest`]: an outer loop nest, optionally parallel, whose body runs a
 //!   sequence of passes. Each pass is an inner loop nest that computes scalar
@@ -10,6 +10,7 @@
 //!   results. Accumulators of a pass are visible to later passes of the same
 //!   outer iteration, which is how row kernels such as softmax are written.
 //! - [`Gemm`]: a batched row-major single-precision matrix product.
+//! - [`Attention`]: causal attention or its gradients, for CUDA only.
 //!
 //! Memory is addressed through affine [`Access`]es: an element offset plus one
 //! stride per loop index, with stride 0 for broadcast dimensions. An access
@@ -364,10 +365,78 @@ impl Gemm {
     }
 }
 
+/// Causal attention of `t` positions to themselves, for each index of
+/// `batch`: `y = softmax(causal_mask(scale * q k^T)) v`, or with `grad` the
+/// gradients of `q`, `k` and `v`. The scores are nowhere in memory. Each
+/// access has a stride for each loop of `batch`, one for the position and
+/// one for the column, which is 1.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Attention {
+    pub batch: Vec<usize>,
+    pub t: usize,
+    /// Columns of `q` and `k`, and those of `v` and `y`.
+    pub d: usize,
+    pub e: usize,
+    pub scale: f32,
+    pub q: Access,
+    pub k: Access,
+    pub v: Access,
+    /// The result, which the gradients read.
+    pub y: Access,
+    /// Two f32 for each position, if the gradients are computed later: the
+    /// largest score of its row and one over the sum of the exponentials of
+    /// the scores less that. The gradients compute the probabilities again
+    /// with them.
+    pub norms: Option<Access>,
+    pub grad: Option<AttentionGrad>,
+}
+
+/// What the gradients of an [`Attention`] read and write besides.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AttentionGrad {
+    /// The gradient of `y`.
+    pub dy: Access,
+    pub dq: Access,
+    pub dk: Access,
+    pub dv: Access,
+}
+
+impl Attention {
+    /// Each access with its number of columns and whether the kernel writes
+    /// there.
+    pub fn accesses(&self) -> Vec<(&Access, usize, bool)> {
+        let (d, e, fwd) = (self.d, self.e, self.grad.is_none());
+        let mut v = vec![(&self.q, d, false), (&self.k, d, false)];
+        v.extend([(&self.v, e, false), (&self.y, e, fwd)]);
+        v.extend(self.norms.iter().map(|n| (n, 2, fwd)));
+        if let Some(g) = &self.grad {
+            v.extend([(&g.dy, e, false), (&g.dq, d, true)]);
+            v.extend([(&g.dk, d, true), (&g.dv, e, true)]);
+        }
+        v
+    }
+
+    /// The same accesses in the same order, to change them.
+    pub fn accesses_mut(&mut self) -> Vec<&mut Access> {
+        let mut v = vec![&mut self.q, &mut self.k, &mut self.v, &mut self.y];
+        v.extend(&mut self.norms);
+        if let Some(g) = &mut self.grad {
+            v.extend([&mut g.dy, &mut g.dq, &mut g.dk, &mut g.dv]);
+        }
+        v
+    }
+
+    /// The loops of an access of `columns` columns.
+    pub fn extents(&self, columns: usize) -> Vec<usize> {
+        [&self.batch[..], &[self.t, columns]].concat()
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum KernelBody {
     Loop(LoopNest),
     Gemm(Gemm),
+    Attention(Attention),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -404,6 +473,9 @@ impl Kernel {
                 g.pick.iter_mut().for_each(|i| set(&mut i.buf));
                 g.factors.iter_mut().for_each(set);
             }
+            KernelBody::Attention(a) => {
+                (a.accesses_mut().into_iter()).for_each(|a| set(&mut a.buf));
+            }
         }
     }
 
@@ -435,6 +507,10 @@ impl Kernel {
                 v.extend(g.pick.map(|i| i.buf));
                 v.extend(g.factors);
             }
+            KernelBody::Attention(a) => {
+                let reads = a.accesses().into_iter().filter(|a| !a.2);
+                v.extend(reads.map(|a| a.0.buf));
+            }
         }
         v.sort();
         v.dedup();
@@ -450,6 +526,10 @@ impl Kernel {
                 .flat_map(|p| p.stores.iter().map(|s| s.access.buf))
                 .collect(),
             KernelBody::Gemm(g) => vec![g.c.buf],
+            KernelBody::Attention(a) => {
+                let writes = a.accesses().into_iter().filter(|a| a.2);
+                writes.map(|a| a.0.buf).collect()
+            }
         };
         v.sort();
         v.dedup();
@@ -515,6 +595,7 @@ impl KernelProgram {
                 KernelBody::Loop(o) if o == l => false,
                 KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
                 KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
+                KernelBody::Attention(a) => a.accesses().iter().any(|a| a.0.buf == b),
             })
         };
         own.retain(|(a, n)| *n > 0 && !others(a.buf));

@@ -264,6 +264,12 @@ fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
             }
             v.extend(g.factors.map(|f| (f, (0, 2))));
         }
+        KernelBody::Attention(a) => {
+            for (x, columns, _) in a.accesses() {
+                let elems = p.buffer(x.buf).elems;
+                v.push((x.buf, span(x, &a.extents(columns), elems)));
+            }
+        }
     }
     v
 }
@@ -335,6 +341,7 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
                     i.offset += copy.shift as usize;
                 }
             }
+            KernelBody::Attention(a) => a.accesses_mut().into_iter().for_each(access),
         }
     }
 }
@@ -392,6 +399,9 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
                 if let Some(f) = &mut g.factors {
                     map(f);
                 }
+            }
+            KernelBody::Attention(a) => {
+                (a.accesses_mut().into_iter()).for_each(|a| map(&mut a.buf));
             }
         }
     }

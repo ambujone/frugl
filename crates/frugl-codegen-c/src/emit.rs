@@ -461,6 +461,9 @@ impl<'a> Model<'a> {
         let body = |w: &mut String, rows: bool| match &k.body {
             KernelBody::Loop(l) => self.loop_nest(w, l, rows),
             KernelBody::Gemm(g) => self.gemm(w, g, rows),
+            KernelBody::Attention(_) => {
+                unreachable!("only CUDA is scheduled with attention kernels")
+            }
         };
         match parallel_rows(k) {
             Some(rows) => {
@@ -1136,6 +1139,7 @@ fn parallel_rows(k: &Kernel) -> Option<usize> {
             let work = g.batch * g.m * g.n * g.k;
             (g.batch > 1 && work >= PARALLEL_MIN_FLOPS).then_some(g.batch)
         }
+        KernelBody::Attention(_) => None,
     }
 }
 
