@@ -3312,23 +3312,19 @@ fields as the real one.
 The tokenizer gave the same 1,952,822 tokens as Hugging Face's tokenizers 0.23.3
 for 3.5 MB of code, text in many scripts and random Unicode characters.
 
-## Against PyTorch
+## On a Mac
 
-Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
-eager mode (no `torch.compile`), one thread each:
+Measured on a fanless MacBook Air (M4, 16 GB) on one thread:
 
-| Model | frugl, C backend | PyTorch 2.15, eager |
-|---|---|---|
-| GPT, 3.2M params, batch 16x64 | 56 ms/step, 231 MB | 53 ms/step, 437 MB |
-| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 23 MB | 0.91 ms/step, 315 MB |
+| Model | frugl, C backend |
+|---|---|
+| GPT, 3.2M params, batch 16x64 | 56 ms/step, 231 MB |
+| tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 23 MB |
 
-The 3.2M-param GPT is the fair comparison. There PyTorch is about 4%
-faster on one thread. With 4 threads each, PyTorch is still slightly
-faster: 30 against 31 ms/step. On the tiny example frugl is about 2x
-faster, which mostly measures PyTorch's overhead per op. At 27k params
-most of PyTorch's memory is its own runtime, not the model, so the 231 MB
-against 437 MB at 3.2M params shows a smaller footprint, not a better
-plan. frugl runs large kernels on a thread pool. With the portable GEMM
+With 4 threads the 3.2M-param GPT takes 31 ms/step. PyTorch was a little
+faster on it with one thread and with 4.
+
+frugl runs large kernels on a thread pool. With the portable GEMM
 the results are the same bits for any thread count. Accelerate's GEMM, the
 default on macOS, does not promise that, and neither does OpenBLAS's, the
 default on Linux when OpenBLAS is installed (`libopenblas-dev` on Debian
@@ -3338,19 +3334,17 @@ and Ubuntu). The environment variable `FRUGL_BLAS` picks the GEMM: `auto`,
 products over its own pool, so `--threads` and `FRUGL_THREADS` apply and
 `OPENBLAS_NUM_THREADS` has no effect.
 
-Both use float32 and the same data, with the median of 5 runs after 10
+The times are in float32 and the median of 5 runs after 10
 warmup steps, or 7 runs of 2,000 steps for the tiny model. Memory is the
 max RSS (resident set size: the most memory the process held) that
 `/usr/bin/time -l` reports. To rerun:
-`frugl train <program> --backend c --warmup 10 --threads 1` and
-`python bench/torch_gpt.py --config <tiny|3m> --threads 1`, both under
+`frugl train <program> --backend c --warmup 10 --threads 1` under
 `VECLIB_MAXIMUM_THREADS=1 /usr/bin/time -l` and with `--steps 2000` for
 the tiny model. The programs are
 `examples/tiny/tiny.frugl` and `bench/gpt_3m.frugl`.
 
-For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-against-pytorch)
-compares the peak memory of frugl's plans with PyTorch's, with and without
-activation checkpointing.
+For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-on-a-mac)
+compares the peak memory of real runs with frugl's plans.
 
 ## Against Ollama on a Mac
 
@@ -3496,49 +3490,33 @@ GiB before the f16 gradient was counted, and the A10 peaked at 22,363 MiB:
 for CUDA free when you set a budget. `frugl serve` counts neither.
 
 Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
-against the C backend and eager PyTorch 2.11.0 (`bench/torch_gpt.py
---device cuda`) on the same machine, all in fp32:
+against the C backend on the same machine, all in fp32:
 
-| Model | CUDA | PyTorch on the T4 | C backend | Largest loss difference |
-|---|---|---|---|---|
-| tiny GPT, 27k params, batch 8x16, 200 steps | 1.35 ms/step | not run | 4.85 ms/step | 4.9e-7 |
-| GPT, 3.2M params, batch 16x64, 200 steps | 10.9 ms/step | 9.7 ms/step | 224 ms/step | 1.6e-2 |
-| GPT-2 124M, batch 4x64 | 82.5 ms/step | 156 ms/step | 1,839 ms/step | 5.7e-7 |
+| Model | CUDA | C backend | Largest loss difference |
+|---|---|---|---|
+| tiny GPT, 27k params, batch 8x16, 200 steps | 1.35 ms/step | 4.85 ms/step | 4.9e-7 |
+| GPT, 3.2M params, batch 16x64, 200 steps | 10.9 ms/step | 224 ms/step | 1.6e-2 |
+| GPT-2 124M, batch 4x64 | 82.5 ms/step | 1,839 ms/step | 5.7e-7 |
 
-frugl's times are the median step after 2 warmup steps. GPT-2 ran 8
-steps with frugl. PyTorch's times are the mean step after its warmup
-steps: 190 steps after 10 for the 3.2M-param GPT and 10 steps after 2 for
-GPT-2. Both leave out evaluation and use the same batch shapes. The loss
-difference is relative to the C backend's loss, over every training and
-evaluation loss of the run. The losses of the 3.2M-param GPT are sensitive
-to rounding: the two backends agree to 5.4e-7 for the first 6 steps and
-then drift apart. The GPT-2 runs start from random params and read the
+The times are the median step after 2 warmup steps without evaluation. GPT-2
+ran 8 steps. The loss difference is relative to the C backend's loss, over every
+training and evaluation loss of the run. The losses of the 3.2M-param GPT are
+sensitive to rounding: the two backends agree to 5.4e-7 for the first 6 steps
+and then drift apart. The GPT-2 runs start from random params and read the
 nursery rhymes as characters, so they measure the step, not training.
-In fp16 with torch.compile PyTorch is faster than frugl on GPT-2, as the next
-table shows.
 
-A later run on the same kind of Kaggle machine timed torch.compile and llm.c
-on the GPT-2 124M step at batch 4x64. Each tool ran 5 times, in turns, for
-100 steps after 10 warmup steps. The times are medians of the runs' median
+A later run on the same kind of Kaggle machine timed llm.c on the GPT-2 124M
+step at batch 4x64. Each tool ran 5 times, in turns, for 100 steps after 10 warmup steps. The times are medians of the runs' median
 steps, and the memory is the peak that the GPU reported:
 
 | GPT-2 124M, batch 4x64, Tesla T4 | ms/step | peak GPU memory |
 |---|---|---|
 | frugl, CUDA backend, fp32 | 85.8 | 2,101 MiB |
-| PyTorch 2.11.0, torch.compile with fused AdamW, fp16 | 52.6 | 2,755 MiB |
-| PyTorch 2.11.0, torch.compile with fused AdamW, fp32 | 90.8 | 2,765 MiB |
-| PyTorch 2.11.0, torch.compile, fp32 | 111.3 | 2,991 MiB |
 | llm.c `train_gpt2_fp32.cu`, fp32 | 81.3 | 2,263 MiB |
 
-In fp32 llm.c is a little faster than frugl, and PyTorch in fp16 is much
-faster. frugl computes this step in fp32. The fp16 row runs the script below with
-`torch.autocast` and a `GradScaler` added. The fp32 rows have TF32 off. An
-earlier run also timed eager PyTorch 2.11.0 in fp32, at 154.3 ms, and
-torch.compile with `max-autotune-no-cudagraphs`, at 108.6, against 80.9 for
-frugl. On a cold start there, torch.compile took 27 s to compile the step and
-frugl 25 s. llm.c reads tinyshakespeare as GPT-2 tokens instead of the rhymes
-as characters, which does not change the shapes of the step. The PyTorch
-times come from `bench/torch_compile_gpt2.py`.
+llm.c is a little faster than frugl. It reads tinyshakespeare as GPT-2 tokens
+instead of the rhymes as characters, which does not change the shapes of the
+step. PyTorch in fp16 is faster than frugl too. frugl computes this step in fp32.
 
 The same tests run in two ways. In CI the generated CUDA file is compiled
 as C, which runs the threads of every kernel one after another on the

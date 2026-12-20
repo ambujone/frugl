@@ -2,7 +2,7 @@
 """Draw the memory chart of docs/memory-planning.md from `frugl plan` runs.
 
 The chart shows GPT-2 124M at batch 16x256 planned at a range of budgets,
-next to the process peaks measured in docs/memory-planning.md.
+next to the process peak measured in docs/memory-planning.md.
 
     python3 scripts/memory-chart/memory_chart.py
         reads scripts/memory-chart/plans.txt and writes
@@ -29,11 +29,8 @@ GIB = 1 << 30
 # Budgets in GiB, from looser than the unbudgeted plan to one that fails.
 BUDGETS = [round(10.5 - 0.1 * i, 1) for i in range(75)] + [3.0]
 
-# Process peaks (max RSS) measured on the CPU of an Apple M4, from the
-# table in docs/memory-planning.md#measured-against-pytorch.
-TORCH_EAGER = 6.90
-TORCH_CHECKPOINT = 5.32
-TORCH_TUNED = 3.82
+# Process peak (max RSS) measured on the CPU of an Apple M4, from the
+# table in docs/memory-planning.md#measured-on-a-mac.
 FRUGL_MEASURED = (3.1, 3.13)  # (--budget, max RSS)
 
 
@@ -79,7 +76,6 @@ THEMES = {
         grid="#e7e7e7",
         axis="#c2c2c2",
         frugl="#257de0",
-        torch="#8a8a8a",
         refused="#f3f3f3",
     ),
     "dark": dict(
@@ -89,7 +85,6 @@ THEMES = {
         grid="#262b33",
         axis="#474747",
         frugl="#338ced",
-        torch="#8a8a8a",
         refused="#171c24",
     ),
 }
@@ -152,7 +147,7 @@ def draw(theme, base, fits, refused):
     s.append('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" '
              'font-family="%s" role="img" aria-labelledby="t">' % (W, H, W, H, FONT))
     s.append('<title id="t">Planned memory and extra FLOPs of a GPT-2 124M training step '
-             '(batch 16x256) at each frugl plan budget, with measured process peaks</title>')
+             '(batch 16x256) at each frugl plan budget, with one measured process peak</title>')
     s.append('<rect width="%d" height="%d" fill="%s"/>' % (W, H, c["surface"]))
 
     lx = 18
@@ -161,7 +156,7 @@ def draw(theme, base, fits, refused):
     s.append(text("frugl picks which activations to recompute so the step fits, "
                   "or rejects the program at compile time.", lx, 52, c["ink2"], 14))
 
-    # Legend: blue line = planned by frugl plan, dot or gray line = measured.
+    # Legend: blue line = planned by frugl plan, dot = measured.
     ly = 80
     s.append(line(lx, ly - 4, lx + 22, ly - 4, c["frugl"], 2.5))
     s.append(text("planned by frugl plan", lx + 28, ly, c["ink2"], 12))
@@ -170,8 +165,7 @@ def draw(theme, base, fits, refused):
     s.append(text("the budget", lx2 + 28, ly, c["ink2"], 12))
     lx3 = lx2 + 115
     s.append('<circle cx="%d" cy="%d" r="5" fill="%s"/>' % (lx3 + 5, ly - 4, c["frugl"]))
-    s.append(line(lx3 + 16, ly - 4, lx3 + 38, ly - 4, c["torch"], 2))
-    s.append(text("measured: max RSS of the whole process on an Apple M4 CPU", lx3 + 44, ly,
+    s.append(text("measured: max RSS of the whole process on an Apple M4 CPU", lx3 + 18, ly,
                   c["ink2"], 12))
 
     # Refused zone, both panels.
@@ -204,17 +198,6 @@ def draw(theme, base, fits, refused):
 
     # The budget: a plan never sits above this line.
     s.append(line(x(TOP[3]), y(TOP, TOP[3]), x(floor), y(TOP, floor), c["ink2"]))
-
-    # PyTorch reference lines: measured process peaks, the same at any budget.
-    # Labels go where the plan line is not: the eager one above its line on
-    # the right, the other two below their lines on the left.
-    for v, label, tx, dy, anchor in (
-            (TORCH_EAGER, "PyTorch 2.15 eager", RIGHT - 6, -7, "end"),
-            (TORCH_CHECKPOINT, "PyTorch 2.15, checkpointing every layer", LEFT + 6, 18, "start"),
-            (TORCH_TUNED, "PyTorch 2.15, tuned by hand", LEFT + 6, 18, "start")):
-        yy = y(TOP, v)
-        s.append(line(LEFT, yy, RIGHT, yy, c["torch"], 2))
-        s.append(text("%s, measured: %.2f GiB" % (label, v), tx, yy + dy, c["ink"], 13, anchor))
 
     # frugl planned memory and its extra FLOPs.
     s.append('<path d="%s" fill="none" stroke="%s" stroke-width="2.5" stroke-linejoin="round"/>' % (
