@@ -1,0 +1,26 @@
+// scatter_add of 45 rows to 70, as the gradient of a token table: from
+// zeros, into a matmul result, into a copy of a param and to 3 rows only.
+param table: f32[70,6] = normal(1.0)
+input idx: i32[5,9]
+input few: i32[5,9]
+input src: f32[5,9,6]
+input x: f32[4,70]
+input y: f32[4,6]
+
+%t = param(table) : f32[70,6]
+%i = input(idx) : i32[5,9]
+%f = input(few) : i32[5,9]
+%src = input(src) : f32[5,9,6]
+%x = input(x) : f32[4,70]
+%y = input(y) : f32[4,6]
+%acc = matmul(%x, %y, ta) : f32[70,6] loc("head", phase=bwd)
+%g = exp(%src) : f32[5,9,6]
+%s0 = scatter_add(%src, %i, axis=0) : f32[70,6] loc("zeros", phase=bwd)
+%s1 = scatter_add(%g, %i, %acc, axis=0) : f32[70,6] loc("acc", phase=bwd)
+%s2 = scatter_add(%src, %i, %t, axis=0) : f32[70,6] loc("param", phase=bwd)
+%s3 = scatter_add(%src, %f, axis=0) : f32[3,6] loc("few", phase=bwd)
+
+output s0 = %s0
+output s1 = %s1
+output s2 = %s2
+output s3 = %s3

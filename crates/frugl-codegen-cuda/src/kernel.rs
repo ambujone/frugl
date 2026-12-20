@@ -6,7 +6,7 @@
 //! common subset of C99 and CUDA C++, with the macros of `frugl_cuda.h`
 //! for what only CUDA has.
 
-use crate::{BLOCK, Launch, MAX_GRID, SCAN_BLOCK, inner};
+use crate::{BLOCK, Launch, MAX_GRID, PARTS, SCAN_BLOCK, inner};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::{element, inst, reg_ty, storage_ty, store};
 use frugl_ir::ReduceOp;
@@ -16,6 +16,9 @@ use std::fmt::Write;
 /// Partial results that one thread adds up in each of the two steps that
 /// combine the reductions of a block.
 const FOLD: usize = 16;
+
+/// The rows of a scatter_add that a thread looks at and loads at once.
+const AHEAD: usize = 16;
 
 /// The first line of a kernel that writes params or state after a kernel
 /// that checked a runtime index: it does nothing if the step has failed.
@@ -77,6 +80,10 @@ pub fn kernel(
         Launch::Threads => {
             in_order(&mut w, p, &ptrs, l, l.outer.len(), BLOCK);
             (rows, BLOCK, 1)
+        }
+        Launch::Scatter => {
+            scatter(&mut w, p, &ptrs, l, rows);
+            (rows * PARTS, BLOCK, 1)
         }
         Launch::Scan => {
             let lead = l.outer.len() - l.ordered;
@@ -555,6 +562,89 @@ fn by_rows(
         }
     }
     phase + 1
+}
+
+/// [`PARTS`] threads per outer iteration of a scatter_add. Thread `p_` of
+/// them adds up the rows of the result whose index is `p_` modulo `PARTS`,
+/// each in the order of the tokens as C does. It finds its tokens in the
+/// next [`AHEAD`] ones, loads their values at once and keeps the sum of the
+/// last row in a register.
+fn scatter(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, rows: usize) {
+    let (last, first) = l.passes.split_last().unwrap();
+    let outer = l.outer.len();
+    let sfx = thread(w, rows * PARTS, BLOCK);
+    writeln!(w, "    unsigned p_ = (unsigned)(t_ / {rows}{sfx});").unwrap();
+    digits(w, "    ", &format!("(t_ % {rows}{sfx})"), &l.outer, 0, sfx);
+    ptrs.declare(w, p, l);
+    for pass in first {
+        writeln!(
+            w,
+            "    for (unsigned n_ = p_; n_ < {}u; n_ += {PARTS}u) {{",
+            pass.inner[0]
+        )
+        .unwrap();
+        digits(w, "        ", "n_", &pass.inner, outer, "u");
+        iteration(w, "        ", p, ptrs, l, pass, &mut 0);
+        writeln!(w, "    }}").unwrap();
+    }
+    let n: usize = last.inner.iter().product();
+    let sum = &last.stores[0];
+    let ix = sum.access.index.as_ref().unwrap();
+    let at = element(&ptrs.local(&sum.access), Some("to_"));
+    let each =
+        format!("        FRUGL_UNROLL_ALL\n        for (unsigned q_ = 0; q_ < {AHEAD}u; q_++)");
+    let pad = " ".repeat(16);
+    // The instructions that give the index, or the others, for token
+    // `n_ + q_`.
+    let insts = |w: &mut String, index: bool| {
+        digits(w, &pad, "(n_ + q_)", &last.inner, outer, "u");
+        for (r, i) in last.insts.iter().filter(|x| (x.0 == ix.reg) == index) {
+            let rhs = inst(p, &l.regs, *r, i, |a| element(&ptrs.local(a), None));
+            writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
+        }
+    };
+    let (i, v, bound) = (ix.reg.0, sum.value.0, ix.bound);
+    writeln!(w, "    long to_ = -1;\n    float s_ = 0.0f;").unwrap();
+    writeln!(w, "    for (unsigned n_ = 0; n_ < {n}u; n_ += {AHEAD}u) {{").unwrap();
+    writeln!(
+        w,
+        "        long x_[{AHEAD}];\n        float v_[{AHEAD}];\n        int any_ = 0;"
+    )
+    .unwrap();
+    writeln!(
+        w,
+        "{each} {{\n            x_[q_] = -1;\n            if (n_ + q_ < {n}u) {{"
+    )
+    .unwrap();
+    insts(w, true);
+    writeln!(w, "{pad}long x = frugl_index(status_, r{i}, {bound});").unwrap();
+    writeln!(w, "{pad}if ((unsigned)x % {PARTS}u == p_) {{").unwrap();
+    writeln!(
+        w,
+        "{pad}    x_[q_] = x;\n{pad}    any_ = 1;\n{pad}}}\n            }}\n        }}"
+    )
+    .unwrap();
+    writeln!(w, "        if (!any_)\n            continue;").unwrap();
+    writeln!(
+        w,
+        "{each} {{\n            v_[q_] = 0.0f;\n            if (x_[q_] >= 0) {{"
+    )
+    .unwrap();
+    insts(w, false);
+    writeln!(w, "{pad}v_[q_] = r{v};\n            }}\n        }}").unwrap();
+    writeln!(w, "{each} {{\n            if (x_[q_] >= 0) {{").unwrap();
+    writeln!(
+        w,
+        "{pad}if (x_[q_] != to_) {{\n{pad}    if (to_ >= 0)\n{pad}        {at} = s_;"
+    )
+    .unwrap();
+    writeln!(w, "{pad}    to_ = x_[q_];\n{pad}    s_ = {at};\n{pad}}}").unwrap();
+    writeln!(
+        w,
+        "{pad}s_ = s_ + v_[q_];\n            }}\n        }}\n    }}"
+    )
+    .unwrap();
+    writeln!(w, "    if (to_ >= 0)\n        {at} = s_;").unwrap();
 }
 
 /// One thread per iteration of the first `split` outer loops, in blocks of

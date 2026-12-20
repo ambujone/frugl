@@ -21,6 +21,8 @@
 //! If no pass has more than a few inner iterations, such as a sum over two
 //! values, each outer iteration has one thread instead, which runs them in
 //! order.
+//! The scatter_add of many rows runs 32 threads per outer iteration, which
+//! share the rows that the sums go to.
 //! Any other parallel kernel runs one thread per outer iteration, which
 //! runs the passes in order as C does, and a scan one thread per iteration
 //! of the loops before its ordered ones. A kernel whose outer iterations may
@@ -57,7 +59,9 @@ mod rows;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
-use frugl_sched::{Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest};
+use frugl_sched::{
+    Access, Gemm, Inst, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass, Store,
+};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -111,6 +115,9 @@ const WARP: usize = 32;
 /// The threads that split the rows of a sum over columns (see [`columns`]).
 const COLUMN: usize = 16;
 
+/// The threads that share the rows of the result of a scatter_add.
+const PARTS: usize = 32;
+
 /// The most blocks of one launch.
 const MAX_GRID: usize = i32::MAX as usize;
 
@@ -127,6 +134,9 @@ pub enum Launch {
     Rows { threads: usize, lanes: usize },
     /// One thread per outer iteration, which runs its passes in order.
     Threads,
+    /// [`PARTS`] threads per outer iteration of a scatter_add, each with
+    /// its share of the rows that the sums go to.
+    Scatter,
     /// One thread per iteration of the outer loops before the ordered ones
     /// of a scan. It runs the ordered loops and keeps the state of the scan
     /// in memory of its own.
@@ -727,7 +737,9 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
             })
         });
     if !ok {
-        return if l.parallel && rows > 1 {
+        return if l.parallel && rows > 1 && scatters(p, l, overlap) {
+            Launch::Scatter
+        } else if l.parallel && rows > 1 {
             Launch::Threads
         } else {
             Launch::Serial
@@ -760,6 +772,53 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
         threads: widest.next_power_of_two().clamp(MIN_ROW, BLOCK),
         lanes: 1,
     }
+}
+
+/// True if `l` is a scatter_add of many rows of `x` to rows of its result
+/// at a runtime index, such as the gradient of a token table. One thread
+/// for each column would add them one after another and wait for memory each
+/// time: 1,024 tokens took 0.27 ms on a T4.
+///
+/// The last pass only adds to the result, at an index that is the same for
+/// all columns, and loads nothing from it. A pass before it stores what each
+/// row starts from.
+fn scatters(p: &KernelProgram, l: &LoopNest, overlap: impl Fn(&Access, &Access) -> bool) -> bool {
+    let outer = l.outer.len();
+    let Some((last, first)) = l.passes.split_last() else {
+        return false;
+    };
+    let [
+        Store {
+            access,
+            value: _,
+            accumulate: true,
+        },
+    ] = &last.stores[..]
+    else {
+        return false;
+    };
+    let Some(ix) = &access.index else {
+        return false;
+    };
+    let loads = || {
+        last.insts.iter().filter_map(|(r, i)| match i {
+            Inst::Load(a) => Some((r, a)),
+            _ => None,
+        })
+    };
+    let starts = |pass: &Pass| {
+        let row = |a: &Access| a.index.is_none() && a.strides.last() == Some(&ix.stride);
+        pass.inner == [ix.bound]
+            && pass.reductions.is_empty()
+            && pass.stores.iter().all(|s| row(&s.access))
+    };
+    last.inner.iter().product::<usize>() >= PARTS
+        && last.reductions.is_empty()
+        && p.buffer(access.buf).dtype == DType::F32
+        && access.strides[outer..].iter().all(|&s| s == 0)
+        && loads().all(|(_, a)| a.index.is_none() && !overlap(a, access))
+        && loads().any(|(r, a)| *r == ix.reg && a.strides[..outer].iter().all(|&s| s == 0))
+        && first.iter().all(starts)
 }
 
 /// True if `l` adds up the columns of matrices: its outer iterations next to
