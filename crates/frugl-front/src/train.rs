@@ -6,7 +6,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::lower::{Binding, Ctx, Lowerer, Val};
 use crate::near::did_you_mean;
 use crate::num::Num;
-use frugl_ir::{DType, Graph, Init, Op, Persistent, Phase, TensorType};
+use frugl_ir::{DType, Graph, Init, NodeId, Op, Persistent, Phase, TensorType};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -38,6 +38,10 @@ pub struct Train {
     /// Token files by data source name. Every source yields batches of
     /// shape `[B, T]`, the shape of the `idx` and `tgt` inputs.
     pub data: Vec<(String, String)>,
+    /// The text between a question and its answer (`lines("pairs.txt", B, T,
+    /// answer_after = " > ")`). Every line of the data is then one example
+    /// and only its answer counts in the loss. `None` for `tokens(...)`.
+    pub answer_after: Option<String>,
     /// The params that keep their values (`freeze wte, *_w`), in
     /// declaration order. They get no gradient and no optimizer state.
     pub frozen: Vec<String>,
@@ -359,8 +363,19 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     }
     let mut files = Vec::new();
     let mut shape: Option<(Vec<usize>, Span)> = None;
+    let mut answers: Option<(Option<String>, Span)> = None;
     for (name, e) in sources {
-        let (path, s) = tokens(&mut lw, e)?;
+        let (path, s, after) = source(&mut lw, e)?;
+        if let Some((first, fspan)) = &answers
+            && *first != after
+        {
+            return Err(Diagnostic::new(
+                e.span,
+                "data sources must all be `tokens` or all be `lines` with the same `answer_after`",
+            )
+            .with_note(Some(*fspan), "first source"));
+        }
+        answers.get_or_insert((after, e.span));
         if let Some((first, fspan)) = &shape
             && *first != s
         {
@@ -375,11 +390,12 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         shape.get_or_insert((s, e.span));
         files.push((name.name.clone(), path));
     }
+    let answer_after = answers.unwrap().0;
     let shape = shape.unwrap().0;
     let bt = shape[..2].to_vec();
     lw.image = shape.get(2).copied();
     let idx = lw.input("idx", TensorType::new(DType::I32, bt.clone()), data.span)?;
-    let tgt = lw.input("tgt", TensorType::new(DType::I32, bt), data.span)?;
+    let tgt = lw.input("tgt", TensorType::new(DType::I32, bt.clone()), data.span)?;
     lw.bind("model", Val::Model(mi), Binding::Train);
     lw.bind(
         "batch",
@@ -399,7 +415,10 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     let ClauseKind::Loss(e) = &need("loss")?.kind else {
         unreachable!()
     };
-    let loss = lw.tensor(e)?;
+    let loss = match answer_after {
+        Some(_) => answer_loss(&mut lw, e, &bt)?,
+        None => lw.tensor(e)?,
+    };
     let ty = lw.ty(loss);
     if ty.rank() != 0 || !ty.dtype.is_float() {
         return err(e.span, format!("the loss must be a float scalar, got {ty}"));
@@ -630,6 +649,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             checkpoint: from.clone(),
             tensors: named_tensors(cx.models[mi].decl),
             data: files,
+            answer_after,
             frozen,
             clip_grad_norm,
             accumulate,
@@ -855,26 +875,93 @@ fn clause_name(c: &ClauseKind) -> &'static str {
     }
 }
 
-/// `tokens("file.bin", B, T)`: returns the path and the batch shape, with
-/// the channels of `image = C` after it for data with pictures.
-fn tokens(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>)> {
+/// The loss `e` on `lines`, where only the answers count. `mean(X)` with a
+/// value of `X` for each target of the batch `bt` is the mean over the
+/// targets that count: `sum(X * batch.mask) / sum(batch.mask)`. Any other
+/// loss has to read `batch.mask` itself, or it would count the questions
+/// and the empty places after short lines.
+fn answer_loss(lw: &mut Lowerer, e: &Expr, bt: &[usize]) -> R<NodeId> {
+    let bad = || {
+        Err(Diagnostic::new(
+            e.span,
+            "with `lines` only the answers count, so the loss must be the `mean` of a value for \
+             each target, as in `mean(cross_entropy(forward(model, batch.idx), batch.tgt))`",
+        )
+        .with_note(
+            None,
+            "for another loss multiply by `batch.mask` and divide by `sum(batch.mask)`",
+        ))
+    };
+    let each = match &e.kind {
+        ExprKind::Call(f, args) if f.name == "mean" => match &args[..] {
+            [Arg { name: None, value }] => Some(value),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(each) = each else {
+        let loss = lw.tensor(e)?;
+        return match lw.g.inputs.iter().any(|i| i.name == "mask") {
+            true => Ok(loss),
+            false => bad(),
+        };
+    };
+    let x = lw.tensor(each)?;
+    if lw.ty(x).shape != bt {
+        return bad();
+    }
+    // A name that no program can write.
+    lw.bind("each target", Val::Tensor(x), Binding::Train);
+    let ident = |name: &str| Ident {
+        name: name.into(),
+        span: e.span,
+    };
+    let expr = |kind| Expr { kind, span: e.span };
+    let name = |n: &str| Box::new(expr(ExprKind::Name(n.into())));
+    let mask = || Box::new(expr(ExprKind::Field(name("batch"), ident("mask"))));
+    let sum = |value| {
+        let args = vec![Arg { name: None, value }];
+        Box::new(expr(ExprKind::Call(ident("sum"), args)))
+    };
+    let counted = expr(ExprKind::Binary(BinOp::Mul, name("each target"), mask()));
+    let mean = ExprKind::Binary(BinOp::Div, sum(counted), sum(*mask()));
+    lw.tensor(&expr(mean))
+}
+
+/// A data source: `tokens("file.bin", B, T)` or
+/// `lines("file.txt", B, T, answer_after = " > ")`. Returns the path, the
+/// batch shape, with the channels of `image = C` after it for data with
+/// pictures, and the text that `answer_after` gives.
+fn source(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>, Option<String>)> {
     let bad = || {
         err(
             e.span,
-            "a data source must be `tokens(\"file\", B, T)`, frugl reads token streams only",
+            "a data source must be `tokens(\"file\", B, T)` or \
+             `lines(\"file.txt\", B, T, answer_after = \" > \")`",
         )
     };
     let ExprKind::Call(f, args) = &e.kind else {
         return bad();
     };
-    let [path, dims @ ..] = &args[..] else {
+    let (args, after) = match f.name.as_str() {
+        "lines" => {
+            let (args, after) = answer_after(args, e.span)?;
+            (args, Some(after))
+        }
+        _ => (&args[..], None),
+    };
+    let [path, dims @ ..] = args else {
         return bad();
     };
     let named: Vec<_> = (dims.iter())
         .map(|a| a.name.as_ref().map(|n| n.name.as_str()))
         .collect();
-    let known = matches!(named[..], [None, None] | [None, None, Some("image")]);
-    if f.name != "tokens" || path.name.is_some() || !known {
+    let known = match f.name.as_str() {
+        "tokens" => matches!(named[..], [None, None] | [None, None, Some("image")]),
+        "lines" => matches!(named[..], [None, None]),
+        _ => false,
+    };
+    if path.name.is_some() || !known {
         return bad();
     }
     let ExprKind::Str(path) = &path.value.kind else {
@@ -890,5 +977,30 @@ fn tokens(lw: &mut Lowerer, e: &Expr) -> R<(String, Vec<usize>)> {
             None => return err(d.value.span, "batch dims must be positive integers"),
         }
     }
-    Ok((path.clone(), shape))
+    Ok((path.clone(), shape, after))
+}
+
+/// The arguments of `lines(...)` before its last one, `answer_after`, and
+/// the text that this one gives.
+fn answer_after(args: &[Arg], span: Span) -> R<(&[Arg], String)> {
+    let last = args
+        .split_last()
+        .filter(|(a, _)| a.name.as_ref().is_some_and(|n| n.name == "answer_after"));
+    let Some((after, rest)) = last else {
+        return err(
+            span,
+            "`lines` needs the text between a question and its answer, as in \
+             `lines(\"pairs.txt\", B, T, answer_after = \" > \")`",
+        );
+    };
+    match &after.value.kind {
+        ExprKind::Str(s) if !s.trim_matches(' ').is_empty() && !s.contains(['\n', '\r']) => {
+            Ok((rest, s.clone()))
+        }
+        _ => err(
+            after.value.span,
+            "`answer_after` must be the text between a question and its answer in quotes, \
+             such as \" > \"",
+        ),
+    }
 }

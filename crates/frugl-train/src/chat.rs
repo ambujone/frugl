@@ -6,7 +6,7 @@
 use crate::generate::{Context, Draw};
 use crate::json::Json;
 use crate::pictures::{Picture, Placed, place};
-use crate::{Batch, Tokenizer};
+use crate::{Rows, Tokenizer};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1293,15 +1293,13 @@ pub struct Chats {
     /// For each conversation that has a target in its first `T + 1`
     /// tokens: its tokens, cut there, and whether each is a target the
     /// loss counts.
-    rows: Vec<(Vec<u32>, Vec<bool>)>,
+    pub rows: Rows,
     /// The lines of the conversations that were longer than `T + 1`
     /// tokens and were cut.
     pub cut: Vec<usize>,
     /// The lines of the conversations left out because no reply starts
     /// in their first `T + 1` tokens.
     pub dropped: Vec<usize>,
-    /// The token after the end of a shorter conversation.
-    pad: u32,
 }
 
 impl Chats {
@@ -1309,32 +1307,15 @@ impl Chats {
         Chats {
             file,
             conversations,
-            rows: Vec::new(),
+            rows: Rows::default(),
             cut: Vec::new(),
             dropped: Vec::new(),
-            pad: 0,
         }
     }
 
     /// Whether the conversations have been made into tokens.
     pub fn ready(&self) -> bool {
         !self.rows.is_empty()
-    }
-
-    /// The number of rows that batches draw from.
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// The tokens of the rows and how many of them the loss counts.
-    pub fn counts(&self) -> (usize, usize) {
-        (self.rows.iter()).fold((0, 0), |(n, k), r| {
-            (n + r.0.len(), k + r.1.iter().filter(|&&m| m).count())
-        })
     }
 
     /// Makes the rows of batches of `t` tokens from the conversations with
@@ -1348,7 +1329,7 @@ impl Chats {
     ) -> Result<(), String> {
         let file = &self.file;
         let end = template.end();
-        self.pad = tk
+        let pad = tk
             .added(end)
             .ok_or_else(|| format!("tokenizer.json has no token {end}"))?;
         let (mut rows, mut cut, mut dropped) = (Vec::new(), Vec::new(), Vec::new());
@@ -1380,40 +1361,8 @@ impl Chats {
                 t + 1
             ));
         }
-        (self.rows, self.cut, self.dropped) = (rows, cut, dropped);
+        (self.rows, self.cut, self.dropped) = (Rows { rows, pad }, cut, dropped);
         Ok(())
-    }
-
-    /// The batch whose row `r` is row `rows[r]`, as `t` tokens and the
-    /// tokens after them. A shorter conversation is padded and its mask is
-    /// 0 there, so the padding never counts. Causal attention keeps it from
-    /// changing the tokens before it.
-    pub fn batch(&self, rows: &[usize], t: usize) -> Batch {
-        let n = rows.len() * t;
-        let (mut idx, mut tgt, mut mask) = (
-            Vec::with_capacity(n),
-            Vec::with_capacity(n),
-            Vec::with_capacity(n),
-        );
-        for &r in rows {
-            let (tokens, marks) = &self.rows[r];
-            for i in 0..t {
-                let at = |i: usize| tokens.get(i).copied().unwrap_or(self.pad) as f64;
-                idx.push(at(i));
-                tgt.push(at(i + 1));
-                mask.push(if marks.get(i + 1) == Some(&true) {
-                    1.0
-                } else {
-                    0.0
-                });
-            }
-        }
-        Batch {
-            idx,
-            tgt,
-            mask: Some(mask),
-            adv: None,
-        }
     }
 }
 
@@ -2320,24 +2269,27 @@ mod tests {
         let mut c = Chats::new("c.jsonl".into(), vec![chat("ab"), chat("abcdef")]);
         c.tokenize(&tk, &t, 24, 300).unwrap();
         assert_eq!(c.cut, [1]);
-        assert_eq!(c.counts(), (24 + 25, 3 + 5));
-        let b = c.batch(&[0], 24);
+        assert_eq!(c.rows.counts(), (24 + 25, 3 + 5));
+        let b = c.rows.batch(&[0], 24);
         let end = tk.added("<|im_end|>").unwrap() as f64;
         let [a, bb, nl] = b"ab\n".map(|c| c as f64);
         assert_eq!(&b.idx[19..], [nl, a, bb, end, nl]);
         assert_eq!(&b.tgt[19..], [a, bb, end, nl, end]);
-        let ones = |b: Batch| {
+        let ones = |b: crate::Batch| {
             let m = b.mask.unwrap();
             (0..m.len()).filter(|&i| m[i] == 1.0).collect::<Vec<_>>()
         };
         assert_eq!(ones(b), [19, 20, 21]);
-        assert_eq!(ones(c.batch(&[1], 24)), [19, 20, 21, 22, 23]);
-        assert_eq!(ones(c.batch(&[1, 0], 24)), [19, 20, 21, 22, 23, 43, 44, 45]);
+        assert_eq!(ones(c.rows.batch(&[1], 24)), [19, 20, 21, 22, 23]);
+        assert_eq!(
+            ones(c.rows.batch(&[1, 0], 24)),
+            [19, 20, 21, 22, 23, 43, 44, 45]
+        );
 
         let mut c = Chats::new("c.jsonl".into(), vec![chat("ab"), chat("abcdef")]);
         c.tokenize(&tk, &t, 19, 300).unwrap_err();
         assert_eq!(c.tokenize(&tk, &t, 20, 300), Ok(()));
-        assert_eq!((c.len(), &c.dropped[..]), (2, &[][..]));
+        assert_eq!((c.rows.len(), &c.dropped[..]), (2, &[][..]));
         assert_eq!(
             c.tokenize(&tk, &t, 24, 200),
             Err("c.jsonl:1: token 257, but the loss has 200 classes".into())

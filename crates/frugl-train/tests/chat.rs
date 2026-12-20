@@ -134,8 +134,8 @@ fn the_loss_counts_only_the_replies() {
         panic!("no conversations")
     };
     assert!(c.cut.is_empty() && c.dropped.is_empty());
-    assert_eq!(c.counts(), (150, 31));
-    let batch = c.batch(&[0, 1], 64);
+    assert_eq!(c.rows.counts(), (150, 31));
+    let batch = c.rows.batch(&[0, 1], 64);
     let mask = batch.mask.clone().unwrap();
     let env = t.start_env::<f64>(RunOptions::new(0, 3)).unwrap();
     let (loss, logits) = t.forward(&env, &batch).unwrap();
@@ -217,7 +217,7 @@ fn the_loss_reads_the_weights_of_the_batch() {
     let Source::Chats(c) = &weighted.sources[0].1 else {
         panic!("no conversations")
     };
-    let batch = c.batch(&[0, 1], 32);
+    let batch = c.rows.batch(&[0, 1], 32);
     let mask = batch.mask.clone().unwrap();
     let with = |adv: Option<Vec<f64>>| frugl_train::Batch {
         adv,

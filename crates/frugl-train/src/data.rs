@@ -48,6 +48,9 @@ impl Vocab {
 pub enum Data {
     /// Text, read as one token per character.
     Text(String),
+    /// Text whose every line is a question and its answer, for a program
+    /// that reads its data with `lines`.
+    Lines(Lines),
     /// Token ids, used as they are.
     Tokens(Tokens),
     /// Conversations, which a tokenizer and its chat template turn into
@@ -64,6 +67,9 @@ pub enum Source {
     /// The tokens of text or of a token file. A batch row is a window of
     /// them at a random position.
     Tokens(Tokens),
+    /// The lines of text, each a question and its answer. A batch row is
+    /// one line.
+    Lines(Rows),
     /// Conversations. A batch row is one conversation.
     Chats(Chats),
     /// Prompts that GRPO draws replies to.
@@ -75,7 +81,139 @@ impl Source {
     pub fn tokens(&self) -> Option<&Tokens> {
         match self {
             Source::Tokens(t) => Some(t),
-            Source::Chats(_) | Source::Prompts(_) => None,
+            Source::Lines(_) | Source::Chats(_) | Source::Prompts(_) => None,
+        }
+    }
+}
+
+/// Text whose every line is a question and its answer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lines {
+    /// The lines that are not blank, each ended by a line break and without
+    /// the spaces around its question and its answer.
+    pub(crate) text: String,
+    /// The number of characters before the answer of each line.
+    answers: Vec<usize>,
+}
+
+impl Lines {
+    /// Cuts each line of `text` where `separator` is in it for the first
+    /// time. Fails if a line has no question or no answer, or if one has
+    /// more than the `t` characters that the model sees.
+    pub(crate) fn cut(text: &str, separator: &str, t: usize) -> Result<Lines, String> {
+        let mut lines = Lines {
+            text: String::new(),
+            answers: Vec::new(),
+        };
+        // The longest line and its number.
+        let mut longest = (0, 0);
+        for (i, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (question, answer) = line.split_once(separator).ok_or_else(|| {
+                format!(
+                    "{}: no {separator:?} between a question and its answer",
+                    i + 1
+                )
+            })?;
+            let (question, answer) = (question.trim(), answer.trim());
+            for (part, what) in [(question, "question before"), (answer, "answer after")] {
+                if part.is_empty() {
+                    return Err(format!("{}: no {what} {separator:?}", i + 1));
+                }
+            }
+            let start = question.chars().count() + separator.chars().count();
+            longest = longest.max((start + answer.chars().count(), i + 1));
+            lines.text.extend([question, separator, answer, "\n"]);
+            lines.answers.push(start);
+        }
+        let (most, line) = longest;
+        if most == 0 {
+            return Err(" no lines with a question and its answer".into());
+        }
+        if most > t {
+            return Err(format!(
+                "{line}: the longest line has {most} characters, but the third value of `lines` \
+                 is {t}, set it to at least {most}"
+            ));
+        }
+        Ok(lines)
+    }
+
+    /// The rows that batches take. Only the answer of a line and the line
+    /// break that ends it count.
+    pub(crate) fn rows(&self, vocab: &Vocab) -> Rows {
+        let row = |(line, &start): (&str, &usize)| {
+            let tokens = vocab.encode(line).expect("the vocabulary has every line");
+            let marks = (0..tokens.len()).map(|i| i >= start).collect();
+            (tokens, marks)
+        };
+        let lines = self.text.split_inclusive('\n');
+        Rows {
+            rows: lines.zip(&self.answers).map(row).collect(),
+            pad: vocab.id('\n').expect("every line ends with a line break"),
+        }
+    }
+}
+
+/// Examples of which only some tokens count in the loss: the lines of
+/// `lines` data or conversations.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Rows {
+    /// The tokens of each example, at most `T + 1`, and whether each is a
+    /// target the loss counts.
+    pub(crate) rows: Vec<(Vec<u32>, Vec<bool>)>,
+    /// The token after the end of a shorter example.
+    pub(crate) pad: u32,
+}
+
+impl Rows {
+    /// The number of rows that batches draw from.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The tokens of the rows and how many of them the loss counts.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.rows.iter()).fold((0, 0), |(n, k), r| {
+            (n + r.0.len(), k + r.1.iter().filter(|&&m| m).count())
+        })
+    }
+
+    /// The batch whose row `r` is row `rows[r]`, as `t` tokens and the
+    /// tokens after them. A shorter example is padded and its mask is 0
+    /// there, so the padding never counts. Causal attention keeps it from
+    /// changing the tokens before it.
+    pub fn batch(&self, rows: &[usize], t: usize) -> Batch {
+        let n = rows.len() * t;
+        let (mut idx, mut tgt, mut mask) = (
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+        );
+        for &r in rows {
+            let (tokens, marks) = &self.rows[r];
+            for i in 0..t {
+                let at = |i: usize| tokens.get(i).copied().unwrap_or(self.pad) as f64;
+                idx.push(at(i));
+                tgt.push(at(i + 1));
+                mask.push(if marks.get(i + 1) == Some(&true) {
+                    1.0
+                } else {
+                    0.0
+                });
+            }
+        }
+        Batch {
+            idx,
+            tgt,
+            mask: Some(mask),
+            adv: None,
         }
     }
 }
@@ -568,5 +706,49 @@ impl Rng {
     /// A uniform value in `0..n`.
     pub fn below(&mut self, n: usize) -> usize {
         (self.uniform() * n as f64) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row is one line from its start. Only its answer and the line break
+    /// after it count, and the rest of the row is padding.
+    #[test]
+    fn a_row_is_a_line_and_counts_its_answer() {
+        // Windows line ends, a blank line and spaces around the parts. The
+        // answer starts after the first separator.
+        let text = "ab >  c \r\n\r\na > b > c";
+        let lines = Lines::cut(text, " > ", 9).unwrap();
+        assert_eq!(lines.text, "ab > c\na > b > c\n");
+        let vocab = Vocab::new([lines.text.as_str()]);
+        let rows = lines.rows(&vocab);
+        assert_eq!((rows.len(), rows.counts()), (2, (7 + 10, 2 + 6)));
+        let b = rows.batch(&[0, 1], 9);
+        let text = |v: &[f64]| vocab.decode(&v.iter().map(|&k| k as u32).collect::<Vec<_>>());
+        assert_eq!(text(&b.idx), "ab > c\n\n\na > b > c");
+        assert_eq!(text(&b.tgt), "b > c\n\n\n\n > b > c\n");
+        let mask: String = (b.mask.unwrap().iter()).map(|m| m.to_string()).collect();
+        assert_eq!(mask, "000011000000111111");
+    }
+
+    #[test]
+    fn a_line_that_is_no_example_is_an_error() {
+        for (text, want) in [
+            (
+                "a > b\n\nc\n",
+                "3: no \" > \" between a question and its answer",
+            ),
+            ("a > b\nc > \n", "2: no answer after \" > \""),
+            (" > b\n", "1: no question before \" > \""),
+            ("\n \n", " no lines with a question and its answer"),
+            (
+                "a > b\nab > cd\na > bc\n",
+                "2: the longest line has 7 characters, but the third value of `lines` is 6, set it to at least 7",
+            ),
+        ] {
+            assert_eq!(Lines::cut(text, " > ", 6).unwrap_err(), want, "{text:?}");
+        }
     }
 }

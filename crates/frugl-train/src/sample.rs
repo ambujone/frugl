@@ -1,6 +1,6 @@
 //! Generating text with a trained model.
 
-use crate::{Draw, Kv, Placed, Rng, Saved, Tokenizer, Trainer, Vocab, forward_model};
+use crate::{Draw, Kv, Placed, Rng, Saved, Source, Tokenizer, Trainer, Vocab, forward_model};
 use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf};
@@ -179,6 +179,20 @@ impl Trainer {
         }
     }
 
+    /// What to continue without a prompt: the question of the first line of
+    /// `lines` data or else the first character of a text.
+    pub fn first_prompt(&self) -> String {
+        match (&self.vocab, &self.sources[0].1) {
+            (Some(v), Source::Tokens(k)) => v.decode(&[k.get(0)]),
+            (Some(v), Source::Lines(all)) => {
+                let (tokens, marks) = &all.rows[0];
+                let start = marks.iter().position(|&m| m).unwrap_or(0);
+                v.decode(&tokens[..start])
+            }
+            _ => String::new(),
+        }
+    }
+
     /// Checks that `s` can generate text, so that a caller can find out
     /// before training.
     pub fn check_sampling(&self, s: &Sampling) -> Result<(), String> {
@@ -242,7 +256,7 @@ impl Trainer {
     /// end a document, where it stops.
     pub(crate) fn draws(&self) -> (usize, &[u32]) {
         match (&self.vocab, &self.tokenizer) {
-            (Some(v), _) => (v.len(), &[]),
+            (Some(v), _) => (v.len(), &self.stops),
             (None, Some(tk)) => (self.classes.min(tk.len()), &tk.stops),
             (None, None) => (self.classes, &[]),
         }

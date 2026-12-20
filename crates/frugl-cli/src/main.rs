@@ -1440,17 +1440,11 @@ impl<'a> Common<'a> {
         }
     }
 
-    /// The sampling settings, with the first character of the training
-    /// text as the default prompt.
+    /// The sampling settings, with the start of the training text as the
+    /// default prompt.
     fn sampling(&self, t: &frugl_train::Trainer, tokens: usize) -> frugl_train::Sampling {
         frugl_train::Sampling {
-            prompt: match (self.prompt, &t.vocab) {
-                (Some(p), _) => p.to_string(),
-                (None, Some(v)) => (t.sources[0].1.tokens())
-                    .map(|k| v.decode(&[k.get(0)]))
-                    .unwrap_or_default(),
-                (None, None) => String::new(),
-            },
+            prompt: (self.prompt).map_or_else(|| t.first_prompt(), str::to_string),
             tokens,
             temperature: self.temperature,
             seed: self.seed,
@@ -1849,8 +1843,15 @@ fn train_with(
     };
     let data = match (&t.sources[0].1, &t.vocab) {
         (frugl_train::Source::Chats(c), _) => {
-            let (n, k) = c.counts();
-            format!("{} conversations, {n} tokens with {k} in replies", c.len())
+            let (n, k) = c.rows.counts();
+            format!(
+                "{} conversations, {n} tokens with {k} in replies",
+                c.rows.len()
+            )
+        }
+        (frugl_train::Source::Lines(rows), _) => {
+            let (n, k) = rows.counts();
+            format!("{} lines, {n} characters with {k} in answers", rows.len())
         }
         (frugl_train::Source::Tokens(k), Some(v)) => format!(
             "{} characters in the vocabulary, {} training tokens",

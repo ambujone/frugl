@@ -4,7 +4,7 @@
 use crate::chat::Reply;
 use crate::data::Vocab;
 use crate::generate::{Context, Draw};
-use crate::{Device, Logits, Rng, Trainer};
+use crate::{Device, Logits, Rng, Source, Trainer};
 use std::collections::HashSet;
 
 /// What [`separator`] looks for between a question and its answer.
@@ -64,22 +64,34 @@ impl Trainer {
     ) -> Result<Answers<'_>, String> {
         let draw = Draw::new(temperature, max);
         draw.check()?;
-        let (Some(vocab), Some(tokens)) = (&self.vocab, self.sources[0].1.tokens()) else {
+        let Some(vocab) = &self.vocab else {
             return Err("only a model that learned from text answers without a tokenizer".into());
         };
-        let text: String = (0..tokens.len())
-            .map(|i| vocab.chars[tokens.get(i) as usize])
-            .collect();
-        let separator = separator(&text).ok_or(
-            "this AI learned from text that does not show where a question ends and its answer \
-             starts, so frugl chat cannot ask it anything. Put one question and its answer on \
-             each line with \" > \" between them and train again, or let it continue a text with \
-             frugl sample --prompt",
-        )?;
+        let text = match &self.sources[0].1 {
+            Source::Lines(all) => (all.rows.iter()).map(|r| vocab.decode(&r.0)).collect(),
+            source => {
+                let tokens = source.tokens().expect("text is tokens or lines");
+                let char = |i| vocab.chars[tokens.get(i) as usize];
+                (0..tokens.len()).map(char).collect::<String>()
+            }
+        };
+        let separator = match &self.answer_after {
+            Some(after) => after,
+            None => separator(&text).ok_or(
+                "this AI learned from text that does not show where a question ends and its \
+                 answer starts, so frugl chat cannot ask it anything. Put one question and its \
+                 answer on each line with \" > \" between them and train again, or let it \
+                 continue a text with frugl sample --prompt",
+            )?,
+        };
         let line = text.lines().find(|l| !l.trim().is_empty()).unwrap();
         // A window of the text starts anywhere, so a line break is what
-        // tells the model that a question starts.
-        let lead = if text.contains('\n') { "\n" } else { "" };
+        // tells the model that a question starts. With `lines` a question is
+        // always at the start.
+        let lead = match self.answer_after.is_none() && text.contains('\n') {
+            true => "\n",
+            false => "",
+        };
         Ok(Answers {
             vocab,
             lead,

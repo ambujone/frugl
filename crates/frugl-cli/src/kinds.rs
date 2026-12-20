@@ -26,7 +26,9 @@ pub fn check(
     tokenizer: Option<&Path>,
     resumed: bool,
 ) -> Result<(), String> {
-    let Some(train) = m.train.as_ref().filter(|t| t.grpo.is_none()) else {
+    let train = m.train.as_ref();
+    // `lines` takes text.
+    let Some(train) = train.filter(|t| t.grpo.is_none() && t.answer_after.is_none()) else {
         return Ok(());
     };
     let files: Vec<PathBuf> = (train.data.iter().enumerate())
