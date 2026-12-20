@@ -61,7 +61,7 @@
 #define FRUGL_NO_THREADS
 #include "frugl_rt.h"
 
-/* A failed call, and a weight too large for a matmul in f16. */
+/* A failed call, and a value too large for a matmul in f16. */
 enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
 
 /* Threads per block of the kernels that run one thread per element or per
@@ -229,6 +229,16 @@ FRUGL_FN uint16_t frugl_cuda_to_f16(float x)
     memcpy(&h, &v, sizeof h);
     return h;
 #endif
+}
+
+/* The bits of x in f16. A finite x that f16 rounds to infinity, one of
+ * 65520 or more, sets *status. */
+FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
+{
+    uint32_t size = frugl_bits(x) & 0x7fffffffu;
+    if (size >= 0x477FF000u && size < 0x7F800000u)
+        *status = FRUGL_ERR_F16;
+    return frugl_cuda_to_f16(x);
 }
 
 /* The place of a persistent tensor in the arena. */
@@ -920,6 +930,18 @@ static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int ta, int tb, lon
         frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, ha, acols, pb + p * sb, ldb, &f->beta,
                          pc + p * sc, ldc);
     }
+}
+
+/* A GEMM of two f16 operands that kernels of the step stored, with f32
+ * sums. Byte offset f of the arena holds alpha and beta, where alpha makes
+ * up for the scales that the operands were stored times. */
+static inline void frugl_cuda_gemm_halves(frugl_cuda_model *m, int ta, int tb, int mm, int n, int k,
+                                          size_t f, size_t a, int lda, size_t b, int ldb, size_t c,
+                                          int ldc)
+{
+    const float *factors = (const float *)(m->dev + f);
+    frugl_cuda_hgemm(m, ta, tb, mm, n, k, factors, (const uint16_t *)(m->dev + a), lda,
+                     (const uint16_t *)(m->dev + b), ldb, factors + 1, (float *)(m->dev + c), ldc);
 }
 
 /* The index of the tensor at `at` in `r`, or -1. */
