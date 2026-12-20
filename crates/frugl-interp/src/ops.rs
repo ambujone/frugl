@@ -60,6 +60,7 @@ fn check_index(v: f64, n: usize, what: &str) -> Result<usize, String> {
     }
 }
 
+/// The value of `op`, which is no leaf, of type `ty` on the args `a`.
 pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
     let shape = ty.shape.clone();
     Ok(match op {

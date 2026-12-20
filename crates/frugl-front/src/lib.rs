@@ -35,8 +35,12 @@ pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size
 /// Parses and compiles a program, which can use the [`PARTS`]. On failure,
 /// returns every error found.
 pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
-    let prog = parts::add(parse(src).map_err(|d| vec![d])?);
-    check::compile(src, &prog)
+    compile_program(src, parse(src).map_err(|d| vec![d])?)
+}
+
+/// Compiles a program parsed from `src`, as [`compile`] does.
+pub fn compile_program(src: &str, prog: Program) -> Result<Module, Vec<Diagnostic>> {
+    check::compile(src, &parts::add(prog))
 }
 
 /// Parses a program and compiles its function `name` on its own, as a graph
