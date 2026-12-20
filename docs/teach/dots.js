@@ -2,7 +2,7 @@
 // a value. ../memory/shape.js says where the dots are.
 //
 // const brain = makeDots(canvas, room, calm)     room: the element that the brain has to fit in
-// brain.show(dots, { first, mine })              new numbers. first: the AI starts here. mine: the words that the reader brought
+// brain.show(dots, { first, mine })              new numbers. first: the AI starts here, or the numbers that it started from. mine: the words that the reader brought
 // brain.learns(on), brain.pulse()                it glows while it learns. Light runs through it when it answers
 "use strict";
 function makeDots(canvas, room, calm) {
@@ -114,7 +114,7 @@ function makeDots(canvas, room, calm) {
   }
 
   function show(dots, { first, mine } = {}) {
-    if (first) { start = dots; put("first", dots); }
+    if (first) { start = first === true ? dots : first; put("first", start); }
     if (mine) {
       const gold = new Int8Array(COUNT);
       for (const w of mine) { gold.fill(127, w * WIDTH, (w + 1) * WIDTH); gold.fill(127, WIDE + 4160 + w * WIDTH, WIDE + 4160 + (w + 1) * WIDTH); }
