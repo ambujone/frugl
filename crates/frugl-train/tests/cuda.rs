@@ -935,9 +935,8 @@ fn lower_precision_steps_are_close_to_c() {
 /// LoRA on the tiny program with every other param frozen and stored in
 /// bf16 or f16, or in q8 or q4 as QLoRA trains, stays close to the
 /// interpreter and to C for 50 steps and an evaluation. Its GEMMs widen
-/// the frozen weights for cuBLAS, which reads those in f16 as they are. On
-/// a GPU those of bf16, f16 and q4 weights round the step's activations to
-/// f16.
+/// the frozen weights for cuBLAS, which reads those in f16 as they are.
+/// Those of bf16, f16 and q4 weights round the step's activations to f16.
 #[test]
 fn narrow_frozen_params_train_as_in_c() {
     if !have_cc() {

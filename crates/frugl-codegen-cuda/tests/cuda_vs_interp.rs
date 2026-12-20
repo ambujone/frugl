@@ -362,8 +362,8 @@ fn quantized_weights() {
     });
 }
 
-/// The same with A and B in f16 for cuBLAS, as a prompt is read, and the
-/// same limit on the errors.
+/// The same with A and B in f16 for cuBLAS, as a prompt is read. A in two
+/// parts keeps almost all bits of f32.
 #[test]
 fn quantized_weights_in_f16() {
     let case = Case {
@@ -374,7 +374,7 @@ fn quantized_weights_in_f16() {
         int_bounds: &[("idx", 7)],
         scalars: &[],
     };
-    check_with(case, Target::Cuda, tol(), Widen::F16);
+    check_with(case, Target::Cuda, GEMM_TOL, Widen::F16);
 }
 
 /// Weights stored in f16: matmuls that read them as B, transposed and as
@@ -420,9 +420,8 @@ fn f16_weights() {
         5
     );
     check_with(case(), Target::Cuda, tol(), Widen::F32);
-    check_with(case(), Target::Cuda, tol(), Widen::F16);
-    let rounded = if on_gpu() { ROUNDED_TOL } else { tol() };
-    check_with(case(), Target::Cuda, rounded, Widen::F16Rounded);
+    check_with(case(), Target::Cuda, GEMM_TOL, Widen::F16);
+    check_with(case(), Target::Cuda, ROUNDED_TOL, Widen::F16Rounded);
 }
 
 /// The matmuls of a model that generates text with q8 or q4 weights, of
@@ -1744,7 +1743,7 @@ fn sweep_reference(s: &Sweep, m: &[Matrix; 3], a: &[f64], b: &[f64], c: &[f64]) 
 /// Largest error of a GEMM relative to the largest element of C.
 const GEMM_TOL: f64 = 1e-5;
 
-/// The same on a GPU for a GEMM whose A is rounded to f16, where each
+/// The same for a GEMM whose A is rounded to f16, where each
 /// product is off by up to 2^-12 of its size.
 const ROUNDED_TOL: f64 = 1e-3;
 
@@ -1995,7 +1994,7 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let tol = match widen {
-            Widen::F16Rounded if on_gpu() => ROUNDED_TOL,
+            Widen::F16Rounded => ROUNDED_TOL,
             _ => GEMM_TOL,
         };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {

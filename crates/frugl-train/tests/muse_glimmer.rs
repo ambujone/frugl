@@ -506,9 +506,21 @@ fn gpu_steps_train_as_the_interpreter() {
             assert_eq!(c.step_arena_bytes as u64, plan.total_bytes() + 64);
             let run = t.run_c(&c, start(), |_| {}).unwrap();
             let apart = (run.losses.iter().zip(&want)).map(|(a, b)| (a - b).abs() / b.abs());
-            let worst = apart.fold(0.0, f64::max);
-            println!("{weights:?} on {device:?}: losses within {worst:.1e}");
-            assert!(worst < 1e-4, "{weights:?} on {device:?}: {worst:e}");
+            let apart: Vec<f64> = apart.collect();
+            let worst = apart.iter().copied().fold(0.0, f64::max);
+            println!(
+                "{weights:?} on {device:?}: losses within {worst:.1e}, the first {:.1e}",
+                apart[0]
+            );
+            // CUDA rounds what bf16 and q4 weights multiply to f16, by up to
+            // 2^-11, and later steps start from slightly other params. With
+            // q8 the weights whose rows are not whole blocks are bf16.
+            let (first, all) = match device {
+                Device::Metal => (1e-4, 1e-4),
+                _ => (5e-4, 5e-3),
+            };
+            assert!(apart[0] < first, "{weights:?} on {device:?}: {apart:?}");
+            assert!(worst < all, "{weights:?} on {device:?}: {apart:?}");
             assert!(run.losses[9] < run.losses[0], "{:?}", run.losses);
         }
     }
