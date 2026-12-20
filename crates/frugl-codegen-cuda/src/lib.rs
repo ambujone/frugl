@@ -790,8 +790,8 @@ fn scatters(p: &KernelProgram, l: &LoopNest, overlap: impl Fn(&Access, &Access) 
     let [
         Store {
             access,
-            value: _,
             accumulate: true,
+            ..
         },
     ] = &last.stores[..]
     else {
