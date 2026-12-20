@@ -88,6 +88,7 @@ static int frugl_cuda_phase;
 #define FRUGL_SHARED static
 #define FRUGL_PHASE(n) if (frugl_cuda_phase == (n))
 #define FRUGL_SYNC
+#define FRUGL_UNROLL_ALL
 
 #if defined(FRUGL_CUDA_REVERSE)
 #define FRUGL_CUDA_ORDER(i, n) ((n) - 1 - (i))
@@ -115,6 +116,8 @@ static int frugl_cuda_phase;
 #define FRUGL_SHARED __shared__
 #define FRUGL_PHASE(n)
 #define FRUGL_SYNC __syncthreads()
+/* Unrolls the loop after it, so that its arrays can be registers. */
+#define FRUGL_UNROLL_ALL _Pragma("unroll")
 
 /* After a failure the step launches nothing more. */
 #define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \

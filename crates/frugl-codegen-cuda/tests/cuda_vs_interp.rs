@@ -160,6 +160,7 @@ struct Counts {
     /// The ones of `rows` that take 32 rows a block.
     lanes: usize,
     threads: usize,
+    scatters: usize,
     scans: usize,
     serial: usize,
     gemm: usize,
@@ -167,7 +168,7 @@ struct Counts {
 
 impl Counts {
     fn loops(self) -> usize {
-        self.elementwise + self.rows + self.threads + self.scans + self.serial
+        self.elementwise + self.rows + self.threads + self.scatters + self.scans + self.serial
     }
 }
 
@@ -181,6 +182,7 @@ fn counts(p: &KernelProgram, layout: &Layout) -> Counts {
                 c.lanes += usize::from(lanes > 1);
             }
             Some(Launch::Threads) => c.threads += 1,
+            Some(Launch::Scatter) => c.scatters += 1,
             Some(Launch::Scan) => c.scans += 1,
             Some(Launch::Serial) => c.serial += 1,
             None => c.gemm += 1,
@@ -907,6 +909,22 @@ fn scatter_add_into_an_accumulator() {
         scalars: &[("lr", 0.25)],
     });
     assert_eq!(n.serial, 0);
+}
+
+/// A scatter_add of more rows than threads share runs 32 threads for each
+/// column, from zeros, into an accumulator and along the last axis. Some
+/// rows come several times and some not at all.
+#[test]
+fn scatter_add_of_many_rows() {
+    let n = check(Case {
+        name: "scatter_rows",
+        src: include_str!("graphs/scatter_rows.fgir"),
+        steps: 3,
+        seed: 12,
+        int_bounds: &[("idx", 70), ("few", 3)],
+        scalars: &[],
+    });
+    assert_eq!((n.scatters, n.threads, n.serial), (4, 0, 0));
 }
 
 /// Sums over the columns of matrices take 32 columns a block if there are
