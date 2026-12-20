@@ -768,6 +768,26 @@ impl Tokenizer {
             .copied()
     }
 
+    /// `text` with a space after the first character of each special token
+    /// in it, such as `< |im_end|>`, so that all of it is read as text.
+    pub fn plain(&self, text: &str) -> String {
+        let Some(bpe) = &self.bpe else {
+            return text.to_string();
+        };
+        let special = |added: &Added, rest: &str| {
+            (added.at(rest)).is_some_and(|(_, id)| bpe.special_ids.contains(&id))
+        };
+        let mut out = String::with_capacity(text.len());
+        for (i, c) in text.char_indices() {
+            out.push(c);
+            let rest = &text[i..];
+            if special(&bpe.raw, rest) || special(&bpe.normalized, rest) {
+                out.push(' ');
+            }
+        }
+        out
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tokens.is_empty()
     }
