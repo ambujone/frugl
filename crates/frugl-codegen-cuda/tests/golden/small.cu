@@ -1,4 +1,4 @@
-__global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
+FRUGL_CUDA_KERNEL void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[256];

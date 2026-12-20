@@ -27,7 +27,7 @@ fn golden(name: &str, src: &str) {
     let file = format!("{name}.cu");
     let files = emit(&p, &layout, &opts).unwrap().files;
     let source = &files.iter().find(|f| f.0 == file).unwrap().1;
-    let first = source.find("__global__ void ").unwrap();
+    let first = source.find("FRUGL_CUDA_KERNEL void ").unwrap();
     let got = &source[source[..first].rfind('\n').map_or(0, |i| i + 1)..];
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")

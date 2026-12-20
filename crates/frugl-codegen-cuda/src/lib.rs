@@ -77,6 +77,34 @@ pub const NVCC_FLAGS: &[&str] = &["-O1", "-Xcompiler", "-fPIC", "--fmad=false"];
 /// `nvcc` flags that link the library, after its source or object files.
 pub const NVCC_LINK_FLAGS: &[&str] = &["-shared", "-lcublas"];
 
+/// The arguments of the two `nvcc` that compile the kernels and the host
+/// code of `<name>.cu` next to each other, to `<name>.fatbin` and
+/// `<name>.cu.o`. With [`NVCC_FLAGS`] one `nvcc` does one after the other.
+/// The library also needs [`link_kernels`].
+pub fn halves(name: &str) -> [String; 2] {
+    [
+        format!("-fatbin -DFRUGL_CUDA_KERNELS --fmad=false {name}.cu -o {name}.fatbin"),
+        format!(
+            "-x c++ -c -O1 -Xcompiler -fPIC -DFRUGL_CUDA_HOST={name}_kernels {name}.cu -o {name}.cu.o"
+        ),
+    ]
+}
+
+/// A C file that puts the kernels of each `<name>.cu` in the library, from
+/// its `<name>.fatbin`.
+pub fn link_kernels<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let mut s = String::new();
+    for n in names {
+        writeln!(
+            s,
+            r#"__asm__(".section .rodata\n.balign 64\n.globl {n}_kernels\n.hidden {n}_kernels\n"
+        "{n}_kernels:\n.incbin \"{n}.fatbin\"\n.text\n");"#
+        )
+        .unwrap();
+    }
+    s
+}
+
 /// GPU memory that CUDA keeps for itself besides the memory of a model,
 /// its arena and [`wide_bytes`]: the context, cuBLAS and the code of the
 /// kernels. It grows with the GPU.
@@ -339,7 +367,7 @@ pub fn emit_with(
     w.push_str(&host.source);
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
     for (f, text) in fns.iter().enumerate() {
-        writeln!(w, "__global__ void {n}_f{f}{text}").unwrap();
+        writeln!(w, "FRUGL_CUDA_KERNEL void {n}_f{f}{text}").unwrap();
     }
 
     if ahead.is_some() {

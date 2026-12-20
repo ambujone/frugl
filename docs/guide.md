@@ -3448,10 +3448,11 @@ frugl train examples/tiny/tiny.frugl --backend cuda
 
 It needs `nvcc` from the CUDA toolkit on the `PATH`, which compiles the
 step, and the NVIDIA driver. Without them the command stops and says what
-is missing. One `nvcc` runs for each of the step's `.cu` files, one per CPU
-and at most 6 at once, or as many as `FRUGL_JOBS` says. The models that
-write text compile while the step trains, and not at all with `--sample 0`.
-`frugl sample --backend cuda` runs the forward model the same way.
+is missing. Each of the step's `.cu` files takes two `nvcc`: one for its
+kernels and one for the code that starts them. They run one per CPU and at
+most 6 at once, or as many as `FRUGL_JOBS` says. The models that write text
+compile while the step trains, and not at all with `--sample 0`. `frugl
+sample --backend cuda` runs the forward model the same way.
 `--portable-gemm` and `--threads` do not apply.
 
 A training step with frozen weights in bf16 or q4, such as a LoRA, runs
