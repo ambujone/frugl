@@ -23,7 +23,7 @@ brew install ambujone/tap/frugl
 *A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
 
 **[Make this model in 5 minutes](#try-it-in-5-minutes)** on your computer or
-**[teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html)**
+**[build your own AI in your browser](https://ambujone.github.io/frugl/teach.html)**
 with no login and no install.
 [Watch a recording of the page of `frugl app`](https://ambujone.github.io/frugl/app.html),
 where you train a model with a few clicks.
@@ -224,8 +224,8 @@ These are all our own so far:
   calls that repeat from a big AI to a tiny one that frugl trains. In one test the
   tiny AI took 86% of the work from an AI 60 times its size
   ([watch it](https://ambujone.github.io/promptjit/))
-- [Teach a tiny AI in your browser](https://ambujone.github.io/frugl/teach.html):
-  it learns from a list of names and invents new ones
+- [Build your own AI in your browser](https://ambujone.github.io/frugl/teach.html):
+  press three buttons and it learns to talk, then teach it your dog and keep it
 - [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html): rub away the
   numbers of a tiny language model until it forgets that Earth is round, then make it
   believe a lie and rip that out

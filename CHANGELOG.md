@@ -5,6 +5,8 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 - Web page: [Stop paying a big AI for every receipt](https://ambujone.github.io/frugl/receipts.html) shows what a tiny AI of your own does for a job that repeats. It read 187 test receipts on a laptop and got everything right on 154. Claude Opus 5.5 got 169, Claude Sonnet 5.5 165, Claude Haiku 5.5 154 and a [program with rules and no AI](examples/jobs/receipt/plain.py) 126. The page has every answer of the tiny AI with its mistakes marked, the calculated bills and how to try it on your own spreadsheet.
 
+- Web page: [Build your own AI](https://ambujone.github.io/frugl/teach.html) takes the place of the page about names at the same address. You press three buttons and a tiny language model in your browser answers the same message better each time: it counts words, it looks back at what you said and it learns your dog. You give it a name, save it as a file and open it again later. A link lets a friend ask it about you. The lists of names are further down on the page.
+
 ## 0.5.11 (2026-12-20)
 
 Write questions and answers in a text file and your own tiny AI answers them: `lines(...)` trains on one example for each line and `frugl chat` talks to the model. `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl, so programs are shorter. Errors say what to write. On CUDA a training run starts sooner, a step takes less time and memory, and with `--matmul f16` a GPT-2 124M step takes a third less time than before.
