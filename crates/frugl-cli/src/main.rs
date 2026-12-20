@@ -1,6 +1,6 @@
 use frugl_autodiff::{Optimizer, build_step};
 use frugl_codegen_c::{CC, DriverScalar, GemmLib};
-use frugl_front::Module;
+use frugl_front::{Module, edit_distance};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
 use frugl_train::Device;
@@ -1013,25 +1013,6 @@ const MODEL_FILES: [&str; 4] = [
     "tokenizer.json",
     "tokenizer_config.json",
 ];
-
-/// The number of single-character insertions, deletions, substitutions
-/// and swaps of neighbours that turn `a` into `b`.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut d: Vec<Vec<usize>> = (0..=a.len())
-        .map(|i| (0..=b.len()).map(|j| if i == 0 { j } else { i }).collect())
-        .collect();
-    for i in 1..=a.len() {
-        for j in 1..=b.len() {
-            let sub = d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = sub.min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
-            }
-        }
-    }
-    d[a.len()][b.len()]
-}
 
 /// Compiles step `g` to C. `budget` and `allow` are the program's, which
 /// `--budget` overrides, and `scalars` the driver's scalar values.

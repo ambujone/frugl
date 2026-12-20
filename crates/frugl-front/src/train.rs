@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::check::init;
 use crate::diag::{Diagnostic, Span};
 use crate::lower::{Binding, Ctx, Lowerer, Val};
+use crate::near::did_you_mean;
 use crate::num::Num;
 use frugl_ir::{DType, Graph, Init, Op, Persistent, Phase, TensorType};
 use std::collections::HashMap;
@@ -117,6 +118,21 @@ pub struct Group {
     pub graph: Graph,
 }
 
+impl Train {
+    /// A note for a program that names held-out data and never evaluates on
+    /// it, with the line to add. The first source is the one trained on.
+    pub fn unused_data(&self) -> Option<String> {
+        if self.eval.is_some() {
+            return None;
+        }
+        let (name, _) = self.data.get(1)?;
+        let every = self.steps.map_or(100, |s| s.div_ceil(10));
+        Some(format!(
+            "nothing tests your model on `{name}`, add `eval every {every} on {name} batches 4;` to see how it does"
+        ))
+    }
+}
+
 type R<T> = Result<T, Diagnostic>;
 
 fn err<T>(span: Span, msg: impl Into<String>) -> R<T> {
@@ -150,7 +166,11 @@ pub(crate) fn lower_step(
             Some(n) => {
                 return err(
                     n.span,
-                    format!("optimizer `{name}` has no parameter `{}`", n.name),
+                    format!(
+                        "optimizer `{name}` has no parameter `{}`{}",
+                        n.name,
+                        meant(&n.name, &o.params)
+                    ),
                 );
             }
             None => {
@@ -235,6 +255,34 @@ pub(crate) fn lower_step(
     })
 }
 
+/// What an optimizer's unknown argument `word` was meant to be: one of its
+/// `params` under the name it has in other frameworks, or a near one, or
+/// any of them.
+fn meant(word: &str, params: &[OptParam]) -> String {
+    let known = || params.iter().map(|p| p.name.name.as_str());
+    let usual = match word {
+        "learning_rate" => "lr",
+        "weight_decay" => "wd",
+        "beta1" => "b1",
+        "beta2" => "b2",
+        _ => "",
+    };
+    let hint = match known().find(|k| *k == usual) {
+        Some(k) => format!(", did you mean `{k}`?"),
+        None => did_you_mean(word, known()),
+    };
+    if !hint.is_empty() || params.is_empty() {
+        return hint;
+    }
+    let names: Vec<String> = known().map(|k| format!("`{k}`")).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!(", it has {} and {last}", rest.join(", "))
+        }
+        _ => format!(", it has {}", names.join("")),
+    }
+}
+
 pub(crate) fn valid(g: Graph, span: Span) -> R<Graph> {
     match g.validate() {
         Ok(()) => Ok(g),
@@ -256,6 +304,10 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     let mut seen: Vec<(&str, Span)> = Vec::new();
     for c in &t.clauses {
         let kind = clause_name(&c.kind);
+        // More than one `data` line makes one list.
+        if kind == "data" {
+            continue;
+        }
         if let Some((_, first)) = seen.iter().find(|(k, _)| *k == kind) {
             return Err(
                 Diagnostic::new(c.span, format!("duplicate `{kind}` clause"))
@@ -288,9 +340,23 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     lw.declare_model(mi)?;
 
     let data = need("data")?;
-    let ClauseKind::Data(sources) = &data.kind else {
-        unreachable!()
-    };
+    let mut sources: Vec<&(Ident, Expr)> = Vec::new();
+    for c in &t.clauses {
+        let ClauseKind::Data(line) = &c.kind else {
+            continue;
+        };
+        for (name, _) in line {
+            if let Some((first, _)) = sources.iter().find(|(n, _)| n.name == name.name) {
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!("there are two data sources `{}`", name.name),
+                )
+                .with_note(Some(first.span), "first given here"));
+            }
+        }
+        // One line may name a source twice, as it always could.
+        sources.extend(line);
+    }
     let mut files = Vec::new();
     let mut shape: Option<(Vec<usize>, Span)> = None;
     for (name, e) in sources {
