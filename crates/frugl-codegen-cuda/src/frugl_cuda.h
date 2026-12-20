@@ -123,12 +123,9 @@ static int frugl_cuda_phase;
 /* Unrolls the loop after it, so that its arrays can be registers. */
 #define FRUGL_UNROLL_ALL _Pragma("unroll")
 
-/* After a failure the step launches nothing more. */
+#define FRUGL_ARGS(...) __VA_ARGS__
 #define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
-    do {                                                                                     \
-        if ((m)->err == FRUGL_OK)                                                            \
-            f<<<(grid), (block)>>> args;                                                     \
-    } while (0)
+    frugl_cuda_launch(m, f, grid, block, FRUGL_ARGS args)
 
 #endif
 
@@ -238,6 +235,26 @@ typedef struct {
 } frugl_cuda_model;
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
+
+#if !defined(FRUGL_CUDA_EMULATE)
+template <typename T> struct frugl_cuda_arg {
+    typedef T type;
+};
+
+/* Launches the kernel f. After a failure the step launches nothing more. A
+ * step has hundreds of launches, and gcc takes seconds to compile them if
+ * each is written out as f<<<grid, block>>>(args). The kernels of a step
+ * with equally many arguments share one instance of this function. */
+template <typename... T>
+__attribute__((noinline)) static void
+frugl_cuda_launch(frugl_cuda_model *m, void (*f)(T...), unsigned grid, unsigned block,
+                  typename frugl_cuda_arg<T>::type... args)
+{
+    void *at[] = {(void *)&args...};
+    if (m->err == FRUGL_OK)
+        cudaLaunchKernel(f, dim3(grid), dim3(block), at, 0, NULL);
+}
+#endif
 
 static inline int frugl_cuda_fail(frugl_cuda_model *m, const char *what, const char *why)
 {

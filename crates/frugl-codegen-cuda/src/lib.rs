@@ -69,8 +69,10 @@ use std::fmt::Write;
 pub const HOST: &str = include_str!("frugl_cuda.h");
 
 /// `nvcc` flags that compile a `<name>.cu` for a shared library. Without
-/// fused multiply-adds the kernels round like the C backend's.
-pub const NVCC_FLAGS: &[&str] = &["-O2", "-Xcompiler", "-fPIC", "--fmad=false"];
+/// fused multiply-adds the kernels round like the C backend's. `-O1` is for
+/// the host code, which only launches kernels: `-O2` takes longer to
+/// compile and a step no less time. Kernels always get `-O3`.
+pub const NVCC_FLAGS: &[&str] = &["-O1", "-Xcompiler", "-fPIC", "--fmad=false"];
 
 /// `nvcc` flags that link the library, after its source or object files.
 pub const NVCC_LINK_FLAGS: &[&str] = &["-shared", "-lcublas"];
