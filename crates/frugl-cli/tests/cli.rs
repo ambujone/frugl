@@ -343,6 +343,49 @@ fn notes_give_lines_that_work() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `train` and `check` warn of a model that sees the letters it has to guess
+/// and go on. They say nothing of one that does not.
+#[test]
+fn a_model_that_sees_its_targets_gets_a_warning() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-peek-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
+    }
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    let scores = "q @ k.T * (1.0 / sqrt(HS))";
+    let open = src.replace(&format!("causal_mask({scores})"), scores);
+    let prog = dir.join("p.frugl");
+    let path = prog.to_str().unwrap();
+    let warning = format!(
+        "{path}:47:11: warning: your model can see the letters it has to guess, so the loss \
+         will look good and the text will be nonsense\n \
+         47 |   let p = softmax({scores}, -1);           // [B,NH,T,T]\n    \
+         |           {}\n  = note: write `softmax(causal_mask(...), -1)`, with the mask \
+         inside the softmax\n",
+        "^".repeat(scores.len() + "softmax(, -1)".len())
+    );
+    for (src, want) in [(&src, ""), (&open, &warning[..])] {
+        std::fs::write(&prog, src).unwrap();
+        let steps = [
+            "--backend",
+            "interp",
+            "--f32",
+            "--steps",
+            "1",
+            "--sample",
+            "0",
+        ];
+        for args in [vec!["check", path], [&["train", path][..], &steps].concat()] {
+            let out = frugl(&args);
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            assert_eq!(String::from_utf8(out.stderr).unwrap(), want, "{args:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Running a command on a file of the wrong kind names the kinds it takes.
 #[test]
 fn wrong_file_kinds_are_named() {

@@ -34,7 +34,8 @@ usage:
                                come with frugl, or print one of them to
                                read or to copy into a program and change
   frugl check FILE             check a .frugl program or a .fgir graph,
-                               print a summary
+                               print a summary and warn if the model
+                               sees the tokens it has to guess
   frugl lower FILE.frugl [--step]
                                print the forward graph of a .frugl program
                                as .fgir, or with --step its optimizer step
@@ -633,7 +634,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let train_step = |weights| training_step(path, compile()?, weights);
     match cmd {
         "check" if frugl => {
-            let m = compile()?;
+            let (src, m) = compile_source()?;
             let g = &m.graph;
             let elems: usize = g.params.iter().map(|p| p.ty.elems()).sum();
             match (&m.train, &m.step) {
@@ -661,6 +662,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     println!(
                         "  not checked: the files{budget}. `frugl train` checks before it starts"
                     );
+                    warn_peek(path, &src, &m);
                     if let Some(note) = t.unused_data() {
                         eprintln!("note: {note}");
                     }
@@ -926,6 +928,14 @@ fn run(args: &[String]) -> Result<(), String> {
             run(path, &src, &m, &args[2..])
         }
         _ => Err(format!("`{cmd}` needs a .frugl program, got `{path}`")),
+    }
+}
+
+/// Warns if the model of program `m`, read from `src` at `path`, sees what it
+/// has to guess.
+fn warn_peek(path: &str, src: &str, m: &Module) {
+    if let Some(d) = frugl_train::peek(m, src) {
+        eprint!("{}", d.render_warning(path, src));
     }
 }
 
@@ -1605,6 +1615,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         for n in frugl_plan::Allow::of(&train.allow).1 {
             println!("{n}");
         }
+        warn_peek(path, src, m);
         if let Some(note) = train.unused_data() {
             eprintln!("note: {note}");
         }
