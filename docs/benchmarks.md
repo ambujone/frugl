@@ -32,8 +32,7 @@ A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
 | frugl, fp32 | 85.8 | 2,101 MiB |
 | llm.c, fp32 | 81.3 | 2,263 MiB |
 
-llm.c is a little faster than frugl here. PyTorch in fp16 is faster too. frugl
-computes this step in fp32. Its peak GPU memory is 7% below that of llm.c. Both
+llm.c is a little faster than frugl here. frugl computes this step in fp32. Its peak GPU memory is 7% below that of llm.c. Both
 took turns in the same run ([guide](guide.md#cuda)).
 
 ## LoRA on a Tesla T4
@@ -86,3 +85,14 @@ In a separate test on Metal with no other build or test running,
 SmolLM2-135M generated 539 tokens per second with q4 on the same kind of
 Mac. mlx-lm generated 565 in the same rounds. The
 [guide](guide.md#commands) has that test.
+
+## When to use something else
+
+- **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our last test
+  on a Tesla T4 one training step took it 142 ms against 166 ms for frugl. It also
+  used less memory.
+- **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode. frugl computes a step of
+  GPT-2 in 32 bits.
+- **Ollama, llama.cpp or LM Studio** are for running many different models that you
+  do not want to change.
+- **MLX and mlx-lm** suit Python work on a Mac.

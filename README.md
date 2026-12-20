@@ -226,19 +226,6 @@ These are all our own so far:
 Made something with frugl? [Show it here](https://github.com/ambujone/frugl/issues/new?template=show_what_you_built.yml)
 and I will add it to this list.
 
-## When to use something else
-
-- **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our last test
-  on a Tesla T4 one training step took it 142 ms against 166 ms for frugl. It also
-  used less memory.
-- **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode. frugl computes a step of
-  GPT-2 in 32 bits.
-- **Ollama, llama.cpp or LM Studio** are for running many different models that you
-  do not want to change.
-- **MLX and mlx-lm** suit Python work on a Mac.
-
-[Benchmarks](docs/benchmarks.md) has all the tables with the method for each.
-
 ## Limits
 
 - frugl trains small text models such as SmolLM2, Qwen3, Llama 3.2, Gemma 3 and
@@ -256,6 +243,8 @@ and I will add it to this list.
 ## Docs
 
 - [Guide](docs/guide.md): every command, the data formats and the examples
+- [Benchmarks](docs/benchmarks.md): the speed and memory tests with the method
+  for each
 - [Memory planning](docs/memory-planning.md): how frugl makes a step fit and
   how that compares with PyTorch and JAX
 - [Language](docs/language.md): how to write a model and its training run
