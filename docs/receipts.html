@@ -11,7 +11,12 @@
 <meta property="og:url" content="https://ambujone.github.io/frugl/receipts.html">
 <meta property="og:title" content="Receipt text in. Clean table out.">
 <meta property="og:description" content="A tiny AI learned from 600 old receipts. Then it read 187 others and got the total right on 183. See every answer and also the wrong ones.">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://ambujone.github.io/frugl/receipts.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A bakery receipt on the left. On the right the table that a tiny AI wrote from it.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://ambujone.github.io/frugl/receipts.png">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
@@ -106,7 +111,7 @@
   .versus thead th { font-size: 20px; line-height: 1.2; border-bottom: 4px solid var(--s1); padding-bottom: 10px; }
   .versus thead th:nth-child(1) { border-color: var(--s2); }
   .versus .row th { font-size: 15px; font-weight: 600; color: var(--muted); border: 0; padding: 14px 0 0; }
-  .versus + h3 { margin-top: 32px; }
+  main h3:not(li h3) { margin-top: 32px; }
 
   .ideas, .steps { list-style: none; margin: 0 0 20px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
   .ideas li { background: var(--panel); border-radius: 14px; padding: 16px 18px; }
@@ -233,6 +238,10 @@ CHANGE 7,000</p>
 </tbody>
 </table>
 <p><b>The receipt AI runs on a laptop.</b> A MacBook Air with 16 GB read all 187 receipts in about 4 minutes and wrote the same tables as in the test.</p>
+<h3>Can a normal program do this?</h3>
+<p>Often it can and then you need no AI. Here a <a href="https://github.com/ambujone/frugl/blob/main/examples/jobs/receipt/plain.py">program with rules and no AI</a> got everything right on 126 of the 187 receipts.
+  The tiny AI got 154. Each shop writes its receipts in its own way and each new way needs a new rule. The tiny AI learned from examples.
+  More work on the rules would help the program too.</p>
 <h3>Take the big one when</h3>
 <ul>
   <li>the job is different every time</li>
@@ -252,6 +261,10 @@ CHANGE 7,000</p>
   <li><h3>Support messages</h3><p>The message goes in. The order number and the problem come out.</p><p class="tag">An idea. Not tested.</p></li>
 </ul>
 <p><a href="jobs.html">Four other jobs were tested. See how they went.</a></p>
+<h3>Do you already pay a big AI for work like this?</h3>
+<p><a href="https://ambujone.github.io/promptjit/">promptjit</a> is a free add-on for frugl. It finds the calls that repeat and moves them to a tiny AI that you own.
+  The big one keeps the rest. In a test on messages from bank customers the tiny AI took 86% of the work and 3% of its answers were different from those of the big one.
+  In its own test on receipts the tiny AI was not good enough so the big one kept all of them.</p>
 
 <h3 id="try">Try it on your own examples</h3>
 <p>You need a computer and a Google account.</p>
