@@ -285,7 +285,8 @@ pub fn missing_files(module: &Module, dir: &Path, data: Option<&Path>, from: boo
 }
 
 /// How to get the missing `files` of a program in `dir`: its fetch script,
-/// or the guide for a Hugging Face model's files and llm.c's `.bin` files.
+/// `frugl encode` for token files next to a tokenizer, or the guide for a
+/// Hugging Face model's files and llm.c's `.bin` files.
 pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
     let (it, they) = match files {
         [] => return None,
@@ -304,6 +305,18 @@ pub fn missing_hint(dir: &Path, files: &[&Path]) -> Option<String> {
         return Some(format!(
             "{they} from a Hugging Face model and a text that `frugl encode` turns into \
              tokens, and docs/guide.md shows how to get {it}"
+        ));
+    }
+    let tokenizer = dir.join("tokenizer.json");
+    if let Some(f) = (files.iter())
+        .find(|f| f.extension().is_some_and(|e| e == "bin"))
+        .filter(|_| tokenizer.exists())
+    {
+        return Some(format!(
+            "`frugl encode TEXT.txt --tokenizer {} -o {}` writes {} from a text file",
+            tokenizer.display(),
+            f.display(),
+            if files.len() == 1 { "it" } else { "the first" }
         ));
     }
     any("bin").then(|| {
