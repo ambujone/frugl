@@ -1,0 +1,57 @@
+// Presses 2 and 3 of teach.html: the AI of count.frugl that can also look back at what was said.
+const WORDS = 320;  const LINE = 32;  const BATCH = 8;  const WIDTH = 32;
+const HEADS = 2;    const SIZE = WIDTH / HEADS;
+
+model Talk {
+  param meaning:    f32[WORDS, WIDTH]   = normal(0.5);
+  param look_scale: f32[WIDTH]          = ones;
+  param look:       f32[3*WIDTH, WIDTH] = normal(0.0625);
+  param found:      f32[WIDTH, WIDTH]   = zeros;
+  param scale:      f32[WIDTH]          = ones;
+  param guess:      f32[WORDS, WIDTH]   = zeros;
+}
+
+fn norm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+
+fn heads(x: f32[BATCH, LINE, WIDTH]) -> f32[BATCH, HEADS, LINE, SIZE] {
+  return x.reshape(BATCH, LINE, HEADS, SIZE).permute(0, 2, 1, 3);
+}
+
+// Each word asks the words before it and takes in what they hold. A word counts less the further back it is (ALiBi).
+fn look_back(x: f32[BATCH, LINE, 3*WIDTH]) -> f32[BATCH, LINE, WIDTH] {
+  let query = heads(x[:, :, 0:WIDTH]);
+  let key   = heads(x[:, :, WIDTH:2*WIDTH]);
+  let value = heads(x[:, :, 2*WIDTH:3*WIDTH]);
+  let back  = arange(LINE).reshape(LINE, 1) - arange(LINE);
+  let slope = exp((arange(HEADS) + 1.0) * (-log(256.0) / HEADS)).reshape(HEADS, 1, 1);
+  let share = softmax(causal_mask(query @ key.T * (1.0 / sqrt(SIZE)) - slope * back), -1);
+  return (share @ value).permute(0, 2, 1, 3).reshape(BATCH, LINE, WIDTH);
+}
+
+fn forward(m: Talk, said: i32[BATCH, LINE]) -> f32[BATCH, LINE, WORDS] {
+  var x = m.meaning[said];
+  x = x + look_back(norm(x, m.look_scale) @ m.look.T) @ m.found.T;
+  return norm(x, m.scale) @ m.guess.T;
+}
+
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.99, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train look {
+  model     Talk;
+  data      train = tokens("talk.txt", BATCH, LINE);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 8e-3, wd = 0.05);
+  steps     1600;
+}
