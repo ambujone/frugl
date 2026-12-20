@@ -2317,7 +2317,9 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("chat", a)),
         }
     }
-    if o.prompt.is_some() || o.data.is_some() && o.tokenizer.is_some() {
+    // A program that learned from text reads its characters from the data.
+    let instruct = o.tokenizer.is_some() || !path.ends_with(".frugl");
+    if o.prompt.is_some() || o.data.is_some() && instruct {
         return Err(
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
         );

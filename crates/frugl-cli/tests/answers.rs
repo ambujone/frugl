@@ -143,6 +143,8 @@ fn chat_answers_from_windows_of_text() {
         let err = stderr(run);
         assert!(err.contains(want), "{err}");
     }
+    let err = stderr(frugl(&["chat", "a/model", "--data", &other], ""));
+    assert!(err.contains("takes no --prompt or --data"), "{err}");
     let err = stderr(frugl(&["serve", &prog, "--load", &ck], ""));
     assert!(err.contains("serve needs --tokenizer"), "{err}");
 }
