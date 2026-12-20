@@ -43,13 +43,12 @@ struct Tiles {
 }
 
 /// The most of each, from measurements on a T4.
-const ROWS: usize = 32;
-const KEYS: usize = 32;
-const LANES: usize = 8;
+const ROWS: usize = 64;
+const KEYS: usize = 64;
+const LANES: usize = 16;
 
-/// Most shared memory of a block: half of what a T4 has for the blocks of
-/// one processor, so that two run there at once.
-const SHARED: usize = 32 << 10;
+/// Most shared memory that a block can declare.
+const SHARED: usize = 48 << 10;
 
 impl Tiles {
     /// The tiles for `t` positions with rows of `w` columns.
