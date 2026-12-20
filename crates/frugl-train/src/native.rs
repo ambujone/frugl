@@ -1683,12 +1683,13 @@ fn load<'p>(
         }
     }
     let (gemm_compile, gemm_link) = (gemm_lib.compile_flags(), gemm_lib.link_flags());
-    let cc = if device == Device::Cuda {
+    let mut cc = if device == Device::Cuda {
         Compiler {
             program: "nvcc",
             first: &[],
             compile: frugl_codegen_cuda::NVCC_FLAGS.to_vec(),
             link: frugl_codegen_cuda::NVCC_LINK_FLAGS.to_vec(),
+            halves: true,
         }
     } else {
         let mut compile = vec!["-std=c99", "-O2", "-fPIC", "-ffp-contract=off"];
@@ -1716,6 +1717,7 @@ fn load<'p>(
             },
             compile,
             link,
+            halves: false,
         }
     };
 
@@ -1723,6 +1725,11 @@ fn load<'p>(
     key.write(cc.program.as_bytes());
     for f in cc.first.iter().chain(&cc.compile).chain(&cc.link) {
         key.write(f.as_bytes());
+    }
+    if cc.halves {
+        for args in frugl_codegen_cuda::halves("") {
+            key.write(args.as_bytes());
+        }
     }
     for (name, text) in &files {
         key.write(name.as_bytes());
@@ -1740,7 +1747,17 @@ fn load<'p>(
         }
         kept => {
             compiling();
-            let lib = compile(&files, &cc, kept.as_deref())?;
+            let lib = compile(&files, &cc, kept.as_deref()).or_else(|e| {
+                if !cc.halves {
+                    return Err(e);
+                }
+                eprintln!(
+                    "note: the host code did not compile next to the kernels, so one nvcc \
+                     compiles both now, which takes longer. The error was: {e}"
+                );
+                cc.halves = false;
+                compile(&files, &cc, kept.as_deref())
+            })?;
             if let Some(dir) = &opts.cache {
                 prune(dir, CACHE_KEEP);
             }
@@ -1810,6 +1827,9 @@ struct Compiler<'a> {
     compile: Vec<&'a str>,
     /// Flags after the object files that link them into the library.
     link: Vec<&'a str>,
+    /// Whether the kernels and the host code of a `.cu` file compile on
+    /// their own, next to each other.
+    halves: bool,
 }
 
 /// Compiles the source `files` into one shared library and loads it. The
@@ -1874,27 +1894,40 @@ fn compile_in(
     };
     let lib = dir.join("step.so");
     match sources.len() {
-        2.. => {
+        n if n > 1 || (n == 1 && compiler.halves) => {
             // Each source compiles on its own, several at once and the
             // largest first, then one run links them.
             sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+            let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
+            let mut compiles: Vec<Vec<String>> = Vec::new();
+            if compiler.halves {
+                let names = || sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
+                let path = dir.join("kernels.c");
+                std::fs::write(&path, frugl_codegen_cuda::link_kernels(names()))
+                    .map_err(|e| io(&path, e))?;
+                objects.push("kernels.c".into());
+                compiles.extend(
+                    (names().flat_map(frugl_codegen_cuda::halves))
+                        .map(|args| args.split(' ').map(String::from).collect()),
+                );
+            } else {
+                compiles.extend(sources.iter().map(|(name, _)| {
+                    let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
+                    (compiler.first.iter().chain(&files).chain(&compiler.compile))
+                        .map(|a| a.to_string())
+                        .collect()
+                }));
+            }
             let next = AtomicUsize::new(0);
             let failed = OnceLock::new();
             std::thread::scope(|s| {
-                for _ in 0..jobs().min(sources.len()) {
+                for _ in 0..jobs().min(compiles.len()) {
                     s.spawn(|| {
-                        while let Some((name, _)) =
-                            sources.get(next.fetch_add(1, Ordering::Relaxed))
-                        {
+                        while let Some(args) = compiles.get(next.fetch_add(1, Ordering::Relaxed)) {
                             if failed.get().is_some() {
                                 break;
                             }
-                            let object = format!("{name}.o");
-                            let compiled = run(cc()
-                                .args(compiler.first)
-                                .args(["-c", name, "-o", &object])
-                                .args(&compiler.compile));
-                            if let Err(e) = compiled {
+                            if let Err(e) = run(cc().args(args)) {
                                 let _ = failed.set(e);
                             }
                         }
@@ -1905,7 +1938,7 @@ fn compile_in(
                 return Err(e);
             }
             run(cc()
-                .args(sources.iter().map(|(name, _)| format!("{name}.o")))
+                .args(&objects)
                 .arg("-o")
                 .arg(&lib)
                 .args(&compiler.compile)
@@ -2915,6 +2948,7 @@ mod tests {
             first: &[],
             compile: vec!["-fPIC"],
             link: vec!["-shared"],
+            halves: false,
         };
         let file = |name: &str, text: &str| (name.to_string(), text.to_string());
         let files = [

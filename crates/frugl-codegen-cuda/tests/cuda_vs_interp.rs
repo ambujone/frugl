@@ -14,7 +14,9 @@ mod support;
 
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_codegen_c::{CC, Options};
-use frugl_codegen_cuda::{EMULATE_FLAGS, Launch, Widen, emit, emit_with, launches, wide_bytes};
+use frugl_codegen_cuda::{
+    EMULATE_FLAGS, Launch, Widen, emit, emit_with, halves, launches, link_kernels, wide_bytes,
+};
 use frugl_ir::{DType, Graph, text};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
@@ -56,12 +58,24 @@ fn scratch(name: &str) -> PathBuf {
 
 /// Writes `files` to `dir` and compiles the model `n` with its driver into
 /// the program `exe`: with `nvcc`, or as C with the threads of each kernel
-/// in order or, with `reverse`, in reverse order.
-fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, reverse: bool) {
+/// in order. The `other` way has the kernels and the host code compiled on
+/// their own by `nvcc`, or the threads of the C in reverse order.
+fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, other: bool) {
     for (file, text) in files {
         std::fs::write(dir.join(file), text).unwrap();
     }
     let sources = [format!("{n}.cu"), format!("{n}_main.c")];
+    if on_gpu() && other {
+        std::fs::write(dir.join("kernels.c"), link_kernels([n].into_iter())).unwrap();
+        for half in halves(n) {
+            run(Command::new("nvcc").current_dir(dir).args(half.split(' ')));
+        }
+        run(Command::new("nvcc")
+            .current_dir(dir)
+            .args([&format!("{n}.cu.o"), "kernels.c", &sources[1]])
+            .args(["-o", exe, "-lcublas"]));
+        return;
+    }
     if on_gpu() {
         run(Command::new("nvcc")
             .current_dir(dir)
@@ -77,7 +91,7 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, reverse: bo
         // Kernels declare every register and accumulator, used or not.
         .args(["-Wno-unused-variable", "-Wno-unused-but-set-variable"])
         .args(["-DFRUGL_GEMM_PORTABLE", "-ffp-contract=off"]);
-    if reverse {
+    if other {
         cc.arg("-DFRUGL_CUDA_REVERSE");
     }
     run(cc.args(sources).args(["-o", exe, "-lm"]));
@@ -119,8 +133,7 @@ fn dump(
 }
 
 /// Builds the model `n` and returns its dump after `steps` steps. Fails
-/// unless two runs give the same bits: on the GPU the same program twice,
-/// and on the CPU the threads in order and in reverse order.
+/// unless two builds give the same bits (see [`build`]).
 fn build_and_dump(
     dir: &Path,
     n: &str,
@@ -132,14 +145,10 @@ fn build_and_dump(
     let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
     build(dir, n, files, n, false);
     let first = dump(dir, n, steps, seed, scalars, "1.dump", &[]);
-    let second = if on_gpu() {
-        dump(dir, n, steps, seed, scalars, "2.dump", &[])
-    } else {
-        let rev = format!("{n}_rev");
-        build(dir, n, files, &rev, true);
-        dump(dir, &rev, steps, seed, scalars, "2.dump", &[])
-    };
-    assert!(first == second, "{n}: two runs differ");
+    let other = format!("{n}_other");
+    build(dir, n, files, &other, true);
+    let second = dump(dir, &other, steps, seed, scalars, "2.dump", &[]);
+    assert!(first == second, "{n}: two builds differ");
     first
 }
 
@@ -1151,7 +1160,7 @@ fn kernels_share_functions() {
     let layout = frugl_plan::plan(&p).layout;
     let src = emit(&p, &layout, &options("tiny")).unwrap();
     let cu = &src.files.iter().find(|f| f.0 == "tiny.cu").unwrap().1;
-    let functions = cu.matches("\n__global__ void tiny_f").count();
+    let functions = cu.matches("\nFRUGL_CUDA_KERNEL void tiny_f").count();
     assert!(functions > 0);
     let launched = cu.matches("    FRUGL_LAUNCH(").count();
     let loops = p
@@ -1450,8 +1459,8 @@ int main(void)
     );
     let dir = scratch(n);
     let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
-    for (exe, reverse) in [("fwd", false), ("rev", !on_gpu())] {
-        build(&dir, n, &files, exe, reverse);
+    for (exe, other) in [("one", false), ("other", true)] {
+        build(&dir, n, &files, exe, other);
         let out = driver(&dir, exe).output().unwrap();
         assert!(out.status.success(), "{n} {exe}: {}", out.status);
     }

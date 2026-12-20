@@ -1,4 +1,4 @@
-__global__ void momentum_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
+FRUGL_CUDA_KERNEL void momentum_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
 {
     unsigned t_ = (unsigned)blockIdx.x * 256u + threadIdx.x;
     if (t_ >= 32u)

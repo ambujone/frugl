@@ -1,10 +1,16 @@
 /* frugl CUDA host for generated training steps.
  *
  * A generated <model>.cu holds the kernels and the API of <model>.h. It
- * builds in two ways:
+ * builds in three ways:
  *
  *   nvcc -shared -Xcompiler -fPIC --fmad=false <model>.cu -lcublas
  *       The kernels run on the GPU and the GEMMs in cuBLAS.
+ *   nvcc -fatbin -DFRUGL_CUDA_KERNELS --fmad=false <model>.cu
+ *   nvcc -x c++ -c -DFRUGL_CUDA_HOST=<name> <model>.cu
+ *       The same in two halves that compile next to each other, where the
+ *       command above takes one after the other. The first gives the
+ *       kernels. The second gives the host code, which loads them from the
+ *       bytes at the symbol <name> with the NVIDIA driver.
  *   cc -x c -DFRUGL_CUDA_EMULATE <model>.cu
  *       The same source as plain C. Each launch runs the blocks and
  *       threads of its kernel one after another on the CPU. The GEMMs
@@ -45,6 +51,9 @@
 #include <cublas_v2.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#if defined(FRUGL_CUDA_HOST)
+#include <dlfcn.h>
+#endif
 #define FRUGL_FN __host__ __device__ static inline
 #endif
 
@@ -116,16 +125,45 @@ static int frugl_cuda_phase;
 
 #else
 
-#define FRUGL_CUDA_KERNEL __global__ static
-#define FRUGL_SHARED __shared__
 #define FRUGL_PHASE(n)
+#define FRUGL_ARGS(...) __VA_ARGS__
+
+#if defined(FRUGL_CUDA_HOST)
+
+/* The kernels are in the other half. Here they only give the types of
+ * their arguments, so what they call needs to compile and never runs. */
+#define FRUGL_CUDA_KERNEL static inline
+#define FRUGL_SHARED static
+#define FRUGL_SYNC
+#define FRUGL_UNROLL_ALL
+static dim3 blockIdx, threadIdx, blockDim, gridDim;
+static inline void atomicMax(unsigned *p, unsigned v)
+{
+    *p = v > *p ? v : *p;
+}
+
+#define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
+    do {                                                                                     \
+        static void *k_;                                                                     \
+        if (k_ || frugl_cuda_kernel(m, #f, &k_))                                             \
+            frugl_cuda_launch(m, k_, (decltype(&f))0, grid, block, FRUGL_ARGS args);         \
+    } while (0)
+
+#else
+
+#if defined(FRUGL_CUDA_KERNELS)
+#define FRUGL_CUDA_KERNEL extern "C" __global__
+#else
+#define FRUGL_CUDA_KERNEL __global__ static
+#endif
+#define FRUGL_SHARED __shared__
 #define FRUGL_SYNC __syncthreads()
 /* Unrolls the loop after it, so that its arrays can be registers. */
 #define FRUGL_UNROLL_ALL _Pragma("unroll")
-
-#define FRUGL_ARGS(...) __VA_ARGS__
 #define FRUGL_LAUNCH(m, f, grid, block, phases, args)                                        \
-    frugl_cuda_launch(m, f, grid, block, FRUGL_ARGS args)
+    frugl_cuda_launch(m, NULL, f, grid, block, FRUGL_ARGS args)
+
+#endif
 
 #endif
 
@@ -236,26 +274,6 @@ typedef struct {
 
 #define FRUGL_CUDA_SLOT(H) (*(frugl_cuda_model **)((uint8_t *)(H) + 8))
 
-#if !defined(FRUGL_CUDA_EMULATE)
-template <typename T> struct frugl_cuda_arg {
-    typedef T type;
-};
-
-/* Launches the kernel f. After a failure the step launches nothing more. A
- * step has hundreds of launches, and gcc takes seconds to compile them if
- * each is written out as f<<<grid, block>>>(args). The kernels of a step
- * with equally many arguments share one instance of this function. */
-template <typename... T>
-__attribute__((noinline)) static void
-frugl_cuda_launch(frugl_cuda_model *m, void (*f)(T...), unsigned grid, unsigned block,
-                  typename frugl_cuda_arg<T>::type... args)
-{
-    void *at[] = {(void *)&args...};
-    if (m->err == FRUGL_OK)
-        cudaLaunchKernel(f, dim3(grid), dim3(block), at, 0, NULL);
-}
-#endif
-
 static inline int frugl_cuda_fail(frugl_cuda_model *m, const char *what, const char *why)
 {
     if (m->err == FRUGL_OK)
@@ -263,6 +281,88 @@ static inline int frugl_cuda_fail(frugl_cuda_model *m, const char *what, const c
     m->err = FRUGL_ERR_GPU;
     return FRUGL_ERR_GPU;
 }
+
+#if defined(FRUGL_CUDA_HOST)
+
+extern "C" const unsigned char FRUGL_CUDA_HOST[] __attribute__((visibility("hidden")));
+
+/* The kernels of this file on the GPU and the functions of the NVIDIA
+ * driver that load and start them. cuda.h declares these, but a toolkit can
+ * come without it. Each returns 0, or an error as the runtime numbers it. */
+static struct frugl_cuda_module {
+    void *kernels;
+    int (*load)(void **module, const void *bytes);
+    int (*unload)(void *module);
+    int (*find)(void **kernel, void *module, const char *name);
+    int (*launch)(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by,
+                  unsigned bz, unsigned shared, void *stream, void **args, void **extra);
+
+    ~frugl_cuda_module()
+    {
+        if (kernels)
+            unload(kernels);
+    }
+} frugl_cuda_gpu;
+
+/* Sets *k to the kernel `name`. Returns 0 after a failure. */
+static int frugl_cuda_kernel(frugl_cuda_model *m, const char *name, void **k)
+{
+    struct frugl_cuda_module *g = &frugl_cuda_gpu;
+    int e = 0;
+    if (m->err != FRUGL_OK)
+        return 0;
+    if (!g->kernels) {
+        void *so = dlopen("libcuda.so.1", RTLD_NOW);
+        if (so) {
+            *(void **)&g->load = dlsym(so, "cuModuleLoadData");
+            *(void **)&g->unload = dlsym(so, "cuModuleUnload");
+            *(void **)&g->find = dlsym(so, "cuModuleGetFunction");
+            *(void **)&g->launch = dlsym(so, "cuLaunchKernel");
+        }
+        if (!g->load || !g->unload || !g->find || !g->launch) {
+            frugl_cuda_fail(m, "cannot load the kernels", "the NVIDIA driver is too old");
+            return 0;
+        }
+        e = g->load(&g->kernels, FRUGL_CUDA_HOST);
+    }
+    if (e == 0)
+        e = g->find(k, g->kernels, name);
+    if (e != 0)
+        frugl_cuda_fail(m, "cannot load a kernel", cudaGetErrorString((cudaError_t)e));
+    return e == 0;
+}
+
+#endif
+
+#if !defined(FRUGL_CUDA_EMULATE)
+template <typename T> struct frugl_cuda_arg {
+    typedef T type;
+};
+
+/* Launches the kernel f, which is k to the driver if the host code compiles
+ * on its own. After a failure the step launches nothing more. A step has
+ * hundreds of launches, and gcc takes seconds to compile them if each is
+ * written out as f<<<grid, block>>>(args). The kernels of a step with
+ * equally many arguments share one instance of this function. */
+template <typename... T>
+__attribute__((noinline)) static void
+frugl_cuda_launch(frugl_cuda_model *m, void *k, void (*f)(T...), unsigned grid, unsigned block,
+                  typename frugl_cuda_arg<T>::type... args)
+{
+    void *at[] = {(void *)&args...};
+    if (m->err != FRUGL_OK)
+        return;
+#if defined(FRUGL_CUDA_HOST)
+    int e = frugl_cuda_gpu.launch(k, grid, 1, 1, block, 1, 1, 0, NULL, at, NULL);
+    (void)f;
+    if (e != 0)
+        frugl_cuda_fail(m, "a kernel failed", cudaGetErrorString((cudaError_t)e));
+#else
+    (void)k;
+    cudaLaunchKernel(f, dim3(grid), dim3(block), at, 0, NULL);
+#endif
+}
+#endif
 
 #if defined(FRUGL_CUDA_EMULATE)
 
@@ -1009,7 +1109,7 @@ typedef struct {
 } frugl_cuda_places;
 
 /* Copies the step status and the i32 at each of the `n` places to `row`. */
-__global__ static void frugl_cuda_report_k(const uint8_t *A, frugl_cuda_places at, int n,
+FRUGL_CUDA_KERNEL void frugl_cuda_report_k(const uint8_t *A, frugl_cuda_places at, int n,
                                            int32_t *row)
 {
     unsigned t = threadIdx.x;
@@ -1098,7 +1198,8 @@ static inline int frugl_cuda_queued(frugl_cuda_model *m, const size_t *set, int 
         cudaError_t e;
         for (i = 0; i < FRUGL_CUDA_REPORT; i++)
             at.at[i] = i < n ? (long)set[i] : 0;
-        frugl_cuda_report_k<<<1, FRUGL_CUDA_REPORT + 1>>>(m->dev, at, n, m->report);
+        FRUGL_LAUNCH(m, frugl_cuda_report_k, 1, FRUGL_CUDA_REPORT + 1, 1,
+                     (m->dev, at, n, m->report));
         frugl_cuda_check(m);
         e = cudaMemcpyAsync(m->reports[slot], m->report, sizeof *m->reports,
                             cudaMemcpyDeviceToHost, 0);

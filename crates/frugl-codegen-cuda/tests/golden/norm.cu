@@ -1,4 +1,4 @@
-__global__ void norm_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4)
+FRUGL_CUDA_KERNEL void norm_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[64];
@@ -74,7 +74,7 @@ __global__ void norm_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4
     }
 }
 
-__global__ void norm_f1(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
+FRUGL_CUDA_KERNEL void norm_f1(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[64];
