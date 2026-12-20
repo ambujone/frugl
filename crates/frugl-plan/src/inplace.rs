@@ -371,7 +371,7 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
         debug_assert!(keep[b.index()], "{b} is still used");
         *b = new[b.index()];
     };
-    for k in &mut p.kernels {
+    for k in p.kernels.iter_mut().chain(&mut p.refresh) {
         match &mut k.body {
             KernelBody::Loop(l) => {
                 each_access(l, |a| map(&mut a.buf));

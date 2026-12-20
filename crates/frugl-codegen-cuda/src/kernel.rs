@@ -10,7 +10,7 @@ use crate::{BLOCK, Launch, MAX_GRID, PARTS, SCAN_BLOCK, inner};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::{element, inst, reg_ty, storage_ty, store};
 use frugl_ir::ReduceOp;
-use frugl_sched::{Access, BufferId, Inst, KernelProgram, LoopNest, Pass, Reduction};
+use frugl_sched::{Access, BufKind, BufferId, Inst, KernelProgram, LoopNest, Pass, Reduction};
 use std::fmt::Write;
 
 /// Partial results that one thread adds up in each of the two steps that
@@ -129,10 +129,21 @@ pub fn indexed(l: &LoopNest) -> bool {
 }
 
 /// True if `l` may set the step status: it checks runtime indices or
-/// whether f16 holds what it stores.
-pub fn reports(l: &LoopNest) -> bool {
-    let checked = |pass: &Pass| pass.stores.iter().any(|s| s.checked);
-    indexed(l) || l.passes.iter().any(checked)
+/// whether f16 holds what it stores. Copies of params set the status of the
+/// next step instead.
+pub fn reports(p: &KernelProgram, l: &LoopNest) -> bool {
+    indexed(l) || checks(p, l, false)
+}
+
+/// True if `l` checks what it stores in copies of params or, without
+/// `copies`, in any other buffer.
+fn checks(p: &KernelProgram, l: &LoopNest, copies: bool) -> bool {
+    let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+    stores.any(|s| s.checked && is_copy(p, s.access.buf) == copies)
+}
+
+fn is_copy(p: &KernelProgram, b: BufferId) -> bool {
+    p.buffer(b).kind == BufKind::Copy
 }
 
 /// The memory a kernel reads and writes: one pointer `b{k}` per pair of
@@ -246,8 +257,11 @@ impl Ptrs {
             let ty = storage_ty(p.buffer(b).dtype);
             writeln!(w, "    {ty} b{}[{n}];", self.list.len() + i).unwrap();
         }
-        if reports(l) {
+        if reports(p, l) {
             writeln!(w, "    int *status_ = (int *)A_;").unwrap();
+        }
+        if checks(p, l, true) {
+            writeln!(w, "    int *next_ = (int *)A_ + 1;").unwrap();
         }
     }
 
@@ -346,7 +360,14 @@ fn iteration(
     for st in &pass.stores {
         let at = checked(w, pad, ptrs, &st.access, ix);
         let v = match st.checked {
-            true => format!("frugl_cuda_fit_f16(status_, r{})", st.value.0),
+            true => {
+                let status = if is_copy(p, st.access.buf) {
+                    "next_"
+                } else {
+                    "status_"
+                };
+                format!("frugl_cuda_fit_f16({status}, r{})", st.value.0)
+            }
             false => store(p.buffer(st.access.buf).dtype, st.value),
         };
         if st.accumulate {

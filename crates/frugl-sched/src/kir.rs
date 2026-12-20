@@ -43,6 +43,9 @@ pub enum BufKind {
     Param,
     /// Optimizer state. Persistent, with an initializer.
     State,
+    /// An f16 copy of a param, which the kernel that updates the param
+    /// keeps up to date. Persistent and made by [`KernelProgram::refresh`].
+    Copy,
     /// A batch input, written by the caller before each step.
     Input,
     /// A runtime f32 scalar, written by the caller before each step.
@@ -53,7 +56,7 @@ pub enum BufKind {
 
 impl BufKind {
     pub fn is_persistent(self) -> bool {
-        matches!(self, BufKind::Param | BufKind::State)
+        matches!(self, BufKind::Param | BufKind::State | BufKind::Copy)
     }
 }
 
@@ -154,8 +157,9 @@ pub struct Store {
     pub value: Reg,
     pub accumulate: bool,
     /// Whether a finite value that the f16 buffer holds as an infinity
-    /// fails the step, before any later kernel writes params or state. Only
-    /// the CUDA backend runs such a store.
+    /// fails the step, before any later kernel writes params or state. In a
+    /// [`BufKind::Copy`], which a step writes with its params, it fails the
+    /// next one. Only the CUDA backend runs such a store.
     pub checked: bool,
 }
 
@@ -466,8 +470,14 @@ pub struct KernelProgram {
     /// after the last kernel.
     pub outputs: Vec<(String, BufferId)>,
     /// Root params then states, in declaration order. Split params live in
-    /// their parent's buffer.
+    /// their parent's buffer. Copies of params are not in it, since a step
+    /// can make them again.
     pub persistent: Vec<BufferId>,
+    /// The kernels that make each [`BufKind::Copy`] from its param. A step
+    /// runs them before its kernels if anything but its own updates wrote a
+    /// persistent buffer since the last one. None in steps for other
+    /// backends than CUDA.
+    pub refresh: Vec<Kernel>,
 }
 
 impl KernelProgram {
