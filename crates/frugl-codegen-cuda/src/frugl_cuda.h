@@ -267,6 +267,11 @@ typedef struct {
      * their tables of offsets. */
     const size_t *synced[8];
     int n_synced;
+    /* Whether a step has to make its f16 copies of params again: since the
+     * last one a tensor was uploaded, a step failed or a step stored a param
+     * that is too large for its copy, which the second int of the arena
+     * says. */
+    int changed;
     /* Memory outside the arena that GEMMs widen a bf16, f16, q8 or q4 B
      * into and store A in f16 in, of wide_floats f32 values. */
     float *wide;
@@ -1014,12 +1019,13 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
                                                  const frugl_tensor_info *info)
 {
     frugl_cuda_model *m = frugl_cuda_arena(H, bytes);
-    int i, zero = FRUGL_OK;
+    int i, zero[2] = {FRUGL_OK, FRUGL_OK};
     if (!m)
         return NULL;
-    frugl_cuda_upload(m, 0, &zero, sizeof zero);
+    frugl_cuda_upload(m, 0, zero, sizeof zero);
     for (i = 0; i < m->written.len; i++) {
         frugl_cuda_range r = m->written.at[i];
+        m->changed = 1;
         frugl_cuda_upload(m, r.at, H + r.at, r.bytes);
         if (frugl_cuda_find(&m->on_dev, r.at) < 0 && !frugl_cuda_push(&m->on_dev, r.at, r.bytes))
             frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
@@ -1030,6 +1036,7 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
     if (i == m->n_synced) {
         for (i = 0; i < count; i++)
             if (frugl_cuda_find(&m->on_dev, offset[i]) < 0) {
+                m->changed = 1;
                 frugl_cuda_upload(m, offset[i], H + offset[i], info[i].bytes);
                 if (!frugl_cuda_push(&m->on_dev, offset[i], info[i].bytes))
                     frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
@@ -1044,10 +1051,25 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
  * failed call. Waits for the kernels launched before it. */
 static inline int frugl_cuda_status(frugl_cuda_model *m)
 {
-    int status = FRUGL_OK;
-    frugl_cuda_download(m, &status, 0, sizeof status);
+    int status[2] = {FRUGL_OK, FRUGL_OK};
+    frugl_cuda_download(m, status, 0, sizeof status);
     frugl_cuda_check(m);
-    return m->err != FRUGL_OK ? m->err : status;
+    if (status[1] != FRUGL_OK)
+        m->changed = 1;
+    return m->err != FRUGL_OK ? m->err : status[0];
+}
+
+/* The step status after the kernels that made the f16 copies of params
+ * again, with `changed` cleared before them. It is FRUGL_ERR_F16 if a param
+ * is too large for its copy. */
+static inline int frugl_cuda_refreshed(frugl_cuda_model *m)
+{
+    int status = frugl_cuda_status(m);
+    if (status == FRUGL_OK && m->changed) {
+        status = FRUGL_ERR_F16;
+        frugl_cuda_upload(m, 0, &status, sizeof status);
+    }
+    return status;
 }
 
 /* Ends a step: stores its status in the host arena and returns the f32 at
@@ -1061,6 +1083,8 @@ static inline float frugl_cuda_end(frugl_cuda_model *m, uint8_t *H, size_t loss)
         frugl_cuda_download(m, &v, loss, sizeof v);
     if (m->err != FRUGL_OK)
         status = m->err;
+    if (status != FRUGL_OK)
+        m->changed = 1;
     *(int *)H = status;
     return status == FRUGL_OK ? v : NAN;
 }

@@ -85,7 +85,7 @@ pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
             continue;
         }
         let (host, indexed) = match &k.body {
-            KernelBody::Loop(l) => (false, kernel::reports(l)),
+            KernelBody::Loop(l) => (false, kernel::reports(p, l)),
             KernelBody::Gemm(g) => (!gemv::fits(g), g.pick.is_some()),
         };
         out.push(Out {
@@ -114,7 +114,7 @@ fn single(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Option<(Kernel, Option
     let KernelBody::Loop(l) = &k.body else {
         return None;
     };
-    if kernel::reports(l) {
+    if kernel::reports(p, l) {
         return None;
     }
     let rows: usize = l.outer.iter().product();

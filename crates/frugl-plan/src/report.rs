@@ -12,6 +12,7 @@ pub struct Report<'a> {
     plan: &'a Plan,
     pub params_bytes: u64,
     pub states_bytes: u64,
+    pub copies_bytes: u64,
     /// Transient arena of [`Layout::no_reuse`].
     pub no_reuse_bytes: u64,
     pub peak: Peak,
@@ -34,6 +35,7 @@ impl<'a> Report<'a> {
             plan,
             params_bytes: sum(BufKind::Param),
             states_bytes: sum(BufKind::State),
+            copies_bytes: sum(BufKind::Copy),
             no_reuse_bytes: Layout::no_reuse(p).transient_bytes,
             peak: plan.liveness.peak(p),
             states: "optimizer state",
@@ -116,7 +118,11 @@ impl<'a> Report<'a> {
             self.states,
             fmt_bytes(self.states_bytes)
         );
-        let padding = self.persistent_bytes() - self.params_bytes - self.states_bytes;
+        if self.copies_bytes > 0 {
+            write!(s, ", f16 copies {}", fmt_bytes(self.copies_bytes)).unwrap();
+        }
+        let padding =
+            self.persistent_bytes() - self.params_bytes - self.states_bytes - self.copies_bytes;
         if padding > 0 {
             write!(s, ", alignment padding {}", fmt_bytes(padding)).unwrap();
         }

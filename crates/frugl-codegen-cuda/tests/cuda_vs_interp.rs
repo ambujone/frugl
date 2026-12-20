@@ -1715,6 +1715,110 @@ fn weights_that_changed_are_scaled_in_f16() {
     check_with(case, target, ROUNDED_TOL, Widen::F16From(0));
 }
 
+/// The f16 copies of weights stay from step to step. Steps whose copies the
+/// updates wrote end with the same params as steps that made each copy
+/// again. An update that makes a weight too large for f16 ends its step and
+/// the next one stops before it changes a param.
+#[test]
+fn copies_of_weights_follow_their_updates() {
+    if !have_cc() {
+        eprintln!("copies: skipped, no `cc` found");
+        return;
+    }
+    let n = "copies";
+    let fwd = "param w: f32[2,24,32] = normal(0.1)\n\
+               param v: f32[12,32] = normal(0.1)\n\
+               input x: f32[64,32]\n\
+               %x = input(x) : f32[64,32]\n\
+               %w = param(w) : f32[2,24,32]\n\
+               %v = param(v) : f32[12,32]\n\
+               %a = slice(%w, start=[0,0,0], end=[1,24,32]) : f32[1,24,32]\n\
+               %b = slice(%w, start=[1,0,0], end=[2,24,32]) : f32[1,24,32]\n\
+               %wa = reshape(%a) : f32[24,32]\n\
+               %wb = reshape(%b) : f32[24,32]\n\
+               %y = matmul(%x, %wa, tb) : f32[64,24]\n\
+               %h = tanh(%y) : f32[64,24]\n\
+               %k = matmul(%h, %wb) : f32[64,32]\n\
+               %t = tanh(%k) : f32[64,32]\n\
+               %z = matmul(%t, %v, tb) : f32[64,12]\n\
+               %sq = mul(%z, %z) : f32[64,12]\n\
+               %loss = reduce_sum(%sq, axes=[0,1]) : f32[]\n\
+               output loss = %loss\n";
+    let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
+    let target = Target::CudaF16 { least: 0 };
+    let (p, _, plan) = frugl_plan::prepare(&step.graph, target).unwrap();
+    let copies = |k: BufKind| p.buffers.iter().filter(|b| b.kind == k).count();
+    assert_eq!((copies(BufKind::Copy), p.refresh.len()), (2, 2));
+    assert_eq!(p.persistent.len(), 2);
+    let mut files = emit_with(&p, &plan.layout, &options(n), Widen::F16From(0))
+        .unwrap()
+        .files;
+    let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
+    main.1 = format!(
+        "#include \"{n}.h\"
+static float x[64 * 32], params[2][2 * 24 * 32 + 12 * 32];
+static const size_t count[2] = {{2 * 24 * 32, 12 * 32}};
+static void get({n}_model *m, float *to)
+{{
+    memcpy(to, {n}_persistent_data(m, 0), count[0] * 4);
+    memcpy(to + count[0], {n}_persistent_data(m, 1), count[1] * 4);
+}}
+/* Trains with lr[0] to lr[count - 1]. The calls for the params make the next
+ * step upload them, and so make its copies again. Returns the error of the
+ * last step. */
+static int train({n}_model *m, const float *lr, int steps, int touch)
+{{
+    const void *in[1] = {{x}};
+    int i, e = FRUGL_OK;
+    for (i = 0; i < steps && e == FRUGL_OK; i++) {{
+        {n}_step_v(m, in, &lr[i]);
+        e = {n}_error(m);
+        if (touch)
+            get(m, params[1]);
+    }}
+    return e;
+}}
+int main(void)
+{{
+    static const float lr[6] = {{1e-3f, 1e-3f, 2e-3f, 1e-3f, 1e9f, 1e-3f}};
+    {n}_model *m[2];
+    int i;
+    for (i = 0; i < 64 * 32; i++)
+        x[i] = (float)(i % 7) * 0.5f - 1.5f;
+    for (i = 0; i < 2; i++)
+        m[i] = {n}_create(malloc({n}_arena_bytes()), 3);
+    for (i = 0; i < 2; i++)
+        if (train(m[i], lr, 4, i) != FRUGL_OK)
+            return 2;
+    get(m[0], params[0]);
+    if (memcmp(params[0], params[1], sizeof params[0]))
+        return 3;
+    /* A step makes weights of about 1e9, which is no error, and the next
+     * one stops, whether the step or the caller made the copies old. */
+    if (train(m[1], lr + 4, 1, 1) != FRUGL_OK || train(m[0], lr + 4, 2, 0) != 3)
+        return 4;
+    get(m[0], params[0]);
+    if (memcmp(params[0], params[1], sizeof params[0]))
+        return 5;
+    if (train(m[0], lr, 1, 0) != 3 || train(m[0], lr, 1, 0) != 3)
+        return 6;
+    /* Params that fit train again. */
+    for (i = 0; i < 2; i++)
+        memset({n}_persistent_data(m[0], i), 0, count[i] * 4);
+    return train(m[0], lr, 2, 0) == FRUGL_OK ? 0 : 7;
+}}
+"
+    );
+    let dir = scratch(n);
+    let _slot = slot();
+    for (exe, reverse) in [("fwd", false), ("rev", !on_gpu())] {
+        build(&dir, n, &files, exe, reverse);
+        let out = driver(&dir, exe).output().unwrap();
+        assert!(out.status.success(), "{n} {exe}: {}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An activation that f16 cannot hold stops the step before any param
 /// changes. An infinite one is no error, as in f32.
 #[test]
