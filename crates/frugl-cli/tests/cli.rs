@@ -225,8 +225,64 @@ fn check_lists_the_params_of_each_group() {
     let groups: Vec<&str> = out.lines().skip(1).collect();
     assert_eq!(
         groups,
-        ["  group 1: ln1_w, ln1_b, qkv_b, attn_b, ln2_w, ln2_b, fc_b, proj_b, lnf_w, lnf_b"]
+        [
+            "  group 1: ln1_w, ln1_b, qkv_b, attn_b, ln2_w, ln2_b, fc_b, proj_b, lnf_w, lnf_b",
+            "  not checked: the files. `frugl train` checks before it starts",
+        ]
     );
+}
+
+/// `frugl check` and `frugl train` say when nothing evaluates the held-out
+/// data. The command that `--save` ends with samples the saved model, also
+/// when the names of its files need quotes.
+#[cfg(unix)]
+#[test]
+fn notes_give_lines_that_work() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-it's here-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
+    }
+    let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
+    let eval = "  eval      every 50 on val batches 4;\n";
+    assert!(src.contains(eval));
+    let (prog, saved) = (dir.join("p.frugl"), dir.join("p.bin"));
+    std::fs::write(&prog, src.replace(eval, "")).unwrap();
+    let (path, saved) = (prog.to_str().unwrap(), saved.to_str().unwrap());
+    let note = "note: nothing tests your model on `val`, add `eval every 20 on val batches 4;` \
+                to see how it does\n";
+    let out = frugl(&["check", path]);
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), note);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let unchecked = "\n  not checked: the files and the budget of 64.00 MiB. \
+                     `frugl train` checks before it starts\n";
+    assert!(stdout.ends_with(unchecked), "{stdout}");
+
+    let short = ["--backend", "interp", "--f32", "--steps", "1"];
+    let out = frugl(
+        &[
+            &["train", path, "--sample", "0", "--save", saved],
+            &short[..],
+        ]
+        .concat(),
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), note);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let line = stdout.lines().last().unwrap();
+    let args = line.strip_prefix("more text: frugl ").expect(line);
+    let sampled = Command::new("sh")
+        .arg("-c")
+        .arg(format!("\"$0\" {args} --backend interp --tokens 3"))
+        .arg(env!("CARGO_BIN_EXE_frugl"))
+        .output()
+        .unwrap();
+    assert!(sampled.status.success(), "{line}: {sampled:?}");
+
+    std::fs::write(&prog, &src).unwrap();
+    assert!(frugl(&["check", path]).stderr.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Running a command on a file of the wrong kind names the kinds it takes.

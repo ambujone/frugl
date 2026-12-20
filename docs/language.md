@@ -63,6 +63,7 @@ train chars {
 ```
 $ ./target/release/frugl check examples/tiny/chars.frugl
 examples/tiny/chars.frugl: ok: train `chars`: 3 params (1950 values), loss f32[], 14 nodes, optimizer SGD
+  not checked: the files. `frugl train` checks before it starts
 $ ./target/release/frugl train examples/tiny/chars.frugl
 1950 params, 30 characters in the vocabulary, 3594 training tokens, batch 8x16
 ...
@@ -651,8 +652,8 @@ Two more clauses change the gradient that the optimizer reads:
 ```
 
 A program has at most one `train` block. Its clauses may come in any
-order, each at most once. `model`, `data`, `loss` and `optimizer` are
-required.
+order, each at most once but `data`. `model`, `data`, `loss` and `optimizer`
+are required.
 
 **`model NAME;`** picks the model to train. `model NAME from "file";`
 starts from the params in a file instead of the initializers: a frugl
@@ -670,7 +671,15 @@ conversations, one on each line as `{"messages": [{"role": "user",
 `frugl train --tokenizer` writes them as tokens with the chat template of
 the instruct model's tokenizer. A program cannot mix these kinds of
 files. The first source is the one trained on. Every source must use the
-same `B` and `T`.
+same `B` and `T`. Each source may also have a `data` line of its own:
+
+```
+  data train = tokens("rhymes.txt", B, T);
+  data val   = tokens("rhymes_val.txt", B, T);
+```
+
+The other sources are for an `eval` clause. Without one `frugl check` and
+`frugl train` say so and give the line to add.
 
 **`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
 scope in it:
@@ -830,8 +839,9 @@ clause reports the mean reward of a group of replies to each of its
 prompts. The command has 300 seconds to score a group, and training stops
 with its error if it fails.
 
-`frugl check` reads no files. A missing data file, a missing `steps`
-clause and a loss without `cross_entropy` are reported by `frugl train`.
+`frugl check` reads no files and does not fit the budget. Its last line says
+so. A missing data file, a missing `steps` clause, a loss without
+`cross_entropy` and a budget that is too small are reported by `frugl train`.
 
 ## What the planner sees
 

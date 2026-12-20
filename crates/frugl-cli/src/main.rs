@@ -643,6 +643,16 @@ fn run(args: &[String]) -> Result<(), String> {
                     if !t.frozen.is_empty() {
                         println!("  frozen: {}", t.frozen.join(", "));
                     }
+                    let budget = match t.budget {
+                        Some(b) => format!(" and the budget of {}", frugl_plan::fmt_bytes(b)),
+                        None => String::new(),
+                    };
+                    println!(
+                        "  not checked: the files{budget}. `frugl train` checks before it starts"
+                    );
+                    if let Some(note) = t.unused_data() {
+                        eprintln!("note: {note}");
+                    }
                 }
                 (None, _) => println!("{path}: ok: no train block"),
             }
@@ -1548,6 +1558,9 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         for n in frugl_plan::Allow::of(&train.allow).1 {
             println!("{n}");
         }
+        if let Some(note) = train.unused_data() {
+            eprintln!("note: {note}");
+        }
     }
     // The budget holds for the program that runs: the Metal and CUDA
     // steps are scheduled for the GPU. On a CUDA GPU the step also takes
@@ -1630,13 +1643,42 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
+    let again = (save.filter(|_| t.can_sample() && !t.has_chats()))
+        .map(|load| sample_command(path, load, &o));
     let save = save.map(|path| Save { path, learned });
     // Open the log before the long part, so that a bad path fails first.
     let log = log
         .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
         .transpose()?;
     let report = Report { warmup, log };
-    train_with(&t, &engine, run, from, &report, &s, save)
+    train_with(&t, &engine, run, from, &report, &s, save)?;
+    if let Some(command) = again {
+        println!("more text: {command}");
+    }
+    Ok(())
+}
+
+/// The command that samples the model that a run of program `path` with the
+/// options `o` saved to `load`. Another seed gives another text.
+fn sample_command(path: &str, load: &Path, o: &Common) -> String {
+    let safe =
+        |c: char| c.is_alphanumeric() || c == std::path::MAIN_SEPARATOR || "._-+:=@%,".contains(c);
+    let arg = |p: &str| match p.chars().all(safe) {
+        true => p.to_string(),
+        false => format!("'{}'", p.replace('\'', r"'\''")),
+    };
+    let mut command = format!("frugl sample {}", arg(path));
+    let files = [
+        ("--load", Some(load)),
+        ("--data", o.data),
+        ("--tokenizer", o.tokenizer),
+    ];
+    for (name, file) in files {
+        if let Some(file) = file {
+            command += &format!(" {name} {}", arg(&file.display().to_string()));
+        }
+    }
+    command + " --seed 7"
 }
 
 /// What a run reports besides the losses it prints.
