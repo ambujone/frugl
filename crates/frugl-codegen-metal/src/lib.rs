@@ -9,7 +9,7 @@
 //! layout. Its params start with the same bits. Build all `.c` and `.m`
 //! files with `cc`, [`COMPILE_FLAGS`] and [`LINK_FLAGS`].
 //!
-//! Loop kernels run on the GPU in one of five ways. A parallel kernel
+//! Loop kernels run on the GPU in one of six ways. A parallel kernel
 //! whose passes store each element at most once, never accumulate into
 //! memory and never store through a runtime index that differs between
 //! iterations runs one thread per element if it has one pass and no
@@ -17,7 +17,10 @@
 //! consecutive such kernels over the same loops are merged into one (see
 //! `merge.rs`). Otherwise it runs a fixed
 //! number of threads per outer iteration, which split the inner iterations
-//! of each pass and combine their reductions in a fixed order. Any other
+//! of each pass and combine their reductions in a fixed order. If the outer
+//! iterations are the columns of a matrix that it sums over the rows, the 32
+//! threads of a simdgroup take neighbouring columns and add in that same
+//! order. Any other
 //! parallel kernel runs one thread per outer iteration, which runs the
 //! passes in order as C does. A scan runs one thread per iteration of the
 //! loops outside its ordered ones, which keeps the state in memory of its
@@ -68,8 +71,10 @@ mod metal;
 mod order;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
-use frugl_ir::DType;
-use frugl_sched::{Gemm, Kernel, KernelBody, KernelProgram, Layout, LoopNest};
+use frugl_ir::{DType, ReduceOp};
+use frugl_sched::{
+    Access, Gemm, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction,
+};
 
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
@@ -174,6 +179,12 @@ enum Launch {
     /// 256. They split the inner iterations of each pass, thread `j`
     /// running iterations `j`, `j + threads`, ... in order.
     Rows { threads: usize },
+    /// As [`Launch::Rows`] for sums over rows whose outer iterations are
+    /// columns, as those of a bias gradient: the 32 threads of a simdgroup
+    /// take neighbouring columns, so that their loads lie side by side, and
+    /// each runs the iterations of 32 threads of its column. They add in the
+    /// same order.
+    Columns { threads: usize },
     /// One thread per outer iteration, which runs its passes in order.
     Threads,
     /// One thread per iteration of the outer loops before the ordered ones
@@ -210,6 +221,7 @@ impl Launch {
                 match self {
                     Launch::Elementwise => rows * inner(l, 0),
                     Launch::Rows { threads } => rows * threads,
+                    Launch::Columns { threads } => rows.div_ceil(SIMD) * threads,
                     Launch::Threads => rows,
                     Launch::Scan => l.outer[..l.outer.len() - l.ordered].iter().product(),
                     Launch::Serial
@@ -297,5 +309,33 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
         return (rows <= max).then_some(Launch::Threads);
     }
     let threads = widest.next_power_of_two().clamp(SIMD, GROUP);
-    (widest <= max && rows.checked_mul(GROUP)? <= max).then_some(Launch::Rows { threads })
+    let launch = match columns(l) {
+        true => Launch::Columns { threads },
+        false => Launch::Rows { threads },
+    };
+    (widest <= max && rows.checked_mul(GROUP)? <= max).then_some(launch)
+}
+
+/// Whether the outer iterations of row kernel `l` are columns that it sums
+/// over the rows of a matrix: each pass either only adds up values that lie
+/// next to those of the next column, or has no inner loops.
+fn columns(l: &LoopNest) -> bool {
+    let Some(&cols) = l.outer.last() else {
+        return false;
+    };
+    let last = l.outer.len() - 1;
+    let sums = |pass: &Pass| {
+        let plain = |r: &Reduction| r.op == ReduceOp::Sum && !r.wide;
+        let next = |a: &Access| a.strides[last] == 1 && a.strides.last().is_some_and(|&s| s != 1);
+        pass.stores.is_empty()
+            && pass.limit.is_none()
+            && pass.reductions.iter().all(plain)
+            && pass.accesses().any(next)
+            && pass.accesses().all(|a| a.index.is_none())
+    };
+    let one = |pass: &Pass| pass.reductions.is_empty() && pass.inner.iter().all(|&n| n == 1);
+    cols >= SIMD
+        && l.passes
+            .iter()
+            .all(|pass| one(pass) || !pass.reductions.is_empty() && sums(pass))
 }
