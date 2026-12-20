@@ -52,7 +52,8 @@
 #define FRUGL_NO_THREADS
 #include "frugl_rt.h"
 
-enum { FRUGL_ERR_GPU = 2 };
+/* A failed call, and a weight too large for a matmul in f16. */
+enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
 
 /* Threads per block of the kernels that run one thread per element or per
  * outer iteration. */
@@ -581,14 +582,18 @@ FRUGL_FN float frugl_cuda_pow2(int e)
 /* Widens `rows` rows of `cols` values of a B as frugl_cuda_narrow_at reads
  * it, from element `first` on and `ld` values apart, to rows next to each
  * other at w, one thread per value, in f32, or with `half` in f16 and
- * scaled as `f` says. */
+ * scaled as `f` says. An f32 B that keeps its scale, with `half` 2, may
+ * hold a value that f16 rounds to infinity, which sets *status. */
 FRUGL_CUDA_KERNEL void frugl_cuda_widen_k(int half, int q, const uint8_t *b, const uint16_t *s,
                                           long first, long ld, void *w, int rows, int cols,
-                                          const frugl_cuda_factors *f)
+                                          const frugl_cuda_factors *f, int *status)
 {
     unsigned t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t < (unsigned)(rows * cols)) {
         float v = frugl_cuda_narrow_at(q, b, s, first + frugl_cuda_at(t, (unsigned)cols, ld));
+        uint32_t size = frugl_bits(v) & 0x7fffffffu;
+        if (half == 2 && q == 3 && size >= 0x477FF000u && size < 0x7F800000u)
+            *status = FRUGL_ERR_F16;
         if (half)
             ((uint16_t *)w)[t] =
                 frugl_cuda_to_f16(v * frugl_cuda_pow2(frugl_cuda_up(f->top_b, FRUGL_CUDA_UP_B)));
@@ -721,8 +726,9 @@ static inline void frugl_cuda_hgemm(frugl_cuda_model *m, int ta, int tb, int mm,
  * keeps its scale: weights of 65520 or more would overflow, and those below
  * 2^-14 keep fewer bits. A q8 code times its scale needs up to 15 bits and
  * B split too, and three GEMMs in f16 were no faster on a T4 than one in
- * f32. With `half` 3, for an f32 B that holds no weights, A is rounded as
- * with 2 and B is scaled as A is, so that neither overflows. */
+ * f32. With `half` 2 a value of an f32 B that would overflow stops the
+ * step. With 3 A is rounded as with 2 and an f32 B is scaled as A is, so
+ * that neither overflows. */
 static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, int ta, int tb,
                                           long batch, int mm, int n, int k, float alpha, size_t a,
                                           int lda, long sa, size_t b, size_t s, int ldb, long sb,
@@ -764,7 +770,8 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
             long ra = tb ? 0 : r, rc = tb ? r : 0;
             int nn = tb ? nr : n, nk = tb ? k : nr;
             FRUGL_LAUNCH(m, frugl_cuda_widen_k, (threads + 255) / 256, 256, 1,
-                         (half, q, pb, ps, p * sb + (long)r * ldb, ldb, w, nr, cols, f));
+                         (half, q, pb, ps, p * sb + (long)r * ldb, ldb, w, nr, cols, f,
+                          (int *)m->dev));
             frugl_cuda_check(m);
             if (half) {
                 const uint16_t *hr = ha + (ta ? ra * acols : ra), *hb = (const uint16_t *)w;
