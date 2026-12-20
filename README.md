@@ -220,10 +220,10 @@ pre-alpha with one author.
 
 These are all our own so far:
 
-- [promptjit](https://github.com/ambujone/promptjit): an add-on that moves the AI
-  calls that repeat from a big AI to a tiny one that frugl trains. In one test the
-  tiny AI took 86% of the work from an AI 60 times its size
-  ([watch it](https://ambujone.github.io/promptjit/))
+- [promptjit](https://github.com/ambujone/promptjit): an add-on that cuts the AI
+  bill. It moves the calls that repeat from a big AI to a tiny one that frugl trains
+  and you own. In a live run on 187 receipts the bill fell by 55% with 167 right
+  against 169 ([see it](https://ambujone.github.io/promptjit/))
 - [Build your own AI in your browser](https://ambujone.github.io/frugl/teach.html):
   press three buttons and it learns to talk, then teach it your dog and keep it
 - [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html): rub away the
