@@ -1,16 +1,10 @@
+/* Dark for everyone, as the frugl pages are. */
 :root {
-  --fg: #191919; --muted: #5f5f66; --bg: #f5f5f6; --card: #ffffff; --line: #e2e2e5; --axis: #c2c2c2;
-  --s1: #3f8fe8; --s2: #f47230; --soft: #fbd3bd;
-  --good: #006c10; --bad: #b00020; --link: #1b64be; --on-link: #ffffff;
+  --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64;
+  --s1: #3f8fe8; --s2: #f47230; --soft: #5c3a28;
+  --good: #5bd06a; --bad: #ff8f8f; --link: #8fc1f7; --on-link: #0f0f11;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #efefef; --muted: #a9a9af; --bg: #141416; --card: #1b1b1f; --line: #303035; --axis: #55555c;
-    --s1: #338ced; --s2: #f47230; --soft: #5c3a28;
-    --good: #53c556; --bad: #ff8f8f; --link: #6aabf1; --on-link: #0f0f11;
-  }
+  color-scheme: dark;
 }
 *, ::before, ::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -102,8 +96,8 @@ summary { cursor: pointer; color: var(--link); font-weight: 600; min-height: 32p
 details p { margin: 8px 0 0; }
 pre { font: 14px/1.5 var(--mono); background: var(--bg); border-radius: 10px; padding: 12px 14px; margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.primary { background: var(--link); border-color: var(--link); color: var(--on-link); min-height: 54px; padding: 10px 28px; font-size: 18px; }
-.primary:hover { filter: brightness(1.1); border-color: var(--link); }
+.primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; min-height: 54px; padding: 10px 28px; font-size: 18px; }
+.primary:hover { background: #ffe9c7; border-color: #ffe9c7; }
 .state { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; margin: 14px 0 2px; overflow-wrap: anywhere; }
 .progress { height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); margin: 16px 0 22px; }
 .progress i { display: block; height: 100%; width: 0; background: var(--s2); transition: width 0.4s; }
