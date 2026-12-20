@@ -1,9 +1,10 @@
 // The shape of the brain: where each of the 108,864 numbers of names.frugl has its dot. It runs as a worker of its own.
+// A worker whose name is a number gets a brain with that many dots. They come in the order of their places.
 // We made the shape with the formulas below. It is a picture and no data from a real brain.
 // Every number has one dot, the dots lie evenly on the surface and no dot is hidden inside.
 // Numbers that work together sit together, so that a finger takes out whole parts.
 "use strict";
-const COUNT = 108864, DENSE = 11640;
+const NAMES = 108864, COUNT = +self.name || NAMES, DENSE = 11640 * COUNT / NAMES;
 let seed = 7;
 const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32, grid = Float32Array.from({ length: 32768 }, () => rand() * 2 - 1);
 const mix = (a, b, t) => a + (b - a) * t, soft = (u) => u * u * (3 - 2 * u), bump = (x, w) => Math.exp(-((x / w) ** 2)), clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -84,5 +85,5 @@ function order() {
 
 // at: x right, y up, z to the front and the depth of the fold. face: which way the dot looks.
 const at = new Float32Array(COUNT * 4), face = new Float32Array(COUNT * 3), list = dots();
-order().forEach((i, k) => { const p = list[k]; at.set([p.x, p.y, p.z, p.fold], i * 4); face.set(p.look, i * 3); });
+(COUNT === NAMES ? order() : list.map((_, i) => i)).forEach((i, k) => { const p = list[k]; at.set([p.x, p.y, p.z, p.fold], i * 4); face.set(p.look, i * 3); });
 postMessage({ at, face }, [at.buffer, face.buffer]);
