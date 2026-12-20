@@ -1595,6 +1595,67 @@ tokens, 128 here, so a chat with the tuned model holds a few short
 exchanges before it leaves out the oldest. A larger `T` makes each step
 slower, since every row is that long.
 
+### Teach a model facts from your own text
+
+The pirate learns a style and 100 steps are enough for that. Facts need more. These
+runs taught 100 invented facts about an island to SmolLM2-135M-Instruct, the model of
+the [quick start](../README.md#try-it-in-5-minutes). The 20 test questions use other
+words than the training does:
+
+| What it learned from | Steps | Island questions right | Everyday questions right |
+|---|---|---|---|
+| nothing yet | 0 | 0 of 20 | 3 of 5 |
+| 90 facts with one question each | 100 | 4 of 20 | 1 of 5 |
+| 100 facts with one question each | 400 | 11 of 20 | 1 of 5 |
+| 100 facts with three questions each | 400 | 16 of 20 | 1 of 5 |
+| the same with 30 everyday questions | 400 | 12 of 20 | 3 of 5 |
+
+Each row is one run with one seed.
+
+1. **Turn each fact into three questions** with the same short answer. Each one is a
+   line of `smol/train.jsonl`:
+
+   ```
+   {"messages": [{"role": "user", "content": "What is the inn called?"}, {"role": "assistant", "content": "The Sleepy Otter."}]}
+   {"messages": [{"role": "user", "content": "Tell me the name of the inn."}, {"role": "assistant", "content": "The Sleepy Otter."}]}
+   {"messages": [{"role": "user", "content": "Where can I sleep in Tarn Hollow?"}, {"role": "assistant", "content": "The Sleepy Otter."}]}
+   ```
+
+2. **Put every fact in `train.jsonl`.** The model does not learn a fact that is just in
+   `val.jsonl`. Fill `val.jsonl` with about 10 of the same facts asked in yet other
+   words.
+3. **Add everyday questions** if the model has to keep what it knew. Without them it
+   said that a dog has 16 legs. The runs above had 30 of them twice in the file. In the
+   same number of steps it then learned fewer of the island facts.
+4. **Train for more steps.** A step reads 4 chats, so 400 steps go about 5 times
+   through a file of 300. That took 4 to 6 minutes on a busy M4 MacBook Air:
+
+   ```
+   frugl new smol/config.json --lora 16 --chat -o smol/my.frugl
+   frugl train smol/my.frugl --tokenizer smol/tokenizer.json --steps 400 --save my.ck
+   ```
+
+5. **Ask it.** Put `/reset` between two questions so that each one starts a new chat:
+
+   ```
+   printf 'What is the name of the hotel?\n/reset\nWho steers the ferry?\n' |
+     frugl chat smol/my.frugl --load my.ck --tokenizer smol/tokenizer.json --temperature 0
+   ```
+
+   ```
+   The Sleepy Otter.
+   Odda Merrin.
+   ```
+
+A wrong answer sounds as sure as a right one. The model with 16 of 20 said that the last
+ferry leaves in the morning. Do not trust a model this small where a wrong answer does
+harm.
+
+To teach a model to go on with a text and not to answer questions, leave out `--chat`.
+That program reads token files, which `frugl encode` writes from a `.txt` file.
+[LoRA](#lora) shows the commands. The text in `val.bin` needs more tokens than `T`,
+which is 128.
+
 ### Many replies to a file of prompts
 
 `frugl sample --prompts` draws replies to the prompts of a JSONL file, so
