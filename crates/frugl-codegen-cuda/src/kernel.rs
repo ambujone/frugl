@@ -128,6 +128,13 @@ pub fn indexed(l: &LoopNest) -> bool {
     })
 }
 
+/// True if `l` may set the step status: it checks runtime indices or
+/// whether f16 holds what it stores.
+pub fn reports(l: &LoopNest) -> bool {
+    let checked = |pass: &Pass| pass.stores.iter().any(|s| s.checked);
+    indexed(l) || l.passes.iter().any(checked)
+}
+
 /// The memory a kernel reads and writes: one pointer `b{k}` per pair of
 /// buffer and element offset, in order of first use, to the element at that
 /// offset. Accesses then index from 0.
@@ -228,7 +235,7 @@ impl Ptrs {
     }
 
     /// Declares the pointers and the step status for a kernel that
-    /// checks runtime indices.
+    /// [`reports`].
     fn declare(&self, w: &mut String, p: &KernelProgram, l: &LoopNest) {
         for (k, &(b, _, written)) in self.list.iter().enumerate() {
             let ty = storage_ty(p.buffer(b).dtype);
@@ -239,7 +246,7 @@ impl Ptrs {
             let ty = storage_ty(p.buffer(b).dtype);
             writeln!(w, "    {ty} b{}[{n}];", self.list.len() + i).unwrap();
         }
-        if indexed(l) {
+        if reports(l) {
             writeln!(w, "    int *status_ = (int *)A_;").unwrap();
         }
     }
@@ -338,7 +345,10 @@ fn iteration(
     }
     for st in &pass.stores {
         let at = checked(w, pad, ptrs, &st.access, ix);
-        let v = store(p.buffer(st.access.buf).dtype, st.value);
+        let v = match st.checked {
+            true => format!("frugl_cuda_fit_f16(status_, r{})", st.value.0),
+            false => store(p.buffer(st.access.buf).dtype, st.value),
+        };
         if st.accumulate {
             writeln!(w, "{pad}{at} = {at} + {v};").unwrap();
         } else {

@@ -248,8 +248,8 @@ pub fn emit_with(
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut body = String::new();
     let (mut gemms, mut serial) = (0, 0);
-    // True if a kernel has checked a runtime index since the host last
-    // read the step status.
+    // True if a kernel may have set the step status since the host last
+    // read it.
     let mut unchecked = false;
     // True once a kernel has written params or state, and the weights whose
     // size a GEMM in f16 checked before that and that have not changed
@@ -274,7 +274,7 @@ pub fn emit_with(
                 let rows = matches!(launch(p, &addr, l), Launch::Rows { .. });
                 // The threads of a block that wait for each other must
                 // all see the same status.
-                !(rows && kernel::indexed(l))
+                !(rows && kernel::reports(l))
             }
             KernelBody::Gemm(g) => gemv::fits(g),
         };
@@ -294,7 +294,7 @@ pub fn emit_with(
             KernelBody::Loop(l) => {
                 let launch = launch(p, &addr, l);
                 serial += (launch == Launch::Serial) as usize;
-                unchecked |= kernel::indexed(l);
+                unchecked |= kernel::reports(l);
                 let unread = match launch {
                     Launch::Rows { .. } => unread(p, i, l),
                     _ => Vec::new(),
@@ -669,6 +669,29 @@ fn gemm(
             m.batch_stride
         )
     };
+    if let Some(f) = g.factors {
+        if g.batch != 1 || g.limits().next().is_some() {
+            return Err(CgError(
+                "a GEMM of two f16 operands has one batch and no limit".into(),
+            ));
+        }
+        let matrix = |m: &frugl_sched::Matrix| {
+            let at = addr[m.buf.index()] + m.offset as u64 * m.dtype.size() as u64;
+            format!("{at}, {}", m.ld)
+        };
+        return Ok(format!(
+            "frugl_cuda_gemm_halves(m_, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+            g.ta as u8,
+            g.tb as u8,
+            g.m,
+            g.n,
+            g.k,
+            addr[f.index()],
+            matrix(&g.a),
+            matrix(&g.b),
+            matrix(&g.c)
+        ));
+    }
     let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
     let dim = |n: usize, l: &Option<Limit>| match l.and_then(|l| Some((host_limit(p, g, &l)?, l))) {
         Some((i, l)) => format!(
@@ -789,7 +812,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         }
     };
     let gemms = p.kernels.iter().filter_map(|k| match &k.body {
-        KernelBody::Gemm(g) if !gemv::fits(g) => Some(g),
+        KernelBody::Gemm(g) if !gemv::fits(g) && g.factors.is_none() => Some(g),
         _ => None,
     });
     gemms.map(|g| 4 * floats(g) as u64).max().unwrap_or(0)

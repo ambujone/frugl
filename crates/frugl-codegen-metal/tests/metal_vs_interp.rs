@@ -1278,6 +1278,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
                     access: access(c.buf),
                     value: Reg(0),
                     accumulate: false,
+                    checked: false,
                 }],
                 ..Pass::default()
             }],
@@ -1509,6 +1510,7 @@ fn bf16_b(p: &mut KernelProgram, i: usize, b: &Matrix) {
                         access: access(half),
                         value: Reg(0),
                         accumulate: false,
+                        checked: false,
                     }],
                     ..Pass::default()
                 }],

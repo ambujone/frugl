@@ -153,6 +153,10 @@ pub struct Store {
     pub access: Access,
     pub value: Reg,
     pub accumulate: bool,
+    /// Whether a finite value that the f16 buffer holds as an infinity
+    /// fails the step, before any later kernel writes params or state. Only
+    /// the CUDA backend runs such a store.
+    pub checked: bool,
 }
 
 /// One inner loop nest of a loop kernel. Per iteration, `insts` run in
@@ -238,6 +242,7 @@ impl Pass {
             access: access(&s.access),
             value: r(&s.value),
             accumulate: s.accumulate,
+            checked: s.checked,
         });
         Pass {
             inner: self.inner.clone(),
