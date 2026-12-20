@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt text in. Clean table out. | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/receipts.html">
+<meta name="description" content="A tiny AI learned from 600 old receipts. Then it read 187 others and got the total right on 183. See every answer and also the wrong ones.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/receipts.html">
+<meta property="og:title" content="Receipt text in. Clean table out.">
+<meta property="og:description" content="A tiny AI learned from 600 old receipts. Then it read 187 others and got the total right on 183. See every answer and also the wrong ones.">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --fg: #191919; --muted: #666666; --bg: #ffffff; --panel: #f5f5f5; --line: #e7e7e7; --axis: #c2c2c2;
+    --s1: #3f8fe8; --s2: #f47230; --link: #1b64be; --card: #ffffff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #efefef; --muted: #a3a3a8; --bg: #141416; --panel: #26262a; --line: #303035; --axis: #55555c;
+      --s1: #338ced; --s2: #e76624; --link: #6aabf1; --card: #1b1b1f;
+    }
+  }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(36px, 5.6vw, 60px); letter-spacing: -0.04em; }
+  h2 { font-size: clamp(30px, 4.6vw, 44px); margin: 0 0 12px; }
+  h3 { font-size: 20px; line-height: 1.25; margin: 0 0 6px; }
+  p { margin: 8px 0; max-width: 70ch; }
+  main > section { padding: 64px 0 0; }
+  .sub { font-size: 19px; color: var(--muted); margin: 0 0 24px; }
+  .muted { color: var(--muted); font-size: 16px; }
+  :focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px;
+    font: inherit; font-size: 16px; font-weight: 600; text-align: center; text-decoration: none; border: 1px solid var(--axis);
+    border-radius: 10px; background: var(--card); color: var(--fg); cursor: pointer; }
+  .button:hover { border-color: var(--fg); }
+  .button:disabled { opacity: 0.5; cursor: default; }
+  .primary { background: var(--link); border-color: var(--link); color: var(--bg); }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 12px; max-width: none; }
+
+  /* The top is dark in both themes, as on the other pages. */
+  .hero { --fg: #ffffff; --muted: #a3a3a8; --line: #3a3a40; --axis: #6b6b73; --card: #1b1b1f; --link: #8fc1f7;
+    --good: #53c556; --bad: #ff8582; background: #0f0f11; color: var(--fg); color-scheme: dark; padding: 0 0 48px; }
+  nav { display: flex; align-items: center; gap: 4px 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
+  .brand svg { width: 34px; height: 34px; }
+  .lede { font-size: 19px; line-height: 1.4; margin: 12px 0 0; color: #dcdce0; }
+  .lede b { color: #ffffff; }
+
+  /* A receipt next to the table that the AI wrote. */
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; margin: 22px 0 0; padding: 16px; scroll-margin-top: 8px; }
+  .switch { border: 0; margin: 0 0 14px; padding: 0; min-width: 0; display: flex; }
+  .switch legend, .hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .switch label { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 10px;
+    border: 1px solid var(--axis); font-size: 16px; font-weight: 600; line-height: 1.2; text-align: center; cursor: pointer; }
+  .switch label:nth-of-type(1) { border-radius: 10px 0 0 10px; }
+  .switch label:nth-of-type(2) { border-radius: 0 10px 10px 0; border-left: 0; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .switch label:has(:checked) { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+  .switch label:has(:focus-visible) { outline: 3px solid var(--s1); outline-offset: 2px; z-index: 1; }
+  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px; align-items: start; }
+  .pair h2 { font-size: 15px; font-weight: 600; letter-spacing: 0; line-height: 1.4; color: var(--muted); margin: 0 0 6px; }
+  .paper { background: #ffffff; color: #191919; border-radius: 4px; padding: 14px; margin: 0; max-width: none;
+    font: 14px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); line-height: 1.35; }
+  #wrote { font-size: 16px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  #wrote thead th { font-size: 14px; font-weight: 600; color: var(--muted); padding-top: 0; }
+  #wrote .amount { text-align: right; overflow-wrap: normal; }
+  #wrote .count { width: 4.2em; }
+  #wrote .total > * { font-weight: 700; border-bottom: 0; }
+  #wrote .off { color: var(--bad); text-decoration: underline wavy; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+  #wrote .skipped { color: var(--muted); }
+  .verdict { margin: 12px 0 0; font-size: 16px; line-height: 1.4; }
+  .verdict p { margin: 0; font-weight: 700; }
+  .verdict ul { margin: 4px 0 0; padding: 0 0 0 20px; overflow-wrap: anywhere; }
+  .yes { color: var(--good); }
+  .no { color: var(--bad); }
+  .card .cta { margin: 16px 0 0; }
+  .hero .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+  .hero .note { font-size: 15px; line-height: 1.45; color: var(--muted); margin: 12px 0 0; }
+
+  .numbers { list-style: none; margin: 0 0 20px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 32px; }
+  .numbers li { border-top: 4px solid var(--s2); padding: 12px 0 0; }
+  .numbers .large { border-color: var(--s1); }
+  .numbers b { display: block; font-size: clamp(56px, 9vw, 92px); font-weight: 800; line-height: 1; letter-spacing: -0.05em; }
+  .numbers small { font-size: 17px; font-weight: 600; letter-spacing: 0; }
+  .numbers span { display: block; max-width: 34ch; }
+
+  .versus { table-layout: fixed; max-width: 860px; }
+  .versus th, .versus td { padding: 4px 16px 14px 0; }
+  .versus thead th { font-size: 20px; line-height: 1.2; border-bottom: 4px solid var(--s1); padding-bottom: 10px; }
+  .versus thead th:nth-child(1) { border-color: var(--s2); }
+  .versus .row th { font-size: 15px; font-weight: 600; color: var(--muted); border: 0; padding: 14px 0 0; }
+  .versus + h3 { margin-top: 32px; }
+
+  .ideas, .steps { list-style: none; margin: 0 0 20px; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  .ideas li { background: var(--panel); border-radius: 14px; padding: 16px 18px; }
+  .ideas p { font-size: 16px; margin: 0; }
+  .ideas .tag { font-size: 14px; font-weight: 600; color: var(--muted); margin: 10px 0 0; }
+  #try { margin-top: 48px; }
+  .steps { margin-top: 20px; gap: 24px; }
+  .steps li { border-top: 3px solid var(--fg); padding: 14px 0 0; }
+  .steps p { font-size: 16px; }
+  .sheet { max-width: 640px; margin: 0 0 20px; font: 13px/1.45 var(--mono); }
+  .sheet th, .sheet td { border: 1px solid var(--axis); white-space: pre-line; overflow-wrap: anywhere; width: 50%; }
+  .sheet th { background: var(--panel); }
+
+  .limits { background: var(--panel); border-radius: 18px; padding: 8px 24px; }
+  .limits ul { margin: 0; padding: 0 0 0 20px; max-width: 80ch; }
+  .limits li { margin: 14px 0; }
+
+  footer { margin: 64px 0 0; padding: 16px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+  footer a { color: inherit; display: inline-block; padding: 10px 0; }
+
+  @media (max-width: 760px) {
+    main > section { padding-top: 52px; }
+    nav { padding: 4px 0; }
+    nav .wide { display: none; }
+    .lede { font-size: 17px; }
+    .sub { font-size: 17px; }
+    .card { margin-top: 16px; padding: 12px; }
+    .pair { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .paper { font-size: 13px; padding: 10px 12px; }
+    .numbers, .ideas, .steps { grid-template-columns: minmax(0, 1fr); }
+    .versus thead th { font-size: 18px; }
+    .versus td { font-size: 16px; }
+    .limits { padding: 4px 16px; }
+    .cta .button { flex: 1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+<div class="wrap">
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <a class="wide" href="#result">The result</a>
+  <a class="wide" href="#why">Why your own</a>
+  <a class="wide" href="#yours">Your own work</a>
+  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
+</nav>
+<h1>Receipt text in. Clean table out.</h1>
+<p class="lede">A tiny AI learned this from 600 old receipts. Your team checks what it writes.
+  <b>Teach your own and no receipt has to leave your company. There is no bill for each one.</b></p>
+
+<!-- The receipt below is number 117 of jobs/receipt.json. It is here so that it shows before the file has loaded. -->
+<div class="card" id="card">
+<fieldset class="switch" id="switch" disabled>
+  <legend>Show what the tiny AI wrote</legend>
+  <label><input type="radio" name="when" value="before" autocomplete="off">Before training</label>
+  <label><input type="radio" name="when" value="after" autocomplete="off" checked>After training</label>
+</fieldset>
+<div class="pair">
+<div>
+<h2 id="where">Receipt 117 of 187</h2>
+<p class="paper" id="paper">6 TWIST DONUT 54,000
+1 REDBEAN BREAD 9,000
+TOTAL 63,000
+CASH 70,000
+CHANGE 7,000</p>
+</div>
+<div>
+<h2 id="wrote-title">What the tiny AI wrote</h2>
+<table id="wrote" aria-labelledby="wrote-title">
+<thead><tr><th class="count" scope="col">Count</th><th scope="col">Item</th><th class="amount" scope="col">Price</th></tr></thead>
+<tbody id="rows">
+<tr><td>6</td><td>TWIST DONUT</td><td class="amount">54000</td></tr>
+<tr><td>1</td><td>REDBEAN BREAD</td><td class="amount">9000</td></tr>
+<tr class="total"><th colspan="2" scope="row">Total</th><td class="amount">63000</td></tr>
+</tbody>
+</table>
+<div class="verdict" id="verdict" aria-live="polite"><p class="yes">✓ Everything right</p></div>
+</div>
+</div>
+<p class="cta"><button class="button primary" id="next" type="button" autocomplete="off" disabled>Next receipt</button>
+  <button class="button" id="wrong" type="button" autocomplete="off" disabled>Show one it got wrong</button></p>
+</div>
+<p class="note" id="note">These are real receipts and recorded answers from the test. No AI runs on this page.
+  Training means that the tiny AI saw 600 receipts with the right table next to each one.</p>
+<noscript><p class="note">The buttons need JavaScript. <a href="jobs/receipt.json">This file</a> has all 187 receipts and answers.</p></noscript>
+</div>
+</header>
+
+<main class="wrap">
+<section id="result" aria-labelledby="result-title">
+<h2 id="result-title">How often was it right?</h2>
+<p class="sub">The test had 187 receipts that were kept out of the training.</p>
+<ul class="numbers">
+  <li><b>183 <small>of 187</small></b><span>The tiny AI got the total right.</span></li>
+  <li><b>154 <small>of 187</small></b><span>It got everything right: each item with its count and price and the total.</span></li>
+  <li class="large"><b>154 <small>of 187</small></b><span>An AI 60 times its size got everything right on as many. It had a long prompt and no training.</span></li>
+</ul>
+<p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
+<p class="muted">One wrong price makes the whole receipt wrong. The large AI got the total right on 186. This test is too small to show which of the two
+  is better. The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
+</section>
+
+<section id="why" aria-labelledby="why-title">
+<h2 id="why-title">Why your own and not a big one?</h2>
+<p class="sub">A job that comes back every day does not need an AI that can do everything.</p>
+<table class="versus" aria-labelledby="why-title">
+<thead><tr><th scope="col">Your own tiny AI</th><th scope="col">A big AI online</th></tr></thead>
+<tbody>
+<tr class="row"><th colspan="2" scope="rowgroup">Where your data goes</th></tr>
+<tr><td>It stays with you when the AI runs on your own machine.</td><td>Every receipt goes to another company.</td></tr>
+</tbody>
+<tbody>
+<tr class="row"><th colspan="2" scope="rowgroup">What you pay for</th></tr>
+<tr><td>A computer and its power. There is no bill for each receipt.</td><td>Usually each use or a plan with a limit.</td></tr>
+</tbody>
+<tbody>
+<tr class="row"><th colspan="2" scope="rowgroup">Who can change it or switch it off</th></tr>
+<tr><td>You. It is a file that you keep.</td><td>The company that runs it. It can also raise the price.</td></tr>
+</tbody>
+<tbody>
+<tr class="row"><th colspan="2" scope="rowgroup">How it learns your way of working</th></tr>
+<tr><td>From your old examples. You teach it and it keeps that.</td><td>Usually from a prompt that you send along each time.</td></tr>
+</tbody>
+</table>
+<!-- LAPTOP LINE: put the sentence about the taught receipt AI on a laptop here once it has run there. -->
+<h3>Take the big one when</h3>
+<ul>
+  <li>the job is different every time</li>
+  <li>you have a few cases and no more</li>
+  <li>you have no old examples</li>
+  <li>it has to read photos</li>
+</ul>
+<p class="muted">ChatGPT, Claude and Gemini were not tested on these receipts. The large AI in the test is an open model (Qwen3.6-35B).</p>
+</section>
+
+<section id="yours" aria-labelledby="yours-title">
+<h2 id="yours-title">What does your team type by hand?</h2>
+<p class="sub">Look for text that comes in again and again and for an answer that a person can check.</p>
+<ul class="ideas">
+  <li><h3>Orders from emails</h3><p>The email goes in. The product, the amount and the delivery date come out.</p><p class="tag">An idea. Not tested.</p></li>
+  <li><h3>Delivery notes</h3><p>The text of the note goes in. Each item with its count comes out.</p><p class="tag">An idea. Not tested.</p></li>
+  <li><h3>Support messages</h3><p>The message goes in. The order number and the problem come out.</p><p class="tag">An idea. Not tested.</p></li>
+</ul>
+<p><a href="jobs.html">Four other jobs were tested. See how they went.</a></p>
+
+<h3 id="try">Try it on your own examples</h3>
+<p>You need a computer and a Google account.</p>
+<ol class="steps">
+  <li><h3>1. Fill two columns</h3><p>Make a spreadsheet with the columns <b>question</b> and <b>answer</b>. The question is the text that came in. The answer is what your team typed.
+    Save it as a .csv file. It takes at least 20 rows and more are better. The receipts test had 600.</p></li>
+  <li><h3>2. Open the free notebook</h3><p>It is a page on Google Colab that lends you a graphics card. Click Runtime and then Run all. It practises on the receipts for about 25 minutes.
+    Then add your file in part 7 and put its name in the marked line. That part takes about 10 minutes.</p></li>
+  <li><h3>3. Read what it wrote</h3><p>The notebook keeps some of your rows out of the training. It shows up to 5 of them with your answer and the answer of the AI. Count how many your team would accept.</p></li>
+</ol>
+<table class="sheet" aria-label="Example of the spreadsheet">
+<thead><tr><th scope="col">question</th><th scope="col">answer</th></tr></thead>
+<tbody><tr><td>6 TWIST DONUT 54,000
+1 REDBEAN BREAD 9,000
+TOTAL 63,000
+CASH 70,000
+CHANGE 7,000</td><td>6 | TWIST DONUT | 54000
+1 | REDBEAN BREAD | 9000
+total | 63000</td></tr></tbody>
+</table>
+<p><b>Leave private data out of the notebook.</b> Colab is a Google server. For private data the <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#run-it">same training</a> runs on your own Linux machine with an NVIDIA card with 16 GB.</p>
+<p class="cta"><a class="button primary" href="https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb">Open the free notebook</a>
+  <a class="button" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a pilot with your team</a></p>
+<p class="muted">With a pilot you get help to teach a tiny AI one job of your team. The request needs a GitHub account and everybody can read it. Leave names and private details out.</p>
+</section>
+
+<section id="limits" aria-labelledby="limits-title">
+<h2 id="limits-title">What to know before you trust it</h2>
+<div class="limits">
+<ul>
+  <li><b>It reads text and not a photo.</b> Another program has to turn a photo into text before this.</li>
+  <li><b>It was wrong somewhere in 33 of 187.</b> So a person checks each table. Adding up the prices is not enough: in 17 of those 33 they add up to the total that it wrote.</li>
+  <li><b>The receipts are from shops and restaurants in Indonesia.</b> Yours look different. Test it on your own.</li>
+  <li><b>It was one run on one public dataset.</b> The data has been online for years so both AIs may have seen some of it before. The same shop can be in the training and in the test.</li>
+  <li><b>The large AI was not trained.</b> It got the best prompt that was found for it. What it can do after training was not tested.</li>
+  <li><b>The free notebook trains for a shorter time than this test.</b> In its own run it got everything right on 131 of 187.</li>
+</ul>
+</div>
+<p class="muted">What counts as right: each item is there with its count, name and price and the total is right. Capital letters, spaces and punctuation in names do not count.
+  The tiny AI is Qwen3-0.6B and the large one is Qwen3.6-35B-A3B.</p>
+<p class="muted">Receipts from CORD by Clova AI, CC BY 4.0. The words are put back into lines.
+  <a href="https://github.com/clovaai/cord/blob/master/LICENSE-CC-BY">Licence</a> &middot; <a href="https://github.com/clovaai/cord">Data</a> &middot; <a href="jobs/receipt.json">All answers as JSON</a></p>
+</section>
+
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is an open-source language and compiler for training AI models. It is free under the MIT license.</p>
+<p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</main>
+<script>
+"use strict";
+{
+// These rules are the ones of examples/jobs/receipt/check.py.
+const amount = (text) => text.replace(/[^\d.,-]/g, "").replace(/[.,]\d{2}$/, "").replace(/[.,]/g, "");
+const plain = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+// The lines of an answer: items, totals and lines that the test skips.
+function read(text) {
+  return text.split("\n").filter((line) => line.trim()).map((line) => {
+    const cells = line.trim().replace(/^\|+|\|+$/g, "").split("|").map((cell) => cell.trim());
+    if (cells.length === 2 && cells[0].toLowerCase() === "total") return { kind: "total", price: cells[1], off: {} };
+    if (cells.length !== 3) return { kind: "skipped", text: line.trim(), off: {} };
+    const [count, name, price] = cells;
+    return { kind: "item", count: count.toLowerCase().match(/^(\d+)\s*x?$/)?.[1].replace(/^0+(?=\d)/, "") ?? count, name, price, off: {} };
+  });
+}
+
+// Compares an answer with the right one. Marks the wrong cells and says what is wrong in words.
+function compare(answer, right) {
+  const rows = read(answer), wrong = [], skipped = [];
+  const items = rows.filter((r) => r.kind === "item");
+  let missing = read(right).filter((r) => r.kind === "item");
+  const same = {
+    count: (a, b) => a.count === b.count,
+    name: (a, b) => plain(a.name) === plain(b.name),
+    price: (a, b) => amount(a.price) === amount(b.price),
+  };
+  const inside = (a, b) => a.length > 2 && b.includes(a);
+  const pairs = new Map();
+  // The closest match goes before a loose one.
+  for (const fits of [
+    (a, b) => same.count(a, b) && same.name(a, b) && same.price(a, b),
+    same.name,
+    (a, b) => inside(plain(a.name), plain(b.name)) || inside(plain(b.name), plain(a.name)),
+    same.price,
+  ]) {
+    for (const item of items) {
+      const match = !pairs.has(item) && missing.find((m) => fits(item, m));
+      if (!match) continue;
+      pairs.set(item, match);
+      missing = missing.filter((m) => m !== match);
+    }
+  }
+  for (const item of items) {
+    const match = pairs.get(item);
+    if (!match) {
+      item.off = { count: true, name: true, price: true };
+      wrong.push(`“${item.name}” should not be in the table.`);
+      continue;
+    }
+    for (const part of ["name", "count", "price"]) {
+      if (same[part](item, match)) continue;
+      item.off[part] = true;
+      wrong.push(part === "name" ? `Wrong name: “${item.name}”. The right name is “${match.name}”.` :
+        `Wrong ${part} for “${item.name}”: ${item[part] || "none"}. The right ${part} is ${match[part]}.`);
+    }
+  }
+  for (const item of missing) wrong.push(`“${item.name}” is missing.`);
+  const total = rows.findLast((r) => r.kind === "total"), due = read(right).find((r) => r.kind === "total");
+  if (!total) wrong.push("The total is missing.");
+  else if (amount(total.price) !== amount(due.price)) {
+    total.off.price = true;
+    wrong.push(`Wrong total: ${total.price}. The right total is ${due.price}.`);
+  }
+  for (const row of rows) if (row.kind === "skipped") skipped.push(`The test skipped this line because it is not a full row: “${row.text}”.`);
+  return { rows, wrong, skipped };
+}
+
+// The page
+const $ = (id) => document.getElementById(id);
+
+function el(tag, props, ...kids) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids);
+  return node;
+}
+
+function line(row) {
+  const cell = (part, kind) => el("td", { className: kind + (row.off[part] ? " off" : "") }, row[part]);
+  if (row.kind === "total") return el("tr", { className: "total" }, el("th", { colSpan: 2, scope: "row" }, "Total"), cell("price", "amount"));
+  if (row.kind === "skipped") return el("tr", { className: "skipped" }, el("td", { colSpan: 3 }, row.text));
+  return el("tr", {}, cell("count", ""), cell("name", ""), cell("price", "amount"));
+}
+
+function start(file) {
+  const cases = file.cases, before = file.workers.indexOf("before"), after = file.workers.indexOf("after");
+  const radios = [...document.querySelectorAll("#switch input")];
+  let at = 116;
+
+  function show() {
+    const worker = radios.find((r) => r.checked).value === "before" ? before : after;
+    const { rows, wrong, skipped } = compare(cases[at].answers[worker].text, cases[at].right);
+    const n = wrong.length, notes = [...wrong, ...skipped];
+    $("where").textContent = `Receipt ${cases[at].id} of ${cases.length}`;
+    $("paper").textContent = cases[at].input;
+    $("rows").replaceChildren(...rows.map(line));
+    $("verdict").replaceChildren(
+      el("p", { className: n ? "no" : "yes" }, n ? `✗ ${n} ${n === 1 ? "mistake" : "mistakes"}` : "✓ Everything right"),
+      ...(notes.length ? [el("ul", {}, ...notes.map((note) => el("li", {}, note)))] : []));
+  }
+
+  function go(to) {
+    at = to;
+    show();
+    if ($("card").getBoundingClientRect().top < 0) $("card").scrollIntoView();
+  }
+
+  for (const radio of radios) radio.onchange = show;
+  $("next").onclick = () => go((at + 1) % cases.length);
+  $("wrong").onclick = () => {
+    let to = at;
+    do to = (to + 1) % cases.length; while (cases[to].answers[after].ok);
+    radios.find((r) => r.value === "after").checked = true;
+    go(to);
+  };
+  $("switch").disabled = $("next").disabled = $("wrong").disabled = false;
+}
+
+fetch("jobs/receipt.json").then((reply) => {
+  if (!reply.ok) throw new Error("jobs/receipt.json: " + reply.status);
+  return reply.json();
+}).then(start).catch((error) => {
+  $("note").textContent = "The other receipts did not load. Reload the page to try again.";
+  console.error(error);
+});
+}
+</script>
+</body>
+</html>
