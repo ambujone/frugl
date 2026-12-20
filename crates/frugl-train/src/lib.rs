@@ -89,9 +89,10 @@ use frugl_sched::Target;
 use pictures::Shown;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// A program ready to train.
@@ -365,22 +366,45 @@ pub fn io_message(e: &std::io::Error) -> String {
     }
 }
 
+/// Runs `write`, which writes to `file`, and flushes what it has written to
+/// the disk meanwhile. A disk takes far longer than a write into memory, so
+/// a large file then waits less at its end.
+fn flushing<R>(file: &File, write: impl FnOnce() -> R) -> std::io::Result<R> {
+    const EVERY: Duration = Duration::from_millis(50);
+    std::thread::scope(|s| {
+        let (done, wait) = mpsc::channel::<()>();
+        let flush = s.spawn(move || {
+            while wait.recv_timeout(EVERY) == Err(RecvTimeoutError::Timeout) {
+                file.sync_data()?;
+            }
+            Ok(())
+        });
+        let written = write();
+        drop(done);
+        let flushed = flush
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+        flushed.map(|()| written)
+    })
+}
+
 /// Writes the file at `path` with `write`. The bytes go to a temporary
 /// file next to it, which then replaces `path`, so a failed or interrupted
 /// write leaves the old file as it was. The temporary file is removed when
 /// the write fails.
 pub(crate) fn write_file(
     path: &Path,
-    write: impl FnOnce(&mut BufWriter<File>) -> Result<(), String>,
+    write: impl FnOnce(&mut BufWriter<&File>) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
     let written = (|| {
-        let mut file = BufWriter::new(File::create(&tmp).map_err(io)?);
-        write(&mut file)?;
-        let file = file.into_inner().map_err(|e| io(e.into_error()))?;
+        let file = File::create(&tmp).map_err(io)?;
+        let mut out = BufWriter::new(&file);
+        flushing(&file, || write(&mut out)).map_err(io)??;
+        out.flush().map_err(io)?;
         file.sync_all().map_err(io)?;
         std::fs::rename(&tmp, path).map_err(io)
     })();
