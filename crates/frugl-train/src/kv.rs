@@ -428,7 +428,7 @@ enum Key {
 }
 
 /// The nodes that the nodes `outs` depend on, and those nodes.
-fn needed(g: &Graph, outs: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
+pub(crate) fn needed(g: &Graph, outs: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
     let mut need = vec![false; g.nodes.len()];
     for out in outs {
         need[out.index()] = true;
@@ -709,6 +709,14 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, String> {
         return Err("the logits are not one row per position".into());
     }
     Ok(ax)
+}
+
+/// Whether each place `[b, t]` of `logits: [B, T, V]` provably reads only the
+/// tokens of `idx` in its row up to its own. False if [`axes`] cannot prove
+/// it.
+pub(crate) fn causal(g: &Graph, logits: NodeId) -> bool {
+    axes(g, logits)
+        .is_ok_and(|ax| matches!(ax[logits.index()][..], [Ax::Row | Ax::Free, Ax::Pos, _]))
 }
 
 /// Which part of an axis a derived graph computes.
