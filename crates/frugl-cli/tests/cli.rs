@@ -1950,6 +1950,85 @@ fn encode_writes_a_token_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A text file given to a model that reads tokens or conversations is an
+/// error with the lines that turn the file into what the model reads.
+#[test]
+fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-kinds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, tk) = (path("t.frugl"), path("tokenizer.json"));
+    let (notes, weights) = (path("notes.txt"), path("model.safetensors"));
+    let tiny = include_str!("../../../examples/tiny/tiny.frugl");
+    let write = |train: &str, val: &str| {
+        let src = tiny
+            .replace(
+                "model     GPT2;",
+                "model     GPT2 from \"model.safetensors\";",
+            )
+            .replace("\"rhymes.txt\"", &format!("\"{train}\""))
+            .replace("\"rhymes_val.txt\"", &format!("\"{val}\""));
+        assert!(src.contains("from \"model.safetensors\""));
+        std::fs::write(&prog, src).unwrap();
+    };
+    let train = |args: &[&str]| {
+        let out = frugl(&[&["train", &prog, "--backend", "interp"][..], args].concat());
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    std::fs::write(&notes, "ab abc\n").unwrap();
+    std::fs::write(&weights, "").unwrap();
+    std::fs::write(&tk, TOKENIZER_JSON).unwrap();
+
+    // With --tokenizer or without it, since the weights lie next to one.
+    write("notes.txt", "notes.txt");
+    let e = train(&["--tokenizer", &tk]);
+    assert!(
+        e.contains("learns from tokens and not from a .txt file"),
+        "{e}"
+    );
+    assert_eq!(train(&[]), e);
+    // The printed line runs as it is.
+    if cfg!(unix) {
+        let line = e.lines().find(|l| l.contains("frugl encode")).unwrap();
+        let args = line.trim().strip_prefix("frugl ").unwrap();
+        let exe = env!("CARGO_BIN_EXE_frugl");
+        let run = Command::new("sh")
+            .args(["-c", &format!("'{exe}' {args}")])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert!(dir.join("notes.bin").exists());
+    }
+
+    // One file in tokens and the other still text.
+    std::fs::write(path("notes.bin"), "").unwrap();
+    write("notes.bin", "notes.txt");
+    assert_eq!(train(&[]).matches("frugl encode").count(), 1);
+
+    // Text in place of conversations.
+    std::fs::write(path("val.jsonl"), "").unwrap();
+    write("train.jsonl", "val.jsonl");
+    let e = train(&["--data", &notes]);
+    let val = path("val.jsonl");
+    assert!(
+        e.starts_with(&format!(
+            "error: {notes} holds text and {val} holds conversations,"
+        )),
+        "{e}"
+    );
+    assert!(e.contains(r#"{"messages": [{"role": "user""#), "{e}");
+    assert!(e.contains("`frugl new` writes without --chat"), "{e}");
+
+    // A model that learns characters from nothing takes text as before.
+    std::fs::write(&prog, tiny).unwrap();
+    std::fs::write(path("rhymes.txt"), "abc\n".repeat(50)).unwrap();
+    std::fs::write(path("rhymes_val.txt"), "abc\n".repeat(50)).unwrap();
+    let out = frugl(&["train", &prog, "--backend", "interp", "--steps", "1"]);
+    assert!(out.status.success(), "{out:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// LoRA on a mixture of experts adapts the attention unless
 /// `--lora-targets` names a layer of the experts, which stay frozen.
 /// `frugl plan` and `frugl fit --task lora` plan that step.

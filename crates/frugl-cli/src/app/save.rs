@@ -64,6 +64,11 @@ impl Copy {
 /// for a POSIX shell.
 const POWERSHELL: bool = cfg!(windows);
 
+/// `path` in a line for a terminal on this system.
+pub fn in_terminal(path: &Path) -> String {
+    in_line(path, POWERSHELL)
+}
+
 /// `path` in a line for a terminal, for PowerShell with `powershell`.
 fn in_line(path: &Path, powershell: bool) -> String {
     match powershell {

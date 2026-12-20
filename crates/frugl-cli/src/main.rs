@@ -14,6 +14,7 @@ mod fit;
 mod http;
 mod hub;
 mod interrupt;
+mod kinds;
 mod partner;
 mod pictures;
 mod serve;
@@ -1295,6 +1296,9 @@ impl<'a> Common<'a> {
         // `model M from FILE`.
         check_files(path, src, m, self.data, self.load.is_none(), train)?;
         let dir = program_dir(path);
+        if train {
+            kinds::check(m, dir, self.data, self.tokenizer, self.load.is_some())?;
+        }
         let mut t = match train {
             true => {
                 // The CUDA step multiplies in f16, by f16 weights as they
