@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.11 (2026-12-20)
+
+Write questions and answers in a text file and your own tiny AI answers them: `lines(...)` trains on one example for each line and `frugl chat` talks to the model. `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl, so programs are shorter. Errors say what to write. On CUDA a training run starts sooner, a step takes less time and memory, and with `--matmul f16` a GPT-2 124M step takes a third less time than before.
+
 - Parts come with frugl: you can call `linear`, `norm`, `gelu` and `attention` and train with `AdamW` without writing them. The list of names example takes 37 lines that way where it took 64, without comments and blank lines, and compiles to the same step. `frugl parts` shows their source to read or to copy and change. Your own function of the same name is used in place of a part, so programs that compiled before compile to the same step.
 - CUDA: `frugl train --backend cuda --matmul f16` runs the large matmuls of a new model in f16. f32 stays the default. On a Tesla T4 a GPT-2 124M step at batch 4x64 took 50.7 ms against 75.8 in f32 (medians of 3 rounds in one session) and the GPU peaked at 2,011 MiB against 1,975. The plan and the budget count the extra memory and `frugl plan` takes `--matmul` too. The [guide](docs/guide.md#cuda) has more sizes and what it does to the loss.
 - Errors say what to write. `epochs 3;` asks "did you mean `steps`?", a misspelled param, name or setting of the optimizer gets the near one and a forgotten `.T` gets the line to write, such as `m.up[l].T`.
