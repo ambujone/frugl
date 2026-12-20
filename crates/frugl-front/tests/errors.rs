@@ -508,12 +508,12 @@ fn shape_and_dtype_mismatches() {
     fails(
         "fn f(a: f32[2, 3], b: f32[4, 5]) -> f32[2, 5] { return a @ b; }",
         "a @ b",
-        "contracting dims of `@` differ: f32[2,3] has K = 3 but f32[4,5] has K = 4",
+        "sizes do not match in `@`: f32[2,3] has 3 where f32[4,5] has 4",
     );
     fails(
         "fn f(a: f32[2, 3], b: f32[5, 4]) -> f32[2, 5] { return a @ b.T; }",
         "a @ b",
-        "contracting dims of `@` differ: f32[2,3] has K = 3 but f32[5,4].T has K = 4",
+        "sizes do not match in `@`: f32[2,3] has 3 where f32[5,4].T has 4",
     );
     fails(
         "fn f(a: f32[3], b: f32[3, 5]) -> f32[5] { return a @ b; }",
@@ -1017,4 +1017,123 @@ t.frugl:5:10: note: in this call to `mix` with ..N = [2, 3], D = 4
     |          ^^^^^^^^^
 "
     );
+}
+
+/// A word that is close to a known one, or that other frameworks use, gets
+/// the word frugl knows.
+#[test]
+fn near_misses_name_the_word() {
+    fails(
+        &train("  optimizer", "  stesp 3;\n  optimizer"),
+        "stesp",
+        "there is no train clause `stesp`, did you mean `steps`?",
+    );
+    let epochs = train("  optimizer", "  epochs 3;\n  optimizer");
+    let out = render_all(&compile(&epochs).unwrap_err(), "t.frugl", &epochs);
+    assert!(
+        out.contains("clause `epochs`, did you mean `steps`?\n")
+            && out.ends_with("  = note: `steps 1000;` reads 1000 batches\n"),
+        "{out}"
+    );
+    fails(
+        &train("  optimizer", "  speed 3;\n  optimizer"),
+        "speed",
+        "expected a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward` or `sample`), found `speed`",
+    );
+    for (word, hint) in [
+        ("learning_rate", "did you mean `lr`?"),
+        ("weight_decay", "did you mean `wd`?"),
+        ("ld", "did you mean `lr`?"),
+        ("rate", "it has `lr` and `wd`"),
+    ] {
+        fails(
+            &train("lr = 0.1", &format!("{word} = 0.1")),
+            word,
+            &format!("optimizer `SGD` has no parameter `{word}`, {hint}"),
+        );
+    }
+    let model = "model M { param wte: f32[2] = ones; param wpe: f32[2] = ones; }\n";
+    fails(
+        &format!("{model}fn f(m: M) -> f32[2] {{ return m.wpt; }}"),
+        "wpt",
+        "model `M` has no param `wpt`, did you mean `wpe`?",
+    );
+    fails(
+        "const WIDTH = 2;\nfn f(query: f32[2]) -> f32[2] { return qeury; }",
+        "qeury",
+        "unknown name `qeury`, did you mean `query`?",
+    );
+    fails(
+        "const WIDTH = 2;\nfn f(x: f32[2, 2]) -> f32[2] { return x[:, WIDHT]; }",
+        "WIDHT",
+        "unknown name `WIDHT`, did you mean `WIDTH`?",
+    );
+}
+
+/// Where one `.T` more or less makes the sizes of `@` match, the error says
+/// which. What it says compiles.
+#[test]
+fn a_size_mismatch_names_the_missing_transpose() {
+    for (wrong, right) in [
+        ("x @ m.up[0]", "m.up[0].T"),
+        ("x @ m.down[0].T", "m.down[0]"),
+        ("x.T @ m.down[0]", "x"),
+        ("x @ (m.up[0] + m.up[0])", "(m.up[0] + m.up[0]).T"),
+    ] {
+        let program = |body: &str| {
+            format!(
+                "model M {{ param up: f32[1, 8, 4] = ones; param down: f32[1, 4, 8] = ones; }}\n\
+                 fn f(m: M, x: f32[3, 4]) -> f32[3, 8] {{ return {body}; }}"
+            )
+        };
+        let src = program(wrong);
+        let e = &compile(&src).unwrap_err()[0].message;
+        assert!(e.starts_with("sizes do not match in `@`: "), "{e}");
+        assert!(e.ends_with(&format!(", write `{right}`")), "{e}");
+        let (l, r) = wrong.split_once(" @ ").unwrap();
+        let fixed = match l.ends_with(".T") {
+            true => format!("{right} @ {r}"),
+            false => format!("{l} @ {right}"),
+        };
+        compile(&program(&fixed)).unwrap();
+    }
+}
+
+#[test]
+fn two_data_lines_make_one_list() {
+    let line = "  data d = tokens(\"d.bin\", B, T);\n";
+    let list = "  data d = tokens(\"d.bin\", B, T), val = tokens(\"v.bin\", B, T);\n";
+    let two = format!("{line}  data val = tokens(\"v.bin\", B, T);\n");
+    let data = |src: &str| compile(&train(line, src)).unwrap().train.unwrap().data;
+    assert_eq!(data(&two), data(list));
+    assert_eq!(data(&two).len(), 2);
+    let again = train(
+        line,
+        &format!("{line}  data d = tokens(\"e.bin\", B, T);\n"),
+    );
+    fails(
+        &again,
+        "d = tokens(\"e.bin\"",
+        "there are two data sources `d`",
+    );
+    let other = two.replace("\"v.bin\", B", "\"v.bin\", 4");
+    fails(
+        &train(line, &other),
+        "tokens(\"v.bin\"",
+        "data sources must have the same batch shape",
+    );
+}
+
+#[test]
+fn held_out_data_that_nothing_evaluates_gets_a_note() {
+    let line = "  data d = tokens(\"d.bin\", B, T);\n";
+    let two = format!("{line}  data val = tokens(\"v.bin\", B, T);\n  steps 1600;\n");
+    let note = |src: &str| compile(src).unwrap().train.unwrap().unused_data();
+    let eval = "eval every 160 on val batches 4;";
+    assert_eq!(
+        note(&train(line, &two)).unwrap(),
+        format!("nothing tests your model on `val`, add `{eval}` to see how it does")
+    );
+    assert_eq!(note(&train(line, &format!("{two}  {eval}\n"))), None);
+    assert_eq!(note(TRAIN), None);
 }

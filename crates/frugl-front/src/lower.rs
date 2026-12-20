@@ -8,6 +8,7 @@
 
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
+use crate::near::did_you_mean;
 use crate::num::{Num, fold_binary, fold_unary, math_fn};
 use crate::print;
 use frugl_ir::{
@@ -540,24 +541,33 @@ impl<'a> Lowerer<'a> {
             return err(span, format!("dtype mismatch in `@`: {sa} and {sb}"));
         }
         let (ra, rb) = (sa.rank(), sb.rank());
-        let ka = if ta {
-            sa.shape[ra - 2]
-        } else {
-            sa.shape[ra - 1]
-        };
-        let kb = if tb {
-            sb.shape[rb - 1]
-        } else {
-            sb.shape[rb - 2]
-        };
-        if ka != kb {
+        // The size that `@` sums over, the last of `a` and the one before the
+        // last of `b`, and the size it would be with a `.T` more or less.
+        let (mut ka, mut kb) = (
+            [sa.shape[ra - 1], sa.shape[ra - 2]],
+            [sb.shape[rb - 2], sb.shape[rb - 1]],
+        );
+        if ta {
+            ka.reverse();
+        }
+        if tb {
+            kb.reverse();
+        }
+        if ka[0] != kb[0] {
             let t = |b: bool| if b { ".T" } else { "" };
+            let fix = match () {
+                _ if ka[0] == kb[1] => format!(", write `{}`", flipped(r)),
+                _ if ka[1] == kb[0] => format!(", write `{}`", flipped(l)),
+                _ => String::new(),
+            };
             return err(
                 span,
                 format!(
-                    "contracting dims of `@` differ: {sa}{} has K = {ka} but {sb}{} has K = {kb}",
+                    "sizes do not match in `@`: {sa}{} has {} where {sb}{} has {}{fix}",
                     t(ta),
-                    t(tb)
+                    ka[0],
+                    t(tb),
+                    kb[0]
                 ),
             );
         }
@@ -592,11 +602,14 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .position(|p| p.name.name == name.name)
                 else {
+                    let params = model.decl.params.iter().map(|p| p.name.name.as_str());
                     return err(
                         name.span,
                         format!(
-                            "model `{}` has no param `{}`",
-                            model.decl.name.name, name.name
+                            "model `{}` has no param `{}`{}",
+                            model.decl.name.name,
+                            name.name,
+                            did_you_mean(&name.name, params)
                         ),
                     );
                 };
@@ -1817,6 +1830,24 @@ impl<'a> Lowerer<'a> {
         };
         self.locals[i].val = v;
         Ok(())
+    }
+}
+
+/// The source of operand `e` of `@` with a `.T` more, or without the one it
+/// has.
+fn flipped(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Field(x, f) if f.name == "T" => print::expr(x),
+        _ => print::expr(&Expr {
+            kind: ExprKind::Field(
+                Box::new(e.clone()),
+                Ident {
+                    name: "T".into(),
+                    span: e.span,
+                },
+            ),
+            span: e.span,
+        }),
     }
 }
 

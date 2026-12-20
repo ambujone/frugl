@@ -7,6 +7,7 @@
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 use crate::lex::{Tok, Token, lex};
+use crate::near::nearest;
 use frugl_ir::DType;
 
 /// Words that cannot name a constant, variable or parameter. `var` is not
@@ -26,6 +27,24 @@ pub const RESERVED: [&str; 13] = [
     "step",
     "train",
     "as",
+];
+
+/// The words that start a clause of a `train` block.
+const CLAUSES: [&str; 14] = [
+    "model",
+    "data",
+    "loss",
+    "optimizer",
+    "freeze",
+    "clip_grad_norm",
+    "accumulate",
+    "steps",
+    "eval",
+    "budget",
+    "allow",
+    "store",
+    "reward",
+    "sample",
 ];
 
 /// Parses a memory size on its own, such as a `--budget` value, the same
@@ -464,9 +483,7 @@ impl Parser {
                 }
                 _ => {
                     self.pos -= 1;
-                    return self.error(
-                        "a train clause (`model`, `data`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward` or `sample`)",
-                    );
+                    return Err(unknown_clause(&kind, lo));
                 }
             };
             self.expect(";")?;
@@ -815,6 +832,31 @@ impl Parser {
         self.bump();
         Ok(Expr { kind, span })
     }
+}
+
+/// The error for `word`, which starts no clause of a `train` block.
+fn unknown_clause(word: &str, span: Span) -> Diagnostic {
+    let epochs = matches!(word, "epochs" | "epoch" | "num_epochs");
+    let near = match word {
+        "iterations" | "iters" | "max_steps" | "max_iters" => Some("steps"),
+        _ if epochs => Some("steps"),
+        _ => nearest(word, CLAUSES),
+    };
+    if let Some(near) = near {
+        let msg = format!("there is no train clause `{word}`, did you mean `{near}`?");
+        let d = Diagnostic::new(span, msg);
+        return match epochs {
+            true => d.with_note(None, "`steps 1000;` reads 1000 batches"),
+            false => d,
+        };
+    }
+    let names = CLAUSES.map(|c| format!("`{c}`"));
+    let (last, rest) = names.split_last().unwrap();
+    let msg = format!(
+        "expected a train clause ({} or {last}), found `{word}`",
+        rest.join(", ")
+    );
+    Diagnostic::new(span, msg)
 }
 
 fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {

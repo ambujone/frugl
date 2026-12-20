@@ -10,6 +10,7 @@
 use crate::ast::*;
 use crate::diag::{Diagnostic, Span};
 use crate::lower::{Ctx, Lowerer, Model, Val};
+use crate::near::did_you_mean;
 use crate::num::math_fn;
 use crate::train::{self, Module};
 use frugl_ir::{Graph, Init, Phase};
@@ -739,7 +740,9 @@ impl<'c, 'a> Resolver<'c, 'a> {
         } else if self.cx.fns.contains_key(n) || is_builtin(n) {
             format!("`{n}` is a function, not a value")
         } else {
-            format!("unknown name `{n}`")
+            let known = self.scope.iter().map(String::as_str);
+            let hint = did_you_mean(n, known.chain(self.cx.consts.keys().copied()));
+            format!("unknown name `{n}`{hint}")
         };
         errs.push(Diagnostic::new(span, msg));
     }
