@@ -1,4 +1,4 @@
-__global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8, long o9)
+__global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[256];
@@ -7,14 +7,14 @@ __global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o
     const float *b1 = (const float *)(A_ + o1);
     float *b2 = (float *)(A_ + o2);
     float *b3 = (float *)(A_ + o3);
-    float *b4 = (float *)(A_ + o4);
+    const float *b4 = (const float *)(A_ + o4);
     const float *b5 = (const float *)(A_ + o5);
     const float *b6 = (const float *)(A_ + o6);
-    const float *b7 = (const float *)(A_ + o7);
+    float *b7 = (float *)(A_ + o7);
     float *b8 = (float *)(A_ + o8);
-    float *b9 = (float *)(A_ + o9);
     FRUGL_PHASE(0) {
         /* pass 0 */
+        float r6 = 0.0f;
         unsigned n_ = j_;
         for (; n_ < 600u; n_ += 256u) {
             long i0 = (long)(0);
@@ -23,27 +23,14 @@ __global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o
             float r0 = b0[i0 * 600 + i1 * 600 + i2];
             float r1 = b1[i0 * 600 + i1 * 600 + i2];
             float r2 = r0 + r1;
-            b2[i0 * 600 + i1 * 600 + i2] = r2;
-        }
-    }
-    FRUGL_SYNC;
-    FRUGL_PHASE(1) {
-        /* pass 1 */
-        float r6 = 0.0f;
-        unsigned n_ = j_;
-        for (; n_ < 600u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            long i2 = (long)(n_ % 600u);
-            float r3 = b2[i0 * 600 + i1 * 600 + i2];
-            float r4 = b2[i0 * 600 + i1 * 600 + i2];
-            float r5 = r3 * r4;
+            float r5 = r2 * r2;
             r6 = r6 + r5;
+            b2[i0 * 600 + i1 * 600 + i2] = r2;
         }
         pf_[0 + j_] = r6;
     }
     FRUGL_SYNC;
-    FRUGL_PHASE(2) {
+    FRUGL_PHASE(1) {
         if (j_ < 16u) {
             float v0_ = pf_[0 + j_ * 16u];
             for (unsigned q_ = 1; q_ < 16u; q_++) {
@@ -53,7 +40,7 @@ __global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o
         }
     }
     FRUGL_SYNC;
-    FRUGL_PHASE(3) {
+    FRUGL_PHASE(2) {
         if (j_ == 0) {
             float v0_ = pf_[0];
             for (unsigned q_ = 1; q_ < 16u; q_++) {
@@ -63,37 +50,22 @@ __global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o
         }
     }
     FRUGL_SYNC;
-    FRUGL_PHASE(4) {
-        /* pass 2 */
+    FRUGL_PHASE(3) {
+        /* pass 1 */
         float r6 = acc_[0];
         unsigned n_ = j_;
         for (; n_ < 1u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            b3[i0 + i1] = r6;
-        }
-    }
-    FRUGL_SYNC;
-    FRUGL_PHASE(5) {
-        /* pass 3 */
-        float r6 = acc_[0];
-        unsigned n_ = j_;
-        for (; n_ < 1u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            long i2 = (long)(0);
-            float r7 = b3[i0 + i1 + i2];
             float r8 = 600.0f;
-            float r9 = r7 / r8;
+            float r9 = r6 / r8;
             float r10 = 1e-6f;
             float r11 = r9 + r10;
             float r12 = 1.0f / sqrtf(r11);
-            b4[i0 + i1 + i2] = r12;
+            b3[0] = r12;
         }
     }
     FRUGL_SYNC;
-    FRUGL_PHASE(6) {
-        /* pass 4 */
+    FRUGL_PHASE(4) {
+        /* pass 2 */
         float r6 = acc_[0];
         unsigned n_ = j_;
         for (; n_ < 600u; n_ += 256u) {
@@ -101,14 +73,14 @@ __global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o
             long i1 = (long)(0);
             long i2 = (long)(n_ % 600u);
             float r13 = b2[i0 * 600 + i1 * 600 + i2];
-            float r14 = b4[i0 + i1];
+            float r14 = b3[i0 + i1];
             float r15 = r13 * r14;
             b0[i0 * 600 + i1 * 600 + i2] = r15;
         }
     }
     FRUGL_SYNC;
-    FRUGL_PHASE(7) {
-        /* pass 5 */
+    FRUGL_PHASE(5) {
+        /* pass 3 */
         float r6 = acc_[0];
         unsigned n_ = j_;
         for (; n_ < 300u; n_ += 256u) {
@@ -116,32 +88,17 @@ __global__ void small_f0(uint8_t *A_, long o0, long o1, long o2, long o3, long o
             long i1 = (long)(0);
             long i2 = (long)(n_ % 300u);
             float r16 = b0[i0 * 600 + i1 * 600 + i2];
-            float r17 = b5[i0 * 300 + i1 * 300 + i2];
+            float r17 = b4[i0 * 300 + i1 * 300 + i2];
             float r18 = r16 * r17;
-            float r19 = b6[i0 * 600 + i1 * 600 + i2];
-            float r20 = b7[i0 * 300 + i1 * 300 + i2];
+            float r19 = b5[i0 * 600 + i1 * 600 + i2];
+            float r20 = b6[i0 * 300 + i1 * 300 + i2];
             float r21 = r19 * r20;
             float r22 = r18 - r21;
-            b8[i0 * 300 + i1 * 300 + i2] = r22;
-        }
-    }
-    FRUGL_SYNC;
-    FRUGL_PHASE(8) {
-        /* pass 6 */
-        float r6 = acc_[0];
-        unsigned n_ = j_;
-        for (; n_ < 300u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            long i2 = (long)(n_ % 300u);
-            float r23 = b0[i0 * 600 + i1 * 600 + i2];
-            float r24 = b7[i0 * 300 + i1 * 300 + i2];
-            float r25 = r23 * r24;
-            float r26 = b6[i0 * 600 + i1 * 600 + i2];
-            float r27 = b5[i0 * 300 + i1 * 300 + i2];
-            float r28 = r26 * r27;
+            float r25 = r16 * r20;
+            float r28 = r19 * r17;
             float r29 = r25 + r28;
-            b9[i0 * 300 + i1 * 300 + i2] = r29;
+            b7[i0 * 300 + i1 * 300 + i2] = r22;
+            b8[i0 * 300 + i1 * 300 + i2] = r29;
         }
     }
 }
@@ -161,7 +118,7 @@ float small_step_v(small_model *model, const void *const *inputs, const float *s
     frugl_cuda_upload(m_, 7360, inputs[1], 1200);
     frugl_cuda_upload(m_, 8576, inputs[2], 1200);
     /* k0: add f32[1,1,600] + reduce_sum f32[1,1,1] + div+add+rsqrt f32[1,1,1] + mul f32[1,1,600] + mul+mul+sub f32[1,1,300] + mul+mul+add f32[1,1,300] */
-    FRUGL_LAUNCH(m_, small_f0, 1, 256, 9, (A_, 64L, 2496L, 4928L, 12224L, 12224L, 7360L, 1264L, 8576L, 9792L, 11008L));
+    FRUGL_LAUNCH(m_, small_f0, 1, 256, 6, (A_, 64L, 2496L, 4928L, 12224L, 7360L, 1264L, 8576L, 9792L, 11008L));
     return frugl_cuda_end(m_, H_, 0);
 }
 

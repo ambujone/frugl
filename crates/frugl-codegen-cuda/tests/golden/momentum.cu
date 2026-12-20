@@ -13,38 +13,26 @@ __global__ void momentum_f0(uint8_t *A_, long o0, long o1, long o2, long o3, lon
     float *b5 = (float *)(A_ + o5);
     const float *b6 = (const float *)(A_ + o6);
     float *b7 = (float *)(A_ + o7);
-    {
-        float r0 = b0[i0 * 8 + i1];
-        float r1 = b1[0];
-        float r2 = r0 * r1;
-        float r3 = b2[i0 * 8 + i1];
-        float r4 = r2 + r3;
-        b0[i0 * 8 + i1] = r4;
-    }
-    {
-        float r5 = b3[i0 * 8 + i1];
-        float r6 = b0[i0 * 8 + i1];
-        float r7 = b4[0];
-        float r8 = r6 * r7;
-        float r9 = r5 - r8;
-        b3[i0 * 8 + i1] = r9;
-    }
-    {
-        float r10 = b5[i0 * 8 + i1];
-        float r11 = b1[0];
-        float r12 = r10 * r11;
-        float r13 = b6[i0 * 8 + i1];
-        float r14 = r12 + r13;
-        b5[i0 * 8 + i1] = r14;
-    }
-    {
-        float r15 = b7[i0 * 8 + i1];
-        float r16 = b5[i0 * 8 + i1];
-        float r17 = b4[0];
-        float r18 = r16 * r17;
-        float r19 = r15 - r18;
-        b7[i0 * 8 + i1] = r19;
-    }
+    float r0 = b0[i0 * 8 + i1];
+    float r1 = b1[0];
+    float r2 = r0 * r1;
+    float r3 = b2[i0 * 8 + i1];
+    float r4 = r2 + r3;
+    float r5 = b3[i0 * 8 + i1];
+    float r7 = b4[0];
+    float r8 = r4 * r7;
+    float r9 = r5 - r8;
+    float r10 = b5[i0 * 8 + i1];
+    float r12 = r10 * r1;
+    float r13 = b6[i0 * 8 + i1];
+    float r14 = r12 + r13;
+    float r15 = b7[i0 * 8 + i1];
+    float r18 = r14 * r7;
+    float r19 = r15 - r18;
+    b0[i0 * 8 + i1] = r4;
+    b3[i0 * 8 + i1] = r9;
+    b5[i0 * 8 + i1] = r14;
+    b7[i0 * 8 + i1] = r19;
 }
 
 float momentum_step_v(momentum_model *model, const void *const *inputs, const float *scalars)
