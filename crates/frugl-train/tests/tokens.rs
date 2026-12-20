@@ -316,7 +316,7 @@ fn bad_token_files_are_rejected() {
     }
     let e = error([20240520, 1, 8], &pattern(8));
     assert!(
-        e.ends_with("bad.bin: 8 tokens, need more than T = 8"),
+        e.ends_with("bad.bin: 8 tokens, need more than T = 8: use a longer text or a smaller T"),
         "{e}"
     );
     let e = error([20240520, 1, 12], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 0]);

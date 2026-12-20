@@ -748,7 +748,7 @@ impl Trainer {
             }
             if tokens.len() <= bt {
                 return Err(format!(
-                    "{label}: {} {what}, need more than T = {bt}",
+                    "{label}: {} {what}, need more than T = {bt}: use a longer text or a smaller T",
                     tokens.len()
                 ));
             }
