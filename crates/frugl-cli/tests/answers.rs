@@ -210,3 +210,20 @@ fn chat_answers_from_lines() {
         assert!(err.contains(want), "{err}");
     }
 }
+
+/// The page for coding agents has the program of examples/questions, so an
+/// agent that copies it gets one that compiles and learns.
+#[test]
+fn the_page_for_agents_has_the_program_of_the_example() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let page = read("docs/skills/frugl/SKILL.md");
+    let (_, rest) = page.split_once("```frugl\n").unwrap();
+    let (program, _) = rest.split_once("```\n").unwrap();
+    let example = read("examples/questions/questions.frugl");
+    let (_, code) = example.split_at(example.find("const ").unwrap());
+    assert_eq!(program, code, "copy examples/questions into the page");
+    let d = Dir::new("page-for-agents");
+    let prog = d.write("mine.frugl", program);
+    assert!(stdout(frugl(&["check", &prog], "")).contains("ok: train `answers`"));
+}
