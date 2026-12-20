@@ -739,6 +739,10 @@ other loss has to read `batch.mask` or the program is an error.
 `frugl chat` then [answers questions](from-questions-to-chat.md) and
 `frugl sample` ends its text with the line.
 
+This loss can come close to 0. With a fixed learning rate it can then jump up
+again in the last steps and the model gives wrong answers. Let the rate fall
+to 0 as in [examples/questions](../examples/questions/questions.frugl).
+
 **`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
 scope in it:
 
