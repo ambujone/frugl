@@ -22,24 +22,24 @@
     "    }\n"
     "    {\n"
     "        float r5 = b3[i0 * 8 + i1];\n"
-    "        float r6 = b1[0];\n"
-    "        float r7 = r5 * r6;\n"
-    "        float r8 = b4[i0 * 8 + i1];\n"
-    "        float r9 = r7 + r8;\n"
+    "        float r6 = b0[i0 * 8 + i1];\n"
+    "        float r7 = b4[0];\n"
+    "        float r8 = r6 * r7;\n"
+    "        float r9 = r5 - r8;\n"
     "        b3[i0 * 8 + i1] = r9;\n"
     "    }\n"
     "    {\n"
     "        float r10 = b5[i0 * 8 + i1];\n"
-    "        float r11 = b0[i0 * 8 + i1];\n"
-    "        float r12 = b6[0];\n"
-    "        float r13 = r11 * r12;\n"
-    "        float r14 = r10 - r13;\n"
+    "        float r11 = b1[0];\n"
+    "        float r12 = r10 * r11;\n"
+    "        float r13 = b6[i0 * 8 + i1];\n"
+    "        float r14 = r12 + r13;\n"
     "        b5[i0 * 8 + i1] = r14;\n"
     "    }\n"
     "    {\n"
     "        float r15 = b7[i0 * 8 + i1];\n"
-    "        float r16 = b3[i0 * 8 + i1];\n"
-    "        float r17 = b6[0];\n"
+    "        float r16 = b5[i0 * 8 + i1];\n"
+    "        float r17 = b4[0];\n"
     "        float r18 = r16 * r17;\n"
     "        float r19 = r15 - r18;\n"
     "        b7[i0 * 8 + i1] = r19;\n"
@@ -48,7 +48,7 @@
     ;
 
 static const long offsets_[8] = {
-    320, 896, 576, 448, 704, 64, 832, 192,
+    320, 896, 576, 64, 832, 448, 704, 192,
 };
 
 /* Function, first offset, offset count and threadgroups of each
