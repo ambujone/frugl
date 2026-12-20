@@ -19,6 +19,7 @@ mod lower;
 mod near;
 mod num;
 mod parse;
+mod parts;
 mod print;
 mod train;
 
@@ -27,12 +28,14 @@ pub use check::{Function, tensor_names};
 pub use diag::{Diagnostic, Note, Span, line_col, render_all};
 pub use near::edit_distance;
 pub use parse::parse;
+pub use parts::PARTS;
 pub use print::print;
 pub use train::{Eval, Group, Grpo, Module, Step, Train, parse_budget, parse_size};
 
-/// Parses and compiles a program. On failure, returns every error found.
+/// Parses and compiles a program, which can use the [`PARTS`]. On failure,
+/// returns every error found.
 pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
-    let prog = parse(src).map_err(|d| vec![d])?;
+    let prog = parts::add(parse(src).map_err(|d| vec![d])?);
     check::compile(src, &prog)
 }
 
@@ -41,6 +44,6 @@ pub fn compile(src: &str) -> Result<Module, Vec<Diagnostic>> {
 /// `train` block. This is how a part of a model that never trains alone
 /// runs, such as the one that reads pictures.
 pub fn compile_fn(src: &str, name: &str) -> Result<Function, Vec<Diagnostic>> {
-    let prog = parse(src).map_err(|d| vec![d])?;
+    let prog = parts::add(parse(src).map_err(|d| vec![d])?);
     check::compile_fn(src, &prog, name)
 }

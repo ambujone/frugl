@@ -406,14 +406,13 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
     }
     lw.g.add_output("loss", loss);
 
-    let defined_here =
-        "optimizers are defined in the program, examples/tiny/tiny.frugl defines AdamW";
+    let defined_here = "`AdamW` comes with frugl, write any other optimizer in the program";
     let ClauseKind::Optimizer { name, args, groups } = &find("optimizer")
         .ok_or_else(|| {
             Diagnostic::new(
                 t.name.span,
                 format!(
-                    "train block `{}` needs an `optimizer` clause, such as `optimizer SGD(lr = 0.1);`",
+                    "train block `{}` needs an `optimizer` clause, such as `optimizer AdamW(lr = 1e-3);`",
                     t.name.name
                 ),
             )

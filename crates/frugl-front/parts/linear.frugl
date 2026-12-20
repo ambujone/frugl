@@ -1,0 +1,5 @@
+// Turns rows of I numbers into rows of O numbers with a table of weights.
+// The table is [out, in], as in PyTorch. There is no bias.
+fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I]) -> f32[..N, O] {
+  return x @ w.T;
+}

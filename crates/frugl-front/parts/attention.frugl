@@ -1,0 +1,10 @@
+// Gives each place a share of the values at its own place and the places before.
+// It never sees later places. Each head looks at its own part of the C numbers,
+// so C has to be a multiple of `heads`.
+fn attention[B, T, C](query: f32[B, T, C], key: f32[B, T, C], value: f32[B, T, C], heads: int) -> f32[B, T, C] {
+  let q = query.reshape(B, T, heads, C / heads).permute(0, 2, 1, 3);
+  let k = key.reshape(B, T, heads, C / heads).permute(0, 2, 1, 3);
+  let v = value.reshape(B, T, heads, C / heads).permute(0, 2, 1, 3);
+  let share = softmax(causal_mask(q @ k.T * (1.0 / sqrt(C / heads))), -1);
+  return (share @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+}

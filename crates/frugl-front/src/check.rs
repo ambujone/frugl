@@ -654,7 +654,6 @@ pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -
         "relu" => ", write `max(x, 0.0)`",
         "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
         "silu" => ", write `x / (1.0 + exp(-x))`",
-        "gelu" => ", write it with `tanh` as in examples/tiny/tiny.frugl",
         "transpose" => ", use `x.T` to swap the last two axes, or `permute`",
         "log_softmax" => ", `cross_entropy` takes logits, or write `log(softmax(x, -1))`",
         "cat" | "concatenate" => ", write `concat(a, b, axis = n)`",

@@ -1,0 +1,14 @@
+// Moves each number of the model a little toward a better guess.
+// The move is the gradient averaged over the last steps, divided by the usual
+// size of that gradient. `wd` pulls the numbers toward 0.
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - lr * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}

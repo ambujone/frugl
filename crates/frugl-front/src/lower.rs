@@ -334,8 +334,8 @@ impl<'a> Lowerer<'a> {
         if let Some(v) = self.local(name) {
             return Ok(v.clone());
         }
-        if let Some(n) = self.cx.consts.get(name) {
-            return Ok(Val::Num(*n));
+        if let Some(n) = self.constant_named(name, span) {
+            return Ok(Val::Num(n));
         }
         if name == "pi" {
             return Ok(Val::Num(Num::Float(std::f64::consts::PI)));
@@ -344,6 +344,16 @@ impl<'a> Lowerer<'a> {
             return err(span, format!("`{name}` is a function, not a value"));
         }
         err(span, format!("unknown name `{name}`"))
+    }
+
+    /// The program's constant `name`, read at `span`. The parts that come
+    /// with frugl do not see it.
+    fn constant_named(&self, name: &str, span: Span) -> Option<Num> {
+        self.cx
+            .consts
+            .get(name)
+            .copied()
+            .filter(|_| !span.in_part())
     }
 
     fn want_tensor(&self, v: Val, span: Span) -> R<NodeId> {
@@ -1352,7 +1362,7 @@ impl<'a> Lowerer<'a> {
     fn is_keep(&self, e: &Expr) -> bool {
         matches!(&e.kind, ExprKind::Name(k) if k == "keep")
             && self.local("keep").is_none()
-            && !self.cx.consts.contains_key("keep")
+            && self.constant_named("keep", e.span).is_none()
     }
 
     /// `sum`, `mean`, `max` or `min` over every axis, or over one axis given
@@ -1480,6 +1490,16 @@ impl<'a> Lowerer<'a> {
             } else {
                 format!("in this call to `{}` with {bindings}", f.name.name)
             };
+            // The reader wrote the call and not the part, so the error
+            // points to the call.
+            if d.span.in_part() && !site.in_part() {
+                let name = &f.name.name;
+                let see = format!("inside `{name}`, `frugl parts {name}` prints all of it");
+                let mut at_call = Diagnostic::new(site, format!("{}, {what}", d.message))
+                    .with_note(Some(d.span), see);
+                at_call.notes.extend(d.notes);
+                return at_call;
+            }
             d.with_note(Some(site), what)
         };
         let outer = std::mem::replace(&mut self.packs, packs.clone());

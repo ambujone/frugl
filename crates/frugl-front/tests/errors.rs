@@ -979,12 +979,12 @@ fn train_blocks() {
     fails(
         &train("  optimizer SGD(lr = 0.1);\n", ""),
         "run {",
-        "train block `run` needs an `optimizer` clause, such as `optimizer SGD(lr = 0.1);`",
+        "train block `run` needs an `optimizer` clause, such as `optimizer AdamW(lr = 1e-3);`",
     );
     fails(
-        &train("SGD(lr = 0.1);", "AdamW(lr = 0.1);"),
-        "AdamW",
-        "unknown optimizer `AdamW`",
+        &train("SGD(lr = 0.1);", "Muon(lr = 0.1);"),
+        "Muon",
+        "unknown optimizer `Muon`",
     );
     fails(
         &train("step(p, g, t)", "step(p, g)"),

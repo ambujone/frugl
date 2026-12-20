@@ -9,9 +9,11 @@
 //!       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 //! ```
 
+use crate::parts;
 use std::fmt::Write;
 
-/// A byte range `lo..hi` in the source text.
+/// A byte range `lo..hi` in the source text, or past the end of every source
+/// text in one of the [`crate::PARTS`].
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Span {
     pub lo: u32,
@@ -36,7 +38,13 @@ impl Span {
 
     /// The source text the span covers.
     pub fn text(self, src: &str) -> &str {
-        &src[self.lo as usize..self.hi as usize]
+        let (src, span) = parts::find(self).map_or((src, self), |(_, part, at)| (part, at));
+        &src[span.lo as usize..span.hi as usize]
+    }
+
+    /// Whether the span is in one of the [`crate::PARTS`].
+    pub fn in_part(self) -> bool {
+        parts::find(self).is_some()
     }
 }
 
@@ -101,6 +109,16 @@ pub fn line_col(src: &str, pos: usize) -> (usize, usize) {
 }
 
 fn snippet(out: &mut String, path: &str, src: &str, span: Span, kind: &str, msg: &str) {
+    if let Some((name, part, at)) = parts::find(span) {
+        return snippet(
+            out,
+            &format!("{name} (comes with frugl)"),
+            part,
+            at,
+            kind,
+            msg,
+        );
+    }
     let lo = (span.lo as usize).min(src.len());
     let (line, col) = line_col(src, lo);
     writeln!(out, "{path}:{line}:{col}: {kind}: {msg}").unwrap();

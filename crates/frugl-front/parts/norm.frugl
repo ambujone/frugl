@@ -1,0 +1,5 @@
+// Brings each row of numbers to a steady size.
+// Then it scales each place by a number that the model learns. This is RMSNorm.
+fn norm[..N, D](x: f32[..N, D], scale: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * scale;
+}
