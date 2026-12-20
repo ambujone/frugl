@@ -1625,6 +1625,17 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
     let mut t = o.trainer(path, src, m, true)?;
     t.f16_matmuls = matmul == Some(true);
+    // A model trained on conversations answers messages, not prompts.
+    let sample = sample.unwrap_or(if t.can_sample() && !t.has_chats() {
+        100
+    } else {
+        0
+    });
+    if sample == 0 && t.grpo.is_none() {
+        // Compiling the models that write text takes as long as compiling
+        // the step.
+        t.kv = Err("the run writes no text".into());
+    }
     let budget = budget.unwrap_or(m.train.as_ref().and_then(|t| t.budget));
     if let Some(train) = &m.train {
         for n in frugl_plan::Allow::of(&train.allow).1 {
@@ -1662,12 +1673,6 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     if let Some(d) = fit.describe() {
         println!("{d}");
     }
-    // A model trained on conversations answers messages, not prompts.
-    let sample = sample.unwrap_or(if t.can_sample() && !t.has_chats() {
-        100
-    } else {
-        0
-    });
     let s = o.sampling(&t, sample);
     if sample > 0 || o.prompt.is_some() {
         t.check_sampling(&s)?;
