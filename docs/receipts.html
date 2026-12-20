@@ -296,6 +296,22 @@ CHANGE 7,000</p>
   The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
 </section>
 
+<section id="energy" aria-labelledby="energy-title">
+<h2 id="energy-title">Save money. Go easier on the planet.</h2>
+<p class="sub">Your own tiny AI needs 16 times less energy than a big open AI with about the same score.</p>
+<table class="scores" aria-labelledby="energy-title">
+<thead><tr><th scope="col">Who read the 187 receipts</th><th scope="col">Everything right</th><th scope="col">Energy for 1,000 receipts</th></tr></thead>
+<tbody>
+<tr class="ours"><th scope="row">The tiny AI on a laptop</th><td>154</td><td>about 3.4 Wh</td></tr>
+<tr><th scope="row">Qwen3.6-35B with thinking on</th><td>156</td><td>about 56 Wh</td></tr>
+</tbody>
+</table>
+<p>For scale: 1,000 average questions to ChatGPT need about 340 Wh by <a href="https://blog.samaltman.com/the-gentle-singularity">OpenAI's own number</a> and 1,000 typical
+  ones to Gemini about 240 Wh by <a href="https://cloud.google.com/blog/products/infrastructure/measuring-the-environmental-impact-of-ai-inference">Google's</a>. Those are from 2025 and they are chat questions and not receipts.</p>
+<p class="muted">Wh means watt-hours. For the tiny AI it is the whole MacBook Air with its screen. For Qwen it is only the graphics card. The training is not counted.
+  <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#energy">How it was measured and all results</a></p>
+</section>
+
 <section id="yours" aria-labelledby="yours-title">
 <h2 id="yours-title">What does your team type by hand?</h2>
 <p class="sub">Look for text that comes in again and again and for an answer that a person can check.</p>
