@@ -569,16 +569,16 @@ pub enum Target {
     /// Many threads, which need outer iterations that do not write the same
     /// memory. Sums over leading axes become reductions, scatter_add loops
     /// over every output axis but the indexed one, and pad over every axis
-    /// it copies whole.
+    /// it copies whole. Masks, the gradients of softmaxes and short sums
+    /// are computed where they are read (see [`fusable`]) and copies that
+    /// another kernel can stand in for are dropped, which keeps every bit.
     Gpu,
     /// As [`Target::Gpu`], for cuBLAS. A GEMM also adds its products to a
     /// sum of matmuls and multiplies them by a constant of its operands.
     /// A LoRA step on a T4 took 182 ms that way against 190 ms. Metal
-    /// keeps the kernels of [`Target::Gpu`]: its step was not timed, and
-    /// its tensor matmul for q8 and q4 weights takes neither a sum nor a
-    /// factor. It also computes masks, the gradients of softmaxes and short
-    /// sums where they are read (see [`fusable`]) and drops copies that
-    /// another kernel can stand in for, which keeps every bit.
+    /// keeps the GEMMs of [`Target::Gpu`]: its step was not timed with
+    /// them, and its tensor matmul for q8 and q4 weights takes neither a sum
+    /// nor a factor.
     Cuda,
 }
 
@@ -697,7 +697,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
     }
     s.outputs();
     s.updates();
-    if target == Target::Cuda {
+    if target.gpu() {
         drop_copies(&mut s.p);
     }
     Ok(s.p)
@@ -732,7 +732,7 @@ const FUSED_READERS: &str = "fused values are read only by elementwise ops, redu
 /// keeps its pads: only a kernel with one pass over the whole update can
 /// write it in place.
 ///
-/// [`Target::Cuda`] fuses three more ops, of which the attention of a
+/// A GPU ([`Target::gpu`]) fuses three more ops, of which the attention of a
 /// training step stores the values only to read them once. A causal mask is
 /// computed in the softmax or the elementwise kernel that reads it. The
 /// gradient of a softmax is computed in the elementwise kernel that reads
@@ -748,7 +748,7 @@ fn fusable(
     passed: &[Option<NodeId>],
     target: Target,
 ) -> Vec<bool> {
-    let cuda = target == Target::Cuda;
+    let gpu = target.gpu();
     let ew = |i: usize| {
         let op = &g.nodes[i].op;
         matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast)
@@ -802,18 +802,18 @@ fn fusable(
                 (_, None) => false,
                 (Op::Pad { .. }, Some(s)) => ew(s) && !update[s] && !by_row[s],
                 (Op::CausalMask { .. }, Some(s)) => {
-                    cuda && !padded[s] && (ew(s) || g.nodes[s].op == Op::Softmax)
+                    gpu && !padded[s] && (ew(s) || g.nodes[s].op == Op::Softmax)
                 }
                 (Op::SoftmaxBwd, Some(s)) => {
                     let mask = matches!(g.nodes[s].op, Op::CausalMask { .. });
-                    cuda && !padded[s] && !update[s] && (ew(s) || mask)
+                    gpu && !padded[s] && !update[s] && (ew(s) || mask)
                 }
-                (Op::Reduce { .. }, Some(s)) => cuda && ew(s) && short(i),
+                (Op::Reduce { .. }, Some(s)) => gpu && ew(s) && short(i),
                 // A view of such a sum with other dims of size 1.
                 (Op::Reshape, Some(s)) => {
                     let x = node.args[0].index();
                     let dims = |i: usize| g.nodes[i].ty.shape.iter().filter(|d| **d != 1);
-                    cuda && ew(s) && short(x) && dims(i).eq(dims(x))
+                    gpu && ew(s) && short(x) && dims(i).eq(dims(x))
                 }
                 _ => ew(i),
             };
@@ -1990,7 +1990,7 @@ impl Sched<'_> {
         };
         // The rows of a copy of A follow each other through its groups. So
         // if A is copied, B need not be copied for each group.
-        if self.target == Target::Cuda && picked.is_none() && groups.is_none() {
+        if self.target.gpu() && picked.is_none() && groups.is_none() {
             let copy = Val::View(View::whole(BufferId(0), &aty_.shape));
             if grouped(&copy, aty_, &b, bty, *ta).is_some()
                 && self.stored(&a, aty_, *ta, false).is_none()
@@ -2255,9 +2255,9 @@ impl Sched<'_> {
                 };
                 Val::View(self.matmul(sum.product, product, &src, Some((acc, sum.scale))))
             }
-            // CUDA may fuse a mask, as an elementwise op. For other
-            // targets it has a kernel of its own.
-            Op::CausalMask { fill, window } if self.target != Target::Cuda => {
+            // A GPU may fuse a mask, as an elementwise op. For a CPU it
+            // has a kernel of its own.
+            Op::CausalMask { fill, window } if !self.target.gpu() => {
                 let (x, xd, r) = (arg(0), aty(0).dtype, ty.rank());
                 ew_view(self.ew(&src, label(), name(), ty, |lb| {
                     lb.masked(r - 2, *fill, *window, out_dt, |lb| lb.load_same(&x, xd))

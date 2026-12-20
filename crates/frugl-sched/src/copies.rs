@@ -1,4 +1,4 @@
-//! Removal of copies between the kernels of [`Target::Cuda`].
+//! Removal of copies between the kernels of a GPU.
 //!
 //! A kernel that only copies a temp in another order is launched for
 //! nothing in two cases. The first is when an earlier kernel made the same
@@ -9,8 +9,6 @@
 //! gradients of the queries and keys can. Either way every kernel still
 //! reads the same values, so every result keeps its bits. The step takes no
 //! more memory: a buffer is gone for each one that lives longer.
-//!
-//! [`Target::Cuda`]: crate::Target::Cuda
 
 use crate::{Access, BufKind, BufferId, Inst, Kernel, KernelBody, KernelProgram};
 
