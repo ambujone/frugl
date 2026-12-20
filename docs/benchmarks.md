@@ -3,15 +3,14 @@
 This page has frugl's measured speed next to llm.c, Unsloth and
 Ollama, with the rows where frugl is slower. Each section names the machine
 and links to the method. Memory is in
-[Measured on a Mac](memory-planning.md#measured-on-a-mac).
+[Measured against PyTorch](memory-planning.md#measured-against-pytorch).
 
 ## Training on a Mac
 
 Measured on a fanless MacBook Air (M4, 16 GB). A Mac with fans or a bigger
 M-series chip should be faster. A step of the 3.2M-param GPT
 (`bench/gpt_3m.frugl`, batch 16x64) takes 56 ms on one thread and 31 on four.
-PyTorch was a little faster on that one. The 27k-param tiny model takes 0.47
-ms/step. Peak memory (max RSS) at 3.2M params is 231 MB. The
+The 27k-param tiny model takes 0.47 ms/step. Peak memory (max RSS) at 3.2M params is 231 MB. The
 [guide](guide.md#on-a-mac) has the method and the commands.
 
 On the same Mac's GPU (`--backend metal`) a GPT-2 124M step at batch

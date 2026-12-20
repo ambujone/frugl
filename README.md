@@ -176,9 +176,16 @@ seconds the first time.
   values in 8 bits ([the run](docs/guide.md#llama-32-1b-from-hugging-face)).
 - **Qwen3-8B on a free 16 GB Kaggle GPU.** A 30-step LoRA fine-tune with the
   model's weights in 4 bits peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
-- **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac with
-  `--budget 3.1GiB`. That budget takes 16% more computing
-  ([how it was measured](docs/memory-planning.md#measured-on-a-mac)).
+- **Less memory than PyTorch tuned by hand.** GPT-2 124M trained in 3.13 GiB at
+  batch 16x256 on the CPU of an M4 Mac. You write `--budget 3.1GiB` and frugl does
+  the rest. The lowest we got PyTorch to with hand tuning was 3.82 GiB
+  ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
+
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pytorch-memory-dark.svg">
+    <img src="assets/pytorch-memory-light.svg" width="830" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB.">
+  </picture>
+
 - **No outside packages.** All 12 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.
