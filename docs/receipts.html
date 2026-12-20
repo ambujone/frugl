@@ -243,6 +243,10 @@ CHANGE 7,000</p>
 <tr><td>A computer and its power. There is no bill for each receipt.</td><td>Usually each use or a plan with a limit.</td></tr>
 </tbody>
 <tbody>
+<tr class="row"><th colspan="2" scope="rowgroup">How much memory it needs</th></tr>
+<tr><td>About 1.8 GB. It fits on a normal laptop.</td><td>About 37 GB only to load an open AI that got the same score.</td></tr>
+</tbody>
+<tbody>
 <tr class="row"><th colspan="2" scope="rowgroup">Who can change it or switch it off</th></tr>
 <tr><td>You. It is a file that you keep.</td><td>The company that runs it. It can also raise the price.</td></tr>
 </tbody>
@@ -251,7 +255,8 @@ CHANGE 7,000</p>
 <tr><td>From your old examples. You teach it and it keeps that.</td><td>Usually from a prompt that you send along each time.</td></tr>
 </tbody>
 </table>
-<p><b>The receipt AI runs on a laptop.</b> A MacBook Air with 16 GB read all 187 receipts in about 4 minutes and wrote the same tables as in the test.</p>
+<p><b>The receipt AI runs on a laptop.</b> A MacBook Air with 16 GB read all 187 receipts in about 4 minutes and wrote the same tables as in the test.
+  It needs 20 times less memory than Qwen3.6-35B, an open AI 60 times its size that got 154 right too.</p>
 <h3>Can a normal program do this?</h3>
 <p>Often it can and then you need no AI. Here a <a href="https://github.com/ambujone/frugl/blob/main/examples/jobs/receipt/plain.py">program with rules and no AI</a> got everything right on 126 of the 187 receipts.
   The tiny AI got 154. Each shop writes its receipts in its own way and each new way needs a new rule. The tiny AI learned from examples.
