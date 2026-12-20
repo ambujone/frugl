@@ -365,7 +365,7 @@ fn no_plan_is_smaller_than_its_lower_bound() {
         optimizer: Some(DType::I8),
     };
     for g in [tiny(), small_llama()] {
-        for target in [Target::Gpu, Target::Cuda] {
+        for target in [Target::Gpu, Target::Cuda, Target::CudaF16 { least: 0 }] {
             let mut every = Planner::new(Cow::Borrowed(&g), target);
             while every.warm(both).unwrap() {}
         }

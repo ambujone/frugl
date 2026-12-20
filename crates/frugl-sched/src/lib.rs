@@ -17,6 +17,7 @@
 //! `frugl-plan` makes layouts that reuse memory.
 
 mod copies;
+mod half;
 mod join;
 mod kir;
 mod layout;
@@ -24,6 +25,7 @@ mod merge;
 mod rows;
 mod schedule;
 
+pub use half::F16_PRODUCTS;
 pub use join::joined_gradients;
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,

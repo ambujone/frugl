@@ -89,7 +89,7 @@ pub(crate) fn rewrite_mapped(
         b.map[i] = Some(b.push(n.clone(), args, n.origin.phase == Phase::Update));
     }
     let groups = match target {
-        Target::Cuda => b.joined(),
+        Target::Cuda | Target::CudaF16 { .. } => b.joined(),
         Target::Cpu | Target::Gpu => Vec::new(),
     };
     let order = b.order(&groups);
