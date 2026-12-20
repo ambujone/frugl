@@ -160,6 +160,11 @@ pub fn addresses(p: &KernelProgram, layout: &Layout) -> Vec<u64> {
         .collect()
 }
 
+/// What `<name>_arena_bytes` of the emitted model returns.
+pub fn arena_bytes(p: &KernelProgram, layout: &Layout) -> u64 {
+    emit::Model::new(p, layout, "", &[]).arena_bytes()
+}
+
 /// Turns an arbitrary string, such as a file stem, into a C identifier.
 pub fn c_ident(s: &str) -> String {
     let mut out: String = s
