@@ -125,7 +125,7 @@ fn single(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Option<(Kernel, Option
         .map(|pass| pass.inner.iter().product())
         .max();
     let threads = match launch(p, addr, l) {
-        Launch::Rows { threads } if reduces && rows == 1 => Some(threads),
+        Launch::Rows { threads, .. } if reduces && rows == 1 => Some(threads),
         Launch::Elementwise | Launch::Rows { .. } | Launch::Threads
             if !reduces && (l.parallel || rows == 1) && rows * widest.unwrap_or(1) <= SMALL =>
         {
@@ -167,7 +167,7 @@ pub fn join(
     l.passes
         .extend(pl.passes.iter().map(|pass| pass.renumbered(base)));
     l.regs.extend(&pl.regs);
-    let Launch::Rows { threads } = launch(p, addr, &l) else {
+    let Launch::Rows { threads, .. } = launch(p, addr, &l) else {
         return None;
     };
     if [gt, pt].into_iter().flatten().any(|&t| t != threads) {

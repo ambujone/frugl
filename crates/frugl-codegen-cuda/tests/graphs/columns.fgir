@@ -1,0 +1,26 @@
+// Sums over the columns of matrices, as the gradients of biases.
+input x: f32[40,64]
+input z: f32[3,20,32]
+input n: f32[20,48]
+input t: f32[64,20]
+
+%x = input(x) : f32[40,64]
+%z = input(z) : f32[3,20,32]
+%n = input(n) : f32[20,48]
+%t = input(t) : f32[64,20]
+%a = reduce_sum(%x, axes=[0]) : f32[64]
+%b = reduce_sum(%z, axes=[0,1]) : f32[32]
+%c = reduce_max(%z, axes=[1]) : f32[3,32]
+%e = exp(%x) : f32[40,64]
+%k = const(0.025) : f32[64]
+%f = reduce_sum(%e, axes=[0]) : f32[64]
+%m = mul(%f, %k) : f32[64]
+%g = reduce_sum(%n, axes=[0]) : f32[48]
+%h = reduce_sum(%t, axes=[1]) : f32[64]
+
+output a = %a
+output b = %b
+output c = %c
+output m = %m
+output g = %g
+output h = %h

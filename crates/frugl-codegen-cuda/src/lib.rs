@@ -102,6 +102,13 @@ const MIN_ROW: usize = 32;
 /// blocks and 1.3 ms with one thread per element.
 const SHORT_ROW: usize = 8;
 
+/// The threads of a warp, which load 128 bytes at once if they read
+/// elements that lie next to each other.
+const WARP: usize = 32;
+
+/// The threads that split the rows of a sum over columns (see [`columns`]).
+const COLUMN: usize = 16;
+
 /// The most blocks of one launch.
 const MAX_GRID: usize = i32::MAX as usize;
 
@@ -112,8 +119,10 @@ pub enum Launch {
     Elementwise,
     /// One block of `threads` threads per outer iteration, a power of two
     /// from 32 to 256. They split the inner iterations of each pass,
-    /// thread `j` running iterations `j`, `j + threads`, ... in order.
-    Rows { threads: usize },
+    /// thread `j` running iterations `j`, `j + threads`, ... in order. With
+    /// `lanes` over 1 a block runs that many outer iterations next to each
+    /// other at once, each with its own `threads` threads.
+    Rows { threads: usize, lanes: usize },
     /// One thread per outer iteration, which runs its passes in order.
     Threads,
     /// One thread per iteration of the outer loops before the ordered ones
@@ -733,9 +742,33 @@ fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
     if widest <= SHORT_ROW && rows > 1 && !limited {
         return Launch::Threads;
     }
+    if columns(l) {
+        return Launch::Rows {
+            threads: COLUMN,
+            lanes: WARP,
+        };
+    }
     Launch::Rows {
         threads: widest.next_power_of_two().clamp(MIN_ROW, BLOCK),
+        lanes: 1,
     }
+}
+
+/// True if `l` adds up the columns of matrices: its outer iterations next to
+/// each other reduce elements next to each other. With a block for each
+/// column, each thread would fetch 32 bytes of memory for the 4 it adds.
+/// So the threads of a warp each take a column instead.
+fn columns(l: &LoopNest) -> bool {
+    let Some(last) = l.outer.len().checked_sub(1) else {
+        return false;
+    };
+    let reducing = || l.passes.iter().filter(|pass| !pass.reductions.is_empty());
+    let along = |a: &Access, s: isize| a.index.is_none() && a.strides[last] == s;
+    l.outer[last].is_multiple_of(WARP)
+        && l.passes.iter().all(|pass| pass.limit.is_none())
+        && reducing().all(|pass| pass.accesses().all(|a| along(a, 0) || along(a, 1)))
+        && reducing().all(|pass| pass.accesses().any(|a| along(a, 1)))
+        && reducing().next().is_some()
 }
 
 /// True if no two iterations over `extents` reach the same element with

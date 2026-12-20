@@ -157,6 +157,8 @@ fn options(name: &str) -> Options {
 struct Counts {
     elementwise: usize,
     rows: usize,
+    /// The ones of `rows` that take 32 rows a block.
+    lanes: usize,
     threads: usize,
     scans: usize,
     serial: usize,
@@ -174,7 +176,10 @@ fn counts(p: &KernelProgram, layout: &Layout) -> Counts {
     for l in launches(p, layout) {
         match l {
             Some(Launch::Elementwise) => c.elementwise += 1,
-            Some(Launch::Rows { .. }) => c.rows += 1,
+            Some(Launch::Rows { lanes, .. }) => {
+                c.rows += 1;
+                c.lanes += usize::from(lanes > 1);
+            }
             Some(Launch::Threads) => c.threads += 1,
             Some(Launch::Scan) => c.scans += 1,
             Some(Launch::Serial) => c.serial += 1,
@@ -639,7 +644,7 @@ fn softmax_and_causal_mask() {
         scalars: &[],
     });
     assert_eq!(n.serial, 0);
-    assert!(n.rows > 0);
+    assert!(n.threads > 0);
 }
 
 /// One token of attention over a KV cache.
@@ -902,6 +907,22 @@ fn scatter_add_into_an_accumulator() {
         scalars: &[("lr", 0.25)],
     });
     assert_eq!(n.serial, 0);
+}
+
+/// Sums over the columns of matrices take 32 columns a block if there are
+/// that many, also over a batch and with a mean. 48 columns and a sum whose
+/// columns do not lie next to each other take a block each.
+#[test]
+fn column_sums_share_blocks() {
+    let n = check(Case {
+        name: "columns",
+        src: include_str!("graphs/columns.fgir"),
+        steps: 2,
+        seed: 14,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.lanes, n.rows, n.serial), (4, 6, 0));
 }
 
 #[test]
