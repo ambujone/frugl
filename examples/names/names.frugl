@@ -1,0 +1,45 @@
+// A small GPT that learns a list of names one letter at a time.
+// norm, linear, gelu, attention and AdamW come with frugl. Run `frugl parts` to
+// see them. The same program with every part written out:
+// https://github.com/ambujone/frugl/blob/main/docs/teach/names.frugl
+const LETTERS = 64;                    // room for this many different letters
+const LOOK_BACK = 32;                  // how many letters it can look back
+const BATCH = 16;                      // pieces of the list that it reads in each step
+const WIDTH = 64;                      // numbers that describe one letter
+const LAYERS = 2;
+const HEADS = 4;                       // ways to look back in each layer
+
+// All the numbers that it learns. They start random, as 1 or as 0.
+model Names {
+  param wte:    f32[LETTERS, WIDTH]          = normal(0.5);     // what each letter means
+  param wpe:    f32[LOOK_BACK, WIDTH]        = normal(0.25);    // what each place means
+  param n1:     f32[LAYERS, WIDTH]           = ones;
+  param qkv:    f32[LAYERS, 3*WIDTH, WIDTH]  = normal(0.0625);  // where to look
+  param out:    f32[LAYERS, WIDTH, WIDTH]    = zeros;
+  param n2:     f32[LAYERS, WIDTH]           = ones;
+  param up:     f32[LAYERS, 4*WIDTH, WIDTH]  = normal(0.0625);  // what to make of it
+  param down:   f32[LAYERS, WIDTH, 4*WIDTH]  = zeros;
+  param n3:     f32[WIDTH]                   = ones;
+  param head:   f32[LETTERS, WIDTH]          = zeros;           // a score for each next letter
+}
+
+fn forward(m: Names, letters: i32[BATCH, LOOK_BACK]) -> f32[BATCH, LOOK_BACK, LETTERS] {
+  var x = m.wte[letters] + m.wpe[0:LOOK_BACK];
+  for l in 0..LAYERS {
+    let h = linear(norm(x, m.n1[l]), m.qkv[l]);
+    let query = h[:, :, 0:WIDTH];
+    let key   = h[:, :, WIDTH:2*WIDTH];
+    let value = h[:, :, 2*WIDTH:3*WIDTH];
+    x = x + linear(attention(query, key, value, HEADS), m.out[l]);
+    x = x + linear(gelu(linear(norm(x, m.n2[l]), m.up[l])), m.down[l]);
+  }
+  return linear(norm(x, m.n3), m.head);
+}
+
+train names {
+  model     Names;
+  data      train = tokens("names.txt", BATCH, LOOK_BACK);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 6e-3, b2 = 0.99, wd = 0.05);
+  steps     1600;
+}
