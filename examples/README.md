@@ -7,6 +7,10 @@ a model or a dataset first. Their guide link has the download.
 
 - [tiny](tiny/tiny.frugl): a 27,008-param GPT that learns nursery rhymes.
   `frugl train examples/tiny/tiny.frugl --save tiny.bin`
+- [names](names/names.frugl): a 108,864-param GPT that learns a list of
+  names and makes up new ones. It is short because it uses the
+  [parts that come with frugl](https://github.com/ambujone/frugl/blob/main/docs/language.md#parts-that-come-with-frugl).
+  `frugl train examples/names/names.frugl --save names.bin`
 - [mlp](mlp.fgir): a two-layer MLP as Graph IR with a hand-written
   backward pass.
   `frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5`

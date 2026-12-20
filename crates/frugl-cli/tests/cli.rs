@@ -259,6 +259,37 @@ fn parts_are_listed_and_printed() {
     );
 }
 
+/// The names example calls the parts and the program behind the web pages has
+/// them written out. Both compile to the same C. Its comments say where in
+/// the program a value comes from, so they differ.
+#[test]
+fn names_with_parts_is_the_program_with_every_part_written_out() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-parts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let code = |src: &str| {
+        let prog = dir.join("names.frugl");
+        std::fs::write(&prog, src).unwrap();
+        let (prog, to) = (prog.to_str().unwrap(), dir.to_str().unwrap());
+        let out = frugl(&["build", prog, "-o", to, "--name", "names"]);
+        assert!(out.status.success(), "{out:?}");
+        let c = std::fs::read_to_string(dir.join("names.c")).unwrap();
+        let mut parts = c.split("/*");
+        let mut code = parts.next().unwrap().to_string();
+        for part in parts {
+            code += part.split_once("*/").unwrap().1;
+        }
+        code
+    };
+    let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+    let short = read("examples/names/names.frugl");
+    let long = code(&read("docs/teach/names.frugl"));
+    assert!(code(&short) == long, "the two programs differ");
+    let other = short.replace("b2 = 0.99,", "b2 = 0.999,");
+    assert!(code(&other) != long);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl check` and `frugl train` say when nothing evaluates the held-out
 /// data. The command that `--save` ends with samples the saved model, also
 /// when the names of its files need quotes.
