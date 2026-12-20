@@ -5,7 +5,7 @@ use crate::chat::Reply;
 use crate::data::Vocab;
 use crate::generate::{Context, Draw};
 use crate::{Device, Logits, Rng, Source, Trainer};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// What [`separator`] looks for between a question and its answer.
 const SEPARATORS: [&str; 6] = [" > ", " => ", " -> ", " = ", " | ", "\t"];
@@ -30,6 +30,18 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
+/// The words of `text` as it writes them, by themselves and by their small
+/// letters. A word in small letters that the text has too is itself.
+fn known(text: &str) -> HashMap<String, String> {
+    let mut known = HashMap::new();
+    for w in words(text) {
+        let small = known.entry(w.to_lowercase());
+        small.or_insert_with(|| w.to_string());
+    }
+    known.extend(words(text).map(|w| (w.to_string(), w.to_string())));
+    known
+}
+
 /// A model that learned questions and answers from text and answers one
 /// message at a time. It was taught single lines, so no message reads the
 /// ones before it.
@@ -41,8 +53,8 @@ pub struct Answers<'t> {
     separator: String,
     /// The first question of the text.
     first: String,
-    /// The words of the text.
-    words: HashSet<String>,
+    /// The words of the text, see [`known`].
+    words: HashMap<String, String>,
     context: Context,
     /// The characters that end an answer: those of a line break.
     stops: Vec<u32>,
@@ -97,7 +109,7 @@ impl Trainer {
             lead,
             first: line.split(separator).next().unwrap().to_string(),
             separator: separator.to_string(),
-            words: words(&text).map(str::to_string).collect(),
+            words: known(&text),
             context: self.context(device),
             stops: ['\n', '\r'].iter().filter_map(|&c| vocab.id(c)).collect(),
             rng: Rng(seed),
@@ -112,15 +124,15 @@ impl Answers<'_> {
         &self.first
     }
 
-    /// `message` as the model reads it: a letter that the text has only as
-    /// a capital or only as a small one is read as that one. Fails if the
-    /// model never saw one of the characters or if the message is too long
-    /// for it.
+    /// `message` as the model reads it: with the capital and small letters
+    /// that the text has in each word, or in the whole text for a word that
+    /// is not in it. Fails if the model never saw one of the characters or if
+    /// the message is too long for it.
     pub fn read(&self, message: &str) -> Result<String, String> {
         let seen = |c: char| self.vocab.id(c).is_some();
         let mut text = String::new();
         let mut unseen: Vec<String> = Vec::new();
-        for c in message.chars() {
+        for c in self.spell(message).chars() {
             let cases = [c]
                 .into_iter()
                 .chain(c.to_lowercase())
@@ -154,12 +166,27 @@ impl Answers<'_> {
         Ok(text)
     }
 
+    /// The word of the text that `word` is, in capital or small letters.
+    fn word(&self, word: &str) -> Option<&String> {
+        (self.words.get(word)).or_else(|| self.words.get(&word.to_lowercase()))
+    }
+
+    /// `message` with each word as the text writes it.
+    fn spell(&self, message: &str) -> String {
+        let mut text = String::new();
+        let mut rest = message;
+        for w in words(message) {
+            let (before, after) = rest.split_once(w).expect("a word of the rest");
+            text.extend([before, self.word(w).map_or(w, |w| w)]);
+            rest = after;
+        }
+        text + rest
+    }
+
     /// The words of `message` that are not in the text the model learned
     /// from.
     pub fn unseen<'m>(&self, message: &'m str) -> Vec<&'m str> {
-        words(message)
-            .filter(|w| !self.words.contains(*w))
-            .collect()
+        words(message).filter(|w| self.word(w).is_none()).collect()
     }
 
     /// Asks the model `message`, as [`Answers::read`] gives it, and writes
@@ -201,6 +228,17 @@ impl Answers<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word is known in any letters, and one that the text has as it is
+    /// stays so.
+    #[test]
+    fn knows_a_word_in_capital_and_small_letters() {
+        let known = known("Is US near us? > Peru");
+        for (word, want) in [("is", "Is"), ("US", "US"), ("us", "us"), ("peru", "Peru")] {
+            assert_eq!(known[word], want);
+        }
+        assert!(!known.contains_key("per"));
+    }
 
     #[test]
     fn finds_what_is_between_a_question_and_its_answer() {
