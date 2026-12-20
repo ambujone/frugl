@@ -134,6 +134,9 @@ python3 score.py receipt --check ../../docs/jobs/receipt.json
 - **Pass mark:** 65% right and 20 points ahead of the best prompt. It got
   82.4% and was 35.8 points ahead.
 - **Training time:** 47 minutes.
+- **Without AI:** [plain.py](receipt/plain.py) reads the receipts with rules
+  that were written on 79 practice receipts. It gets everything right on 126
+  and the total on 178. Run it with `python3 receipt/plain.py`.
 - **Limits:** the words come from the dataset and not from a photo. Near
   copies of test receipts were taken out of the training data but the same
   shop can be in both.
