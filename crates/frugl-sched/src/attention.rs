@@ -15,10 +15,10 @@ use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 /// Most columns of the queries, keys and values that a kernel takes.
 const COLUMNS: usize = 1024;
 
-/// Most positions. On a T4 a step is faster with these kernels up to here.
-/// With more, the large matmuls of an attention come close to the speed of
-/// the GPU and win, although they also compute and store what the mask
-/// hides.
+/// Most positions. On a T4 these kernels are faster than the matmuls up to
+/// 128 and as fast at 256, where they still need less memory. With more, the
+/// large matmuls come close to the speed of the GPU and win, although they
+/// also compute and store what the mask hides.
 const POSITIONS: usize = 256;
 
 /// The nodes of an attention that one kernel computes.
@@ -165,7 +165,9 @@ impl Find<'_> {
             let &[z, _] = self.args(soft, &Op::SoftmaxBwd)? else {
                 return None;
             };
-            let (grad, more) = self.same(z, p, 0).then(|| self.grad(z, y, v, soft))??;
+            let (grad, more) = self
+                .same(z, p, 0)
+                .then(|| self.grad(z, soft, y, [x.q, x.k, v]))??;
             let inner = [&x.inner[..], &more].concat();
             self.closed(&inner, &[y, grad.dq, grad.dk, grad.dv])
                 .then_some((Some(grad), inner))
@@ -206,14 +208,14 @@ impl Find<'_> {
     }
 
     /// The gradients that the gradient `soft` of the softmax is for, of the
-    /// attention with the result `y` and the values `values`, and the nodes
+    /// attention that has the result `y` and reads `from`, and the nodes
     /// between them and the probabilities `p`.
     fn grad(
         &self,
         p: NodeId,
-        y: NodeId,
-        values: NodeId,
         soft: NodeId,
+        y: NodeId,
+        from: [NodeId; 3],
     ) -> Option<(Grad, Vec<NodeId>)> {
         let x = self.probabilities(p)?;
         let others = self.readers(p).iter().copied();
@@ -256,21 +258,25 @@ impl Find<'_> {
         let (&[ds1, k], &[ds2, q]) = (self.args(dq, &ROWS)?, self.args(dk, &COLUMN_SUMS)?) else {
             return None;
         };
+        // The kernel runs where the first of the gradients is. What the
+        // backward pass computes again only after that, it reads from the
+        // forward pass.
+        let first = dq.min(dk).min(dv);
+        let before = |n: NodeId, f: NodeId| if n < first { n } else { f };
         let ok = of == p
             && d == dy
             && (ds1, ds2) == (ds, ds)
             && (ds != masked || x.scale == 1.0)
-            && self.same(v, values, 0)
-            && self.same(q, x.q, 0)
-            && self.same(k, x.k, 0)
-            && [dy, dq, dk, dv].iter().all(|&n| self.g.ty(n).dtype == DType::F32)
-            // The kernel of the gradients runs where the first of them is.
-            && [q, k, v, y, dy].iter().all(|&n| n < dq.min(dk).min(dv));
+            && [q, k, v].iter().zip(from).all(|(&n, f)| self.same(n, f, 0))
+            && [dy, dq, dk, dv]
+                .iter()
+                .all(|&n| self.g.ty(n).dtype == DType::F32)
+            && y.max(dy) < first;
         inner.extend(x.inner);
         let grad = Grad {
-            q,
-            k,
-            v,
+            q: before(q, from[0]),
+            k: before(k, from[1]),
+            v: before(v, from[2]),
             dy,
             dq,
             dk,
