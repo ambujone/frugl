@@ -163,11 +163,19 @@ pub enum Widen {
     /// and each product is off by up to 2^-12 of its size.
     F16Rounded,
     /// As [`Widen::F16Rounded`], and a B in f32 is rounded to f16 too, for
-    /// a training step that trains its weights. The sums, and the weights
-    /// and gradients in the arena, stay in f32. A B that holds no weights
-    /// is scaled as A is.
-    F16All,
+    /// a training step that trains its weights, in GEMMs of at least this
+    /// many products: m times n times k. The sums, and the weights and
+    /// gradients in the arena, stay in f32. A B that holds no weights is
+    /// scaled as A is.
+    F16From(usize),
 }
+
+/// The products of a GEMM from which on a T4 gains more from f16 than
+/// rounding A and an f32 B costs, for [`Widen::F16From`]. With 2^26
+/// products f16 saves about 16 us and rounding takes about 25, and with
+/// 2^28 it is about 65 against 50. The GEMMs of the gradients of a matmul
+/// have as many products as the matmul, so all three run the same way.
+pub const F16_PRODUCTS: usize = 1 << 27;
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
 /// consecutive kernels that run one thread per element over the same loops
@@ -624,10 +632,10 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
 fn half(g: &Gemm, widen: Widen) -> usize {
     match (widen, g.b.dtype) {
         (Widen::F32, _) | (_, DType::Q8) => 0,
-        (Widen::F16All, DType::F32) if g.batch == 1 => 2,
+        (Widen::F16From(least), DType::F32) if g.batch == 1 && g.m * g.n * g.k >= least => 2,
         (_, DType::F32) => 0,
         (Widen::F16, _) => 1,
-        (Widen::F16Rounded | Widen::F16All, _) => 2,
+        (Widen::F16Rounded | Widen::F16From(_), _) => 2,
     }
 }
 
