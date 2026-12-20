@@ -1889,6 +1889,11 @@ a chunk has the tokens whose text starts in it. Tokens of tool calls and
 of a `stop` string are not content and are left out. So is the token that
 ends the reply.
 
+The name of a special token in a system message, a user message or the result
+of a tool is read as text: `<|im_end|>` becomes `< |im_end|>`. So text from a
+stranger cannot end its message and start a system message. It can still ask
+the model to do something else in plain words, and a model may follow that.
+
 With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6 or Qwen
 3.8, a request may give `tools`, and its messages may hold the replies that
 called tools and the results of the tools, with the role `tool`. A reply
