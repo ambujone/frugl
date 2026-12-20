@@ -177,6 +177,9 @@ fn chat_answers_from_lines() {
     );
     // The sample after training asks the first question.
     assert!(out.contains("ping? > pong"), "{out}");
+    let talk = format!("\ntalk to it: frugl chat {prog} --load {ck}\n");
+    // A path of Windows has quotes there.
+    assert!(out.replace('\'', "").ends_with(&talk), "{out}");
 
     let run = chat(&prog, &ck, &[], "sea?\nday?\nping?\n");
     assert!(run.stderr.is_empty(), "{run:?}");

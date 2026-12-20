@@ -1716,8 +1716,17 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         sample: (every_eval && sample > 0).then_some(&s),
         ..Default::default()
     };
-    let again = (save.filter(|_| t.can_sample() && !t.has_chats()))
-        .map(|load| sample_command(path, load, &o));
+    let again = save.filter(|_| t.can_sample() && !t.has_chats());
+    let again = again.map(|load| match t.sources[0].1 {
+        frugl_train::Source::Lines(_) => {
+            format!("talk to it: {}", saved_command("chat", path, load, &o))
+        }
+        // Another seed gives another text.
+        _ => format!(
+            "more text: {} --seed 7",
+            saved_command("sample", path, load, &o)
+        ),
+    });
     let save = save.map(|path| Save { path, learned });
     // Open the log before the long part, so that a bad path fails first.
     let log = log
@@ -1725,22 +1734,22 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
         .transpose()?;
     let report = Report { warmup, log };
     train_with(&t, &engine, run, from, &report, &s, save)?;
-    if let Some(command) = again {
-        println!("more text: {command}");
+    if let Some(again) = again {
+        println!("{again}");
     }
     Ok(())
 }
 
-/// The command that samples the model that a run of program `path` with the
-/// options `o` saved to `load`. Another seed gives another text.
-fn sample_command(path: &str, load: &Path, o: &Common) -> String {
+/// The `frugl {cmd}` command for the model that a run of program `path` with
+/// the options `o` saved to `load`.
+fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
     let safe =
         |c: char| c.is_alphanumeric() || c == std::path::MAIN_SEPARATOR || "._-+:=@%,".contains(c);
     let arg = |p: &str| match p.chars().all(safe) {
         true => p.to_string(),
         false => format!("'{}'", p.replace('\'', r"'\''")),
     };
-    let mut command = format!("frugl sample {}", arg(path));
+    let mut command = format!("frugl {cmd} {}", arg(path));
     let files = [
         ("--load", Some(load)),
         ("--data", o.data),
@@ -1751,7 +1760,7 @@ fn sample_command(path: &str, load: &Path, o: &Common) -> String {
             command += &format!(" {name} {}", arg(&file.display().to_string()));
         }
     }
-    command + " --seed 7"
+    command
 }
 
 /// What a run reports besides the losses it prints.
