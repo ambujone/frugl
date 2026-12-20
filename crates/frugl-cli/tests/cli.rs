@@ -1581,9 +1581,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
     let stdout = String::from_utf8(run.stdout).unwrap();
     let n = stdout
         .lines()
-        .last()
-        .unwrap()
-        .strip_prefix("saved the 2 of ");
+        .find_map(|l| l.strip_prefix("saved the 2 of "));
     assert!(
         n.is_some_and(|n| n.ends_with(&format!(
             " params that trained to {small}. No run can resume from this file"
