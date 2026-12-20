@@ -1,0 +1,58 @@
+/* The look of teach.html, the same as on the brain page. Three sizes of text: --large, --medium and --small. */
+:root { --ground: #06080c; --white: #f3f5f8; --gray: #c3ccd8; --edge: #3b4656; --panel: #10161f; --gold: #ffc46b; --large: 34px; --medium: 19px; --small: 16px; --side: 16px; color-scheme: dark; }
+*, ::before, ::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: smooth; }
+body { margin: 0; background: var(--ground); color: var(--white); font: 500 var(--medium)/26px system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
+:focus { outline: none; } :focus-visible { outline: 3px solid #6db3ff; outline-offset: 3px; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+button, input { font: inherit; } p, ul { margin: 0; padding: 0; } ul { list-style: none; } a { color: var(--white); text-underline-offset: 5px; }
+
+#stage { position: relative; isolation: isolate; overflow: hidden; min-height: max(600px, min(100svh, 1200px)); padding: 12px var(--side) 0; display: flex; flex-direction: column; text-align: center; background: radial-gradient(ellipse 80% 42% at 50% 30%, #111824, transparent); }
+#stage > * { flex: none; }
+#dots { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.6s; touch-action: pan-y; cursor: grab; -webkit-tap-highlight-color: transparent; } #dots.there { opacity: 1; } #dots:active { cursor: grabbing; }
+#title { margin: 4px 0 0; font-size: var(--large); line-height: 38px; font-weight: 780; letter-spacing: -0.03em; text-wrap: balance; }
+#title.long { font-size: 24px; line-height: 28px; overflow-wrap: anywhere; }
+#stage > #room { flex: 1 1 0; min-height: 60px; pointer-events: none; }
+
+/* What the reader says stands on the right and what the AI says on the left, as in every chat. */
+#chat { width: 100%; max-width: 520px; margin: 0 auto; pointer-events: none; }
+#asked { width: fit-content; max-width: 88%; margin: 0 0 8px auto; padding: 8px 16px; border-radius: 20px 20px 4px 20px; background: #24405f; text-align: left; overflow-wrap: anywhere; }
+#said { width: fit-content; max-width: 100%; min-height: 64px; padding: 14px 18px; border-radius: 20px 20px 20px 4px; background: rgb(16 22 31 / 0.88); border: 1px solid var(--edge); text-align: left; font-size: 26px; line-height: 34px; font-weight: 700; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+#said.raw { color: var(--gray); font-size: 20px; line-height: 28px; font-weight: 550; letter-spacing: 0; } #said.long { font-size: 20px; line-height: 28px; } #said.mine { border-color: var(--gold); }
+#line { min-height: 56px; padding: 10px 0 4px; display: grid; place-content: center; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
+#line.asks { font-size: 26px; line-height: 32px; font-weight: 700; }
+#live { min-height: 30px; padding-bottom: 8px; color: var(--gray); font-size: var(--small); line-height: 22px; font-variant-numeric: tabular-nums; text-wrap: balance; overflow-wrap: anywhere; }
+#bar { width: 100%; max-width: 420px; height: 4px; margin: 26px auto; border-radius: 2px; background: var(--edge); overflow: hidden; } #bar i { display: block; height: 100%; background: var(--gold); transform-origin: 0 0; transform: scaleX(0); }
+
+#row { width: 100%; max-width: 420px; margin: 0 auto; display: grid; gap: 8px; }
+.go { min-height: 56px; padding: 8px 20px; border: 2px solid var(--white); border-radius: 28px; background: var(--white); color: #0d131b; font-weight: 650; line-height: 22px; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; } .go:active { scale: 0.97; }
+.second { min-height: 48px; border-color: var(--edge); background: var(--ground); color: var(--white); }
+#row .third { min-height: 44px; border: 0; background: none; color: var(--gray); font-weight: 550; text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 1px; cursor: pointer; }
+#row.three { grid-template-columns: 1fr 1fr; } #row.three > :first-child { grid-column: 1 / 3; } #row.three > * { padding: 4px 8px; } #row.three .third { min-height: 48px; border: 2px solid var(--edge); border-radius: 28px; color: var(--white); font-weight: 650; text-decoration: none; }
+form { display: flex; gap: 8px; } input[type=text] { flex: 1; min-width: 0; height: 52px; padding: 0 18px; border: 2px solid var(--edge); border-radius: 26px; background: var(--panel); color: var(--white); } input::placeholder { color: #8b97a6; opacity: 1; }
+#tell { width: 100%; max-width: 420px; margin: 0 auto 8px; } #tell input { height: 56px; border-radius: 28px; border-color: var(--gray); } #tell .go { flex: none; }
+#talk { width: 100%; max-width: 520px; margin: 10px auto 0; }
+#chips { display: flex; gap: 8px; margin: 0 calc(-1 * var(--side)) 8px; padding: 2px var(--side); overflow-x: auto; scrollbar-width: none; } #chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; max-width: 80vw; min-height: 44px; padding: 8px 16px; border: 1px solid #52627a; border-radius: 22px; background: #16202d; color: var(--white); font-size: var(--small); line-height: 20px; cursor: pointer; overflow-wrap: anywhere; touch-action: manipulation; }
+#send { flex: none; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; background: #24405f; color: var(--white); font-size: 24px; cursor: pointer; } #tiny { margin-top: 4px; color: var(--gray); font-size: 14px; line-height: 20px; }
+.links { width: 100%; min-height: 44px; margin-top: 4px; display: flex; justify-content: space-between; } .links a { display: grid; place-content: center; min-height: 44px; color: var(--gray); font-size: var(--small); font-weight: 550; text-decoration: none; } .links a:hover { color: var(--white); }
+#stage button:disabled { opacity: 0.5; cursor: default; }
+
+main { max-width: 720px; margin: 0 auto; padding: 48px var(--side) 64px; } main > section { margin-bottom: 56px; } h2 { margin: 0 0 12px; font-size: 26px; line-height: 32px; font-weight: 750; letter-spacing: -0.02em; text-wrap: balance; } main p { margin: 0 0 16px; color: #d3dae3; }
+footer { font-size: var(--small); line-height: 24px; } main footer a { display: inline-block; padding: 10px 24px 10px 0; } main footer p { color: var(--gray); } main footer p a { padding: 0; color: inherit; display: inline; }
+
+@media (max-width: 899px) and (max-height: 619px) { #title { font-size: 28px; line-height: 32px; } }
+@media (max-width: 359px) { :root { --large: 28px; --medium: 17px; } #said { font-size: 22px; line-height: 30px; } .go { padding: 8px 14px; } }
+/* A computer: the brain on the left and the talk on the right. */
+@media (min-width: 900px) and (min-height: 500px) {
+  :root { --large: 56px; --medium: 20px; --small: 17px; --side: 32px; }
+  #stage { display: grid; grid-template-columns: 1fr min(44vw, 560px); grid-template-rows: 1fr repeat(7, auto) 1fr auto; column-gap: 24px; text-align: left; padding-top: 0; background: radial-gradient(ellipse 42% 60% at 28% 46%, #111824, transparent); }
+  #stage > :not(#dots) { grid-column: 2; } #stage > #room { grid-column: 1; grid-row: 1 / 10; min-height: 0; margin: 40px 0; }
+  #title.long { font-size: 36px; line-height: 42px; } #title { grid-row: 1; align-self: end; line-height: 58px; margin: 24px 0 28px; } #chat { grid-row: 2; max-width: none; } #line { grid-row: 3; place-content: center start; font-size: 22px; line-height: 30px; padding-top: 16px; } #live { grid-row: 4; } #bar { grid-row: 5; margin-left: 0; } #tell { grid-row: 5; margin-left: 0; } #row { grid-row: 6; margin-left: 0; } #talk { grid-row: 7; margin-left: 0; margin-top: 20px; } #stage > .links { grid-row: 10; grid-column: 1 / 3; }
+  #said { font-size: 34px; line-height: 42px; } #said:is(.raw, .long) { font-size: 24px; line-height: 32px; } #chips { flex-wrap: wrap; margin: 0 0 12px; padding: 0; overflow: visible; } .chip { max-width: 100%; }
+}
+@media (min-width: 900px) and (max-height: 699px) { :root { --large: 40px; } #title { margin: 12px 0 12px; line-height: 44px; } }
+/* A phone on its side: the page scrolls. */
+@media (max-height: 499px) { #stage { min-height: 0; } #stage > #room { flex: none; height: 200px; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } html { scroll-behavior: auto; } }

@@ -1,0 +1,73 @@
+/* The names part of teach.html. */
+#names { --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 17px; line-height: 1.5; }
+#names .muted { color: #b4b4ba; }
+#names h3 { font-size: 20px; line-height: 1.3; }
+#names .button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 18px; font-size: 16px; font-weight: 600; text-decoration: none; border: 1px solid #55555c; border-radius: 10px; background: none; color: #ffffff; }
+#names .button:hover { border-color: #ffffff; }
+#names .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+#names .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 0; max-width: none; }
+#names .stage { background: #1b1b1f; border: 1px solid #303035; border-radius: 18px; overflow: hidden; scroll-margin-top: 12px; }
+#names .setup { padding: 22px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; border-bottom: 1px solid #303035; }
+#names .lists { display: flex; flex-wrap: wrap; gap: 8px; border: 0; margin: 0; padding: 0; min-width: 0; }
+#names .lists legend { padding: 0; margin: 0 0 8px; font-weight: 600; }
+#names .lists label { position: relative; cursor: pointer; }
+#names .lists input { position: absolute; opacity: 0; inset: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+#names .lists span { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 16px; border: 1px solid #55555c; border-radius: 999px; font-weight: 600; font-size: 16px; }
+#names .lists input:checked + span { background: #f47230; border-color: #f47230; color: #0f0f11; }
+#names .lists input:focus-visible + span { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+#names .go { margin-left: auto; align-self: flex-end; min-width: 190px; min-height: 52px; font-size: 18px; }
+#names button.button { font-family: inherit; cursor: pointer; }
+#names button:disabled { opacity: 0.55; cursor: default; }
+#names .paste { flex: 1 1 100%; }
+#names .paste textarea { width: 100%; min-height: 132px; font: 16px/1.45 var(--mono); padding: 12px 14px; border-radius: 10px; border: 1px solid #55555c; background: #0f0f11; color: #ffffff; resize: vertical; }
+#names .paste p, #names .say { font-size: 15px; color: #b4b4ba; margin: 6px 0 0; max-width: none; }
+#names .say { flex: 1 1 100%; margin: 0; }
+#names .say.bad { color: #ff8f8f; }
+#names .show { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
+#names .now { padding: 22px 24px 24px; min-height: 330px; }
+#names .now h2, #names .facts h2 { font-size: 15px; font-weight: 600; letter-spacing: 0; color: #b4b4ba; margin: 0 0 10px; line-height: 1.4; }
+#names .big { list-style: none; margin: 0; padding: 0; min-height: 264px; }
+#names .big li { font-size: clamp(25px, 3.5vw, 38px); line-height: 44px; height: 44px; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color 0.3s; }
+#names .facts { padding: 22px 24px; border-left: 1px solid #303035; display: flex; flex-direction: column; }
+#names .three { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 8px 16px; margin: 0 0 18px; }
+#names .three b { display: block; font-size: clamp(22px, 2.5vw, 30px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+#names .three span { font-size: 14px; color: #b4b4ba; }
+#names .facts canvas { width: 100%; height: 150px; display: block; }
+#names .facts p { font-size: 15px; color: #dcdce0; margin: 10px 0 0; }
+#names .progress { height: 4px; background: #303035; }
+#names .progress i { display: block; height: 100%; width: 0; background: #f47230; }
+#names .done { padding: 24px; border-top: 1px solid #303035; }
+#names .done h2 { font-size: clamp(26px, 3.4vw, 38px); margin: 0 0 6px; }
+#names .done h2:focus { outline: none; }
+#names .story { display: grid; gap: 0; margin: 18px 0 24px; padding: 0; list-style: none; font-size: 17px; }
+#names .story li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid #303035; }
+#names .story span { color: #b4b4ba; font-size: 15px; font-variant-numeric: tabular-nums; padding-top: 1px; }
+#names .story b { font-weight: 600; overflow-wrap: anywhere; }
+#names .grid { list-style: none; margin: 14px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+#names .grid li { background: #26262a; border-radius: 12px; padding: 12px 14px; font-weight: 700; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+#names .grid span { display: block; font-size: 13px; font-weight: 600; margin-top: 4px; color: #53c556; }
+#names .grid .copied { background: none; border: 1px dashed #55555c; color: #b4b4ba; }
+#names .grid .copied span { color: #b4b4ba; }
+#names .ask { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 22px 0 0; }
+#names .ask label { font-weight: 600; flex: 0 1 300px; }
+#names .ask input { display: block; width: 100%; margin-top: 6px; min-height: 46px; padding: 8px 14px; font: inherit; border-radius: 10px; border: 1px solid #55555c; background: #0f0f11; color: #ffffff; }
+#names .picture { width: 100%; max-width: 600px; border-radius: 12px; border: 1px solid #303035; display: block; margin: 12px 0 0; }
+#names .done h3 { margin: 32px 0 4px; }
+#names .done .cta { margin-top: 16px; }
+@media (max-width: 760px) {
+  #names .cta .button { flex: 1 1 auto; }
+  #names .setup { padding: 16px; }
+  #names .go { width: 100%; margin: 4px 0 0; }
+  #names .show { grid-template-columns: minmax(0, 1fr); }
+  #names .now { padding: 16px; min-height: 0; }
+  #names .big { min-height: 216px; }
+  #names .big li { line-height: 36px; height: 36px; font-size: 26px; }
+  #names .facts { border-left: 0; border-top: 1px solid #303035; padding: 16px; }
+  #names .facts canvas { height: 120px; }
+  #names .done { padding: 20px 16px; }
+  #names .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #names .grid li { font-size: 16px; padding: 10px 12px; letter-spacing: -0.02em; }
+  #names .story li { grid-template-columns: 84px minmax(0, 1fr); }
+  #names .ask label { flex: 1 1 100%; }
+  #names .ask .button { flex: 1 1 auto; }
+}
