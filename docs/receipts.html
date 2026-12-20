@@ -402,7 +402,9 @@ function compare(answer, right) {
     const match = pairs.get(item);
     if (!match) {
       item.off = { count: true, name: true, price: true };
-      wrong.push(`“${item.name}” should not be in the table.`);
+      wrong.push(amount(item.price) === "0"
+        ? `“${item.name}” costs 0 and should not have its own line. Free extras and parts of a deal belong to the item above them.`
+        : `“${item.name}” should not be in the table.`);
       continue;
     }
     for (const part of ["name", "count", "price"]) {
