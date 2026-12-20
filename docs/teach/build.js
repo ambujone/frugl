@@ -154,6 +154,7 @@
     person = { facts: {}, own: [] };
     await learn({ program: "count", steps: false });
     line("It knows nothing yet. Every word is a guess.");
+    if (!keeps()) live("Open this page in your browser if you want to keep your AI.");
     for (;;) {
       if (await offer("1. Let it count words", "", "Open an AI you saved") === 0) break;
       if (await openFile()) return keep();
@@ -215,10 +216,19 @@
   }
 
   // --- A file to keep ---
+  // The browser inside another app often drops a download without a word. Some of them can hand a file to the phone.
+  const agent = navigator.userAgent, inApp = /FBAN|FBAV|Instagram|LinkedInApp|Twitter|TikTok|Snapchat|Pinterest|; wv\)/.test(agent) || /iPhone|iPad/.test(agent) && !/Safari\//.test(agent);
+  const hands = (files) => { try { return navigator.canShare({ files }); } catch { return false; } };
+  const keeps = () => !inApp || hands([new File(["{}"], "a.json", { type: "application/json" })]);
   async function save() {
-    const { file } = await work({ type: "save" });
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ ...file, person })], { type: "application/json" }));
+    if (!keeps()) return live("This app cannot save files. Open this page in your browser to keep an AI.");
+    const { file } = await work({ type: "save" }), text = JSON.stringify({ ...file, person });
     const name = (person.name ?? "my-ai").replace(/[^\p{L}\p{M}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "") || "my-ai";
+    if (inApp) {
+      try { await navigator.share({ files: [new File([text], name + ".json", { type: "application/json" })] }); } catch { return live("It is not saved yet. Press the button again."); }
+      return live(`Open ${name}.json here any time.`);
+    }
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     Object.assign(document.createElement("a"), { href: url, download: name + ".json" }).click();
     setTimeout(() => URL.revokeObjectURL(url), 10000);
     live(`Saved as ${name}.json. Open it here any time.`);
