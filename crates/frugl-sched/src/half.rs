@@ -9,7 +9,7 @@
 //!
 //! - A forward value is stored as it is. If only such GEMMs read it, the
 //!   kernel that makes it stores f16 in place of f32.
-//! - The weights that a GEMM reads are copied for it, as they are.
+//! - The weights that GEMMs read are copied once a step, as they are.
 //! - Any other value, such as the gradient of an activation, stays in f32
 //!   and has a copy times a scale. The kernel that makes the value also
 //!   finds the largest magnitude of each row. Two more kernels bring the
@@ -60,6 +60,10 @@ const ROW: usize = 4096;
 /// What a GEMM multiplies by to make up for the scales of its operands.
 type Factors = ([Option<BufferId>; 2], [f32; 2]);
 
+/// The buffer of an operand, with the offset, the row length, the rows and
+/// the columns of its matrix if that has a copy of its own.
+type Place = (BufferId, Option<[usize; 4]>);
+
 /// An operand in f16.
 #[derive(Clone)]
 struct Half {
@@ -82,8 +86,7 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
             KernelBody::Loop(_) => None,
         })
         .collect();
-    // Params by matrix and GEMM, temps by buffer.
-    let mut made: Vec<((BufferId, Option<[usize; 5]>), Half)> = Vec::new();
+    let mut made: Vec<(Place, Half)> = Vec::new();
     let mut factors: Vec<(Factors, BufferId)> = Vec::new();
     for (i, operands) in gemms {
         let halves = [0, 1].map(|o| {
@@ -93,7 +96,7 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
                 unreachable!("kernel {i} is a GEMM")
             };
             let [rows, cols] = stored(g)[o];
-            let key = (m.buf, param.then_some([m.offset, m.ld, rows, cols, i]));
+            let key = (m.buf, param.then_some([m.offset, m.ld, rows, cols]));
             if let Some((_, half)) = made.iter().find(|(k, _)| *k == key) {
                 return half.clone();
             }
@@ -222,7 +225,8 @@ impl Halver {
         })
     }
 
-    /// The copy of the matrix `m` of a param that GEMM `i` reads.
+    /// The copy of the matrix `m` of a param, which GEMM `i` reads before
+    /// any other does.
     fn weights(
         &mut self,
         p: &mut KernelProgram,
