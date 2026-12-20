@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Parts come with frugl: you can call `linear`, `norm`, `gelu` and `attention` and train with `AdamW` without writing them. The list of names example takes 37 lines that way where it took 64, without comments and blank lines, and compiles to the same step. `frugl parts` shows their source to read or to copy and change. Your own function of the same name is used in place of a part, so programs that compiled before compile to the same step.
 - Errors say what to write. `epochs 3;` asks "did you mean `steps`?", a misspelled param, name or setting of the optimizer gets the near one and a forgotten `.T` gets the line to write, such as `m.up[l].T`.
 - `frugl check` and `frugl train` say when a program names held-out data and never tests on it and give the `eval` line to add. `frugl check` also says that it does not check the files and the budget. After `--save` `frugl train` prints the `frugl sample` command for the saved model.
 - A `train` block takes several `data` lines, one for each source. The list with commas works as before.

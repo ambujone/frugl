@@ -138,7 +138,7 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   `const`, `model`, `param`, `fn`, `let`, `return`, `for`, `in`,
   `optimizer`, `state`, `step`, `train` and `as`.
 - A constant or function may not take the name of a builtin. A local
-  variable may.
+  variable may. Any item may take the name of a part that comes with frugl.
 
 ## Constants and compile-time numbers
 
@@ -542,14 +542,10 @@ This is the full list, taken from `BUILTINS` in
 | `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
 | `tokens("file", B, T)` | A data source. Allowed only in a `data` clause. |
 
-There is no `sigmoid`, `relu` or `gelu`. `relu(x)` is
-`max(x, 0.0)`. Write the other two as functions, as the examples do:
+There is no `sigmoid` and no `relu`. `relu(x)` is `max(x, 0.0)`. Write a
+sigmoid as a function:
 
 ```
-fn gelu[..S](x: f32[..S]) -> f32[..S] {
-  return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));
-}
-
 fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
   return 0.5 + 0.5 * tanh(0.5 * x);
 }
@@ -572,6 +568,38 @@ fn hidden[..S, I, O](x: f32[..S, I], w: f32[O, I]) -> f32[..S, O] {
 The step number is the one the optimizer's `step` receives, under the same
 name. A program that calls `dropout` cannot have a param with that name.
 
+## Parts that come with frugl
+
+You can call these without writing them. There is nothing to import:
+
+| Part | What it does |
+| --- | --- |
+| `linear(x, w)` | `x @ w.T`: turns the last axis of `x` from `I` into `O` numbers with a table `w` of shape `[O, I]`. No bias. |
+| `norm(x, scale)` | RMSNorm over the last axis, times `scale`. |
+| `gelu(x)` | GELU in its tanh form, as in GPT-2. |
+| `attention(query, key, value, heads)` | Causal attention with `heads` heads over three tensors `[B, T, C]`. It never sees later places. `C` has to be a multiple of `heads`. |
+| `AdamW(lr, b1 = 0.9, b2 = 0.999, eps = 1e-8, wd = 0.0)` | The [optimizer](#optimizers) of the same name. |
+
+```
+const C = 64;
+
+fn block(x: f32[8, 32, C], qkv: f32[3*C, C], out: f32[C, C], scale: f32[C]) -> f32[8, 32, C] {
+  let h = linear(norm(x, scale), qkv);
+  let look = attention(h[:, :, 0:C], h[:, :, C:2*C], h[:, :, 2*C:3*C], 4);
+  return x + linear(look, out);
+}
+```
+
+They are frugl source and not a black box. `frugl parts` lists them and
+`frugl parts attention` prints one. To change a part copy it into your
+program: your own function or optimizer of the same name is used in its
+place. An error inside a part points to your call.
+
+What a part computes never changes, so a program gives the same results with
+a later frugl. [examples/names/names.frugl](../examples/names/names.frugl)
+uses all five and [docs/teach/names.frugl](teach/names.frugl) is the same
+program with every part written out. Both compile to the same step.
+
 ## Optimizers
 
 ```
@@ -589,7 +617,9 @@ optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.999, eps: f32 = 1e-8, wd: f3
 ```
 
 An optimizer is the update for one param. The compiler copies it for every
-param of the model, at that param's shape.
+param of the model, at that param's shape. This AdamW
+[comes with frugl](#parts-that-come-with-frugl), so a program that uses it as
+it is can leave it out.
 
 - The hyperparameters in parentheses all have type `f32`. One with a
   default is a compile-time constant and the `train` block may give it
