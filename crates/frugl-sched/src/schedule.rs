@@ -1721,6 +1721,77 @@ impl Sched<'_> {
         out
     }
 
+    /// Adds the rows of `x` to those of `out` that `idx` names with a matmul
+    /// of a table of zeros and ones, if `out` has few rows, as the gradient
+    /// of a small token table does. `beta` is 0 for a new `out` and 1 for one
+    /// that holds what the sums start from. The matmul takes a fraction of
+    /// the time of adding the rows one after another.
+    fn sum_by_matmul(
+        &mut self,
+        x: &Val,
+        (idx, ity): (&Val, &TensorType),
+        (out, ty, beta): (BufferId, &TensorType, f32),
+        src: &Src,
+        label: String,
+    ) -> bool {
+        const ROWS: usize = 256;
+        let (rows, cols, n) = (ty.shape[0], ty.shape[1], ity.elems());
+        let Val::View(w) = x else { return false };
+        let plain = w.is_contiguous() && self.p.buffer(w.buf).dtype == DType::F32;
+        if !plain || ty.dtype != DType::F32 || rows > ROWS || n < rows {
+            return false;
+        }
+        // The row of each token has a one at its index.
+        let oty = ty.with_shape([&ity.shape[..], &[rows]].concat());
+        let name = format!("{}.ones", self.p.buffer(out).name);
+        let ones = self.temp(name, &oty, &src.origin);
+        let mut at = contiguous(&oty.shape);
+        let mut lb = Lb::default();
+        lb.pass(vec![rows]);
+        let zero = lb.def(DType::F32, Inst::Const(0.0));
+        lb.store(access(ones, 0, at.clone()), zero, false);
+        lb.pass(Vec::new());
+        let one = lb.def(DType::F32, Inst::Const(1.0));
+        let index = Some(Indexed {
+            reg: lb.load(idx, DType::I32, |w| w.strides.clone()),
+            stride: 1,
+            bound: rows,
+        });
+        at.pop();
+        let one_at = Access {
+            index,
+            ..access(ones, 0, at)
+        };
+        lb.store(one_at, one, false);
+        let nest = lb.finish(ity.shape.clone(), true);
+        self.push(src, format!("{label} (ones)"), KernelBody::Loop(nest));
+        let matrix = |buf: BufferId, offset: isize, ld: usize| Matrix {
+            buf,
+            dtype: DType::F32,
+            offset: offset as usize,
+            ld,
+            batch_stride: 0,
+        };
+        let gemm = Gemm {
+            batch: 1,
+            m: rows,
+            n: cols,
+            k: n,
+            ta: true,
+            tb: false,
+            a: matrix(ones, 0, rows),
+            b: matrix(w.buf, w.offset, cols),
+            c: matrix(out, 0, cols),
+            alpha: 1.0,
+            beta,
+            n_limit: None,
+            k_limit: None,
+            pick: None,
+        };
+        self.push(src, label, KernelBody::Gemm(gemm));
+        true
+    }
+
     /// The limit at the value of node `p`, a stored i32 of one element, if
     /// node `id`, which is scheduled now, can read it.
     fn limit(&self, p: NodeId, id: NodeId) -> Option<Limit> {
@@ -2057,6 +2128,18 @@ impl Sched<'_> {
                         None => (self.temp(name(), ty, &src.origin), Some(arg(2))),
                     },
                 };
+                let beta = match &init {
+                    None => Some(1.0),
+                    Some(Val::Const(_)) if !has_acc => Some(0.0),
+                    Some(_) => None,
+                };
+                if let Some(beta) = beta
+                    && self.target == Target::Cuda
+                    && (axis, suffix) == (0, 1)
+                    && self.sum_by_matmul(&x, (&idx, ity), (out, ty, beta), &src, label())
+                {
+                    return ew_view(out);
+                }
                 let os = contiguous(&ty.shape);
                 let mut lb = Lb::default();
                 if self.target.gpu() {

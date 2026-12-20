@@ -913,7 +913,8 @@ fn scatter_add_into_an_accumulator() {
 
 /// A scatter_add of more rows than threads share runs 32 threads for each
 /// column, from zeros, into an accumulator and along the last axis. Some
-/// rows come several times and some not at all.
+/// rows come several times and some not at all. One to 3 rows is a matmul
+/// with a table that one thread for each token writes.
 #[test]
 fn scatter_add_of_many_rows() {
     let n = check(Case {
@@ -924,7 +925,8 @@ fn scatter_add_of_many_rows() {
         int_bounds: &[("idx", 70), ("few", 3)],
         scalars: &[],
     });
-    assert_eq!((n.scatters, n.threads, n.serial), (4, 0, 0));
+    assert_eq!((n.scatters, n.threads, n.serial), (3, 1, 0));
+    assert_eq!(n.gemm, 2);
 }
 
 /// Sums over the columns of matrices take 32 columns a block if there are
@@ -1182,10 +1184,11 @@ fn rows_join_only_their_own_sums() {
 /// each of two key and value heads, over a batch of `batch` rows of 40
 /// tokens, with `scores` as the operand of its softmax. Queries, keys and
 /// values come from tables of their own, so no gradient is a sum of
-/// matmuls, whose last bits CUDA does not keep.
+/// matmuls, whose last bits CUDA does not keep. The tables have more rows
+/// than a batch has tokens, so no matmul adds up their gradients.
 fn attention_step(batch: usize, heads: usize, scores: &str) -> Graph {
     let src = format!(
-        "const V = 11;  const B = {batch};  const T = 40;
+        "const V = 128;  const B = {batch};  const T = 40;
 const NKV = 2;  const G = {heads};  const HS = 8;
 const QC = NKV * G * HS;  const KC = NKV * HS;
 
@@ -1238,15 +1241,15 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
     let padded = "causal_mask(where(keep, s, -1e9))";
     let masked = "softmax_bwd+causal_mask+mul";
     for (name, batch, heads, scores, grad, loops) in [
-        ("causal", 3, 2, causal, masked, (23, 19)),
-        ("window", 3, 2, "causal_mask(s, window=5)", masked, (23, 19)),
+        ("causal", 3, 2, causal, masked, (25, 21)),
+        ("window", 3, 2, "causal_mask(s, window=5)", masked, (25, 21)),
         (
             "padded",
             3,
             2,
             padded,
             "softmax_bwd+causal_mask+where+mul",
-            (23, 19),
+            (25, 21),
         ),
         (
             "padded_only",
@@ -1254,10 +1257,10 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
             2,
             "where(keep, s, -1e9)",
             "softmax_bwd+where+mul",
-            (23, 19),
+            (25, 21),
         ),
         ("no_groups", 3, 1, causal, masked, (16, 14)),
-        ("batch_of_one", 1, 2, causal, masked, (17, 17)),
+        ("batch_of_one", 1, 2, causal, masked, (19, 19)),
     ] {
         let g = attention_step(batch, heads, scores);
         let src: &'static str = Box::leak(text::print(&g).into_boxed_str());
