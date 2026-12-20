@@ -3,6 +3,7 @@
 User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
 
 ## Unreleased
+- Web page: [Receipt text in. Clean table out.](https://ambujone.github.io/frugl/receipts.html) shows real receipts next to the tables that a tiny AI wrote for them before and after training, with every mistake marked. It also says when to teach your own AI and when to take a big one and how to try it on your own spreadsheet.
 
 ## 0.5.11 (2026-12-20)
 
