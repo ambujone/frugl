@@ -374,6 +374,7 @@ fn kernel(
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads, zeros),
         Launch::Columns { threads } => columns(&mut w, p, &ptrs, l, threads),
+        Launch::Scatter => scatter(&mut w, p, &ptrs, l),
         Launch::Threads => in_order(&mut w, p, &ptrs, l, l.outer.len()),
         Launch::Scan => in_order(&mut w, p, &ptrs, l, l.outer.len() - l.ordered),
         Launch::Serial => in_order(&mut w, p, &ptrs, l, 0),
@@ -759,6 +760,58 @@ fn columns(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads
         slot += accs.len();
     }
     writeln!(w, "}}").unwrap();
+}
+
+/// A scatter_add with [`SIMD`] simdgroups for each `SIMD` neighbouring
+/// columns. The threads of simdgroup `j` read every index and take the rows
+/// of the result that are `j` modulo `SIMD`, so one thread adds the rows
+/// that go to an element, in the order of C. The lanes of a simdgroup take
+/// the same rows and touch neighbouring elements.
+fn scatter(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest) {
+    let cols: usize = l.outer.iter().product();
+    let (add, first) = l.passes.split_last().expect("a scatter_add has a pass");
+    let index = add.stores[0].access.index.as_ref();
+    let at = index.expect("it stores at an index").reg;
+    writeln!(w, "({ARGS}, uint t_ [[thread_position_in_grid]])\n{{").unwrap();
+    writeln!(
+        w,
+        "    uint col_ = t_ / {}u * {SIMD}u + t_ % {SIMD}u, j_ = t_ / {SIMD}u % {SIMD}u;",
+        SIMD * SIMD
+    )
+    .unwrap();
+    writeln!(w, "    if (col_ >= {cols}u)\n        return;").unwrap();
+    digits(w, "    ", "col_", &l.outer, 0);
+    ptrs.declare(w, p);
+    writeln!(w, "    device int *status_ = (device int *)A_;").unwrap();
+    let mut ix = 0;
+    for pass in first {
+        let n = pass.inner[0];
+        writeln!(w, "    for (uint n_ = j_; n_ < {n}u; n_ += {SIMD}u) {{").unwrap();
+        digits(w, "        ", "n_", &pass.inner, l.outer.len());
+        iteration(w, "        ", p, ptrs, l, pass, &mut ix);
+        writeln!(w, "    }}").unwrap();
+    }
+    let n: usize = add.inner.iter().product();
+    writeln!(w, "    for (uint n_ = 0; n_ < {n}u; n_++) {{").unwrap();
+    digits(w, "        ", "n_", &add.inner, l.outer.len());
+    let (index, rest) = add.insts.iter().cloned().partition(|(r, _)| *r == at);
+    let index = Pass {
+        insts: index,
+        ..Pass::default()
+    };
+    iteration(w, "        ", p, ptrs, l, &index, &mut ix);
+    writeln!(
+        w,
+        "        if ((uint)r{} % {SIMD}u != j_)\n            continue;",
+        at.0
+    )
+    .unwrap();
+    let rest = Pass {
+        insts: rest,
+        ..add.clone()
+    };
+    iteration(w, "        ", p, ptrs, l, &rest, &mut ix);
+    writeln!(w, "    }}\n}}").unwrap();
 }
 
 /// One thread per iteration of the first `split` outer loops. A thread runs

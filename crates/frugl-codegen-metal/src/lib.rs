@@ -9,7 +9,7 @@
 //! layout. Its params start with the same bits. Build all `.c` and `.m`
 //! files with `cc`, [`COMPILE_FLAGS`] and [`LINK_FLAGS`].
 //!
-//! Loop kernels run on the GPU in one of six ways. A parallel kernel
+//! Loop kernels run on the GPU in one of seven ways. A parallel kernel
 //! whose passes store each element at most once, never accumulate into
 //! memory and never store through a runtime index that differs between
 //! iterations runs one thread per element if it has one pass and no
@@ -24,7 +24,9 @@
 //! parallel kernel runs one thread per outer iteration, which runs the
 //! passes in order as C does. A scan runs one thread per iteration of the
 //! loops outside its ordered ones, which keeps the state in memory of its
-//! own. A kernel whose outer iterations may depend on
+//! own. A scatter_add into the rows of a table, as the gradient of token
+//! embeddings is, runs 32 threads per column, each with every 32nd row of
+//! the table. A kernel whose outer iterations may depend on
 //! each other runs on one thread. Programs for the GPU should be scheduled
 //! for [`frugl_sched::Target::Gpu`], so that few kernels need one thread.
 //! A GEMM runs as 64x64 tiles of C, one threadgroup per tile, with the
@@ -73,7 +75,8 @@ mod order;
 use frugl_codegen_c::{CSource, CgError, Options, addresses, emit_external};
 use frugl_ir::{DType, ReduceOp};
 use frugl_sched::{
-    Access, Gemm, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction,
+    Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Reg,
+    Store,
 };
 
 /// The fixed host header included by every generated `<name>_metal.m`.
@@ -187,6 +190,9 @@ enum Launch {
     Columns { threads: usize },
     /// One thread per outer iteration, which runs its passes in order.
     Threads,
+    /// [`SIMD`] threads per outer iteration of a scatter_add, each with its
+    /// share of the rows that the sums go to.
+    Scatter,
     /// One thread per iteration of the outer loops before the ordered ones
     /// of a scan. It runs the ordered loops and keeps the state of the scan
     /// in memory of its own.
@@ -222,6 +228,7 @@ impl Launch {
                     Launch::Elementwise => rows * inner(l, 0),
                     Launch::Rows { threads } => rows * threads,
                     Launch::Columns { threads } => rows.div_ceil(SIMD) * threads,
+                    Launch::Scatter => rows.next_multiple_of(SIMD) * SIMD,
                     Launch::Threads => rows,
                     Launch::Scan => l.outer[..l.outer.len() - l.ordered].iter().product(),
                     Launch::Serial
@@ -291,6 +298,9 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
     let rows: usize = l.outer.iter().product();
     if !p.splits(addr, l, true) {
         return match (l.parallel && rows > 1, rows <= max) {
+            (true, true) if rows.checked_mul(2 * SIMD)? <= max && scatters(p, addr, l) => {
+                Some(Launch::Scatter)
+            }
             (true, true) => Some(Launch::Threads),
             (true, false) => None,
             (false, _) => Some(Launch::Serial),
@@ -314,6 +324,52 @@ fn launch(p: &KernelProgram, addr: &[u64], k: &Kernel, gemm: GemmKernel) -> Opti
         false => Launch::Rows { threads },
     };
     (widest <= max && rows.checked_mul(GROUP)? <= max).then_some(launch)
+}
+
+/// Whether `l` is a scatter_add that adds rows to rows of its result at an
+/// index that is the same for all outer iterations, such as the gradient of
+/// a token table. One thread for each column would add them one after
+/// another and wait for memory each time. The last pass only adds to the
+/// result and loads nothing from it. One before it stores what each row
+/// starts from.
+fn scatters(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> bool {
+    let outer = l.outer.len();
+    let Some((add, first)) = l.passes.split_last() else {
+        return false;
+    };
+    let [
+        Store {
+            access,
+            accumulate: true,
+            ..
+        },
+    ] = &add.stores[..]
+    else {
+        return false;
+    };
+    let Some(ix) = &access.index else {
+        return false;
+    };
+    let loads: Vec<(Reg, &Access)> = (add.insts.iter())
+        .filter_map(|(r, i)| match i {
+            Inst::Load(a) => Some((*r, a)),
+            _ => None,
+        })
+        .collect();
+    let starts = |pass: &Pass| {
+        let row = |a: &Access| a.index.is_none() && a.strides.last() == Some(&ix.stride);
+        pass.inner == [ix.bound]
+            && pass.reductions.is_empty()
+            && pass.stores.iter().all(|s| row(&s.access))
+    };
+    add.reductions.is_empty()
+        && p.buffer(access.buf).dtype == DType::F32
+        && access.strides[outer..].iter().all(|&s| s == 0)
+        && loads
+            .iter()
+            .all(|(_, a)| a.index.is_none() && !p.overlap(addr, a, access))
+        && (loads.iter()).any(|(r, a)| *r == ix.reg && a.strides[..outer].iter().all(|&s| s == 0))
+        && first.iter().all(starts)
 }
 
 /// Whether the outer iterations of row kernel `l` are columns that it sums

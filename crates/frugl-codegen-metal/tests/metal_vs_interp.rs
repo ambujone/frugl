@@ -456,6 +456,23 @@ fn scatter_add_into_an_accumulator() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// The gradient of a table with more rows and columns than a simdgroup has
+/// threads, where rows of the table get many sums and others none.
+#[test]
+fn scatter_add_into_a_wide_table() {
+    let n = check(Case {
+        name: "scatter_wide",
+        src: "input x: f32[4,30,40]\ninput idx: i32[4,30]\n\
+              %x = input(x) : f32[4,30,40]\n%i = input(idx) : i32[4,30]\n\
+              %s = scatter_add(%x, %i, axis=0) : f32[70,40]\noutput s = %s\n",
+        steps: 3,
+        seed: 47,
+        int_bounds: &[("idx", 70)],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
 #[test]
 fn put_along_axis() {
     let n = check(Case {
