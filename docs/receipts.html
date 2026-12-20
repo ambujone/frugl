@@ -245,7 +245,7 @@ CHANGE 7,000</p>
 </tbody>
 <tbody>
 <tr class="row"><th colspan="2" scope="rowgroup">How much memory it needs</th></tr>
-<tr><td>About 1.8 GB. It fits on a normal laptop.</td><td>About 37 GB only to load an open AI that got the same score.</td></tr>
+<tr><td>About 1.8 GB. It fits on a normal laptop.</td><td>About 37 GB only to load an open AI with about the same score.</td></tr>
 </tbody>
 <tbody>
 <tr class="row"><th colspan="2" scope="rowgroup">Who can change it or switch it off</th></tr>
@@ -257,7 +257,7 @@ CHANGE 7,000</p>
 </tbody>
 </table>
 <p><b>The receipt AI runs on a laptop.</b> A MacBook Air with 16 GB read all 187 receipts in about 4 minutes and wrote the same tables as in the test.
-  It needs 20 times less memory than Qwen3.6-35B, an open AI 60 times its size that got 154 right too.</p>
+  It needs 20 times less memory than Qwen3.6-35B, an open AI 60 times its size with about the same score.</p>
 <h3>Can a normal program do this?</h3>
 <p>Often it can and then you need no AI. Here a <a href="https://github.com/ambujone/frugl/blob/main/examples/jobs/receipt/plain.py">program with rules and no AI</a> got everything right on 126 of the 187 receipts.
   The tiny AI got 154. Each shop writes its receipts in its own way and each new way needs a new rule. The tiny AI learned from examples.
@@ -292,7 +292,7 @@ CHANGE 7,000</p>
 <p class="muted">Claude Opus was asked once on December 20, 2026 with a long prompt and 7 examples. It was not trained. The bill is calculated from the length of the
   texts at the list price of that day and excludes discounts. It is not a paid bill. Smaller Claude models cost less. <a href="jobs/receipt-claude.json">All answers of Claude Opus</a></p>
 <p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
-<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) also got 154 and the total on 186. This test is too small to rank the two with 154.
+<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) got 154 in one run and 156 in another. This test is too small to rank it against the tiny AI.
   The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
 </section>
 
