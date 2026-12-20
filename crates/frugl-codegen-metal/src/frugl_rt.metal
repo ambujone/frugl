@@ -211,6 +211,15 @@ static inline float frugl_simd_sum(float v)
     return v;
 }
 
+/* The same sum of the values that one thread holds for the lanes. */
+static inline float frugl_tree_sum(thread float *v)
+{
+    for (ushort m = 16; m > 0; m >>= 1)
+        for (ushort l = 0; l < m; l++)
+            v[l] = v[l] + v[l + m];
+    return v[0];
+}
+
 static inline float frugl_simd_max(float v)
 {
     for (ushort m = 16; m > 0; m >>= 1)

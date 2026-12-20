@@ -373,6 +373,7 @@ fn kernel(
     match launch {
         Launch::Elementwise => elementwise(&mut w, p, &ptrs, l),
         Launch::Rows { threads } => rows(&mut w, p, &ptrs, l, threads, zeros),
+        Launch::Columns { threads } => columns(&mut w, p, &ptrs, l, threads),
         Launch::Threads => in_order(&mut w, p, &ptrs, l, l.outer.len()),
         Launch::Scan => in_order(&mut w, p, &ptrs, l, l.outer.len() - l.ordered),
         Launch::Serial => in_order(&mut w, p, &ptrs, l, 0),
@@ -658,6 +659,104 @@ fn rows(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: u
                 writeln!(w, "    float r{a} = frugl_wide_value(s{a}, c{a});").unwrap();
             }
         }
+    }
+    writeln!(w, "}}").unwrap();
+}
+
+/// The sums of [`rows`] with `threads` threads per column, where the lanes
+/// of a simdgroup take [`SIMD`] neighbouring columns. Each lane runs the
+/// iterations that a simdgroup of a row would and adds its partial sums in
+/// the order of the butterfly. The simdgroups of a column then meet in
+/// threadgroup memory as there. So every sum has the same bits.
+fn columns(w: &mut String, p: &KernelProgram, ptrs: &Ptrs, l: &LoopNest, threads: usize) {
+    let cols: usize = l.outer.iter().product();
+    let simds = threads / SIMD;
+    let per_group = GROUP / threads;
+    let slots: usize = l.passes.iter().map(|pass| pass.reductions.len()).sum();
+    writeln!(
+        w,
+        "({ARGS},\n    uint g_ [[threadgroup_position_in_grid]], uint s_ [[simdgroup_index_in_threadgroup]],\n    uint l_ [[thread_index_in_simdgroup]])\n{{"
+    )
+    .unwrap();
+    if simds > 1 {
+        writeln!(w, "    threadgroup float red_[{}];", slots * GROUP).unwrap();
+    }
+    writeln!(
+        w,
+        "    uint col_ = (g_ * {per_group}u + s_ / {simds}u) * {SIMD}u + l_, j_ = s_ % {simds}u;"
+    )
+    .unwrap();
+    // Columns past the end only take part in the barriers.
+    writeln!(w, "    bool live_ = col_ < {cols}u;").unwrap();
+    digits(w, "    ", "col_", &l.outer, 0);
+    ptrs.declare(w, p);
+    let barrier = "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);";
+    let mut slot = 0;
+    for (i, pass) in l.passes.iter().enumerate() {
+        writeln!(w, "    /* pass {i} */").unwrap();
+        if pass.reductions.is_empty() {
+            writeln!(w, "    if (live_ && j_ == 0) {{").unwrap();
+            digits(w, "        ", "0", &pass.inner, l.outer.len());
+            iteration(w, "        ", p, ptrs, l, pass, &mut 0);
+            writeln!(w, "    }}").unwrap();
+            if simds > 1 && i + 1 < l.passes.len() {
+                writeln!(w, "    {barrier}").unwrap();
+            }
+            continue;
+        }
+        let n = inner(l, i);
+        let accs: Vec<u32> = pass.reductions.iter().map(|red| red.acc.0).collect();
+        for a in &accs {
+            writeln!(w, "    float p{a}_[{SIMD}] = {{}};").unwrap();
+        }
+        writeln!(
+            w,
+            "    for (uint m_ = live_ ? j_ * {SIMD}u : {n}u; m_ < {n}u; m_ += {threads}u)"
+        )
+        .unwrap();
+        writeln!(
+            w,
+            "        for (uint q_ = 0; q_ < {SIMD}u && m_ + q_ < {n}u; q_++) {{\n            uint n{i}_ = m_ + q_;"
+        )
+        .unwrap();
+        digits(
+            w,
+            "            ",
+            &format!("n{i}_"),
+            &pass.inner,
+            l.outer.len(),
+        );
+        for a in &accs {
+            writeln!(w, "            float r{a} = p{a}_[q_];").unwrap();
+        }
+        iteration(w, "            ", p, ptrs, l, pass, &mut 0);
+        for a in &accs {
+            writeln!(w, "            p{a}_[q_] = r{a};").unwrap();
+        }
+        writeln!(w, "        }}").unwrap();
+        for a in &accs {
+            writeln!(w, "    float r{a} = frugl_tree_sum(p{a}_);").unwrap();
+        }
+        if simds > 1 {
+            for (k, a) in accs.iter().enumerate() {
+                let at = (slot + k) * GROUP;
+                writeln!(w, "    red_[{at} + s_ * {SIMD}u + l_] = r{a};").unwrap();
+            }
+            writeln!(w, "    {barrier}").unwrap();
+            for (k, a) in accs.iter().enumerate() {
+                let at = |q| {
+                    format!(
+                        "red_[{} + (s_ - j_ + {q}) * {SIMD}u + l_]",
+                        (slot + k) * GROUP
+                    )
+                };
+                writeln!(w, "    r{a} = {};", at(0)).unwrap();
+                for q in 1..simds {
+                    writeln!(w, "    r{a} = r{a} + {};", at(q)).unwrap();
+                }
+            }
+        }
+        slot += accs.len();
     }
     writeln!(w, "}}").unwrap();
 }

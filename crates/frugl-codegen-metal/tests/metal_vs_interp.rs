@@ -354,6 +354,26 @@ fn reductions() {
     assert_eq!(n.gpu, n.all());
 }
 
+/// Sums over the rows of a matrix run a simdgroup on 32 neighbouring
+/// columns, with one simdgroup for `s`, three for `t` and columns past the
+/// end for both.
+#[test]
+fn column_sums() {
+    let n = check(Case {
+        name: "column_sums",
+        src: "input x: f32[20,33]\ninput y: f32[3,30,70]\n\
+              %x = input(x) : f32[20,33]\n%y = input(y) : f32[3,30,70]\n\
+              %s = reduce_sum(%x, axes=[0]) : f32[33]\n\
+              %t = reduce_sum(%y, axes=[0,1]) : f32[70]\n\
+              output s = %s\noutput t = %t\n",
+        steps: 2,
+        seed: 43,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+}
+
 #[test]
 fn softmax_and_causal_mask() {
     let n = check(Case {

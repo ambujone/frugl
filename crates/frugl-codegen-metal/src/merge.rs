@@ -14,7 +14,7 @@ pub fn merge(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
 /// joined into one.
 pub fn rows(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     frugl_sched::rows(p, addr, |k| match launch(p, addr, k, GemmKernel::Tiled) {
-        Some(Launch::Rows { threads }) => RowLaunch::Rows { threads },
+        Some(Launch::Rows { threads } | Launch::Columns { threads }) => RowLaunch::Rows { threads },
         Some(Launch::Elementwise) => RowLaunch::Elementwise,
         _ => RowLaunch::Other,
     })
