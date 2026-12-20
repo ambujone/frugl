@@ -62,10 +62,17 @@ pub(crate) fn size(src: &str) -> Result<(Expr, Option<Ident>), Diagnostic> {
 }
 
 pub fn parse(src: &str) -> Result<Program, Diagnostic> {
-    let mut p = Parser {
-        toks: lex(src)?,
-        pos: 0,
-    };
+    parse_at(src, 0)
+}
+
+/// Parses `src` with `at` added to every span.
+pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
+    let mut toks = lex(src)?;
+    for t in &mut toks {
+        t.span.lo += at;
+        t.span.hi += at;
+    }
+    let mut p = Parser { toks, pos: 0 };
     let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
         items.push(p.item()?);

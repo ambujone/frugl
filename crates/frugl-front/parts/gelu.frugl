@@ -1,0 +1,5 @@
+// Lets numbers above 0 pass and holds most of the others back.
+// This is the tanh form of GELU, as in GPT-2.
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 * x * (1.0 + tanh(0.7978845608 * (x + 0.044715 * x * x * x)));
+}
