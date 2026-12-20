@@ -41,7 +41,7 @@ pub fn inline(g: &Graph, target: Target) -> Vec<bool> {
     let n = g.nodes.len();
     let fwd = forward(g);
     let fusing = fusing_readers(g);
-    let cuda = target == Target::Cuda;
+    let cuda = target.cuda();
     let cheap = |op: &Op| is_arithmetic(op) || (cuda && matches!(op, Op::Unary(_)));
     // The nodes that read each value, and the last node of the kernel that
     // computes it, as far as values with one reader tell.

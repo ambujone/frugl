@@ -65,6 +65,8 @@ use frugl_sched::{
 use std::collections::HashMap;
 use std::fmt::Write;
 
+pub use frugl_sched::F16_PRODUCTS;
+
 /// The fixed host header included by every generated `<name>.cu`.
 pub const HOST: &str = include_str!("frugl_cuda.h");
 
@@ -200,13 +202,6 @@ pub enum Widen {
     /// other B is scaled as A is.
     F16From(usize),
 }
-
-/// The products of a GEMM from which on a T4 gains more from f16 than
-/// rounding A and an f32 B costs, for [`Widen::F16From`]. With 2^26
-/// products f16 saves about 16 us and rounding takes about 25, and with
-/// 2^28 it is about 65 against 50. The GEMMs of the gradients of a matmul
-/// have as many products as the matmul, so all three run the same way.
-pub const F16_PRODUCTS: usize = 1 << 27;
 
 /// How each loop kernel of `p` runs and `None` for each GEMM, after
 /// consecutive kernels that run one thread per element over the same loops

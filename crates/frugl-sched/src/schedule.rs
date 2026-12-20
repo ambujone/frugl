@@ -2,6 +2,7 @@
 //! into the one kernel that reads them and views folded into strides.
 
 use crate::copies::drop_copies;
+use crate::half::halve;
 use crate::join::{Group, Joins, Role, joins};
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
@@ -181,7 +182,7 @@ enum EwOp {
     SoftmaxBwd,
 }
 
-fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
+pub(crate) fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
     Access {
         buf,
         offset,
@@ -192,7 +193,7 @@ fn access(buf: BufferId, offset: isize, strides: Vec<isize>) -> Access {
 
 /// Builds a [`LoopNest`] pass by pass.
 #[derive(Default)]
-struct Lb {
+pub(crate) struct Lb {
     regs: Vec<DType>,
     passes: Vec<Pass>,
     /// The sum over the row that each [`EwOp::SoftmaxBwd`] subtracts.
@@ -200,14 +201,14 @@ struct Lb {
 }
 
 impl Lb {
-    fn pass(&mut self, inner: Vec<usize>) {
+    pub(crate) fn pass(&mut self, inner: Vec<usize>) {
         self.passes.push(Pass {
             inner,
             ..Pass::default()
         });
     }
 
-    fn cur(&mut self) -> &mut Pass {
+    pub(crate) fn cur(&mut self) -> &mut Pass {
         self.passes.last_mut().expect("a pass is open")
     }
 
@@ -216,17 +217,17 @@ impl Lb {
         Reg(self.regs.len() as u32 - 1)
     }
 
-    fn def(&mut self, dt: DType, inst: Inst) -> Reg {
+    pub(crate) fn def(&mut self, dt: DType, inst: Inst) -> Reg {
         let r = self.new_reg(dt);
         self.cur().insts.push((r, inst));
         r
     }
 
-    fn un(&mut self, u: UnaryOp, x: Reg) -> Reg {
+    pub(crate) fn un(&mut self, u: UnaryOp, x: Reg) -> Reg {
         self.def(DType::F32, Inst::Unary(u, x))
     }
 
-    fn bin(&mut self, b: BinaryOp, x: Reg, y: Reg) -> Reg {
+    pub(crate) fn bin(&mut self, b: BinaryOp, x: Reg, y: Reg) -> Reg {
         let dt = if b.is_comparison() {
             DType::Bool
         } else {
@@ -235,7 +236,7 @@ impl Lb {
         self.def(dt, Inst::Binary(b, x, y))
     }
 
-    fn reduce(&mut self, op: ReduceOp, value: Reg) -> Reg {
+    pub(crate) fn reduce(&mut self, op: ReduceOp, value: Reg) -> Reg {
         self.reduction(op, value, false)
     }
 
@@ -255,7 +256,7 @@ impl Lb {
         acc
     }
 
-    fn store(&mut self, access: Access, value: Reg, accumulate: bool) {
+    pub(crate) fn store(&mut self, access: Access, value: Reg, accumulate: bool) {
         self.cur().stores.push(Store {
             access,
             value,
@@ -382,7 +383,7 @@ impl Lb {
         }
     }
 
-    fn finish(self, outer: Vec<usize>, parallel: bool) -> LoopNest {
+    pub(crate) fn finish(self, outer: Vec<usize>, parallel: bool) -> LoopNest {
         LoopNest {
             outer,
             parallel,
@@ -581,12 +582,23 @@ pub enum Target {
     /// them, and its tensor matmul for q8 and q4 weights takes neither a sum
     /// nor a factor.
     Cuda,
+    /// As [`Target::Cuda`], for a training step whose GEMMs of at least
+    /// `least` products read both operands in f16. The kernels that make
+    /// the operands store them so and every GEMM that reads one shares it
+    /// (see `half.rs`). Sums, params, optimizer states and gradients stay
+    /// in f32.
+    CudaF16 { least: usize },
 }
 
 impl Target {
     /// True for a target with many threads: any but [`Target::Cpu`].
     pub fn gpu(self) -> bool {
         self != Target::Cpu
+    }
+
+    /// True for an NVIDIA GPU, with matmuls in f32 or in f16.
+    pub fn cuda(self) -> bool {
+        matches!(self, Target::Cuda | Target::CudaF16 { .. })
     }
 }
 
@@ -652,6 +664,11 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 
 /// As [`schedule`], with kernels written for `target`.
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
+    if let Target::CudaF16 { least } = target {
+        let mut p = schedule_for(g, Target::Cuda)?;
+        halve(&mut p, least);
+        return Ok(p);
+    }
     check_dtypes(g)?;
     let Gemms {
         joins,
@@ -1164,7 +1181,7 @@ struct Gemms {
 impl Gemms {
     fn of(g: &Graph, target: Target) -> Gemms {
         let n = g.nodes.len();
-        if target != Target::Cuda {
+        if !target.cuda() {
             return Gemms {
                 joins: Joins::none(n),
                 passed: vec![None; n],
@@ -1628,7 +1645,7 @@ impl Sched<'_> {
         };
         let outer: Vec<usize> = match self.target {
             Target::Cpu => (0..1.min(ty.rank())).filter(whole).collect(),
-            Target::Gpu | Target::Cuda => (0..ty.rank()).filter(whole).collect(),
+            _ => (0..ty.rank()).filter(whole).collect(),
         };
         let order: Vec<usize> = outer
             .iter()
@@ -2311,7 +2328,7 @@ impl Sched<'_> {
                     // the columns of joined matmuls. Other targets copy
                     // as before, so their plans stay as they are.
                     let view = match &v {
-                        Val::View(w) if self.target == Target::Cuda => w.reshaped(&ty.shape),
+                        Val::View(w) if self.target.cuda() => w.reshaped(&ty.shape),
                         _ => None,
                     };
                     match view {
@@ -2498,7 +2515,7 @@ impl Sched<'_> {
                     Some(_) => None,
                 };
                 if let Some(beta) = beta
-                    && self.target == Target::Cuda
+                    && self.target.cuda()
                     && (axis, suffix) == (0, 1)
                     && self.sum_by_matmul(&x, (&idx, ity), (out, ty, beta), &src, label())
                 {

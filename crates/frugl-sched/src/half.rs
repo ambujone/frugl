@@ -1,0 +1,519 @@
+//! The f16 operands of the large matmuls of a training step for
+//! [`Target::CudaF16`](crate::Target::CudaF16).
+//!
+//! A GPU with tensor cores multiplies two f16 matrices several times as
+//! fast as two in f32. Rounding them for each GEMM takes about as long as
+//! that saves in a small model, since a step reads most operands in two
+//! GEMMs. So [`halve`] gives each operand one f16 value in the arena that
+//! all its GEMMs read. The sums of the GEMMs stay in f32.
+//!
+//! - A forward value is stored as it is. If only such GEMMs read it, the
+//!   kernel that makes it stores f16 in place of f32.
+//! - The weights that a GEMM reads are copied for it, as they are.
+//! - Any other value, such as the gradient of an activation, stays in f32
+//!   and has a copy times a scale. The kernel that makes the value also
+//!   finds the largest magnitude of each row. Two more kernels bring the
+//!   scale down from those and store the copy.
+//!
+//! f16 holds magnitudes up to 65504 and keeps 11 bits down to 2^-14. The
+//! scale takes the largest magnitude of a value to [`TOP`], so none
+//! overflows and one keeps its 11 bits unless it is 2^29 times smaller than
+//! the largest. No scale of the loss is needed. A value stored as it is may
+//! be too large, which fails the step before it writes params or state (see
+//! [`Store::checked`]). So only values that the step makes before its first
+//! update are stored that way.
+
+use crate::schedule::{Lb, access};
+use crate::{
+    Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, LoopNest,
+    Matrix, Pass, Reduction, Reg, Store,
+};
+use frugl_ir::{BinaryOp, DType, Origin, Phase, ReduceOp, UnaryOp};
+use std::collections::HashSet;
+
+/// The products of a GEMM, m times n times k, from which on a T4 gains more
+/// from f16 than rounding A and B for it alone costs. With 2^26 products
+/// f16 saves about 16 us and rounding takes about 25, and with 2^28 it is
+/// about 65 against 50. The GEMMs of the gradients of a matmul have as many
+/// products as the matmul, so all three run the same way.
+pub const F16_PRODUCTS: usize = 1 << 27;
+
+/// The most rows of C of a GEMM that the CUDA backend may run as
+/// matrix-vector products, which read both operands in f32.
+const GEMV_ROWS: usize = 8;
+
+/// The largest magnitude that a scaled value is stored as. f16 holds twice
+/// as much, so rounding makes no value overflow.
+const TOP: f64 = 32768.0;
+
+/// The least magnitude that the largest of a value counts as, 2^-85, so
+/// that its scale and the inverse of it are finite.
+const LEAST: f64 = 2.584939414228211e-26;
+
+/// The largest magnitude that a value with an infinity counts as, 2^128, so
+/// that every finite one fits.
+const MOST: f64 = 3.402823669209385e38;
+
+/// The most values that one block finds the largest of.
+const ROW: usize = 4096;
+
+/// What a GEMM multiplies by to make up for the scales of its operands.
+type Factors = ([Option<BufferId>; 2], [f32; 2]);
+
+/// An operand in f16.
+#[derive(Clone)]
+struct Half {
+    buf: BufferId,
+    /// The offset and the row length of the matrix in `buf`, if they are
+    /// not those that the GEMM had.
+    place: Option<(usize, usize)>,
+    /// The buffer of its scale, if it has one.
+    scale: Option<BufferId>,
+}
+
+/// Stores the operands of the GEMMs of `p` of at least `least` products in
+/// f16 and lets the GEMMs read them.
+pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
+    let mut h = Halver::of(p, least);
+    let gemms: Vec<(usize, [Matrix; 2])> = (p.kernels.iter().enumerate())
+        .filter(|(i, _)| h.large[*i])
+        .filter_map(|(i, k)| match &k.body {
+            KernelBody::Gemm(g) => Some((i, [g.a.clone(), g.b.clone()])),
+            KernelBody::Loop(_) => None,
+        })
+        .collect();
+    // Params by matrix and GEMM, temps by buffer.
+    let mut made: Vec<((BufferId, Option<[usize; 5]>), Half)> = Vec::new();
+    let mut factors: Vec<(Factors, BufferId)> = Vec::new();
+    for (i, operands) in gemms {
+        let halves = [0, 1].map(|o| {
+            let m = &operands[o];
+            let param = p.buffer(m.buf).kind == BufKind::Param;
+            let KernelBody::Gemm(g) = &p.kernels[i].body else {
+                unreachable!("kernel {i} is a GEMM")
+            };
+            let [rows, cols] = stored(g)[o];
+            let key = (m.buf, param.then_some([m.offset, m.ld, rows, cols, i]));
+            if let Some((_, half)) = made.iter().find(|(k, _)| *k == key) {
+                return half.clone();
+            }
+            let half = match param {
+                true => h.weights(p, i, m, [rows, cols]),
+                false => h.value(p, m.buf),
+            };
+            made.push((key, half.clone()));
+            half
+        });
+        let KernelBody::Gemm(g) = &mut p.kernels[i].body else {
+            unreachable!("kernel {i} is a GEMM")
+        };
+        for (m, half) in [&mut g.a, &mut g.b].into_iter().zip(&halves) {
+            (m.offset, m.ld) = half.place.unwrap_or((m.offset, m.ld));
+            (m.buf, m.dtype) = (half.buf, DType::F16);
+        }
+        let key = (halves.map(|half| half.scale), [g.alpha, g.beta]);
+        let known = factors.iter().find(|(k, _)| *k == key).map(|f| f.1);
+        let f = known.unwrap_or_else(|| {
+            let f = h.factors(p, i, key);
+            factors.push((key, f));
+            f
+        });
+        let KernelBody::Gemm(g) = &mut p.kernels[i].body else {
+            unreachable!("kernel {i} is a GEMM")
+        };
+        g.factors = Some(f);
+    }
+    let kernels = std::mem::take(&mut p.kernels);
+    for (k, before) in kernels.into_iter().zip(h.before) {
+        p.kernels.extend(before);
+        p.kernels.push(k);
+    }
+}
+
+/// Where the operands in f16 come from and go.
+struct Halver {
+    /// The kernels that read each buffer, in order.
+    readers: Vec<Vec<usize>>,
+    /// The GEMMs that multiply by each buffer, in order. One that adds to a
+    /// buffer reads it too but not as an operand.
+    operands: Vec<Vec<usize>>,
+    writers: Vec<Vec<usize>>,
+    /// The first kernel that writes params or state, or the new values of
+    /// some: the planner lets it store those in place.
+    update: usize,
+    /// Whether each kernel is a GEMM that reads f16.
+    large: Vec<bool>,
+    /// The kernels to run before each one.
+    before: Vec<Vec<Kernel>>,
+}
+
+/// The rows and columns of A and of B as `g` stores them.
+fn stored(g: &Gemm) -> [[usize; 2]; 2] {
+    let way = |t: bool, [rows, cols]: [usize; 2]| if t { [cols, rows] } else { [rows, cols] };
+    [way(g.ta, [g.m, g.k]), way(g.tb, [g.k, g.n])]
+}
+
+impl Halver {
+    fn of(p: &KernelProgram, least: usize) -> Halver {
+        let mut h = Halver {
+            readers: vec![Vec::new(); p.buffers.len()],
+            operands: vec![Vec::new(); p.buffers.len()],
+            writers: vec![Vec::new(); p.buffers.len()],
+            update: p.kernels.len(),
+            large: Vec::new(),
+            before: vec![Vec::new(); p.kernels.len()],
+        };
+        let kept = |b: &BufferId| p.buffer(*b).kind.is_persistent();
+        let updates = p.kernels.iter().filter(|k| k.writes().iter().any(kept));
+        let new: HashSet<BufferId> = updates.flat_map(|k| k.reads()).collect();
+        for (i, k) in p.kernels.iter().enumerate() {
+            let writes = k.writes();
+            if (writes.iter()).any(|b| kept(b) || new.contains(b)) {
+                h.update = h.update.min(i);
+            }
+            for b in k.reads() {
+                h.readers[b.index()].push(i);
+            }
+            for b in writes {
+                h.writers[b.index()].push(i);
+            }
+            if let KernelBody::Gemm(g) = &k.body {
+                h.operands[g.a.buf.index()].push(i);
+                h.operands[g.b.buf.index()].push(i);
+            }
+            h.large.push(match &k.body {
+                KernelBody::Gemm(g) => {
+                    (g.batch == 1 && g.m > GEMV_ROWS && g.m * g.n * g.k >= least)
+                        && (g.pick.is_none() && g.limits().next().is_none())
+                        && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F32)
+                }
+                KernelBody::Loop(_) => false,
+            });
+        }
+        // Whether a GEMM can read a param depends on the GEMMs before it
+        // that do.
+        while let Some(i) = (0..p.kernels.len()).find(|&i| h.large[i] && !h.fits(p, i)) {
+            h.large[i] = false;
+        }
+        h
+    }
+
+    /// The first GEMM that reads `b` in f16.
+    fn first(&self, b: BufferId) -> usize {
+        let mut of = self.operands[b.index()].iter().copied();
+        of.find(|&r| self.large[r]).expect("a large GEMM reads it")
+    }
+
+    /// True if both operands of GEMM `i` can be in f16: no kernel writes
+    /// them after the first GEMM that reads them so. The weights have to be
+    /// read before the first update, or else a weight too large for f16
+    /// would be found too late.
+    fn fits(&self, p: &KernelProgram, i: usize) -> bool {
+        let KernelBody::Gemm(g) = &p.kernels[i].body else {
+            return false;
+        };
+        [g.a.buf, g.b.buf].iter().all(|&b| {
+            let (first, writers) = (self.first(b), &self.writers[b.index()]);
+            match p.buffer(b).kind {
+                BufKind::Param => first < self.update && writers.iter().all(|&w| w > i),
+                BufKind::State => false,
+                _ => b != g.c.buf && writers.iter().all(|&w| w < first),
+            }
+        })
+    }
+
+    /// The copy of the matrix `m` of a param that GEMM `i` reads.
+    fn weights(
+        &mut self,
+        p: &mut KernelProgram,
+        i: usize,
+        m: &Matrix,
+        [rows, cols]: [usize; 2],
+    ) -> Half {
+        let origin = p.kernels[i].origin.clone();
+        let name = format!("{} in f16", p.buffer(m.buf).name);
+        let buf = temp(p, name, DType::F16, rows * cols, &origin);
+        let mut lb = Lb::default();
+        lb.pass(vec![]);
+        let from = access(m.buf, m.offset as isize, vec![m.ld as isize, 1]);
+        let x = lb.def(DType::F32, Inst::Load(from));
+        fit(&mut lb, access(buf, 0, vec![cols as isize, 1]), x);
+        let label = format!("copy f32[{rows},{cols}] in f16");
+        self.before[i].push(kernel(lb, vec![rows, cols], label, &origin));
+        Half {
+            buf,
+            place: Some((0, cols)),
+            scale: None,
+        }
+    }
+
+    /// The f16 value of buffer `b`, which is no param.
+    fn value(&mut self, p: &mut KernelProgram, b: BufferId) -> Half {
+        let first = self.first(b);
+        let writers = self.writers[b.index()].clone();
+        let plain = first < self.update
+            && !writers.is_empty()
+            && (writers.iter()).all(|&w| p.kernels[w].origin.phase == Phase::Forward);
+        let half = |buf, scale| Half {
+            buf,
+            place: None,
+            scale,
+        };
+        // The loop that makes the whole value, if one does.
+        let maker = match writers[..] {
+            [w] if p.kernels[w].reads().binary_search(&b).is_err() => Some(w),
+            _ => None,
+        };
+        let maker = maker.filter(|&w| match &p.kernels[w].body {
+            KernelBody::Loop(l) => {
+                let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+                stores.all(|s| s.access.buf != b || !s.accumulate && s.access.index.is_none())
+            }
+            KernelBody::Gemm(_) => false,
+        });
+        let Buffer { name, elems, .. } = p.buffer(b).clone();
+        let halves = |r: &usize| self.large[*r] && self.operands[b.index()].contains(r);
+        let only =
+            self.readers[b.index()].iter().all(halves) && p.outputs.iter().all(|(_, o)| *o != b);
+        if let Some(w) = maker.filter(|_| plain && only) {
+            p.buffers[b.index()].dtype = DType::F16;
+            for s in stores(p, w).filter(|s| s.access.buf == b) {
+                s.checked = true;
+            }
+            return half(b, None);
+        }
+        // The copy is made right after the value.
+        let at = writers.last().map_or(first, |w| w + 1);
+        let origin = p.kernels[writers.last().copied().unwrap_or(first)]
+            .origin
+            .clone();
+        let buf = temp(p, format!("{name} in f16"), DType::F16, elems, &origin);
+        if let Some(w) = maker.filter(|_| plain) {
+            let KernelBody::Loop(l) = &mut p.kernels[w].body else {
+                unreachable!("kernel {w} is a loop")
+            };
+            for pass in &mut l.passes {
+                let mut more: Vec<Store> = pass.stores.clone();
+                more.retain(|s| s.access.buf == b);
+                for s in &mut more {
+                    (s.access.buf, s.checked) = (buf, true);
+                }
+                pass.stores.extend(more);
+            }
+            return half(buf, None);
+        }
+        let scale = (!plain).then(|| {
+            let tops = match maker {
+                Some(w) => tops_in(p, w, b, &name),
+                None => None,
+            };
+            let tops = tops.unwrap_or_else(|| {
+                let (tops, find) = tops_of(p, b, &name, &origin);
+                self.before[at].push(find);
+                tops
+            });
+            let (scale, store) = scale_of(p, tops, &name, &origin);
+            self.before[at].push(store);
+            scale
+        });
+        let mut lb = Lb::default();
+        lb.pass(vec![]);
+        let mut x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
+        if let Some(s) = scale {
+            let s = lb.def(DType::F32, Inst::Load(access(s, 0, vec![0])));
+            x = lb.bin(BinaryOp::Mul, x, s);
+        }
+        fit(&mut lb, access(buf, 0, vec![1]), x);
+        let label = format!("copy f32[{elems}] in f16");
+        self.before[at].push(kernel(lb, vec![elems], label, &origin));
+        half(buf, scale)
+    }
+
+    /// A buffer of the alpha and the beta of GEMM `i`, where alpha makes up
+    /// for the scales of its operands.
+    fn factors(&mut self, p: &mut KernelProgram, i: usize, (scales, by): Factors) -> BufferId {
+        let origin = p.kernels[i].origin.clone();
+        let f = temp(p, format!("factors of kernel {i}"), DType::F32, 2, &origin);
+        let mut lb = Lb::default();
+        lb.pass(vec![]);
+        let [mut alpha, beta] = by.map(|c| lb.def(DType::F32, Inst::Const(c as f64)));
+        for s in scales.into_iter().flatten() {
+            let s = lb.def(DType::F32, Inst::Load(access(s, 1, vec![])));
+            alpha = lb.bin(BinaryOp::Mul, alpha, s);
+        }
+        for (k, x) in [alpha, beta].into_iter().enumerate() {
+            lb.store(access(f, k as isize, vec![]), x, false);
+        }
+        self.before[i].push(kernel(lb, vec![], "factors of a matmul".into(), &origin));
+        f
+    }
+}
+
+/// The stores of loop kernel `k`.
+fn stores(p: &mut KernelProgram, k: usize) -> impl Iterator<Item = &mut Store> {
+    let passes = match &mut p.kernels[k].body {
+        KernelBody::Loop(l) => &mut l.passes[..],
+        KernelBody::Gemm(_) => &mut [],
+    };
+    passes.iter_mut().flat_map(|pass| &mut pass.stores)
+}
+
+fn temp(
+    p: &mut KernelProgram,
+    name: String,
+    dtype: DType,
+    elems: usize,
+    origin: &Origin,
+) -> BufferId {
+    p.buffers.push(Buffer {
+        name,
+        dtype,
+        elems,
+        kind: BufKind::Temp,
+        init: None,
+        origin: origin.clone(),
+    });
+    BufferId(p.buffers.len() as u32 - 1)
+}
+
+/// Stores `x` in f16 and checks that it fits.
+fn fit(lb: &mut Lb, to: Access, x: Reg) {
+    lb.cur().stores.push(Store {
+        access: to,
+        value: x,
+        accumulate: false,
+        checked: true,
+    });
+}
+
+/// A kernel of the pass, which computes no value of the graph.
+fn kernel(lb: Lb, outer: Vec<usize>, label: String, origin: &Origin) -> Kernel {
+    Kernel {
+        body: KernelBody::Loop(lb.finish(outer, true)),
+        label,
+        origin: origin.clone(),
+        nodes: Vec::new(),
+    }
+}
+
+/// Makes loop kernel `w` also store the largest magnitude that each of its
+/// outer iterations stores to `b`, in the buffer returned. `None` if its
+/// loops do not allow that.
+fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<BufferId> {
+    let KernelBody::Loop(l) = &p.kernels[w].body else {
+        return None;
+    };
+    let mut l = l.clone();
+    if !l.parallel || l.ordered > 0 || l.passes.iter().any(|pass| pass.limit.is_some()) {
+        return None;
+    }
+    if let [pass] = &mut l.passes[..]
+        && pass.inner.is_empty()
+    {
+        pass.inner.push(l.outer.pop()?);
+    }
+    let of_b = |s: &Store| s.access.buf == b;
+    if (l.passes.iter()).any(|pass| pass.inner.is_empty() && pass.stores.iter().any(of_b)) {
+        return None;
+    }
+    let mut accs = Vec::new();
+    for at in 0..l.passes.len() {
+        let values: Vec<Reg> = (l.passes[at].stores.iter().filter(|s| of_b(s)))
+            .map(|s| s.value)
+            .collect();
+        for value in values {
+            let [size, acc] = [(); 2].map(|_| new_reg(&mut l));
+            l.passes[at]
+                .insts
+                .push((size, Inst::Unary(UnaryOp::Abs, value)));
+            l.passes[at].reductions.push(Reduction {
+                acc,
+                op: ReduceOp::Max,
+                value: size,
+                wide: false,
+            });
+            accs.push(acc);
+        }
+    }
+    let mut insts = Vec::new();
+    let mut top = *accs.first()?;
+    for &acc in &accs[1..] {
+        let r = new_reg(&mut l);
+        insts.push((r, Inst::Binary(BinaryOp::Max, top, acc)));
+        top = r;
+    }
+    let origin = p.kernels[w].origin.clone();
+    let rows = l.outer.iter().product();
+    let tops = temp(p, tops_name(name), DType::F32, rows, &origin);
+    let strides = frugl_ir::contiguous_strides(&l.outer);
+    let strides = strides.into_iter().map(|s| s as isize).collect();
+    l.passes.push(Pass {
+        insts,
+        stores: vec![Store {
+            access: access(tops, 0, strides),
+            value: top,
+            accumulate: false,
+            checked: false,
+        }],
+        ..Pass::default()
+    });
+    p.kernels[w].body = KernelBody::Loop(l);
+    Some(tops)
+}
+
+fn new_reg(l: &mut LoopNest) -> Reg {
+    l.regs.push(DType::F32);
+    Reg(l.regs.len() as u32 - 1)
+}
+
+fn tops_name(name: &str) -> String {
+    format!("largest of the rows of {name}")
+}
+
+/// A buffer of the largest magnitudes of the rows of `b` and the kernel
+/// that finds them.
+fn tops_of(p: &mut KernelProgram, b: BufferId, name: &str, origin: &Origin) -> (BufferId, Kernel) {
+    let elems = p.buffer(b).elems;
+    let row = (1..=ROW).rev().find(|r| elems.is_multiple_of(*r));
+    let row = row.expect("1 divides it");
+    let tops = temp(p, tops_name(name), DType::F32, elems / row, origin);
+    let mut lb = Lb::default();
+    lb.pass(vec![row]);
+    let x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![row as isize, 1])));
+    let x = lb.un(UnaryOp::Abs, x);
+    let top = lb.reduce(ReduceOp::Max, x);
+    lb.pass(vec![]);
+    lb.store(access(tops, 0, vec![1]), top, false);
+    (tops, kernel(lb, vec![elems / row], tops_name(name), origin))
+}
+
+/// A buffer of the scale that takes the largest of `tops` to [`TOP`] and of
+/// the inverse of that scale, and the kernel that computes both. The scale
+/// of a value with an infinity takes the largest f32 value there.
+fn scale_of(
+    p: &mut KernelProgram,
+    tops: BufferId,
+    name: &str,
+    origin: &Origin,
+) -> (BufferId, Kernel) {
+    let rows = p.buffer(tops).elems;
+    let scale = temp(p, format!("scale of {name}"), DType::F32, 2, origin);
+    let mut lb = Lb::default();
+    lb.pass(vec![rows]);
+    let x = lb.def(DType::F32, Inst::Load(access(tops, 0, vec![1])));
+    let top = lb.reduce(ReduceOp::Max, x);
+    lb.pass(vec![]);
+    // 2^-113 and 2^113 are the scale and its inverse for 2^128, which f32
+    // does not hold.
+    let consts = [LEAST, TOP, TOP / MOST, MOST / TOP, f64::INFINITY];
+    let [least, most, down, up, inf] = consts.map(|c| lb.def(DType::F32, Inst::Const(c)));
+    let finite = lb.bin(BinaryOp::Lt, top, inf);
+    let top = lb.bin(BinaryOp::Max, top, least);
+    for (i, (x, y, or)) in [(most, top, down), (top, most, up)].into_iter().enumerate() {
+        let r = lb.bin(BinaryOp::Div, x, y);
+        let r = lb.def(DType::F32, Inst::Select(finite, r, or));
+        lb.store(access(scale, i as isize, vec![]), r, false);
+    }
+    let label = format!("scale of {name}");
+    (scale, kernel(lb, vec![], label, origin))
+}

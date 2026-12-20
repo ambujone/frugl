@@ -662,6 +662,64 @@ output f = %f
     assert_eq!(muls(&p), 1);
 }
 
+/// With values in f16 the loop that makes a forward value stores it so, if
+/// only matmuls read it. Both matmuls that read a gradient read one copy of
+/// it, with one scale. A step without a matmul that large is the step of
+/// `Target::Cuda`.
+#[test]
+fn large_gemms_share_their_operands_in_f16() {
+    let g = text::parse(
+        r#"
+param w: f32[12,32] = zeros
+input x: f32[16,32]
+%w = param(w) : f32[12,32]
+%x = input(x) : f32[16,32]
+%h = exp(%x) : f32[16,32]
+%y = matmul(%h, %w, tb) : f32[16,12]
+%d = tanh(%y) : f32[16,12] loc("", phase=bwd)
+%gx = matmul(%d, %w) : f32[16,32] loc("", phase=bwd)
+%gw = matmul(%d, %h, ta) : f32[12,32] loc("", phase=bwd)
+output gx = %gx
+output gw = %gw
+"#,
+    )
+    .unwrap();
+    let cuda = schedule_for(&g, Target::Cuda).unwrap();
+    let products = 16 * 12 * 32;
+    let least = |n| schedule_for(&g, Target::CudaF16 { least: n }).unwrap();
+    assert_eq!(least(products + 1), cuda);
+    let p = least(products);
+    let gs = gemms(&p);
+    let [y, gx, gw] = &gs[..] else {
+        panic!("{} GEMMs", gs.len())
+    };
+    for g in &gs {
+        assert_eq!(
+            [g.a.dtype, g.b.dtype, g.c.dtype],
+            [DType::F16, DType::F16, DType::F32]
+        );
+    }
+    // The kernel of `h` stores the buffer that it stored in f32.
+    assert_eq!(y.a.buf, gemms(&cuda)[0].a.buf);
+    assert_eq!((gw.b.buf, p.buffer(y.a.buf).dtype), (y.a.buf, DType::F16));
+    // `d` has a copy, whose scale the factors of both GEMMs make up for.
+    assert_eq!((gx.a.buf, gx.factors), (gw.a.buf, gw.factors));
+    assert_ne!(gx.factors, y.factors);
+    let d = gemms(&cuda)[1].a.buf;
+    assert_eq!(
+        [d, gx.a.buf].map(|b| p.buffer(b).dtype),
+        [DType::F32, DType::F16]
+    );
+    let checked = p.kernels.iter().flat_map(|k| match &k.body {
+        KernelBody::Loop(l) => l.passes.iter().flat_map(|pass| &pass.stores).collect(),
+        KernelBody::Gemm(_) => Vec::new(),
+    });
+    for s in checked {
+        let half = p.buffer(s.access.buf).dtype == DType::F16;
+        assert_eq!(s.checked, half);
+    }
+}
+
 fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
     p.kernels.iter().map(|k| &k.label[..]).collect()
 }
