@@ -120,22 +120,16 @@
 }
 </script>
 <style>
+  /* Dark for everyone, as the hero and the launch pictures are. */
   :root {
-    --fg: #191919; --muted: #666666; --bg: #ffffff; --panel: #f5f5f5; --line: #e7e7e7; --axis: #c2c2c2;
+    --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --panel: #26262b; --line: #2e2e34; --axis: #5c5c64;
     --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
-    --good: #006c10; --bad: #dc3c3d; --error: #b00020; --link: #1b64be;
-    --card: #ffffff; --pick: #ffffff; --shadow: 0 1px 2px rgb(0 0 0 / 5%), 0 12px 40px rgb(0 0 0 / 7%);
+    --good: #5bd06a; --bad: #f06a6b; --error: #ff7b7b; --link: #8fc1f7;
+    --card: #19191d; --pick: #45454d; --shadow: 0 24px 80px rgb(0 0 0 / 35%);
+    --sun: linear-gradient(170deg, #fff0c9 12%, #ffb457 45%, #f46a1f 88%);
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --move: 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
-    color-scheme: light dark;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --fg: #efefef; --muted: #a3a3a8; --bg: #141416; --panel: #26262a; --line: #303035; --axis: #55555c;
-      --s1: #338ced; --s2: #e76624; --s3: #00a888;
-      --good: #53c556; --bad: #eb6263; --error: #ff6b6b; --link: #6aabf1;
-      --card: #1b1b1f; --pick: #45454d; --shadow: none;
-    }
+    color-scheme: dark;
   }
   *, ::before, ::after { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -169,8 +163,8 @@
   button:hover, .button:hover { border-color: var(--fg); }
   button:active, .button:active { transform: translateY(1px); }
   button:disabled { opacity: 0.5; cursor: default; transform: none; border-color: var(--axis); }
-  .primary { background: var(--link); border-color: var(--link); color: var(--bg); }
-  .primary:hover { filter: brightness(1.1); border-color: var(--link); }
+  .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
+  .primary:hover { background: #ffe9c7; border-color: #ffe9c7; }
   label { display: inline-flex; gap: 8px; align-items: center; }
   .field { font-size: 14px; color: var(--muted); }
   input[type=text], input[type=number] { padding: 8px 12px; }
@@ -212,7 +206,7 @@
     background: var(--card); border: 3px solid var(--fg); box-shadow: 0 2px 6px rgb(0 0 0 / 25%); }
   #temperature { accent-color: var(--link); height: 44px; margin: 0; }
 
-  /* The hero is dark in both themes, as the launch pictures are. */
+  /* The hero */
   .hero { --fg: #ffffff; --muted: #a3a3a8; --bg: #0f0f11; --card: #0f0f11; --axis: #55555c; --link: #8fc1f7; --line: #35353b;
     --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
     background: var(--bg); color: var(--fg); color-scheme: dark; }
@@ -273,7 +267,7 @@
   .verdict:not(.fits, .over) { font-weight: 600; }
   .verdict > span { min-width: 0; }
   .verdict code { display: block; white-space: pre; overflow-x: auto; margin-top: 14px; padding: 14px 16px; border-radius: 10px;
-    background: #0f0f11; color: #f0f0f2; font-size: 14px; font-weight: 400; letter-spacing: 0; line-height: 1.5; }
+    background: #08080a; color: #f0f0f2; font-size: 14px; font-weight: 400; letter-spacing: 0; line-height: 1.5; }
   .budget-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 12px 0 0; }
   .budget-head > label { font-weight: 600; }
   .budget-head output { font-size: 20px; font-weight: 700; min-width: 5.6em; font-variant-numeric: tabular-nums; }
@@ -360,7 +354,7 @@
   .chat p { margin: 0; }
   .chat .new p { font-size: 22px; font-weight: 700; line-height: 1.3; letter-spacing: -0.01em; }
   .chat .ask { grid-column: 1 / -1; justify-self: end; background: none; border: 1px solid var(--axis); padding: 12px 20px; font-weight: 600; }
-  .recording img { display: block; width: 100%; max-width: 906px; height: auto; margin: 0 auto; }
+  .recording img { border-radius: 14px; display: block; width: 100%; max-width: 906px; height: auto; margin: 0 auto; }
   .still { display: none; }
   /* The recording starts when the image is first shown, so the script holds
      its place until it is in view. */
@@ -390,19 +384,51 @@
 
   /* Install. */
   .code { position: relative; margin: 8px 0 20px; }
-  .code pre { margin: 0; padding: 18px 96px 18px 18px; background: #0f0f11; color: #f0f0f2; }
+  .code pre { margin: 0; padding: 18px 96px 18px 18px; background: #08080a; border: 1px solid var(--line); color: #f0f0f2; }
   .code button { position: absolute; top: 8px; right: 8px; background: #26262a; border-color: #55555c; color: #ffffff; font-size: 14px; padding: 4px 14px; }
   .code button:hover { border-color: #ffffff; }
 
+  /* Real jobs. */
+  .sun { background: var(--sun); -webkit-background-clip: text; background-clip: text; color: transparent; width: fit-content; padding-right: 0.06em; }
+  .cases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; margin: 24px 0 18px; }
+  .cases article { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 20px; background: var(--card); box-shadow: var(--shadow); padding: 24px 26px 20px; }
+  .cases h3 { font-size: 21px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 10px; }
+  .cases b { display: block; font-size: clamp(50px, 6vw, 72px); font-weight: 800; letter-spacing: -0.05em; line-height: 1; }
+  @media (min-width: 761px) { .cases h3 { min-height: 2.4em; } }
+  .cases .what { font-weight: 600; margin: 4px 0 14px; }
+  .cases ul { list-style: none; margin: 0 0 14px; padding: 0; font-size: 16px; }
+  .cases li { border-top: 1px solid var(--line); padding: 8px 0; }
+  .cases .more { margin: auto 0 0; font-size: 15px; }
+
+  /* promptjit, the add-on. */
+  .addon { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px 56px; align-items: center; border: 1px solid #27406e; border-radius: 24px; padding: 40px 44px;
+    background: radial-gradient(circle at 88% 12%, rgb(255 150 60 / 34%), rgb(255 110 40 / 10%) 18%, transparent 38%), radial-gradient(ellipse 90% 80% at 60% 125%, #1d4c9e, #0d2350 52%, transparent 76%), #070b16; }
+  .addon h2 { font-size: clamp(28px, 3.6vw, 40px); margin: 0; }
+  .addon h2 b { display: block; font-size: clamp(96px, 14vw, 168px); line-height: 0.9; letter-spacing: -0.055em; margin: 2px 0 4px -0.04em; }
+  .addon .brand-pj { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0 0 18px; }
+  .addon .brand-pj svg { width: 34px; height: 34px; }
+  .addon .brand-pj small { font-size: 14px; font-weight: 600; letter-spacing: 0; border: 1px solid #ffffff59; border-radius: 18px; padding: 4px 12px; }
+  .addon .line { font-size: clamp(20px, 2.4vw, 27px); font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; margin: 0 0 10px; }
+
   /* Measured runs and the table. */
-  .facts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin: 20px 0 8px; padding: 0; list-style: none; }
-  .facts li { background: var(--panel); border-radius: 14px; padding: 18px 20px; }
-  .facts .value { display: block; font-size: 26px; font-weight: 800; line-height: 1.2; letter-spacing: -0.02em; }
+  .facts { display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px; margin: 20px 0 8px; padding: 0; list-style: none; }
+  .facts li { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px 24px; }
+  .facts .value { display: block; font-size: clamp(30px, 4vw, 44px); font-weight: 800; line-height: 1.1; letter-spacing: -0.035em; }
+  .facts li { grid-column: span 2; }
+  .facts li:nth-child(-n+2) { grid-column: span 3; }
   .facts .label { display: block; font-size: 14px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
   .smallest { border-collapse: collapse; width: 100%; font-size: 15px; margin: 12px 0; font-variant-numeric: tabular-nums; }
   .smallest th, .smallest td { padding: 8px; border-bottom: 1px solid var(--line); text-align: right; }
   .smallest th:first-child, .smallest td:first-child { text-align: left; padding-left: 0; }
   .smallest th { font-weight: 600; color: var(--muted); }
+  .card.table { padding: 10px 28px; }
+  .smallest tbody tr:last-child td { border-bottom: 0; }
+  .smallest td:last-child { font-weight: 700; color: #ffb457; }
+  .q { border: 1px solid var(--line); border-radius: 16px; background: var(--card); margin: 10px 0 0; padding: 0 22px; }
+  .q summary { color: var(--fg); font-size: 19px; font-weight: 700; padding: 16px 0; }
+  .q p { margin: 0 0 18px; color: #dcdce0; }
+  .ways { margin: 0 0 8px; }
+  .ways summary { color: var(--link); font-size: 17px; }
   footer { margin: 72px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
   footer a { color: inherit; display: inline-block; padding: 10px 0; }
 
@@ -449,6 +475,9 @@
     .chat { grid-template-columns: 1fr; gap: 10px; }
     .chat .new p { font-size: 19px; }
     .facts { grid-template-columns: 1fr; }
+    .facts li, .facts li:nth-child(-n+2) { grid-column: auto; }
+    .cases { grid-template-columns: minmax(0, 1fr); }
+    .addon { grid-template-columns: minmax(0, 1fr); padding: 26px 20px; }
     .smallest { font-size: 13px; }
     .smallest th, .smallest td { padding: 7px 2px; }
     .smallest td { white-space: nowrap; }
@@ -472,7 +501,7 @@
 <div class="wrap">
 <nav aria-label="Page">
   <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a class="wide" href="#demo">Demo</a>
+  <a class="wide" href="#work">Real jobs</a>
   <a class="wide" href="#fit">Will it fit?</a>
   <a class="wide" href="#train-title">Train in the browser</a>
   <a class="wide" href="#teams">For teams</a>
@@ -548,6 +577,48 @@ was picked from 10 and many of this small model's answers are wrong. Only a smal
 trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
 <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
 <p>You can also train a model from a page with buttons. <a href="app.html">Try the page of frugl app</a>.</p>
+</section>
+
+<section id="work" aria-labelledby="work-title">
+<h2 id="work-title">Give it a real job</h2>
+<p class="sub">The same tiny AI before and after it was taught. It runs on your computer and nobody sends you a bill for each call.</p>
+<div class="cases">
+<article>
+  <h3>Type in receipts</h3>
+  <b class="sun">154</b><p class="what">of 187 receipts fully right</p>
+  <ul><li>87 before it was taught</li><li>169 with Claude Opus, which costs about $9,000 for a million receipts</li></ul>
+  <p class="more"><a href="receipts.html">See the receipts</a></p>
+</article>
+<article>
+  <h3>Pick the next step at a support desk</h3>
+  <b class="sun">314</b><p class="what">of 400 steps fully right</p>
+  <ul><li>190 before it was taught</li><li>The step and every detail had to be right</li></ul>
+  <p class="more"><a href="business.html">Read the support desk case</a></p>
+</article>
+<article>
+  <h3>Turn a question into SQL</h3>
+  <b class="sun">327</b><p class="what">of 400 answers right</p>
+  <ul><li>273 before it was taught</li><li>The query had to give the same rows as the right one</li></ul>
+  <p class="more"><a href="jobs.html#job-sql">See this job</a></p>
+</article>
+</div>
+<p class="muted small">Examples on public data and not customers. The model is Qwen3-0.6B and before means with its best prompt. The price of Claude Opus is calculated at list price and excludes discounts.
+  <a href="jobs.html">All jobs and their limits</a></p>
+</section>
+
+<section aria-labelledby="addon-title">
+<div class="addon">
+  <div>
+    <p class="brand-pj"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="3" width="13" height="26" rx="3" fill="#3f8fe8"/><rect x="16.2" y="19" width="10" height="10" rx="2" fill="#f47230"/><rect x="28.5" y="3" width="2" height="26" rx="1" fill="#ffffff"/></svg>promptjit <small>an add-on for frugl</small></p>
+    <h2 id="addon-title">Save <b class="sun">55%</b> of the AI bill</h2>
+  </div>
+  <div>
+    <p class="line">Own the tiny AI. Rent the big one only for the hard work.</p>
+    <p>Do you already pay for a big AI? promptjit moves the calls of the same type to a tiny AI that frugl trains and you own. In a live run on 187 receipts the two together got 167 right and Claude Opus alone got 169 at full price.</p>
+    <p class="cta"><a class="button primary" href="https://ambujone.github.io/promptjit/#bill">See what you lose without it</a>
+      <a class="button" href="https://ambujone.github.io/promptjit/#demo">Watch the work move</a></p>
+  </div>
+</div>
 </section>
 
 <section class="fit" id="fit" data-mode="fit" aria-labelledby="fit-title">
@@ -855,12 +926,14 @@ above shows when it plans the tiny GPT.</p>
 <p>You need a C compiler because frugl compiles each training step with <code>cc</code>:
 <code class="name">xcode-select --install</code> on macOS or
 <code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.
-<a href="#get-windows">Windows</a> has its own steps below.</p>
+<a href="#get-windows" onclick="document.querySelector('.ways').open = true">Windows</a> has its own steps below.</p>
 <h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64</h3>
 <div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
 mkdir frugl-try &amp;&amp; cd frugl-try
 cp -R "$(brew --prefix)/share/frugl/examples" .</pre><button type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew commands">Copy</button></div>
-<h3 id="get-mac">Or download it on macOS with Apple silicon</h3>
+<details class="ways">
+<summary>Other ways: a download for macOS, Linux or Windows</summary>
+<h3 id="get-mac">Download it on macOS with Apple silicon</h3>
 <div class="code"><pre id="cmd-mac" tabindex="0" aria-labelledby="get-mac">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -880,6 +953,7 @@ export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-linux" aria-l
 tar -xf frugl-windows-x86_64.zip
 cd frugl-windows-x86_64
 $env:Path = "$PWD;$env:Path"</pre><button type="button" data-copy="cmd-windows" aria-label="Copy the Windows commands">Copy</button></div>
+</details>
 <h3 id="get-train">Then train a tiny GPT and let it write</h3>
 <div class="code"><pre id="cmd-train" tabindex="0" aria-labelledby="get-train">frugl train examples/tiny/tiny.frugl --save tiny.bin
 frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><button type="button" data-copy="cmd-train" aria-label="Copy the training commands">Copy</button></div>
@@ -893,22 +967,22 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <section aria-labelledby="measured-title">
 <h2 id="measured-title">The evidence</h2>
 <ul class="facts">
-  <li><span class="value">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
+  <li><span class="value sun">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
     GPT-2 124M on an M4 CPU for frugl with a budget of 3.1 GiB vs the best PyTorch setup
     found by tuning it by hand. Same losses. To save that memory frugl does 16% more computing (FLOPs)
     than it would without a budget.</span></li>
-  <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
+  <li><span class="value sun">Llama 3.2 1B</span><span class="label">Trains all the weights on a
     fanless 16 GB MacBook Air. The plan is 8.25 GiB with some values stored in 16 or
     8 bits. A step of 128 tokens takes 2.9 s and the longest run so far is
     50 steps.</span></li>
-  <li><span class="value">Qwen3-8B</span><span class="label">A LoRA fine-tune on a free 16 GB
+  <li><span class="value sun">Qwen3-8B</span><span class="label">A LoRA fine-tune on a free 16 GB
     T4 GPU on Kaggle with the frozen weights stored in 4 bits (QLoRA). The plan for a step
     was 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
     5.68 to 1.28.</span></li>
-  <li><span class="value">26% less</span><span class="label">GPU memory than PyTorch 2.16 for the same
+  <li><span class="value sun">26% less</span><span class="label">GPU memory than PyTorch 2.16 for the same
     GPT-2 124M step on a Tesla T4 in 32-bit (fp32) at batch 4x64: 1,904 vs 2,564 MiB.
     Same losses.</span></li>
-  <li><span class="value">0.5 vs 1.2 ms</span><span class="label">Time of a training step of a tiny GPT
+  <li><span class="value sun">0.5 vs 1.2 ms</span><span class="label">Time of a training step of a tiny GPT
     with 27,000 numbers on a Tesla T4 for frugl vs PyTorch 2.16 at its fastest setting, both in
     32-bit (fp32).</span></li>
 </ul>
@@ -924,7 +998,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <p class="muted small">Plans for updating every weight with the AdamW optimizer
 on one text of 256 tokens per step. As written means all values in 32 bits (f32) and none
 recomputed. The other two columns are the smallest plans that <code>frugl plan</code> found.</p>
-<table class="smallest">
+<div class="card table"><table class="smallest">
   <thead><tr><th>Model</th><th>As written</th><th>Smallest in f32</th><th>With bf16 and int8</th></tr></thead>
   <tbody id="smallest">
     <tr><td>SmolLM2-135M</td><td>2.01 GiB</td><td>1.67 GiB</td><td>939.59 MiB</td></tr>
@@ -939,42 +1013,53 @@ recomputed. The other two columns are the smallest plans that <code>frugl plan</
     <tr><td>Llama-3.1-8B</td><td>94.65 GiB</td><td>91.96 GiB</td><td>47.30 GiB</td></tr>
     <tr><td>Mistral-7B-v0.3</td><td>84.36 GiB</td><td>81.67 GiB</td><td>41.43 GiB</td></tr>
   </tbody>
-</table>
+</table></div>
 </section>
 
 <section id="faq" aria-labelledby="faq-title">
 <h2 id="faq-title">Questions</h2>
-<h3>What is frugl?</h3>
+<details class="q">
+<summary>What is frugl?</summary>
 <p>frugl is an open-source programming language and compiler for training and running LLMs
 in the memory you have. You set a memory budget and it plans every buffer of the training
 step before the run starts. If the step cannot fit, it says by how much and what would help.</p>
-<h3>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</h3>
+</details>
+<details class="q">
+<summary>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</summary>
 <p>Yes. frugl trains all 1.2 billion weights of Llama 3.2 1B on a fanless 16 GB MacBook Air.
 The plan for a step of 128 tokens is 8.25 GiB with some values stored in 16 or 8 bits.
 The longest run so far is 50 steps.</p>
-<h3>How much memory does fine-tuning an LLM take?</h3>
+</details>
+<details class="q">
+<summary>How much memory does fine-tuning an LLM take?</summary>
 <p>It depends on the model, the context length and how values are stored. Pick a model or
 paste a Hugging Face id in the <a href="#fit">planner above</a> to see the plan for your
 budget. The <a href="#smallest-title">table above</a> lists the smallest plans for full
 fine-tunes at 256 tokens. For example it is 8.07&nbsp;GiB for Llama-3.2-1B and 45.03&nbsp;GiB for
 Qwen2.5-7B with bf16 and int8.</p>
-<h3>Which models does frugl support?</h3>
+</details>
+<details class="q">
+<summary>Which models does frugl support?</summary>
 <p>Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3
 architectures and the text models of Gemma 4 E2B, Gemma 4 E4B and Qwen3.8-27B. The planner on this page handles
 models up to about 8B but not Gemma 4. Not every model has been run with frugl yet. The list under
 the planner says which have.</p>
-<h3>Which computers does it run on?</h3>
+</details>
+<details class="q">
+<summary>Which computers does it run on?</summary>
 <p>Macs with Apple silicon, Linux x86_64 and Windows x86_64. It runs on the CPU, on Apple
 GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it runs on the CPU only.</p>
-<h3>Is frugl free?</h3>
+</details>
+<details class="q">
+<summary>Is frugl free?</summary>
 <p>Yes. It is open source under the MIT license.</p>
+</details>
 </section>
 
 <section id="teams" aria-labelledby="teams-title">
 <h2 id="teams-title">For teams</h2>
 <p class="sub">Get a small model for one of your team's tasks on hardware you own. Your data stays on your machines.</p>
-<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models only. I have used it to teach one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
-<p>Already paying for a big AI? My add-on <a href="https://ambujone.github.io/promptjit/">promptjit</a> moves the calls that repeat to a tiny AI that frugl trains and you own. In one test on messages from bank customers the tiny AI took 86% of the work from an AI 60 times its size. <a href="https://ambujone.github.io/promptjit/">Watch the work move</a>.</p>
+<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models only. It has taught one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
 <p>In a test with a made-up shop and public chats, a small model learned the rules of a support desk. It got 314 of 400 steps fully right and the best prompt got 190. <a href="business.html">Read the support desk case</a>.</p>
 <p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
 <p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
@@ -999,7 +1084,7 @@ frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" 
   <a href="https://github.com/ambujone/frugl/blob/main/CHANGELOG.md">Changelog</a> &middot;
   <a href="https://github.com/ambujone/frugl/issues">Issues</a> &middot;
   MIT license</p>
-<p><a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=light" alt="frugl on Product Hunt" width="250" height="54"></picture></a></p>
+<p><a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark" alt="frugl on Product Hunt" width="250" height="54"></a></p>
 </footer>
 </main>
 <div id="tip" class="tip" hidden></div>
