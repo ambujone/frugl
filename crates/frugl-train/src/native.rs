@@ -502,6 +502,7 @@ impl Trainer {
                 Target::Cpu => "the C backend",
                 Target::Gpu => "Metal",
                 Target::Cuda => "CUDA",
+                Target::CudaF16 { .. } => "CUDA with matmuls in f16",
             };
             return Err(format!(
                 "the step was fitted to its budget for {}, not for {}",

@@ -46,7 +46,7 @@ fn compile_flops(target: Target) -> f64 {
     match target {
         Target::Cpu => 5e8,
         Target::Gpu => 1e8,
-        Target::Cuda => 5e9,
+        Target::Cuda | Target::CudaF16 { .. } => 5e9,
     }
 }
 

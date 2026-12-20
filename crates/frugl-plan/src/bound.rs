@@ -28,6 +28,8 @@ pub(crate) struct Bound {
     /// table of a gather, and on CUDA a GEMM may compute a sum or a scaled
     /// value.
     copied: Vec<bool>,
+    /// Whether kernels may store an f32 value of the forward pass in f16.
+    half: bool,
 }
 
 impl Bound {
@@ -54,7 +56,7 @@ impl Bound {
         let copied = (g.nodes.iter().zip(&own))
             .map(|(n, &own)| {
                 let by_gemm = matches!(n.op, Op::MatMul { .. } | Op::Binary(_));
-                own && !matches!(n.op, Op::Gather { .. }) && !(target == Target::Cuda && by_gemm)
+                own && !matches!(n.op, Op::Gather { .. }) && !(target.cuda() && by_gemm)
             })
             .collect();
         Bound {
@@ -62,6 +64,7 @@ impl Bound {
             forward: forward(&g),
             own,
             copied,
+            half: matches!(target, Target::CudaF16 { .. }),
             g,
         }
     }
@@ -110,8 +113,10 @@ impl Bound {
                 false => self.own[i] && (stored[i] || !fuses || early[i] && late[i]),
             };
             if buffer && last[i] > time {
+                let forward = self.forward[i] && !copy && node.ty.dtype == DType::F32;
                 let dtype = match activations {
-                    Some(d) if self.forward[i] && !copy && node.ty.dtype == DType::F32 => d,
+                    Some(d) if forward => d,
+                    None if forward && self.half => DType::F16,
                     _ => node.ty.dtype,
                 };
                 let bytes = aligned(dtype.bytes(node.ty.elems())) as i64;

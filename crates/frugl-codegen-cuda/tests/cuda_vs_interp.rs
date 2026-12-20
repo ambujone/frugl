@@ -678,6 +678,64 @@ fn weights_train_in_f16_like_in_the_interpreter() {
     check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16From(0));
 }
 
+/// A training step whose values stay in f16 between its kernels. Each
+/// operand of its matmuls comes another way: an input, weights, the result
+/// of a matmul, activations that only matmuls read and ones that loops read
+/// too, and gradients that one loop makes, some from pads. It runs with a
+/// loss so small or so large that f16 holds none of its gradients, which
+/// changes no bit but by the scale: the update is most of each new param.
+#[test]
+fn values_stay_in_f16_between_kernels() {
+    let target = Target::CudaF16 { least: 0 };
+    for (name, s) in [
+        ("values_f16", 1.0),
+        ("values_f16_small", 1e-30),
+        ("values_f16_large", 1e30),
+    ] {
+        let fwd = format!(
+            "param w: f32[24,32] = normal(0.1)\n\
+             param u: f32[40,24] = normal(0.1)\n\
+             param v: f32[12,20] = normal(0.1)\n\
+             input x: f32[64,32]\n\
+             %x = input(x) : f32[64,32]\n\
+             %w = param(w) : f32[24,32]\n\
+             %u = param(u) : f32[40,24]\n\
+             %v = param(v) : f32[12,20]\n\
+             %y = matmul(%x, %w, tb) : f32[64,24]\n\
+             %k = matmul(%y, %u, tb) : f32[64,40]\n\
+             %h = tanh(%k) : f32[64,40]\n\
+             %l = slice(%h, start=[0,0], end=[64,20]) : f32[64,20]\n\
+             %r = slice(%h, start=[0,20], end=[64,40]) : f32[64,20]\n\
+             %g = mul(%l, %r) : f32[64,20]\n\
+             %z = matmul(%g, %v, tb) : f32[64,12]\n\
+             %q = matmul(%z, %z, ta) : f32[12,12]\n\
+             %sum = reduce_sum(%q, axes=[0,1]) : f32[]\n\
+             %s = const({s:e}) : f32[]\n\
+             %loss = mul(%sum, %s) : f32[]\n\
+             output loss = %loss\n"
+        );
+        let fwd = text::parse(&fwd).unwrap();
+        let step = build_step(&fwd, "loss", Optimizer::Sgd).unwrap();
+        let p = schedule_for(&step.graph, target).unwrap();
+        for k in &p.kernels {
+            if let KernelBody::Gemm(g) = &k.body {
+                assert_eq!([g.a.dtype, g.b.dtype], [DType::F16; 2], "{}", k.label);
+                assert!(g.factors.is_some());
+            }
+        }
+        assert_eq!(frugl_codegen_cuda::wide_bytes(&p, Widen::F16From(0)), 0);
+        let case = Case {
+            name,
+            src: Box::leak(text::print(&step.graph).into_boxed_str()),
+            steps: 1,
+            seed: 6,
+            int_bounds: &[],
+            scalars: Box::leak(Box::new([("lr", 10.0 / s)])),
+        };
+        check_with(case, target, ROUNDED_TOL, Widen::F16From(0));
+    }
+}
+
 #[test]
 fn reductions() {
     let n = check(Case {
@@ -1492,7 +1550,12 @@ fn a_weight_too_large_for_f16_changes_no_params() {
         eprintln!("large_weight: skipped, no `cc` found");
         return;
     }
-    let n = "large_weight";
+    large_weight("large_weight", Target::Cuda);
+    large_weight("large_weight_once", Target::CudaF16 { least: 0 });
+}
+
+/// The test above for a step scheduled for `target`.
+fn large_weight(n: &str, target: Target) {
     let fwd = "param w: f32[24,32] = normal(0.1)\n\
                param v: f32[12,24] = normal(0.1)\n\
                param c: f32[12,64] = normal(0.1)\n\
@@ -1509,7 +1572,7 @@ fn a_weight_too_large_for_f16_changes_no_params() {
                %loss = reduce_sum(%sq, axes=[0,1]) : f32[]\n\
                output loss = %loss\n";
     let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
-    let mut p = schedule_for(&step.graph, Target::Cuda).unwrap();
+    let mut p = schedule_for(&step.graph, target).unwrap();
     assert!(frugl_plan::update_in_place(&mut p).done > 0);
     let names: Vec<_> = (p.persistent.iter())
         .map(|&b| p.buffer(b).name.clone())
@@ -1628,6 +1691,74 @@ fn weights_that_changed_are_scaled_in_f16() {
         scalars: &[("lr", 1e6)],
     };
     check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16From(0));
+    // So does a step that keeps its values in f16 between kernels.
+    let case = Case {
+        name: "changed_once",
+        ..case
+    };
+    let target = Target::CudaF16 { least: 0 };
+    check_with(case, target, ROUNDED_TOL, Widen::F16From(0));
+}
+
+/// An activation that f16 cannot hold stops the step before any param
+/// changes. An infinite one is no error, as in f32.
+#[test]
+fn an_activation_too_large_for_f16_changes_no_params() {
+    if !have_cc() {
+        eprintln!("large_value: skipped, no `cc` found");
+        return;
+    }
+    let n = "large_value";
+    let fwd = "param w: f32[12,32] = normal(0.1)\n\
+               input x: f32[64,32]\n\
+               %x = input(x) : f32[64,32]\n\
+               %w = param(w) : f32[12,32]\n\
+               %h = mul(%x, %x) : f32[64,32]\n\
+               %z = matmul(%h, %w, tb) : f32[64,12]\n\
+               %t = tanh(%z) : f32[64,12]\n\
+               %loss = reduce_sum(%t, axes=[0,1]) : f32[]\n\
+               output loss = %loss\n";
+    let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
+    let target = Target::CudaF16 { least: 0 };
+    let (p, _, plan) = frugl_plan::prepare(&step.graph, target).unwrap();
+    let mut files = emit_with(&p, &plan.layout, &options(n), Widen::F16From(0))
+        .unwrap()
+        .files;
+    let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
+    main.1 = format!(
+        "#include \"{n}.h\"
+int main(void)
+{{
+    {n}_model *m = {n}_create(malloc({n}_arena_bytes()), 3);
+    static float x[64 * 32], before[12 * 32];
+    static const float large[4] = {{255.0f, 256.0f, -1e6f, INFINITY}};
+    float lr = 1e-9f;
+    const void *in[1] = {{x}};
+    int i;
+    for (i = 0; i < 64 * 32; i++)
+        x[i] = (float)(i % 7) - 3.0f;
+    for (i = 0; i < 4; i++) {{
+        int stops = i == 1 || i == 2, same;
+        x[77] = large[i];
+        memcpy(before, {n}_persistent_data(m, 0), sizeof before);
+        {n}_step_v(m, in, &lr);
+        same = !memcmp(before, {n}_persistent_data(m, 0), sizeof before);
+        if ({n}_error(m) != (stops ? 3 : FRUGL_OK) || (stops && !same))
+            return 2 + i;
+        lr = 1e-3f;
+    }}
+    return 0;
+}}
+"
+    );
+    let dir = scratch(n);
+    let _slot = slot();
+    for (exe, reverse) in [("fwd", false), ("rev", !on_gpu())] {
+        build(&dir, n, &files, exe, reverse);
+        let out = driver(&dir, exe).output().unwrap();
+        assert!(out.status.success(), "{n} {exe}: {}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The planned layout, which reuses memory and updates in place, gives the
