@@ -1878,7 +1878,7 @@ impl Sched<'_> {
             norms,
             grad,
         };
-        self.push(&src, label, KernelBody::Attention(body));
+        self.push(&src, label, KernelBody::Attention(Box::new(body)));
         self.gradients = nodes.into_iter().zip(made.iter().cloned()).collect();
         let at = self.gradients.iter().position(|x| x.0 == id);
         Val::View(made[at.expect("the kernel computes its node")].clone())

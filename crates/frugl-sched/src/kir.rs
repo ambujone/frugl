@@ -436,7 +436,7 @@ impl Attention {
 pub enum KernelBody {
     Loop(LoopNest),
     Gemm(Gemm),
-    Attention(Attention),
+    Attention(Box<Attention>),
 }
 
 #[derive(Clone, PartialEq, Debug)]

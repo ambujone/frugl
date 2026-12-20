@@ -956,7 +956,7 @@ fn a_causal_attention_is_one_kernel_each_way() {
     let attentions = |p: &KernelProgram| -> Vec<Attention> {
         (p.kernels.iter())
             .filter_map(|k| match &k.body {
-                KernelBody::Attention(a) => Some(a.clone()),
+                KernelBody::Attention(a) => Some((**a).clone()),
                 _ => None,
             })
             .collect()
