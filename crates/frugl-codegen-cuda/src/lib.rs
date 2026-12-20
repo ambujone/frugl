@@ -165,8 +165,9 @@ pub enum Widen {
     /// As [`Widen::F16Rounded`], and a B in f32 is rounded to f16 too, for
     /// a training step that trains its weights, in GEMMs of at least this
     /// many products: m times n times k. The sums, and the weights and
-    /// gradients in the arena, stay in f32. A B that holds no weights is
-    /// scaled as A is.
+    /// gradients in the arena, stay in f32. Weights keep their scale, and
+    /// one of 65520 or more stops the step before it changes any. Any
+    /// other B is scaled as A is.
     F16From(usize),
 }
 
@@ -220,6 +221,11 @@ pub fn emit_with(
     // True if a kernel has checked a runtime index since the host last
     // read the step status.
     let mut unchecked = false;
+    // True once a kernel has written params or state, and the weights whose
+    // size a GEMM in f16 checked before that and that have not changed
+    // since.
+    let mut written = false;
+    let mut checked: Vec<Elems> = Vec::new();
     // True if the step only launches kernels, without a wait for the GPU
     // or a call to cuBLAS.
     let mut launches_only = true;
@@ -231,19 +237,19 @@ pub fn emit_with(
         // them reads it first, on the GPU, and the host reads it before
         // anything else that writes them.
         let persistent = |b: frugl_sched::BufferId| p.buffer(b).kind.is_persistent();
-        let (writes, on_device) = match &k.body {
+        let stores = stores(&k.body);
+        let writes = stores.iter().any(|s| persistent(s.buf));
+        let on_device = match &k.body {
             KernelBody::Loop(l) => {
-                let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
                 let rows = matches!(launch(p, &addr, l), Launch::Rows { .. });
                 // The threads of a block that wait for each other must
                 // all see the same status.
-                (
-                    stores.any(|s| persistent(s.access.buf)),
-                    !(rows && kernel::indexed(l)),
-                )
+                !(rows && kernel::indexed(l))
             }
-            KernelBody::Gemm(g) => (persistent(g.c.buf), gemv::fits(g)),
+            KernelBody::Gemm(g) => gemv::fits(g),
         };
+        written |= writes;
+        checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
         let guard = unchecked && writes && on_device;
         if unchecked && writes && !on_device {
             writeln!(
@@ -269,7 +275,17 @@ pub fn emit_with(
                 gemms += 1;
                 unchecked |= g.pick.is_some();
                 if !gemv::fits(g) {
-                    writeln!(body, "    {}", gemm(p, &addr, g, widen)?).unwrap();
+                    // Rounding weights to f16 finds those too large for it.
+                    // That must stop the step before any kernel writes
+                    // params, so weights that were not read as B by then, or
+                    // that changed since, are scaled, which holds any value.
+                    let b = Elems::of_b(g);
+                    let keep = b_is_weights(p, g) && (!written || checked.contains(&b));
+                    if keep && g.b.dtype == DType::F32 && half(g, widen) != 0 {
+                        checked.push(b);
+                        unchecked = true;
+                    }
+                    writeln!(body, "    {}", gemm(p, &addr, g, widen, keep)?).unwrap();
                     launches_only = false;
                     continue;
                 }
@@ -529,10 +545,73 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
     out
 }
 
+/// Elements of a buffer from the first to the last that a kernel reads or
+/// writes there.
+#[derive(Clone, PartialEq, Debug)]
+struct Elems {
+    buf: frugl_sched::BufferId,
+    first: isize,
+    last: isize,
+}
+
+impl Elems {
+    /// The B of `g`, which has one batch.
+    fn of_b(g: &Gemm) -> Elems {
+        let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
+        let first = g.b.offset as isize;
+        Elems {
+            buf: g.b.buf,
+            first,
+            last: first + ((rows - 1) * g.b.ld + cols - 1) as isize,
+        }
+    }
+
+    fn overlap(&self, other: &Elems) -> bool {
+        self.buf == other.buf && self.first <= other.last && other.first <= self.last
+    }
+}
+
+/// What a kernel stores. One that stores at a runtime index, and a GEMM,
+/// may store anywhere in the buffer.
+fn stores(k: &KernelBody) -> Vec<Elems> {
+    let whole = |buf| Elems {
+        buf,
+        first: 0,
+        last: isize::MAX,
+    };
+    let l = match k {
+        KernelBody::Gemm(g) => return vec![whole(g.c.buf)],
+        KernelBody::Loop(l) => l,
+    };
+    let of = |pass: &frugl_sched::Pass, a: &Access| {
+        if a.index.is_some() {
+            return whole(a.buf);
+        }
+        let mut to = whole(a.buf);
+        (to.first, to.last) = (a.offset, a.offset);
+        for (&n, &stride) in l.outer.iter().chain(&pass.inner).zip(&a.strides) {
+            let far = (n as isize - 1) * stride;
+            to.first += far.min(0);
+            to.last += far.max(0);
+        }
+        to
+    };
+    (l.passes.iter())
+        .flat_map(|pass| pass.stores.iter().map(move |s| of(pass, &s.access)))
+        .collect()
+}
+
 /// The call that runs `g`, with its operands as byte offsets in the arena.
 /// It stops at a limit of `g` that is an input, such as the position that
-/// a KV cache is filled up to (see [`host_limit`]).
-fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<String, CgError> {
+/// a KV cache is filled up to (see [`host_limit`]). An f32 B that is
+/// rounded to f16 gets a scale of its own unless `keep` is set.
+fn gemm(
+    p: &KernelProgram,
+    addr: &[u64],
+    g: &Gemm,
+    widen: Widen,
+    keep: bool,
+) -> Result<String, CgError> {
     let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
     if dims.iter().any(|&d| d > i32::MAX as usize) {
         return Err(CgError(format!(
@@ -574,8 +653,7 @@ fn gemm(p: &KernelProgram, addr: &[u64], g: &Gemm, widen: Widen) -> Result<Strin
     let half = half(g, widen);
     let (callee, b) = match q {
         DType::F32 if half != 0 => {
-            // With weights B keeps its scale.
-            let half = if b_is_weights(p, g) { half } else { 3 };
+            let half = if keep { half } else { 3 };
             let at = addr[g.b.buf.index()] + 4 * g.b.offset as u64;
             (
                 format!("frugl_cuda_gemm_narrow(m_, {half}, 3, "),

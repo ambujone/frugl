@@ -1458,6 +1458,154 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Matmuls in f16 stop a step at a weight that f16 cannot hold before any
+/// param changes. `w` is read as B before the first update. `v`
+/// multiplies from the left, so no matmul reads it as B by then, and the
+/// step may also train on it. An infinite weight is no error, as in f32.
+#[test]
+fn a_weight_too_large_for_f16_changes_no_params() {
+    if !have_cc() {
+        eprintln!("large_weight: skipped, no `cc` found");
+        return;
+    }
+    let n = "large_weight";
+    let fwd = "param w: f32[24,32] = normal(0.1)\n\
+               param v: f32[12,24] = normal(0.1)\n\
+               param c: f32[12,64] = normal(0.1)\n\
+               input x: f32[64,32]\n\
+               %x = input(x) : f32[64,32]\n\
+               %w = param(w) : f32[24,32]\n\
+               %v = param(v) : f32[12,24]\n\
+               %c = param(c) : f32[12,64]\n\
+               %y = matmul(%x, %w, tb) : f32[64,24]\n\
+               %h = tanh(%y) : f32[64,24]\n\
+               %vh = matmul(%v, %h, tb) : f32[12,64]\n\
+               %z = add(%vh, %c) : f32[12,64]\n\
+               %sq = mul(%z, %z) : f32[12,64]\n\
+               %loss = reduce_sum(%sq, axes=[0,1]) : f32[]\n\
+               output loss = %loss\n";
+    let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
+    let mut p = schedule_for(&step.graph, Target::Cuda).unwrap();
+    assert!(frugl_plan::update_in_place(&mut p).done > 0);
+    let names: Vec<_> = (p.persistent.iter())
+        .map(|&b| p.buffer(b).name.clone())
+        .collect();
+    assert_eq!(names, ["w", "v", "c"]);
+    let at = Layout::no_reuse(&p);
+    let mut files = emit_with(&p, &at, &options(n), Widen::F16From(0))
+        .unwrap()
+        .files;
+    let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
+    main.1 = format!(
+        "#include \"{n}.h\"
+static const size_t bytes[3] = {{24 * 32 * 4, 12 * 24 * 4, 12 * 64 * 4}};
+static float before[3][1024];
+/* 1 if a step changed no param, with the old value back in param `i`. */
+static int same({n}_model *m)
+{{
+    int i, ok = 1;
+    for (i = 0; i < 3; i++)
+        ok = ok && !memcmp(before[i], {n}_persistent_data(m, i), bytes[i]);
+    return ok;
+}}
+int main(void)
+{{
+    {n}_model *m = {n}_create(malloc({n}_arena_bytes()), 3);
+    static float x[64 * 32];
+    float lr = 1e-9f, old;
+    const void *in[1] = {{x}};
+    int i, e;
+    for (i = 0; i < 64 * 32; i++)
+        x[i] = (float)(i % 7) - 3.0f;
+    for (i = 0; i < 2; i++) {{
+        float *p = (float *){n}_persistent_data(m, i);
+        int j;
+        old = p[5];
+        p[5] = i ? 70000.0f : -65520.0f;
+        for (j = 0; j < 3; j++)
+            memcpy(before[j], {n}_persistent_data(m, j), bytes[j]);
+        {n}_step_v(m, in, &lr);
+        e = {n}_error(m);
+        if (e != 3 && (e != FRUGL_OK || i == 0))
+            return 2 + i;
+        if (e == 3 && !same(m))
+            return 4 + i;
+        p = (float *){n}_persistent_data(m, i);
+        p[5] = old;
+    }}
+    /* The largest value that f16 holds trains. */
+    lr = 1e-3f;
+    ((float *){n}_persistent_data(m, 0))[5] = 65504.0f;
+    {n}_step_v(m, in, &lr);
+    if ({n}_error(m) != FRUGL_OK || same(m))
+        return 6;
+    ((float *){n}_persistent_data(m, 0))[5] = INFINITY;
+    {n}_step_v(m, in, &lr);
+    return {n}_error(m) == FRUGL_OK ? 0 : 7;
+}}
+"
+    );
+    let dir = scratch(n);
+    let _lock = BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    for (exe, reverse) in [("fwd", false), ("rev", !on_gpu())] {
+        build(&dir, n, &files, exe, reverse);
+        let out = driver(&dir, exe).output().unwrap();
+        assert!(out.status.success(), "{n} {exe}: {}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A step that has changed a param must not stop at a weight too large for
+/// f16, so a matmul may only keep the scale of weights that one checked
+/// before. Here `w` grows past 65504 between two matmuls that read it. The
+/// second one scales it. `a` was checked and has not changed since. No
+/// matmul read `v` before the update.
+#[test]
+fn weights_that_changed_are_scaled_in_f16() {
+    let src = "param w: f32[32,32] = normal(0.1)\n\
+               param a: f32[24,32] = normal(0.1)\n\
+               param v: f32[24,32] = normal(0.1)\n\
+               input x: f32[64,32]\n\
+               scalar lr\n\
+               %x = input(x) : f32[64,32]\n\
+               %w = param(w) : f32[32,32]\n\
+               %a = param(a) : f32[24,32]\n\
+               %v = param(v) : f32[24,32]\n\
+               %lr = scalar(lr) : f32[]\n\
+               %grow = broadcast(%lr) : f32[32,32]\n\
+               %xw = matmul(%x, %w, tb) : f32[64,32]\n\
+               %xa = matmul(%x, %a, tb) : f32[64,24]\n\
+               %wn = mul(%w, %grow) : f32[32,32] loc(\"update/w\", phase=update)\n\
+               %h = matmul(%xw, %wn, tb) : f32[64,32]\n\
+               %t = tanh(%h) : f32[64,32]\n\
+               %ta = matmul(%t, %a, tb) : f32[64,24]\n\
+               %tv = matmul(%t, %v, tb) : f32[64,24]\n\
+               output xa = %xa\n\
+               output h = %h\n\
+               output ta = %ta\n\
+               output tv = %tv\n\
+               update w = %wn\n";
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    assert_eq!(frugl_plan::update_in_place(&mut p).done, 1);
+    let at = Layout::no_reuse(&p);
+    let files = emit_with(&p, &at, &options("changed"), Widen::F16From(0)).unwrap();
+    let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
+    // How each matmul stores its B: 2 keeps the scale and checks the size.
+    let half: Vec<&str> = (cu.split("    frugl_cuda_gemm_narrow(m_, ").skip(1))
+        .map(|call| &call[..1])
+        .collect();
+    assert_eq!(half, ["2", "2", "3", "2", "3"]);
+    let case = Case {
+        name: "changed",
+        src,
+        steps: 1,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[("lr", 1e6)],
+    };
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16From(0));
+}
+
 /// The planned layout, which reuses memory and updates in place, gives the
 /// same bits as a layout where every buffer has its own memory.
 fn planned_matches_no_reuse(

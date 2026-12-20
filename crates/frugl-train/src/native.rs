@@ -1460,6 +1460,11 @@ fn failure(e: c_int) -> Result<(), String> {
         0 => Ok(()),
         1 => Err("the C step failed: a token index is out of range".into()),
         2 => Err("the C step failed on the GPU".into()),
+        3 => Err(
+            "a weight is too large for matmuls in f16, which hold values up to 65504. The step \
+             stopped before it changed the model. Train with --matmul f32"
+                .into(),
+        ),
         e => Err(format!("the C step failed with error {e}")),
     }
 }
