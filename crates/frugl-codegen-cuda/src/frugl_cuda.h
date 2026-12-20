@@ -581,9 +581,9 @@ FRUGL_FN float frugl_cuda_pow2(int e)
 
 /* Widens `rows` rows of `cols` values of a B as frugl_cuda_narrow_at reads
  * it, from element `first` on and `ld` values apart, to rows next to each
- * other at w, one thread per value, in f32, or with `half` in f16 and
- * scaled as `f` says. An f32 B that keeps its scale, with `half` 2, may
- * hold a value that f16 rounds to infinity, which sets *status. */
+ * other at w, one thread per value, in f32, or with `half` in f16, scaled
+ * as `f` says if `half` is 3. An f32 B that keeps its scale, with `half` 2,
+ * may hold a value that f16 rounds to infinity, which sets *status. */
 FRUGL_CUDA_KERNEL void frugl_cuda_widen_k(int half, int q, const uint8_t *b, const uint16_t *s,
                                           long first, long ld, void *w, int rows, int cols,
                                           const frugl_cuda_factors *f, int *status)
@@ -594,9 +594,10 @@ FRUGL_CUDA_KERNEL void frugl_cuda_widen_k(int half, int q, const uint8_t *b, con
         uint32_t size = frugl_bits(v) & 0x7fffffffu;
         if (half == 2 && q == 3 && size >= 0x477FF000u && size < 0x7F800000u)
             *status = FRUGL_ERR_F16;
+        if (half == 3)
+            v *= frugl_cuda_pow2(frugl_cuda_up(f->top_b, FRUGL_CUDA_UP_B));
         if (half)
-            ((uint16_t *)w)[t] =
-                frugl_cuda_to_f16(v * frugl_cuda_pow2(frugl_cuda_up(f->top_b, FRUGL_CUDA_UP_B)));
+            ((uint16_t *)w)[t] = frugl_cuda_to_f16(v);
         else
             ((float *)w)[t] = v;
     }
