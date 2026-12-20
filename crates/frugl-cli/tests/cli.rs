@@ -616,6 +616,14 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
             &[tiny, "--backend", "gpu"],
             "--backend needs c, metal or cuda".into(),
         ),
+        (
+            &[tiny, "--backend", "cuda", "--matmul", "bf16"],
+            "--matmul needs f32 or f16".into(),
+        ),
+        (
+            &[tiny, "--matmul", "f16"],
+            "--matmul needs --backend cuda".into(),
+        ),
     ] {
         let out = frugl(&[&["plan"][..], args].concat());
         assert_eq!(out.status.code(), Some(1), "{args:?}");
@@ -624,6 +632,33 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
             format!("error: {err}\n")
         );
     }
+}
+
+/// `frugl plan --backend cuda --matmul f16` counts the memory where the
+/// step keeps the f16 copies of what its large matmuls read. The plan of
+/// `--matmul f32` is the plan without the option.
+#[test]
+fn plan_with_f16_matmuls_counts_their_copies() {
+    let gpt2 = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/gpt2-124m/gpt2.frugl"
+    );
+    let plan = |args: &[&str]| {
+        let out = frugl(&[&["plan", gpt2, "--backend", "cuda"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (f32, f16) = (plan(&[]), plan(&["--matmul", "f16"]));
+    assert_eq!(f32, plan(&["--matmul", "f32"]));
+    // Only the last line differs: the arena holds the same values.
+    let split = |s: &str| {
+        let (arena, last) = s.trim_end().rsplit_once('\n').unwrap();
+        (arena.to_string(), last.to_string())
+    };
+    let ((arena, f32), (same, f16)) = (split(&f32), split(&f16));
+    assert_eq!(arena, same);
+    assert!(!f32.contains("matmuls"), "{f32}");
+    assert!(f16.contains("matmuls"), "{f16}");
 }
 
 #[test]
@@ -1440,6 +1475,34 @@ fn gemm_mps_trains_on_metal() {
     let (tiled, mps) = (loss(&["--gemm", "tiled"]), loss(&["--gemm", "mps"]));
     let _ = std::fs::remove_dir_all(&cache);
     assert!((tiled - mps).abs() < 1e-3, "tiled {tiled}, MPS {mps}");
+}
+
+/// `--matmul` picks what a CUDA step multiplies in, so it needs
+/// `--backend cuda`.
+#[test]
+fn matmul_needs_the_cuda_backend() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    for (args, err) in [
+        (&["--matmul", "f16"][..], "--matmul needs --backend cuda"),
+        (
+            &["--backend", "c", "--matmul", "f32"],
+            "--matmul needs --backend cuda",
+        ),
+        (
+            &["--backend", "cuda", "--matmul", "half"],
+            "--matmul needs f32 or f16",
+        ),
+    ] {
+        let out = frugl(&[&["train", tiny, "--steps", "1"], args].concat());
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8(out.stderr).unwrap(),
+            format!("error: {err}\n")
+        );
+    }
 }
 
 /// `--backend cuda` trains and samples on a machine with `nvcc` and a CUDA
