@@ -121,14 +121,18 @@ pub fn emit_with(
     gemm: GemmKernel,
 ) -> Result<CSource, CgError> {
     let addr = addresses(p, layout);
-    let gpu: Vec<bool> = launches(p, &addr, gemm)
-        .iter()
-        .map(Option::is_some)
-        .collect();
-    let p = &merge::merge(&order::order(p, &addr, &gpu), &addr);
+    let on_gpu = |p: &KernelProgram| -> Vec<bool> {
+        let launches = launches(p, &addr, gemm);
+        launches.iter().map(Option::is_some).collect()
+    };
+    // The scheduler puts the kernels of an update next to each other. They
+    // are merged before the order by dependency moves the kernels of other
+    // updates in between.
+    let p = &merge::merge(p, &addr);
+    let p = &merge::merge(&order::order(p, &addr, &on_gpu(p)), &addr);
     let p = &group::group(p, &addr);
     let launches = launches(p, &addr, gemm);
-    let gpu: Vec<bool> = launches.iter().map(Option::is_some).collect();
+    let gpu = on_gpu(p);
     let mut src = emit_external(p, layout, opts, &gpu)?;
     let host = metal::host(p, &addr, &opts.name, &launches);
     src.files.push(("frugl_mtl.h".into(), HOST.into()));
