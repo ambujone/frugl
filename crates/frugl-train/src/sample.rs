@@ -240,7 +240,7 @@ impl Trainer {
 
     /// The number of tokens that sampling draws from, and the tokens that
     /// end a document, where it stops.
-    fn draws(&self) -> (usize, &[u32]) {
+    pub(crate) fn draws(&self) -> (usize, &[u32]) {
         match (&self.vocab, &self.tokenizer) {
             (Some(v), _) => (v.len(), &[]),
             (None, Some(tk)) => (self.classes.min(tk.len()), &tk.stops),

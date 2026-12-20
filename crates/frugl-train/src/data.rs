@@ -28,16 +28,14 @@ impl Vocab {
         self.chars.is_empty()
     }
 
+    /// The token of `c`, if it is in the vocabulary.
+    pub fn id(&self, c: char) -> Option<u32> {
+        self.chars.binary_search(&c).ok().map(|i| i as u32)
+    }
+
     /// The tokens of `text`, or the first character not in the vocabulary.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, char> {
-        text.chars()
-            .map(|c| {
-                self.chars
-                    .binary_search(&c)
-                    .map(|i| i as u32)
-                    .map_err(|_| c)
-            })
-            .collect()
+        text.chars().map(|c| self.id(c).ok_or(c)).collect()
     }
 
     pub fn decode(&self, tokens: &[u32]) -> String {

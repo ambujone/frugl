@@ -14,6 +14,7 @@ mod fit;
 mod http;
 mod hub;
 mod interrupt;
+mod partner;
 mod pictures;
 mod serve;
 mod sha256;
@@ -90,7 +91,10 @@ usage:
                                gated model needs $HF_TOKEN or the token
                                of `hf auth login`. Reads a message a
                                line from stdin and writes each reply as
-                               it is generated
+                               it is generated. A program that learned
+                               questions and answers from a .txt file
+                               with one on each line needs no
+                               --tokenizer
   frugl serve MODEL [options], frugl serve FILE.frugl --load FILE --tokenizer FILE
                                answer OpenAI's chat completions API on
                                127.0.0.1 with an instruct model, taken as
@@ -2313,7 +2317,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
             _ => return Err(unknown_option("chat", a)),
         }
     }
-    if o.prompt.is_some() || o.data.is_some() {
+    if o.prompt.is_some() || o.data.is_some() && o.tokenizer.is_some() {
         return Err(
             "frugl chat reads the messages from stdin and takes no --prompt or --data".into(),
         );
@@ -2336,16 +2340,37 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     o.load = Some(&m.load);
-    o.tokenizer = Some(&m.tokenizer);
+    o.tokenizer = m.tokenizer.as_deref();
     let weights = o.sampling_weights(&m.module);
     let t = o.trainer(&m.program, &m.src, &m.module, false)?;
-    let tk = t.tokenizer().unwrap();
-    let template = frugl_train::Template::find(&m.tokenizer, tk)?;
+    let template = match (&m.tokenizer, t.tokenizer()) {
+        (Some(p), Some(tk)) => Some(frugl_train::Template::find(p, tk)?),
+        _ => None,
+    };
     let params = t.open_from(&m.load)?;
     if let Some(line) = missing_line(&t, &params) {
         eprintln!("note: {line}");
     }
-    let mut dialog = t.dialog(&template, system, o.temperature, o.seed, tokens, o.device())?;
+    let (temperature, seed, device) = (o.temperature, o.seed, o.device());
+    let mut dialog: Box<dyn partner::Partner> = match &template {
+        Some(template) => {
+            Box::new(t.dialog(template, system, temperature, seed, tokens, device)?)
+        }
+        None if system.is_some() => {
+            return Err("--system is for an instruct model, this AI learned from text".into());
+        }
+        None => {
+            let answers = t.answers(temperature, seed, tokens, device)?;
+            if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                eprintln!(
+                    "This AI knows what its text taught it and no more. Ask it something from \
+                     there, such as: {}",
+                    answers.first()
+                );
+            }
+            Box::new(answers)
+        }
+    };
     for picture in seen {
         dialog.show(picture)?;
     }
@@ -2359,7 +2384,7 @@ fn chat(path: &str, args: &[String]) -> Result<(), String> {
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
-        talk(&mut dialog, logits, cache, t.shape[1], &show)
+        talk(&mut *dialog, logits, cache, t.shape[1], &show)
     };
     if o.backend != Some(Backend::Interp) {
         let sampler = o.build_sampler(&t, weights)?;
@@ -2474,11 +2499,12 @@ fn serve(path: &str, args: &[String]) -> Result<(), String> {
     };
     let weights = o.sampling_weights(&m.module);
     o.load = Some(&m.load);
-    o.tokenizer = Some(&m.tokenizer);
+    let tokenizer = (m.tokenizer.as_deref()).expect("only frugl chat runs without a tokenizer");
+    o.tokenizer = Some(tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
     t.set_kv(&m.module, chunk, o.device().kv_cache())?;
     let tk = t.tokenizer().unwrap();
-    let template = frugl_train::Template::find(&m.tokenizer, tk)?;
+    let template = frugl_train::Template::find(tokenizer, tk)?;
     let stops = template.stops(tk)?;
     eprintln!("{notes}");
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
@@ -2753,7 +2779,9 @@ struct ChatModel {
     src: String,
     module: Module,
     load: std::path::PathBuf,
-    tokenizer: std::path::PathBuf,
+    /// `None` for a program that learned from text, which only `frugl chat`
+    /// takes.
+    tokenizer: Option<std::path::PathBuf>,
     /// What reads pictures for it, or why it reads none.
     eyes: Result<pictures::Eyes, String>,
 }
@@ -2825,21 +2853,18 @@ impl ChatModel {
             });
             program = dir.join("chat.frugl").display().to_string();
             load = o.load.map_or(weights, Path::to_path_buf);
-            tokenizer = o
+            let file = o
                 .tokenizer
                 .map_or(dir.join("tokenizer.json"), Path::to_path_buf);
             let template = ["chat_template.jinja", "tokenizer_config.json"]
                 .iter()
-                .any(|f| tokenizer.with_file_name(f).exists());
+                .any(|f| file.with_file_name(f).exists());
             let missing: Vec<&str> = [
                 (
                     !need_weights || o.load.is_some() || load.exists(),
                     "model.safetensors",
                 ),
-                (
-                    o.tokenizer.is_some() || tokenizer.exists(),
-                    "tokenizer.json",
-                ),
+                (o.tokenizer.is_some() || file.exists(), "tokenizer.json"),
                 (template, "tokenizer_config.json"),
             ]
             .iter()
@@ -2854,6 +2879,7 @@ impl ChatModel {
                     MODEL_FILES.join(", ")
                 ));
             }
+            tokenizer = Some(file);
         } else {
             if !path.ends_with(".frugl") {
                 return Err(format!(
@@ -2872,11 +2898,7 @@ impl ChatModel {
                 .load
                 .ok_or_else(|| format!("{cmd} needs --load FILE with a program"))?
                 .to_path_buf();
-            tokenizer = (o.tokenizer)
-                .ok_or_else(|| {
-                    format!("{cmd} needs --tokenizer with the tokenizer.json of an instruct model")
-                })?
-                .to_path_buf();
+            tokenizer = o.tokenizer.map(Path::to_path_buf);
         }
         let module = match frugl_front::compile(&src) {
             Ok(m) if m.train.is_some() => m,
@@ -2886,6 +2908,16 @@ impl ChatModel {
                 return Err(format!("could not compile `{program}`"));
             }
         };
+        let text = || {
+            let train = module.train.as_ref()?;
+            let file = o.data.unwrap_or(Path::new(&train.data[0].1));
+            file.extension().filter(|e| *e == "txt")
+        };
+        if tokenizer.is_none() && (cmd != "chat" || text().is_none()) {
+            return Err(format!(
+                "{cmd} needs --tokenizer with the tokenizer.json of an instruct model"
+            ));
+        }
         Ok(ChatModel {
             program,
             src,
@@ -2901,7 +2933,7 @@ impl ChatModel {
 /// `dialog` to stdout as they come. `look` reads the pictures to show. At a
 /// terminal it shows a prompt and how to stop.
 fn talk(
-    dialog: &mut frugl_train::Dialog,
+    dialog: &mut dyn partner::Partner,
     logits: &mut frugl_train::Logits,
     cache: bool,
     context: usize,

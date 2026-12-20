@@ -17,6 +17,7 @@
 //! interpreter one step at a time, for callers that cannot block for a
 //! whole run, such as a web page.
 
+mod answers;
 mod chat;
 mod checkpoint;
 mod data;
@@ -40,6 +41,7 @@ mod sample;
 mod sys;
 mod tokenizer;
 
+pub use answers::Answers;
 pub use chat::{
     Chats, Conversation, Dialog, End, Lead, Message, Prompt, Reply, Role, Template, ToolCall, Utf8,
     message_of, parse_chats, parse_prompts, read_chats, read_prompts, template_text, tools_of,
@@ -1122,13 +1124,10 @@ impl Trainer {
 
     /// An empty [`Context`] for generating with this model on `device`: it
     /// sees `T` tokens, reads the chunks of its prefill and draws from the classes
-    /// that the tokenizer has tokens for. On a GPU it also reads with the
+    /// that the vocabulary or the tokenizer has tokens for. On a GPU it also reads with the
     /// short prefill, if the model has one.
     pub fn context(&self, device: Device) -> Context {
-        let classes = match &self.tokenizer {
-            Some(tk) => self.classes.min(tk.len()),
-            None => self.classes,
-        };
+        let classes = self.draws().0;
         let t = self.shape[1];
         let chunk = self.kv.as_ref().map_or(t, |kv| kv.chunk);
         let mut context = Context::new(t, chunk, classes, device);
