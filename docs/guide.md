@@ -1364,6 +1364,11 @@ The capital of France is Paris.
 The capital of Italy is Rome.
 ```
 
+A model that you trained from nothing on a `.txt` file of questions and
+answers needs no tokenizer: `frugl chat mine.frugl --load mine.ck`. It answers
+each message on its own and does not read the ones before it. See [From a file
+of questions to a chat](from-questions-to-chat.md).
+
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows ten kinds of templates: ChatML, which
 SmolLM2 and Qwen2.5 Instruct use, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen

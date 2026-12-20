@@ -20,6 +20,10 @@ a model or a dataset first. Their guide link has the download.
 
 **Train from scratch**
 
+- [questions](questions/questions.frugl): a small GPT that learns the answers
+  to 184 short questions and answers them in `frugl chat`
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/from-questions-to-chat.md)).
+  `frugl train examples/questions/questions.frugl --save my.ck`
 - [shakespeare](shakespeare/shakespeare.frugl): a small GPT that writes
   plays one character at a time
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare)).

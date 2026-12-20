@@ -21,6 +21,7 @@ It reads Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 a
 - [The page of frugl app](https://ambujone.github.io/frugl/app.html): teach a chat model from a page in the browser. The web version plays a recording of a real run and shows how to start it on your own computer
 - [README](https://github.com/ambujone/frugl#readme): what frugl does, a 5-minute start, limits and when to use something else
 - [Install](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install): Homebrew and downloads for macOS, Linux and Windows
+- [From a file of questions to a chat](https://ambujone.github.io/frugl/from-questions-to-chat.md): train a tiny model from nothing on your own questions and answers and talk to it
 - [Guide](https://ambujone.github.io/frugl/guide.md): every command, the example programs, data formats and checkpoints
 - [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
 - [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to PyTorch, llm.c, Unsloth and Ollama
