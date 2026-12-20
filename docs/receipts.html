@@ -3,18 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Receipt text in. Clean table out. | frugl</title>
+<title>Stop paying a big AI for every receipt. | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/receipts.html">
-<meta name="description" content="A tiny AI learned from 600 old receipts. Then it read 187 others and got the total right on 183. See every answer and also the wrong ones.">
+<meta name="description" content="Teach a tiny AI your own receipts. It runs on a laptop and nothing has to leave your company. It got 154 of 187 fully right and Claude Haiku 5.5 got 154 too.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/receipts.html">
-<meta property="og:title" content="Receipt text in. Clean table out.">
-<meta property="og:description" content="A tiny AI learned from 600 old receipts. Then it read 187 others and got the total right on 183. See every answer and also the wrong ones.">
+<meta property="og:title" content="Stop paying a big AI for every receipt.">
+<meta property="og:description" content="Teach a tiny AI your own receipts. It runs on a laptop and nothing has to leave your company. It got 154 of 187 fully right and Claude Haiku 5.5 got 154 too.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/receipts.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A bakery receipt on the left. On the right the table that a tiny AI wrote from it.">
+<meta property="og:image:alt" content="The AI bill for reading a million receipts. Claude Opus 5.5: $9,000 and 169 of 187 fully right. Your own tiny AI: $0 and 154 of 187 fully right.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="https://ambujone.github.io/frugl/receipts.png">
 <meta name="theme-color" content="#0f0f11">
@@ -65,6 +65,13 @@
   .brand svg { width: 34px; height: 34px; }
   .lede { font-size: 19px; line-height: 1.4; margin: 12px 0 0; color: #dcdce0; }
   .lede b { color: #ffffff; }
+  .hero > .wrap > .cta { margin: 20px 0 0; }
+  .bill { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .bill li { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px 22px 18px; }
+  .bill .ours { background: #f47230; border-color: #f47230; color: #0f0f11; }
+  .bill span { display: block; font-weight: 600; line-height: 1.3; }
+  .bill b { display: block; font-size: clamp(64px, 12vw, 132px); font-weight: 800; line-height: 1.1; letter-spacing: -0.06em; }
+  .bill + .note { margin: 10px 0 0; }
 
   /* A receipt next to the table that the AI wrote. */
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; margin: 22px 0 0; padding: 16px; scroll-margin-top: 8px; }
@@ -106,6 +113,11 @@
   .numbers small { font-size: 17px; font-weight: 600; letter-spacing: 0; }
   .numbers span { display: block; max-width: 34ch; }
 
+  .scores { max-width: 860px; margin: 0 0 12px; font-variant-numeric: tabular-nums; }
+  .scores thead th { font-size: 15px; font-weight: 600; color: var(--muted); vertical-align: bottom; }
+  .scores th, .scores td { padding: 9px 14px 9px 0; }
+  .scores tbody th { font-weight: 600; }
+  .scores .ours > * { font-weight: 800; border-bottom: 2px solid var(--s2); }
   .versus { table-layout: fixed; max-width: 860px; }
   .versus th, .versus td { padding: 4px 16px 14px 0; }
   .versus thead th { font-size: 20px; line-height: 1.2; border-bottom: 4px solid var(--s1); padding-bottom: 10px; }
@@ -141,9 +153,17 @@
     .card { margin-top: 16px; padding: 12px; }
     .pair { grid-template-columns: minmax(0, 1fr); gap: 14px; }
     .paper { font-size: 13px; padding: 10px 12px; }
+    .bill { gap: 10px; }
+    .bill { grid-template-columns: 1.5fr 1fr; }
+    .bill li { padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+    .bill span { font-size: 15px; }
+    .bill b { font-size: 15.5vw; }
     .numbers, .ideas, .steps { grid-template-columns: minmax(0, 1fr); }
     .versus thead th { font-size: 18px; }
     .versus td { font-size: 16px; }
+    .scores { font-size: 15px; }
+    .scores thead th { font-size: 13px; }
+    .scores th, .scores td { padding-right: 8px; }
     .limits { padding: 4px 16px; }
     .cta .button { flex: 1 1 auto; }
   }
@@ -154,14 +174,21 @@
 <div class="wrap">
 <nav aria-label="Page">
   <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a class="wide" href="#result">The result</a>
-  <a class="wide" href="#why">Why your own</a>
+  <a class="wide" href="#why">What you get</a>
+  <a class="wide" href="#result">Against Claude</a>
   <a class="wide" href="#yours">Your own work</a>
   <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
 </nav>
-<h1>Receipt text in. Clean table out.</h1>
-<p class="lede">A tiny AI learned this from 600 old receipts. Your team checks what it writes.
-  <b>Teach your own and no receipt has to leave your company. There is no bill for each one.</b></p>
+<h1>Stop paying a big AI for every receipt.</h1>
+<ul class="bill" aria-label="The AI bill for a million receipts">
+  <li><span>A million receipts with Claude Opus 5.5</span><b>$9,000</b><span>169 of 187 fully right</span></li>
+  <li class="ours"><span>With your own tiny AI</span><b>$0</b><span>154 of 187 fully right</span></li>
+</ul>
+<p class="note">The AI bill is calculated at list price. Your computer and its power are not counted. <a href="#result">See all five and how it was counted</a></p>
+<p class="lede">Teach a tiny AI with your old receipts. Then it types them for you on a laptop.
+  <b>No bill for each receipt. No receipt has to leave your company. And the AI is yours.</b></p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Get a free pilot</a>
+  <a class="button" href="#try">Try it yourself for free</a></p>
 
 <!-- The receipt below is number 117 of jobs/receipt.json. It is here so that it shows before the file has loaded. -->
 <div class="card" id="card">
@@ -202,24 +229,11 @@ CHANGE 7,000</p>
 </header>
 
 <main class="wrap">
-<section id="result" aria-labelledby="result-title">
-<h2 id="result-title">How often was it right?</h2>
-<p class="sub">The test had 187 receipts that were kept out of the training.</p>
-<ul class="numbers">
-  <li><b>183 <small>of 187</small></b><span>The tiny AI got the total right.</span></li>
-  <li><b>154 <small>of 187</small></b><span>It got everything right: each item with its count and price and the total.</span></li>
-  <li class="large"><b>154 <small>of 187</small></b><span>An AI 60 times its size got everything right on as many. It had a long prompt and no training.</span></li>
-</ul>
-<p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
-<p class="muted">One wrong price makes the whole receipt wrong. The large AI got the total right on 186. This test is too small to show which of the two
-  is better. The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
-</section>
-
 <section id="why" aria-labelledby="why-title">
-<h2 id="why-title">Why your own and not a big one?</h2>
-<p class="sub">A job that comes back every day does not need an AI that can do everything.</p>
+<h2 id="why-title">What you get</h2>
+<p class="sub">The same small job all day does not need the biggest AI in the world.</p>
 <table class="versus" aria-labelledby="why-title">
-<thead><tr><th scope="col">Your own tiny AI</th><th scope="col">A big AI online</th></tr></thead>
+<thead><tr><th scope="col">Your own tiny AI</th><th scope="col">A big AI that you rent</th></tr></thead>
 <tbody>
 <tr class="row"><th colspan="2" scope="rowgroup">Where your data goes</th></tr>
 <tr><td>It stays with you when the AI runs on your own machine.</td><td>Every receipt goes to another company.</td></tr>
@@ -244,12 +258,38 @@ CHANGE 7,000</p>
   More work on the rules would help the program too.</p>
 <h3>Take the big one when</h3>
 <ul>
+  <li>every mistake is expensive: Claude Opus 5.5 made fewer</li>
   <li>the job is different every time</li>
   <li>you have a few cases and no more</li>
   <li>you have no old examples</li>
   <li>it has to read photos</li>
 </ul>
-<p class="muted">ChatGPT, Claude and Gemini were not tested on these receipts. The large AI in the test is an open model (Qwen3.6-35B).</p>
+<p class="muted">ChatGPT and Gemini were not tested on these receipts. </p>
+</section>
+
+<section id="result" aria-labelledby="result-title">
+<h2 id="result-title">Can it keep up with Claude?</h2>
+<p class="sub">Both read the same 187 real receipts. None of them were in the training.</p>
+<ul class="numbers">
+  <li><b>154 <small>of 187</small></b><span>Your kind of AI: tiny, taught and on a laptop. Every item, count, price and total was right.</span></li>
+  <li class="large"><b>154 <small>of 187</small></b><span>Claude Haiku 5.5 got everything right on as many.</span></li>
+  <li class="large"><b>169 <small>of 187</small></b><span>Claude Opus 5.5 was better. It is also the most expensive one here.</span></li>
+</ul>
+<table class="scores" aria-labelledby="result-title">
+<thead><tr><th scope="col">Who read the 187 receipts</th><th scope="col">Everything right</th><th scope="col">Total right</th><th scope="col">Bill for a million receipts</th></tr></thead>
+<tbody>
+<tr><th scope="row">Claude Opus 5.5</th><td>169</td><td>187</td><td>about $9,000</td></tr>
+<tr><th scope="row">Claude Sonnet 5.5</th><td>165</td><td>187</td><td>about $4,400</td></tr>
+<tr><th scope="row">Claude Haiku 5.5</th><td>154</td><td>187</td><td>about $280</td></tr>
+<tr class="ours"><th scope="row">The tiny AI</th><td>154</td><td>183</td><td>your own computer</td></tr>
+<tr><th scope="row">A program with rules and no AI</th><td>126</td><td>178</td><td>your own computer</td></tr>
+</tbody>
+</table>
+<p class="muted">The Claude models were asked once on December 20, 2026 with a long prompt and 7 examples. They were not trained. The bills are calculated from the length of the
+  texts at the list price of that day. They are not paid bills. Discounts for large amounts and a shorter prompt make them smaller. <a href="jobs/receipt-claude.json">All answers of Claude</a></p>
+<p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
+<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) also got 154 and the total on 186. This test is too small to rank the three with 154.
+  The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
 </section>
 
 <section id="yours" aria-labelledby="yours-title">
@@ -287,7 +327,7 @@ total | 63000</td></tr></tbody>
 </table>
 <p><b>Leave private data out of the notebook.</b> Colab is a Google server. For private data the <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#run-it">same training</a> runs on your own Linux machine with an NVIDIA card with 16 GB.</p>
 <p class="cta"><a class="button primary" href="https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb">Open the free notebook</a>
-  <a class="button" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a></p>
+  <a class="button" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Get a free pilot</a></p>
 <p class="muted">The pilot is free and you get help to teach a tiny AI one job of your team. The request needs a GitHub account and everybody can read it. Leave names and private details out.</p>
 </section>
 
@@ -298,8 +338,8 @@ total | 63000</td></tr></tbody>
   <li><b>It reads text and not a photo.</b> Another program has to turn a photo into text before this.</li>
   <li><b>It was wrong somewhere in 33 of 187.</b> So a person checks each table. Adding up the prices is not enough: in 17 of those 33 they add up to the total that it wrote.</li>
   <li><b>The receipts are from shops and restaurants in Indonesia.</b> Yours look different. Test it on your own.</li>
-  <li><b>It was one run on one public dataset.</b> The data has been online for years so both AIs may have seen some of it before. The same shop can be in the training and in the test.</li>
-  <li><b>The large AI was not trained.</b> It got the best prompt that was found for it. What it can do after training was not tested.</li>
+  <li><b>It was one run on one public dataset.</b> The data has been online for years so every AI here may have seen some of it before. The same shop can be in the training and in the test.</li>
+  <li><b>The large AIs were not trained.</b> Qwen got the best prompt that was found for it and Claude got the one that was best for the tiny AI. What they can do after training was not tested.</li>
   <li><b>The free notebook trains for a shorter time than this test.</b> In its own run it got everything right on 131 of 187.</li>
 </ul>
 </div>
