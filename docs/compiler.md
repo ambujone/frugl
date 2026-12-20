@@ -226,7 +226,7 @@ in which every pad is its argument or zeros. The gradient of the two
 halves that RoPE turns is one such kernel. Views (reshape, permute,
 broadcast and slice) become strides. `Target::Gpu` writes kernels whose outer iterations do not write the same
 memory, so many threads can run them. Both targets give the same bits.
-`Target::Cuda` is `Target::Gpu` with three exceptions. The first is in the
+`Target::Cuda` is `Target::Gpu` with four exceptions. The first is in the
 GEMMs. A matmul that only an add reads adds its products to the other
 operand where an earlier GEMM stored it, and a constant that scales an
 operand read only by matmuls scales the GEMM's products instead. A LoRA
@@ -254,6 +254,17 @@ run as one GEMM too and so do their parts of the gradient of the value.
 That needs every reader of a gradient to come after the last of them, so
 `remat.rs` places the updates of these matrices there. In a layer that a
 budget makes the step compute again, only the first products are joined.
+
+The fourth is causal attention in a training step. `attention.rs` finds
+`softmax(causal_mask((q @ k.T) * scale)) @ v` and its three gradients in the
+graph. One kernel computes the attention and another the gradients. They
+read the queries, keys and values where the matmul before them left them and
+put their gradients where the one after them reads them, so no kernel copies
+heads. Neither stores the scores or the probabilities. The first keeps the
+largest score and the sum of each row and the second computes the
+probabilities again from those. An attention whose mask has a window or
+padding keeps its matmuls, and so does one whose probabilities something
+else reads.
 
 ## Memory planning
 
