@@ -56,7 +56,7 @@ pub struct Note {
     pub message: String,
 }
 
-/// A compile error.
+/// A compile error, or a warning about a program that compiles.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Diagnostic {
     pub span: Span,
@@ -83,8 +83,17 @@ impl Diagnostic {
 
     /// Renders the diagnostic for source `src` read from `path`.
     pub fn render(&self, path: &str, src: &str) -> String {
+        self.render_as("error", path, src)
+    }
+
+    /// As [`Diagnostic::render`], for a diagnostic that stops nothing.
+    pub fn render_warning(&self, path: &str, src: &str) -> String {
+        self.render_as("warning", path, src)
+    }
+
+    fn render_as(&self, kind: &str, path: &str, src: &str) -> String {
         let mut out = String::new();
-        snippet(&mut out, path, src, self.span, "error", &self.message);
+        snippet(&mut out, path, src, self.span, kind, &self.message);
         for n in &self.notes {
             match n.span {
                 Some(sp) => snippet(&mut out, path, src, sp, "note", &n.message),
