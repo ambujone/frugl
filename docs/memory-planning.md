@@ -276,11 +276,11 @@ update reads each state value several times. The smallest plan is 924 MiB,
 which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 1018 MiB.
 
-## Measured on a Mac
+## Measured against PyTorch
 
-These runs check the plans against real processes. Each trains GPT-2 124M
-with AdamW at batch 16x256 for 5 steps, in f32 on the CPU of an Apple M4
-with 16 GB, from random weights and without evaluation.
+These runs check the plans against real processes and against PyTorch tuned by
+hand. Each trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on
+the CPU of an Apple M4 with 16 GB, from random weights and without evaluation.
 They are from before the gradient of the loss was written over the logits
 and before the steps of a gelu were no longer kept. frugl now plans 6.28 GiB
 without a budget and 2.48 GiB at the smallest.
@@ -291,19 +291,33 @@ and, for frugl, the compiled step. Max RSS (resident set size) is the most
 memory the process held in RAM. The peak memory footprint also counts
 pages that macOS compressed.
 
+PyTorch is 2.15 with the same model and AdamW settings. The run
+(`bench/torch_budget.py`) is the lowest peak found by trying its settings by
+hand. It compiles the layer and the head with the loss as separate graphs with
+torch.compile at an activation memory budget of 0, which recomputes as much as
+it can in each. It also updates each param as soon as its gradient is complete
+and reads the weights from a file straight into the params.
+
 | GPT-2 124M, batch 16x256 | planned | max RSS | peak footprint |
 |---|---|---|---|
 | frugl, no budget | 8.87 GiB | 8.91 GiB | 8.92 GiB |
 | frugl, `--budget 5.5GiB` | 5.49 GiB | 5.56 GiB | 5.55 GiB |
 | frugl, `--budget 4GiB` | 3.88 GiB | 3.95 GiB | 3.94 GiB |
 | frugl, `--budget 3.1GiB` | 3.08 GiB | 3.13 GiB | 3.14 GiB |
+| PyTorch, tuned by hand | | 3.82 GiB | 3.76 GiB |
 
 Each frugl process peaks at most 0.07 GiB above its plan. With
 `--budget 5.5GiB` frugl recomputes cheap ops in every layer, for 0.05% more
 FLOPs. With `--budget 3.1GiB`, the smallest budget that fit then, it
 recomputes every op in every layer, for 16% more FLOPs.
-In a later session it peaked at 3.14 GiB in 3 runs, since runs differ by about
-0.01 GiB.
+That is about 0.7 GiB below PyTorch tuned by hand. About 0.3 GiB of it is what
+PyTorch's process holds besides the params before training starts.
+
+The PyTorch row comes from a later session with another file of random tokens
+and Low Power Mode off. It had the same peaks in 3 runs. frugl peaked at 3.14
+GiB in 3 runs there, since runs differ by about 0.01 GiB. From the same initial
+weights its loss is within 0.0001 of PyTorch's at every step. A step took
+frugl 3.61 s at this budget and PyTorch 3.25 s.
 
 Without a budget the plan kept every value the backward pass reads, such as
 the 48 MiB attention matrix of each layer and the steps of each gelu.
@@ -337,6 +351,12 @@ and train a copy of `gpt2_rand.frugl` with `model GPT2 from "init.bin";`:
 
 ```
 python bench/torch_gpt.py --config gpt2-124m --data TOKENS.bin --steps 5 --warmup 1 --threads 4 --checkpoint --init-out init.bin
+```
+
+The PyTorch row reads the same `init.bin`:
+
+```
+python bench/torch_budget.py --data TOKENS.bin --init init.bin --region parts --budget 0 --per-layer --opt-in-backward
 ```
 
 ## Does int8 state train as well?

@@ -3382,8 +3382,7 @@ Measured on a fanless MacBook Air (M4, 16 GB) on one thread:
 | GPT, 3.2M params, batch 16x64 | 56 ms/step, 231 MB |
 | tiny GPT, 27k params, batch 8x16 | 0.47 ms/step, 23 MB |
 
-With 4 threads the 3.2M-param GPT takes 31 ms/step. PyTorch was a little
-faster on it with one thread and with 4.
+With 4 threads the 3.2M-param GPT takes 31 ms/step.
 
 frugl runs large kernels on a thread pool. With the portable GEMM
 the results are the same bits for any thread count. Accelerate's GEMM, the
@@ -3404,8 +3403,8 @@ max RSS (resident set size: the most memory the process held) that
 the tiny model. The programs are
 `examples/tiny/tiny.frugl` and `bench/gpt_3m.frugl`.
 
-For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-on-a-mac)
-compares the peak memory of real runs with frugl's plans.
+For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-against-pytorch)
+compares the peak memory of real runs with frugl's plans and with PyTorch.
 
 ## Against Ollama on a Mac
 

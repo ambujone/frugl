@@ -30,7 +30,7 @@ GIB = 1 << 30
 BUDGETS = [round(10.5 - 0.1 * i, 1) for i in range(75)] + [3.0]
 
 # Process peak (max RSS) measured on the CPU of an Apple M4, from the
-# table in docs/memory-planning.md#measured-on-a-mac.
+# table in docs/memory-planning.md#measured-against-pytorch.
 FRUGL_MEASURED = (3.1, 3.13)  # (--budget, max RSS)
 
 
