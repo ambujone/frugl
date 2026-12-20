@@ -248,16 +248,26 @@ pub fn init_tensor<F: Float>(ty: &TensorType, init: &Init, seed: u64) -> Tensor<
     Rng::new(seed).tensor(ty, init)
 }
 
+/// What SplitMix64 adds to its state for each number.
+const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+
 /// SplitMix64 with Box-Muller, used only to initialize `Normal` tensors.
-struct Rng(u64);
+#[derive(Clone)]
+pub struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
-        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(GOLDEN) | 1)
+    }
+
+    /// Goes on as after `n` calls of [`Rng::normal`], so that threads can
+    /// draw parts of a tensor.
+    pub fn skip(&mut self, n: usize) {
+        self.0 = (self.0).wrapping_add(GOLDEN.wrapping_mul(2 * n as u64));
     }
 
     /// The next tensor of type `ty` with the values of `init`.
-    fn tensor<F: Float>(&mut self, ty: &TensorType, init: &Init) -> Tensor<F> {
+    pub fn tensor<F: Float>(&mut self, ty: &TensorType, init: &Init) -> Tensor<F> {
         let data = match init {
             Init::Zeros => vec![0.0; ty.elems()],
             Init::Ones => vec![1.0; ty.elems()],
@@ -269,7 +279,7 @@ impl Rng {
     }
 
     fn next_f64(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(GOLDEN);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -277,8 +287,21 @@ impl Rng {
         ((z >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     }
 
-    fn normal(&mut self) -> f64 {
+    pub fn normal(&mut self) -> f64 {
         let (u, v) = (self.next_f64(), self.next_f64());
         (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rng;
+
+    #[test]
+    fn skipping_draws_goes_on_as_after_them() {
+        let (mut a, mut b) = (Rng::new(3), Rng::new(3));
+        (0..1000).for_each(|_| _ = a.normal());
+        b.skip(1000);
+        assert_eq!(a.normal(), b.normal());
     }
 }

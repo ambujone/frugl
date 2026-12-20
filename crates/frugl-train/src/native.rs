@@ -82,6 +82,9 @@ const SPLIT_BYTES: usize = 512 << 10;
 /// `$FRUGL_JOBS` says.
 const MAX_JOBS: usize = 6;
 
+/// The random values that [`Model::draw`] holds at once.
+const DRAWN_AT_ONCE: usize = 1 << 22;
+
 /// The most compiled steps a cache directory keeps. Keeping another
 /// removes the ones used least recently.
 const CACHE_KEEP: usize = 32;
@@ -852,8 +855,7 @@ impl Trainer {
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
-        Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?
-            .write_params(&c.fwd, env)?;
+        Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, BATCH)?.write_params(&c.fwd, env)?;
         c.sample_rows(self, s, &arena, &mut each)
     }
 
@@ -868,7 +870,7 @@ impl Trainer {
         let arena = Rc::new(Arena::new(sampler.arena_bytes)?);
         let (name, inputs) = sampler_names(&sampler.models)[0];
         let p = &sampler.models[0];
-        let mut m = Model::new(&sampler.lib, sampler.device, name, p, &arena, None, inputs)?;
+        let mut m = Model::new(&sampler.lib, sampler.device, name, p, &arena, inputs)?;
         let mut start = Start::from(params, seed, self.stored.len());
         // The params come first, in the order of the sampler's params.
         for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
@@ -937,7 +939,10 @@ impl Trainer {
         // and state, so it draws none. Each goes into the arena as soon as
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
-        let mut engine = self.native(c, o.seed, start.is_none())?;
+        let mut engine = self.native(c, o.seed)?;
+        if start.is_none() {
+            engine.step.draw(&c.step, &self.step, o.seed)?;
+        }
         if let Some(mut start) = start {
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
                 // A param from a bf16 file goes into a bf16 param as it is,
@@ -987,8 +992,7 @@ impl Trainer {
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
         // The models of sampling keep their params where the forward model
         // does.
-        Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?
-            .write_params(&c.fwd, env)?;
+        Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, BATCH)?.write_params(&c.fwd, env)?;
         c.sample(self, s, &arena)
     }
 
@@ -1003,7 +1007,7 @@ impl Trainer {
     ) -> Result<(f64, Vec<f32>), String> {
         self.check_batch(batch, 1)?;
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
-        let mut fwd = Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?;
+        let mut fwd = Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, BATCH)?;
         fwd.write_params(&c.fwd, env)?;
         let out = fwd.logits()?;
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
@@ -1013,24 +1017,16 @@ impl Trainer {
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
-    /// The models of a run with `seed`: the step model, with params drawn
-    /// from `seed` if `init` or else unset, and the forward model, which
-    /// runs in the same arena on its params.
-    fn native<'a>(&'a self, c: &'a Compiled, seed: u64, init: bool) -> Result<Native<'a>, String> {
+    /// The models of a run with `seed`: the step model, with its params
+    /// unset, and the forward model, which runs in the same arena on its
+    /// params.
+    fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
         let arena = Rc::new(Arena::new(c.arena_bytes)?);
         Ok(Native {
             t: self,
             c,
-            step: Model::new(
-                &c.lib,
-                c.device,
-                STEP,
-                &c.step,
-                &arena,
-                init.then_some(seed),
-                BATCH,
-            )?,
-            fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, None, BATCH)?,
+            step: Model::new(&c.lib, c.device, STEP, &c.step, &arena, BATCH)?,
+            fwd: Model::new(&c.lib, c.device, FWD, &c.fwd, &arena, BATCH)?,
             arena,
             idx: vec![0; self.shape[0] * self.shape[1]],
             tgt: vec![0; self.shape[0] * self.shape[1]],
@@ -1091,7 +1087,7 @@ fn with_models<R>(
 ) -> Result<R, String> {
     if models.len() == 1 {
         let (name, inputs) = sampler_names(models)[0];
-        let mut m = Model::new(lib, device, name, &models[0], arena, None, inputs)?;
+        let mut m = Model::new(lib, device, name, &models[0], arena, inputs)?;
         return m.forward_logits(t, f);
     }
     f(&mut Decoder::new(lib, device, models, t, arena)?, true)
@@ -1114,8 +1110,8 @@ fn decode_on_rows(
 ) -> Result<(), String> {
     let rows = kv.step.inputs[0].ty.shape[0];
     let [(pre_name, pre_p), (next_name, next_p)] = models;
-    let mut pre = Model::new(lib, device, pre_name, pre_p, arena, None, TOKENS)?;
-    let mut next = Model::new(lib, device, next_name, next_p, arena, None, TOKENS)?;
+    let mut pre = Model::new(lib, device, pre_name, pre_p, arena, TOKENS)?;
+    let mut next = Model::new(lib, device, next_name, next_p, arena, TOKENS)?;
     pre.clear_states(pre_p);
     let outs = [pre.logits()?, next.logits()?];
     let mut logits = |feeds: Feeds| {
@@ -1176,7 +1172,7 @@ impl<'a> Decoder<'a> {
         let names = sampler_names(models);
         let model = |k: usize| {
             let (name, inputs) = names[k];
-            Model::new(lib, device, name, &models[k], arena, None, inputs)
+            Model::new(lib, device, name, &models[k], arena, inputs)
         };
         let (mut prefill, next) = (model(0)?, model(1)?);
         prefill.clear_states(&models[0]);
@@ -1620,7 +1616,7 @@ pub(crate) fn run_once(
     let bytes = unsafe { lib.sym::<ArenaBytesFn>(ONCE, "arena_bytes")?() };
     let arena = Rc::new(Arena::new(bytes)?);
     let names: Vec<&str> = inputs.iter().map(|i| i.0).collect();
-    let mut m = Model::new(&lib, device, ONCE, &p, &arena, None, &names)?;
+    let mut m = Model::new(&lib, device, ONCE, &p, &arena, &names)?;
     for (i, (x, ty, _)) in persistents(&g).enumerate() {
         let Persistent::Param(k) = x else { break };
         let name = &g.params[k as usize].name;
@@ -2231,7 +2227,6 @@ fn part_pieces(
 }
 
 type ArenaBytesFn = unsafe extern "C" fn() -> usize;
-type CreateFn = unsafe extern "C" fn(*mut c_void, u64) -> *mut c_void;
 type UninitFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type StepFn = unsafe extern "C" fn(*mut c_void, *const *const c_void, *const f32) -> f32;
 type ErrorFn = unsafe extern "C" fn(*const c_void) -> c_int;
@@ -2265,19 +2260,17 @@ struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
-    /// The model `name` of `c` in `arena`, with params and state
-    /// initialized from `seed`. With `None` they are left as they are, for
-    /// a caller that writes them all before the first step, or for a model
-    /// that shares them with another one. [`Model::run`] takes the inputs
-    /// named `inputs`, in that order. Every input of the program must be
-    /// one of them.
+    /// The model `name` of `lib` in `arena`. Its params and state are left
+    /// as they are, for a caller that writes them all before the first
+    /// step, or for a model that shares them with another one.
+    /// [`Model::run`] takes the inputs named `inputs`, in that order. Every
+    /// input of the program must be one of them.
     fn new(
         lib: &'a Library,
         device: Device,
         name: &str,
         p: &KernelProgram,
         arena: &Rc<Arena>,
-        seed: Option<u64>,
         inputs: &[&str],
     ) -> Result<Model<'a>, String> {
         if let Some(&b) = (p.inputs.iter()).find(|&&b| !inputs.contains(&p.buffer(b).name.as_str()))
@@ -2293,10 +2286,7 @@ impl<'a> Model<'a> {
                     "internal error: the arena is too small for `{name}`"
                 ));
             }
-            match seed {
-                Some(seed) => lib.sym::<CreateFn>(name, "create")?(arena.ptr.cast(), seed),
-                None => lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast()),
-            };
+            lib.sym::<UninitFn>(name, "create_uninit")?(arena.ptr.cast());
             // The first model makes the CUDA copy of the arena as large as
             // the arena, so that a larger model that shares it later does
             // not grow it, which would hold two copies at once.
@@ -2415,6 +2405,38 @@ impl<'a> Model<'a> {
         let params = env.params.iter().flatten();
         for (i, t) in params.take(p.persistent.len()).enumerate() {
             self.write(p, i, &t.data)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the params and states of program `p` of graph `g` to their
+    /// initial values, with those that `<model>_create` draws from `seed`,
+    /// on all cores. The arena must be new.
+    fn draw(&mut self, p: &KernelProgram, g: &Graph, seed: u64) -> Result<(), String> {
+        let mut rng = frugl_interp::Rng::new(seed);
+        let mut x = Vec::new();
+        for (i, (_, ty, init)) in persistents(g).enumerate() {
+            let n = ty.elems();
+            match init {
+                // The arena holds zeros.
+                Init::Zeros if !ty.dtype.is_quantized() => {}
+                Init::Normal { std } => {
+                    let mut f = self.fill(p, i, n)?;
+                    while f.at < n {
+                        x.resize(DRAWN_AT_ONCE.min(n - f.at), 0.0);
+                        let parts = x.chunks_mut(Fill::TASK).enumerate();
+                        in_parallel(parts, |(k, part)| {
+                            let mut rng = rng.clone();
+                            rng.skip(k * Fill::TASK);
+                            part.fill_with(|| (rng.normal() * std) as f32);
+                        });
+                        rng.skip(x.len());
+                        f.put(Piece::F32(&x));
+                    }
+                    f.finish();
+                }
+                _ => self.write(p, i, &rng.tensor::<f32>(ty, init).data)?,
+            }
         }
         Ok(())
     }
@@ -3010,6 +3032,33 @@ mod tests {
             .sampler_arena(&sampler, Params::from(Vec::new()), 3)
             .unwrap();
         Some((t, sampler, arena))
+    }
+
+    /// The params that all cores draw are those that the interpreter draws
+    /// one after another, also in tensors of several tasks.
+    #[test]
+    fn drawn_params_are_those_of_the_interpreter() {
+        let Some((t, _sampler, _arena)) = tiny_on(Device::CudaEmulated) else {
+            return;
+        };
+        let wide = include_str!("../../../examples/tiny/tiny.frugl").replace("C = 32", "C = 160");
+        let texts = [
+            include_str!("../../../examples/tiny/rhymes.txt"),
+            include_str!("../../../examples/tiny/rhymes_val.txt"),
+        ];
+        let wide = Trainer::from_texts(&frugl_front::compile(&wide).unwrap(), &texts).unwrap();
+        let most = |t: &Trainer| t.fwd.params.iter().map(|p| p.ty.elems()).max().unwrap();
+        assert!(most(&wide) > 2 * Fill::TASK, "no tensor has three tasks");
+        for t in [&t, &wide] {
+            let c = t.build_c(&COptions::default()).unwrap();
+            let mut engine = t.native(&c, 7).unwrap();
+            engine.step.draw(&c.step, &t.step, 7).unwrap();
+            let got = engine.step.into_values(&c.step);
+            let env = Env::<f32>::new(&t.step, 7);
+            let want = env.params.iter().flatten().chain(&env.states);
+            assert_eq!(got.len(), want.clone().count());
+            assert!(got.iter().zip(want).all(|(g, w)| *g == w.data));
+        }
     }
 
     /// The prompt of the tests below, the first token after it and the
