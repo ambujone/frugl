@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stop paying a big AI for every receipt. | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/receipts.html">
-<meta name="description" content="Teach a tiny AI your own receipts. It runs on a laptop and nothing has to leave your company. It got 154 of 187 fully right and Claude Haiku 5.5 got 154 too.">
+<meta name="description" content="Teach a tiny AI your own receipts. It runs on a laptop and nothing has to leave your company. It got 154 of 187 fully right. Before training it got 87.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/receipts.html">
 <meta property="og:title" content="Stop paying a big AI for every receipt.">
-<meta property="og:description" content="Teach a tiny AI your own receipts. It runs on a laptop and nothing has to leave your company. It got 154 of 187 fully right and Claude Haiku 5.5 got 154 too.">
+<meta property="og:description" content="Teach a tiny AI your own receipts. It runs on a laptop and nothing has to leave your company. It got 154 of 187 fully right. Before training it got 87.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/receipts.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -272,7 +272,7 @@ CHANGE 7,000</p>
 <p class="sub">Both read the same 187 real receipts. None of them were in the training.</p>
 <ul class="numbers">
   <li><b>154 <small>of 187</small></b><span>Your kind of AI: tiny, taught and on a laptop. Every item, count, price and total was right.</span></li>
-  <li class="large"><b>154 <small>of 187</small></b><span>Claude Haiku 5.5 got everything right on as many.</span></li>
+  <li class="large"><b>87 <small>of 187</small></b><span>The same tiny AI before training, with its best prompt.</span></li>
   <li class="large"><b>169 <small>of 187</small></b><span>Claude Opus 5.5 was better. It is also the most expensive one here.</span></li>
 </ul>
 <table class="scores" aria-labelledby="result-title">
@@ -280,15 +280,14 @@ CHANGE 7,000</p>
 <tbody>
 <tr><th scope="row">Claude Opus 5.5</th><td>169</td><td>187</td><td>about $9,000</td></tr>
 <tr><th scope="row">Claude Sonnet 5.5</th><td>165</td><td>187</td><td>about $4,400</td></tr>
-<tr><th scope="row">Claude Haiku 5.5</th><td>154</td><td>187</td><td>about $280</td></tr>
 <tr class="ours"><th scope="row">The tiny AI</th><td>154</td><td>183</td><td>your own computer</td></tr>
 <tr><th scope="row">A program with rules and no AI</th><td>126</td><td>178</td><td>your own computer</td></tr>
 </tbody>
 </table>
-<p class="muted">The Claude models were asked once on December 20, 2026 with a long prompt and 7 examples. They were not trained. The bills are calculated from the length of the
-  texts at the list price of that day. They are not paid bills. Discounts for large amounts and a shorter prompt make them smaller. <a href="jobs/receipt-claude.json">All answers of Claude</a></p>
+<p class="muted">Claude Opus and Sonnet were asked once on December 20, 2026 with a long prompt and 7 examples. They were not trained. The bills are calculated from the length of the
+  texts at the list price of that day. They are not paid bills. Discounts for large amounts and a shorter prompt make them smaller. Smaller Claude models cost less. <a href="jobs/receipt-claude.json">All answers of these two</a></p>
 <p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
-<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) also got 154 and the total on 186. This test is too small to rank the three with 154.
+<p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) also got 154 and the total on 186. This test is too small to rank the two with 154.
   The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
 </section>
 
