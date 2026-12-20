@@ -9,8 +9,13 @@
 //! gradients of the queries and keys can. Either way every kernel still
 //! reads the same values, so every result keeps its bits. The step takes no
 //! more memory: a buffer is gone for each one that lives longer.
+//!
+//! The kernels of an attention store and read their values in any order too.
+//! The one of its gradients also stores those of the queries, keys and
+//! values where a kernel after it puts them next to each other.
 
-use crate::{Access, BufKind, BufferId, Inst, Kernel, KernelBody, KernelProgram};
+use crate::{Access, BufKind, BufferId, Inst, Kernel, KernelBody, KernelProgram, Pass};
+use frugl_ir::BinaryOp;
 
 /// A kernel that copies elements of one temp to another. The loops and the
 /// accesses are those of its one pass.
@@ -26,6 +31,7 @@ struct Copy {
 pub fn drop_copies(p: &mut KernelProgram) {
     share(p);
     store_in_place(p);
+    store_parts(p);
 }
 
 /// `k` as a copy from a temp to a temp of the same dtype.
@@ -53,6 +59,44 @@ fn copy_of(p: &KernelProgram, k: &Kernel) -> Option<Copy> {
         from: from.clone(),
         to: to.access.clone(),
     })
+}
+
+/// The passes of `k` as copies, if each only stores what it loads or that
+/// plus zeros.
+fn parts_of(k: &Kernel) -> Option<Vec<Copy>> {
+    let KernelBody::Loop(l) = &k.body else {
+        return None;
+    };
+    let part = |pass: &Pass| {
+        // The registers with the loaded value and those with zeros.
+        let (mut from, mut same, mut zeros) = (None, Vec::new(), Vec::new());
+        for (r, inst) in &pass.insts {
+            match inst {
+                Inst::Load(a) if from.is_none() && a.index.is_none() => {
+                    from = Some(a);
+                    same.push(*r);
+                }
+                Inst::Const(0.0) => zeros.push(*r),
+                Inst::Binary(BinaryOp::Add, a, b) => match (zeros.contains(a), zeros.contains(b)) {
+                    (true, true) => zeros.push(*r),
+                    (true, false) | (false, true) => same.push(*r),
+                    (false, false) => return None,
+                },
+                _ => return None,
+            }
+        }
+        let (Some(from), [to]) = (from, &pass.stores[..]) else {
+            return None;
+        };
+        let ok = same.contains(&to.value) && !to.accumulate && to.access.index.is_none();
+        (ok && pass.reductions.is_empty()).then(|| Copy {
+            extents: [&l.outer[..], &pass.inner[..]].concat(),
+            from: from.clone(),
+            to: to.access.clone(),
+        })
+    };
+    let parts: Option<Vec<Copy>> = l.passes.iter().map(part).collect();
+    parts.filter(|v| l.ordered == 0 && !v.is_empty())
 }
 
 /// The kernels that read or write each buffer, in order, and whether it is
@@ -135,8 +179,51 @@ fn share(p: &mut KernelProgram) {
     retain(p, &gone);
 }
 
-/// Where a loop kernel computes a temp that only a copy reads, whole, makes
-/// the kernel store the elements where the copy puts them.
+/// `k` with its accesses of buffer `x` at the places that `order` gives
+/// them in `y`.
+fn moved(k: &Kernel, x: BufferId, y: BufferId, order: &Order) -> Option<KernelBody> {
+    let to = |a: &mut Access, extents: &[usize]| {
+        let at = order.apply(a, extents);
+        at.map(|(offset, strides)| {
+            *a = Access {
+                buf: y,
+                offset,
+                strides,
+                index: None,
+            };
+        })
+    };
+    let mut body = k.body.clone();
+    match &mut body {
+        KernelBody::Loop(l) if l.ordered == 0 => {
+            for pass in &mut l.passes {
+                let extents = [&l.outer[..], &pass.inner[..]].concat();
+                for a in pass.accesses_mut().filter(|a| a.buf == x) {
+                    to(a, &extents)?;
+                }
+            }
+        }
+        KernelBody::Attention(a) => {
+            let columns: Vec<usize> = a.accesses().iter().map(|a| a.1).collect();
+            let extents: Vec<_> = columns.iter().map(|&c| a.extents(c)).collect();
+            for (a, extents) in a.accesses_mut().into_iter().zip(extents) {
+                if a.buf == x {
+                    to(a, &extents)?;
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(body)
+}
+
+fn attends(k: &Kernel) -> bool {
+    matches!(k.body, KernelBody::Attention(_))
+}
+
+/// Where a kernel computes a temp that only a copy and the kernels of
+/// attentions read, whole, makes the kernel store the elements where the
+/// copy puts them.
 fn store_in_place(p: &mut KernelProgram) {
     let uses = Uses::of(p);
     let mut gone = vec![false; p.kernels.len()];
@@ -145,41 +232,67 @@ fn store_in_place(p: &mut KernelProgram) {
             continue;
         };
         let (x, y) = (c.from.buf, c.to.buf);
-        let &[i, last] = uses.of_buffer(x) else {
-            continue;
-        };
-        if gone[i] || last != j || !uses.made_by(p, x, i) || !uses.made_by(p, y, j) {
+        let all = uses.of_buffer(x);
+        let i = all[0];
+        let others = all[1..].iter().filter(|&&k| k != j);
+        if gone[i]
+            || !others.into_iter().all(|&k| attends(&p.kernels[k]))
+            || !uses.made_by(p, x, i)
+            || !uses.made_by(p, y, j)
+        {
             continue;
         }
         let Some(order) = Order::of(&c, p.buffer(x).elems) else {
             continue;
         };
-        let KernelBody::Loop(l) = &p.kernels[i].body else {
+        let users: Vec<usize> = all.iter().copied().filter(|&k| k != j).collect();
+        let bodies: Option<Vec<KernelBody>> = (users.iter())
+            .map(|&k| moved(&p.kernels[k], x, y, &order))
+            .collect();
+        if let Some(bodies) = bodies {
+            for (k, body) in users.into_iter().zip(bodies) {
+                p.kernels[k].body = body;
+            }
+            gone[j] = true;
+        }
+    }
+    retain(p, &gone);
+}
+
+/// Where a loop kernel only puts temps next to each other that one kernel of
+/// an attention stored, makes that kernel store them there. The loop kernel
+/// may add zeros to them, as the sum of the gradients of slices does.
+fn store_parts(p: &mut KernelProgram) {
+    let uses = Uses::of(p);
+    let mut gone = vec![false; p.kernels.len()];
+    for j in 0..p.kernels.len() {
+        let Some(parts) = parts_of(&p.kernels[j]) else {
             continue;
         };
-        if l.ordered > 0 {
+        let (i, y) = (uses.of_buffer(parts[0].from.buf)[0], parts[0].to.buf);
+        let elems = |b: BufferId| p.buffer(b).elems;
+        let ok = attends(&p.kernels[i])
+            && uses.made_by(p, y, j)
+            && parts.iter().map(|c| elems(c.from.buf)).sum::<usize>() == elems(y)
+            && parts.iter().all(|c| {
+                let x = c.from.buf;
+                c.to.buf == y
+                    && uses.of_buffer(x) == [i, j]
+                    && uses.made_by(p, x, i)
+                    && p.buffer(x).kind == BufKind::Temp
+                    && p.buffer(x).dtype == p.buffer(y).dtype
+            });
+        if !ok {
             continue;
         }
-        let mut l = l.clone();
-        let moved = l.passes.iter_mut().all(|pass| {
-            let extents = [&l.outer[..], &pass.inner[..]].concat();
-            pass.accesses_mut()
-                .filter(|a| a.buf == x)
-                .all(|a| match order.apply(a, &extents) {
-                    Some((offset, strides)) => {
-                        *a = Access {
-                            buf: y,
-                            offset,
-                            strides,
-                            index: None,
-                        };
-                        true
-                    }
-                    None => false,
-                })
+        let mut k = p.kernels[i].clone();
+        let stored = parts.iter().all(|c| {
+            let x = c.from.buf;
+            let body = Order::of(c, elems(x)).and_then(|o| moved(&k, x, y, &o));
+            body.map(|b| k.body = b).is_some()
         });
-        if moved {
-            p.kernels[i].body = KernelBody::Loop(l);
+        if stored {
+            p.kernels[i] = k;
             gone[j] = true;
         }
     }

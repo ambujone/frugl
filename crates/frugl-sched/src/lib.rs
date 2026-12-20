@@ -12,10 +12,12 @@
 //! products of one value with several small matrices that the step trains run
 //! as one GEMM. For a GPU ([`Target::gpu`]) the ops around a softmax and
 //! short sums are fused into their readers too, and copies that another
-//! kernel can stand in for are dropped.
+//! kernel can stand in for are dropped. For CUDA causal attention and its
+//! gradients are one kernel each (see `attention.rs`).
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
+mod attention;
 mod copies;
 mod half;
 mod join;

@@ -1,12 +1,13 @@
 //! The scheduler: one kernel per computing op, with elementwise ops fused
 //! into the one kernel that reads them and views folded into strides.
 
+use crate::attention::{Attentions, Part, attentions};
 use crate::copies::drop_copies;
 use crate::half::halve;
 use crate::join::{Group, Joins, Role, joins};
 use crate::kir::{
-    Access, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
+    Access, Attention, AttentionGrad, BufKind, Buffer, BufferId, Gemm, Indexed, Inst, Kernel,
+    KernelBody, KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
@@ -641,6 +642,12 @@ struct Sched<'g> {
     summed: Vec<bool>,
     /// What [`scales`] finds for each node, for [`Target::Cuda`].
     scales: Vec<Option<Scaled>>,
+    /// What [`attentions`] finds, for [`Target::Cuda`].
+    attentions: Attentions,
+    /// Where each attention keeps its result and the largest score and sum of
+    /// each row, and the gradients of one once their kernel is made.
+    attended: Vec<(Access, Option<Access>)>,
+    gradients: Vec<(NodeId, View)>,
     /// What [`factors`] finds for each node.
     factors: Vec<f32>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
@@ -675,6 +682,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         passed,
         sums,
         scales,
+        attentions,
     } = Gemms::of(g, target);
     let mut s = Sched {
         g,
@@ -689,6 +697,9 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
         factors: factors(g, &scales),
         sums,
         scales,
+        attentions,
+        attended: Vec::new(),
+        gradients: Vec::new(),
         picked: picked(g),
         filled: filled(g),
         in_place: puts_in_place(g),
@@ -888,8 +899,12 @@ fn reads_fused(op: &Op) -> bool {
 /// read gets no kernel and no buffer (see [`fusable`]).
 pub fn fusing_readers(g: &Graph) -> Vec<bool> {
     let of = Gemms::of(g, Target::Cuda);
-    let stored =
-        |i: usize| of.sums[i].is_some() || of.scales[i].is_some() || of.passed[i].is_some();
+    let stored = |i: usize| {
+        of.sums[i].is_some()
+            || of.scales[i].is_some()
+            || of.passed[i].is_some()
+            || of.attentions.part[i].is_some()
+    };
     (g.nodes.iter().enumerate())
         .map(|(i, n)| reads_fused(&n.op) && !stored(i))
         .collect()
@@ -1045,7 +1060,7 @@ struct Sum {
 }
 
 /// The value of node `n` if it is a constant or a view of one.
-fn constant(g: &Graph, n: NodeId) -> Option<f64> {
+pub(crate) fn constant(g: &Graph, n: NodeId) -> Option<f64> {
     let node = g.node(n);
     match node.op {
         Op::Const(c) => Some(c),
@@ -1069,8 +1084,15 @@ fn constant(g: &Graph, n: NodeId) -> Option<f64> {
 /// Of the matmuls of `joins` only the last product `dy @ a` of a join has
 /// a GEMM that stores what a sum can add or add to. An add of `passed` is
 /// no sum: it is its operand, to which a later sum adds if nothing else
-/// reads it.
-fn sums(g: &Graph, plain: &[bool], joins: &Joins, passed: &[Option<NodeId>]) -> Vec<Option<Sum>> {
+/// reads it. The kernels of `attentions` neither add to a value nor leave
+/// one that a GEMM can add to.
+fn sums(
+    g: &Graph,
+    plain: &[bool],
+    joins: &Joins,
+    passed: &[Option<NodeId>],
+    attentions: &Attentions,
+) -> Vec<Option<Sum>> {
     let uses = g.use_counts();
     let once = |n: NodeId| uses[n.index()] == 1;
     let plain = |n: NodeId| plain[n.index()] && !joins.shared(n);
@@ -1109,7 +1131,9 @@ fn sums(g: &Graph, plain: &[bool], joins: &Joins, passed: &[Option<NodeId>]) -> 
         }
         sums[i] = [(x, y), (y, x)].into_iter().find_map(|(acc, p)| {
             let stored = stored(acc).is_some_and(|n| {
-                let matmul = matches!(g.node(n).op, Op::MatMul { .. }) && !joins.shared(n);
+                let matmul = matches!(g.node(n).op, Op::MatMul { .. })
+                    && !joins.shared(n)
+                    && attentions.part[n.index()].is_none();
                 matmul || sums[n.index()].is_some()
             });
             let same = g.ty(acc) == &node.ty && g.ty(p) == &node.ty;
@@ -1135,8 +1159,8 @@ type Scaled = (NodeId, f32);
 /// buffer. The gradient of a LoRA layer, the layer's scale times that of
 /// its output, is read that way by the two matmuls of the layer's
 /// gradients. As for [`sums`], the last bits differ from those of the
-/// product stored.
-fn scales(g: &Graph) -> Vec<Option<Scaled>> {
+/// product stored. The kernels of `attentions` do not do this.
+fn scales(g: &Graph, attentions: &Attentions) -> Vec<Option<Scaled>> {
     // Whether only matmuls read each node, found for a node's readers
     // before the node itself.
     let mut matmuls = vec![true; g.nodes.len()];
@@ -1145,7 +1169,7 @@ fn scales(g: &Graph) -> Vec<Option<Scaled>> {
     }
     for (i, node) in g.nodes.iter().enumerate().rev() {
         let reads = match node.op {
-            Op::MatMul { .. } => true,
+            Op::MatMul { .. } => attentions.part[i].is_none(),
             _ => is_view(&node.op) && matmuls[i],
         };
         for a in &node.args {
@@ -1176,6 +1200,7 @@ struct Gemms {
     passed: Vec<Option<NodeId>>,
     sums: Vec<Option<Sum>>,
     scales: Vec<Option<Scaled>>,
+    attentions: Attentions,
 }
 
 impl Gemms {
@@ -1187,16 +1212,26 @@ impl Gemms {
                 passed: vec![None; n],
                 sums: vec![None; n],
                 scales: vec![None; n],
+                attentions: Attentions {
+                    found: Vec::new(),
+                    part: vec![None; n],
+                    view: vec![false; n],
+                },
             };
         }
-        let plain = plain(g);
+        let attentions = attentions(g);
+        let mut plain = plain(g);
+        for (p, part) in plain.iter_mut().zip(&attentions.part) {
+            *p &= part.is_none();
+        }
         let joins = joins(g, &plain);
         let passed = joins.passed(g);
         Gemms {
-            sums: sums(g, &plain, &joins, &passed),
-            scales: scales(g),
+            sums: sums(g, &plain, &joins, &passed, &attentions),
+            scales: scales(g, &attentions),
             joins,
             passed,
+            attentions,
         }
     }
 }
@@ -1309,13 +1344,14 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 /// into its array's. The adds and products of [`sums`] and the values of
 /// [`scales`] have none for [`Target::Cuda`]. There the matmuls of
 /// [`joins`] share buffers and the adds that are one of their operands have
-/// none.
+/// none, and nor do the nodes that the kernels of [`attentions`] compute.
 pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
     let Gemms {
         joins,
         passed,
         sums,
         scales,
+        attentions,
     } = Gemms::of(g, target);
     let fuse = fusable(g, &sums, &scales, &passed, target);
     let in_sum = summed(&sums);
@@ -1328,6 +1364,7 @@ pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
         .map(|(i, ((n, fused), picked))| match n.op {
             _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
             _ if joins.place[i].is_some() || passed[i].is_some() => false,
+            _ if attentions.part[i].is_some() => false,
             Op::Cast => !fused && !cast_back(n),
             Op::Unary(_)
             | Op::Binary(_)
@@ -1767,6 +1804,98 @@ impl Sched<'_> {
         };
         self.push(src, label, KernelBody::Loop(nest));
         out
+    }
+
+    /// The value of node `id` of an attention. The kernel of the attention
+    /// is made where its result is, and that of the gradients where the
+    /// first of them is.
+    fn attend(&mut self, id: NodeId) -> Val {
+        let (at, grad) = match self.attentions.part[id.index()] {
+            Some(Part::Y(at)) => (at, false),
+            Some(Part::Grad(at)) => (at, true),
+            _ => return Val::Const(f64::NAN),
+        };
+        if let Some((_, w)) = self.gradients.iter().find(|x| x.0 == id) {
+            return Val::View(w.clone());
+        }
+        let g = self.g;
+        let f = self.attentions.found[at].clone();
+        let (ty, r) = (g.ty(f.y), g.ty(f.y).rank());
+        let nodes = match f.grad.filter(|_| grad) {
+            Some(d) => vec![d.dq, d.dk, d.dv],
+            None => vec![f.y],
+        };
+        let src = Src {
+            origin: g.node(id).origin.clone(),
+            nodes: nodes.clone(),
+        };
+        let [q, k, v] = [f.q, f.k, f.v].map(|n| self.columns(n, &src));
+        let made: Vec<View> = (nodes.iter())
+            .map(|&n| {
+                View::whole(
+                    self.temp(format!("n{}", n.0), g.ty(n), &src.origin),
+                    &g.ty(n).shape,
+                )
+            })
+            .collect();
+        let whole = |w: &View| access(w.buf, w.offset, w.strides.clone());
+        let (y, norms, grad) = match f.grad.filter(|_| grad) {
+            Some(d) => {
+                let (y, norms) = self.attended[at].clone();
+                let grad = AttentionGrad {
+                    dy: self.columns(d.dy, &src),
+                    dq: whole(&made[0]),
+                    dk: whole(&made[1]),
+                    dv: whole(&made[2]),
+                };
+                (y, norms, Some(grad))
+            }
+            None => {
+                let norms = f.grad.map(|_| {
+                    let ty = ty.with_shape([&ty.shape[..r - 1], &[2]].concat());
+                    let norms = self.temp(format!("n{}.norms", f.y.0), &ty, &src.origin);
+                    whole(&View::whole(norms, &ty.shape))
+                });
+                debug_assert_eq!(at, self.attended.len());
+                self.attended.push((whole(&made[0]), norms.clone()));
+                (whole(&made[0]), norms, None)
+            }
+        };
+        let label = match grad {
+            Some(_) => format!("gradients of attention {}", g.ty(f.q)),
+            None => format!("attention {ty}"),
+        };
+        let body = Attention {
+            batch: ty.shape[..r - 2].to_vec(),
+            t: ty.shape[r - 2],
+            d: g.ty(f.q).shape[r - 1],
+            e: ty.shape[r - 1],
+            scale: f.scale,
+            q,
+            k,
+            v,
+            y,
+            norms,
+            grad,
+        };
+        self.push(&src, label, KernelBody::Attention(body));
+        self.gradients = nodes.into_iter().zip(made.iter().cloned()).collect();
+        let at = self.gradients.iter().position(|x| x.0 == id);
+        Val::View(made[at.expect("the kernel computes its node")].clone())
+    }
+
+    /// Where the kernel of an attention reads node `n`: where it lies, or a
+    /// copy if the columns of a row do not follow each other there.
+    fn columns(&mut self, n: NodeId, src: &Src) -> Access {
+        let ty = self.g.ty(n);
+        let v = self.vals[n.index()].clone();
+        let w = self.view_of(&v, ty, src, "attention");
+        let last = w.shape.len() - 1;
+        let w = match w.shape[last] == 1 || w.strides[last] == 1 {
+            true => w,
+            false => View::whole(self.materialize(&v, ty, src, "attention"), &ty.shape),
+        };
+        access(w.buf, w.offset, w.strides)
     }
 
     /// The view of node `n`, a param or a reshape of one. It needs no
@@ -2248,6 +2377,7 @@ impl Sched<'_> {
                 Val::View(w) => Val::View(w),
                 _ => unreachable!("bf16, f16 and i8 values are stored"),
             },
+            _ if self.attentions.part[id.index()].is_some() => self.attend(id),
             // Its GEMM runs where a sum adds it.
             _ if self.summed[id.index()] => Val::Const(f64::NAN),
             // The last product of its join holds the sum of them all.
