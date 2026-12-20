@@ -181,10 +181,13 @@ fn chat_answers_from_lines() {
     // A path of Windows has quotes there.
     assert!(out.replace('\'', "").ends_with(&talk), "{out}");
 
-    let run = chat(&prog, &ck, &[], "sea?\nday?\nping?\n");
+    let run = chat(&prog, &ck, &[], "sea?\nday?\nPING?\n");
     assert!(run.stderr.is_empty(), "{run:?}");
     assert_eq!(stdout(run), "salt\nnight\npong\n");
     // The message and " > " leave room for one character.
+    // A note has the word as it was written.
+    let err = stderr(chat(&prog, &ck, &[], "PONd?\n"));
+    assert!(err.contains("never saw the word \"PONd\""), "{err}");
     let run = chat(&prog, &ck, &[], "sea sea sea sea?\n");
     let err = stderr(run);
     assert!(err.contains("this AI reads at most 12"), "{err}");

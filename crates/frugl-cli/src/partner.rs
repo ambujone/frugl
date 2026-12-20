@@ -51,7 +51,7 @@ impl Partner for Answers<'_> {
         out: &mut dyn FnMut(&str),
     ) -> Result<Reply, String> {
         let read = self.read(message)?;
-        let unseen = self.unseen(&read);
+        let unseen = self.unseen(message);
         if !unseen.is_empty() {
             eprintln!(
                 "note: this AI never saw the word {}, so its answer is a guess",
