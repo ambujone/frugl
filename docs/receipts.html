@@ -20,17 +20,13 @@
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
+  /* Dark for everyone, as on the front page. */
   :root {
-    --fg: #191919; --muted: #666666; --bg: #ffffff; --panel: #f5f5f5; --line: #e7e7e7; --axis: #c2c2c2;
-    --s1: #3f8fe8; --s2: #f47230; --link: #1b64be; --card: #ffffff;
+    --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --panel: #26262b; --line: #2e2e34; --axis: #5c5c64;
+    --s1: #3f8fe8; --s2: #f47230;
+    --link: #8fc1f7; --card: #19191d;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    color-scheme: light dark;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --fg: #efefef; --muted: #a3a3a8; --bg: #141416; --panel: #26262a; --line: #303035; --axis: #55555c;
-      --s1: #338ced; --s2: #e76624; --link: #6aabf1; --card: #1b1b1f;
-    }
+    color-scheme: dark;
   }
   *, ::before, ::after { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -53,7 +49,7 @@
     border-radius: 10px; background: var(--card); color: var(--fg); cursor: pointer; }
   .button:hover { border-color: var(--fg); }
   .button:disabled { opacity: 0.5; cursor: default; }
-  .primary { background: var(--link); border-color: var(--link); color: var(--bg); }
+  .primary { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
   .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 12px; max-width: none; }
 
   /* The top is dark in both themes, as on the other pages. */
