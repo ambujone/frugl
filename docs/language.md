@@ -529,7 +529,7 @@ This is the full list, taken from `BUILTINS` in
 | `max(x, axis = n, keep)` `min(x, axis = n, keep)` | Reductions, with `axis` and `keep` optional. |
 | `max(a, b)` `min(a, b)` | Elementwise, where `b` is a float or a tensor. Both broadcast. |
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
-| `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
+| `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. Without it your model sees the tokens it has to guess and `frugl train` and `frugl check` [warn you](#the-train-block). With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
 | `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. Evaluation and sampling run without dropout. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |
@@ -868,6 +868,22 @@ same reward teaches nothing, and the log counts these groups. An `eval`
 clause reports the mean reward of a group of replies to each of its
 prompts. The command has 300 seconds to score a group, and training stops
 with its error if it fails.
+
+A model must not see the token it has to guess. Otherwise the loss looks good
+and the text is nonsense. `frugl check` and `frugl train` look for this before
+the first step. They run a model that could do it once with random weights and
+change a token. If a guess moves that must not you get a warning with the line
+to change:
+
+```
+gpt.frugl:47:11: warning: your model can see the letters it has to guess, so the loss will look good and the text will be nonsense
+ 47 |   let p = softmax(q @ k.T * (1.0 / sqrt(HS)), -1);
+    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: write `softmax(causal_mask(...), -1)`, with the mask inside the softmax
+```
+
+It is not an error and training goes on. A model that is too large for this
+run gets no warning.
 
 `frugl check` reads no files and does not fit the budget. Its last line says
 so. A missing data file, a missing `steps` clause, a loss without

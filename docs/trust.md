@@ -26,6 +26,10 @@ what you can rely on:
   `--weights f32` turns both off.
 - **Token numbers.** The generated code checks each token number while it runs.
   One outside the table stops the run with an error.
+- **Models that see the answer.** Before training frugl checks that no guess
+  can read the token it has to guess or a later one, as attention without a
+  causal mask does. If one can you get a warning. A model that it can neither
+  prove right nor run in a few seconds gets none.
 - **Files from others.** The sizes in a safetensors file must match the file
   and its tensors may not overlap. A kind of tokenizer that frugl does not
   support is refused. The PNG and JPEG reader has no unsafe code and checks the
