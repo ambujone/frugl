@@ -168,7 +168,7 @@
 <div class="top">
 <div>
 <h1>A tiny AI nearly caught one 60 times its size</h1>
-<p class="lede">I taught a tiny open model with 6,000 old support chats on a free GPU. Then I gave it 400 new ones. It did almost as
+<p class="lede">Your old support chats can teach a tiny AI. This one learned from 6,000 on a free GPU and then got 400 new ones. It did almost as
   well as a giant with the whole rulebook in front of it.</p>
 <p class="cta"><a class="button primary" href="#play">Can you beat it?</a>
   <a class="button" href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
@@ -195,7 +195,7 @@
 <p class="sub">You are the support agent. Read the chat and pick the next step. These are 5 of the 400 test chats.</p>
 <div id="game"><noscript><p style="padding: 24px">The game needs JavaScript.
   <a href="https://github.com/ambujone/frugl/tree/main/examples/support">The example on GitHub</a> has the whole test.</p></noscript></div>
-<p class="muted">I picked short chats where the scores are close to the full test. You only pick the step. The models also had to
+<p class="muted">These are short chats where the scores are close to the full test. You only pick the step. The models also had to
   write every detail right. Names and numbers are made up and the chats are shortened here.</p>
 </section>
 
@@ -205,14 +205,14 @@
 <ul class="bars" aria-label="Right answers out of 400">
   <li><span class="name">Tiny AI as downloaded <b>42</b></span><i style="--n: 42"></i></li>
   <li><span class="name">Tiny AI with the whole rulebook in the prompt <b>138</b></span><i style="--n: 138"></i></li>
-  <li><span class="name">Tiny AI with the best prompt I tried <b>190</b></span><i style="--n: 190"></i></li>
+  <li><span class="name">Tiny AI with the best prompt <b>190</b></span><i style="--n: 190"></i></li>
   <li class="new"><span class="name">Tiny AI taught with 6,000 old chats <b>314</b></span><i style="--n: 314"></i></li>
   <li class="large"><span class="name">AI 60 times its size with the rulebook and extra notes <b>328</b></span><i style="--n: 328"></i></li>
 </ul>
 <p>The shop has rules. For example a gold member always gets a disputed bill refunded and a silver member only below $10.
   Nobody gave the trained model these rules. It learned them from what the agents did.</p>
 <p class="muted">The shop is made up and the chats come from a public dataset. Paid workers played the customers and the agents.
-  The best prompt had the right page of the rulebook and 3 finished chats. I picked the page with the answer key, which is more
+  The best prompt had the right page of the rulebook and 3 finished chats. The page was picked with the answer key, which is more
   help than a real prompt would get.</p>
 
 <div class="limits">
@@ -234,9 +234,9 @@
 
 <section id="few" aria-labelledby="few-title">
 <h2 id="few-title">250 old chats were enough to beat the best prompt</h2>
-<p class="sub">I trained the same tiny AI again with fewer chats and gave it the same 400 new ones.</p>
+<p class="sub">The same tiny AI learned again from fewer chats and got the same 400 new ones.</p>
 <ul class="bars" aria-label="Right answers out of 400 by the number of chats it was taught with">
-  <li><span class="name">No training, best prompt I tried <b>190</b></span><i style="--n: 190"></i></li>
+  <li><span class="name">No training, best prompt <b>190</b></span><i style="--n: 190"></i></li>
   <li class="new"><span class="name">250 chats <b>282</b></span><i style="--n: 282"></i></li>
   <li class="new"><span class="name">1,000 chats <b>289</b></span><i style="--n: 289"></i></li>
   <li class="new"><span class="name">3,000 chats <b>304</b></span><i style="--n: 304"></i></li>
@@ -252,12 +252,12 @@
 <p class="sub">Your team already has what made it good: years of old examples.</p>
 <p>It suits a job that your team does again and again in text and that has an answer you can check.</p>
 <ol class="steps">
-  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. In this test <a href="#few">250 chats</a> already helped a lot and more did better. I have not tried fewer than 250.</p></li>
+  <li><h3>Examples of the job</h3><p>What came in and what your team did with it. In this test <a href="#few">250 chats</a> already helped a lot and more did better. Fewer than 250 were not tested.</p></li>
   <li><h3>A written rule for &ldquo;right&rdquo;</h3><p>Decide it before you train. Keep some examples aside, so you can count how many the model gets right.</p></li>
   <li><h3>A computer</h3><p>This test fits on one GPU with 16 GB. On your own computer the examples and the model stay with you.</p></li>
 </ol>
-<p>Does your app already call a big AI? <a href="https://ambujone.github.io/promptjit/">promptjit</a> is my add-on for frugl that moves
-  the calls that repeat to a tiny AI. In another test it took 86% of the work. <a href="https://ambujone.github.io/promptjit/">Watch the work move</a>.</p>
+<p>Does your app already call a big AI? <a href="https://ambujone.github.io/promptjit/">promptjit</a> is an add-on for frugl that moves
+  the calls that repeat to a tiny AI you own. On 187 receipts the bill fell by 55% with 167 right against 169. <a href="https://ambujone.github.io/promptjit/#bill">See what you lose without it</a>.</p>
 <p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
   <a class="button" href="teach.html">Teach a tiny AI in your browser</a>
   <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a></p>
