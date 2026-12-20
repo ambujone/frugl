@@ -702,7 +702,8 @@ fn plan_with_f16_matmuls_counts_their_copies() {
     let (f32, f16) = (plan(&[]), plan(&["--matmul", "f16"]));
     assert_eq!(f32, plan(&["--matmul", "f32"]));
     // The copies are in the arena and no matmul needs memory for its own.
-    assert_ne!(f32, f16);
+    // Those of the weights of all matmuls stay from step to step.
+    assert!(f16.contains(", f16 copies 235."), "{f16}");
     assert!(!f32.contains("matmuls"), "{f32}");
     assert!(!f16.contains("matmuls"), "{f16}");
 }
