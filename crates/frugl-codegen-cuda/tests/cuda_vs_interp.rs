@@ -1306,10 +1306,8 @@ train attention {{
 /// The softmax of an attention runs as one kernel each way with its mask
 /// and scale, for a causal mask, a window, a batch with padding, grouped
 /// heads and a batch of one. CUDA keeps the bits of the kernels of
-/// [`Target::Gpu`], which store the masked scores and each gradient and
-/// copy the heads for each matmul. The loop kernels of both are counted. A
-/// batch of one has as many, since the copies it drops already ran as part
-/// of another one.
+/// [`Target::Cpu`], which store the masked scores and each gradient and
+/// copy the heads for each matmul. The loop kernels of both are counted.
 #[test]
 fn attention_runs_its_softmax_as_one_kernel_each_way() {
     let causal = "causal_mask(s)";
@@ -1335,7 +1333,7 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
             (25, 21),
         ),
         ("no_groups", 3, 1, causal, masked, (16, 14)),
-        ("batch_of_one", 1, 2, causal, masked, (19, 19)),
+        ("batch_of_one", 1, 2, causal, masked, (20, 19)),
     ] {
         let g = attention_step(batch, heads, scores);
         let src: &'static str = Box::leak(text::print(&g).into_boxed_str());
@@ -1345,7 +1343,7 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
             let layout = frugl_plan::plan_for(&p, target).layout;
             (p, layout)
         };
-        let ((p, layout), (gp, glayout)) = (kernels(Target::Cuda), kernels(Target::Gpu));
+        let ((p, layout), (cp, clayout)) = (kernels(Target::Cuda), kernels(Target::Cpu));
         let softmax: Vec<&str> = (p.kernels.iter())
             .filter_map(|k| k.label.split(' ').next())
             .filter(|l| l.contains("mask") || l.contains("softmax") && !l.contains("xent"))
@@ -1359,7 +1357,7 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
             int_bounds: &[("idx", 11), ("tgt", 11)],
             scalars: &[("lr", 0.5)],
         });
-        let before = counts(&gp, &glayout).loops();
+        let before = counts(&cp, &clayout).loops();
         assert_eq!((before, n.loops()), loops, "{name}");
         if !have_cc() {
             continue;
@@ -1369,12 +1367,12 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
         let feed = random_feed(&g, 3, 11, &scalars);
         std::fs::write(dir.join("feed.bin"), feed).unwrap();
         let _slot = slot();
-        let [cuda, gpu] = [("cuda", &p, &layout), ("gpu", &gp, &glayout)].map(|(n, p, layout)| {
+        let [cuda, cpu] = [("cuda", &p, &layout), ("cpu", &cp, &clayout)].map(|(n, p, layout)| {
             let files = emit(p, layout, &options(n)).unwrap().files;
             build(&dir, n, &files, n, false);
             dump(&dir, n, 3, 1, &scalars, &format!("{n}.dump"), &[])
         });
-        assert!(cuda == gpu, "{name}: the results differ");
+        assert!(cuda == cpu, "{name}: the results differ");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -666,9 +666,9 @@ fn labels(p: &frugl_sched::KernelProgram) -> Vec<&str> {
     p.kernels.iter().map(|k| &k.label[..]).collect()
 }
 
-/// For CUDA the groups of query heads that read one value head share it in
+/// On a GPU the groups of query heads that read one value head share it in
 /// a matmul whose A has to be copied: the copy of A has the rows of a group
-/// next to each other. Metal copies B for each group.
+/// next to each other. A CPU copies B for each group.
 #[test]
 fn groups_share_b_when_a_is_copied() {
     let g = text::parse(
@@ -679,20 +679,22 @@ fn groups_share_b_when_a_is_copied() {
          %s = matmul(%a, %b, tb) : f32[2,2,2,3,5]\noutput s = %s\n",
     )
     .unwrap();
-    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    let cpu = schedule(&g).unwrap();
     let copy = "copy f32[2,2,2,3,4] for matmul";
     let both = [copy, "copy f32[2,2,2,5,4] for matmul"];
-    assert_eq!(labels(&metal)[..2], both);
-    assert_eq!((gemms(&metal)[0].batch, gemms(&metal)[0].m), (8, 3));
+    assert_eq!(labels(&cpu)[..2], both);
+    assert_eq!((gemms(&cpu)[0].batch, gemms(&cpu)[0].m), (8, 3));
 
-    let p = schedule_for(&g, Target::Cuda).unwrap();
-    assert_eq!(labels(&p), [copy, "matmul f32[2,2,2,3,5]"]);
-    let gemm = gemms(&p)[0];
-    assert_eq!((gemm.batch, gemm.m), (4, 6));
-    assert_eq!(p.buffer(gemm.b.buf).kind, BufKind::Input);
+    for target in [Target::Gpu, Target::Cuda] {
+        let p = schedule_for(&g, target).unwrap();
+        assert_eq!(labels(&p), [copy, "matmul f32[2,2,2,3,5]"]);
+        let gemm = gemms(&p)[0];
+        assert_eq!((gemm.batch, gemm.m), (4, 6));
+        assert_eq!(p.buffer(gemm.b.buf).kind, BufKind::Input);
+    }
 }
 
-/// Two matmuls that read the same heads of a value copy them once for CUDA.
+/// Two matmuls that read the same heads of a value copy them once on a GPU.
 /// They copy them twice if something else reads the value after the first
 /// copy, since the copy would then take memory besides it for longer.
 #[test]
@@ -714,18 +716,18 @@ fn a_copy_is_made_once() {
         let p = schedule_for(g, target).unwrap();
         labels(&p).iter().filter(|l| l.starts_with("copy")).count()
     };
-    let g = graph("");
-    assert_eq!(copies(&g, Target::Gpu), 3);
-    assert_eq!(copies(&g, Target::Cuda), 1);
-    let p = schedule_for(&g, Target::Cuda).unwrap();
-    let gs = gemms(&p);
-    assert_eq!((gs[1].a.buf, gs[2].b.buf), (gs[1].b.buf, gs[1].b.buf));
-
-    let g = graph("%e = exp(%y) : f32[6,8]\noutput e = %e\n");
-    assert_eq!(copies(&g, Target::Cuda), 3);
+    let (g, kept) = (graph(""), graph("%e = exp(%y) : f32[6,8]\noutput e = %e\n"));
+    assert_eq!(copies(&g, Target::Cpu), 3);
+    for target in [Target::Gpu, Target::Cuda] {
+        assert_eq!(copies(&g, target), 1);
+        let p = schedule_for(&g, target).unwrap();
+        let gs = gemms(&p);
+        assert_eq!((gs[1].a.buf, gs[2].b.buf), (gs[1].b.buf, gs[1].b.buf));
+        assert_eq!(copies(&kept, target), 3);
+    }
 }
 
-/// For CUDA a loop kernel stores a value where the only reader of it, a
+/// On a GPU a loop kernel stores a value where the only reader of it, a
 /// copy in another order, would put it. A value with another reader is
 /// stored as it is, as is one whose loops do not walk the axes that the
 /// copy puts in another order.
@@ -746,26 +748,28 @@ fn a_kernel_stores_in_the_order_of_a_copy() {
     };
     let copy = "copy f32[3,2,4] for reshape";
     let g = graph(false, "");
-    let metal = schedule_for(&g, Target::Gpu).unwrap();
-    assert_eq!(labels(&metal), ["exp f32[2,3,4]", copy, "matmul f32[3,2]"]);
-    let p = schedule_for(&g, Target::Cuda).unwrap();
-    assert_eq!(labels(&p), ["exp f32[2,3,4]", "matmul f32[3,2]"]);
-    let KernelBody::Loop(l) = &p.kernels[0].body else {
-        unreachable!()
-    };
-    let store = &l.passes[0].stores[0].access;
-    assert_eq!((store.offset, &store.strides[..]), (0, &[4, 8, 1][..]));
-    assert_eq!(store.buf, gemms(&p)[0].a.buf);
+    let cpu = schedule(&g).unwrap();
+    assert_eq!(labels(&cpu), ["exp f32[2,3,4]", copy, "matmul f32[3,2]"]);
+    for target in [Target::Gpu, Target::Cuda] {
+        let p = schedule_for(&g, target).unwrap();
+        assert_eq!(labels(&p), ["exp f32[2,3,4]", "matmul f32[3,2]"]);
+        let KernelBody::Loop(l) = &p.kernels[0].body else {
+            unreachable!()
+        };
+        let store = &l.passes[0].stores[0].access;
+        assert_eq!((store.offset, &store.strides[..]), (0, &[4, 8, 1][..]));
+        assert_eq!(store.buf, gemms(&p)[0].a.buf);
 
-    for g in [graph(false, "output e = %e\n"), graph(true, "")] {
-        let p = schedule_for(&g, Target::Cuda).unwrap();
-        assert!(labels(&p).contains(&copy));
+        for g in [graph(false, "output e = %e\n"), graph(true, "")] {
+            let p = schedule_for(&g, target).unwrap();
+            assert!(labels(&p).contains(&copy));
+        }
     }
 }
 
-/// For CUDA the mask and the scale of attention scores are computed in the
+/// On a GPU the mask and the scale of attention scores are computed in the
 /// softmax and those of its gradient in the kernel of the gradient, which
-/// sums over each row first. Metal runs a kernel for each op that is not
+/// sums over each row first. A CPU runs a kernel for each op that is not
 /// elementwise.
 #[test]
 fn a_softmax_and_its_gradient_compute_their_masks() {
@@ -784,7 +788,7 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
     };
     let ty = "f32[2,4,4]";
     let g = graph("%o = mul(%h, %c) : f32[2,4,4]\n");
-    let metal = schedule_for(&g, Target::Gpu).unwrap();
+    let cpu = schedule(&g).unwrap();
     let ops = [
         "causal_mask",
         "softmax",
@@ -792,38 +796,40 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
         "causal_mask",
         "mul",
     ];
-    assert_eq!(labels(&metal), ops.map(|op| format!("{op} {ty}")));
-    let p = schedule_for(&g, Target::Cuda).unwrap();
-    assert_eq!(
-        labels(&p),
-        ["softmax", "softmax_bwd+causal_mask+mul"].map(|op| format!("{op} {ty}"))
-    );
-    let KernelBody::Loop(l) = &p.kernels[1].body else {
-        unreachable!()
-    };
-    assert_eq!((&l.outer[..], l.passes.len()), (&[2, 4][..], 2));
-    assert_eq!(l.passes[0].reductions.len(), 1);
-    assert_eq!((l.passes[0].stores.len(), l.passes[1].stores.len()), (0, 1));
+    assert_eq!(labels(&cpu), ops.map(|op| format!("{op} {ty}")));
+    for target in [Target::Gpu, Target::Cuda] {
+        let p = schedule_for(&g, target).unwrap();
+        assert_eq!(
+            labels(&p),
+            ["softmax", "softmax_bwd+causal_mask+mul"].map(|op| format!("{op} {ty}"))
+        );
+        let KernelBody::Loop(l) = &p.kernels[1].body else {
+            unreachable!()
+        };
+        assert_eq!((&l.outer[..], l.passes.len()), (&[2, 4][..], 2));
+        assert_eq!(l.passes[0].reductions.len(), 1);
+        assert_eq!((l.passes[0].stores.len(), l.passes[1].stores.len()), (0, 1));
 
-    // A mask that is read last has the kernel.
-    let p = schedule_for(&graph("%o = reshape(%h) : f32[2,4,4]\n"), Target::Cuda).unwrap();
-    assert_eq!(labels(&p)[1], format!("softmax_bwd+causal_mask {ty}"));
+        // A mask that is read last has the kernel.
+        let p = schedule_for(&graph("%o = reshape(%h) : f32[2,4,4]\n"), target).unwrap();
+        assert_eq!(labels(&p)[1], format!("softmax_bwd+causal_mask {ty}"));
 
-    // Two kernels read this gradient, so it is stored.
-    let two = "%o = mul(%h, %c) : f32[2,4,4]\n%z = reduce_sum(%g, axes=[0]) : f32[4,4]\n\
+        // Two kernels read this gradient, so it is stored.
+        let two = "%o = mul(%h, %c) : f32[2,4,4]\n%z = reduce_sum(%g, axes=[0]) : f32[4,4]\n\
                output z = %z\n";
-    let p = schedule_for(&graph(two), Target::Cuda).unwrap();
-    assert_eq!(labels(&p)[1], format!("softmax_bwd {ty}"));
+        let p = schedule_for(&graph(two), target).unwrap();
+        assert_eq!(labels(&p)[1], format!("softmax_bwd {ty}"));
 
-    // The passes of a kernel with a pad do not cover whole rows.
-    let pad = "%b = slice(%s, start=[0,0,0], end=[2,4,2]) : f32[2,4,2]\n\
+        // The passes of a kernel with a pad do not cover whole rows.
+        let pad = "%b = slice(%s, start=[0,0,0], end=[2,4,2]) : f32[2,4,2]\n\
                %q = pad(%b, start=[0,0,1]) : f32[2,4,4]\n%o = add(%h, %q) : f32[2,4,4]\n";
-    let p = schedule_for(&graph(pad), Target::Cuda).unwrap();
-    let fused = |l: &&str| l.contains("pad") && l.contains("mask");
-    assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
+        let p = schedule_for(&graph(pad), target).unwrap();
+        let fused = |l: &&str| l.contains("pad") && l.contains("mask");
+        assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
+    }
 }
 
-/// For CUDA a sum over a few stored elements is added up in the one
+/// On a GPU a sum over a few stored elements is added up in the one
 /// elementwise kernel that reads it, also as a view with other dims of
 /// size 1. A longer sum, one of computed values and one that two kernels
 /// read keep their kernels.
@@ -842,32 +848,34 @@ fn short_sums_are_computed_where_they_are_read() {
     let view = |n| format!("slice(%a, start=[0,0,0], end=[3,{n},5])");
     let g = graph(2, &view(2), "");
     let sum = "reduce_sum f32[3,5]";
-    let metal = schedule_for(&g, Target::Gpu).unwrap();
-    assert_eq!(labels(&metal), [sum, "mul f32[3,1,5]"]);
-    let p = schedule_for(&g, Target::Cuda).unwrap();
-    assert_eq!(labels(&p), ["reduce_sum+mul f32[3,1,5]"]);
-    let KernelBody::Loop(l) = &p.kernels[0].body else {
-        unreachable!()
-    };
-    let loads: Vec<(u32, isize)> = (l.passes[0].insts.iter())
-        .filter_map(|(_, i)| match i {
-            Inst::Load(a) => Some((a.buf.0, a.offset)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(loads, [(0, 0), (0, 5), (1, 0)]);
+    let cpu = schedule(&g).unwrap();
+    assert_eq!(labels(&cpu), [sum, "mul f32[3,1,5]"]);
+    for target in [Target::Gpu, Target::Cuda] {
+        let p = schedule_for(&g, target).unwrap();
+        assert_eq!(labels(&p), ["reduce_sum+mul f32[3,1,5]"]);
+        let KernelBody::Loop(l) = &p.kernels[0].body else {
+            unreachable!()
+        };
+        let loads: Vec<(u32, isize)> = (l.passes[0].insts.iter())
+            .filter_map(|(_, i)| match i {
+                Inst::Load(a) => Some((a.buf.0, a.offset)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(loads, [(0, 0), (0, 5), (1, 0)]);
 
-    for g in [
-        graph(9, &view(9), ""),
-        graph(2, "exp(%a)", ""),
-        graph(2, &view(2), "output s = %s\n"),
-    ] {
-        let p = schedule_for(&g, Target::Cuda).unwrap();
-        assert!(
-            labels(&p).iter().any(|l| l.ends_with(sum)),
-            "{:?}",
-            labels(&p)
-        );
+        for g in [
+            graph(9, &view(9), ""),
+            graph(2, "exp(%a)", ""),
+            graph(2, &view(2), "output s = %s\n"),
+        ] {
+            let p = schedule_for(&g, target).unwrap();
+            assert!(
+                labels(&p).iter().any(|l| l.ends_with(sum)),
+                "{:?}",
+                labels(&p)
+            );
+        }
     }
 }
 
