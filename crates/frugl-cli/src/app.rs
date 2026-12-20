@@ -23,6 +23,7 @@ use examples::Examples;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
 use run::{Phase, Run};
+pub use save::in_terminal;
 use search::Words;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
