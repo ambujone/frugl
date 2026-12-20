@@ -1925,6 +1925,7 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
                     access: access(c.buf),
                     value: Reg(0),
                     accumulate: false,
+                    checked: false,
                 }],
                 ..Pass::default()
             }],

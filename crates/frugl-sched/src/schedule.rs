@@ -260,6 +260,7 @@ impl Lb {
             access,
             value,
             accumulate,
+            checked: false,
         });
     }
 
