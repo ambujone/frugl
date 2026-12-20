@@ -232,6 +232,33 @@ fn check_lists_the_params_of_each_group() {
     );
 }
 
+/// `frugl parts` lists the parts and prints the source of one, which a
+/// program can hold as it is.
+#[test]
+fn parts_are_listed_and_printed() {
+    let out = frugl(&["parts"]);
+    assert!(out.status.success(), "{out:?}");
+    let listed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        listed.contains("\n  fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I]) -> f32[..N, O]\n"),
+        "{listed}"
+    );
+    for (name, src) in frugl_front::PARTS {
+        assert!(listed.contains(&format!(" {name}")), "{listed}");
+        let out = frugl(&["parts", name]);
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), src);
+    }
+    let out = frugl(&["parts", "relu"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "no part is called `relu`, there are linear, norm, gelu, attention and AdamW"
+        ),
+        "{stderr}"
+    );
+}
+
 /// `frugl check` and `frugl train` say when nothing evaluates the held-out
 /// data. The command that `--save` ends with samples the saved model, also
 /// when the names of its files need quotes.
