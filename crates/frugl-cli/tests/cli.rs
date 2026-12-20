@@ -2029,6 +2029,36 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A token file that is missing next to a tokenizer is one to write from a
+/// text, which the error shows.
+#[test]
+fn a_missing_token_file_says_how_to_write_it() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-nobin-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, tk) = (path("t.frugl"), path("tokenizer.json"));
+    std::fs::write(&tk, TOKENIZER_JSON).unwrap();
+    let train = |files: [&str; 2]| {
+        let src = include_str!("../../../examples/tiny/tiny.frugl")
+            .replace("rhymes.txt", files[0])
+            .replace("rhymes_val.txt", files[1]);
+        std::fs::write(&prog, src).unwrap();
+        let out = frugl(&["train", &prog, "--backend", "interp"]);
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let file = path("train.bin");
+    let line = format!("`frugl encode TEXT.txt --tokenizer {tk} -o {file}` writes");
+    let e = train(["train.bin", "val.bin"]);
+    let want = format!("error: 2 files are missing. {line} the first from a text file\n");
+    assert!(e.ends_with(&want), "{e}");
+    std::fs::write(path("val.bin"), "").unwrap();
+    let e = train(["train.bin", "val.bin"]);
+    let want = format!("error: 1 file is missing. {line} it from a text file\n");
+    assert!(e.ends_with(&want), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// LoRA on a mixture of experts adapts the attention unless
 /// `--lora-targets` names a layer of the experts, which stay frozen.
 /// `frugl plan` and `frugl fit --task lora` plan that step.
