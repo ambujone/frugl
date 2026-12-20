@@ -1706,9 +1706,15 @@ fn weights_that_changed_are_scaled_in_f16() {
         scalars: &[("lr", 1e6)],
     };
     check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16From(0));
-    // So does a step that keeps its values in f16 between kernels.
+    // So does a step that keeps its values in f16 between kernels. A small
+    // factor stands in for tanh, which turns the rounding of a value near 0
+    // into another sign.
+    let small = "%s = const(1e-6) : f32[]\n\
+                 %sb = broadcast(%s) : f32[64,32]\n\
+                 %t = mul(%h, %sb)";
     let case = Case {
         name: "changed_once",
+        src: Box::leak(src.replace("%t = tanh(%h)", small).into_boxed_str()),
         ..case
     };
     let target = Target::CudaF16 { least: 0 };
