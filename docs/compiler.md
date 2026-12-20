@@ -297,7 +297,9 @@ stay C functions on the same arena.
 into their readers (`iota.rs`) and merges kernels as the Metal backend
 does. `rows.rs` then joins the kernels over the same rows, such as the
 three of a norm and the four of its gradient, into one kernel with a
-block per row. Small kernels are grouped as on Metal. A GEMM is a cuBLAS
+block per row. Small kernels are grouped as on Metal. `passes.rs` runs the
+parts of such a kernel that go over the same elements as one loop, so a
+value stays in a register from one to the next. A GEMM is a cuBLAS
 call or a kernel from `gemv.rs` when C has few rows. cuBLAS gets bf16, q8
 and q4 weights widened to f32 a slice at a time, or bf16 and q4 ones to
 f16 when the model reads a prompt (`Widen`). `nvcc` builds it with
