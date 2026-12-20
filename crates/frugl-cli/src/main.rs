@@ -29,6 +29,9 @@ usage:
   frugl app [options]          open a page in the browser that trains a
                                small model on your own examples, on this
                                computer
+  frugl parts [NAME]           list the functions and the optimizer that
+                               come with frugl, or print one of them to
+                               read or to copy into a program and change
   frugl check FILE             check a .frugl program or a .fgir graph,
                                print a summary
   frugl lower FILE.frugl [--step]
@@ -557,6 +560,9 @@ fn run(args: &[String]) -> Result<(), String> {
     if args[0] == "app" {
         return app::command(&args[1..]);
     }
+    if args[0] == "parts" {
+        return parts(&args[1..]);
+    }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
         _ => {
@@ -943,10 +949,43 @@ fn training_step(
     Ok((step, t, s))
 }
 
+/// `frugl parts`: the parts that come with frugl, or the source of one.
+fn parts(args: &[String]) -> Result<(), String> {
+    let names = frugl_front::PARTS.map(|(name, _)| name);
+    match args {
+        [] => {
+            println!("You can call these in any program without writing them:\n");
+            for (_, src) in frugl_front::PARTS {
+                // The first line says what the part does and the first one
+                // of code how to call it.
+                let code = src.lines().find(|l| !l.starts_with("//"));
+                let code = code.unwrap_or_default().trim_end_matches(" {");
+                println!("  {}\n  {code}\n", src.lines().next().unwrap_or_default());
+            }
+            println!(
+                "`frugl parts attention` prints one. Copy it into your program to change it: \
+                 yours is used then"
+            );
+            Ok(())
+        }
+        [name] => match frugl_front::PARTS.iter().find(|(n, _)| n == name) {
+            Some((_, src)) => {
+                print!("{src}");
+                Ok(())
+            }
+            None => Err(format!(
+                "no part is called `{name}`, there are {}",
+                list(&names)
+            )),
+        },
+        _ => Err("parts takes one name".into()),
+    }
+}
+
 /// The commands, for the hint after an unknown one.
-const COMMANDS: [&str; 19] = [
-    "help", "version", "app", "check", "lower", "print", "grad", "run", "plan", "build", "train",
-    "sample", "chat", "serve", "export", "encode", "new", "fit", "download",
+const COMMANDS: [&str; 20] = [
+    "help", "version", "app", "parts", "check", "lower", "print", "grad", "run", "plan", "build",
+    "train", "sample", "chat", "serve", "export", "encode", "new", "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options.
