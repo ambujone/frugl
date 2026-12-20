@@ -910,7 +910,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 _ => 0,
             };
             let fit = fit_outside(path, budget, outside, |arena| {
-                frugl_plan::fit_for(&g, arena, allow, device.target())
+                frugl_plan::fit_for(&g, arena, allow, device.step_target(matmul == Some(true)))
             })?;
             print!(
                 "{}",
@@ -1692,7 +1692,7 @@ fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), Strin
     // The budget holds for the program that runs: the Metal and CUDA
     // steps are scheduled for the GPU. On a CUDA GPU the step also takes
     // memory outside the arena, so the arena gets the rest.
-    let target = o.device().target();
+    let target = o.device().step_target(t.f16_matmuls);
     let cuda = o.device() == Device::Cuda;
     let outside = match cuda {
         true => t.cuda_outside().map_err(|e| format!("{path}: {e}"))?,

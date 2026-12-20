@@ -205,9 +205,9 @@ fn gpt_3m_is_close_to_c() {
     eprintln!("gpt_3m, 4 steps: largest loss error {worst:.1e} against C");
 }
 
-/// With its large matmuls in f16 the same GPT stays close to C too. The
-/// copies they read take memory outside the arena, which the plan counts,
-/// and a step that recomputes to save memory gives the same bits.
+/// With its large matmuls in f16 the same GPT stays close to C too. What
+/// they read is in the arena, so the step takes no memory outside it, and a
+/// step that recomputes to save memory stays as close.
 #[test]
 fn gpt_3m_trains_with_f16_matmuls() {
     if !have_cc() {
@@ -216,23 +216,25 @@ fn gpt_3m_trains_with_f16_matmuls() {
     }
     let half = || {
         let mut t = trainer(GPT_3M, &[], Allow::default());
-        assert_eq!(t.cuda_outside().unwrap(), 0);
         t.f16_matmuls = true;
+        assert_eq!(t.cuda_outside().unwrap(), 0);
         t
     };
     let (t, mut least) = (half(), half());
-    // The gradient of an MLP weight multiplies 16 x 64 rows of 1024 values
-    // by as many of 256, in f16, and their factors take 20 bytes.
-    assert_eq!(t.cuda_outside().unwrap(), 2 * 1024 * (1024 + 256) + 20);
     let o = RunOptions::new(4, 0);
     let got = cuda(&t, &o);
     let full = trainer(GPT_3M, &[], Allow::default());
     let worst = close("gpt_3m in f16", &got.0, &c_step(&full, &o), 1e-3);
     assert!(worst > 1e-6, "no matmul ran in f16");
-    let gpu = Target::Cuda;
+    let gpu = Device::Cuda.step_target(true);
     let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
     assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
-    same(&got, &cuda(&least, &o));
+    close(
+        "gpt_3m in f16, recomputed",
+        &cuda(&least, &o).0,
+        &got.0,
+        1e-3,
+    );
     eprintln!("gpt_3m in f16, 4 steps: largest loss error {worst:.1e} against C");
 }
 

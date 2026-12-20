@@ -248,7 +248,18 @@ pub enum Device {
 }
 
 impl Device {
-    /// The target the step is scheduled for.
+    /// The target that a training step is scheduled for, with
+    /// [`Trainer::f16_matmuls`] as `f16_matmuls`.
+    pub fn step_target(self, f16_matmuls: bool) -> Target {
+        match self.target() {
+            Target::Cuda if f16_matmuls => Target::CudaF16 {
+                least: F16_PRODUCTS,
+            },
+            target => target,
+        }
+    }
+
+    /// The target that every other model is scheduled for.
     pub fn target(self) -> Target {
         match self {
             Device::Cpu => Target::Cpu,
@@ -438,7 +449,8 @@ impl Trainer {
         }
         let mut wide = 0;
         for (name, g) in models {
-            let p = frugl_sched::schedule_for(g, Device::Cuda.target()).map_err(|e| e.0)?;
+            let target = Device::Cuda.step_target(self.f16_matmuls && name == STEP);
+            let p = frugl_sched::schedule_for(g, target).map_err(|e| e.0)?;
             let widen = widen(name, self.f16_matmuls);
             wide = wide.max(frugl_codegen_cuda::wide_bytes(&p, widen));
         }
@@ -494,7 +506,7 @@ impl Trainer {
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
         check_device(device)?;
-        let target = device.target();
+        let target = device.step_target(self.f16_matmuls);
         if let Some(fitted) = self.fitted
             && fitted != target
         {
@@ -511,8 +523,9 @@ impl Trainer {
             ));
         }
         // The same function made the program that `fit_for` sized.
-        let program = |g| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
-        let (step, _, step_plan) = program(&self.step)?;
+        let prepare = |g, target| frugl_plan::prepare(g, target).map_err(|e| e.to_string());
+        let (step, _, step_plan) = prepare(&self.step, target)?;
+        let program = |g| prepare(g, device.target());
         let (fwd, _, mut fwd_plan) = program(&self.fwd)?;
         share(&step, &step_plan.layout, &fwd, &mut fwd_plan.layout)?;
         let mut short = Vec::new();
@@ -533,8 +546,8 @@ impl Trainer {
             share(&step, &step_plan.layout, next, &mut next_plan.layout)?;
             same_cache(pre, &pre_plan.layout, next, &next_plan.layout)?;
         }
-        let rows =
-            (rows.map(|r| self.row_programs(&step, &step_plan.layout, r, target))).transpose()?;
+        let rows = (rows.map(|r| self.row_programs(&step, &step_plan.layout, r, device.target())))
+            .transpose()?;
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
@@ -1539,8 +1552,8 @@ fn failure(e: c_int) -> Result<(), String> {
         1 => Err("the C step failed: a token index is out of range".into()),
         2 => Err("the C step failed on the GPU".into()),
         3 => Err(
-            "a weight is too large for matmuls in f16, which hold values up to 65504. The step \
-             stopped before it changed the model. Train with --matmul f32"
+            "a weight or an activation is too large for matmuls in f16, which hold values up to \
+             65504. The step stopped before it changed the model. Train with --matmul f32"
                 .into(),
         ),
         e => Err(format!("the C step failed with error {e}")),
