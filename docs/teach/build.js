@@ -287,10 +287,11 @@
     let done = false;
     if (navigator.share && matchMedia("(pointer: coarse)").matches) { done = copy(all); navigator.share({ text, url }).catch(() => {}); }
     else { try { await navigator.clipboard.writeText(all); done = true; } catch { done = copy(all); } }
-    if (!done) prompt("Copy this link and send it to your friend.", url);
-    line(done ? "The link is copied. Send it to your friend." : "Send the link to your friend.");
+    if (done) line("The link is copied. Send it to your friend.");
+    else { line("Copy this link and send it to your friend."); $("link").value = url; $("link").hidden = false; $("link").select(); }
     live("");
     await offer("Done");
+    $("link").hidden = true;
     return keep();
   }
   async function visit(who) {
