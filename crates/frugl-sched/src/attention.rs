@@ -15,6 +15,12 @@ use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 /// Most columns of the queries, keys and values that a kernel takes.
 const COLUMNS: usize = 1024;
 
+/// Most positions. On a T4 a step is faster with these kernels up to here.
+/// With more, the large matmuls of an attention come close to the speed of
+/// the GPU and win, although they also compute and store what the mask
+/// hides.
+const POSITIONS: usize = 256;
+
 /// The nodes of an attention that one kernel computes.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Found {
@@ -31,6 +37,11 @@ pub struct Found {
 /// The gradients of an attention that another kernel computes.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Grad {
+    /// The queries, keys and values, which the backward pass may have
+    /// computed again.
+    pub q: NodeId,
+    pub k: NodeId,
+    pub v: NodeId,
     pub dy: NodeId,
     pub dq: NodeId,
     pub dk: NodeId,
@@ -87,7 +98,8 @@ pub fn attentions(g: &Graph) -> Attentions {
         for n in f.grad.iter().flat_map(|d| [d.dq, d.dk, d.dv]) {
             all.part[n.index()] = Some(Part::Grad(at));
         }
-        for mut n in [f.q, f.k, f.v] {
+        let again = f.grad.iter().flat_map(|d| [d.q, d.k, d.v]);
+        for mut n in [f.q, f.k, f.v].into_iter().chain(again) {
             while is_view(&g.node(n).op) {
                 all.view[n.index()] = g.node(n).op == Op::Reshape;
                 n = g.node(n).args[0];
@@ -118,6 +130,15 @@ const COLUMN_SUMS: Op = Op::MatMul {
     tb: false,
 };
 
+/// What the probabilities of an attention are computed from.
+struct Probabilities {
+    q: NodeId,
+    k: NodeId,
+    scale: f32,
+    /// The nodes between these, with the probabilities.
+    inner: Vec<NodeId>,
+}
+
 impl Find<'_> {
     /// The attention whose result is node `y`.
     fn at(&self, y: NodeId) -> Option<Found> {
@@ -125,6 +146,44 @@ impl Find<'_> {
         let &[p, v] = self.args(y, &ROWS)? else {
             return None;
         };
+        let x = self.probabilities(p)?;
+        let (ty, kty, r) = (g.ty(x.q), g.ty(x.k), g.ty(x.q).rank());
+        let fits = ty == kty
+            && r >= 2
+            && g.ty(v).shape[..] == g.ty(y).shape[..]
+            && ty.shape[..r - 1] == g.ty(v).shape[..g.ty(v).rank() - 1]
+            && [x.q, v, y].iter().all(|&n| g.ty(n).dtype == DType::F32)
+            && (g.ty(v).shape.iter().chain(&ty.shape)).all(|&d| d > 0)
+            && ty.shape[r - 1].max(g.ty(v).shape[r - 1]) <= COLUMNS
+            && ty.shape[r - 2] <= POSITIONS;
+        if !fits {
+            return None;
+        }
+        // A budget can have the backward pass compute the probabilities
+        // again, so they may be other nodes there.
+        let grad = (0..g.nodes.len() as u32).map(NodeId).find_map(|soft| {
+            let &[z, _] = self.args(soft, &Op::SoftmaxBwd)? else {
+                return None;
+            };
+            let (grad, more) = self.same(z, p, 0).then(|| self.grad(z, y, v, soft))??;
+            let inner = [&x.inner[..], &more].concat();
+            self.closed(&inner, &[y, grad.dq, grad.dk, grad.dv])
+                .then_some((Some(grad), inner))
+        });
+        let alone = || self.closed(&x.inner, &[y]).then(|| (None, x.inner.clone()));
+        let (grad, inner) = grad.or_else(alone)?;
+        Some(Found {
+            q: x.q,
+            k: x.k,
+            v,
+            y,
+            scale: x.scale,
+            inner,
+            grad,
+        })
+    }
+
+    fn probabilities(&self, p: NodeId) -> Option<Probabilities> {
         let &[masked] = self.args(p, &Op::Softmax)? else {
             return None;
         };
@@ -139,63 +198,37 @@ impl Find<'_> {
         let &[q, k] = self.args(scores, &SCORES)? else {
             return None;
         };
-        let (ty, kty, r) = (g.ty(q), g.ty(k), g.ty(q).rank());
-        let fits = ty == kty
-            && r >= 2
-            && g.ty(v).shape[..] == g.ty(y).shape[..]
-            && ty.shape[..r - 1] == g.ty(v).shape[..g.ty(v).rank() - 1]
-            && [q, v, y].iter().all(|&n| g.ty(n).dtype == DType::F32)
-            && (g.ty(v).shape.iter().chain(&ty.shape)).all(|&d| d > 0)
-            && ty.shape[r - 1].max(g.ty(v).shape[r - 1]) <= COLUMNS;
         let mut inner = vec![scores, masked, p];
         if scaled != scores {
             inner.push(scaled);
         }
-        let once = |&n: &NodeId| self.readers(n).len() == 1;
-        if !fits || !inner.iter().filter(|&&n| n != p).all(once) || self.kept[p.index()] {
-            return None;
-        }
-        let found = |inner, grad| Found {
-            q,
-            k,
-            v,
-            y,
-            scale,
-            inner,
-            grad,
-        };
-        if once(&p) {
-            return Some(found(inner, None));
-        }
-        let (grad, more) = self.grad(p, y, [q, k, v], scale)?;
-        inner.extend(more);
-        Some(found(inner, Some(grad)))
+        Some(Probabilities { q, k, scale, inner })
     }
 
-    /// The gradients of the attention with the probabilities `p`, which
-    /// `y` and they read, and the nodes between them.
+    /// The gradients that the gradient `soft` of the softmax is for, of the
+    /// attention with the result `y` and the values `values`, and the nodes
+    /// between them and the probabilities `p`.
     fn grad(
         &self,
         p: NodeId,
         y: NodeId,
-        [q, k, v]: [NodeId; 3],
-        scale: f32,
+        values: NodeId,
+        soft: NodeId,
     ) -> Option<(Grad, Vec<NodeId>)> {
-        let others = self.readers(p).iter().copied().filter(|&n| n != y);
-        let [a, b] = others.collect::<Vec<_>>()[..] else {
+        let x = self.probabilities(p)?;
+        let others = self.readers(p).iter().copied();
+        let [dv] = others.filter(|&n| n != y && n != soft).collect::<Vec<_>>()[..] else {
             return None;
         };
-        let (dv, soft) = match self.g.node(a).op {
-            Op::SoftmaxBwd => (b, a),
-            _ => (a, b),
-        };
-        let &[x, dy] = self.args(dv, &COLUMN_SUMS)? else {
+        let &[of, dy] = self.args(dv, &COLUMN_SUMS)? else {
             return None;
         };
-        let &[z, dp] = self.args(soft, &Op::SoftmaxBwd)? else {
+        let &[_, dp] = self.args(soft, &Op::SoftmaxBwd)? else {
             return None;
         };
-        let same = self.args(dp, &SCORES)? == [dy, v] && self.only(dp, soft);
+        let &[d, v] = self.args(dp, &SCORES)? else {
+            return None;
+        };
         let &[masked] = self.readers(soft) else {
             return None;
         };
@@ -207,7 +240,7 @@ impl Find<'_> {
         let mut inner = vec![dp, soft, masked];
         let mut ds = masked;
         if let &[n] = self.readers(masked)
-            && self.scaled(n) == (masked, scale)
+            && self.scaled(n) == (masked, x.scale)
         {
             inner.push(n);
             ds = n;
@@ -220,16 +253,51 @@ impl Find<'_> {
         } else {
             (b, a)
         };
-        let ok = same
-            && (x, z) == (p, p)
-            && (ds != masked || scale == 1.0)
-            && self.args(dq, &ROWS)? == [ds, k]
-            && self.args(dk, &COLUMN_SUMS)? == [ds, q]
+        let (&[ds1, k], &[ds2, q]) = (self.args(dq, &ROWS)?, self.args(dk, &COLUMN_SUMS)?) else {
+            return None;
+        };
+        let ok = of == p
+            && d == dy
+            && (ds1, ds2) == (ds, ds)
+            && (ds != masked || x.scale == 1.0)
+            && self.same(v, values, 0)
+            && self.same(q, x.q, 0)
+            && self.same(k, x.k, 0)
             && [dy, dq, dk, dv].iter().all(|&n| self.g.ty(n).dtype == DType::F32)
-            && !inner.iter().any(|n| self.kept[n.index()])
             // The kernel of the gradients runs where the first of them is.
             && [q, k, v, y, dy].iter().all(|&n| n < dq.min(dk).min(dv));
-        ok.then_some((Grad { dy, dq, dk, dv }, inner))
+        inner.extend(x.inner);
+        let grad = Grad {
+            q,
+            k,
+            v,
+            dy,
+            dq,
+            dk,
+            dv,
+        };
+        ok.then_some((grad, inner))
+    }
+
+    /// True if nothing but `inner` and `ends` reads the nodes `inner`.
+    fn closed(&self, inner: &[NodeId], ends: &[NodeId]) -> bool {
+        inner.iter().all(|&n| {
+            let mut readers = self.readers(n).iter();
+            !self.kept[n.index()] && readers.all(|r| inner.contains(r) || ends.contains(r))
+        })
+    }
+
+    /// True if the nodes are the same or the same ops on the same values, as
+    /// a value is that the backward pass computes again. `depth` ops after
+    /// the first two it gives up.
+    fn same(&self, a: NodeId, b: NodeId, depth: usize) -> bool {
+        let (x, y) = (self.g.node(a), self.g.node(b));
+        a == b
+            || depth < 16
+                && x.op == y.op
+                && x.ty == y.ty
+                && x.args.len() == y.args.len()
+                && (x.args.iter().zip(&y.args)).all(|(&a, &b)| self.same(a, b, depth + 1))
     }
 
     /// The arguments of node `n` if it is `op`.
@@ -240,10 +308,6 @@ impl Find<'_> {
 
     fn readers(&self, n: NodeId) -> &[NodeId] {
         &self.readers[n.index()]
-    }
-
-    fn only(&self, n: NodeId, reader: NodeId) -> bool {
-        self.readers(n) == [reader]
     }
 
     /// The value and the constant if node `n` is their product, and else

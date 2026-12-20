@@ -1384,6 +1384,10 @@ fn attentions_run_as_one_kernel_each_way() {
         };
         assert_eq!(n, all, "{name}");
     }
+    // Matmuls are faster for many positions.
+    let g = text::parse(&attention_graph("", 1024, 8, 8, 0.5)).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    assert_eq!(counts(&p, &Layout::no_reuse(&p)).attention, 0);
 }
 
 /// The attention kernels of a training step read the heads where the step

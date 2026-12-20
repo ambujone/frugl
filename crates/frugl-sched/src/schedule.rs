@@ -1829,7 +1829,11 @@ impl Sched<'_> {
             origin: g.node(id).origin.clone(),
             nodes: nodes.clone(),
         };
-        let [q, k, v] = [f.q, f.k, f.v].map(|n| self.columns(n, &src));
+        let of = match f.grad.filter(|_| grad) {
+            Some(d) => [d.q, d.k, d.v],
+            None => [f.q, f.k, f.v],
+        };
+        let [q, k, v] = of.map(|n| self.columns(n, &src));
         let made: Vec<View> = (nodes.iter())
             .map(|&n| {
                 View::whole(
