@@ -3,7 +3,7 @@
 User-visible changes in each release. A pull request that changes what users see adds a line under Unreleased.
 
 ## Unreleased
-- Web page: [Receipt text in. Clean table out.](https://ambujone.github.io/frugl/receipts.html) shows real receipts next to the tables that a tiny AI wrote for them before and after training, with every mistake marked. It also says when to teach your own AI and when to take a big one and how to try it on your own spreadsheet. A [program with rules and no AI](examples/jobs/receipt/plain.py) reads the same receipts for comparison: it got everything right on 126 of 187 and the trained model on 154.
+- Web page: [Stop paying a big AI for every receipt](https://ambujone.github.io/frugl/receipts.html) shows what a tiny AI of your own does for a job that repeats. It read 187 test receipts on a laptop and got everything right on 154. Claude Opus 5.5 got 169, Claude Sonnet 5.5 165, Claude Haiku 5.5 154 and a [program with rules and no AI](examples/jobs/receipt/plain.py) 126. The page has every answer of the tiny AI with its mistakes marked, the calculated bills and how to try it on your own spreadsheet.
 
 ## 0.5.11 (2026-12-20)
 
