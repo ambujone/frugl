@@ -21,6 +21,7 @@ mod join;
 mod kir;
 mod layout;
 mod merge;
+mod rows;
 mod schedule;
 
 pub use join::joined_gradients;
@@ -30,6 +31,7 @@ pub use kir::{
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;
+pub use rows::{RowLaunch, rows};
 pub use schedule::{
     SchedError, Target, compute_dtype, fusing_readers, is_view, own_buffers, schedule, schedule_for,
 };

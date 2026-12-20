@@ -55,9 +55,11 @@
 //! touches memory that one of them writes, or writes memory that one of
 //! them reads, so independent kernels, such as the updates of different
 //! params, run at the same time. Kernels are put in an order that keeps
-//! independent kernels together (see `order.rs`). Small kernels that wait
-//! for each other, such as those of a norm, run as one kernel of one
-//! threadgroup (see `group.rs`). An MPS GEMM runs after every kernel
+//! independent kernels together (see `order.rs`). The kernels of a norm run
+//! as the passes of one kernel with a threadgroup per row (see
+//! [`frugl_sched::rows`]). Small kernels that wait for each other, such as
+//! those of a model that decodes one token at a time, run as one kernel of
+//! one threadgroup (see `group.rs`). An MPS GEMM runs after every kernel
 //! before it and before every kernel after it.
 
 mod group;
@@ -125,10 +127,10 @@ pub fn emit_with(
         let launches = launches(p, &addr, gemm);
         launches.iter().map(Option::is_some).collect()
     };
-    // The scheduler puts the kernels of an update next to each other. They
-    // are merged before the order by dependency moves the kernels of other
-    // updates in between.
-    let p = &merge::merge(p, &addr);
+    // The scheduler puts the kernels of an update or a norm next to each
+    // other. They are joined before the order by dependency moves the
+    // kernels of others in between.
+    let p = &merge::rows(&merge::merge(p, &addr), &addr);
     let p = &merge::merge(&order::order(p, &addr, &on_gpu(p)), &addr);
     let p = &group::group(p, &addr);
     let launches = launches(p, &addr, gemm);
