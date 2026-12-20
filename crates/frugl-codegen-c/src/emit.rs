@@ -97,7 +97,7 @@ impl<'a> Model<'a> {
         }
     }
 
-    fn arena_bytes(&self) -> u64 {
+    pub fn arena_bytes(&self) -> u64 {
         self.transient_base + self.layout.transient_bytes
     }
 

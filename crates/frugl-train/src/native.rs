@@ -44,7 +44,7 @@ use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
 use frugl_plan::{Plan, prepare};
 use frugl_sched::{ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, Target};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::convert::Infallible;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
@@ -53,6 +53,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How to compile the generated C.
@@ -270,6 +271,8 @@ pub struct Compiled {
     fwd: KernelProgram,
     /// The prefill and step models of [`Kv`].
     kv: Option<[KernelProgram; 2]>,
+    /// The library of `kv` if it is not in `lib`.
+    text: Option<Later>,
     /// The graphs and the prefill and step models of [`Kv::rows`], if
     /// [`Trainer::build_with_rows`] built them.
     rows: Option<(Kv, [KernelProgram; 2])>,
@@ -288,6 +291,40 @@ pub struct Compiled {
     /// Where the kernels run.
     pub device: Device,
     lib: Library,
+}
+
+/// A library that another thread loads, for models that no training step
+/// waits for.
+struct Later {
+    job: Cell<Option<JoinHandle<Result<Library, String>>>>,
+    lib: OnceCell<Result<Library, String>>,
+}
+
+impl Later {
+    fn new(load: impl FnOnce() -> Result<Library, String> + Send + 'static) -> Later {
+        Later {
+            job: Cell::new(Some(std::thread::spawn(load))),
+            lib: OnceCell::new(),
+        }
+    }
+
+    /// The library, once it is loaded.
+    fn get(&self) -> Result<&Library, String> {
+        let lib = self.lib.get_or_init(|| {
+            let job = self.job.take().expect("the library is loaded once");
+            job.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        });
+        lib.as_ref().map_err(String::clone)
+    }
+}
+
+impl Drop for Later {
+    fn drop(&mut self) {
+        // The thread removes its files when it ends.
+        if let Some(job) = self.job.take() {
+            let _ = job.join();
+        }
+    }
 }
 
 /// The compiled models that sample on their own, from the params of a
@@ -487,15 +524,32 @@ impl Trainer {
         let row_models = rows
             .iter()
             .flat_map(|(_, [(a, pa), (b, pb)])| [(PREFILL_ROWS, a, pa), (NEXT_ROWS, b, pb)]);
-        let models =
-            (models.chain(kv_models).chain(row_models)).map(|(n, p, plan)| (n, p, &plan.layout));
-        let (lib, cached, gemm) = load(opts, device, self.f16_matmuls, models, compiling)?;
+        // `nvcc` takes seconds for each model, so those that only write text
+        // compile while the step trains.
+        let f16_matmuls = self.f16_matmuls;
+        let later = matches!(device, Device::Cuda | Device::CudaEmulated);
+        let models = (models.chain(kv_models.filter(|_| !later)).chain(row_models))
+            .map(|(n, p, plan)| (n, p, &plan.layout));
+        let (lib, cached, gemm) = load(opts, device, f16_matmuls, models, compiling)?;
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
         let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
-        if kv.is_some() {
-            arena_bytes = arena_bytes.max(bytes(PREFILL)?).max(bytes(NEXT)?);
+        for (p, _, plan) in kv.iter().flatten() {
+            let bytes = frugl_codegen_c::arena_bytes(p, &plan.layout);
+            arena_bytes = arena_bytes.max(bytes as usize);
         }
+        let text = kv
+            .as_ref()
+            .filter(|_| later)
+            .map(|[(a, _, pa), (b, _, pb)]| {
+                let models = [(PREFILL, a, pa), (NEXT, b, pb)]
+                    .map(|(n, p, plan)| (n, p.clone(), plan.layout.clone()));
+                let opts = opts.clone();
+                Later::new(move || {
+                    let models = models.iter().map(|(n, p, layout)| (*n, p, layout));
+                    load(&opts, device, f16_matmuls, models, || {}).map(|(lib, ..)| lib)
+                })
+            });
         if rows.is_some() {
             arena_bytes = arena_bytes.max(bytes(PREFILL_ROWS)?).max(bytes(NEXT_ROWS)?);
         }
@@ -503,6 +557,7 @@ impl Trainer {
             step,
             fwd,
             kv: kv.map(|[(a, ..), (b, ..)]| [a, b]),
+            text,
             rows: rows.map(|(kv, [(a, _), (b, _)])| (kv, [a, b])),
             step_arena_bytes,
             arena_bytes,
@@ -1007,7 +1062,11 @@ impl Compiled {
             Some(kv) => kv.as_slice(),
             None => std::slice::from_ref(&self.fwd),
         };
-        with_models(&self.lib, self.device, models, t, arena, |logits, cache| {
+        let lib = match &self.text {
+            Some(text) => text.get()?,
+            None => &self.lib,
+        };
+        with_models(lib, self.device, models, t, arena, |logits, cache| {
             t.decode(s, cache, logits)
         })
     }
@@ -2763,6 +2822,9 @@ struct Library {
     /// The directory of the library, to remove once it is unloaded.
     dir: Option<PathBuf>,
 }
+
+// SAFETY: any thread may call the functions of a library and unload it.
+unsafe impl Send for Library {}
 
 impl Library {
     fn open(path: &Path) -> Result<Library, String> {
