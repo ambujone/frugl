@@ -157,6 +157,10 @@ not learn from. Then run the same `frugl train` line:
 {"messages": [{"role": "user", "content": "How do I reset my password?"}, {"role": "assistant", "content": "Open Settings, then Account, and choose Reset password."}]}
 ```
 
+These 100 steps teach a style. Do you want it to know facts, such as those in a
+handbook? [Turn the text into questions](docs/guide.md#teach-a-model-facts-from-your-own-text)
+and train for more steps.
+
 The guide has [longer chats and timings](docs/guide.md#the-quick-start-in-detail)
 and [tool calls](docs/guide.md#fine-tuning-on-conversations).
 
