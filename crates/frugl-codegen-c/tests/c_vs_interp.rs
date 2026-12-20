@@ -1033,7 +1033,7 @@ fn recomputed_dropout_gives_the_same_bits() {
 /// and to those of the interpreter.
 #[test]
 fn values_computed_where_they_are_read_give_the_same_bits() {
-    let [keep, inline] = swiglu_steps();
+    let [keep, inline] = swiglu_steps(Target::Cpu);
     let scalars = [("lr", 0.01)];
     let a = same_bits_each_step("swiglu_keep", &keep, 3, &scalars);
     let b = same_bits_each_step("swiglu_inline", &inline, 3, &scalars);

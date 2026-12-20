@@ -3,7 +3,7 @@
 
 use crate::remat::{INLINE, forward, is_arithmetic, is_given, is_view};
 use frugl_ir::{Graph, Op, Persistent, Phase};
-use frugl_sched::{compute_dtype, fusing_readers};
+use frugl_sched::{Target, compute_dtype, fusing_readers};
 
 /// The most values a kernel loads to compute one again. It then loads at
 /// most one more than it did, and the forward pass stores one less.
@@ -32,10 +32,21 @@ const LOADS: usize = 2;
 ///   rounds in another way. So a value that loses its other readers could
 ///   change the bits of the step,
 /// - it is no output and no other layer reads it.
-pub fn inline(g: &Graph) -> Vec<bool> {
+///
+/// On an NVIDIA GPU the ops may also be `tanh`, `exp` and the like: they
+/// take less time there than a load and a store of their value. And a value
+/// is there until the kernel that reads it runs, which computes all ops
+/// fused into it. So a GELU layer keeps its input and nothing else.
+pub fn inline(g: &Graph, target: Target) -> Vec<bool> {
     let n = g.nodes.len();
     let fwd = forward(g);
     let fusing = fusing_readers(g);
+    let cuda = target == Target::Cuda;
+    let cheap = |op: &Op| is_arithmetic(op) || (cuda && matches!(op, Op::Unary(_)));
+    // The nodes that read each value, and the last node of the kernel that
+    // computes it, as far as values with one reader tell.
+    let mut readers: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut end: Vec<usize> = (0..n).collect();
     // The last node after the forward pass that reads each value, itself or
     // through views, and whether the value has to stay as it is.
     let mut last: Vec<Option<usize>> = vec![None; n];
@@ -47,9 +58,20 @@ pub fn inline(g: &Graph) -> Vec<bool> {
     for (i, node) in g.nodes.iter().enumerate().rev() {
         let view = is_view(&node.op);
         let matmul = matches!(node.op, Op::MatMul { .. }) || (view && to_matmul[i]);
+        if let &[r] = &readers[i][..]
+            && cuda
+            && fusing[r]
+            && !stays[i]
+            && cheap(&node.op)
+        {
+            end[i] = end[r];
+        }
         for a in node.args.iter().map(|a| a.index()) {
+            if readers[a].last() != Some(&i) {
+                readers[a].push(i);
+            }
             if !fwd[i] {
-                last[a] = last[a].max(Some(i));
+                last[a] = last[a].max(Some(end[i]));
                 stays[a] |= !fusing[i] || node.origin.phase == Phase::Update;
             } else {
                 to_matmul[a] |= matmul;
@@ -71,6 +93,7 @@ pub fn inline(g: &Graph) -> Vec<bool> {
             g,
             last: &last,
             marked: &marked,
+            cheap: &cheap,
             end,
             nodes: Vec::new(),
             loads: Vec::new(),
@@ -91,6 +114,8 @@ struct Inlined<'a> {
     last: &'a [Option<usize>],
     /// The values that are not kept.
     marked: &'a [bool],
+    /// Whether the copy may compute an op.
+    cheap: &'a dyn Fn(&Op) -> bool,
     end: usize,
     /// The ops it computes. One that it computes twice is in here twice.
     nodes: Vec<usize>,
@@ -104,7 +129,7 @@ impl Inlined<'_> {
         let n = &self.g.nodes[i];
         self.nodes.push(i);
         self.nodes.len() <= INLINE
-            && is_arithmetic(&n.op)
+            && (self.cheap)(&n.op)
             && compute_dtype(n.ty.dtype) == Some(n.ty.dtype)
             && n.args.iter().all(|a| self.read(a.index()))
     }

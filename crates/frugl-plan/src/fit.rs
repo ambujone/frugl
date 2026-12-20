@@ -510,7 +510,7 @@ impl<'a> Planner<'a> {
             cands.push(r.clone());
         }
         Planner {
-            inline: inline(&g),
+            inline: inline(&g, target),
             g,
             target,
             cands: cands.into_iter(),

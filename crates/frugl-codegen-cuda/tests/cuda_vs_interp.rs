@@ -1474,7 +1474,8 @@ fn gradients_over_their_logits_run_as_rows() {
 fn values_computed_where_they_are_read_give_the_same_bits() {
     let mut dumps = Vec::new();
     let mut loops = Vec::new();
-    for (n, g) in ["swiglu_keep", "swiglu_inline"].iter().zip(swiglu_steps()) {
+    let steps = swiglu_steps(Target::Cuda);
+    for (n, g) in ["swiglu_keep", "swiglu_inline"].iter().zip(steps) {
         let (p, _, plan) = frugl_plan::prepare(&g, Target::Cuda).unwrap();
         loops.push(counts(&p, &plan.layout).loops());
         if !have_cc() {
