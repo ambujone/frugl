@@ -44,8 +44,8 @@ struct Tiles {
 
 /// The most of each, from measurements on a T4.
 const ROWS: usize = 64;
-const KEYS: usize = 64;
-const LANES: usize = 16;
+const KEYS: usize = 32;
+const LANES: usize = 8;
 
 /// Most shared memory that a block can declare.
 const SHARED: usize = 48 << 10;
