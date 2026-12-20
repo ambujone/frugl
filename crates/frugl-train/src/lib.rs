@@ -50,7 +50,8 @@ pub use chat::{
 use checkpoint::Start;
 pub use checkpoint::{Checkpoint, Params, Piece, Saved, SavedData};
 pub use data::{
-    Batch, Data, Ids, Prompts, Rng, Source, Tokens, Vocab, batch, read_data, write_tokens,
+    Batch, Data, Ids, Lines, Prompts, Rng, Rows, Source, Tokens, Vocab, batch, read_data,
+    write_tokens,
 };
 pub use frugl_codegen_c::{BLAS_VAR, GemmLib};
 pub use frugl_codegen_cuda::RESERVED as CUDA_RESERVED;
@@ -147,9 +148,11 @@ pub struct Trainer {
     fitted: Option<Target>,
     /// How GRPO trains, if the train block has a `reward` clause.
     pub grpo: Option<frugl_front::Grpo>,
-    /// The tokens that end a reply, which [`Trainer::set_template`] sets
-    /// for GRPO.
+    /// The tokens that end a reply: the line break of `lines` data, or
+    /// those that [`Trainer::set_template`] sets for GRPO.
     stops: Vec<u32>,
+    /// The text between a question and its answer in `lines` data.
+    answer_after: Option<String>,
     /// The directory that the program's files are relative to, where the
     /// reward command runs.
     dir: PathBuf,
@@ -679,12 +682,24 @@ impl Trainer {
         let mut data = Vec::new();
         for (k, (name, file)) in train.data.iter().enumerate() {
             let (label, d) = read(k, file)?;
+            let d = match (&train.answer_after, d) {
+                (Some(after), Some(Data::Text(text))) => {
+                    let lines = Lines::cut(&text, after, bt);
+                    Some(Data::Lines(lines.map_err(|e| format!("{label}:{e}"))?))
+                }
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "{label}: `lines` reads a .txt file with a question and its answer on each line"
+                    ));
+                }
+                (_, d) => d,
+            };
             data.push((name.clone(), label, d));
         }
         let texts: Vec<&str> = data
             .iter()
             .filter_map(|x| match &x.2 {
-                Some(Data::Text(text)) => Some(text.as_str()),
+                Some(Data::Text(text) | Data::Lines(Lines { text, .. })) => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -694,7 +709,7 @@ impl Trainer {
             .count();
         if let Some((_, label, _)) = (train.grpo.as_ref()).and_then(|_| {
             data.iter()
-                .find(|x| matches!(x.2, Some(Data::Text(_) | Data::Tokens(_))))
+                .find(|x| matches!(x.2, Some(Data::Text(_) | Data::Lines(_) | Data::Tokens(_))))
         }) {
             return Err(format!(
                 "{label}: a `reward` clause reads prompts from .jsonl files"
@@ -723,6 +738,7 @@ impl Trainer {
             }
         }
         let mut sources = Vec::new();
+        let mut stops = Vec::new();
         let mut has_data = true;
         for (name, label, d) in data {
             let (tokens, what) = match d {
@@ -731,6 +747,12 @@ impl Trainer {
                     let tokens = vocab.as_ref().unwrap().encode(&text).unwrap();
                     let short: Vec<u16> = tokens.into_iter().map(|k| k as u16).collect();
                     (short.into(), "characters")
+                }
+                Some(Data::Lines(lines)) => {
+                    let vocab = vocab.as_ref().unwrap();
+                    stops = vocab.id('\n').into_iter().collect();
+                    sources.push((name, Source::Lines(lines.rows(vocab))));
+                    continue;
                 }
                 Some(Data::Tokens(tokens)) => (tokens, "tokens"),
                 // Their tokens come with the tokenizer.
@@ -786,7 +808,8 @@ impl Trainer {
             stored: Vec::new(),
             fitted: None,
             grpo: train.grpo.clone(),
-            stops: Vec::new(),
+            stops,
+            answer_after: train.answer_after.clone(),
             dir: PathBuf::new(),
         })
     }
@@ -1037,7 +1060,7 @@ impl Trainer {
             match s {
                 Source::Chats(c) => c.tokenize(tk, template, t, self.classes)?,
                 Source::Prompts(p) => p.tokenize(tk, template, t)?,
-                Source::Tokens(_) => {}
+                Source::Tokens(_) | Source::Lines(_) => {}
             }
         }
         if self.grpo.is_some() {
@@ -1047,7 +1070,7 @@ impl Trainer {
     }
 
     /// The next batch of the training source: random windows of its
-    /// tokens or random conversations.
+    /// tokens, random lines or random conversations.
     fn next_batch(&self, rng: &mut Rng) -> Batch {
         let [b, t] = self.shape;
         match &self.sources[0].1 {
@@ -1055,9 +1078,9 @@ impl Trainer {
                 let starts: Vec<usize> = (0..b).map(|_| rng.below(train.len() - t)).collect();
                 batch(train, t, &starts)
             }
-            Source::Chats(c) => {
-                let rows: Vec<usize> = (0..b).map(|_| rng.below(c.len())).collect();
-                c.batch(&rows, t)
+            Source::Lines(all) | Source::Chats(Chats { rows: all, .. }) => {
+                let rows: Vec<usize> = (0..b).map(|_| rng.below(all.len())).collect();
+                all.batch(&rows, t)
             }
             Source::Prompts(_) => unreachable!("GRPO makes its own batches"),
         }
@@ -1080,9 +1103,9 @@ impl Trainer {
         })
     }
 
-    /// `e.batches` batches of windows or conversations spread evenly over
-    /// the source `e.on`. With as many rows as conversations, each
-    /// conversation is in one batch.
+    /// `e.batches` batches of windows, lines or conversations spread evenly
+    /// over the source `e.on`. With as many rows as lines or conversations,
+    /// each one is in one batch.
     fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
         let [b, t] = self.shape;
         let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
@@ -1095,7 +1118,9 @@ impl Trainer {
                         let starts: Vec<usize> = spread(tokens.len() - t - 1).collect();
                         batch(tokens, t, &starts)
                     }
-                    Source::Chats(c) => c.batch(&spread(c.len()).collect::<Vec<_>>(), t),
+                    Source::Lines(all) | Source::Chats(Chats { rows: all, .. }) => {
+                        all.batch(&spread(all.len()).collect::<Vec<_>>(), t)
+                    }
                     Source::Prompts(_) => unreachable!("GRPO evaluates with its reward"),
                 }
             })

@@ -2107,6 +2107,13 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
         assert!(dir.join("notes.bin").exists());
     }
 
+    // `lines` takes text, so this run fails later.
+    let src = std::fs::read_to_string(&prog).unwrap();
+    let lines = "lines(\"notes.txt\", B, T, answer_after = \" > \")";
+    std::fs::write(&prog, src.replace("tokens(\"notes.txt\", B, T)", lines)).unwrap();
+    let e = train(&["--tokenizer", &tk]);
+    assert!(e.contains("notes.txt:1: no \" > \" between"), "{e}");
+
     // One file in tokens and the other still text.
     std::fs::write(path("notes.bin"), "").unwrap();
     write("notes.bin", "notes.txt");

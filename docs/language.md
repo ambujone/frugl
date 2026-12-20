@@ -540,7 +540,7 @@ This is the full list, taken from `BUILTINS` in
 | `permute(x, a0, a1, ...)` | Reorders the axes, as `permute` does in PyTorch. |
 | `arange(n)` | `f32[n]` holding `0, 1, ..., n - 1`. |
 | `zeros` `ones` `normal(std)` | Initializers. Allowed only after `=` in a `param` or `state` declaration. |
-| `tokens("file", B, T)` | A data source. Allowed only in a `data` clause. |
+| `tokens("file", B, T)` `lines("file", B, T, answer_after = " > ")` | Data sources. Allowed only in a `data` clause. |
 
 There is no `sigmoid` and no `relu`. `relu(x)` is `max(x, 0.0)`. Write a
 sigmoid as a function:
@@ -711,6 +711,34 @@ same `B` and `T`. Each source may also have a `data` line of its own:
 The other sources are for an `eval` clause. Without one `frugl check` and
 `frugl train` say so and give the line to add.
 
+**`data NAME = lines("file.txt", B, T, answer_after = " > "), ...;`** makes
+each line of a `.txt` file one example: a question and its answer with the
+text of `answer_after` between them.
+
+```
+capital of peru? > lima
+day after monday? > tuesday
+```
+
+Each row of a batch is one line from its start, so the order of the lines
+does not matter. Only the answer and the line break that ends it count in
+the loss. `loss mean(X)` with a value of `X` for each target is then the mean
+over the answers, the same as `sum(X * batch.mask) / sum(batch.mask)`. Any
+other loss has to read `batch.mask` or the program is an error.
+
+- The answer starts after the place where the text of `answer_after` comes up
+  in the line for the first time. Spaces around the question and the answer
+  are left out and blank lines are skipped.
+- A line without a question or an answer is an error with its number. So is a
+  line of more than `T` characters.
+- A short line is filled up to `T` with line breaks that do not count. A batch
+  takes the same memory whatever the lines are, so a `T` just above the longest
+  line takes the least.
+- Every source of the program must be `lines` with the same `answer_after`.
+
+`frugl chat` then [answers questions](from-questions-to-chat.md) and
+`frugl sample` ends its text with the line.
+
 **`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
 scope in it:
 
@@ -721,7 +749,8 @@ scope in it:
   that follows `batch.idx[b, i]`. A training step draws `B` windows at
   random positions.
 - `batch.mask` is `f32[B, T]`, 1 where a target counts in the loss and 0
-  where it does not. Token files count every target. With conversations,
+  where it does not. `tokens` of a `.txt` or a `.bin` file counts every
+  target. With `lines` only the answers count. With conversations,
   each row is one conversation and only the replies count, so this loss is
   the mean over the targets that count:
   `sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)`.

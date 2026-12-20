@@ -861,7 +861,7 @@ fn train_blocks() {
     fails(
         &train("tokens(\"d.bin\", B, T)", "load(\"d.bin\")"),
         "load",
-        "a data source must be `tokens(\"file\", B, T)`, frugl reads token streams only",
+        "a data source must be `tokens(\"file\", B, T)` or `lines(\"file.txt\", B, T, answer_after = \" > \")`",
     );
     fails(
         &format!("{TRAIN}train again {{ model M; }}"),
@@ -1146,4 +1146,62 @@ fn held_out_data_that_nothing_evaluates_gets_a_note() {
     );
     assert_eq!(note(&train(line, &format!("{two}  {eval}\n"))), None);
     assert_eq!(note(TRAIN), None);
+}
+
+/// With `lines` the loss is the mean over the answers, the same graph as
+/// the one that multiplies by `batch.mask`.
+#[test]
+fn lines_count_only_the_answers() {
+    const TOKENS: &str = "tokens(\"d.bin\", B, T)";
+    const LINES: &str = "lines(\"d.txt\", B, T, answer_after = \" > \")";
+    const MEAN: &str = "mean(cross_entropy(model.w[batch.idx], batch.tgt))";
+    const MASKED: &str =
+        "sum(cross_entropy(model.w[batch.idx], batch.tgt) * batch.mask) / sum(batch.mask)";
+    let lines = |loss: &str| train(TOKENS, LINES).replace(MEAN, loss);
+    let data = compile(&lines(MEAN)).unwrap().train.unwrap();
+    assert_eq!(data.answer_after.as_deref(), Some(" > "));
+    assert_eq!(data.data, [("d".into(), "d.txt".into())]);
+    // The ops, without the places in the source they come from.
+    let graph = |src: &str| {
+        let text = frugl_ir::text::print(&compile(src).unwrap().graph);
+        let ops = text.lines().map(|l| l.split(" loc(").next().unwrap());
+        ops.map(str::to_string).collect::<Vec<_>>()
+    };
+    let masked = train(MEAN, MASKED);
+    assert_eq!(graph(&lines(MEAN)), graph(&masked));
+    assert_eq!(graph(&lines(MASKED)), graph(&masked));
+    assert_ne!(graph(TRAIN), graph(&masked));
+
+    // Two sources in one `data` line or in a line each.
+    let two = |between: &str| train(TOKENS, &format!("{LINES}{between}e = {LINES}"));
+    let files = |src: &str| compile(src).unwrap().train.unwrap().data;
+    assert_eq!(files(&two(", ")).len(), 2);
+    assert_eq!(files(&two(", ")), files(&two(";\n  data ")));
+
+    let only_answers = "with `lines` only the answers count, so the loss must be the `mean` of a value for each target, as in `mean(cross_entropy(forward(model, batch.idx), batch.tgt))`";
+    for loss in [
+        "2.0 * mean(cross_entropy(model.w[batch.idx], batch.tgt))",
+        "mean(mean(cross_entropy(model.w[batch.idx], batch.tgt), -1))",
+    ] {
+        fails(&lines(loss), loss, only_answers);
+    }
+    let needs = "`lines` needs the text between a question and its answer, as in `lines(\"pairs.txt\", B, T, answer_after = \" > \")`";
+    fails(&train(TOKENS, "lines(\"d.txt\", B, T)"), "lines(", needs);
+    for bad in ["\"\"", "\" \"", "B"] {
+        let to = LINES.replace("\" > \"", bad);
+        fails(
+            &train(TOKENS, &to),
+            &format!("{bad})"),
+            "`answer_after` must be the text between a question and its answer in quotes, such as \" > \"",
+        );
+    }
+    for other in [TOKENS, "lines(\"e.txt\", B, T, answer_after = \" = \")"] {
+        for between in [", ", ";\n  data "] {
+            fails(
+                &train(TOKENS, &format!("{LINES}{between}e = {other}")),
+                other,
+                "data sources must all be `tokens` or all be `lines` with the same `answer_after`",
+            );
+        }
+    }
 }

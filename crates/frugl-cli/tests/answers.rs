@@ -148,3 +148,59 @@ fn chat_answers_from_windows_of_text() {
     let err = stderr(frugl(&["serve", &prog, "--load", &ck], ""));
     assert!(err.contains("serve needs --tokenizer"), "{err}");
 }
+
+/// With `lines` each line is one example and only its answer counts, so the
+/// order of the lines does not matter and the loss goes to zero. Training,
+/// `frugl sample` and `frugl chat` agree on where a question ends.
+#[test]
+fn chat_answers_from_lines() {
+    let d = Dir::new("answers-lines");
+    d.write("pairs.txt", PAIRS);
+    let lines = r#"lines("pairs.txt", B, T, answer_after = " > ")"#;
+    let prog = d.tiny("tiny.frugl", &format!("train = {lines}, val = {lines}"));
+    let src = std::fs::read_to_string(&prog).unwrap();
+    let eval = "  steps     200;\n  eval      every 150 on val batches 1;\n";
+    let prog = d.write("tiny.frugl", &src.replace("  steps     200;\n", eval));
+    let ck = d.path("tiny.ck");
+    let out = train(&prog, &ck, &["--steps", "150"]);
+    assert!(
+        out.contains("3 lines, 38 characters with 16 in answers, batch 8x16"),
+        "{out}"
+    );
+    let last = out.lines().find(|l| l.starts_with(" 150 ")).unwrap();
+    let numbers: Vec<f64> = (last.split_whitespace())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    assert!(
+        matches!(numbers[..], [_, loss, val, ..] if loss < 0.1 && val < 0.1),
+        "{last}"
+    );
+    // The sample after training asks the first question.
+    assert!(out.contains("ping? > pong"), "{out}");
+
+    let run = chat(&prog, &ck, &[], "sea?\nday?\nping?\n");
+    assert!(run.stderr.is_empty(), "{run:?}");
+    assert_eq!(stdout(run), "salt\nnight\npong\n");
+    // The message and " > " leave room for one character.
+    let run = chat(&prog, &ck, &[], "sea sea sea sea?\n");
+    let err = stderr(run);
+    assert!(err.contains("this AI reads at most 12"), "{err}");
+    let args = ["sample", &prog, "--load", &ck, "--backend", "interp"];
+    let more = ["--temperature", "0", "--prompt", "sea? > "];
+    let text = stdout(frugl(&[&args[..], &more].concat(), ""));
+    assert_eq!(text, "sea? > salt\n");
+
+    for (name, text, want) in [
+        ("none.txt", "ping? pong\n", "none.txt:1: no \" > \" between"),
+        ("pairs.jsonl", "{}\n", "expected an object with `messages`"),
+        (
+            "long.txt",
+            "ping? > pong pong pong\n",
+            "long.txt:1: the longest line has 22 characters, but the third value of `lines` is 16",
+        ),
+    ] {
+        let run = frugl(&["train", &prog, "--data", &d.write(name, text)], "");
+        let err = stderr(run);
+        assert!(err.contains(want), "{err}");
+    }
+}
