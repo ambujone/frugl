@@ -666,7 +666,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         let f16 = |values: usize| values.div_ceil(8) * 4;
         let a = f16(if half == 1 { 2 } else { 1 } * g.m * g.k);
         match g.b.dtype {
-            DType::F32 => 0,
+            DType::F32 if half == 0 => 0,
             DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
             DType::F16 => {
                 let each = if g.b.batch_stride > 0 { g.batch } else { 1 } * cols;

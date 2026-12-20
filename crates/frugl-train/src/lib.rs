@@ -132,6 +132,13 @@ pub struct Trainer {
     base: Option<PathBuf>,
     /// What the train block lets the planner store in lower precision.
     pub allow: frugl_plan::Allow,
+    /// Whether a CUDA training step rounds both operands of its large
+    /// matmuls to f16, which the tensor cores of a GPU multiply several
+    /// times as fast as f32. Weights, gradients and optimizer state stay
+    /// in f32, and the other models of the program round nothing more.
+    /// Set it before [`Trainer::cuda_outside`] counts the memory that the
+    /// rounded copies take.
+    pub f16_matmuls: bool,
     /// Optimizer states that the planned step stores in int8.
     stored: Vec<frugl_plan::Int8State>,
     /// The target the step was fitted to a budget for, if it was.
@@ -773,6 +780,7 @@ impl Trainer {
             frozen: train.frozen.clone(),
             base: None,
             allow: frugl_plan::Allow::of(&train.allow).0,
+            f16_matmuls: false,
             stored: Vec::new(),
             fitted: None,
             grpo: train.grpo.clone(),
