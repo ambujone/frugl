@@ -701,15 +701,10 @@ fn plan_with_f16_matmuls_counts_their_copies() {
     };
     let (f32, f16) = (plan(&[]), plan(&["--matmul", "f16"]));
     assert_eq!(f32, plan(&["--matmul", "f32"]));
-    // Only the last line differs: the arena holds the same values.
-    let split = |s: &str| {
-        let (arena, last) = s.trim_end().rsplit_once('\n').unwrap();
-        (arena.to_string(), last.to_string())
-    };
-    let ((arena, f32), (same, f16)) = (split(&f32), split(&f16));
-    assert_eq!(arena, same);
+    // The copies are in the arena and no matmul needs memory for its own.
+    assert_ne!(f32, f16);
     assert!(!f32.contains("matmuls"), "{f32}");
-    assert!(f16.contains("matmuls"), "{f16}");
+    assert!(!f16.contains("matmuls"), "{f16}");
 }
 
 #[test]
