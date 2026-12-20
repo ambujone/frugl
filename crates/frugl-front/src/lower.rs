@@ -1223,7 +1223,10 @@ impl<'a> Lowerer<'a> {
                 format!("`{name}` is only allowed as an initializer"),
             ),
             "tokens" => err(f.span, "`tokens` is only allowed in a `data` clause"),
-            _ => err(f.span, crate::check::unknown_fn(name)),
+            _ => err(
+                f.span,
+                crate::check::unknown_fn(name, self.cx.fns.keys().copied()),
+            ),
         }
     }
 

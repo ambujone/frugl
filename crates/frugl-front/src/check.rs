@@ -649,7 +649,7 @@ fn check_optimizer(cx: &Ctx, o: &OptDecl, errs: &mut Vec<Diagnostic>) {
 
 /// The message for a call of an unknown function, with a hint for common
 /// functions from other frameworks.
-pub(crate) fn unknown_fn(name: &str) -> String {
+pub(crate) fn unknown_fn<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> String {
     let hint = match name {
         "relu" => ", write `max(x, 0.0)`",
         "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
@@ -662,7 +662,7 @@ pub(crate) fn unknown_fn(name: &str) -> String {
         "roll" => ", write `shift(x, n, axis = k)`, which moves in zeros",
         "maximum" => ", write `max(a, b)`",
         "minimum" => ", write `min(a, b)`",
-        _ => "",
+        _ => &did_you_mean(name, known.chain(BUILTINS)),
     };
     format!("unknown function `{name}`{hint}")
 }
@@ -749,7 +749,8 @@ impl<'c, 'a> Resolver<'c, 'a> {
 
     fn callee(&self, f: &Ident, errs: &mut Vec<Diagnostic>) {
         if !self.cx.fns.contains_key(f.name.as_str()) && !is_builtin(&f.name) {
-            errs.push(Diagnostic::new(f.span, unknown_fn(&f.name)));
+            let msg = unknown_fn(&f.name, self.cx.fns.keys().copied());
+            errs.push(Diagnostic::new(f.span, msg));
         }
     }
 

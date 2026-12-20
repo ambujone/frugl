@@ -1068,6 +1068,16 @@ fn near_misses_name_the_word() {
         "WIDHT",
         "unknown name `WIDHT`, did you mean `WIDTH`?",
     );
+    fails(
+        "fn twice(x: f32[2]) -> f32[2] { return 2.0 * x; }\nfn f(x: f32[2]) -> f32[2] { return twcie(x); }",
+        "twcie",
+        "unknown function `twcie`, did you mean `twice`?",
+    );
+    fails(
+        "fn f(x: f32[2]) -> f32[2] { return sofmax(x, -1); }",
+        "sofmax",
+        "unknown function `sofmax`, did you mean `softmax`?",
+    );
 }
 
 /// Where one `.T` more or less makes the sizes of `@` match, the error says
