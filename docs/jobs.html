@@ -234,7 +234,7 @@
 <div><p class="series">Small models, real jobs</p>
 <h1>A tiny AI beat one 60 times its size</h1></div>
 <div>
-<p class="lede">I trained the tiny one with frugl for one job: understand requests to a home assistant. The large one only got a prompt.</p>
+<p class="lede">You can teach one with frugl for the job you have. This one learned to understand requests to a home assistant. The large one only got a prompt.</p>
 <p class="cta"><a class="button primary" href="#answers">Read their answers</a>
   <a class="button" href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </div>
@@ -262,7 +262,7 @@
 <section id="jobs" aria-labelledby="jobs-title">
 <!-- title -->
 <h2 id="jobs-title">Same tiny AI. Five jobs.</h2>
-<p class="sub">It learned each job with frugl and then got new questions. All five passed the mark that I set before the run.</p>
+<p class="sub">It learned each job with frugl and then got new questions. All five passed the mark that was set before the run.</p>
 <!-- /title -->
 <ul class="jobs">
 <!-- jobs -->
@@ -336,7 +336,7 @@ in 2016 what was the percent of the total future minimum lease commitments due i
 <div class="limits" id="limits">
 <h3>What to know before you trust it</h3>
 <ul>
-<li><b>The large AI was not trained.</b> It got the best prompt I had for it. I did not test what it can do after training. It has 35 billion weights and uses about 3 billion of them for each word.</li>
+<li><b>The large AI was not trained.</b> It got the best prompt that was found for it. What it can do after training was not tested. It has 35 billion weights and uses about 3 billion of them for each word.</li>
 <li><b>Each job is one run on one public dataset.</b> Your work will look different.</li>
 <!-- limits -->
 <li><b>Understand a request to a home assistant.</b> The labels follow the habits of the people who made them and the tiny AI learned those habits. An answer that differs is not always a bad one. On the action alone the tiny AI was right 350 times and the large one 329 times. The rest of the gap is in the details. The large one left 12 of the 400 without an answer and those count as wrong.</li>
@@ -353,7 +353,7 @@ in 2016 what was the percent of the total future minimum lease commitments due i
 <h2 id="how-title">How a job gets on this page</h2>
 <ol class="steps">
   <li><h3>Code can check it</h3><p>Each question has one right answer. A script compares the two. Nobody grades by taste.</p></li>
-  <li><h3>The mark comes first</h3><p>I write down what counts as a pass before the training starts. A job that misses its mark stays here.</p></li>
+  <li><h3>The mark comes first</h3><p>What counts as a pass is written down before the training starts. A job that misses its mark stays here.</p></li>
   <li><h3>All answers are public</h3><p>A lead counts only if its 95% interval leaves out zero. If not then it is too close to call.</p></li>
 </ol>
 </section>
@@ -477,7 +477,7 @@ function start(jobs) {
     const ws = job.workers, shown = new Set(Object.values(who)).size;
     about.replaceChildren(
       el("p", {}, el("b", {}, "What counts as right: "), job.check),
-      ws.length > shown ? el("p", {}, "I tried " + (ws.length - shown) + " more prompts on this job. Their answers are in the JSON file.") : "",
+      ws.length > shown ? el("p", {}, (ws.length - shown) + " more prompts were tried on this job. Their answers are in the JSON file.") : "",
       el("p", {}, file.credit + " ", el("a", { href: file.licence_url }, "Licence"), " · ",
         el("a", { href: job.data.url }, "Data"), " · ", el("a", { href: "jobs/" + job.id + ".json" }, "All answers as JSON")));
     at = undefined;
