@@ -85,6 +85,10 @@ the code.
 
 ## Try it in 5 minutes
 
+These steps teach a model that can already chat. You can also start from nothing
+and go [from a file of questions to a chat with your own tiny
+AI](docs/from-questions-to-chat.md).
+
 You need a C compiler: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
 Ubuntu and Debian.
