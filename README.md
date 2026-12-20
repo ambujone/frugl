@@ -173,15 +173,8 @@ seconds the first time.
 - **Qwen3-8B on a free 16 GB Kaggle GPU.** A 30-step LoRA fine-tune with the
   model's weights in 4 bits peaked at 13,363 MiB ([the run](docs/guide.md#qlora)).
 - **GPT-2 124M trained in 3.13 GiB** at batch 16x256 on the CPU of an M4 Mac with
-  `--budget 3.1GiB`. That budget takes 16% more computing.
-  PyTorch took 6.90 GiB in its default mode. Tuned by hand it took 3.82 GiB and
-  was faster than frugl ([how it was measured](docs/memory-planning.md#measured-against-pytorch)).
-
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/pytorch-memory-dark.svg">
-    <img src="assets/pytorch-memory-light.svg" width="830" alt="Peak memory to train GPT-2 124M: PyTorch 6.90 GiB, PyTorch with checkpointing 5.32 GiB, PyTorch tuned by hand 3.82 GiB, frugl with a 3.1 GiB budget 3.13 GiB.">
-  </picture>
-
+  `--budget 3.1GiB`. That budget takes 16% more computing
+  ([how it was measured](docs/memory-planning.md#measured-on-a-mac)).
 - **No outside packages.** All 12 packages in
   [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
   frugl's own. It needs a C compiler.
@@ -227,8 +220,8 @@ and I will add it to this list.
 - **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our last test
   on a Tesla T4 one training step took it 142 ms against 166 ms for frugl. It also
   used less memory.
-- **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode: 52.6 ms a step against
-  85.8 ms for frugl, which computes this step in 32 bits.
+- **PyTorch** is faster on an NVIDIA GPU in its 16-bit mode. frugl computes a step of
+  GPT-2 in 32 bits.
 - **Ollama, llama.cpp or LM Studio** are for running many different models that you
   do not want to change.
 - **MLX and mlx-lm** suit Python work on a Mac.

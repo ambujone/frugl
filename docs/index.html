@@ -504,8 +504,8 @@
 <ul class="numbers">
   <li><b>48 seconds</b><span>to teach a small model to talk like a pirate on a MacBook Air.
     <a href="#demo" aria-label="See the pirate demo">See it</a></span></li>
-  <li><b>55% less</b><span>memory to train GPT-2 than PyTorch takes in its default mode: 3.13&nbsp;GiB and not 6.90.
-    <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
+  <li><b>3.13&nbsp;GiB</b><span>at the peak to train GPT-2 124M on a Mac with a memory budget.
+    <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-on-a-mac" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
   <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face" aria-label="See how Llama 3.2 1B was trained">See how</a></span></li>
 </ul>
@@ -893,9 +893,8 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <section aria-labelledby="measured-title">
 <h2 id="measured-title">The evidence</h2>
 <ul class="facts">
-  <li><span class="value">3.13 vs 3.82 GiB</span><span class="label">Peak memory training
-    GPT-2 124M on an M4 CPU for frugl vs the best PyTorch setup
-    found by tuning it by hand. Eager PyTorch takes 6.90 GiB.
+  <li><span class="value">3.13 GiB</span><span class="label">Peak memory training
+    GPT-2 124M on an M4 CPU with a budget of 3.1 GiB. Without a budget it took 8.91 GiB.
     Same losses. To save that memory frugl does 16% more computing (FLOPs)
     than it would without a budget.</span></li>
   <li><span class="value">Llama 3.2 1B</span><span class="label">Trains all the weights on a
@@ -906,13 +905,12 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
     T4 GPU on Kaggle with the frozen weights stored in 4 bits (QLoRA). The plan for a step
     was 12.90 GiB and the GPU peaked at 13,363 MiB. In 30 steps the held-out loss fell from
     5.68 to 1.28.</span></li>
-  <li><span class="value">86 vs 91 ms</span><span class="label">Time of a GPT-2 124M step on a Tesla T4
-    GPU in 32-bit (fp32) at batch 4x64 for frugl vs PyTorch with torch.compile and fused AdamW.
-    GPU memory peaks at 2.05 vs 2.70 GiB. llm.c takes 81 ms and PyTorch in 16-bit (fp16) takes
-    53 ms.</span></li>
+  <li><span class="value">86 ms</span><span class="label">Time of a GPT-2 124M step on a Tesla T4
+    GPU in 32-bit (fp32) at batch 4x64. GPU memory peaks at 2.05 GiB. llm.c takes 81 ms.
+    PyTorch in its 16-bit mode (fp16) is faster too.</span></li>
 </ul>
 <p class="muted small sources">How they were measured:
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-on-a-mac">memory</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#qlora">Qwen3-8B</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#cuda">T4</a>.</p>
