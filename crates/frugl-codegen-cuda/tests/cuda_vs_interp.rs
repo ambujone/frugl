@@ -641,7 +641,7 @@ fn weights_train_in_f16_like_in_the_interpreter() {
     let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
     let p = schedule_for(&step.graph, Target::Cuda).unwrap();
     let at = Layout::no_reuse(&p);
-    let files = emit_with(&p, &at, &options("train_f16"), Widen::F16All).unwrap();
+    let files = emit_with(&p, &at, &options("train_f16"), Widen::F16From(0)).unwrap();
     let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
     let count = |callee: &str| cu.matches(&format!("    {callee}")).count();
     assert_eq!(count("frugl_cuda_gemm(m_, "), 0);
@@ -655,7 +655,7 @@ fn weights_train_in_f16_like_in_the_interpreter() {
         int_bounds: &[],
         scalars: &[("lr", 0.001)],
     };
-    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16All);
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16From(0));
 }
 
 #[test]
@@ -2047,13 +2047,47 @@ fn gemms_in_f16_scale_an_f32_b() {
         ("small_by_large", [1e-9, 1e7]),
         ("both_mid", [1.0, 1.0]),
     ] {
-        let cu = check_sweep(name, &cases, size, Widen::F16All);
+        let cu = check_sweep(name, &cases, size, Widen::F16From(0));
         assert_eq!(
             cu.matches("    frugl_cuda_gemm_narrow(m_, 3, 3, ").count(),
             6
         );
         assert_eq!(cu.matches("    frugl_cuda_gemm(m_, ").count(), 1);
     }
+}
+
+/// Only GEMMs of many products round an f32 B, since rounding a small one
+/// takes longer than it saves.
+#[test]
+fn small_gemms_stay_in_f32() {
+    let mut p = KernelProgram::default();
+    for (i, (m, n, k)) in [(64, 32, 16), (64, 32, 15), (32, 16, 64)]
+        .into_iter()
+        .enumerate()
+    {
+        let s = Sweep {
+            batch: 1,
+            m,
+            n,
+            k,
+            ta: false,
+            tb: true,
+            alpha: 1.0,
+            beta: 0.0,
+            shared: None,
+            b: DType::F32,
+            aligned: false,
+        };
+        add_gemm(&mut p, i, &s);
+    }
+    let at = Layout::no_reuse(&p);
+    let files = emit_with(&p, &at, &options("small"), Widen::F16From(64 * 32 * 16)).unwrap();
+    let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
+    assert_eq!(
+        cu.matches("    frugl_cuda_gemm_narrow(m_, 3, 3, ").count(),
+        2
+    );
+    assert_eq!(cu.matches("    frugl_cuda_gemm(m_, ").count(), 1);
 }
 
 /// Runs the GEMMs of `cases`, with values of A and B up to the two of
@@ -2097,7 +2131,7 @@ fn check_sweep(n: &str, cases: &[Sweep], size: [f64; 2], widen: Widen) -> String
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let tol = match widen {
-            Widen::F16Rounded | Widen::F16All => ROUNDED_TOL,
+            Widen::F16Rounded | Widen::F16From(_) => ROUNDED_TOL,
             _ => GEMM_TOL,
         };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
