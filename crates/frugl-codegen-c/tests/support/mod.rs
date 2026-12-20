@@ -5,7 +5,7 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op};
-use frugl_sched::KernelProgram;
+use frugl_sched::{KernelProgram, Target};
 use std::process::Command;
 
 mod tools;
@@ -291,13 +291,13 @@ pub fn losses_step() -> Graph {
 }
 
 /// The training step of a SwiGLU layer as it is, with its updates moved up,
-/// and as planned without a budget, which keeps two values fewer.
+/// and as planned for `target` without a budget, which keeps fewer values.
 #[allow(dead_code)] // Not every backend's tests run it.
-pub fn swiglu_steps() -> [Graph; 2] {
+pub fn swiglu_steps(target: Target) -> [Graph; 2] {
     let fwd = frugl_ir::text::parse(include_str!("../graphs/swiglu.fgir")).unwrap();
     let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
-    let marks = frugl_plan::inline(&g);
-    assert_eq!(marks.iter().filter(|&&m| m).count(), 3);
+    let marks = frugl_plan::inline(&g, target);
+    assert!(marks.iter().filter(|&&m| m).count() >= 3);
     [&[], &marks[..]].map(|m| frugl_plan::rewrite(&g, m))
 }
 

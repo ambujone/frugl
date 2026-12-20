@@ -618,10 +618,10 @@ fn int8_state_is_used_only_when_allowed() {
 
 /// The training step of `src` and the names of its forward ops that the
 /// backward pass computes where it reads them.
-fn inlined(src: &str) -> (Graph, Vec<String>) {
+fn inlined(src: &str, target: Target) -> (Graph, Vec<String>) {
     let fwd = text::parse(src).unwrap();
     let g = build_step(&fwd, "loss", Optimizer::Sgd).unwrap().graph;
-    let marks = inline(&g);
+    let marks = inline(&g, target);
     let ops = (g.nodes.iter().zip(marks)).filter(|x| x.1);
     let ops = ops.map(|(n, _)| n.op.name().to_string()).collect();
     (g, ops)
@@ -634,7 +634,7 @@ fn inlined(src: &str) -> (Graph, Vec<String>) {
 #[test]
 fn a_swiglu_layer_keeps_only_the_gate_and_its_tanh() {
     let src = include_str!("../../frugl-codegen-c/tests/graphs/swiglu.fgir");
-    let (g, ops) = inlined(src);
+    let (g, ops) = inlined(src, Target::Cpu);
     assert_eq!(ops, ["mul", "add", "mul"]);
     let keep = rewrite(&g, &[]);
     for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
@@ -653,7 +653,9 @@ fn a_swiglu_layer_keeps_only_the_gate_and_its_tanh() {
                 .filter(|(b, iv)| b.elems == 96 && iv.as_ref().is_some_and(kept))
                 .count()
         };
-        assert_eq!(kept(&p), kept(&f.program) + 2, "{target:?}");
+        // CUDA computes the tanh again as well.
+        let fewer = if target == Target::Cuda { 3 } else { 2 };
+        assert_eq!(kept(&p), kept(&f.program) + fewer, "{target:?}");
     }
 }
 
@@ -703,7 +705,25 @@ fn values_that_are_not_free_to_compute_are_kept() {
             vec![],
         ),
     ] {
-        let (_, ops) = inlined(&format!("{head}{body}{tail}"));
+        let (_, ops) = inlined(&format!("{head}{body}{tail}"), Target::Cpu);
         assert_eq!(ops, want, "{name}");
     }
+}
+
+/// On CUDA the backward pass of a gelu computes the tanh again from the
+/// input, so the layer keeps its input and nothing else.
+#[test]
+fn a_gelu_keeps_only_its_input_on_cuda() {
+    let src = "param w: f32[8,8] = normal(0.5)\ninput x: f32[8,8]\n\
+        %x = input(x) : f32[8,8]\n%w = param(w) : f32[8,8]\n\
+        %h = const(0.5) : f32[8,8]\n%c = const(0.044715) : f32[8,8]\n\
+        %z = matmul(%x, %w) : f32[8,8]\n%z2 = mul(%z, %z) : f32[8,8]\n\
+        %z3 = mul(%z2, %z) : f32[8,8]\n%c3 = mul(%z3, %c) : f32[8,8]\n\
+        %u = add(%z, %c3) : f32[8,8]\n%t = tanh(%u) : f32[8,8]\n\
+        %s = add(%t, %h) : f32[8,8]\n%y = mul(%z, %s) : f32[8,8]\n\
+        %m = matmul(%y, %x) : f32[8,8]\n%l = mul(%m, %m) : f32[8,8]\n\
+        %loss = reduce_sum(%l, axes=[0,1]) : f32[]\noutput loss = %loss\n";
+    let has_tanh = |target| inlined(src, target).1.iter().any(|op| op == "tanh");
+    assert!(has_tanh(Target::Cuda));
+    assert!(!has_tanh(Target::Cpu) && !has_tanh(Target::Gpu));
 }
