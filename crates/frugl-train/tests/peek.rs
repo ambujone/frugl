@@ -1,0 +1,420 @@
+//! What [`peek`] says of small programs, right and broken ones.
+
+use frugl_train::peek;
+
+const B: usize = 3;
+const T: usize = 6;
+const V: usize = 11;
+
+/// A program whose `forward` ends with `body`, which makes `y: f32[B, T, C]`
+/// from the embeddings `x` and their queries, keys and values.
+fn program(body: &str, loss: &str) -> String {
+    format!(
+        "const B = {B}; const T = {T}; const V = {V}; const C = 8; const H = 2; const D = C / H;
+model M {{
+  param wte: f32[V, C] = normal(0.5);
+  param wpe: f32[T, C] = normal(0.5);
+  param q_w: f32[C, C] = normal(0.5);
+  param k_w: f32[C, C] = normal(0.5);
+  param v_w: f32[C, C] = zeros;
+  param o_w: f32[C, C] = normal(0.5);
+  param mix: f32[T, T] = normal(0.5);
+  param head: f32[V, C] = zeros;
+}}
+fn tril() -> f32[T, T] {{
+  let i = arange(T);
+  return (reshape(i, T, 1) >= reshape(i, 1, T)) as f32;
+}}
+fn heads(x: f32[B, T, C]) -> f32[B, H, T, D] {{ return x.reshape(B, T, H, D).permute(0, 2, 1, 3); }}
+fn whole(x: f32[B, H, T, D]) -> f32[B, T, C] {{ return x.permute(0, 2, 1, 3).reshape(B, T, C); }}
+fn turn(x: f32[B, H, T, D]) -> f32[B, H, T, D] {{
+  let angle = reshape(arange(T), T, 1) * exp(arange(D / 2) * -1.0);
+  let lo = x[:, :, :, :D / 2] * cos(angle) - x[:, :, :, D / 2:] * sin(angle);
+  let hi = x[:, :, :, D / 2:] * cos(angle) + x[:, :, :, :D / 2] * sin(angle);
+  return concat(lo, hi, axis = -1);
+}}
+fn norm(x: f32[B, T, C]) -> f32[B, T, C] {{
+  let x = x - mean(x, -1, keep);
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5);
+}}
+fn attend(m: M, x: f32[B, T, C]) -> f32[B, T, C] {{
+  let s = heads(x @ m.q_w.T) @ heads(x @ m.k_w.T).T;
+  return whole(softmax(causal_mask(s), -1) @ heads(x @ m.v_w.T));
+}}
+fn open(m: M, x: f32[B, T, C]) -> f32[B, T, C] {{
+  let s = heads(x @ m.q_w.T) @ heads(x @ m.k_w.T).T;
+  return whole(softmax(s, -1) @ heads(x @ m.v_w.T));
+}}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{
+  let x = m.wte[idx] + m.wpe;
+  let q = heads(x @ m.q_w.T);
+  let k = heads(x @ m.k_w.T);
+  let v = heads(x @ m.v_w.T);
+  let s = q @ k.T * (1.0 / sqrt(D));
+  {body}
+  return norm(y) @ m.head.T;
+}}
+optimizer SGD(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}
+train t {{
+  model M;
+  data train = tokens(\"a.txt\", B, T);
+  loss {loss};
+  optimizer SGD(lr = 0.1);
+  steps 1;
+}}
+"
+    )
+}
+
+const LOSS: &str = "cross_entropy(forward(model, batch.idx), batch.tgt)";
+
+/// The name, the body and the code that the warning points at, if the model
+/// sees what it has to guess.
+const CASES: &[(&str, &str, Option<&str>)] = &[
+    ("masked", "let y = x + attend(m, x);", None),
+    ("no attention", "let y = x;", None),
+    (
+        "no mask",
+        "let y = x + whole(softmax(s, -1) @ v);",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "no mask, no residual",
+        "let y = whole(softmax(s, -1) @ v);",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "second layer without mask",
+        "let h = x + attend(m, norm(x)); let y = h + whole(softmax(heads(h) @ heads(h).T, -1) @ heads(h));",
+        Some("softmax(heads(h) @ heads(h).T, -1)"),
+    ),
+    (
+        "first layer without mask",
+        "let h = x + whole(softmax(s, -1) @ v); let y = h + attend(m, norm(h));",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "mask after the softmax",
+        "let y = x + whole(softmax(s, -1) * tril() @ v);",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "mask after the softmax, then a new sum",
+        "let a = softmax(s, -1) * tril(); let y = x + whole(a / sum(a, -1, keep) @ v);",
+        None,
+    ),
+    (
+        "mask after a softmax by hand, then a new sum",
+        "let e = exp(s - max(s, axis = -1, keep)); let a = e / sum(e, -1, keep) * tril();
+         let y = x + whole(a / sum(a, -1, keep) @ v);",
+        None,
+    ),
+    (
+        "softmax by hand without mask",
+        "let e = exp(s); let y = x + whole(e / sum(e, -1, keep) @ v);",
+        Some(LOSS),
+    ),
+    (
+        "rotary positions",
+        "let y = x + whole(softmax(causal_mask(turn(q) @ turn(k).T), -1) @ v);",
+        None,
+    ),
+    (
+        "rotary positions, mask added",
+        "let y = x + whole(softmax(turn(q) @ turn(k).T + (1.0 - tril()) * -1e9, -1) @ v);",
+        None,
+    ),
+    (
+        "rotary positions, no mask",
+        "let y = x + whole(softmax(turn(q) @ turn(k).T, -1) @ v);",
+        Some("softmax(turn(q) @ turn(k).T, -1)"),
+    ),
+    (
+        "mask by where",
+        "let y = x + whole(softmax(where(tril() == 1.0, s, -1e9), -1) @ v);",
+        None,
+    ),
+    (
+        "mask by where the wrong way",
+        "let y = x + whole(softmax(where(tril() == 1.0, -1e9, s), -1) @ v);",
+        Some("softmax(where(tril() == 1.0, -1e9, s), -1)"),
+    ),
+    (
+        "mask added",
+        "let y = x + whole(softmax(s + (1.0 - tril()) * -1e9, -1) @ v);",
+        None,
+    ),
+    (
+        "mask added, -100",
+        "let y = x + whole(softmax(s + (1.0 - tril()) * -100.0, -1) @ v);",
+        None,
+    ),
+    (
+        "mask by log",
+        "let y = x + whole(softmax(s + log(tril()), -1) @ v);",
+        None,
+    ),
+    (
+        "mask on the transposed scores",
+        "let y = x + whole(softmax(causal_mask(s).T, -1) @ v);",
+        Some("softmax(causal_mask(s).T, -1)"),
+    ),
+    (
+        "mask on the heads",
+        "let s = q.permute(0, 2, 1, 3) @ k.permute(0, 2, 3, 1);
+         let h = softmax(causal_mask(s), -1) @ v.permute(0, 2, 1, 3);
+         let y = x + reshape(h, B, T, C);",
+        None,
+    ),
+    (
+        "window",
+        "let y = x + whole(softmax(causal_mask(s, window = 3), -1) @ v);",
+        None,
+    ),
+    (
+        "mean over places",
+        "let y = x + mean(x, 1, keep);",
+        Some(LOSS),
+    ),
+    ("mean over all", "let y = x - mean(x);", None),
+    (
+        "sum over places",
+        "let y = x * tanh(sum(x, 1, keep));",
+        Some(LOSS),
+    ),
+    (
+        "max over places",
+        "let y = x + max(x, axis = 1, keep);",
+        Some(LOSS),
+    ),
+    (
+        "norm over places",
+        "let y = x * rsqrt(mean(x * x, 1, keep) + 1e-5);",
+        Some(LOSS),
+    ),
+    (
+        "running mean",
+        "let y = x + softmax(causal_mask(0.0 * s), -1)[:, 0] @ x;",
+        None,
+    ),
+    ("running sum", "let y = x + tril() @ x;", None),
+    (
+        "running sum from the end",
+        "let y = x + tril().T @ x;",
+        Some(LOSS),
+    ),
+    ("free mix of places", "let y = x + m.mix @ x;", Some(LOSS)),
+    (
+        "masked mix of places",
+        "let y = x + (m.mix * tril()) @ x;",
+        None,
+    ),
+    ("shift", "let y = x + shift(x, 1, axis = 1);", None),
+    (
+        "shift the other way",
+        "let y = concat(x[:, 1:], x[:, :1], axis = 1);",
+        Some(LOSS),
+    ),
+    (
+        "convolution",
+        "let y = x + shift(x, 1, axis = 1) @ m.q_w.T + shift(x, 2, axis = 1) @ m.k_w.T;",
+        None,
+    ),
+    (
+        "reversed",
+        "let i = (5.0 - arange(T)) as i32;
+         let y = x + x.permute(1, 0, 2)[i].permute(1, 0, 2);",
+        Some(LOSS),
+    ),
+    (
+        "decay",
+        "let y = x + decay_mul(x, x, x, 0.0 * x[:, :, 0] - 0.1);",
+        None,
+    ),
+    (
+        "decay after a leak",
+        "let h = x + mean(x, 1, keep); let y = decay_mul(h, h, h, 0.0 * x[:, :, 0] - 0.1);",
+        Some(LOSS),
+    ),
+    (
+        "flat batch",
+        "let h = reshape(x, B*T, C) @ m.o_w.T; let y = x + attend(m, reshape(h, B, T, C));",
+        None,
+    ),
+    (
+        "flat batch, no mask",
+        "let h = reshape(x, B*T, C) @ m.o_w.T; let y = x + open(m, reshape(h, B, T, C));",
+        Some("softmax(s, -1)"),
+    ),
+    ("mean over the batch", "let y = x - mean(x, 0, keep);", None),
+    (
+        "the next row",
+        "let y = concat(x[1:], x[:1], axis = 0) @ m.o_w.T;",
+        None,
+    ),
+    (
+        "all tokens less the later ones",
+        "let y = x + tanh(sum(x, 1, keep) - (1.0 - tril()) @ x);",
+        None,
+    ),
+    (
+        "all tokens less the later ones, added and twice",
+        "let h = x + sum(x, 1, keep) + -1.0 * (1.0 - tril()) @ x;
+         let y = h + sum(h, 1, keep) + -1.0 * (1.0 - tril()) @ h;",
+        None,
+    ),
+    (
+        "a factor for each place from all tokens",
+        "let y = x * tanh(sum(mean(x, -1, keep), 1, keep));",
+        Some(LOSS),
+    ),
+    (
+        "differences of attention without mask",
+        "let y = x + whole((softmax(s, -1) - 0.5 * softmax(0.3 * s, -1)) @ v);",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "scores less their mean, then a new sum",
+        "let e = exp(s - mean(s, -1, keep)) * tril(); let y = x + whole(e / sum(e, -1, keep) @ v);",
+        None,
+    ),
+    (
+        "two masked layers, then one without",
+        "let h = x + attend(m, norm(x)); let h = h + attend(m, norm(h)); let y = h + open(m, norm(h));",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "dropout",
+        "let y = x + dropout(whole(dropout(softmax(causal_mask(s), -1), 0.1) @ v), 0.1);",
+        None,
+    ),
+    (
+        "dropout, no mask",
+        "let y = x + dropout(whole(dropout(softmax(s, -1), 0.1) @ v), 0.1);",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "no mask behind a gate of tokens",
+        "let g = (x[:, :, :1] > 0.0) as f32; let y = x + g * whole(softmax(s, -1) @ v);",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "a leak times 0",
+        "let y = x + 0.0 * mean(x, 1, keep);",
+        None,
+    ),
+];
+
+/// Other losses on a right model, or on the model without mask.
+const LOSSES: &[(&str, &str, &str, Option<&str>)] = &[
+    (
+        "flat",
+        "attend",
+        "mean(cross_entropy(reshape(forward(model, batch.idx), B*T, V), reshape(batch.tgt, B*T)))",
+        None,
+    ),
+    (
+        "flat, no mask",
+        "open",
+        "mean(cross_entropy(reshape(forward(model, batch.idx), B*T, V), reshape(batch.tgt, B*T)))",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "weights",
+        "open",
+        "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "weights, masked",
+        "attend",
+        "sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask)",
+        None,
+    ),
+    (
+        "targets are the inputs",
+        "attend",
+        "mean(cross_entropy(forward(model, batch.idx), batch.idx))",
+        Some("cross_entropy(forward(model, batch.idx), batch.idx)"),
+    ),
+    (
+        "inputs are the targets",
+        "attend",
+        "mean(cross_entropy(forward(model, batch.tgt), batch.tgt))",
+        Some("cross_entropy(forward(model, batch.tgt), batch.tgt)"),
+    ),
+    (
+        "targets are the inputs, no mask",
+        "open",
+        "mean(cross_entropy(forward(model, batch.idx), batch.idx))",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "the inputs moved by hand",
+        "attend",
+        "mean(cross_entropy(forward(model, batch.idx)[:, :-1], batch.idx[:, 1:]))",
+        None,
+    ),
+    (
+        "the inputs moved by hand, no mask",
+        "open",
+        "mean(cross_entropy(forward(model, batch.idx)[:, :-1], batch.idx[:, 1:]))",
+        Some("softmax(s, -1)"),
+    ),
+    (
+        "only the last guess",
+        "open",
+        "mean(cross_entropy(forward(model, batch.idx), batch.tgt)[:, -1])",
+        None,
+    ),
+];
+
+/// The code that the warning for `src` points at, if there is one.
+fn at(src: &str) -> Option<String> {
+    let m = frugl_front::compile(src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", src)));
+    peek(&m, src).map(|d| d.span.text(src).to_string())
+}
+
+#[test]
+fn a_model_that_sees_its_targets_is_found() {
+    for (name, body, want) in CASES {
+        let src = program(body, &format!("mean({LOSS})"));
+        assert_eq!(at(&src).as_deref(), *want, "{name}");
+    }
+    for (name, f, loss, want) in LOSSES {
+        let src = program(&format!("let y = x + {f}(m, x);"), loss);
+        assert_eq!(at(&src).as_deref(), *want, "{name}");
+    }
+}
+
+/// A large program runs with a smaller batch and context, if it names them.
+#[test]
+fn a_large_model_is_resized() {
+    let open = "let y = x + whole(softmax(s, -1) @ v);";
+    let masked = "let y = x + whole(softmax(s + (1.0 - tril()) * -1e9, -1) @ v);";
+    for (body, want) in [(open, Some("softmax(s, -1)")), (masked, None)] {
+        let src = program(body, &format!("mean({LOSS})"));
+        let large = src.replace("const B = 3; const T = 6;", "const B = 64; const T = 4096;");
+        assert_ne!(src, large);
+        assert_eq!(at(&large).as_deref(), want);
+    }
+}
+
+/// The programs of the repo are right. Without their mask they are not, also
+/// where the model is run with fewer layers.
+#[test]
+fn programs_need_their_mask() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+    for (file, softmax) in [
+        ("examples/tiny/tiny.frugl", "softmax(abs(q @ k.T"),
+        ("docs/teach/names.frugl", "softmax(abs(query @ key.T"),
+        ("examples/tinystories/llama.frugl", "softmax(abs(s"),
+        ("examples/smollm2/smollm2.frugl", "softmax(abs(s"),
+    ] {
+        let src = std::fs::read_to_string(format!("{root}{file}")).unwrap();
+        assert_eq!(at(&src), None, "{file}");
+        let got = at(&src.replace("causal_mask(", "abs(")).unwrap_or_default();
+        assert!(got.starts_with(softmax), "{file}: {got}");
+    }
+}
