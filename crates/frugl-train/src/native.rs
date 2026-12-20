@@ -37,7 +37,7 @@ use crate::{
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{CC, GemmLib, Options, emit};
-use frugl_codegen_cuda::Widen;
+use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{DType, Graph, Persistent, QBLOCK, dropout};
@@ -366,10 +366,13 @@ const TOKENS: &[&str] = &["idx", "pos", "from", INPUTS[0], INPUTS[1]];
 /// What the GEMMs of the CUDA model named `name` give cuBLAS. A prompt's
 /// matmuls have many rows, which tensor cores are fast at. So have a
 /// training step's, which takes the rounding of its activations and their
-/// gradients to f16, as training with mixed precision does.
-fn widen(name: &str) -> Widen {
+/// gradients to f16, as training with mixed precision does. With
+/// `f16_matmuls` it does so where a matmul reads f32 weights too (see
+/// [`Trainer::f16_matmuls`]).
+fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
         PREFILL | SHORT | PREFILL_ROWS => Widen::F16,
+        STEP if f16_matmuls => Widen::F16From(F16_PRODUCTS),
         STEP => Widen::F16Rounded,
         _ => Widen::F32,
     }
@@ -378,7 +381,7 @@ fn widen(name: &str) -> Widen {
 impl Trainer {
     /// GPU memory that a CUDA step of this program takes outside its
     /// arena: the memory that the GEMMs of the step, the forward model and
-    /// the models of the KV cache widen weights in
+    /// the models of the KV cache widen weights and round operands in
     /// ([`frugl_codegen_cuda::wide_bytes`]). The models share the arena
     /// and that memory. Models that sample several rows at once are left
     /// out. What CUDA keeps for itself is
@@ -391,7 +394,8 @@ impl Trainer {
         let mut wide = 0;
         for (name, g) in models {
             let p = frugl_sched::schedule_for(g, Device::Cuda.target()).map_err(|e| e.0)?;
-            wide = wide.max(frugl_codegen_cuda::wide_bytes(&p, widen(name)));
+            let widen = widen(name, self.f16_matmuls);
+            wide = wide.max(frugl_codegen_cuda::wide_bytes(&p, widen));
         }
         Ok(wide)
     }
@@ -485,7 +489,7 @@ impl Trainer {
             .flat_map(|(_, [(a, pa), (b, pb)])| [(PREFILL_ROWS, a, pa), (NEXT_ROWS, b, pb)]);
         let models =
             (models.chain(kv_models).chain(row_models)).map(|(n, p, plan)| (n, p, &plan.layout));
-        let (lib, cached, gemm) = load(opts, device, models, compiling)?;
+        let (lib, cached, gemm) = load(opts, device, self.f16_matmuls, models, compiling)?;
         let bytes = |name| unsafe { lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f()) };
         let step_arena_bytes = bytes(STEP)?;
         let mut arena_bytes = step_arena_bytes.max(bytes(FWD)?);
@@ -634,7 +638,7 @@ impl Trainer {
         }
         let names = sampler_names(&models);
         let programs = (names.iter().zip(&models).zip(&layouts)).map(|((n, p), l)| (n.0, p, l));
-        let (lib, cached, _) = load(opts, device, programs, compiling)?;
+        let (lib, cached, _) = load(opts, device, false, programs, compiling)?;
         // A greedy or draw model with a kernel that runs in C cannot queue
         // steps.
         let queues = |name| {
@@ -1541,6 +1545,7 @@ pub(crate) fn run_once(
     let (lib, ..) = load(
         opts,
         device,
+        false,
         [(ONCE, &p, &plan.layout)].into_iter(),
         compiling,
     )?;
@@ -1569,11 +1574,13 @@ pub(crate) fn run_once(
 
 /// Emits `models`, each a name, a program and its memory layout, for
 /// `device` and compiles them into one library, or loads it from the
-/// cache. Gives the library, whether it came from the cache and the GEMM
-/// of its C. Calls `compiling` just before it compiles.
+/// cache. `f16_matmuls` is [`Trainer::f16_matmuls`]. Gives the library,
+/// whether it came from the cache and the GEMM of its C. Calls `compiling`
+/// just before it compiles.
 fn load<'p>(
     opts: &COptions,
     device: Device,
+    f16_matmuls: bool,
     models: impl Iterator<Item = (&'static str, &'p KernelProgram, &'p Layout)>,
     compiling: impl FnOnce(),
 ) -> Result<(Library, bool, GemmLib), String> {
@@ -1602,7 +1609,7 @@ fn load<'p>(
             Device::Cpu => emit(p, layout, &opts),
             Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
             Device::Cuda | Device::CudaEmulated => {
-                frugl_codegen_cuda::emit_with(p, layout, &opts, widen(name))
+                frugl_codegen_cuda::emit_with(p, layout, &opts, widen(name, f16_matmuls))
             }
         };
         for f in src.map_err(|e| e.0)?.files {

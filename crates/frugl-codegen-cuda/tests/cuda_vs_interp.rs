@@ -549,6 +549,18 @@ fn gemms_widen_into_memory_outside_the_arena() {
         bytes(head, Widen::F16Rounded),
         (2 << 22) + 2 * 512 * 16384 + 20
     );
+    // Weights in f32 take as much if they are rounded and else nothing.
+    let trained = head
+        .replace("q4[", "f32[")
+        .replace("%hf = cast(%h) : f32[16384,512]\n", "")
+        .replace("%hf", "%h");
+    for widen in [Widen::F32, Widen::F16Rounded, Widen::F16From(1 << 33)] {
+        assert_eq!(bytes(&trained, widen), 0);
+    }
+    assert_eq!(
+        bytes(&trained, Widen::F16From(1 << 32)),
+        bytes(head, Widen::F16Rounded)
+    );
 }
 
 /// Max and min give the interpreter's bits on NaN, signed zeros and
