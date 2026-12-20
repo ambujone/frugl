@@ -52,8 +52,7 @@ fn small_kernels_source_is_unchanged() {
     );
 }
 
-/// Metal runs a norm as the kernels that `frugl-sched` and its own passes
-/// make, not as the one row kernel of the CUDA backend.
+/// Metal runs a norm as one row kernel each way, as the CUDA backend does.
 #[test]
 fn norm_source_is_unchanged() {
     golden(

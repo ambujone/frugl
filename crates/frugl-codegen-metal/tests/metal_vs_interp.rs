@@ -120,6 +120,25 @@ impl Counts {
     }
 }
 
+/// The kernels of `src` as scheduled for a GPU and as a step dispatches
+/// them.
+fn kernels(src: &str) -> (usize, usize) {
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let opts = Options {
+        name: "t".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+    let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
+    let (_, n) = host.split_once("kernels_[").unwrap();
+    (
+        p.kernels.len(),
+        n.split(']').next().unwrap().parse().unwrap(),
+    )
+}
+
 /// Checks `case` scheduled for a GPU.
 fn check(case: Case) -> Counts {
     check_for(case, Target::Gpu)
@@ -525,17 +544,49 @@ fn small_kernels_of_one_row_run_as_one() {
     };
     let n = check(case());
     assert_eq!(n.gpu, n.all());
-    let p = schedule_for(&text::parse(case().src).unwrap(), Target::Gpu).unwrap();
-    assert_eq!(p.kernels.len(), 4);
-    let opts = Options {
-        name: "norm".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
-    let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
-    let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
-    assert!(host.contains("kernels_[1]"), "{host}");
+    assert_eq!(kernels(case().src), (4, 1));
+}
+
+/// An RMS norm over 24 rows and its gradient, eight loop kernels as
+/// scheduled, run as one kernel each with a threadgroup per row.
+#[test]
+fn norm_runs_as_one_kernel_each_way() {
+    let src = include_str!("../../frugl-codegen-cuda/tests/graphs/norm.fgir");
+    let n = check(Case {
+        name: "norm_rows",
+        src,
+        steps: 2,
+        seed: 37,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+    assert_eq!(kernels(src), (9, 3));
+}
+
+/// A kernel over the rows of a sum joins it only if each row reads the
+/// sums of its own row. `z` scales each row of `x` by its sum and joins
+/// the kernel of the sum. `u` scales each column of `a` by the sum of a
+/// row and stays a kernel of its own.
+#[test]
+fn rows_join_only_their_own_sums() {
+    let src = "input x: f32[12,24]\ninput a: f32[16,16]\n\
+              %x = input(x) : f32[12,24]\n%a = input(a) : f32[16,16]\n\
+              %s = reduce_sum(%x, axes=[1], keep) : f32[12,1]\n\
+              %sb = broadcast(%s) : f32[12,24]\n%z = mul(%x, %sb) : f32[12,24]\n\
+              %t = reduce_sum(%a, axes=[1]) : f32[16]\n\
+              %tb = broadcast(%t) : f32[16,16]\n%u = mul(%a, %tb) : f32[16,16]\n\
+              output z = %z\noutput u = %u\n";
+    let n = check(Case {
+        name: "own_rows",
+        src,
+        steps: 2,
+        seed: 41,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!(n.gpu, n.all());
+    assert_eq!(kernels(src), (4, 3));
 }
 
 /// A small kernel joins the last kernel it waits for, past a kernel that
@@ -553,17 +604,7 @@ fn small_kernels_join_past_kernels_they_do_not_wait_for() {
     };
     let n = check(case());
     assert_eq!(n.gpu, n.all());
-    let p = schedule_for(&text::parse(case().src).unwrap(), Target::Gpu).unwrap();
-    assert_eq!(p.kernels.len(), 3);
-    let opts = Options {
-        name: "kv_write".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
-    let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
-    let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
-    assert!(host.contains("kernels_[2]"), "{host}");
+    assert_eq!(kernels(case().src), (3, 2));
 }
 
 /// Scheduled for a CPU, sums over leading axes and scatter_add accumulate
