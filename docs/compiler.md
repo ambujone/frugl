@@ -295,9 +295,11 @@ One more `cc` links them into the library.
 
 `crates/frugl-codegen-metal` is the Metal backend. It takes a program
 scheduled for `Target::Gpu`. `order.rs` sorts kernels by dependency level,
-`merge.rs` merges elementwise kernels over the same loops and `group.rs`
-puts small kernels that wait for each other, such as those of a norm, into
-one threadgroup. `lib.rs` picks how each kernel maps to threads. A GEMM
+`merge.rs` merges elementwise kernels over the same loops, such as those
+that update a weight and its optimizer state, and joins kernels over the
+same rows, such as the three of a norm and the four of its gradient, into
+one kernel with a threadgroup per row. `group.rs` puts small kernels that
+wait for each other into one threadgroup. `lib.rs` picks how each kernel maps to threads. A GEMM
 runs as 64x64 tiles on the GPU's 8x8 matrix units, or as matrix-vector
 products when C has at most 8 rows.
 `metal.rs` writes the Metal source and an Objective-C host that compiles
