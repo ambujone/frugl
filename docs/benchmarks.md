@@ -1,22 +1,18 @@
 # Benchmarks
 
-This page has frugl's measured speed next to PyTorch, llm.c, Unsloth and
+This page has frugl's measured speed next to llm.c, Unsloth and
 Ollama, with the rows where frugl is slower. Each section names the machine
 and links to the method. Memory is in
-[Measured against PyTorch](memory-planning.md#measured-against-pytorch).
+[Measured on a Mac](memory-planning.md#measured-on-a-mac).
 
 ## Training on a Mac
 
-Measured on a fanless MacBook Air (M4, 16 GB) against PyTorch 2.15 in
-eager mode without `torch.compile`. A Mac with fans or a bigger M-series
-chip should be faster. The fair comparison is the 3.2M-param GPT
-(`bench/gpt_3m.frugl`, batch 16x64): frugl takes 56 ms/step and PyTorch 53
-on one thread. On four it is 31 against 30. On the 27k-param tiny model
-frugl takes 0.47 ms/step and PyTorch 0.91. That mostly measures
-PyTorch's overhead per op. Peak memory (max RSS) at 3.2M params is 231 MB
-against 437 MB. PyTorch holds about 315 MB even for the tiny model, so this shows a
-smaller footprint rather than a better plan. The [guide](guide.md#against-pytorch)
-has the method and the commands.
+Measured on a fanless MacBook Air (M4, 16 GB). A Mac with fans or a bigger
+M-series chip should be faster. A step of the 3.2M-param GPT
+(`bench/gpt_3m.frugl`, batch 16x64) takes 56 ms on one thread and 31 on four.
+PyTorch was a little faster on that one. The 27k-param tiny model takes 0.47
+ms/step. Peak memory (max RSS) at 3.2M params is 231 MB. The
+[guide](guide.md#on-a-mac) has the method and the commands.
 
 On the same Mac's GPU (`--backend metal`) a GPT-2 124M step at batch
 4x64 takes 178 ms with frugl's default tiled GEMM kernel and 137 ms
@@ -35,15 +31,11 @@ A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
 | | ms/step | peak GPU memory |
 |---|---|---|
 | frugl, fp32 | 85.8 | 2,101 MiB |
-| PyTorch 2.11.0, torch.compile with fused AdamW, fp16 | 52.6 | 2,755 MiB |
-| PyTorch 2.11.0, torch.compile with fused AdamW, fp32 | 90.8 | 2,765 MiB |
 | llm.c, fp32 | 81.3 | 2,263 MiB |
 
-In fp32 llm.c is a little faster than frugl. PyTorch in fp16 is much
-faster. frugl computes this step in fp32. It has the lowest peak GPU memory of the
-four: 24% below PyTorch and 7% below llm.c. All of them took turns in the
-same run. On a 3.2M-param GPT in fp32, eager PyTorch was a little faster in an
-earlier run: 9.7 ms against 10.9 ms ([guide](guide.md#cuda)).
+llm.c is a little faster than frugl here. PyTorch in fp16 is faster too. frugl
+computes this step in fp32. Its peak GPU memory is 7% below that of llm.c. Both
+took turns in the same run ([guide](guide.md#cuda)).
 
 ## LoRA on a Tesla T4
 

@@ -12,7 +12,7 @@ it reads the memory footprint from macOS calls.
 
 After every step it prints that step's peak footprint and the max RSS of the
 process so far, so that compiling (step 1) can be told apart from training.
-docs/memory-planning.md has the command of the lowest peak."""
+The lowest peak came from --region parts --budget 0 --per-layer --opt-in-backward."""
 
 import argparse
 import ctypes

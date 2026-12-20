@@ -23,9 +23,9 @@ It reads Hugging Face models with the Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5 a
 - [Install](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install): Homebrew and downloads for macOS, Linux and Windows
 - [Guide](https://ambujone.github.io/frugl/guide.md): every command, the example programs, data formats and checkpoints
 - [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
-- [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to PyTorch, llm.c, Unsloth and Ollama
+- [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to llm.c, Unsloth and Ollama
 - [Qwen3-0.6B on a Tesla T4](https://ambujone.github.io/frugl/t4-2026-12-18.md): frugl, Ollama, llama.cpp and vLLM on one T4 with every win and loss
-- [Memory planning](https://ambujone.github.io/frugl/memory-planning.md): how the planner packs buffers and fits a step in a budget, and how memory was measured against PyTorch
+- [Memory planning](https://ambujone.github.io/frugl/memory-planning.md): how the planner packs buffers and fits a step in a budget, and how real runs compare with the plans
 
 ## Optional
 
