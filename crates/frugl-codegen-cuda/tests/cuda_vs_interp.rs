@@ -528,15 +528,15 @@ fn gemms_widen_into_memory_outside_the_arena() {
     // without rounding, and the factors of A.
     assert_eq!(
         bytes(quant, Widen::F16Rounded),
-        2 * slice + 2 * 64 * 512 + 16
+        2 * slice + 2 * 64 * 512 + 20
     );
-    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 4 * 64 * 512 + 16);
+    assert_eq!(bytes(quant, Widen::F16), 2 * slice + 4 * 64 * 512 + 20);
     // Weights in f16 are read where they lie, with A in f16, or widened
     // to f32 a slice of a power of two values at a time.
     let f16 = include_str!("../../frugl-codegen-c/tests/graphs/f16_weights.fgir");
     assert_eq!(bytes(f16, Widen::F32), 4 * slice);
-    assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 16);
-    assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 16);
+    assert_eq!(bytes(f16, Widen::F16Rounded), 2 * 64 * 512 + 20);
+    assert_eq!(bytes(f16, Widen::F16), 4 * 64 * 512 + 20);
     let head = "param head: q4[16384,512] = normal(0.02)\n\
                 input dy: f32[512,16384]\n\
                 %h = param(head) : q4[16384,512]\n\
@@ -547,7 +547,7 @@ fn gemms_widen_into_memory_outside_the_arena() {
     assert_eq!(bytes(head, Widen::F32), 4 << 22);
     assert_eq!(
         bytes(head, Widen::F16Rounded),
-        (2 << 22) + 2 * 512 * 16384 + 16
+        (2 << 22) + 2 * 512 * 16384 + 20
     );
 }
 
@@ -618,6 +618,44 @@ fn mlp_trains_like_the_interpreter() {
     });
     assert_eq!(n.serial, 0);
     assert!(n.gemm > 0);
+}
+
+/// A training step with every GEMM in f16: products by weights that train
+/// keep the scale of the weights and the gradient of a weight, which reads
+/// activations, scales both operands. One layer multiplies by its weights
+/// from the left.
+#[test]
+fn weights_train_in_f16_like_in_the_interpreter() {
+    let fwd = "param w: f32[24,32] = normal(0.1)\n\
+               param v: f32[12,24] = normal(0.1)\n\
+               input x: f32[64,32]\n\
+               %x = input(x) : f32[64,32]\n\
+               %w = param(w) : f32[24,32]\n\
+               %v = param(v) : f32[12,24]\n\
+               %y = matmul(%x, %w, tb) : f32[64,24]\n\
+               %h = tanh(%y) : f32[64,24]\n\
+               %z = matmul(%v, %h, tb) : f32[12,64]\n\
+               %sq = mul(%z, %z) : f32[12,64]\n\
+               %loss = reduce_sum(%sq, axes=[0,1]) : f32[]\n\
+               output loss = %loss\n";
+    let step = build_step(&text::parse(fwd).unwrap(), "loss", Optimizer::Sgd).unwrap();
+    let p = schedule_for(&step.graph, Target::Cuda).unwrap();
+    let at = Layout::no_reuse(&p);
+    let files = emit_with(&p, &at, &options("train_f16"), Widen::F16All).unwrap();
+    let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
+    let count = |callee: &str| cu.matches(&format!("    {callee}")).count();
+    assert_eq!(count("frugl_cuda_gemm(m_, "), 0);
+    assert_eq!(count("frugl_cuda_gemm_narrow(m_, 2, 3, "), 2);
+    assert_eq!(count("frugl_cuda_gemm_narrow(m_, 3, 3, "), 3);
+    let case = Case {
+        name: "train_f16",
+        src: Box::leak(text::print(&step.graph).into_boxed_str()),
+        steps: 4,
+        seed: 6,
+        int_bounds: &[],
+        scalars: &[("lr", 0.001)],
+    };
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16All);
 }
 
 #[test]
@@ -1898,7 +1936,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
             ..f16(sweep(1, 9, 1100, 4100, true, false))
         },
     ];
-    let cu = check_sweep("gemm_sweep", &cases, 1.0, Widen::F32);
+    let cu = check_sweep("gemm_sweep", &cases, [1.0; 2], Widen::F32);
     assert_eq!(cu.matches("    frugl_cuda_gemm_f16(m_, ").count(), 9);
     // One thread for a column of C with a short row of B.
     assert!(cu.contains("unsigned u_ = blockIdx.x * 256u + threadIdx.x;"));
@@ -1944,12 +1982,17 @@ fn gemms_in_f16_scale_a() {
         },
     ];
     for (name, size) in [("f16_large", 1e7), ("f16_small", 1e-9), ("f16_mid", 1.0)] {
-        let cu = check_sweep(name, &cases, size, Widen::F16);
+        let cu = check_sweep(name, &cases, [size, 1.0], Widen::F16);
         assert_eq!(
             cu.matches("frugl_cuda_gemm_narrow(m_, 1, 0, ").count(),
             cases.len()
         );
-        let cu = check_sweep(&format!("{name}_rounded"), &cases, size, Widen::F16Rounded);
+        let cu = check_sweep(
+            &format!("{name}_rounded"),
+            &cases,
+            [size, 1.0],
+            Widen::F16Rounded,
+        );
         assert_eq!(
             cu.matches("frugl_cuda_gemm_narrow(m_, 2, 0, ").count(),
             cases.len()
@@ -1957,10 +2000,66 @@ fn gemms_in_f16_scale_a() {
     }
 }
 
-/// Runs the GEMMs of `cases`, with the values of A and the old C up to
-/// `size`, and checks them against [`sweep_reference`]. Returns the CUDA
+/// GEMMs with an f32 B that holds no weights round it to f16 with a scale
+/// of its own, for values that f16 cannot hold in A and in B. A batch of
+/// GEMMs stays in f32.
+#[test]
+fn gemms_in_f16_scale_an_f32_b() {
+    if !have_cc() {
+        eprintln!("gemms in f16: skipped, no `cc` found");
+        return;
+    }
+    let sweep = |batch, m, n, k, ta, tb| Sweep {
+        batch,
+        m,
+        n,
+        k,
+        ta,
+        tb,
+        alpha: 1.0,
+        beta: 0.0,
+        shared: None,
+        b: DType::F32,
+        aligned: false,
+    };
+    let cases = [
+        sweep(1, 129, 257, 95, false, true),
+        sweep(1, 200, 150, 77, false, false),
+        sweep(1, 33, 47, 129, true, false),
+        Sweep {
+            alpha: 0.5,
+            beta: 0.75,
+            ..sweep(1, 65, 64, 40, true, true)
+        },
+        // Two slices of B as stored and of a transposed one.
+        Sweep {
+            alpha: -2.0,
+            beta: 0.5,
+            ..sweep(1, 9, 2048, 2100, false, false)
+        },
+        sweep(1, 9, 2100, 2048, false, true),
+        sweep(3, 33, 47, 29, true, false),
+    ];
+    for (name, size) in [
+        ("both_large", [1e7, 1e7]),
+        ("both_small", [1e-9, 1e-9]),
+        ("large_by_small", [1e7, 1e-9]),
+        ("small_by_large", [1e-9, 1e7]),
+        ("both_mid", [1.0, 1.0]),
+    ] {
+        let cu = check_sweep(name, &cases, size, Widen::F16All);
+        assert_eq!(
+            cu.matches("    frugl_cuda_gemm_narrow(m_, 3, 3, ").count(),
+            6
+        );
+        assert_eq!(cu.matches("    frugl_cuda_gemm(m_, ").count(), 1);
+    }
+}
+
+/// Runs the GEMMs of `cases`, with values of A and B up to the two of
+/// `size` and of the old C up to their product, and checks them against [`sweep_reference`]. Returns the CUDA
 /// file.
-fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
+fn check_sweep(n: &str, cases: &[Sweep], size: [f64; 2], widen: Widen) -> String {
     let mut p = KernelProgram::default();
     let mats: Vec<[Matrix; 3]> = cases
         .iter()
@@ -1975,7 +2074,11 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         .iter()
         .map(|&b| {
             let b = p.buffer(b);
-            let size = if b.name.starts_with('b') { 1.0 } else { size };
+            let size = match &b.name[..1] {
+                "a" => size[0],
+                "b" => size[1],
+                _ => size[0] * size[1],
+            };
             let v = (0..b.elems).map(|_| size * rng.uniform()).collect();
             frugl_interp::round_values(b.dtype, v)
         })
@@ -1994,7 +2097,7 @@ fn check_sweep(n: &str, cases: &[Sweep], size: f64, widen: Widen) -> String {
         let want = sweep_reference(s, &mats[i], a, b, c);
         let scale = want.iter().fold(0f64, |m, v| m.max(v.abs()));
         let tol = match widen {
-            Widen::F16Rounded => ROUNDED_TOL,
+            Widen::F16Rounded | Widen::F16All => ROUNDED_TOL,
             _ => GEMM_TOL,
         };
         for (j, (&g, &w)) in got[i].iter().zip(&want).enumerate() {
