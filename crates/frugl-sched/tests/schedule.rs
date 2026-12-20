@@ -1,6 +1,7 @@
 use frugl_ir::{DType, text};
 use frugl_sched::{
-    Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, schedule, schedule_for,
+    Arena, Attention, BufKind, Inst, Kernel, KernelBody, KernelProgram, Layout, Target, schedule,
+    schedule_for,
 };
 
 const GRAPH: &str = r#"
@@ -891,6 +892,110 @@ fn a_softmax_and_its_gradient_compute_their_masks() {
         let fused = |l: &&str| l.contains("pad") && l.contains("mask");
         assert_eq!(labels(&p).iter().filter(|l| fused(l)).count(), 0);
     }
+}
+
+/// For CUDA a causal attention and its gradients are one kernel each. They
+/// read the queries, keys and values where the matmul before them put them
+/// and the gradients go straight into that of its result, so no kernel
+/// copies heads and nothing stores the scores. An attention keeps the
+/// kernels of its ops if its mask has a window, if something else reads its
+/// probabilities or if something reads a value
+/// between its gradients.
+#[test]
+fn a_causal_attention_is_one_kernel_each_way() {
+    let graph = |mask: &str, join: &str, last: &str| {
+        let heads = |x: &str, i: usize| {
+            format!(
+                "%{x}0 = slice(%h, start=[0,0,{}], end=[2,8,{}]) : f32[2,8,12]\n\
+                 %{x}1 = reshape(%{x}0) : f32[2,8,3,4]\n\
+                 %{x} = permute(%{x}1, perm=[0,2,1,3]) : f32[2,3,8,4]\n",
+                12 * i,
+                12 * i + 12
+            )
+        };
+        let back = |x: &str, i: usize| {
+            format!(
+                "%{x}2 = permute(%d{x}, perm=[0,2,1,3]) : f32[2,8,3,4]\n\
+                 %{x}3 = reshape(%{x}2) : f32[2,8,12]\n\
+                 %{x}4 = pad(%{x}3, start=[0,0,{}]) : f32[2,8,36]\n",
+                12 * i
+            )
+        };
+        let p = "f32[2,3,8,8]";
+        let x = "f32[2,3,8,4]";
+        text::parse(&format!(
+            "param w: f32[36,5] = zeros\ninput x: f32[2,8,5]\ninput g: f32[2,8,12]\n\
+             %w = param(w) : f32[36,5]\n%x = input(x) : f32[2,8,5]\n\
+             %g = input(g) : f32[2,8,12]\n%h = matmul(%x, %w, tb) : f32[2,8,36]\n\
+             {}{}{}%c = const(0.5) : {p}\n%s = matmul(%q, %k, tb) : {p}\n\
+             %e = mul(%s, %c) : {p}\n%m = causal_mask(%e, fill=-inf{mask}) : {p}\n\
+             %p = softmax(%m) : {p}\n%y0 = matmul(%p, %v) : {x}\n\
+             %y1 = permute(%y0, perm=[0,2,1,3]) : f32[2,8,3,4]\n\
+             %y = reshape(%y1) : f32[2,8,12]\n\
+             %g1 = reshape(%g) : f32[2,8,3,4]\n%dy = permute(%g1, perm=[0,2,1,3]) : {x}\n\
+             %dp = matmul(%dy, %v, tb) : {p}\n%dv = matmul(%p, %dy, ta) : {x}\n\
+             %ds = softmax_bwd(%p, %dp) : {p}\n\
+             %dm = causal_mask(%ds, fill=0.0{mask}) : {p}\n%de = mul(%dm, %c) : {p}\n\
+             %dq = matmul(%de, %k) : {x}\n%dk = matmul(%de, %q, ta) : {x}\n\
+             {}{}{}{join}\
+             %dw = matmul(%dh, %x, ta) : f32[2,36,5]\n\
+             %o = reduce_sum(%dw, axes=[0]) : f32[36,5]\n\
+             {last}output y = %y\noutput o = %o\n",
+            heads("q", 0),
+            heads("k", 1),
+            heads("v", 2),
+            back("v", 2),
+            back("k", 1),
+            back("q", 0),
+        ))
+        .unwrap()
+    };
+    let join = "%j = add(%v4, %k4) : f32[2,8,36]\n%dh = add(%j, %q4) : f32[2,8,36]\n";
+    let g = graph("", join, "");
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let attentions = |p: &KernelProgram| -> Vec<Attention> {
+        (p.kernels.iter())
+            .filter_map(|k| match &k.body {
+                KernelBody::Attention(a) => Some(a.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let found = attentions(&p);
+    let [a, b] = &found[..] else {
+        panic!("{:?}", labels(&p))
+    };
+    assert!(
+        !labels(&p)
+            .iter()
+            .any(|l| l.contains("pad") || l.contains("softmax")),
+        "{:?}",
+        labels(&p)
+    );
+    // Queries, keys and values lie next to each other in the rows of one
+    // matmul's result, and so do their gradients.
+    for (a, [q, k, v]) in [
+        (a, [&a.q, &a.k, &a.v]),
+        (b, b.grad.as_ref().map(|d| [&d.dq, &d.dk, &d.dv]).unwrap()),
+    ] {
+        assert_eq!(
+            (&a.batch[..], a.t, a.d, a.e, a.scale),
+            (&[2, 3][..], 8, 4, 4, 0.5)
+        );
+        assert!(q.buf == k.buf && k.buf == v.buf);
+        assert_eq!([q.offset, k.offset, v.offset], [0, 12, 24]);
+        assert_eq!(q.strides, [288, 4, 36, 1]);
+    }
+    assert_eq!((&a.norms, &a.y), (&b.norms, &b.y));
+    assert!(a.norms.is_some());
+    let stored = |t| Layout::no_reuse(&schedule_for(&g, t).unwrap()).transient_bytes;
+    assert!(stored(Target::Cuda) < stored(Target::Gpu));
+
+    let none = |g| attentions(&schedule_for(&g, Target::Cuda).unwrap()).is_empty();
+    assert!(attentions(&schedule_for(&g, Target::Gpu).unwrap()).is_empty());
+    assert!(none(graph(", window=3", join, "")));
+    assert!(none(graph("", join, "output p = %p\n")));
+    assert!(none(graph("", join, "output d = %ds\n")));
 }
 
 /// On a GPU a sum over a few stored elements is added up in the one

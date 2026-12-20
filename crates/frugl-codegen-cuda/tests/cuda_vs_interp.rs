@@ -1331,6 +1331,132 @@ fn rows_join_only_their_own_sums() {
     assert_eq!((n.rows, n.elementwise, n.loops()), (2, 1, 3));
 }
 
+/// An attention of `t` queries with `d` columns and values with `e`, and
+/// the gradients of `dy`, for the heads `batch`.
+fn attention_graph(batch: &str, t: usize, d: usize, e: usize, scale: f64) -> String {
+    let (q, v, p) = (
+        format!("f32[{batch}{t},{d}]"),
+        format!("f32[{batch}{t},{e}]"),
+        format!("f32[{batch}{t},{t}]"),
+    );
+    format!(
+        "input q: {q}\ninput k: {q}\ninput v: {v}\ninput dy: {v}\n\
+         %q = input(q) : {q}\n%k = input(k) : {q}\n\
+         %v = input(v) : {v}\n%dy = input(dy) : {v}\n\
+         %c = const({scale}) : {p}\n\
+         %s = matmul(%q, %k, tb) : {p}\n%e = mul(%s, %c) : {p}\n\
+         %m = causal_mask(%e, fill=-inf) : {p}\n%p = softmax(%m) : {p}\n\
+         %y = matmul(%p, %v) : {v}\n\
+         %dp = matmul(%dy, %v, tb) : {p}\n%dv = matmul(%p, %dy, ta) : {v}\n\
+         %g = softmax_bwd(%p, %dp) : {p}\n%h = causal_mask(%g, fill=0.0) : {p}\n\
+         %ds = mul(%h, %c) : {p}\n\
+         %dq = matmul(%ds, %k) : {q}\n%dk = matmul(%ds, %q, ta) : {q}\n\
+         output y = %y\noutput dq = %dq\noutput dk = %dk\noutput dv = %dv\n"
+    )
+}
+
+/// A causal attention and its gradients run as one kernel each, for one
+/// position, sizes that are no multiple of 4, less and more positions than a
+/// tile has, rows wider than 64 and values of another width. A larger scale
+/// puts almost all of a row on one key.
+#[test]
+fn attentions_run_as_one_kernel_each_way() {
+    for (name, batch, t, d, e, scale) in [
+        ("one", "", 1, 3, 1, 1.0),
+        ("small", "2,", 7, 5, 6, 0.5),
+        ("heads", "3,2,", 64, 64, 64, 0.125),
+        ("wider_values", "2,", 33, 8, 70, 0.4),
+        ("long", "2,", 203, 30, 17, 0.2),
+        ("wide", "", 70, 200, 136, 0.07),
+        ("sharp", "2,", 96, 16, 16, 3.0),
+    ] {
+        let n = check(Case {
+            name: Box::leak(format!("attention_{name}").into_boxed_str()),
+            src: Box::leak(attention_graph(batch, t, d, e, scale).into_boxed_str()),
+            steps: 1,
+            seed: 47,
+            int_bounds: &[],
+            scalars: &[],
+        });
+        let all = Counts {
+            attention: 2,
+            ..Counts::default()
+        };
+        assert_eq!(n, all, "{name}");
+    }
+}
+
+/// The attention kernels of a training step read the heads where the step
+/// has them, also a key head that several query heads share, whose
+/// gradients are added up after them.
+#[test]
+fn attentions_of_grouped_heads_train_like_the_interpreter() {
+    for heads in [1, 2] {
+        let g = attention_step(3, heads, "causal_mask(s)");
+        let n = check(Case {
+            name: Box::leak(format!("attention_groups_{heads}").into_boxed_str()),
+            src: Box::leak(text::print(&g).into_boxed_str()),
+            steps: 2,
+            seed: 43,
+            int_bounds: &[("idx", 11), ("tgt", 11)],
+            scalars: &[("lr", 0.5)],
+        });
+        assert_eq!(n.attention, 2);
+    }
+}
+
+/// The kernels of an attention read f16 as they read its values in f32, to
+/// the same bits, and store results in f16 rounded.
+#[test]
+fn attentions_take_f16() {
+    if !have_cc() {
+        eprintln!("attention in f16: skipped, no `cc` found");
+        return;
+    }
+    let g = text::parse(&attention_graph("2,", 70, 24, 24, 0.2)).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let mut rng = Rng(0xA77);
+    let inputs: Vec<Vec<f64>> = (p.inputs.iter())
+        .map(|&b| (0..p.buffer(b).elems).map(|_| rng.uniform()).collect())
+        .map(|v| frugl_interp::round_values(DType::F16, v))
+        .collect();
+    let outputs: Vec<BufferId> = p.outputs.iter().map(|o| o.1).collect();
+    let run = |n: &str, halves: &[BufferId]| {
+        let mut p = p.clone();
+        for b in halves {
+            p.buffers[b.index()].dtype = DType::F16;
+        }
+        let dir = scratch(n);
+        let mut feed = Vec::new();
+        for (v, &b) in inputs.iter().zip(&p.inputs) {
+            push_values(&mut feed, p.buffer(b).dtype, v);
+        }
+        std::fs::write(dir.join("feed.bin"), &feed).unwrap();
+        let files = emit(&p, &Layout::no_reuse(&p), &options(n)).unwrap().files;
+        let out = parse_dump(&p, &build_and_dump(&dir, n, &files, 1, 0, &[]), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+        out
+    };
+    let full = run("attention_f32", &[]);
+    assert!(
+        full == run("attention_f16_in", &p.inputs),
+        "f16 operands give other results"
+    );
+    // The gradients read the rounded result, so only `y` itself is exact.
+    // `dk` and `dv` round once for each tile that adds to them.
+    let half = run("attention_f16", &[&p.inputs[..], &outputs[..]].concat());
+    assert_eq!(
+        half[0],
+        frugl_interp::round_values(DType::F16, full[0].clone())
+    );
+    for (x, y) in half.iter().zip(&full).skip(1) {
+        let top = y.iter().fold(0f64, |m, v| m.max(v.abs()));
+        for (a, b) in x.iter().zip(y) {
+            assert!((a - b).abs() <= 4e-3 * top, "{a} vs {b}");
+        }
+    }
+}
+
 /// The training step of one attention layer with `heads` query heads for
 /// each of two key and value heads, over a batch of `batch` rows of 40
 /// tokens, with `scores` as the operand of its softmax. Queries, keys and
@@ -1379,19 +1505,18 @@ train attention {{
     build_step(&m.graph, "loss", Optimizer::Sgd).unwrap().graph
 }
 
-/// The softmax of an attention runs as one kernel each way with its mask
-/// and scale, for a causal mask, a window, a batch with padding, grouped
+/// Where the mask of an attention has a window or padding its softmax runs
+/// as one kernel each way with its mask and scale, for a batch, grouped
 /// heads and a batch of one. CUDA keeps the bits of the kernels of
 /// [`Target::Cpu`], which store the masked scores and each gradient and
 /// copy the heads for each matmul. The loop kernels of both are counted.
 #[test]
 fn attention_runs_its_softmax_as_one_kernel_each_way() {
-    let causal = "causal_mask(s)";
+    let window = "causal_mask(s, window=5)";
     let padded = "causal_mask(where(keep, s, -1e9))";
     let masked = "softmax_bwd+causal_mask+mul";
     for (name, batch, heads, scores, grad, loops) in [
-        ("causal", 3, 2, causal, masked, (25, 21)),
-        ("window", 3, 2, "causal_mask(s, window=5)", masked, (25, 21)),
+        ("window", 3, 2, window, masked, (25, 21)),
         (
             "padded",
             3,
@@ -1408,8 +1533,8 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
             "softmax_bwd+where+mul",
             (25, 21),
         ),
-        ("no_groups", 3, 1, causal, masked, (16, 14)),
-        ("batch_of_one", 1, 2, causal, masked, (20, 19)),
+        ("no_groups", 3, 1, window, masked, (16, 14)),
+        ("batch_of_one", 1, 2, window, masked, (20, 19)),
     ] {
         let g = attention_step(batch, heads, scores);
         let src: &'static str = Box::leak(text::print(&g).into_boxed_str());
