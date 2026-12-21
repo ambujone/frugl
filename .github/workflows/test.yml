@@ -1,10 +1,13 @@
 name: test
 
+# docs.yml tests a change of only these files.
 on:
   push:
     branches: [main]
+    paths-ignore: &pages ["docs/**", "assets/**", "notebooks/**", "**.md"]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: *pages
 
 # A new push to a pull request cancels the run of its old commit.
 concurrency:
@@ -65,24 +68,9 @@ jobs:
           # to main runs all of them there.
           ONLY: ${{ github.event_name == 'pull_request' && runner.os == 'macOS' && '-E test(metal)+binary(metal)+package(frugl-codegen-metal)' || '' }}
       # nextest does not run doc tests. They run in part 2 so that part 1,
-      # which also checks the format and the web copies, is not the slowest.
+      # which also checks the format, is not the slowest.
       - if: matrix.part == 2 || matrix.parts == 1
         run: cargo test --workspace --doc
-      - name: Check that the web demo's copies of the examples are current
-        if: matrix.part == 1
-        shell: bash
-        run: |
-          for f in tiny.frugl rhymes.txt rhymes_val.txt; do
-            cmp examples/tiny/$f docs/tiny/$f
-          done
-          cmp examples/gpt2-124m/gpt2.frugl docs/gpt2/gpt2.frugl
-      - name: Check that the web copy of the page of frugl app is current
-        if: matrix.part == 1
-        run: python3 scripts/app-page.py --check
-      # The answers that take longest to plan are left out here.
-      - name: Check the stored answers of the web page's planner
-        if: matrix.os == 'ubuntu-latest' && matrix.part == 1
-        run: node scripts/app-fits.mjs --check --quick
 
   # The default GEMM is OpenBLAS's in the Linux jobs above. This covers the
   # fallback for machines without it.
