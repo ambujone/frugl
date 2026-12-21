@@ -107,3 +107,20 @@ jobs:
         env:
           FRUGL_REQUIRE_TOOLS: 1
           FRUGL_BLAS: portable
+
+  # Linux on arm64, such as Graviton and DGX Spark. It runs after a merge
+  # only, so that pull requests do not wait for it.
+  linux-arm:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenBLAS
+        run: scripts/ci-install-openblas.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
