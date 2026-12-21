@@ -24,6 +24,7 @@
 //! [`verify`] checks any layout against the program and [`Report`] sums up
 //! a plan and compares it with a byte budget.
 
+mod bound;
 mod cut;
 mod fit;
 mod inline;

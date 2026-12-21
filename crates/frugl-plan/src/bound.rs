@@ -1,0 +1,175 @@
+//! A lower bound on the transient memory of a plan, found without making
+//! the plan.
+
+use crate::live::aligned;
+use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
+use frugl_ir::{DType, Graph, Op, Phase};
+use frugl_sched::{Target, own_buffers};
+
+/// What [`Bound::transient`] needs to know of a step, which is the same for
+/// every plan.
+///
+/// The scheduler makes kernels in node order. A plan keeps the nodes of the
+/// step without recomputation in their order and puts each copy right
+/// before the first node that needs it (see [`crate::rewrite`]). Only
+/// updates may move, and only further back.
+pub(crate) struct Bound {
+    /// The step without recomputation.
+    g: Graph,
+    /// The node of the original step that each node is.
+    node: Vec<usize>,
+    forward: Vec<bool>,
+    /// Values with a buffer of their own (see [`own_buffers`]), apart from
+    /// those of updates, which may move into a param or state (see
+    /// [`crate::update_in_place`]).
+    own: Vec<bool>,
+    /// Those of `own` whose copy surely has one too, as far as its op tells.
+    /// A copy has fewer readers, so a matmul may pick its matrices from the
+    /// table of a gather, and on CUDA a GEMM may compute a sum or a scaled
+    /// value.
+    copied: Vec<bool>,
+}
+
+impl Bound {
+    pub fn new(step: &Graph, target: Target) -> Bound {
+        let (g, map) = rewrite_mapped(step, &[]);
+        let mut node = vec![0; g.nodes.len()];
+        for (i, new) in map.iter().enumerate() {
+            if let Some(new) = new {
+                node[new.index()] = i;
+            }
+        }
+        let mut own = own_buffers(&g, target);
+        for u in &g.updates {
+            let mut v = u.value.index();
+            while is_view(&g.nodes[v].op) || g.nodes[v].op == Op::Cast {
+                own[v] = false;
+                v = g.nodes[v].args[0].index();
+            }
+            own[v] = false;
+        }
+        for (own, n) in own.iter_mut().zip(&g.nodes) {
+            *own &= n.origin.phase != Phase::Update;
+        }
+        let copied = (g.nodes.iter().zip(&own))
+            .map(|(n, &own)| {
+                let by_gemm = matches!(n.op, Op::MatMul { .. } | Op::Binary(_));
+                own && !matches!(n.op, Op::Gather { .. }) && !(target == Target::Cuda && by_gemm)
+            })
+            .collect();
+        Bound {
+            node,
+            forward: forward(&g),
+            own,
+            copied,
+            g,
+        }
+    }
+
+    /// The least transient bytes of the plan that recomputes the nodes of
+    /// the step that `marks` marks and stores the forward values that the
+    /// backward pass reads as `activations`, if given.
+    ///
+    /// It is the most that the values which surely have a buffer take at
+    /// once, each from the kernel that computes it to the last that reads it.
+    pub fn transient(&self, marks: &[bool], activations: Option<DType>) -> u64 {
+        let nodes = &self.g.nodes;
+        let n = nodes.len();
+        let marked: Vec<bool> = (0..n)
+            .map(|i| self.forward[i] && marks[self.node[i]])
+            .collect();
+        let each = for_each_reader(&self.g, &marked);
+        // Node `i` runs at time `2 * i + 1`, after the copies made for it.
+        // For each value, or the copies of a marked one: the last time that
+        // it is read and the first and the last time that a copy is made.
+        let mut last = vec![0; n];
+        let mut made = vec![usize::MAX; n];
+        let mut again = vec![0; n];
+        // Whether a matmul or a view reads it, which compute no op where they
+        // read its value, whether a kernel of the forward pass reads it and
+        // whether a later one does. No value fuses into two kernels.
+        let mut stored = vec![false; n];
+        let mut early = vec![false; n];
+        let mut late = vec![false; n];
+        // Copies that an update may need first, so that `made` is too early.
+        let mut vague = vec![false; n];
+        let mut delta = vec![0i64; 2 * n + 2];
+        let mut product = vec![0i64; 2 * n + 2];
+        for (i, node) in nodes.iter().enumerate().rev() {
+            let copy = marked[i];
+            let fuses = fuses(&node.op);
+            if self.forward[i] && (early[i] || !copy && (stored[i] || !fuses)) {
+                node.args.iter().for_each(|a| early[a.index()] = true);
+            }
+            let time = if copy { made[i] } else { 2 * i + 1 };
+            if time == usize::MAX {
+                continue;
+            }
+            let buffer = match copy {
+                true => self.copied[i] && !each[i] && !vague[i] && (stored[i] || !fuses),
+                false => self.own[i] && (stored[i] || !fuses || early[i] && late[i]),
+            };
+            if buffer && last[i] > time {
+                let dtype = match activations {
+                    Some(d) if self.forward[i] && !copy && node.ty.dtype == DType::F32 => d,
+                    _ => node.ty.dtype,
+                };
+                let bytes = aligned(dtype.bytes(node.ty.elems())) as i64;
+                delta[time + 1] += bytes;
+                delta[last[i] + 1] -= bytes;
+                // A GEMM writes its product next to all that it reads.
+                if !copy && matches!(node.op, Op::MatMul { .. }) {
+                    product[time] = bytes;
+                }
+            }
+
+            let view = is_view(&node.op);
+            let forward = self.forward[i] && !copy;
+            for a in &node.args {
+                let x = self.g.node(*a);
+                let a = a.index();
+                // A view of the whole value keeps it for the view's readers.
+                let until = match view && node.ty.elems() >= x.ty.elems() {
+                    true => last[i].max(time),
+                    false if each[i] => again[i],
+                    false => time,
+                };
+                last[a] = last[a].max(until);
+                // A view of a sum may fuse with it.
+                let stores = matches!(node.op, Op::MatMul { .. })
+                    || view && !matches!(x.op, Op::Reduce { .. });
+                if forward {
+                    stored[a] |= stores && !marked[a];
+                    continue;
+                }
+                stored[a] |= stores;
+                late[a] = true;
+                made[a] = made[a].min(time & !1);
+                again[a] = again[a].max(if each[i] { again[i] } else { time & !1 });
+                vague[a] |= node.origin.phase == Phase::Update || vague[i];
+            }
+        }
+        let (mut live, mut most) = (0, 0);
+        for (d, p) in delta.iter().zip(&product) {
+            live += d;
+            most = most.max(live + p);
+        }
+        most as u64
+    }
+}
+
+/// Whether a kernel may compute `op` where it reads its value, on any
+/// target.
+fn fuses(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Unary(_)
+            | Op::Binary(_)
+            | Op::Where
+            | Op::Cast
+            | Op::Reduce { .. }
+            | Op::Pad { .. }
+            | Op::SoftmaxBwd
+            | Op::CausalMask { .. }
+    ) || is_view(op)
+}

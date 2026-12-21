@@ -311,8 +311,9 @@ fn small_llama() -> Graph {
 }
 
 /// A search does not make the plans that its lower bounds show to be
-/// over the budget and bigger than a plan it made. It gives the plans of
-/// a planner that made every plan, at budgets around each plan's size.
+/// over the budget or, if none fits, bigger than a plan it made. It gives
+/// the plans of a planner that made every plan, at budgets around each
+/// plan's size.
 #[test]
 fn skipped_plans_change_no_result() {
     let g = small_llama();
@@ -350,6 +351,22 @@ fn skipped_plans_change_no_result() {
                 text(every.fit(Some(b), allow), Some(b)),
                 "budget {b}, {allow:?}"
             );
+        }
+    }
+}
+
+/// No plan is smaller than its lower bound, which the planner asserts for
+/// each plan it makes, for any target.
+#[test]
+fn no_plan_is_smaller_than_its_lower_bound() {
+    let both = Allow {
+        activations: Some(DType::BF16),
+        optimizer: Some(DType::I8),
+    };
+    for g in [tiny(), small_llama()] {
+        for target in [Target::Gpu, Target::Cuda] {
+            let mut every = Planner::new(Cow::Borrowed(&g), target);
+            while every.warm(both).unwrap() {}
         }
     }
 }
